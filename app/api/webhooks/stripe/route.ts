@@ -237,7 +237,15 @@ export async function POST(request: NextRequest) {
         // the entitlement toggle and stop.
         if (await applyRecurringAddonSubscription(subscription)) break;
 
-        if (subscription.customer) {
+        // RA-8431: activate only a subscription the one owner reads as a
+        // running base plan. incomplete, unpaid and paused are not (owner ruling
+        // 05/12/2026); a later customer.subscription.updated or
+        // checkout.session.completed carries the change. Nothing is written for
+        // them here, so a late-arriving created event never undoes a newer state.
+        if (
+          subscription.customer &&
+          subscriptionStatusFromStripe(subscription) === "ACTIVE"
+        ) {
           const subscriptionEndsAt = new Date(
             (subscription.items.data[0]?.current_period_end ?? 0) * 1000,
           );
@@ -333,7 +341,17 @@ export async function POST(request: NextRequest) {
 
         if (failedSubscriptionId) {
           await prisma.user.updateMany({
-            where: { subscriptionId: failedSubscriptionId },
+            where: {
+              subscriptionId: failedSubscriptionId,
+              // RA-8431: a failed payment never lifts an EXPIRED account back to
+              // PAST_DUE. Stripe sends this invoice event beside the
+              // subscription update that turns it unpaid, in either order; only
+              // a subscription update to active restores access.
+              OR: [
+                { subscriptionStatus: null },
+                { subscriptionStatus: { not: "EXPIRED" } },
+              ],
+            },
             data: {
               subscriptionStatus: "PAST_DUE",
             },

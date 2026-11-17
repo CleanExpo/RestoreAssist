@@ -135,24 +135,10 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
     expect(data.creditsRemaining).toBe(5);
   });
 
-  // RA-8431: the webhook maps `unpaid` to PAST_DUE (fix-your-card paywall); the
-  // dashboard sync used to rewrite it to EXPIRED on every load.
-  it("syncs an unpaid subscription as PAST_DUE, never EXPIRED", async () => {
-    stripeMock.subscriptions.retrieve.mockResolvedValue({
-      id: "sub_1",
-      status: "unpaid",
-      metadata: { userId: "u1" },
-      cancel_at_period_end: false,
-      items: { data: [{ price: { id: PRICING_CONFIG.prices.monthly }, current_period_end: 2_000_000_000 }] },
-    });
-    expect((await GET(makeRequest())).status).toBe(200);
-    const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
-    expect(data.subscriptionStatus).toBe("PAST_DUE");
-    expect(data.creditsRemaining).toBe(5);
-  });
-
-  it.each(["incomplete", "paused"])(
-    "leaves the stored status alone for %s (no EXPIRED rewrite)",
+  // RA-8431, owner ruling 05/12/2026: unpaid, incomplete and paused mean no paid
+  // plan is running, so the dashboard sync and the webhook both write EXPIRED.
+  it.each(["unpaid", "incomplete", "paused"])(
+    "syncs an %s subscription as EXPIRED, with no unlimited credits",
     async (status) => {
       stripeMock.subscriptions.retrieve.mockResolvedValue({
         id: "sub_1",
@@ -163,7 +149,8 @@ describe("GET /api/subscription — dahlia dates (RA-6968/6967)", () => {
       });
       expect((await GET(makeRequest())).status).toBe(200);
       const data = vi.mocked(prisma.user.update).mock.calls[0][0].data as any;
-      expect(data.subscriptionStatus).toBeUndefined();
+      expect(data.subscriptionStatus).toBe("EXPIRED");
+      expect(data.creditsRemaining).toBe(5);
     },
   );
 

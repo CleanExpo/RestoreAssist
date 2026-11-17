@@ -89,6 +89,7 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(
       makeEvent("customer.subscription.created", {
         id: "sub_new",
+        status: "active",
         customer: "cus_1",
         items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
       }) as never,
@@ -114,6 +115,7 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(
       makeEvent("customer.subscription.created", {
         id: "sub_new",
+        status: "active",
         customer: "cus_1",
         metadata: { userId: "u2" },
         items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
@@ -125,6 +127,33 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
       expect.objectContaining({ where: { stripeCustomerId: "cus_1", id: "u2" } }),
     );
   });
+});
+
+describe("customer.subscription.created — only a live plan activates (RA-8431)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    userUpdateMany.mockResolvedValue({ count: 1 });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  // Owner ruling 05/12/2026: these are not a running plan, so the created event
+  // writes nothing (it used to write ACTIVE for any status).
+  it.each(["incomplete", "unpaid", "paused", "incomplete_expired"])(
+    "a %s subscription does not activate or touch the account",
+    async (status) => {
+      vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(
+        makeEvent("customer.subscription.created", {
+          id: "sub_new",
+          status,
+          customer: "cus_1",
+          items: { data: [{ current_period_end: PERIOD_END_UNIX }] },
+        }) as never,
+      );
+      expect((await POST(makeRequest())).status).toBe(200);
+      expect(userUpdateMany).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
@@ -248,7 +277,13 @@ describe("invoice.payment_failed — dunning PAST_DUE (RA-6968)", () => {
     expect(res.status).toBe(200);
     expect(userUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { subscriptionId: "sub_1" },
+        where: {
+          subscriptionId: "sub_1",
+          OR: [
+            { subscriptionStatus: null },
+            { subscriptionStatus: { not: "EXPIRED" } },
+          ],
+        },
         data: { subscriptionStatus: "PAST_DUE" },
       }),
     );

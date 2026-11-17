@@ -19,9 +19,11 @@ export type StripeDerivedStatus = "ACTIVE" | "PAST_DUE" | "CANCELED" | "EXPIRED"
  * - `trialing` is ACTIVE only for the base $99 plan (a Founding Trial customer
  *   who subscribes early trials until day 60). A trialing subscription to any
  *   other price never grants or revokes the plan.
- * - `unpaid` is PAST_DUE so the paywall keeps the fix-your-card route
- *   (lib/billing/trial-expired-pay-route.ts) instead of "your trial expired".
- * - `incomplete` (first payment pending) and `paused` change nothing.
+ * - `unpaid`, `incomplete` (first payment not made) and `paused` are EXPIRED:
+ *   the account has no paid plan running (owner ruling, 05/12/2026). A later
+ *   `active` from Stripe restores it. Only the subscription the account holds
+ *   is mapped; an add-on in one of these states never expires the base plan
+ *   (the webhook routes add-ons to their own entitlement first).
  */
 // The SDK types Status as an open union (`string & {}` catch-all). Dropping it
 // leaves the known literals, so the table below fails type-check when a future
@@ -35,11 +37,11 @@ const BY_STATUS: Record<KnownStatus, StripeDerivedStatus | "BASE_TRIAL" | null> 
   active: "ACTIVE",
   trialing: "BASE_TRIAL",
   past_due: "PAST_DUE",
-  unpaid: "PAST_DUE",
+  unpaid: "EXPIRED",
   canceled: "CANCELED",
   incomplete_expired: "EXPIRED",
-  incomplete: null,
-  paused: null,
+  incomplete: "EXPIRED",
+  paused: "EXPIRED",
 };
 
 export function subscriptionStatusFromStripe(

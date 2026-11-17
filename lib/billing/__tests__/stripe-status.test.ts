@@ -28,12 +28,12 @@ const EXPECTED: Record<string, Mapped> = {
   active: "ACTIVE",
   trialing: "ACTIVE",
   past_due: "PAST_DUE",
-  // Keeps the fix-your-card paywall route (trial-expired-pay-route.ts).
-  unpaid: "PAST_DUE",
+  // Owner ruling 05/12/2026: no paid plan is running, so the account is expired.
+  unpaid: "EXPIRED",
   canceled: "CANCELED",
   incomplete_expired: "EXPIRED",
-  incomplete: null,
-  paused: null,
+  incomplete: "EXPIRED",
+  paused: "EXPIRED",
 };
 
 describe("subscriptionStatusFromStripe (RA-8431)", () => {

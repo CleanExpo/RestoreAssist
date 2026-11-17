@@ -88,8 +88,8 @@ export async function GET(request: NextRequest) {
         const periodStart = item?.current_period_start ?? null;
 
         // RA-8431: one owner translates Stripe status. A trialing BASE plan is
-        // ACTIVE (Founding Trial early upgrade); `unpaid` is PAST_DUE (keeps the
-        // fix-your-card paywall); incomplete/paused leave the stored status alone.
+        // ACTIVE (Founding Trial early upgrade); unpaid, incomplete and paused
+        // are EXPIRED (owner ruling 05/12/2026), the same as the webhook.
         const mapped = subscriptionStatusFromStripe(subscription);
         const live = mapped === "ACTIVE";
         const updateData: Prisma.UserUpdateInput = {

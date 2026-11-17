@@ -34,7 +34,11 @@ vi.mock("@/lib/prisma", () => {
   const matches = (row: any, where: any): boolean =>
     Object.entries(where).every(([k, v]: [string, any]) => {
       if (k === "AND") return (v as any[]).every((w) => matches(row, w));
+      if (k === "OR") return (v as any[]).some((w) => matches(row, w));
       if (v && typeof v === "object" && "gt" in v) return row[k] > v.gt;
+      // Prisma `not` on a nullable column: NULL never matches (SQL semantics).
+      if (v && typeof v === "object" && "not" in v)
+        return row[k] != null && row[k] !== v.not;
       return row[k] === v;
     });
   const pick = (where: any) => mocks.users.filter((u) => matches(u, where));
@@ -1047,5 +1051,31 @@ describe("the iOS shell guard on the Stripe webhook", () => {
     );
     expect(res.status).toBe(403);
     expect(stripe.webhooks.constructEvent).not.toHaveBeenCalled();
+  });
+});
+
+// RA-8431, owner ruling 05/12/2026: unpaid expires the account. Stripe sends the
+// last failed invoice and the subscription update to unpaid side by side, in
+// either order; the account must end EXPIRED both ways.
+describe("a renewal that ends unpaid (RA-8431)", () => {
+  it("update to unpaid, then the failed invoice: stays EXPIRED", async () => {
+    expect(await deliver(subscriptionEvent("updated", { status: "unpaid" }))).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("EXPIRED");
+    expect(await deliver(failed())).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("EXPIRED");
+  });
+
+  it("the failed invoice, then the update to unpaid: ends EXPIRED", async () => {
+    expect(await deliver(failed())).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("PAST_DUE");
+    expect(await deliver(subscriptionEvent("updated", { status: "unpaid" }))).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("EXPIRED");
+  });
+
+  it("a later update to active restores it", async () => {
+    await deliver(subscriptionEvent("updated", { status: "unpaid" }));
+    await deliver(failed());
+    expect(await deliver(subscriptionEvent("updated", { status: "active" }))).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("ACTIVE");
   });
 });

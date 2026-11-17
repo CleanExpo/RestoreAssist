@@ -29,7 +29,7 @@ const STRIPE_SUBSCRIPTION_READ =
 const ALLOWED: Record<string, [number, string]> = {
   "app/api/webhooks/stripe/route.ts::ACTIVE": [
     2,
-    "checkout.session.completed activation and customer.subscription.created; event-driven. Follow-up: route created through the owner",
+    "checkout.session.completed activation (card-only checkout completes after payment) and customer.subscription.created, which now writes ACTIVE only when the owner reads the subscription as ACTIVE",
   ],
   "app/api/webhooks/stripe/route.ts::PAST_DUE": [
     1,
@@ -42,10 +42,6 @@ const ALLOWED: Record<string, [number, string]> = {
   "app/api/reactivate-subscription/route.ts::ACTIVE": [
     1,
     "user action after cancel_at_period_end=false. Follow-up: write the owner's reading of the updated subscription",
-  ],
-  "app/api/cancel-subscription/route.ts::CANCELED": [
-    1,
-    "user action; RA-8430 (in progress) owns removing it",
   ],
   "app/api/check-active-subscription/route.ts::ACTIVE": [
     1,
