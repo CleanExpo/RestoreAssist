@@ -29,6 +29,7 @@ vi.mock("@/components/capacitor/ShellPlatformProvider", () => ({
 
 import TeamPage from "../page";
 import { SeatLimitPanel } from "../components/SeatLimitPanel";
+import { AccountScope } from "@/components/addons/account-scope";
 import { readInviteDraft, saveInviteDraft } from "@/lib/team/invite-draft";
 import {
   OWNER_VIEWER,
@@ -792,5 +793,33 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
       await new Promise((r) => setTimeout(r, 0));
       expect(onSeatAdded).not.toHaveBeenCalled();
     });
+  });
+
+  // Review round 4 (Codex, head d1997006): the Team page's own payment due
+  // and seat limit flags pick the seat seller, and they outlived the account.
+  // The dashboard layout now puts every page in AccountScope
+  // (app/dashboard/__tests__/account-scope-layout.test.tsx proves the layout
+  // does); here the Team page runs inside that scope, as it does in the app.
+  it("a new owner gets their own seat seller, not the previous owner's payment due", async () => {
+    stubFetch({
+      "/api/team/members": () =>
+        json(200, { members: [], seatPaymentDue: state.userId === "owner_1" }),
+    });
+    const page = () => (
+      <AccountScope>
+        <TeamPage />
+      </AccountScope>
+    );
+    const view = render(page());
+    // Owner 1 has a trial seat with payment due: the trial panel sells.
+    expect(await screen.findByText(/your free trial seat has ended/i)).toBeInTheDocument();
+    expect(screen.queryByTestId("addon-offer-TECHNICIAN_SEATS")).toBeNull();
+
+    state.userId = "owner_2";
+    view.rerender(page());
+    // Owner 2 owes nothing: no trial panel, and the pack is offered to them.
+    expect(await screen.findByTestId("addon-offer-TECHNICIAN_SEATS")).toBeInTheDocument();
+    expect(screen.queryByText(/your free trial seat has ended/i)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Technician seat needed" })).toBeNull();
   });
 });
