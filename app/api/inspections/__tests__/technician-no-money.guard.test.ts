@@ -16,6 +16,12 @@
  *     must itself call the owner (assertMoneyViewer, moneySafe, canSeeMoney
  *     or redactMoney), or be listed below with the reason no money from it
  *     reaches a technician.
+ *
+ * NAMED LIMIT (RA-8675): the detector reads a handler's own text. A price
+ * built in a lib/ helper is not in that text. The helpers known to return
+ * prices are listed in MONEY_HELPERS, so a call to one is a money source. A
+ * NEW priced helper is invisible until it is added there; the behaviour suites
+ * (technician-no-money.test.ts files) are the proof for each route.
  */
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
@@ -27,6 +33,7 @@ import {
   MONEY_JSON_TEXT_KEYS,
   MONEY_KEYS,
   MONEY_RELATIONS,
+  redactMoney,
 } from "@/lib/auth/money-redaction";
 
 const APP_ROOT = path.resolve(__dirname, "../../..");
@@ -75,7 +82,20 @@ const MONEY_MODELS = [
   "scopeItem",
   "contentsPackOutItem",
   "reportApproval",
+  // RA-8675: the stored assessment estimate, and the two rate-card tables.
+  "assessmentGeneration",
+  "organizationPricingConfig",
+  "companyPricingConfig",
 ];
+
+/**
+ * lib/ helpers whose return value carries prices (RA-8675). A handler that
+ * CALLS one is a money source even though no money word is in its own text:
+ * generateAssessment returns the priced estimate (lib/assessments/generate.ts);
+ * buildPricingGrounding returns the business's rate card as prompt text
+ * (lib/pricing/org-pricing.ts).
+ */
+const MONEY_HELPERS = ["generateAssessment", "buildPricingGrounding"];
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const MONEY_FIELD_NAMES = [...MONEY_KEYS, ...MONEY_RELATIONS, ...MONEY_JSON_TEXT_KEYS, ...MONEY_JSON_OR_PROSE_KEYS]
@@ -91,7 +111,7 @@ const MONEY_TEXT_READS = [
   "\\bauditLogs\\s*:",
 ];
 export const MONEY_SOURCE = new RegExp(
-  `\\b(?:prisma|tx|db)\\.(?:${MONEY_MODELS.join("|")})\\b|\\b(?:${MONEY_FIELD_NAMES.join("|")})\\b|${MONEY_TEXT_READS.join("|")}`,
+  `\\b(?:prisma|tx|db)\\.(?:${MONEY_MODELS.join("|")})\\b|\\b(?:${MONEY_FIELD_NAMES.join("|")})\\b|${MONEY_TEXT_READS.join("|")}|\\b(?:${MONEY_HELPERS.join("|")})\\s*\\(`,
 );
 const OWNER_CALL = /\b(?:assertMoneyViewer|moneySafe|canSeeMoney|redactMoney)\s*\(/;
 const HANDLER =
@@ -183,6 +203,23 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/user/profile/route.ts#PUT": "the caller's own profile and plan state; no job money",
   "api/webhooks/stripe-connect/route.ts": "Stripe signature only; no session",
   "api/webhooks/stripe/route.ts": "Stripe signature only; no session",
+  // RA-8675: found when the rate-card tables and assessmentGeneration became money models.
+  "api/pricing-config/route.ts#PUT": "verifyTenantAdmin: the business owner only (ADMIN read from the database who owns the organisation)",
+  "api/setup/pricing/route.ts#PATCH": "verifyTenantAdmin: the business owner only; answers the names of the updated fields",
+  "dashboard/inspections/[id]/assessments/page.tsx#default": "selects id, assessmentType, generatedAt and modelUsed only; no estimate column is read",
+};
+
+/**
+ * Handlers that DO still send a price to a technician, each with the open
+ * ticket that owns the fix. Kept apart from the list above so that list stays
+ * true. An entry must be removed when its handler gains the owner call (a
+ * test below fails otherwise), so a fixed leak cannot stay listed as open.
+ */
+const KNOWN_OPEN_LEAKS: Record<string, string> = {
+  "api/assistant/chat/route.ts#POST":
+    "RA-8544: buildPricingGrounding puts the business's rate card in the prompt for any member",
+  "api/margot/chat/route.ts#POST":
+    "RA-8544: the same buildPricingGrounding call, with no role check",
 };
 
 function serverFiles(rel = ""): string[] {
@@ -217,6 +254,7 @@ export function unclassified(files: Record<string, string>): string[] {
     if (rel in NO_MONEY_TO_TECHNICIAN) continue;
     for (const h of handlersOf(rel, src)) {
       if (h.id in NO_MONEY_TO_TECHNICIAN) continue;
+      if (h.id in KNOWN_OPEN_LEAKS) continue;
       if (!MONEY_SOURCE.test(h.body)) continue;
       if (!OWNER_CALL.test(h.body)) out.splice(out.length, 0, h.id);
     }
@@ -270,6 +308,60 @@ describe("RA-8494 static guard: every money handler is classified", () => {
       expect(files[rel], key).toBeDefined();
       expect(MONEY_SOURCE.test(files[rel]), key).toBe(true);
     }
+  });
+
+  it("every known open leak names its ticket, is still a money handler and is still unfixed", () => {
+    for (const [key, reason] of Object.entries(KNOWN_OPEN_LEAKS)) {
+      expect(reason, key).toMatch(/^RA-\d+: /);
+      expect(key in NO_MONEY_TO_TECHNICIAN, key).toBe(false);
+      const rel = key.split("#")[0];
+      expect(files[rel], key).toBeDefined();
+      const handler = handlersOf(rel, files[rel]).find((h) => h.id === key);
+      expect(handler, key).toBeDefined();
+      expect(MONEY_SOURCE.test(handler!.body), key).toBe(true);
+      // Once the handler calls the owner it is fixed: delete its entry.
+      expect(OWNER_CALL.test(handler!.body), key).toBe(false);
+    }
+  });
+
+  it("RA-8675: the redactor withholds gstTotal and lineTotalIncGst", () => {
+    const line = { description: "Hire", quantity: 2, lineTotalIncGst: 110 };
+    const totals = { gstTotal: 10, currency: "AUD" };
+    expect(redactMoney({ line, totals })).toEqual({
+      line: { description: "Hire", quantity: 2, lineTotalIncGst: null },
+      totals: { gstTotal: null, currency: "AUD" },
+    });
+  });
+
+  it("planted: a route returning a stored assessment row with no owner call is caught", () => {
+    const planted = {
+      "api/planted/route.ts": `export async function GET() { return Response.json(await prisma.assessmentGeneration.findFirst({ where: { id } })); }`,
+    };
+    expect(unclassified(planted)).toEqual(["api/planted/route.ts#GET"]);
+  });
+
+  it.each(["organizationPricingConfig", "companyPricingConfig"])(
+    "planted: a route reading the rate card (%s) with no owner call is caught",
+    (model) => {
+      const planted = {
+        "api/planted/route.ts": `export async function GET() { return Response.json(await prisma.${model}.findUnique({ where: { id } })); }`,
+      };
+      expect(unclassified(planted)).toEqual(["api/planted/route.ts#GET"]);
+    },
+  );
+
+  it.each(["generateAssessment", "buildPricingGrounding"])(
+    "planted: a route answering with %s() and no owner call is caught; an import alone is not",
+    (helper) => {
+      const planted = {
+        "api/planted/route.ts": `import { ${helper} } from "@/lib/x";\nexport async function POST() { return Response.json(await ${helper}({ id })); }\nexport async function GET() { return Response.json({ ok: true }); }`,
+      };
+      expect(unclassified(planted)).toEqual(["api/planted/route.ts#POST"]);
+    },
+  );
+
+  it("planted: generateAssessmentPdf is a different helper and is not matched by name", () => {
+    expect(MONEY_SOURCE.test("await generateAssessmentPdf(input)")).toBe(false);
   });
 
   it("the detector is the redactor's own list: every non-generic money key is caught", () => {

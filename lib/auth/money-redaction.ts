@@ -114,6 +114,9 @@ export const MONEY_KEYS: ReadonlySet<string> = new Set([
   "estimatedEquipmentCost",
   "unitCostAud",
   "lineTotalExGst",
+  // Assessment estimate lines and totals (lib/assessments/types.ts, RA-8675).
+  "lineTotalIncGst",
+  "gstTotal",
 ]);
 
 /**

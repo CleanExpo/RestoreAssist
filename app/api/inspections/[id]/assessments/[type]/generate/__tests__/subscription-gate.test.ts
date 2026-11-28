@@ -69,6 +69,9 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   },
 }));
 vi.mock("@/lib/ai/task-policy", () => ({ requireAiTaskPolicy: () => ({ maxEstimatedCostUsd: 0.05 }) }));
+// The caller is an entitled account and the subject is the subscription gate,
+// not the money rule (proven in technician-no-money.test.ts beside this file).
+vi.mock("@/lib/auth/redact-money");
 
 import { POST } from "../route";
 

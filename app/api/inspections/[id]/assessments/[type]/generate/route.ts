@@ -7,6 +7,10 @@
  * by adding plug-ins in lib/assessments/domains/*).
  *
  * Tenancy: assertInspectionTenancy — owner OR active workspace member.
+ * Prices (RA-8675): the answer carries the priced estimate, so every answer
+ * (POST, pilot replay, GET) goes out through moneySafe. A technician keeps
+ * the report, scope and citations and receives no price. The stored row and
+ * the pilot receipt are never changed: the receipt hashes the full answer.
  * Rate-limit: 10 generations per minute per user (AI-bound domains will
  * also hit the workspace AI budget guard from RA-1707 in their plug-in).
  *
@@ -22,6 +26,7 @@ import { applyRateLimit } from "@/lib/rate-limiter";
 import { validateCsrf } from "@/lib/csrf";
 import { prisma } from "@/lib/prisma";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import { moneySafe } from "@/lib/auth/redact-money";
 import { generateAssessment } from "@/lib/assessments/generate";
 import { isRegisteredDomain, listDomainKeys } from "@/lib/assessments/registry";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
@@ -175,7 +180,9 @@ export async function POST(
         inspectionId, assessmentType: type, inputSha256, idempotencyKey: idempotency.key,
         authorisedMaxCostUsd: policy.maxEstimatedCostUsd,
       });
-      if (claimed.kind === "replay") return NextResponse.json(claimed.response);
+      if (claimed.kind === "replay") {
+        return NextResponse.json(await moneySafe(session, claimed.response));
+      }
       pilotClaim = claimed;
     }
 
@@ -235,7 +242,7 @@ export async function POST(
         throw error;
       }
     }
-    return NextResponse.json(response);
+    return NextResponse.json(await moneySafe(session, response));
   } catch (err) {
     return fromException(request, err, { stage: "assessments:generate" });
   }
@@ -283,7 +290,7 @@ export async function GET(
         status: 404,
       });
     }
-    return NextResponse.json(latest);
+    return NextResponse.json(await moneySafe(session, latest));
   } catch (err) {
     return fromException(_request, err, { stage: "assessments:generate:get" });
   }
