@@ -16,6 +16,16 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(HERE, "../../..");
 export const MATRIX_PATH = "docs/testing/SECTION-TEST-MATRIX.md";
 const MIN_REASON = 12;
+const STRESS_RUNNER = "scripts/test-programme/stress.mjs";
+
+/**
+ * Allow-list of what a matrix cell may cite as its test: a test file, or (stress cells only)
+ * the stress runner. Existence alone is not evidence: package.json exists too.
+ */
+function isTestEvidence(type, p) {
+  if (/(^|\/)[^/]+\.(test|spec)\.[cm]?[jt]sx?$/.test(p)) return true;
+  return type === "stress" && p === STRESS_RUNNER;
+}
 
 function block(text, name) {
   const m = text.match(new RegExp(`<!-- ${name}:start -->([\\s\\S]*?)<!-- ${name}:end -->`));
@@ -68,7 +78,10 @@ export function checkMatrix(text, { exists = (p) => existsSync(path.join(REPO_RO
         problems.push(`${s.id} / ${type}: names no test file and is not N/A ("${cell.slice(0, 60)}")`);
         return;
       }
-      for (const p of paths) if (!exists(p)) problems.push(`${s.id} / ${type}: ${p} does not exist`);
+      for (const p of paths) {
+        if (!isTestEvidence(type, p)) problems.push(`${s.id} / ${type}: ${p} is not a test file (*.test.* or *.spec.*${type === "stress" ? `, or ${STRESS_RUNNER}` : ""})`);
+        else if (!exists(p)) problems.push(`${s.id} / ${type}: ${p} does not exist`);
+      }
     });
   }
   for (const id of seen.keys()) if (!SECTIONS.some((s) => s.id === id)) problems.push(`matrix row ${id} is not a known section`);
@@ -91,6 +104,10 @@ export function checkMatrix(text, { exists = (p) => existsSync(path.join(REPO_RO
       problems.push(`results row for ${id} (${cells[1]}): run ${run} != passed ${passed} + failed ${failed} + skipped ${skipped}`);
       continue;
     }
+    if (run === 0) {
+      problems.push(`results row for ${id} (${cells[1]}) records no test run; a row of zeros is not evidence`);
+      continue;
+    }
     withNumbers.add(id);
   }
   for (const s of SECTIONS) if (!withNumbers.has(s.id)) problems.push(`section ${s.id} has no results row with numbers`);
@@ -100,7 +117,11 @@ export function checkMatrix(text, { exists = (p) => existsSync(path.join(REPO_RO
 export function selfTest() {
   const ids = SECTIONS.map((s) => s.id);
   const okCell = "`real/test.spec.ts`";
-  const exists = (p) => p === "real/test.spec.ts";
+  // package.json and the stress runner "exist" here, so a refusal of them can only come from the allow-list.
+  const exists = (p) => p === "real/test.spec.ts" || p === "package.json" || p === STRESS_RUNNER;
+  const capIdx = TEST_TYPES.indexOf("capability");
+  const stressIdx = TEST_TYPES.indexOf("stress");
+  const withCell = (idx, cell) => [mrow(ids[0], TEST_TYPES.map((_, i) => (i === idx ? cell : okCell))), ...full().slice(1)];
   const head = "| Section | " + TEST_TYPES.join(" | ") + " |\n|---|" + TEST_TYPES.map(() => "---").join("|") + "|\n";
   const mrow = (id, cells) => `| \`${id}\` name | ${cells.join(" | ")} |`;
   const rhead = "| Section | Type | Run | Passed | Failed | Skipped | Source |\n|---|---|---|---|---|---|---|\n";
@@ -134,6 +155,10 @@ export function selfTest() {
     },
     { name: "missing results row", text: build({ matrixRows: full(), resultRows: allResults().slice(1) }), want: 1 },
     { name: "results that do not add up", text: build({ matrixRows: full(), resultRows: [rrow(ids[0], [5, 2, 1, 0]), ...allResults().slice(1)] }), want: 1 },
+    { name: "results row of zeros", text: build({ matrixRows: full(), resultRows: [rrow(ids[0], [0, 0, 0, 0]), ...allResults().slice(1)] }), want: 1 },
+    { name: "an existing non-test file cited as a test", text: build({ matrixRows: withCell(capIdx, "`package.json`"), resultRows: allResults() }), want: 1 },
+    { name: "stress runner cited outside a stress cell", text: build({ matrixRows: withCell(capIdx, `\`${STRESS_RUNNER}\``), resultRows: allResults() }), want: 1 },
+    { name: "stress runner in a stress cell passes", text: build({ matrixRows: withCell(stressIdx, `\`${STRESS_RUNNER}\` (job list)`), resultRows: allResults() }), want: 0 },
     {
       name: "N/A with a reason passes",
       text: build({ matrixRows: [mrow(ids[0], ["N/A: this section has no endpoints of its own to load", ...TEST_TYPES.slice(1).map(() => okCell)]), ...full().slice(1)], resultRows: allResults() }),

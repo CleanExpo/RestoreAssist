@@ -11,6 +11,13 @@ import { assertLocalTarget } from "./stress.mjs";
  */
 export function startFaultProxy({ target, match, delayMs = 0, status = 0, port = 0 }) {
   const origin = new URL(assertLocalTarget(target));
+  // A planted fault that plants nothing makes a "watch it fail" run pass, so refuse it.
+  const bad = [];
+  if (!(match instanceof RegExp)) bad.push("match must be a RegExp");
+  if (!Number.isInteger(delayMs) || delayMs < 0) bad.push(`delay ${delayMs} ms (a whole number >= 0)`);
+  if (!Number.isInteger(status) || (status !== 0 && (status < 100 || status > 599))) bad.push(`status ${status} (0, or 100 to 599)`);
+  if (bad.length === 0 && delayMs === 0 && status === 0) bad.push("neither a delay nor a status is planted");
+  if (bad.length) return Promise.reject(new Error(`fault proxy: refusing a fault that plants nothing: ${bad.join("; ")}`));
   const server = http.createServer((req, res) => {
     const planted = match.test(req.url || "");
     const forward = () => {
@@ -27,7 +34,7 @@ export function startFaultProxy({ target, match, delayMs = 0, status = 0, port =
         },
       );
       upstream.on("error", () => {
-        res.writeHead(502);
+        if (!res.headersSent) res.writeHead(502);
         res.end();
       });
       req.pipe(upstream);

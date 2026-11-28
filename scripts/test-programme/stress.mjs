@@ -21,7 +21,7 @@
 import { writeFileSync } from "node:fs";
 import { SECTIONS, byPriority } from "./sections.mjs";
 import { startFaultProxy } from "./lib/fault-proxy.mjs";
-import { assertLocalTarget, fillPath, localFetch, runScenario } from "./lib/stress.mjs";
+import { assertLocalTarget, fillPath, localFetch, runScenario, validateLoad } from "./lib/stress.mjs";
 
 function parse(argv) {
   const o = { base: "", sections: "", concurrency: 10, duration: 20, p95Ms: 1500, maxErrorRate: 0.01, out: "", plantDelayMs: 0, plantStatus: 0, plantMatch: "" };
@@ -72,6 +72,8 @@ async function seedInspection(origin, cookie) {
 async function main(argv) {
   const o = parse(argv);
   const appOrigin = assertLocalTarget(o.base);
+  // Refuse bad numbers before the proxy starts, before sign-in, before any request.
+  validateLoad({ concurrency: o.concurrency, durationMs: o.duration * 1000, thresholds: { p95Ms: o.p95Ms, maxErrorRate: o.maxErrorRate } });
   const wanted = o.sections ? new Set(o.sections.split(",")) : null;
   const sections = byPriority().filter((s) => !wanted || wanted.has(s.id));
   if (wanted) for (const id of wanted) if (!SECTIONS.some((s) => s.id === id)) throw new Error(`unknown section ${id}`);

@@ -33,11 +33,34 @@ export function assertLocalTarget(base) {
 
 /**
  * The one way the stress runner sends a request: setup calls and timed calls alike. It checks
- * the origin again and never follows a redirect, so a local server cannot bounce a request on
- * to another host. A redirect comes back as its own 3xx answer.
+ * the FINAL URL, not its parts: the path must start with a single "/", and the URL actually
+ * handed to fetch must have the checked local origin (so "@evil.example/x" or "//evil.example"
+ * cannot change the host). It never follows a redirect, so a local server cannot bounce a
+ * request on to another host; a redirect comes back as its own 3xx answer.
  */
 export function localFetch(origin, path, init = {}) {
-  return fetch(assertLocalTarget(origin) + path, { ...init, redirect: "manual" });
+  const local = assertLocalTarget(origin);
+  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) {
+    throw new Error(`stress: request path ${JSON.stringify(path)} must start with a single "/"`);
+  }
+  const url = new URL(local + path);
+  if (url.origin !== local) throw new Error(`stress: request ${url.href} would leave ${local}; refused`);
+  return fetch(url, { ...init, redirect: "manual" });
+}
+
+/**
+ * Refuses a load or threshold that cannot judge anything: NaN, infinite, negative or out of
+ * range. A comparison with NaN is always false, so an unchecked NaN threshold passes every run.
+ */
+export function validateLoad({ concurrency, durationMs, thresholds, timeoutMs = 15_000 }) {
+  const bad = [];
+  if (!Number.isInteger(concurrency) || concurrency < 1) bad.push(`concurrency ${concurrency} (a whole number >= 1)`);
+  if (!Number.isFinite(durationMs) || durationMs <= 0) bad.push(`duration ${durationMs} ms (> 0)`);
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) bad.push(`timeout ${timeoutMs} ms (> 0)`);
+  if (!Number.isFinite(thresholds?.p95Ms) || thresholds.p95Ms <= 0) bad.push(`p95 threshold ${thresholds?.p95Ms} ms (> 0)`);
+  const rate = thresholds?.maxErrorRate;
+  if (!Number.isFinite(rate) || rate < 0 || rate > 1) bad.push(`max error rate ${rate} (0 to 1)`);
+  if (bad.length) throw new Error(`stress: refusing an invalid load or threshold: ${bad.join("; ")}`);
 }
 
 export function percentile(sorted, p) {
@@ -71,9 +94,12 @@ async function timedRequest(origin, endpoint, headers, timeoutMs) {
  */
 export async function runScenario({ origin, endpoints, concurrency, durationMs, thresholds, timeoutMs = 15_000 }) {
   if (!endpoints.length) throw new Error("stress: scenario has no endpoints");
+  validateLoad({ concurrency, durationMs, thresholds, timeoutMs });
   const served = new Map(endpoints.map((e) => [e.url, 0])); // non-429 answers, warm-up included
+  const expected = new Map(endpoints.map((e) => [e.url, 0])); // answers in the endpoint's expect list
   const count = (e, status) => {
     if (status !== 429) served.set(e.url, served.get(e.url) + 1);
+    if (e.expect.includes(status)) expected.set(e.url, expected.get(e.url) + 1);
   };
   for (const e of endpoints) count(e, (await timedRequest(origin, e, e.headers ?? {}, timeoutMs)).status); // warm-up, not timed
   const samples = [];
@@ -103,6 +129,10 @@ export async function runScenario({ origin, endpoints, concurrency, durationMs, 
   const p95 = percentile(sorted, 95);
   const failures = [];
   if (samples.length === 0) failures.push("no requests completed");
+  // A pass needs evidence: every endpoint must give at least one answer it is expected to give.
+  // Without this, an endpoint that answers only 429 (declared limiter) scores 0 wrong and passes.
+  for (const e of endpoints)
+    if (expected.get(e.url) === 0) failures.push(`${e.url} never gave an expected answer (${e.expect.join("/")})`);
   if (p95 !== null && p95 > thresholds.p95Ms) failures.push(`p95 ${Math.round(p95)} ms > ${thresholds.p95Ms} ms`);
   const limiters = endpoints
     .filter((e) => e.rateLimit !== undefined)

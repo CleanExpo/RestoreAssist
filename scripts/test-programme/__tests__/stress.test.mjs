@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { startFaultProxy } from "../lib/fault-proxy.mjs";
-import { assertLocalTarget, fillPath, localFetch, percentile, runScenario } from "../lib/stress.mjs";
+import { assertLocalTarget, fillPath, localFetch, percentile, runScenario, validateLoad } from "../lib/stress.mjs";
 
 function server(handler) {
   return new Promise((resolve) => {
@@ -126,8 +126,100 @@ test("production and non-local targets are refused", () => {
 });
 
 test("localFetch refuses a non-local origin before sending anything", () => {
-  assert.throws(() => localFetch("https://restoreassist.app", "/api/health"), /production/);
-  assert.throws(() => localFetch("http://localhost@evil.example", "/"), /non-local/);
+  // A stub, so even a broken localFetch (a mutant) sends nothing off this machine.
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (url) => {
+    sent.push(String(url));
+    return Promise.resolve(new Response("stub"));
+  };
+  try {
+    assert.throws(() => localFetch("https://restoreassist.app", "/api/health"), /production/);
+    assert.throws(() => localFetch("http://localhost@evil.example", "/"), /non-local/);
+    assert.deepEqual(sent, []);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("localFetch refuses a path that would change the host, before sending anything", () => {
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (url) => {
+    sent.push(String(url));
+    return Promise.resolve(new Response("stub"));
+  };
+  try {
+    // Codex discovery repro: "http://127.0.0.1:3100" + "@evil.example/path" parses with host evil.example.
+    assert.throws(() => localFetch("http://127.0.0.1:3100", "@evil.example/path"), /single "\/"/);
+    assert.throws(() => localFetch("http://127.0.0.1:3100", "//evil.example/path"), /single "\/"/);
+    assert.throws(() => localFetch("http://127.0.0.1:3100", ".evil.example/path"), /single "\/"/);
+    assert.throws(() => localFetch("http://127.0.0.1:3100", ""), /single "\/"/);
+    assert.deepEqual(sent, [], "nothing may be sent for a refused path");
+    localFetch("http://127.0.0.1:3100", "/api/health");
+    assert.deepEqual(sent, ["http://127.0.0.1:3100/api/health"], "a plain path is sent to the local origin (control)");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a NaN, infinite or out-of-range load or threshold is refused before any request", async () => {
+  // Codex discovery repro: maxErrorRate NaN let 257/257 wrong answers pass, because x > NaN is false.
+  const s = await server((_req, res) => {
+    res.writeHead(500);
+    res.end();
+  });
+  const ep = [{ url: "/a", expect: [200] }];
+  try {
+    for (const bad of [
+      { thresholds: { p95Ms: 500, maxErrorRate: NaN } },
+      { thresholds: { p95Ms: NaN, maxErrorRate: 0.01 } },
+      { thresholds: { p95Ms: 500, maxErrorRate: 1.5 } },
+      { thresholds: { p95Ms: Infinity, maxErrorRate: 0.01 } },
+      { concurrency: 0 },
+      { durationMs: NaN },
+    ]) {
+      await assert.rejects(runScenario({ origin: s.origin, endpoints: ep, concurrency: 2, durationMs: 200, thresholds, ...bad }), /invalid load or threshold/, JSON.stringify(bad));
+    }
+    assert.throws(() => validateLoad({ concurrency: 10, durationMs: 20_000, thresholds: { p95Ms: 1500, maxErrorRate: NaN } }), /max error rate/);
+    assert.doesNotThrow(() => validateLoad({ concurrency: 10, durationMs: 20_000, thresholds: { p95Ms: 1500, maxErrorRate: 0.01 } }));
+  } finally {
+    await s.close();
+  }
+});
+
+test("planted: a declared limiter that answers only 429 fails (no expected answer at all)", async () => {
+  // Codex discovery repro: every answer 429 scored 0 wrong, 145 throttled, pass true.
+  const s = await server((_req, res) => {
+    res.writeHead(429);
+    res.end();
+  });
+  try {
+    const r = await runScenario({ origin: s.origin, endpoints: [{ url: "/limited", expect: [200], rateLimit: { max: 5, windowS: 60 } }], concurrency: 1, durationMs: 200, thresholds });
+    assert.equal(r.pass, false, "an endpoint that never answers 200 cannot pass");
+    assert.match(r.failures.join(";"), /never gave an expected answer/);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a fault proxy that would plant nothing is refused", async () => {
+  // If a broken proxy starts anyway, close it, so the failure is reported instead of the
+  // open server keeping the test process alive.
+  const refused = async (opts, why) => {
+    let started = null;
+    try {
+      started = await startFaultProxy({ target: "http://127.0.0.1:1", match: /x/, ...opts });
+    } catch (err) {
+      assert.match(err.message, why);
+      return;
+    }
+    await started.close();
+    assert.fail(`proxy started for ${JSON.stringify(opts)}; it must refuse a fault that plants nothing`);
+  };
+  await refused({ delayMs: NaN }, /plants nothing/);
+  await refused({}, /neither a delay nor a status/);
+  await refused({ status: 42 }, /plants nothing/);
 });
 
 test("localFetch never follows a redirect, so a local server cannot bounce a request elsewhere", async () => {
@@ -158,7 +250,8 @@ test("every request the stress tool sends goes through localFetch (no other raw 
   const raw = [];
   for (const f of files) {
     readFileSync(f, "utf8").split("\n").forEach((line, i) => {
-      if (/\bfetch\(/.test(line) && !/localFetch\(/.test(line) && !/^\s*return fetch\(assertLocalTarget\(origin\) \+ path/.test(line)) raw.push(`${path.basename(f)}:${i + 1}`);
+      const theOneInsideLocalFetch = f.endsWith(path.join("lib", "stress.mjs")) && /^\s*return fetch\(url, \{ \.\.\.init, redirect: "manual" \}\);$/.test(line);
+      if (/\bfetch\(/.test(line) && !/localFetch\(/.test(line) && !theOneInsideLocalFetch) raw.push(`${path.basename(f)}:${i + 1}`);
     });
   }
   assert.deepEqual(raw, [], "a raw fetch() bypasses the local-target check and the no-redirect rule");
