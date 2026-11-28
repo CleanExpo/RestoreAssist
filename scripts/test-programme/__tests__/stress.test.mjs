@@ -65,6 +65,24 @@ test("planted erroring server fails the wrong-answer threshold", async () => {
   }
 });
 
+test("a request that times out counts as a wrong answer, not as a slow pass", async () => {
+  const held = [];
+  const s = await server((_req, res) => held.push(res)); // never answers
+  try {
+    const r = await runScenario({ origin: s.origin, endpoints: [{ url: "/a", expect: [200] }], concurrency: 2, durationMs: 400, thresholds: { p95Ms: 60_000, maxErrorRate: 0.01 }, timeoutMs: 150 });
+    assert.equal(r.pass, false);
+    assert.ok(r.wrong > 0, `timed-out requests were not counted wrong: ${JSON.stringify(r.statusCounts)}`);
+    assert.match(r.failures.join(";"), /wrong answers/);
+  } finally {
+    for (const res of held) res.destroy();
+    await s.close();
+  }
+});
+
+test("a scenario with no endpoints is refused, not reported as a pass", async () => {
+  await assert.rejects(runScenario({ origin: "http://127.0.0.1:1", endpoints: [], concurrency: 1, durationMs: 10, thresholds }), /no endpoints/);
+});
+
 test("an unexpected status counts as a wrong answer even when fast", async () => {
   const s = await server((_req, res) => {
     res.writeHead(404);

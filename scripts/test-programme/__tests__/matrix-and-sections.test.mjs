@@ -51,6 +51,11 @@ test("known paths land in the expected section; unknown paths are tooling", () =
   for (const [p, want] of Object.entries(cases)) assert.equal(sectionOf(p), want, p);
 });
 
+test("a file that is not a vitest JSON report is refused, not counted as zero tests", () => {
+  assert.throws(() => mergeReports([{ numTotalTests: 3 }], "/repo"), /not a vitest JSON report/);
+  assert.throws(() => mergeReports([null], "/repo"), /not a vitest JSON report/);
+});
+
 test("a re-run replaces the earlier result for the same file, and every test is counted once", () => {
   const root = "/repo";
   const first = {
