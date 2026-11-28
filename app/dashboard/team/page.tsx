@@ -99,8 +99,8 @@ import {
 } from "@/components/ui/dialog";
 import { formatInviteExpiry } from "./invite-expiry";
 import { SeatLimitPanel } from "./components/SeatLimitPanel";
-import { useServerIosShell } from "@/components/capacitor/ShellPlatformProvider";
-import { isCapacitorIOS } from "@/lib/capacitor";
+import { AddonOffer } from "@/components/addons/AddonOffer";
+import { TECHNICIAN_SEATS_SKU } from "@/lib/billing/technician-seats-addon";
 import {
   clearInviteDraft,
   readInviteDraft,
@@ -194,7 +194,6 @@ export default function TeamPage() {
   const searchParams = useSearchParams();
   const returningToInvite = searchParams?.get("invite") === "1";
   const checkoutCancelled = searchParams?.get("checkout") === "cancelled";
-  const iosShell = useServerIosShell();
   const [seatLimitHit, setSeatLimitHit] = useState(false);
   const [seatPaymentDue, setSeatPaymentDue] = useState(false);
   const [focusRequest, setFocusRequest] = useState(0);
@@ -639,12 +638,17 @@ export default function TeamPage() {
 
       {seatPaymentDue && (
         <SeatLimitPanel
-          audience={iosShell === true || isCapacitorIOS() ? "ios" : "owner"}
           headline="Your free trial seat has ended, and your technician can't work until it is paid for. Nothing has been deleted."
           onBeforeBuy={() => undefined}
           onSeatAdded={() => void load()}
         />
       )}
+
+      {/* RA-8667: the technician seat pack, offered where the team is managed.
+          The offer reads the server's verdict for the pack (AddonOffer). While
+          a seat panel is open (trial seat payment due, or the invite form hit
+          the seat limit) that panel offers the seat, so not both. */}
+      {!seatPaymentDue && !seatLimitHit && <AddonOffer sku={TECHNICIAN_SEATS_SKU} />}
 
       {/* Statistics Cards */}
       <div className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -917,13 +921,6 @@ export default function TeamPage() {
                   {seatLimitHit && (
                     <SeatLimitPanel
                       addingTechnician
-                      audience={
-                        iosShell === true || isCapacitorIOS()
-                          ? "ios"
-                          : isAdmin
-                            ? "owner"
-                            : "manager"
-                      }
                       onBeforeBuy={() => {
                         if (userId) saveInviteDraft(userId, inviteForm.getValues());
                       }}

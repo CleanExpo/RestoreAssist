@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,6 +28,26 @@ vi.mock("@/components/capacitor/ShellPlatformProvider", () => ({
 
 import TeamPage from "../page";
 import { readInviteDraft, saveInviteDraft } from "@/lib/team/invite-draft";
+import {
+  OWNER_VIEWER,
+  STAFF_VIEWER,
+  withServerVerdicts,
+} from "@/components/addons/__tests__/server-verdicts";
+import { ADDON_PRICE_TERMS, addonTermsLine } from "@/components/addons/AddonCardDeck";
+
+// RA-8667: the seat panel shows its offer from the server's verdict for the
+// technician seat pack, worked out by the real judge for each viewer.
+const SEAT_PACK = {
+  sku: "TECHNICIAN_SEATS",
+  name: "Field Technician Seat",
+  description: "One more field technician.",
+  amount: 11,
+  currency: "AUD",
+  interval: "month" as const,
+  perSeat: true,
+};
+const seatCatalog = (viewer: typeof OWNER_VIEWER) =>
+  withServerVerdicts({ addons: [SEAT_PACK], owned: [] as string[] }, viewer);
 
 const SEAT_402 = {
   ok: false,
@@ -54,6 +74,9 @@ function stubFetch(handlers: Record<string, Handler>) {
         return json(200, { members: [] });
       if (url === "/api/team/invites" && init?.method !== "POST")
         return json(200, { invites: [] });
+      // The server judges the owner as billing owner and a manager as staff.
+      if (url === "/api/addons/catalog" && !handlers[url])
+        return json(200, seatCatalog(state.role === "ADMIN" ? OWNER_VIEWER : STAFF_VIEWER));
       const key = init?.method === "POST" ? `POST ${url}` : url;
       return handlers[key]?.(url, init) ?? json(200, {});
     }),
@@ -87,12 +110,13 @@ describe("Team page at the seat limit", () => {
   it("keeps the entry and shows the price and a buy button to an owner", async () => {
     stubFetch({ "POST /api/team/invites": () => SEAT_402 });
     await openAndSend();
-    const panel = await screen.findByRole("region", { name: /technician seat/i });
+    const panel = await screen.findByRole("region", { name: "Technician seat needed" });
+    // RA-8667: the offer appears once the server's verdict has loaded.
+    expect(
+      await within(panel).findByRole("button", { name: /buy a seat/i }),
+    ).toBeInTheDocument();
     expect(panel).toHaveTextContent("$11");
     expect(panel).toHaveTextContent(/per month/i);
-    expect(
-      screen.getByRole("button", { name: /buy a seat/i }),
-    ).toBeInTheDocument();
     expect(screen.getByPlaceholderText("colleague@example.com")).toHaveValue(
       "tech@example.com",
     );
@@ -101,7 +125,7 @@ describe("Team page at the seat limit", () => {
   it("saves the draft on a 402", async () => {
     stubFetch({ "POST /api/team/invites": () => SEAT_402 });
     await openAndSend();
-    await screen.findByRole("region", { name: /technician seat/i });
+    await screen.findByRole("region", { name: "Technician seat needed" });
     expect(readInviteDraft("owner_1")).toEqual({
       email: "tech@example.com",
       role: "USER",
@@ -112,8 +136,8 @@ describe("Team page at the seat limit", () => {
     state.role = "MANAGER";
     stubFetch({ "POST /api/team/invites": () => SEAT_402 });
     await openAndSend();
-    const panel = await screen.findByRole("region", { name: /technician seat/i });
-    expect(panel).toHaveTextContent(/ask your business owner/i);
+    const panel = await screen.findByRole("region", { name: "Technician seat needed" });
+    expect(await within(panel).findByText(/ask your business owner/i)).toBeInTheDocument();
     expect(panel).not.toHaveTextContent("$");
     expect(screen.queryByRole("button", { name: /buy a seat/i })).toBeNull();
   });
@@ -122,9 +146,56 @@ describe("Team page at the seat limit", () => {
     state.iosShell = true;
     stubFetch({ "POST /api/team/invites": () => SEAT_402 });
     await openAndSend();
-    const panel = await screen.findByRole("region", { name: /technician seat/i });
+    const panel = await screen.findByRole("region", { name: "Technician seat needed" });
     expect(panel).not.toHaveTextContent("$");
     expect(screen.queryByRole("button", { name: /buy a seat/i })).toBeNull();
+  });
+
+  it("RA-8667: the owner reads the cancel-any-time terms next to the buy button", async () => {
+    stubFetch({ "POST /api/team/invites": () => SEAT_402 });
+    await openAndSend();
+    const panel = await screen.findByRole("region", { name: "Technician seat needed" });
+    await screen.findByRole("button", { name: /buy a seat/i });
+    expect(panel).toHaveTextContent(addonTermsLine("AUD"));
+    expect(panel).toHaveTextContent(ADDON_PRICE_TERMS);
+  });
+
+  it("RA-8667: the server's verdict, not the session role, decides who sees the buy button", async () => {
+    // The session says ADMIN, but the server judges this account staff (for
+    // example an admin who is not the business owner): no price, no button.
+    stubFetch({
+      "POST /api/team/invites": () => SEAT_402,
+      "/api/addons/catalog": () => json(200, seatCatalog(STAFF_VIEWER)),
+    });
+    await openAndSend();
+    const panel = await screen.findByRole("region", { name: "Technician seat needed" });
+    expect(await within(panel).findByText(/ask your business owner/i)).toBeInTheDocument();
+    expect(panel).not.toHaveTextContent("$");
+    expect(screen.queryByRole("button", { name: /buy a seat/i })).toBeNull();
+  });
+
+  it("RA-8667: with no verdict from the server the panel offers no button and names no owner", async () => {
+    const calls = stubFetch({
+      "POST /api/team/invites": () => SEAT_402,
+      "/api/addons/catalog": () => json(200, { addons: [SEAT_PACK], owned: [] }),
+    });
+    await openAndSend();
+    const panel = await screen.findByRole("region", { name: "Technician seat needed" });
+    await waitFor(() =>
+      expect(calls.some((c) => c.url === "/api/addons/catalog")).toBe(true),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(panel).not.toHaveTextContent("$");
+    expect(panel).not.toHaveTextContent(/ask your business owner/i);
+    expect(screen.queryByRole("button", { name: /buy a seat/i })).toBeNull();
+  });
+
+  it("RA-8667: in the iOS shell the panel loads no add-on catalogue", async () => {
+    state.iosShell = true;
+    const calls = stubFetch({ "POST /api/team/invites": () => SEAT_402 });
+    await openAndSend();
+    await screen.findByRole("region", { name: "Technician seat needed" });
+    expect(calls.some((c) => c.url === "/api/addons/catalog")).toBe(false);
   });
 
   it("detects the limit by status, not by words in the message", async () => {
@@ -134,7 +205,7 @@ describe("Team page at the seat limit", () => {
     });
     await openAndSend();
     expect(
-      await screen.findByRole("region", { name: /technician seat/i }),
+      await screen.findByRole("region", { name: "Technician seat needed" }),
     ).toBeInTheDocument();
   });
 
@@ -164,7 +235,7 @@ describe("Team page at the seat limit", () => {
   it("drops the key on a refusal, so a corrected email is not a 409", async () => {
     const calls = stubFetch({ "POST /api/team/invites": () => SEAT_402 });
     await openAndSend();
-    await screen.findByRole("region", { name: /technician seat/i });
+    await screen.findByRole("region", { name: "Technician seat needed" });
     fireEvent.change(screen.getByPlaceholderText("colleague@example.com"), {
       target: { value: "other@example.com" },
     });

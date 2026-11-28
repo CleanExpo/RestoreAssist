@@ -8,6 +8,10 @@ import {
 } from "@/lib/billing/checkout-return";
 import type { CheckoutReply } from "@/lib/billing/checkout-return";
 import { TECHNICIAN_SEATS_ADDON } from "@/lib/billing/technician-seats-addon";
+import { billingAudience } from "@/lib/billing/addon-access";
+import BillingGate from "@/components/capacitor/BillingGate";
+import { useAddonVerdict } from "@/components/addons/useAddonVerdict";
+import { ADDON_PRICE_TERMS, addonTermsLine } from "@/components/addons/AddonCardDeck";
 
 const NETWORK_MESSAGE = "Could not reach the server. Please try again.";
 
@@ -25,8 +29,6 @@ const PLAN_REQUEST = {
 };
 
 type Props = {
-  /** Owner on the web. A manager or the iOS shell sees no price and no purchase. */
-  audience: "owner" | "manager" | "ios";
   headline?: string;
   /** Buying to invite one more, not only to unlock the technician already here. */
   addingTechnician?: boolean;
@@ -36,13 +38,41 @@ type Props = {
   onSeatAdded: () => void;
 };
 
+/**
+ * RA-8667: who sees the seat offer comes from the server's verdict for the
+ * technician seat pack (addonAccess, through GET /api/addons/catalog), read
+ * with the shared billingAudience rule: the owner sees the price and the buy
+ * button, staff are told to ask the owner, and with no verdict neither shows.
+ * The page no longer picks an audience from the session role. In the iOS app
+ * only the headline shows, and nothing is loaded (BillingGate).
+ */
 export function SeatLimitPanel({
-  audience,
   headline = "All your technician seats are in use. Your entry is saved.",
+  ...offer
+}: Props) {
+  return (
+    <div
+      role="region"
+      aria-label="Technician seat needed"
+      className="mt-4 space-y-3 rounded-lg border border-neutral-300 bg-white p-4 text-sm text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-50"
+    >
+      <p>{headline}</p>
+      <BillingGate fallback={null}>
+        <SeatOffer {...offer} />
+      </BillingGate>
+    </div>
+  );
+}
+
+function SeatOffer({
   addingTechnician = false,
   onBeforeBuy,
   onSeatAdded,
-}: Props) {
+}: Omit<Props, "headline">) {
+  const verdict = useAddonVerdict(TECHNICIAN_SEATS_ADDON.sku);
+  const audience = verdict
+    ? billingAudience({ [TECHNICIAN_SEATS_ADDON.sku]: verdict })
+    : null;
   const [buying, setBuying] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [portal, setPortal] = useState<string | null>(null);
@@ -143,22 +173,19 @@ export function SeatLimitPanel({
   }
 
   return (
-    <div
-      role="region"
-      aria-label="Technician seat needed"
-      className="mt-4 space-y-3 rounded-lg border border-neutral-300 bg-white p-4 text-sm text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-50"
-    >
-      <p>{headline}</p>
-      {audience === "manager" && (
+    <>
+      {audience === "staff" && (
         <p>Ask your business owner to add a technician seat, then send this again.</p>
       )}
       {audience === "owner" && !blocked && (
         <>
           <p>
-            Add a seat for ${TECHNICIAN_SEATS_ADDON.amount} per month, GST
-            inclusive. If a technician is on your free trial seat, this replaces
-            it, so Stripe shows one seat for each technician.
+            Add a seat for ${TECHNICIAN_SEATS_ADDON.amount} per month (
+            {addonTermsLine(TECHNICIAN_SEATS_ADDON.currency)}). If a technician
+            is on your free trial seat, this replaces it, so Stripe shows one
+            seat for each technician.
           </p>
+          <p className="text-neutral-600 dark:text-neutral-300">{ADDON_PRICE_TERMS}</p>
           <Button type="button" onClick={buySeat} disabled={buying}>
             Buy a seat
           </Button>
@@ -170,6 +197,6 @@ export function SeatLimitPanel({
           Open the billing portal
         </a>
       )}
-    </div>
+    </>
   );
 }
