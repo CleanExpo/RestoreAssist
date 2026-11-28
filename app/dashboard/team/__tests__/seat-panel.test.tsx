@@ -27,6 +27,7 @@ vi.mock("@/components/capacitor/ShellPlatformProvider", () => ({
 }));
 
 import TeamPage from "../page";
+import { SeatLimitPanel } from "../components/SeatLimitPanel";
 import { readInviteDraft, saveInviteDraft } from "@/lib/team/invite-draft";
 import {
   OWNER_VIEWER,
@@ -598,5 +599,41 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
       expect(screen.getAllByRole("button", { name: /buy a seat/i })).toHaveLength(1),
     );
     expect(screen.queryByText(/add the seat from the invite form below/i)).toBeNull();
+  });
+
+  it("a failed catalogue load gives no control, no price and no owner line", async () => {
+    const calls = stubFetch({
+      "POST /api/team/invites": () => SEAT_402,
+      "/api/addons/catalog": () => json(500, { error: { message: "boom" } }),
+    });
+    await openAndSend();
+    const panel = await screen.findByRole("region", { name: "Technician seat needed" });
+    await waitFor(() =>
+      expect(calls.some((c) => c.url === "/api/addons/catalog")).toBe(true),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    expect(panel).not.toHaveTextContent("$");
+    expect(panel).not.toHaveTextContent(/ask your business owner/i);
+    expect(within(panel).queryByRole("button")).toBeNull();
+    expect(within(panel).queryByRole("link")).toBeNull();
+  });
+
+  it("a panel that does not sell says where the seat is sold and loads nothing", async () => {
+    const calls = stubFetch({});
+    render(
+      <SeatLimitPanel
+        headline="Headline here."
+        sells={false}
+        soldElsewhere="Sold over there."
+        onBeforeBuy={() => undefined}
+        onSeatAdded={() => undefined}
+      />,
+    );
+    const panel = screen.getByRole("region", { name: "Technician seat needed" });
+    expect(panel).toHaveTextContent("Headline here.");
+    expect(panel).toHaveTextContent("Sold over there.");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.some((c) => c.url === "/api/addons/catalog")).toBe(false);
+    expect(within(panel).queryByRole("button")).toBeNull();
   });
 });
