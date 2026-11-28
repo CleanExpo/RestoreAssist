@@ -12,8 +12,8 @@
  * reason instead of a guess.
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useSession } from "next-auth/react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { AccountScope, useScopedAccountId, useStillCurrent } from "./account-scope";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import {
@@ -23,7 +23,9 @@ import {
 import BillingGate from "@/components/capacitor/BillingGate";
 import {
   ADDON_LABEL_TEXT,
+  addonControl,
   billingAudience,
+  offerInContext,
   type AddonAccess,
   type AddonLabel,
   type BillingAudience,
@@ -112,6 +114,15 @@ export const PLAN_REQUIRED_MESSAGE =
  */
 export const ADDON_PRICE_TERMS =
   "Prices are GST inclusive. Each pack is a separate subscription you can cancel any time from Subscription settings.";
+
+/**
+ * RA-8667: the short terms line under every pack price, on a card, an offer
+ * on another screen, or the Team page seat panel. One home, so no screen
+ * drops "cancel any time".
+ */
+export function addonTermsLine(currency: string): string {
+  return `${currency}, GST inclusive, cancel any time`;
+}
 
 /**
  * Shown when the request may have reached the server but no answer came back
@@ -273,6 +284,14 @@ export interface AddonCardDeckProps {
    * says ask the owner. Otherwise no line shows.
    */
   intro?: Record<BillingAudience, ReactNode>;
+  /** RA-8667: draw only these packs (by SKU). Omitted: every pack. */
+  only?: readonly string[];
+  /**
+   * RA-8667: an offer on a screen outside the Add-Ons page. Each pack is drawn
+   * as a compact row, and only when its verdict passes offerInContext. While
+   * loading, on a load error, or with nothing to offer, nothing is drawn.
+   */
+  inContext?: boolean;
 }
 
 const LABEL_STYLE: Record<AddonLabel, string> = {
@@ -301,26 +320,26 @@ export function AddonCardDeck(props: AddonCardDeckProps) {
         </p>
       }
     >
-      <AddonCardDeckWithAccount {...props} />
+      {/* Everything the deck holds (catalogue access, notices, pending
+          purchases) belongs to one signed-in account: AccountScope gives a
+          different account a fresh deck that loads its own access. */}
+      <AccountScope>
+        <AddonCardDeckContent {...props} />
+      </AccountScope>
     </BillingGate>
   );
 }
 
-/**
- * Everything the deck holds (catalogue access, notices, pending purchases)
- * belongs to one signed-in account. Keying the content by account means a
- * different account signing in gets a fresh deck that loads its own access,
- * rather than one field at a time remembering to reset.
- */
-function AddonCardDeckWithAccount(props: AddonCardDeckProps) {
-  const accountId = useSession().data?.user?.id ?? null;
-  return <AddonCardDeckContent key={accountId ?? "no-account"} {...props} />;
-}
-
-function AddonCardDeckContent({ className, returnTo, intro }: AddonCardDeckProps) {
+function AddonCardDeckContent({
+  className,
+  returnTo,
+  intro,
+  only,
+  inContext = false,
+}: AddonCardDeckProps) {
   // Pending purchase keys are stored per account (see readPendingKey). No
   // purchase starts until the signed-in account is known.
-  const accountId = useSession().data?.user?.id ?? null;
+  const accountId = useScopedAccountId();
   const [addons, setAddons] = useState<CatalogAddon[]>([]);
   const [owned, setOwned] = useState<Set<string>>(new Set());
   const [seats, setSeats] = useState<CatalogResponse["technicianSeats"]>(null);
@@ -329,32 +348,30 @@ function AddonCardDeckContent({ className, returnTo, intro }: AddonCardDeckProps
   const [loadError, setLoadError] = useState(false);
   const [buying, setBuying] = useState<string | null>(null);
   const [notices, setNotices] = useState<Record<string, CardNotice>>({});
-  const mounted = useRef(true);
+  // False once this deck is gone (account changed or page left): late
+  // replies then change nothing (see account-scope.tsx).
+  const stillCurrent = useStillCurrent();
 
   const loadCatalog = useCallback(async (): Promise<void> => {
     const r = await fetch("/api/addons/catalog");
     if (!r.ok) throw new Error("catalog");
     const data = (await r.json()) as CatalogResponse;
-    if (!mounted.current) return;
+    if (!stillCurrent()) return;
     setAddons(data.addons ?? []);
     setOwned(new Set(data.owned ?? []));
     setSeats(data.technicianSeats ?? null);
     setAccess(data.access);
-  }, []);
+  }, [stillCurrent]);
 
   useEffect(() => {
-    mounted.current = true;
     loadCatalog()
       .catch(() => {
-        if (mounted.current) setLoadError(true);
+        if (stillCurrent()) setLoadError(true);
       })
       .finally(() => {
-        if (mounted.current) setLoading(false);
+        if (stillCurrent()) setLoading(false);
       });
-    return () => {
-      mounted.current = false;
-    };
-  }, [loadCatalog]);
+  }, [loadCatalog, stillCurrent]);
 
   function setNotice(sku: string, notice: CardNotice) {
     setNotices((prev) => ({ ...prev, [sku]: notice }));
@@ -408,6 +425,10 @@ function AddonCardDeckContent({ className, returnTo, intro }: AddonCardDeckProps
         unresolved: pending.unresolved,
         replayed: res.headers?.get?.("Idempotent-Replayed") === "true",
       });
+      // The key belongs to this account's slot, so a final answer clears it
+      // even if the deck is gone; nothing else happens for a deck that is gone.
+      if (final) clearPendingKeyIfOwner(slot, attempt);
+      if (!stillCurrent()) return;
       if (!final) {
         // Unknown outcome: keep the key, say so, and re-read the catalog so a
         // pack that did go through shows as Active.
@@ -416,7 +437,6 @@ function AddonCardDeckContent({ className, returnTo, intro }: AddonCardDeckProps
         setBuying(null);
         return;
       }
-      clearPendingKeyIfOwner(slot, attempt);
       switch (reply.kind) {
         case "redirect":
           window.location.href = reply.url;
@@ -456,11 +476,16 @@ function AddonCardDeckContent({ className, returnTo, intro }: AddonCardDeckProps
       // The request may have reached the server before the connection
       // dropped. Keep the key, say the result is unknown, and re-read the
       // catalog so a pack that did go through shows as Active.
+      if (!stillCurrent()) return;
       setNotice(sku, { text: PURCHASE_UNCONFIRMED_MESSAGE });
       loadCatalog().catch(() => {});
     }
     setBuying(null);
   }
+
+  // RA-8667: an offer on another screen adds nothing to that screen until it
+  // has a verdict to show: no skeleton, and no error line on an invoice.
+  if (inContext && (loading || loadError)) return null;
 
   if (loading) {
     return (
@@ -490,8 +515,130 @@ function AddonCardDeckContent({ className, returnTo, intro }: AddonCardDeckProps
     );
   }
 
+  // RA-8667: the packs this deck draws. On another screen a pack is drawn only
+  // when its own verdict passes offerInContext; the screen decides nothing.
+  const drawn = addons.filter((a) => {
+    if (only && !only.includes(a.sku)) return false;
+    if (!inContext) return true;
+    return offerInContext(cardAccess({ access }, a.sku, owned.has(a.sku)));
+  });
+
   // RA-8665: from the same card states the cards below are drawn from.
-  const audience = introAudience(addons, access, owned);
+  const audience = introAudience(drawn, access, owned);
+
+  /**
+   * The one control a card offers, picked by its verdict's action, and any
+   * notice from the last press. Shared by the playing card and the compact
+   * offer, so both always offer the same thing.
+   */
+  function renderControl(addon: CatalogAddon, cardState: AddonAccess) {
+    const notice = notices[addon.sku];
+    const busy = buying === addon.sku;
+    const control = addonControl(cardState);
+    return (
+      <>
+        {control === "manage" ? (
+          <div className="flex items-center justify-between gap-2">
+            <span className="rounded-md bg-success-subtle px-2.5 py-1 text-xs font-semibold text-success-subtle-foreground ring-1 ring-success/20">
+              Active
+            </span>
+            <Link
+              href={PLAN_PAGE_HREF}
+              className="text-sm font-medium text-brand-navy underline underline-offset-4 dark:text-slate-100"
+            >
+              Manage
+            </Link>
+          </div>
+        ) : control === "checkout" ? (
+          <button
+            type="button"
+            onClick={() => handleAdd(addon.sku)}
+            disabled={busy || !accountId}
+            className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-brand-navy px-4 text-sm font-medium text-white hover:bg-brand-navy-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bronze disabled:opacity-60"
+          >
+            {busy
+              ? "Please wait"
+              : cardState.action === "add_seat"
+                ? "Add a seat"
+                : "Add pack"}
+          </button>
+        ) : control === "choose_plan" ? (
+          <Link
+            href={PLAN_PAGE_HREF}
+            className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-brand-navy/20 px-4 text-sm font-medium text-brand-navy hover:bg-brand-navy/5 dark:text-slate-100"
+          >
+            Choose a plan
+          </Link>
+        ) : null}
+        {notice ? (
+          <p
+            role="status"
+            className="mt-2 text-xs leading-relaxed text-brand-navy dark:text-slate-100"
+          >
+            {notice.text}{" "}
+            {notice.link ? (
+              <Link
+                href={notice.link.href}
+                className="font-semibold underline underline-offset-4"
+              >
+                {notice.link.label}
+              </Link>
+            ) : null}
+          </p>
+        ) : null}
+      </>
+    );
+  }
+
+  if (inContext) {
+    if (drawn.length === 0) return null;
+    return (
+      <div className={cn("space-y-3", className)}>
+        {intro && audience ? (
+          <p className="text-sm text-muted-foreground">{intro[audience]}</p>
+        ) : null}
+        {drawn.map((addon) => {
+          const cardState = cardAccess({ access }, addon.sku, owned.has(addon.sku));
+          const seatUse = addon.perSeat ? seats : null;
+          return (
+            <section
+              key={addon.sku}
+              aria-label={`${addon.name} add-on`}
+              data-testid={`addon-offer-${addon.sku}`}
+              className="flex flex-col gap-3 rounded-xl border border-brand-navy/15 bg-white p-4 sm:flex-row sm:items-center dark:bg-slate-900"
+            >
+              {/* No drawn mark here: customer screens use no code-drawn
+                  graphics (AGENTS.md, Premium Visual rule 1). */}
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium text-muted-foreground">Add-on pack</p>
+                <h3 className="text-sm font-semibold text-brand-navy dark:text-slate-100">
+                  {addon.name}
+                </h3>
+                <p className="text-sm text-muted-foreground">{addon.description}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{cardState.reason}</p>
+              </div>
+              <div className="flex flex-col gap-1 sm:w-56 sm:items-end sm:text-right">
+                <p className="text-sm font-semibold tabular-nums text-brand-navy dark:text-slate-100">
+                  {formatPrice(addon)}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {addonTermsLine(addon.currency)}
+                </p>
+                {seatUse ? (
+                  <p className="text-xs font-medium text-brand-navy dark:text-slate-100">
+                    {seatUse.used} of {seatUse.purchased} seat
+                    {seatUse.purchased === 1 ? "" : "s"} in use
+                  </p>
+                ) : null}
+                <div className="mt-2 w-full">{renderControl(addon, cardState)}</div>
+              </div>
+            </section>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <>
       {intro && audience ? (
@@ -508,12 +655,10 @@ function AddonCardDeckContent({ className, returnTo, intro }: AddonCardDeckProps
         )}
         aria-label="Field Add-Ons"
       >
-        {addons.map((addon) => {
+        {drawn.map((addon) => {
           const isOwned = owned.has(addon.sku);
           const mark = cardMark(addon.sku, addon.name);
           const seatUse = addon.perSeat ? seats : null;
-          const notice = notices[addon.sku];
-          const busy = buying === addon.sku;
           const cardState = cardAccess({ access }, addon.sku, isOwned);
           return (
             <li key={addon.sku} data-testid={`addon-card-${addon.sku}`}>
@@ -560,7 +705,7 @@ function AddonCardDeckContent({ className, returnTo, intro }: AddonCardDeckProps
                     {formatPrice(addon)}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    {addon.currency}, GST inclusive, cancel any time
+                    {addonTermsLine(addon.currency)}
                   </p>
                   {seatUse ? (
                     <p className="mt-1 text-xs font-medium text-brand-navy dark:text-slate-100">
@@ -587,56 +732,7 @@ function AddonCardDeckContent({ className, returnTo, intro }: AddonCardDeckProps
                       </p>
                     ) : null}
                   </div>
-                  {cardState.action === "manage" ? (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="rounded-md bg-success-subtle px-2.5 py-1 text-xs font-semibold text-success-subtle-foreground ring-1 ring-success/20">
-                        Active
-                      </span>
-                      <Link
-                        href={PLAN_PAGE_HREF}
-                        className="text-sm font-medium text-brand-navy underline underline-offset-4 dark:text-slate-100"
-                      >
-                        Manage
-                      </Link>
-                    </div>
-                  ) : cardState.action === "buy" ||
-                    cardState.action === "add_seat" ? (
-                    <button
-                      type="button"
-                      onClick={() => handleAdd(addon.sku)}
-                      disabled={busy || !accountId}
-                      className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-brand-navy px-4 text-sm font-medium text-white hover:bg-brand-navy-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bronze disabled:opacity-60"
-                    >
-                      {busy
-                        ? "Please wait"
-                        : cardState.action === "add_seat"
-                          ? "Add a seat"
-                          : "Add pack"}
-                    </button>
-                  ) : cardState.action === "choose_plan" ? (
-                    <Link
-                      href={PLAN_PAGE_HREF}
-                      className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-brand-navy/20 px-4 text-sm font-medium text-brand-navy hover:bg-brand-navy/5 dark:text-slate-100"
-                    >
-                      Choose a plan
-                    </Link>
-                  ) : null}
-                  {notice ? (
-                    <p
-                      role="status"
-                      className="mt-2 text-xs leading-relaxed text-brand-navy dark:text-slate-100"
-                    >
-                      {notice.text}{" "}
-                      {notice.link ? (
-                        <Link
-                          href={notice.link.href}
-                          className="font-semibold underline underline-offset-4"
-                        >
-                          {notice.link.label}
-                        </Link>
-                      ) : null}
-                    </p>
-                  ) : null}
+                  {renderControl(addon, cardState)}
                 </div>
               </article>
             </li>

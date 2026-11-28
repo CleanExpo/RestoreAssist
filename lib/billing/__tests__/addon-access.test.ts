@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
+  addonControl,
+  offerInContext,
   addonAccess,
   billingAudience,
   billingStanding,
@@ -410,5 +412,56 @@ describe("addonFeatureLive", () => {
   it("every other pack is live", () => {
     expect(addonFeatureLive("VOICE")).toBe(true);
     expect(addonFeatureLive("TECHNICIAN_SEATS")).toBe(true);
+  });
+});
+
+describe("RA-8667: offerInContext reads only the judge's verdict", () => {
+  const staff = owner({ isBillingOwner: false, role: "USER", canOpenBillingPages: false });
+  const verdict = (
+    perSeat: boolean,
+    holding: "none" | "complimentary" | "paid" | "included",
+    viewer: AddonViewer,
+    over: { featureLive?: boolean } = {},
+  ) => addonAccess({ perSeat, holding, viewer, now: NOW, ...over });
+
+  it.each([
+    ["owner, pack not held, active plan: buy", verdict(false, "none", owner()), true],
+    ["owner, no plan: choose a plan", verdict(false, "none", owner({ subscriptionStatus: null })), true],
+    ["staff, pack not held: who to ask", verdict(false, "none", staff), true],
+    ["owner, seat pack held: add a seat", verdict(true, "paid", owner()), true],
+    ["owner, pack held and paid: manage", verdict(false, "paid", owner()), false],
+    ["staff, pack held: nothing to ask for", verdict(false, "paid", staff), false],
+    ["pack included", verdict(false, "included", owner()), false],
+    ["pack free in the Founding Trial", verdict(false, "complimentary", owner()), false],
+    ["feature switched off", verdict(false, "none", owner(), { featureLive: false }), false],
+    ["no workspace", verdict(false, "none", owner({ hasWorkspace: { pack: false, seat: false } })), false],
+    ["account in no business", verdict(false, "none", owner({ inOrganisation: false, role: "USER", canOpenBillingPages: false })), false],
+  ])("%s", (_name, access, shown) => {
+    expect(offerInContext(access)).toBe(shown);
+  });
+
+  it("a card with no verdict is never offered, whatever its action says", () => {
+    expect(offerInContext({ label: "unknown", holding: "none", action: "buy" })).toBe(false);
+    expect(offerInContext({ label: "unknown", holding: "paid", action: "add_seat" })).toBe(false);
+  });
+});
+
+describe("RA-8667: addonControl is the one reading of a verdict into a control", () => {
+  const TABLE = [
+    ["buy", "checkout"],
+    ["add_seat", "checkout"],
+    ["choose_plan", "choose_plan"],
+    ["manage", "manage"],
+    ["ask_owner", null],
+    ["none", null],
+  ] as const;
+  for (const [action, control] of TABLE) {
+    it(`${action} gives ${String(control)}`, () => {
+      expect(addonControl({ action })).toBe(control);
+    });
+  }
+  it("no verdict gives no control", () => {
+    expect(addonControl(null)).toBeNull();
+    expect(addonControl(undefined)).toBeNull();
   });
 });
