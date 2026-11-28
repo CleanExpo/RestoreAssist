@@ -136,6 +136,61 @@ export function billingAudience(
   return null;
 }
 
+/**
+ * RA-8667: whether a screen outside the Add-Ons page (an invoice, the Team
+ * page, the floor plan panel) shows a pack's offer. It reads the card's
+ * verdict and nothing else, so an offer there can only carry a control the
+ * verdict already gives:
+ *   - add_seat: the business has seats and may add one more, so offer it.
+ *   - otherwise only a pack the business does not hold is offered: the owner
+ *     gets buy or choose_plan, staff get ask_owner (who to ask).
+ * A pack it holds (manage, included, complimentary), a pack nobody here can
+ * act on (none), and a card with no verdict show no offer outside the Add-Ons
+ * page, which keeps the full list with every reason.
+ */
+const IN_CONTEXT_ACTIONS: ReadonlySet<string> = new Set<AddonAction>([
+  "buy",
+  "choose_plan",
+  "ask_owner",
+]);
+
+export function offerInContext(
+  access: Pick<AddonAccess, "action" | "holding" | "label">,
+): boolean {
+  if (access.label === "unknown") return false;
+  if (access.action === "add_seat") return true;
+  return access.holding === "none" && IN_CONTEXT_ACTIONS.has(access.action);
+}
+
+/**
+ * RA-8667: the one place that turns a verdict into a control. Every screen
+ * that draws an add-on control (the card deck, the Team page seat panel)
+ * calls this and draws what it returns, so no screen can pick a control from
+ * anything else, such as who is looking:
+ *   - checkout: buy or add_seat. Only these may start an add-on checkout.
+ *   - choose_plan: a link to choose a plan; the pack starts once it is active.
+ *   - manage: a link to manage what the business already has.
+ *   - null: no control (ask_owner, none, or no verdict).
+ * billingAudience decides words (who reads the intro), never the control.
+ */
+export type AddonControl = "checkout" | "choose_plan" | "manage";
+
+export function addonControl(
+  access: Pick<AddonAccess, "action"> | null | undefined,
+): AddonControl | null {
+  switch (access?.action) {
+    case "buy":
+    case "add_seat":
+      return "checkout";
+    case "choose_plan":
+      return "choose_plan";
+    case "manage":
+      return "manage";
+    default:
+      return null;
+  }
+}
+
 export interface AddonAccess {
   label: AddonLabel;
   holding: AddonHolding;

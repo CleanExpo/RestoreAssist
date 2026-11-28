@@ -74,6 +74,10 @@ test and the three-persona walkthrough, and `next dev` on port 3200 for the Play
 specs, both on a disposable local database with no Stripe, Cloudinary, email or AI keys.
 These are local results. They are not CI results.
 
+The app code measured was `main` at `60185ae16`. Pull requests 2726, 2732, 2733, 2734, 2735 and
+2736 reached `main` after that. They change the add-on, portal, billing and team screens, and
+these numbers have not been measured again on that code.
+
 How each row is counted:
 
 - **capability**: vitest test cases in the section's files (the sort rule is in `sections.mjs`).

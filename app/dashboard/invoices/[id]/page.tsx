@@ -38,6 +38,8 @@ import {
 } from "@/lib/client/parse-api-error";
 import { DetailLoadErrorPanel } from "@/components/dashboard/DetailLoadErrorPanel";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { AddonOffer } from "@/components/addons/AddonOffer";
+import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
 
 interface LineItem {
   id: string;
@@ -655,6 +657,11 @@ export default function InvoiceDetailPage({
           )}
         </div>
       </div>
+
+      {/* RA-8667: the Payments Collection pack, offered next to an invoice that
+          is out with the client. The offer reads the server's verdict for the
+          pack (AddonOffer) and shows nothing when there is nothing to offer. */}
+      {!draft && !cancelled && <AddonOffer sku={PAYMENTS_SKU} />}
 
       {/* Status Badge */}
       <div className="flex items-center gap-4 flex-wrap">
