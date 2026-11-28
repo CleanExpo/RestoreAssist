@@ -1,0 +1,9 @@
+# Workflows that are safe to start by hand on any branch (RA-8630).
+# Read by the PR release gate (~/.claude/skills/pr-release-gate/scripts/pr_release_gate.py,
+# dispatch_hint), which names them when a head has no GitHub Actions run. It starts nothing.
+# One workflow file name per line; `#` starts a comment.
+#
+# List only a workflow that deploys nothing, pushes no image, writes nothing to production,
+# calls no paid API and reads no secrets. pr-checks.yml owns "Unit Tests", the check declared
+# in .github/pr-release-gate-full-suite, so it is the one the gate needs before a PR opens.
+pr-checks.yml
