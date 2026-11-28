@@ -16,7 +16,7 @@ const { sessionRef } = vi.hoisted(() => ({
 vi.mock("next-auth/react", () => ({ useSession: () => sessionRef.current }));
 
 import { AddonOffer } from "../AddonOffer";
-import { addonTermsLine } from "../AddonCardDeck";
+import { addonTermsLine, cardMark } from "../AddonCardDeck";
 import { OWNER_VIEWER, STAFF_VIEWER, withServerVerdicts } from "./server-verdicts";
 import { ShellPlatformProvider } from "@/components/capacitor/ShellPlatformProvider";
 import { OWNER_ONLY_REASON } from "@/lib/billing/addon-access";
@@ -68,6 +68,14 @@ describe("AddonOffer", () => {
     expect(within(offer).getByRole("button", { name: /add pack/i })).toBeInTheDocument();
     expect(screen.queryByTestId("addon-offer-VOICE")).toBeNull();
     expect(screen.queryByTestId("addon-card-PAYMENTS")).toBeNull();
+  });
+
+  it("RA-8667: the compact offer draws no code-drawn mark (Premium Visual rule 1)", async () => {
+    serve(withServerVerdicts(catalog, OWNER_VIEWER));
+    render(<AddonOffer sku="PAYMENTS" />);
+    const offer = await screen.findByTestId("addon-offer-PAYMENTS");
+    expect(offer.textContent).not.toContain(cardMark("PAYMENTS", "Payments Collection"));
+    expect(offer.querySelector("[aria-hidden]")).toBeNull();
   });
 
   it("RA-8667: staff see who to ask and no control at all", async () => {

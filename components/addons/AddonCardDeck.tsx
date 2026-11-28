@@ -611,12 +611,8 @@ function AddonCardDeckContent({
               data-testid={`addon-offer-${addon.sku}`}
               className="flex flex-col gap-3 rounded-xl border border-brand-navy/15 bg-white p-4 sm:flex-row sm:items-center dark:bg-slate-900"
             >
-              <span
-                aria-hidden
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-navy text-lg leading-none text-white ring-2 ring-brand-gold/50"
-              >
-                {cardMark(addon.sku, addon.name)}
-              </span>
+              {/* No drawn mark here: customer screens use no code-drawn
+                  graphics (AGENTS.md, Premium Visual rule 1). */}
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-medium text-muted-foreground">Add-on pack</p>
                 <h3 className="text-sm font-semibold text-brand-navy dark:text-slate-100">

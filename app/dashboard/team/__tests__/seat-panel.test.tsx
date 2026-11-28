@@ -4,6 +4,7 @@ import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  userId: "owner_1",
   role: "ADMIN",
   iosShell: false as boolean | null,
   params: new URLSearchParams(),
@@ -11,7 +12,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("next-auth/react", () => ({
   useSession: () => ({
-    data: { user: { id: "owner_1", role: state.role } },
+    data: { user: { id: state.userId, role: state.role } },
     status: "authenticated",
   }),
 }));
@@ -500,6 +501,7 @@ describe("Team page returning to the invite", () => {
 // place at a time.
 describe("RA-8667: the seat panel draws the control the verdict gives", () => {
   beforeEach(() => {
+    state.userId = "owner_1";
     state.role = "ADMIN";
     state.iosShell = false;
     state.params = new URLSearchParams();
@@ -635,5 +637,81 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(calls.some((c) => c.url === "/api/addons/catalog")).toBe(false);
     expect(within(panel).queryByRole("button")).toBeNull();
+  });
+
+  it("in the iOS shell the non-selling panel shows its headline and no billing words", async () => {
+    state.iosShell = true;
+    const calls = stubFetch({
+      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true }),
+      "POST /api/team/invites": () => SEAT_402,
+    });
+    render(<TeamPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /invite member/i }));
+    const input = await screen.findByPlaceholderText("colleague@example.com");
+    fireEvent.change(input, { target: { value: "tech@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /send invitation/i }));
+    await waitFor(() =>
+      expect(screen.getAllByRole("region", { name: "Technician seat needed" })).toHaveLength(2),
+    );
+    expect(screen.getByText(/your free trial seat has ended/i)).toBeInTheDocument();
+    expect(screen.queryByText(/add the seat from the invite form below/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /buy a seat/i })).toBeNull();
+    expect(calls.some((c) => c.url === "/api/addons/catalog")).toBe(false);
+  });
+
+  describe("a verdict belongs to the account it was fetched for", () => {
+    type Deferred = { url: string; resolve: (body: unknown) => void };
+    function deferredCatalog() {
+      const pending: Deferred[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (input: string) =>
+            new Promise((resolve) => {
+              pending.push({ url: String(input), resolve: (body) => resolve(json(200, body)) });
+            }),
+        ),
+      );
+      return pending;
+    }
+    const panel = () => (
+      <SeatLimitPanel onBeforeBuy={() => undefined} onSeatAdded={() => undefined} />
+    );
+
+    it("a new signed-in account never sees the old account's Buy a seat", async () => {
+      const pending = deferredCatalog();
+      const view = render(panel());
+      await waitFor(() => expect(pending).toHaveLength(1));
+      pending[0].resolve(seatCatalog(OWNER_VIEWER));
+      expect(await screen.findByRole("button", { name: /buy a seat/i })).toBeInTheDocument();
+
+      state.userId = "staff_2";
+      state.role = "USER";
+      view.rerender(panel());
+      // Before the new account's reply: no control at all.
+      expect(screen.queryByRole("button", { name: /buy a seat/i })).toBeNull();
+      await waitFor(() => expect(pending).toHaveLength(2));
+      pending[1].resolve(seatCatalog(STAFF_VIEWER));
+      expect(await screen.findByText(/ask your business owner/i)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /buy a seat/i })).toBeNull();
+    });
+
+    it("a late reply for the previous account is dropped", async () => {
+      const pending = deferredCatalog();
+      const view = render(panel());
+      await waitFor(() => expect(pending).toHaveLength(1));
+
+      state.userId = "staff_2";
+      state.role = "USER";
+      view.rerender(panel());
+      await waitFor(() => expect(pending).toHaveLength(2));
+      // The owner's reply arrives after the switch: it must not be shown.
+      pending[0].resolve(seatCatalog(OWNER_VIEWER));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(screen.queryByRole("button", { name: /buy a seat/i })).toBeNull();
+      pending[1].resolve(seatCatalog(STAFF_VIEWER));
+      expect(await screen.findByText(/ask your business owner/i)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /buy a seat/i })).toBeNull();
+    });
   });
 });

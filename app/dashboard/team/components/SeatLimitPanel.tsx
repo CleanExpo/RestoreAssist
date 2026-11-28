@@ -74,13 +74,15 @@ export function SeatLimitPanel({
       className="mt-4 space-y-3 rounded-lg border border-neutral-300 bg-white p-4 text-sm text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-50"
     >
       <p>{headline}</p>
-      {sells ? (
-        <BillingGate fallback={null}>
+      {/* Everything but the headline is billing, so all of it sits in one
+          BillingGate: the iOS app shows the headline only. */}
+      <BillingGate fallback={null}>
+        {sells ? (
           <SeatOffer {...offer} />
-        </BillingGate>
-      ) : soldElsewhere ? (
-        <p>{soldElsewhere}</p>
-      ) : null}
+        ) : soldElsewhere ? (
+          <p>{soldElsewhere}</p>
+        ) : null}
+      </BillingGate>
     </div>
   );
 }
