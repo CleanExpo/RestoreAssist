@@ -33,7 +33,7 @@ vi.mock("@/lib/prisma", () => {
         findUnique: vi.fn(),
       },
       invoice: {
-        findUnique: vi.fn(),
+        findFirst: vi.fn(),
       },
     },
   };
@@ -65,6 +65,8 @@ const inspectionFixture = {
     organizationId: "org_1",
   },
   report: null,
+  // RA-8680: the job's invoice is found through its report link.
+  reportId: "rep_1",
 };
 
 const invoiceFixture = {
@@ -80,7 +82,7 @@ beforeEach(() => {
   (prisma.inspection.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue(
     inspectionFixture,
   );
-  (prisma.invoice.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue(
+  (prisma.invoice.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
     invoiceFixture,
   );
   // Re-prime the router mock since some tests override it with mockResolvedValueOnce.
@@ -96,7 +98,6 @@ describe("buildCloseSummary — subscription gate", () => {
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
-      invoiceId: "inv_1",
       userId: "u_1",
       orgId: "org_1",
     });
@@ -114,6 +115,7 @@ describe("buildCloseSummary — happy path", () => {
       subscriptionStatus: "TRIAL",
       trialEndsAt: new Date("2099-01-01"),
       organizationId: "org_1",
+      role: "ADMIN",
     });
     (prisma.user.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
       count: 1,
@@ -124,7 +126,6 @@ describe("buildCloseSummary — happy path", () => {
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
-      invoiceId: "inv_1",
       userId: "u_1",
       orgId: "org_1",
     });
@@ -144,6 +145,7 @@ describe("buildCloseSummary — zero credits", () => {
       subscriptionStatus: "TRIAL",
       trialEndsAt: new Date("2099-01-01"),
       organizationId: "org_1",
+      role: "ADMIN",
     });
     (prisma.user.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
       count: 0,
@@ -154,7 +156,6 @@ describe("buildCloseSummary — zero credits", () => {
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
-      invoiceId: "inv_1",
       userId: "u_1",
       orgId: "org_1",
     });
@@ -174,6 +175,7 @@ describe("buildCloseSummary — BYOK", () => {
       subscriptionStatus: "TRIAL",
       trialEndsAt: new Date("2099-01-01"),
       organizationId: "org_1",
+      role: "ADMIN",
     });
     (
       prisma.providerConnection.findFirst as ReturnType<typeof vi.fn>
@@ -181,7 +183,6 @@ describe("buildCloseSummary — BYOK", () => {
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
-      invoiceId: "inv_1",
       userId: "u_1",
       orgId: "org_1",
     });
@@ -201,6 +202,7 @@ describe("buildCloseSummary — IICRC citation guard", () => {
       subscriptionStatus: "TRIAL",
       trialEndsAt: new Date("2099-01-01"),
       organizationId: "org_1",
+      role: "ADMIN",
     });
     (prisma.user.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
       count: 1,
@@ -221,7 +223,6 @@ describe("buildCloseSummary — IICRC citation guard", () => {
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
-      invoiceId: "inv_1",
       userId: "u_1",
       orgId: "org_1",
     });
@@ -244,7 +245,6 @@ describe("buildCloseSummary — ended trial (RA-7893 review P1)", () => {
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
-      invoiceId: "inv_1",
       userId: "u_1",
       orgId: "org_1",
     });
@@ -293,7 +293,6 @@ describe("buildCloseSummary — technician who moved organisations (RA-7893 move
 
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
-      invoiceId: "inv_1",
       userId: "u_1",
       orgId: null,
     });
@@ -389,7 +388,6 @@ describe("buildCloseSummary — caller is not the creator (RA-7893 colleague)", 
     job("tech-b", "2026-06-01T00:00:00.000Z");
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
-      invoiceId: "inv_1",
       userId: "owner-b",
       orgId: null,
     });
@@ -401,7 +399,6 @@ describe("buildCloseSummary — caller is not the creator (RA-7893 colleague)", 
     job("tech-a", "2026-06-01T00:00:00.000Z");
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
-      invoiceId: "inv_1",
       userId: "owner-b",
       orgId: null,
     });
@@ -413,7 +410,6 @@ describe("buildCloseSummary — caller is not the creator (RA-7893 colleague)", 
     job("tech-b", "2026-07-02T00:00:00.000Z");
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
-      invoiceId: "inv_1",
       userId: "owner-b",
       orgId: null,
     });

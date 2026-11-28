@@ -22,6 +22,14 @@
  * prices are listed in MONEY_HELPERS, so a call to one is a money source. A
  * NEW priced helper is invisible until it is added there; the behaviour suites
  * (technician-no-money.test.ts files) are the proof for each route.
+ *
+ * RA-8680 (second finding of this kind): deriving the list was measured and
+ * does not work. "Any lib file that reads a money model and names a money
+ * field" flagged 150 extra handlers (about 140 through lib/auth/assert-tenancy)
+ * and still missed generateAssessment and buildPricingGrounding. So the rule
+ * for a priced helper is: gate the price WHERE IT IS READ. buildCloseSummary
+ * calls canSeeMoney itself before it reads the invoice, so no route that calls
+ * it can leak, listed here or not. This list stays as the second line.
  */
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
@@ -93,9 +101,10 @@ const MONEY_MODELS = [
  * CALLS one is a money source even though no money word is in its own text:
  * generateAssessment returns the priced estimate (lib/assessments/generate.ts);
  * buildPricingGrounding returns the business's rate card as prompt text
- * (lib/pricing/org-pricing.ts).
+ * (lib/pricing/org-pricing.ts); buildCloseSummary writes the job's invoice
+ * total into the close summary draft (lib/ai/lifecycle/on-close.ts, RA-8680).
  */
-const MONEY_HELPERS = ["generateAssessment", "buildPricingGrounding"];
+const MONEY_HELPERS = ["generateAssessment", "buildPricingGrounding", "buildCloseSummary"];
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const MONEY_FIELD_NAMES = [...MONEY_KEYS, ...MONEY_RELATIONS, ...MONEY_JSON_TEXT_KEYS, ...MONEY_JSON_OR_PROSE_KEYS]
@@ -207,6 +216,8 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/pricing-config/route.ts#PUT": "verifyTenantAdmin: the business owner only (ADMIN read from the database who owns the organisation)",
   "api/setup/pricing/route.ts#PATCH": "verifyTenantAdmin: the business owner only; answers the names of the updated fields",
   "dashboard/inspections/[id]/assessments/page.tsx#default": "selects id, assessmentType, generatedAt and modelUsed only; no estimate column is read",
+  // RA-8680: the helper is the gate. Proven in lib/ai/lifecycle/__tests__/on-close.ra8680.test.ts.
+  "api/inspections/[id]/close-summary/route.ts#POST": "buildCloseSummary calls canSeeMoney itself before it reads the invoice; a technician's draft carries no dollar figure",
 };
 
 /**
@@ -350,7 +361,7 @@ describe("RA-8494 static guard: every money handler is classified", () => {
     },
   );
 
-  it.each(["generateAssessment", "buildPricingGrounding"])(
+  it.each(["generateAssessment", "buildPricingGrounding", "buildCloseSummary"])(
     "planted: a route answering with %s() and no owner call is caught; an import alone is not",
     (helper) => {
       const planted = {

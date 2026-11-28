@@ -10,12 +10,16 @@
  */
 import { prisma } from "@/lib/prisma";
 import { routeAiRequest } from "@/lib/ai/model-router";
+import { canSeeMoney } from "@/lib/auth/redact-money";
+import { inspectionInvoiceQuery } from "@/lib/lifecycle/inspection-invoice";
 import { runLifecycleHook, type LifecycleHookResult } from "./_shared";
 
 export interface BuildCloseSummaryArgs {
   inspectionId: string;
-  /** Optional — close still works for inspections without an attached invoice (e.g. no-charge jobs). */
-  invoiceId?: string | null;
+  /**
+   * The caller. RA-8680: there is no invoice argument. The server finds the
+   * job's own invoice, and reads it only when this user may see prices.
+   */
   userId: string;
   orgId: string | null;
 }
@@ -35,6 +39,10 @@ interface BuildInput {
     signedAt: Date | null;
     claimType: string | null;
   };
+  /**
+   * The job's invoice total, or null when the job has no invoice or the caller
+   * may not see prices. Null means the draft carries no dollar figure at all.
+   */
   invoiceCents: { totalIncGST: number; gstAmount: number } | null;
 }
 
@@ -53,6 +61,7 @@ export async function buildCloseSummary(
       claimType: true,
       userId: true,
       createdAt: true,
+      reportId: true,
     },
   });
   if (!inspection) {
@@ -63,10 +72,17 @@ export async function buildCloseSummary(
     };
   }
 
+  // RA-8680: the price is gated here, where it is read, so no caller of this
+  // helper can forget the money rule. The invoice is the job's own (the same
+  // lookup the close gate uses); a caller who may not see prices triggers no
+  // invoice read at all.
   let invoiceCents: BuildInput["invoiceCents"] = null;
-  if (args.invoiceId) {
-    const inv = await prisma.invoice.findUnique({
-      where: { id: args.invoiceId },
+  if (
+    inspection.reportId &&
+    (await canSeeMoney({ user: { id: args.userId } }))
+  ) {
+    const inv = await prisma.invoice.findFirst({
+      ...inspectionInvoiceQuery(inspection.id, inspection.reportId),
       select: { totalIncGST: true, gstAmount: true },
     });
     if (inv) invoiceCents = inv;
@@ -98,9 +114,18 @@ export async function buildCloseSummary(
           byokApiKey: "",
         },
       );
-      const guarded = applyCitationGuard(ai.text, i.inspection.claimType);
+      const guarded = applyCitationGuard(
+        ai.text,
+        i.inspection.claimType,
+      ).trim();
+      // With no total to give, any dollar figure in the draft was invented by
+      // the model (or is not this caller's to see): use the plain template.
+      const text =
+        !i.invoiceCents && DOLLAR_FIGURE.test(guarded)
+          ? fallbackTemplate(i)
+          : guarded;
       return {
-        text: guarded.trim(),
+        text,
         inspectionNumber: i.inspection.inspectionNumber,
       };
     },
@@ -116,23 +141,27 @@ export async function buildCloseSummary(
 const SYSTEM_PROMPT = `You are RestoreAssist's close-summary assistant.
 Draft a concise, client-facing summary (max 200 words) for a completed water
 damage / restoration inspection in Australia. Be warm but professional.
-Cite IICRC S500:2021 §X.Y where relevant. Include: scope completed, total
-billed (including GST), warranty period. No internal jargon.`;
+Cite IICRC S500:2021 §X.Y where relevant. Include: scope completed, the total
+billed (including GST) when one is given, warranty period. Never state a
+dollar amount that is not given to you. No internal jargon.`;
+
+/** A dollar amount written in a draft ("$1,210", "AUD 1210"). */
+const DOLLAR_FIGURE = /\$\s*\d|\bAUD\s*\d/i;
 
 function buildPrompt(i: BuildInput): string {
   const signedAt = i.inspection.signedAt
     ? i.inspection.signedAt.toISOString().slice(0, 10)
     : "the inspection date";
   const total = i.invoiceCents
-    ? formatAud(i.invoiceCents.totalIncGST)
-    : "the agreed amount";
+    ? `Total billed (inc GST): ${formatAud(i.invoiceCents.totalIncGST)}`
+    : "Total billed: not available. Do not state any dollar amount.";
   const claim = (i.inspection.claimType ?? "restoration").toLowerCase();
   return [
     `Inspection number: ${i.inspection.inspectionNumber}`,
     `Property: ${i.inspection.propertyAddress}`,
     `Completed: ${signedAt}`,
     `Claim type: ${claim}`,
-    `Total billed (inc GST): ${total}`,
+    total,
     `Warranty: 90 days workmanship`,
     "",
     `Draft the close summary the customer will receive.`,
@@ -143,12 +172,14 @@ function fallbackTemplate(i: BuildInput): string {
   const signedAt = i.inspection.signedAt
     ? i.inspection.signedAt.toISOString().slice(0, 10)
     : "[completion date pending]";
-  const total = i.invoiceCents
-    ? formatAud(i.invoiceCents.totalIncGST)
-    : "[total pending]";
+  // No invoice total (or a caller who may not see it): leave the line out. A
+  // placeholder such as "[total pending]" could reach the customer unedited.
+  const totalLine = i.invoiceCents
+    ? [`Total billed (inc GST): ${formatAud(i.invoiceCents.totalIncGST)}.`]
+    : [];
   return [
     `Inspection ${i.inspection.inspectionNumber} at ${i.inspection.propertyAddress} was completed on ${signedAt}.`,
-    `Total billed (inc GST): ${total}.`,
+    ...totalLine,
     `Workmanship is covered by a 90-day warranty from the completion date.`,
     `This water damage restoration was carried out with reference to IICRC S500:2021 (Standard for Professional Water Damage Restoration).`,
     `Please review and edit this summary before sending to the customer.`,

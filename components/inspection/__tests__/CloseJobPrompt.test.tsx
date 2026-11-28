@@ -8,6 +8,8 @@ import {
   waitFor,
   cleanup,
 } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import CloseJobPrompt from "../CloseJobPrompt";
 
 const fetchMock = vi.fn();
@@ -16,7 +18,6 @@ global.fetch = fetchMock as unknown as typeof fetch;
 const baseProps = {
   inspectionId: "ins_1",
   inspectionNumber: "NIR-2026-05-0001",
-  invoiceId: "inv_1",
   completedAt: null,
   closeSummary: null,
   onClosed: vi.fn(),
@@ -106,6 +107,30 @@ describe("CloseJobPrompt — active state", () => {
       "/api/inspections/ins_1/close-summary",
       expect.objectContaining({ method: "POST" }),
     );
+    // RA-8680: the card sends no invoice ID. The server finds the job's own.
+    const sent = fetchMock.mock.calls[0][1] as { body: string };
+    expect(JSON.parse(sent.body)).toEqual({});
+  });
+
+  it("RA-8680: the card has no invoice prop, and the page passes none (test and wiring agree)", () => {
+    const root = path.resolve(__dirname, "../../..");
+    const card = readFileSync(
+      path.join(root, "components/inspection/CloseJobPrompt.tsx"),
+      "utf8",
+    );
+    const page = readFileSync(
+      path.join(root, "app/dashboard/inspections/[id]/page.tsx"),
+      "utf8",
+    );
+    expect(card).not.toMatch(/invoiceId/);
+    const usage = page.match(/<CloseJobPrompt\b[\s\S]*?\/>/);
+    // Positive control: the page really renders the card.
+    expect(usage).not.toBeNull();
+    expect(usage![0]).not.toMatch(/invoiceId/);
+    // Every prop the page passes is one this test's base props also pass.
+    const passed = [...usage![0].matchAll(/^\s*(\w+)=/gm)].map((m) => m[1]);
+    expect(passed.length).toBeGreaterThan(0);
+    for (const prop of passed) expect(Object.keys(baseProps)).toContain(prop);
   });
 
   it("Not yet dismiss hides the card without firing close", async () => {

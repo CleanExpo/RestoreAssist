@@ -36,7 +36,6 @@ import { apiErrorMessage } from "@/lib/api-error-message";
 interface Props {
   inspectionId: string;
   inspectionNumber: string;
-  invoiceId?: string | null;
   /** Once closed, the parent passes the timestamp so the card flips to its locked state. */
   completedAt?: string | null;
   /** Existing close summary if the inspection has already been closed (locked-state body text). */
@@ -59,7 +58,6 @@ interface DraftResponse {
 export default function CloseJobPrompt({
   inspectionId,
   inspectionNumber,
-  invoiceId,
   completedAt,
   closeSummary,
   summaryWithheld,
@@ -111,7 +109,6 @@ export default function CloseJobPrompt({
     <CloseJobPromptActive
       inspectionId={inspectionId}
       inspectionNumber={inspectionNumber}
-      invoiceId={invoiceId}
       onClosed={onClosed}
     />
   );
@@ -120,9 +117,8 @@ export default function CloseJobPrompt({
 function CloseJobPromptActive({
   inspectionId,
   inspectionNumber,
-  invoiceId,
   onClosed,
-}: Pick<Props, "inspectionId" | "inspectionNumber" | "invoiceId" | "onClosed">) {
+}: Pick<Props, "inspectionId" | "inspectionNumber" | "onClosed">) {
   const [draft, setDraft] = useState<string>("");
   const [loadingDraft, setLoadingDraft] = useState<boolean>(true);
   const [draftError, setDraftError] = useState<string | null>(null);
@@ -149,7 +145,8 @@ function CloseJobPromptActive({
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ invoiceId: invoiceId ?? undefined }),
+          // The server finds the job's own invoice (RA-8680); nothing to send.
+          body: JSON.stringify({}),
         },
       );
       if (res.status === 402) {

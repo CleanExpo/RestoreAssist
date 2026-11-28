@@ -10,6 +10,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { TransitionContext } from "./inspection-state-machine";
 import { REPORT_DELIVERY_EVIDENCE_ACTIONS } from "./report-delivery";
+import { inspectionInvoiceQuery } from "./inspection-invoice";
 
 /**
  * Pulls the minimal data needed to evaluate canTransition for the given
@@ -32,7 +33,8 @@ export async function loadTransitionContext(
     },
   });
 
-  // Invoice lookup is by inspection's report. Fall back to null if no
+  // Invoice lookup is by inspection's report, through the one owner of that
+  // rule (./inspection-invoice, RA-8680). Fall back to null if no
   // invoice/report yet — the state machine will treat null as "not paid".
   let invoiceStatus: TransitionContext["invoiceStatus"] = null;
   let invoiceHasUnreconciledPayment = false;
@@ -40,11 +42,7 @@ export async function loadTransitionContext(
   if (inspection?.reportId) {
     const [invoice, delivery] = await Promise.all([
       db.invoice.findFirst({
-        where: {
-          reportId: inspection.reportId,
-          source: `inspection:${inspectionId}`,
-        },
-        orderBy: { invoiceDate: "desc" },
+        ...inspectionInvoiceQuery(inspectionId, inspection.reportId),
         select: { id: true, status: true },
       }),
       db.auditLog.findFirst({

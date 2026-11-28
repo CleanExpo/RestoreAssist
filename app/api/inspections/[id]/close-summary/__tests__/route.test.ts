@@ -88,11 +88,34 @@ describe("POST /api/inspections/[id]/close-summary", () => {
       source: "ai",
       draft: { text: "Summary text", inspectionNumber: "NIR-2026-05-0001" },
     });
-    const res = await POST(makeReq({ invoiceId: "inv_1" }), routeParams);
+    const res = await POST(makeReq(), routeParams);
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.draft.text).toBe("Summary text");
     expect(body.source).toBe("ai");
+  });
+
+  it("RA-8680: an invoice ID in the body never reaches the helper", async () => {
+    getServerSession.mockResolvedValueOnce({ user: { id: "u_1" } });
+    assertInspectionTenancy.mockResolvedValueOnce({
+      ok: true,
+      data: { id: "ins_1", userId: "u_1", workspaceId: "ws_1" },
+    });
+    buildCloseSummary.mockResolvedValueOnce({
+      ok: true,
+      source: "ai",
+      draft: { text: "Summary text", inspectionNumber: "NIR-2026-05-0001" },
+    });
+    const res = await POST(
+      makeReq({ invoiceId: "inv_of_another_business" }),
+      routeParams,
+    );
+    expect(res.status).toBe(200);
+    // Exactly these three: the job, the caller, the workspace. Nothing from the body.
+    expect(buildCloseSummary).toHaveBeenCalledTimes(1);
+    expect(buildCloseSummary.mock.calls[0]).toEqual([
+      { inspectionId: "ins_1", userId: "u_1", orgId: "ws_1" },
+    ]);
   });
 
   it("returns 500 with generic message when handler throws (no leak per rule 7)", async () => {
