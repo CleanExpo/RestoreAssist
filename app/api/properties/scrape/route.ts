@@ -23,7 +23,8 @@ import { authOptions } from "@/lib/auth";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError } from "@/lib/api-errors";
-import { requireAddon } from "@/lib/entitlements";
+import { addonRequired, requireAddon } from "@/lib/entitlements";
+import { addonPreviewOn } from "@/lib/billing/addon-preview";
 import { FLOORPLAN_UNDERLAY_SKU } from "@/lib/billing/floorplan-underlay-addon";
 import { isUnderlayUrlImportEnabled } from "@/lib/sketch/underlay-import-flag";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
@@ -207,6 +208,11 @@ export async function POST(req: NextRequest) {
   // requireAddon returns a fail-closed 402 (code ADDON_REQUIRED) when the
   // workspace has no ACTIVE FeatureEntitlement, which the client turns into the
   // "Upgrade to unlock" CTA — rather than silently consuming an outbound scrape.
+  // RA-8667 item 2: platform support staff previewing a customer with no packs
+  // get that customer's answer, so the panel shows the offer. Nothing is fetched.
+  if (await addonPreviewOn(req, session)) {
+    return addonRequired(FLOORPLAN_UNDERLAY_SKU);
+  }
   const addonGate = await requireAddon(userId, FLOORPLAN_UNDERLAY_SKU);
   if (!addonGate.allowed) return addonGate.response;
 

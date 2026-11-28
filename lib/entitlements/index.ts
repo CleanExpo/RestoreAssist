@@ -9,6 +9,7 @@ export {
 } from "./types";
 
 export {
+  addonRequired,
   requireAddon,
   requireAddonForWorkspace,
   requireAddonOrThrow,

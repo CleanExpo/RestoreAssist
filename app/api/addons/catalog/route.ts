@@ -8,6 +8,11 @@
  *
  * Read-only + auth-gated. No Stripe calls — purchasing goes through the
  * existing POST /api/addons/checkout.
+ *
+ * RA-8667 item 2: PUT { on: boolean } switches "Preview as customer" for
+ * platform support staff. While it is on, their GET answers for a simulated
+ * owner with no packs (lib/billing/addon-preview.ts). It writes one cookie and
+ * nothing else.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -17,6 +22,13 @@ import { prisma } from "@/lib/prisma";
 import { RECURRING_ADDONS } from "@/lib/billing/addon-registry";
 import { getEntitlementWorkspaceForUser } from "@/lib/entitlements";
 import { apiError, fromException } from "@/lib/api-errors";
+import { validateCsrf } from "@/lib/csrf";
+import { isProductionBuild } from "@/lib/env";
+import { addonPreviewState, previewAccess } from "@/lib/billing/addon-preview";
+import {
+  ADDON_PREVIEW_COOKIE,
+  ADDON_PREVIEW_MAX_AGE_SECONDS,
+} from "@/lib/billing/addon-preview-guard";
 import { technicianSeatUsage } from "@/lib/billing/technician-seats";
 import { getOrganizationOwner } from "@/lib/organization-credits";
 import { addonCheckoutHasWorkspace } from "@/lib/billing/addon-checkout-workspace";
@@ -51,6 +63,21 @@ export async function GET(req: NextRequest) {
       interval: a.interval,
       perSeat: a.perSeat ?? false,
     }));
+
+    // RA-8667 item 2: answered before any entitlement is read, so a preview
+    // reply holds nothing of the operator's own business.
+    const preview = await addonPreviewState(req, session);
+    if (preview.on) {
+      const access: Record<string, AddonAccess> = {};
+      for (const a of addons) access[a.sku] = previewAccess(a);
+      return NextResponse.json({
+        addons,
+        owned: [],
+        technicianSeats: { purchased: 0, free: 0, used: 0 },
+        access,
+        previewSwitch: { on: true },
+      });
+    }
 
     // Which of these the caller's business already has an ACTIVE entitlement
     // for. RA-7893: an invited technician reads the owner's workspace.
@@ -123,8 +150,50 @@ export async function GET(req: NextRequest) {
       owned,
       technicianSeats,
       access,
+      // Only platform support staff get this field, so only they can be shown
+      // the switch.
+      ...(preview.available ? { previewSwitch: { on: false } } : {}),
     });
   } catch (error) {
     return fromException(req, error, { stage: "catalog" });
+  }
+}
+
+export async function PUT(req: NextRequest) {
+  const csrf = validateCsrf(req);
+  if (csrf) return csrf;
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id) {
+      return apiError(req, {
+        code: "UNAUTHORIZED",
+        message: "Unauthorized",
+        status: 401,
+      });
+    }
+    const body = (await req.json().catch(() => null)) as { on?: unknown } | null;
+    if (typeof body?.on !== "boolean") {
+      return apiError(req, {
+        code: "VALIDATION",
+        message: "`on` must be true or false",
+        status: 400,
+      });
+    }
+    // Platform support staff only, in either direction. An account that loses
+    // the role while the preview is on waits for the cookie to end (two hours).
+    if (!(await addonPreviewState(req, session)).available) {
+      return apiError(req, { code: "FORBIDDEN", message: "Forbidden", status: 403 });
+    }
+    const res = NextResponse.json({ previewSwitch: { on: body.on } });
+    res.cookies.set(ADDON_PREVIEW_COOKIE, body.on ? session.user.id : "", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: isProductionBuild(),
+      path: "/",
+      maxAge: body.on ? ADDON_PREVIEW_MAX_AGE_SECONDS : 0,
+    });
+    return res;
+  } catch (error) {
+    return fromException(req, error, { stage: "preview-switch" });
   }
 }

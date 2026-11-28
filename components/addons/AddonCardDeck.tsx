@@ -23,6 +23,8 @@ import {
 import BillingGate from "@/components/capacitor/BillingGate";
 import {
   ADDON_LABEL_TEXT,
+  PREVIEW_CONTROL_LABEL,
+  PREVIEW_CONTROL_NOTICE,
   addonControl,
   billingAudience,
   offerInContext,
@@ -47,6 +49,11 @@ export interface CatalogResponse {
   technicianSeats?: { purchased: number; used: number } | null;
   /** RA-8466: label and allowed action per pack, decided on the server. */
   access?: Record<string, AddonAccess>;
+  /**
+   * RA-8667 item 2: sent to platform support staff only. Whether "Preview as
+   * customer" is on for them (components/addons/AddonPreviewControl.tsx).
+   */
+  previewSwitch?: { on: boolean };
 }
 
 /** RA-8665: shown on a card when the server sent no verdict for it. */
@@ -535,6 +542,7 @@ function AddonCardDeckContent({
     const notice = notices[addon.sku];
     const busy = buying === addon.sku;
     const control = addonControl(cardState);
+    const addLabel = cardState.action === "add_seat" ? "Add a seat" : "Add pack";
     return (
       <>
         {control === "manage" ? (
@@ -556,12 +564,23 @@ function AddonCardDeckContent({
             disabled={busy || !accountId}
             className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-brand-navy px-4 text-sm font-medium text-white hover:bg-brand-navy-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bronze disabled:opacity-60"
           >
-            {busy
-              ? "Please wait"
-              : cardState.action === "add_seat"
-                ? "Add a seat"
-                : "Add pack"}
+            {busy ? "Please wait" : addLabel}
           </button>
+        ) : control === "preview" ? (
+          // RA-8667 item 2: the customer's button, drawn for platform support
+          // staff. It only says it is a preview; it never reaches handleAdd.
+          <>
+            <button
+              type="button"
+              onClick={() => setNotice(addon.sku, { text: PREVIEW_CONTROL_NOTICE })}
+              className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-brand-navy px-4 text-sm font-medium text-white hover:bg-brand-navy-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bronze"
+            >
+              {addLabel}
+            </button>
+            <p className="mt-1 text-center text-xs font-medium text-brand-navy dark:text-slate-100">
+              {PREVIEW_CONTROL_LABEL}
+            </p>
+          </>
         ) : control === "choose_plan" ? (
           <Link
             href={PLAN_PAGE_HREF}

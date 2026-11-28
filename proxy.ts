@@ -4,6 +4,12 @@ import { getToken } from "next-auth/jwt";
 import { applyRateLimitEdge } from "@/lib/rate-limiter-edge";
 import { isIosShellUserAgent } from "@/lib/capacitor";
 import {
+  ADDON_PREVIEW_REFUSAL,
+  addonPreviewCookieIsFor,
+  billingWriteRefusedInPreview,
+  hasAddonPreviewCookie,
+} from "@/lib/billing/addon-preview-guard";
+import {
   hardPaywallUpgradeRoute,
   shouldLockDashboardForSubscription,
 } from "@/lib/billing/trial-expired-pay-route";
@@ -331,6 +337,22 @@ export async function proxy(req: NextRequest) {
     if (limited) return limited;
     // Fall through — route handler executes; any route-level
     // applyRateLimit it calls layers on top.
+  }
+
+  // RA-8667 item 2: while "Preview as customer" is on for this account, nothing
+  // in billing starts or changes, whatever a screen does. It refuses before any
+  // route runs. The cookie only takes rights away, so it needs no operator check.
+  if (
+    hasAddonPreviewCookie(req.headers) &&
+    billingWriteRefusedInPreview(req.method, req.nextUrl)
+  ) {
+    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+    if (token?.sub && addonPreviewCookieIsFor(req.headers, token.sub)) {
+      return NextResponse.json(
+        { error: { code: "CONFLICT", message: ADDON_PREVIEW_REFUSAL } },
+        { status: 409 },
+      );
+    }
   }
 
   // Check the host and mutation budget before replay validation can perform

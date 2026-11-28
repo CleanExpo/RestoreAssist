@@ -95,6 +95,11 @@ function addonRequiredResponse(
   );
 }
 
+/** The answer a business without the pack gets. */
+export function addonRequired(sku: AddonSku): NextResponse {
+  return addonRequiredResponse(sku, "ADDON_REQUIRED");
+}
+
 // ─── Entitlement workspace ────────────────────────────────────────────────────
 
 /**
