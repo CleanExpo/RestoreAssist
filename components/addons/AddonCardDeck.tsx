@@ -41,10 +41,41 @@ export interface CatalogAddon {
   perSeat: boolean;
 }
 
+/** What the catalogue sends: TechnicianSeatUsage (lib/billing/technician-seats.ts). */
+export interface SeatUse {
+  purchased: number;
+  /** The free trial seat: 1 while it is open to this business. */
+  free?: number;
+  /** Technician members plus live technician invites. */
+  used: number;
+}
+
+/**
+ * RA-8699: the one owner of the seat line, for the card and the in-context
+ * offer. The free trial seat is a seat the business holds. `used` can pass the
+ * seats held (a trial seat that ended, or technicians from before seats were
+ * enforced); then the line says how many seats are needed, never "1 of 0".
+ */
+export function seatUseLine({ purchased, free = 0, used }: SeatUse): string {
+  const held = purchased + free;
+  const needed = used - held;
+  if (held === 0 && needed > 0) {
+    return `No seats held, ${needed} seat${needed === 1 ? "" : "s"} needed`;
+  }
+  const trial =
+    free === 0
+      ? ""
+      : purchased === 0
+        ? " (free trial seat)"
+        : " (1 is the free trial seat)";
+  const more = needed > 0 ? `, ${needed} more needed` : "";
+  return `${Math.min(used, held)} of ${held} seat${held === 1 ? "" : "s"} in use${trial}${more}`;
+}
+
 export interface CatalogResponse {
   addons: CatalogAddon[];
   owned: string[];
-  technicianSeats?: { purchased: number; used: number } | null;
+  technicianSeats?: SeatUse | null;
   /** RA-8466: label and allowed action per pack, decided on the server. */
   access?: Record<string, AddonAccess>;
 }
@@ -626,8 +657,7 @@ function AddonCardDeckContent({
                 </p>
                 {seatUse ? (
                   <p className="text-xs font-medium text-brand-navy dark:text-slate-100">
-                    {seatUse.used} of {seatUse.purchased} seat
-                    {seatUse.purchased === 1 ? "" : "s"} in use
+                    {seatUseLine(seatUse)}
                   </p>
                 ) : null}
                 <div className="mt-2 w-full">{renderControl(addon, cardState)}</div>
@@ -709,8 +739,7 @@ function AddonCardDeckContent({
                   </p>
                   {seatUse ? (
                     <p className="mt-1 text-xs font-medium text-brand-navy dark:text-slate-100">
-                      {seatUse.used} of {seatUse.purchased} seat
-                      {seatUse.purchased === 1 ? "" : "s"} in use
+                      {seatUseLine(seatUse)}
                     </p>
                   ) : null}
                 </div>
