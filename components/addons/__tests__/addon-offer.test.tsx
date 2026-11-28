@@ -7,7 +7,7 @@
  * or if the iOS app shows or loads anything.
  */
 import "@testing-library/jest-dom/vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { sessionRef } = vi.hoisted(() => ({
@@ -147,5 +147,44 @@ describe("AddonOffer", () => {
     );
     expect(container).toBeEmptyDOMElement();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("RA-8667 review round 3: a checkout reply made for the previous account opens nothing", async () => {
+    const start = "http://t/dashboard/invoices/inv_1";
+    const loc = { href: start, origin: "http://t" };
+    vi.stubGlobal("location", loc);
+    const held: Array<(r: unknown) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) =>
+        init?.method === "POST"
+          ? new Promise((resolve) => held.push(resolve))
+          : Promise.resolve({
+              ok: true,
+              status: 200,
+              json: async () => withServerVerdicts(catalog, OWNER_VIEWER),
+            }),
+      ) as never,
+    );
+    try {
+      const view = render(<AddonOffer sku="PAYMENTS" />);
+      fireEvent.click(await screen.findByRole("button", { name: /add pack/i }));
+      await waitFor(() => expect(held).toHaveLength(1));
+      sessionRef.current = {
+        data: { user: { id: "user-OTHER-OWNER", role: "ADMIN" } },
+        status: "authenticated",
+      };
+      view.rerender(<AddonOffer sku="PAYMENTS" />);
+      held[0]({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ sessionId: "cs_a", url: "https://stripe.test/checkout-a" }),
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(loc.href).toBe(start);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

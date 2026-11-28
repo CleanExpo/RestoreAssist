@@ -12,6 +12,7 @@ import { addonControl } from "@/lib/billing/addon-access";
 import Link from "next/link";
 import BillingGate from "@/components/capacitor/BillingGate";
 import { useAddonVerdict } from "@/components/addons/useAddonVerdict";
+import { AccountScope, useStillCurrent } from "@/components/addons/account-scope";
 import {
   ADDON_PRICE_TERMS,
   PLAN_PAGE_HREF,
@@ -60,6 +61,10 @@ type Props = {
  * staff who to ask; anything else, or no verdict, shows no control. The page
  * no longer picks a buyer from the session role. In the iOS app only the
  * headline shows, and nothing is loaded (BillingGate).
+ *
+ * The offer's state (verdict, portal link, blocked flag, message, lost keys)
+ * belongs to one signed-in account, so the offer sits in AccountScope and a
+ * checkout reply that outlives it changes nothing (account-scope.tsx).
  */
 export function SeatLimitPanel({
   headline = "All your technician seats are in use. Your entry is saved.",
@@ -78,7 +83,9 @@ export function SeatLimitPanel({
           BillingGate: the iOS app shows the headline only. */}
       <BillingGate fallback={null}>
         {sells ? (
-          <SeatOffer {...offer} />
+          <AccountScope>
+            <SeatOffer {...offer} />
+          </AccountScope>
         ) : soldElsewhere ? (
           <p>{soldElsewhere}</p>
         ) : null}
@@ -101,6 +108,8 @@ function SeatOffer({
   // One key per click. A lost or unclear response keeps it, so the retry
   // replays the same purchase instead of buying a second seat.
   const lostKeys = useRef(new Map<string, string>());
+  // False once this offer is gone (account changed or page left).
+  const stillCurrent = useStillCurrent();
 
   // Back from Stripe restores this page from the browser cache, button disabled.
   useEffect(() => {
@@ -174,22 +183,29 @@ function SeatOffer({
     onBeforeBuy();
     let leaving = false;
     try {
+      // After each await: an offer that is gone sends nothing more and
+      // shows, calls or opens nothing for a reply made for its account.
       let reply = await send(seatRequest);
+      if (!stillCurrent()) return;
       if (reply.kind === "needsPlan") {
         reply = await send(PLAN_REQUEST);
+        if (!stillCurrent()) return;
         // Stripe says a plan exists but this app missed it. Catch up once, so a
         // late webhook doesn't send a paying owner to the billing portal.
         if (reply.kind === "portalRequired") {
           await fetch("/api/subscription?refresh=true");
+          if (!stillCurrent()) return;
           reply = await send(seatRequest);
+          if (!stillCurrent()) return;
           if (reply.kind === "needsPlan") reply = await send(PLAN_REQUEST);
+          if (!stillCurrent()) return;
         }
       }
       leaving = settle(reply);
     } catch {
-      setMessage(NETWORK_MESSAGE);
+      if (stillCurrent()) setMessage(NETWORK_MESSAGE);
     } finally {
-      if (!leaving) setBuying(false);
+      if (!leaving && stillCurrent()) setBuying(false);
     }
   }
 

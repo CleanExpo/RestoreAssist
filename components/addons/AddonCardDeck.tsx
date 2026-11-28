@@ -12,8 +12,8 @@
  * reason instead of a guess.
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useSession } from "next-auth/react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { AccountScope, useScopedAccountId, useStillCurrent } from "./account-scope";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import {
@@ -320,20 +320,14 @@ export function AddonCardDeck(props: AddonCardDeckProps) {
         </p>
       }
     >
-      <AddonCardDeckWithAccount {...props} />
+      {/* Everything the deck holds (catalogue access, notices, pending
+          purchases) belongs to one signed-in account: AccountScope gives a
+          different account a fresh deck that loads its own access. */}
+      <AccountScope>
+        <AddonCardDeckContent {...props} />
+      </AccountScope>
     </BillingGate>
   );
-}
-
-/**
- * Everything the deck holds (catalogue access, notices, pending purchases)
- * belongs to one signed-in account. Keying the content by account means a
- * different account signing in gets a fresh deck that loads its own access,
- * rather than one field at a time remembering to reset.
- */
-function AddonCardDeckWithAccount(props: AddonCardDeckProps) {
-  const accountId = useSession().data?.user?.id ?? null;
-  return <AddonCardDeckContent key={accountId ?? "no-account"} {...props} />;
 }
 
 function AddonCardDeckContent({
@@ -345,7 +339,7 @@ function AddonCardDeckContent({
 }: AddonCardDeckProps) {
   // Pending purchase keys are stored per account (see readPendingKey). No
   // purchase starts until the signed-in account is known.
-  const accountId = useSession().data?.user?.id ?? null;
+  const accountId = useScopedAccountId();
   const [addons, setAddons] = useState<CatalogAddon[]>([]);
   const [owned, setOwned] = useState<Set<string>>(new Set());
   const [seats, setSeats] = useState<CatalogResponse["technicianSeats"]>(null);
@@ -354,32 +348,30 @@ function AddonCardDeckContent({
   const [loadError, setLoadError] = useState(false);
   const [buying, setBuying] = useState<string | null>(null);
   const [notices, setNotices] = useState<Record<string, CardNotice>>({});
-  const mounted = useRef(true);
+  // False once this deck is gone (account changed or page left): late
+  // replies then change nothing (see account-scope.tsx).
+  const stillCurrent = useStillCurrent();
 
   const loadCatalog = useCallback(async (): Promise<void> => {
     const r = await fetch("/api/addons/catalog");
     if (!r.ok) throw new Error("catalog");
     const data = (await r.json()) as CatalogResponse;
-    if (!mounted.current) return;
+    if (!stillCurrent()) return;
     setAddons(data.addons ?? []);
     setOwned(new Set(data.owned ?? []));
     setSeats(data.technicianSeats ?? null);
     setAccess(data.access);
-  }, []);
+  }, [stillCurrent]);
 
   useEffect(() => {
-    mounted.current = true;
     loadCatalog()
       .catch(() => {
-        if (mounted.current) setLoadError(true);
+        if (stillCurrent()) setLoadError(true);
       })
       .finally(() => {
-        if (mounted.current) setLoading(false);
+        if (stillCurrent()) setLoading(false);
       });
-    return () => {
-      mounted.current = false;
-    };
-  }, [loadCatalog]);
+  }, [loadCatalog, stillCurrent]);
 
   function setNotice(sku: string, notice: CardNotice) {
     setNotices((prev) => ({ ...prev, [sku]: notice }));
@@ -433,6 +425,10 @@ function AddonCardDeckContent({
         unresolved: pending.unresolved,
         replayed: res.headers?.get?.("Idempotent-Replayed") === "true",
       });
+      // The key belongs to this account's slot, so a final answer clears it
+      // even if the deck is gone; nothing else happens for a deck that is gone.
+      if (final) clearPendingKeyIfOwner(slot, attempt);
+      if (!stillCurrent()) return;
       if (!final) {
         // Unknown outcome: keep the key, say so, and re-read the catalog so a
         // pack that did go through shows as Active.
@@ -441,7 +437,6 @@ function AddonCardDeckContent({
         setBuying(null);
         return;
       }
-      clearPendingKeyIfOwner(slot, attempt);
       switch (reply.kind) {
         case "redirect":
           window.location.href = reply.url;
@@ -481,6 +476,7 @@ function AddonCardDeckContent({
       // The request may have reached the server before the connection
       // dropped. Keep the key, say the result is unknown, and re-read the
       // catalog so a pack that did go through shows as Active.
+      if (!stillCurrent()) return;
       setNotice(sku, { text: PURCHASE_UNCONFIRMED_MESSAGE });
       loadCatalog().catch(() => {});
     }

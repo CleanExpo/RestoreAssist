@@ -714,4 +714,83 @@ describe("RA-8667: the seat panel draws the control the verdict gives", () => {
       expect(screen.queryByRole("button", { name: /buy a seat/i })).toBeNull();
     });
   });
+
+  // Review round 3 (Codex, head 8671d08b): the verdict was tied to the
+  // account, but the offer's own checkout state (portal link, blocked flag,
+  // message) and a checkout reply in flight were not. AccountScope now
+  // remounts the whole offer per account, and a reply that outlives it
+  // changes nothing.
+  describe("the offer's checkout state belongs to the account that made it", () => {
+    const PORTAL_A = "https://stripe.test/portal-owner-1";
+    const onSeatAdded = vi.fn();
+    const panel = () => (
+      <SeatLimitPanel onBeforeBuy={() => undefined} onSeatAdded={onSeatAdded} />
+    );
+    /** The catalogue answers at once for whoever is signed in; checkout waits. */
+    function heldCheckout() {
+      const held: Array<(r: unknown) => void> = [];
+      stubFetch({
+        "POST /api/addons/checkout": () => new Promise((resolve) => held.push(resolve)),
+      });
+      return held;
+    }
+    /** Owner 1 presses Buy a seat, then owner 2 signs in before the reply. */
+    async function pressThenSwitch() {
+      const held = heldCheckout();
+      const view = render(panel());
+      fireEvent.click(await screen.findByRole("button", { name: /buy a seat/i }));
+      await waitFor(() => expect(held).toHaveLength(1));
+      state.userId = "owner_2";
+      view.rerender(panel());
+      return held;
+    }
+
+    it("a billing portal link for one account is gone when another signs in", async () => {
+      stubFetch({
+        "POST /api/addons/checkout": () =>
+          json(409, { error: "Open billing to add a seat.", portalRequired: true, url: PORTAL_A }),
+      });
+      const view = render(panel());
+      fireEvent.click(await screen.findByRole("button", { name: /buy a seat/i }));
+      expect(await screen.findByRole("link", { name: /billing portal/i })).toHaveAttribute(
+        "href",
+        PORTAL_A,
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent("Open billing to add a seat.");
+
+      state.userId = "owner_2";
+      view.rerender(panel());
+      expect(screen.queryByRole("link", { name: /billing portal/i })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      // The new owner's own verdict gives them their own, unblocked offer.
+      expect(await screen.findByRole("button", { name: /buy a seat/i })).toBeEnabled();
+    });
+
+    it("a checkout reply made for the previous account redirects nowhere", async () => {
+      const assign = vi.fn();
+      vi.stubGlobal("location", { ...window.location, assign, origin: "http://t" });
+      const held = await pressThenSwitch();
+      held[0](json(200, { sessionId: "cs_a", url: "https://stripe.test/seat-owner-1" }));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(assign).not.toHaveBeenCalled();
+      expect(await screen.findByRole("button", { name: /buy a seat/i })).toBeEnabled();
+    });
+
+    it("a late portal reply for the previous account shows no link and no message", async () => {
+      const held = await pressThenSwitch();
+      held[0](json(409, { error: "Open billing.", portalRequired: true, url: PORTAL_A }));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(screen.queryByRole("link", { name: /billing portal/i })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(await screen.findByRole("button", { name: /buy a seat/i })).toBeEnabled();
+    });
+
+    it("a late seat-added reply for the previous account calls nothing", async () => {
+      onSeatAdded.mockClear();
+      const held = await pressThenSwitch();
+      held[0](json(200, { updated: true, seats: 3 }));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(onSeatAdded).not.toHaveBeenCalled();
+    });
+  });
 });
