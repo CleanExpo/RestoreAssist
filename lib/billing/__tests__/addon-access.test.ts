@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  addonControl,
   offerInContext,
   addonAccess,
   billingAudience,
@@ -442,5 +443,25 @@ describe("RA-8667: offerInContext reads only the judge's verdict", () => {
   it("a card with no verdict is never offered, whatever its action says", () => {
     expect(offerInContext({ label: "unknown", holding: "none", action: "buy" })).toBe(false);
     expect(offerInContext({ label: "unknown", holding: "paid", action: "add_seat" })).toBe(false);
+  });
+});
+
+describe("RA-8667: addonControl is the one reading of a verdict into a control", () => {
+  const TABLE = [
+    ["buy", "checkout"],
+    ["add_seat", "checkout"],
+    ["choose_plan", "choose_plan"],
+    ["manage", "manage"],
+    ["ask_owner", null],
+    ["none", null],
+  ] as const;
+  for (const [action, control] of TABLE) {
+    it(`${action} gives ${String(control)}`, () => {
+      expect(addonControl({ action })).toBe(control);
+    });
+  }
+  it("no verdict gives no control", () => {
+    expect(addonControl(null)).toBeNull();
+    expect(addonControl(undefined)).toBeNull();
   });
 });

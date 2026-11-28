@@ -162,6 +162,35 @@ export function offerInContext(
   return access.holding === "none" && IN_CONTEXT_ACTIONS.has(access.action);
 }
 
+/**
+ * RA-8667: the one place that turns a verdict into a control. Every screen
+ * that draws an add-on control (the card deck, the Team page seat panel)
+ * calls this and draws what it returns, so no screen can pick a control from
+ * anything else, such as who is looking:
+ *   - checkout: buy or add_seat. Only these may start an add-on checkout.
+ *   - choose_plan: a link to choose a plan; the pack starts once it is active.
+ *   - manage: a link to manage what the business already has.
+ *   - null: no control (ask_owner, none, or no verdict).
+ * billingAudience decides words (who reads the intro), never the control.
+ */
+export type AddonControl = "checkout" | "choose_plan" | "manage";
+
+export function addonControl(
+  access: Pick<AddonAccess, "action"> | null | undefined,
+): AddonControl | null {
+  switch (access?.action) {
+    case "buy":
+    case "add_seat":
+      return "checkout";
+    case "choose_plan":
+      return "choose_plan";
+    case "manage":
+      return "manage";
+    default:
+      return null;
+  }
+}
+
 export interface AddonAccess {
   label: AddonLabel;
   holding: AddonHolding;

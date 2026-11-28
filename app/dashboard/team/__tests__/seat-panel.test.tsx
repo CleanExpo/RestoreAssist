@@ -493,3 +493,110 @@ describe("Team page returning to the invite", () => {
     await waitFor(() => expect(readInviteDraft("owner_1")?.email).toBe("kept@example.com"));
   });
 });
+
+// RA-8667 review round 1: the panel's control is the shared addonControl
+// reading of the seat pack's verdict, and the Team page sells a seat from one
+// place at a time.
+describe("RA-8667: the seat panel draws the control the verdict gives", () => {
+  beforeEach(() => {
+    state.role = "ADMIN";
+    state.iosShell = false;
+    state.params = new URLSearchParams();
+    window.localStorage.clear();
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const CASES = [
+    {
+      name: "choose_plan (owner, plan cancelled)",
+      viewer: { ...OWNER_VIEWER, subscriptionStatus: "CANCELED" },
+      owned: [] as string[],
+      action: "choose_plan",
+      link: "Choose a plan",
+    },
+    {
+      name: "manage (owner holds seats, plan past due)",
+      viewer: { ...OWNER_VIEWER, subscriptionStatus: "PAST_DUE" },
+      owned: ["TECHNICIAN_SEATS"],
+      action: "manage",
+      link: "Manage",
+    },
+  ];
+
+  for (const c of CASES) {
+    it(`${c.name}: no Buy a seat, a ${c.link} link with the price, no seat checkout`, async () => {
+      const catalog = withServerVerdicts({ addons: [SEAT_PACK], owned: c.owned }, c.viewer);
+      // The real judge gives this action for this viewer; the test checks its fixture.
+      expect(catalog.access.TECHNICIAN_SEATS.action).toBe(c.action);
+      const calls = stubFetch({
+        "POST /api/team/invites": () => SEAT_402,
+        "/api/addons/catalog": () => json(200, catalog),
+      });
+      await openAndSend();
+      const panel = await screen.findByRole("region", { name: "Technician seat needed" });
+      const link = await within(panel).findByRole("link", { name: c.link });
+      expect(link).toHaveAttribute("href", "/dashboard/subscription");
+      expect(panel).toHaveTextContent("$11");
+      expect(panel).toHaveTextContent(addonTermsLine("AUD"));
+      expect(within(panel).queryByRole("button", { name: /buy a seat/i })).toBeNull();
+      expect(postsTo(calls, "/api/addons/checkout")).toHaveLength(0);
+    });
+  }
+
+  it("a payment-due trial seat and an invite at the limit show one Buy a seat, not two", async () => {
+    stubFetch({
+      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true }),
+      "POST /api/team/invites": () => SEAT_402,
+    });
+    render(<TeamPage />);
+    // Before the invite: the trial seat panel is the one place that sells.
+    expect(await screen.findByRole("button", { name: /buy a seat/i })).toBeInTheDocument();
+    expect(screen.queryByTestId("addon-offer-TECHNICIAN_SEATS")).toBeNull();
+
+    fireEvent.click(await screen.findByRole("button", { name: /invite member/i }));
+    const input = await screen.findByPlaceholderText("colleague@example.com");
+    fireEvent.change(input, { target: { value: "tech@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /send invitation/i }));
+
+    // After the 402 both panels are open; only the invite form's panel sells.
+    await waitFor(() =>
+      expect(screen.getAllByRole("region", { name: "Technician seat needed" })).toHaveLength(2),
+    );
+    expect(await screen.findByText(/add the seat from the invite form below/i)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: /buy a seat/i })).toHaveLength(1),
+    );
+    const [trialPanel, invitePanel] = screen.getAllByRole("region", {
+      name: "Technician seat needed",
+    });
+    expect(within(trialPanel).queryByRole("button", { name: /buy a seat/i })).toBeNull();
+    expect(within(invitePanel).getByRole("button", { name: /buy a seat/i })).toBeInTheDocument();
+  });
+
+  it("closing the invite form hands the sale back to the trial seat panel", async () => {
+    stubFetch({
+      "/api/team/members": () => json(200, { members: [], seatPaymentDue: true }),
+      "POST /api/team/invites": () => SEAT_402,
+    });
+    render(<TeamPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /invite member/i }));
+    const input = await screen.findByPlaceholderText("colleague@example.com");
+    fireEvent.change(input, { target: { value: "tech@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /send invitation/i }));
+    expect(await screen.findByText(/add the seat from the invite form below/i)).toBeInTheDocument();
+
+    // The header button reads Cancel while the form is open; it closes the form.
+    fireEvent.click(screen.getAllByRole("button", { name: /^cancel$/i })[0]);
+    await waitFor(() =>
+      expect(screen.getAllByRole("region", { name: "Technician seat needed" })).toHaveLength(1),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: /buy a seat/i })).toHaveLength(1),
+    );
+    expect(screen.queryByText(/add the seat from the invite form below/i)).toBeNull();
+  });
+});

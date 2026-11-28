@@ -23,6 +23,7 @@ import {
 import BillingGate from "@/components/capacitor/BillingGate";
 import {
   ADDON_LABEL_TEXT,
+  addonControl,
   billingAudience,
   offerInContext,
   type AddonAccess,
@@ -537,9 +538,10 @@ function AddonCardDeckContent({
   function renderControl(addon: CatalogAddon, cardState: AddonAccess) {
     const notice = notices[addon.sku];
     const busy = buying === addon.sku;
+    const control = addonControl(cardState);
     return (
       <>
-        {cardState.action === "manage" ? (
+        {control === "manage" ? (
           <div className="flex items-center justify-between gap-2">
             <span className="rounded-md bg-success-subtle px-2.5 py-1 text-xs font-semibold text-success-subtle-foreground ring-1 ring-success/20">
               Active
@@ -551,7 +553,7 @@ function AddonCardDeckContent({
               Manage
             </Link>
           </div>
-        ) : cardState.action === "buy" || cardState.action === "add_seat" ? (
+        ) : control === "checkout" ? (
           <button
             type="button"
             onClick={() => handleAdd(addon.sku)}
@@ -564,7 +566,7 @@ function AddonCardDeckContent({
                 ? "Add a seat"
                 : "Add pack"}
           </button>
-        ) : cardState.action === "choose_plan" ? (
+        ) : control === "choose_plan" ? (
           <Link
             href={PLAN_PAGE_HREF}
             className="inline-flex min-h-11 w-full items-center justify-center rounded-lg border border-brand-navy/20 px-4 text-sm font-medium text-brand-navy hover:bg-brand-navy/5 dark:text-slate-100"

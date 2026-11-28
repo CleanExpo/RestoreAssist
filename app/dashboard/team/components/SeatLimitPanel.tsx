@@ -8,10 +8,15 @@ import {
 } from "@/lib/billing/checkout-return";
 import type { CheckoutReply } from "@/lib/billing/checkout-return";
 import { TECHNICIAN_SEATS_ADDON } from "@/lib/billing/technician-seats-addon";
-import { billingAudience } from "@/lib/billing/addon-access";
+import { addonControl } from "@/lib/billing/addon-access";
+import Link from "next/link";
 import BillingGate from "@/components/capacitor/BillingGate";
 import { useAddonVerdict } from "@/components/addons/useAddonVerdict";
-import { ADDON_PRICE_TERMS, addonTermsLine } from "@/components/addons/AddonCardDeck";
+import {
+  ADDON_PRICE_TERMS,
+  PLAN_PAGE_HREF,
+  addonTermsLine,
+} from "@/components/addons/AddonCardDeck";
 
 const NETWORK_MESSAGE = "Could not reach the server. Please try again.";
 
@@ -30,6 +35,14 @@ const PLAN_REQUEST = {
 
 type Props = {
   headline?: string;
+  /**
+   * False when another place on the page sells the seat (the Team page lets
+   * one place sell at a time). The panel then shows its headline and points
+   * to that place, with no control and no fetch.
+   */
+  sells?: boolean;
+  /** Where the seat is sold instead, said when `sells` is false. */
+  soldElsewhere?: string;
   /** Buying to invite one more, not only to unlock the technician already here. */
   addingTechnician?: boolean;
   /** Runs before the page can leave for Stripe, so the entry survives the trip. */
@@ -39,15 +52,19 @@ type Props = {
 };
 
 /**
- * RA-8667: who sees the seat offer comes from the server's verdict for the
- * technician seat pack (addonAccess, through GET /api/addons/catalog), read
- * with the shared billingAudience rule: the owner sees the price and the buy
- * button, staff are told to ask the owner, and with no verdict neither shows.
- * The page no longer picks an audience from the session role. In the iOS app
- * only the headline shows, and nothing is loaded (BillingGate).
+ * RA-8667: the control comes from the server's verdict for the technician
+ * seat pack (addonAccess, through GET /api/addons/catalog), turned into a
+ * control by the shared addonControl rule, the same one the card deck uses:
+ * checkout (buy, add_seat) shows the price and "Buy a seat"; choose_plan
+ * shows the price and a plan link; manage shows a Manage link; ask_owner tells
+ * staff who to ask; anything else, or no verdict, shows no control. The page
+ * no longer picks a buyer from the session role. In the iOS app only the
+ * headline shows, and nothing is loaded (BillingGate).
  */
 export function SeatLimitPanel({
   headline = "All your technician seats are in use. Your entry is saved.",
+  sells = true,
+  soldElsewhere,
   ...offer
 }: Props) {
   return (
@@ -57,9 +74,13 @@ export function SeatLimitPanel({
       className="mt-4 space-y-3 rounded-lg border border-neutral-300 bg-white p-4 text-sm text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-50"
     >
       <p>{headline}</p>
-      <BillingGate fallback={null}>
-        <SeatOffer {...offer} />
-      </BillingGate>
+      {sells ? (
+        <BillingGate fallback={null}>
+          <SeatOffer {...offer} />
+        </BillingGate>
+      ) : soldElsewhere ? (
+        <p>{soldElsewhere}</p>
+      ) : null}
     </div>
   );
 }
@@ -68,11 +89,9 @@ function SeatOffer({
   addingTechnician = false,
   onBeforeBuy,
   onSeatAdded,
-}: Omit<Props, "headline">) {
+}: Omit<Props, "headline" | "sells" | "soldElsewhere">) {
   const verdict = useAddonVerdict(TECHNICIAN_SEATS_ADDON.sku);
-  const audience = verdict
-    ? billingAudience({ [TECHNICIAN_SEATS_ADDON.sku]: verdict })
-    : null;
+  const control = addonControl(verdict);
   const [buying, setBuying] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [portal, setPortal] = useState<string | null>(null);
@@ -174,10 +193,10 @@ function SeatOffer({
 
   return (
     <>
-      {audience === "staff" && (
+      {verdict?.action === "ask_owner" && (
         <p>Ask your business owner to add a technician seat, then send this again.</p>
       )}
-      {audience === "owner" && !blocked && (
+      {control === "checkout" && !blocked && (
         <>
           <p>
             Add a seat for ${TECHNICIAN_SEATS_ADDON.amount} per month (
@@ -189,6 +208,17 @@ function SeatOffer({
           <Button type="button" onClick={buySeat} disabled={buying}>
             Buy a seat
           </Button>
+        </>
+      )}
+      {(control === "choose_plan" || control === "manage") && verdict && (
+        <>
+          <p>
+            {verdict.reason} A technician seat is ${TECHNICIAN_SEATS_ADDON.amount}{" "}
+            per month ({addonTermsLine(TECHNICIAN_SEATS_ADDON.currency)}).
+          </p>
+          <Link href={PLAN_PAGE_HREF} className="underline">
+            {control === "choose_plan" ? "Choose a plan" : "Manage"}
+          </Link>
         </>
       )}
       {message && <p role="alert">{message}</p>}

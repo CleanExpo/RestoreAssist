@@ -208,6 +208,17 @@ export default function TeamPage() {
 
   const [creating, setCreating] = useState(false);
   const [showInviteForm, setShowInviteForm] = useState(false);
+  // RA-8667: one place on this page sells a technician seat at a time, so the
+  // owner never sees two seat purchase controls. The invite form's seat panel
+  // wins while it is on screen: its seat (addingTechnician) also covers a
+  // technician whose free trial seat ended (seatsNeededToBuy), and it keeps
+  // the invite draft. Then the trial seat panel, then the pack offer.
+  const inviteSells = seatLimitHit && showInviteForm && canInvite;
+  const seatSeller: "invite" | "trial" | "offer" = inviteSells
+    ? "invite"
+    : seatPaymentDue
+      ? "trial"
+      : "offer";
   const inviteForm = useForm<InviteFormValues>({
     resolver: zodResolver(inviteFormSchema),
     defaultValues: { email: "", role: "USER" },
@@ -639,16 +650,17 @@ export default function TeamPage() {
       {seatPaymentDue && (
         <SeatLimitPanel
           headline="Your free trial seat has ended, and your technician can't work until it is paid for. Nothing has been deleted."
+          sells={seatSeller === "trial"}
+          soldElsewhere="Add the seat from the invite form below. That seat covers this technician too."
           onBeforeBuy={() => undefined}
           onSeatAdded={() => void load()}
         />
       )}
 
       {/* RA-8667: the technician seat pack, offered where the team is managed.
-          The offer reads the server's verdict for the pack (AddonOffer). While
-          a seat panel is open (trial seat payment due, or the invite form hit
-          the seat limit) that panel offers the seat, so not both. */}
-      {!seatPaymentDue && !seatLimitHit && <AddonOffer sku={TECHNICIAN_SEATS_SKU} />}
+          The offer reads the server's verdict for the pack (AddonOffer). It is
+          drawn only while no seat panel sells the seat (seatSeller). */}
+      {seatSeller === "offer" && <AddonOffer sku={TECHNICIAN_SEATS_SKU} />}
 
       {/* Statistics Cards */}
       <div className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -918,7 +930,7 @@ export default function TeamPage() {
                       Checkout cancelled. Nothing was charged.
                     </p>
                   )}
-                  {seatLimitHit && (
+                  {seatSeller === "invite" && (
                     <SeatLimitPanel
                       addingTechnician
                       onBeforeBuy={() => {
