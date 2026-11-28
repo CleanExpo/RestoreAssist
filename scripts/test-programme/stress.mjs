@@ -21,7 +21,7 @@
 import { writeFileSync } from "node:fs";
 import { SECTIONS, byPriority } from "./sections.mjs";
 import { startFaultProxy } from "./lib/fault-proxy.mjs";
-import { assertLocalTarget, fillPath, runScenario } from "./lib/stress.mjs";
+import { assertLocalTarget, fillPath, localFetch, runScenario } from "./lib/stress.mjs";
 
 function parse(argv) {
   const o = { base: "", sections: "", concurrency: 10, duration: 20, p95Ms: 1500, maxErrorRate: 0.01, out: "", plantDelayMs: 0, plantStatus: 0, plantMatch: "" };
@@ -46,7 +46,7 @@ function parse(argv) {
 
 async function signInOwner(origin) {
   const email = process.env.E2E_USER_EMAIL || "test@restoreassist.app";
-  const res = await fetch(`${origin}/api/test/sign-in-as`, {
+  const res = await localFetch(origin, "/api/test/sign-in-as", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ role: "ADMIN", email }),
@@ -59,7 +59,7 @@ async function signInOwner(origin) {
 }
 
 async function seedInspection(origin, cookie) {
-  const res = await fetch(`${origin}/api/test/seed-inspection`, {
+  const res = await localFetch(origin, "/api/test/seed-inspection", {
     method: "POST",
     headers: { "content-type": "application/json", cookie },
     body: JSON.stringify({ inspectionId: "stress-inspection" }),

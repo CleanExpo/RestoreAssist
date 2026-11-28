@@ -2,9 +2,12 @@
 // the healthy control must stay green. Run: node --test scripts/test-programme/__tests__/
 import assert from "node:assert/strict";
 import http from "node:http";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { startFaultProxy } from "../lib/fault-proxy.mjs";
-import { assertLocalTarget, fillPath, percentile, runScenario } from "../lib/stress.mjs";
+import { assertLocalTarget, fillPath, localFetch, percentile, runScenario } from "../lib/stress.mjs";
 
 function server(handler) {
   return new Promise((resolve) => {
@@ -96,8 +99,51 @@ test("production and non-local targets are refused", () => {
   assert.throws(() => assertLocalTarget("https://staging.example.com"), /non-local/);
   assert.throws(() => assertLocalTarget("http://localhost.evil.com:3000"), /non-local/);
   assert.throws(() => assertLocalTarget("ftp://localhost"), /protocol/);
+  assert.throws(() => assertLocalTarget("http://localhost@evil.example:3000"), /non-local/);
+  assert.throws(() => assertLocalTarget("http://localhost.:3000"), /non-local/);
+  assert.throws(() => assertLocalTarget("http://[::ffff:8.8.8.8]:3000"), /non-local/);
   assert.equal(assertLocalTarget("http://127.0.0.1:3100/x"), "http://127.0.0.1:3100");
   assert.equal(assertLocalTarget("http://localhost:3000"), "http://localhost:3000");
+  assert.equal(assertLocalTarget("http://[::1]:3000"), "http://[::1]:3000");
+});
+
+test("localFetch refuses a non-local origin before sending anything", () => {
+  assert.throws(() => localFetch("https://restoreassist.app", "/api/health"), /production/);
+  assert.throws(() => localFetch("http://localhost@evil.example", "/"), /non-local/);
+});
+
+test("localFetch never follows a redirect, so a local server cannot bounce a request elsewhere", async () => {
+  let hits = 0;
+  const elsewhere = await server((_req, res) => {
+    hits += 1;
+    res.end("followed");
+  });
+  const bouncer = await server((_req, res) => {
+    res.writeHead(302, { location: `${elsewhere.origin}/` });
+    res.end();
+  });
+  try {
+    const res = await localFetch(bouncer.origin, "/api/test/sign-in-as", { method: "POST" });
+    assert.equal(res.status, 302);
+    assert.equal(hits, 0, "the redirect target must not be contacted");
+  } finally {
+    await bouncer.close();
+    await elsewhere.close();
+  }
+});
+
+test("every request the stress tool sends goes through localFetch (no other raw fetch)", () => {
+  const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const files = [...readdirSync(dir).map((f) => path.join(dir, f)), ...readdirSync(path.join(dir, "lib")).map((f) => path.join(dir, "lib", f))]
+    .filter((f) => f.endsWith(".mjs"));
+  assert.ok(files.length >= 6, `expected the tool's files, found ${files.length}`);
+  const raw = [];
+  for (const f of files) {
+    readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+      if (/\bfetch\(/.test(line) && !/localFetch\(/.test(line) && !/^\s*return fetch\(assertLocalTarget\(origin\) \+ path/.test(line)) raw.push(`${path.basename(f)}:${i + 1}`);
+    });
+  }
+  assert.deepEqual(raw, [], "a raw fetch() bypasses the local-target check and the no-redirect rule");
 });
 
 test("path placeholders are filled, and a missing one is an error", () => {

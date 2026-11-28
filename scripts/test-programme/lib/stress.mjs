@@ -31,6 +31,15 @@ export function assertLocalTarget(base) {
   return url.origin;
 }
 
+/**
+ * The one way the stress runner sends a request: setup calls and timed calls alike. It checks
+ * the origin again and never follows a redirect, so a local server cannot bounce a request on
+ * to another host. A redirect comes back as its own 3xx answer.
+ */
+export function localFetch(origin, path, init = {}) {
+  return fetch(assertLocalTarget(origin) + path, { ...init, redirect: "manual" });
+}
+
 export function percentile(sorted, p) {
   if (sorted.length === 0) return null;
   const i = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
@@ -48,7 +57,7 @@ export function fillPath(p, vars = {}) {
 async function timedRequest(origin, endpoint, headers, timeoutMs) {
   const started = performance.now();
   try {
-    const res = await fetch(origin + endpoint.url, { headers, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    const res = await localFetch(origin, endpoint.url, { headers, signal: AbortSignal.timeout(timeoutMs) });
     await res.arrayBuffer();
     return { ms: performance.now() - started, status: res.status };
   } catch (err) {
