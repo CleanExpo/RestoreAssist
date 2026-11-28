@@ -1,13 +1,21 @@
 // Self-tests for the matrix checker and the per-section counter.
 // Run: node --test scripts/test-programme/__tests__/
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
-import { selfTest } from "../lib/matrix.mjs";
+import { MATRIX_PATH, REPO_ROOT, checkMatrix, selfTest } from "../lib/matrix.mjs";
 import { countBySection, mergeReports } from "../lib/vitest-by-section.mjs";
 import { SECTIONS, TEST_TYPES, sectionOf } from "../sections.mjs";
 
 test("matrix checker refuses every planted fault and accepts the clean cases", () => {
   assert.equal(selfTest(), 0);
+});
+
+test("the real SECTION-TEST-MATRIX.md passes the checker (every named test file still exists)", () => {
+  const file = path.join(REPO_ROOT, MATRIX_PATH);
+  assert.ok(existsSync(file), `${MATRIX_PATH} is missing`);
+  assert.deepEqual(checkMatrix(readFileSync(file, "utf8")), []);
 });
 
 test("every section has a unique id, a name, a pattern and at least one stress endpoint", () => {
