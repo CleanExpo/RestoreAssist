@@ -16,7 +16,7 @@
  *    authorities and evidence. The legacy HMAC routes (/api/portal/generate,
  *    /api/portal/[token]/pdf, insurer links) need PORTAL_SECRET on the server.
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import {
   test,
@@ -28,7 +28,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-import { BASE_URL, localQuery, readState, recordedApi, step, watch, type StepResult } from "./recorder";
+import { BASE_URL, localQuery, readState, recordedApi, step, walkthroughEmail, watch, type StepResult } from "./recorder";
 
 test.describe.configure({ mode: "serial" });
 
@@ -293,7 +293,7 @@ async function resolveAccount(token: string, F: Facts): Promise<boolean> {
 /** Owner creates a client (email) and a water job for it through the app API. */
 async function seedClientAndJob(owner: Owner, tag: string): Promise<{ clientId: string; jobId: string; email: string }> {
   const ts = Date.now();
-  const email = `walkthrough-${tag}-${ts}@test.local`;
+  const email = walkthroughEmail(`walkthrough-${tag}-${ts}`);
   const c = await hit(owner.ctx.request, "POST", "/api/clients", {
     name: `Walkthrough ${tag.toUpperCase()} Client ${ts}`,
     email,
@@ -307,7 +307,7 @@ async function seedClientAndJob(owner: Owner, tag: string): Promise<{ clientId: 
     clientId: c.json.id,
     claimType: "WATER",
     lossDescription: "Burst flexi hose under the kitchen sink; water across kitchen and hallway.",
-  });
+  }, { "idempotency-key": randomUUID() });
   const jobId = j.json?.inspection?.id;
   if (j.status >= 300 || !jobId) throw new Error(`seed job: ${brief(j)}`);
   return { clientId: c.json.id, jobId, email };
@@ -319,7 +319,7 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
   await watch(page);
   const state = readState();
   const F: Facts = {};
-  const ownerEmail = state.ownerEmail || "walkthrough-client-owner@test.local";
+  const ownerEmail = state.ownerEmail || walkthroughEmail("walkthrough-client-owner");
   const owner = await openOwner(browser, ownerEmail);
   const ownerNote = `owner=${state.ownerEmail ? "state.ownerEmail" : "seeded test ADMIN (no ownerEmail in state)"}; ${owner.note}`;
   const needOwner = (what: string) =>
@@ -401,7 +401,7 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
     }
     const res = await page.goto(F.portalPath!, { timeout: 45_000 });
     const status = res?.status() ?? 0;
-    const shown = await visible(page.getByText("Client Job Status Portal"), 15_000);
+    const shown = await visible(page.getByText(/^Client (claim )?portal$/i), 15_000);
     const pr = { status, url: `${BASE}${F.portalPath}`, method: "GET" };
     if (status < 400 && shown) return { outcome: "PASS", note: notes.join("; "), ...pr };
     return fail(`portal page ${status}, header shown=${shown}; ${notes.join("; ")}`, [
@@ -446,7 +446,7 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
       page.goto(F.portalPath!, { timeout: 45_000 }),
     ]);
     const statusShown = await visible(page.getByText("Claim status"), 15_000);
-    const areasShown = areas > 0 ? await visible(page.getByText("Affected Areas"), 5_000) : false;
+    const areasShown = areas > 0 ? await visible(page.getByTestId("portal-affected-areas"), 5_000) : false;
     const scopeShown = scope > 0 ? await visible(page.getByText("Scope of Works"), 5_000) : false;
     notes.push(`db areas=${areas} scope=${scope}; shown: status=${statusShown} areas=${areasShown} scope=${scopeShown}`);
     const pr = { status: feedRes.status(), url: feedRes.url(), method: "GET" };
@@ -878,7 +878,7 @@ test("client journey C1-C11 (phone, owner on desktop)", async ({ page, browser }
       clientId: F.clientId,
       reportId: F.reportId,
       customerName: F.clientName || "Walkthrough Client",
-      customerEmail: F.clientEmail || "walkthrough-client@test.local",
+      customerEmail: F.clientEmail || walkthroughEmail("walkthrough-client"),
       dueDate: due,
       lineItems: [{ description: "Water damage drying: equipment hire", quantity: 1, unitPrice: 55000, gstRate: 10 }],
     });

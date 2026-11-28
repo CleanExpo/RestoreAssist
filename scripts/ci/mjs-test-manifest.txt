@@ -50,3 +50,6 @@ scripts/pilot/__tests__/validate-paid-pilot-package.test.mjs      elsewhere:paid
 scripts/ci/__tests__/workflow-imports-lib.test.mjs                run
 scripts/ci/__tests__/nexus-receipt-workflow.test.mjs              run
 scripts/ci/nexus-receipt/verdict.test.mjs                          run
+scripts/test-programme/__tests__/matrix-and-sections.test.mjs   run
+scripts/test-programme/__tests__/stress.test.mjs                run
+scripts/test-programme/__tests__/walkthrough-addresses.test.mjs run

@@ -315,6 +315,18 @@ jobs:
       #
       # Groups B to D run even when an earlier group fails (!cancelled()), so one red
       # spec does not hide the results of the rest. The job still fails.
+      # Section test programme (docs/testing/SECTION-TEST-MATRIX.md): every section's systems
+      # check (signed out, other tenant, security headers), the add-on and plan packages
+      # check, and the staff-without-billing walkthrough.
+      - name: Run section programme E2E
+        if: ${{ !cancelled() }}
+        run: >-
+          npx --no-install playwright test -c config/playwright.config.ts
+          e2e/programme/section-systems.spec.ts
+          e2e/programme/addon-packages.spec.ts
+          e2e/programme/staff-no-billing.spec.ts
+          --project=chromium --reporter=line
+
       - name: Run remaining E2E (1 of 5)
         run: >-
           bash scripts/ci/with-mem-log.sh

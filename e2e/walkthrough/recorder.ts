@@ -367,6 +367,15 @@ export async function step(
   return result;
 }
 
+/**
+ * The one owner of the walkthrough persona address domain. The sign-up and invite routes
+ * refuse reserved domains (example.com, .test, .local), so every persona address comes from
+ * here. scripts/test-programme/check-walkthrough-addresses.mjs enforces this.
+ */
+export function walkthroughEmail(localPart: string): string {
+  return `${localPart}@walkthrough.restoreassist.app`;
+}
+
 /** Shared facts handed from the owner journey to the technician and client journeys. */
 export function readState(): Record<string, string> {
   return existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, "utf8")) : {};
