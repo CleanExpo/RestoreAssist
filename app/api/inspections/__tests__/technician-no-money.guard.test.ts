@@ -140,6 +140,8 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/cron/sync-ascora-labour/route.ts": "CRON_SECRET only",
   "api/dashboard/stats/route.ts#GET": "counts of jobs, readings and scope items; no revenue",
   "api/forms/submit/route.ts#POST": "answers submission id, number, status and the caller's own metadata",
+  "api/inspections/[id]/close/route.ts#POST":
+    "writes the close summary it was sent; answers { success, transitionId, completedAt }, never the text",
   "api/inspections/[id]/apply-checklist/route.ts#POST": "answers selected scope items as id, type and description",
   "api/inspections/[id]/contents-manifest/route.ts": "estimatedValue is a contents valuation, not job pricing; redacting it would wipe values on the next draft save (named limit, founder question in RA-8494)",
   "api/inspections/[id]/contents-pack-out/[itemId]/route.ts#DELETE": "answers { deleted: true }",
@@ -245,6 +247,9 @@ describe("RA-8494 static guard: every money handler is classified", () => {
       "lib/auth/redact-money.ts",
       "lib/auth/__mocks__/redact-money.ts",
       "app/api/inspections/__tests__/technician-no-money.guard.test.ts",
+      // RA-8683: reads the redactor's own sets to classify schema columns,
+      // as this guard does; it answers no request.
+      "lib/auth/__tests__/money-column-classification.test.ts",
     ]);
     // A grep over tracked and untracked source: a full directory walk with a
     // read per file takes over 30 s on a slow disk.

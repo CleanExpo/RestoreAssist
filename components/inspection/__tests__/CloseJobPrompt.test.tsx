@@ -44,6 +44,42 @@ describe("CloseJobPrompt — locked terminal state", () => {
     expect(
       screen.getByText(/Job complete\. Total \$1,210\./i),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Only an owner or manager can see the close summary/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("RA-8683: a viewer whose summary was withheld still gets the card, with a plain line in its place", () => {
+    render(
+      <CloseJobPrompt
+        {...baseProps}
+        completedAt="2026-05-14T10:00:00.000Z"
+        closeSummary={null}
+        summaryWithheld
+      />,
+    );
+    expect(screen.getByText(/Job Closed/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Inspection NIR-2026-05-0001 was closed/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Only an owner or manager can see the close summary."),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("$");
+  });
+
+  it("RA-8683: a closed job with no saved summary and nothing withheld shows no such line", () => {
+    render(
+      <CloseJobPrompt
+        {...baseProps}
+        completedAt="2026-05-14T10:00:00.000Z"
+        closeSummary={null}
+      />,
+    );
+    expect(screen.getByText(/Job Closed/i)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Only an owner or manager can see the close summary/i),
+    ).not.toBeInTheDocument();
   });
 });
 

@@ -171,6 +171,8 @@ function inspectionFixture() {
     // audit row's JSON text (verdict round 2).
     // The scope narrative generate-scope stored from a priced prompt.
     generatedNarrative: `Comparable jobs averaged $${M} ex-tax.`,
+    // RA-8683: the close summary a manager saved, quoting the invoice total.
+    closeSummary: `Job complete. Total billed (inc GST): $${M}.`,
     auditLogs: [
       {
         id: "aud_1",
@@ -1167,6 +1169,42 @@ describe("RA-8494 prose written from priced inputs (discovery sweep 2)", () => {
     const res = await GET(req("/api/inspections/insp_1", "GET"), ctx({ id: "insp_1" }) as any);
     expect(res.status, await res.clone().text()).toBe(200);
     expect(await res.text()).not.toContain("Comparable jobs averaged");
+  });
+
+  it("RA-8683 GET /api/inspections/[id]: a technician gets no saved close summary, and is told it was withheld", async () => {
+    for (const who of ["tech", OWNER]) {
+      signIn(who);
+      const { GET } = await import("../[id]/route");
+      const res = await GET(req("/api/inspections/insp_1", "GET"), ctx({ id: "insp_1" }) as any);
+      expect(res.status, await res.clone().text()).toBe(200);
+      const text = await res.text();
+      expect(text).not.toContain("Total billed");
+      expect(text).not.toContain(SENTINEL);
+      const body = JSON.parse(text);
+      expect(body.inspection.closeSummary).toBeNull();
+      expect(body.moneyWithheld).toBe(true);
+      // The job itself still arrives.
+      expect(body.inspection.inspectionNumber).toBe("INS-1");
+    }
+  });
+
+  it("RA-8683 positive control: a MANAGER and an owner read the saved close summary word for word", async () => {
+    for (const who of ["manager", "boss", "legacyOwner"]) {
+      signIn(who);
+      const { GET } = await import("../[id]/route");
+      const res = await GET(req("/api/inspections/insp_1", "GET"), ctx({ id: "insp_1" }) as any);
+      expect(res.status, await res.clone().text()).toBe(200);
+      const body = await res.json();
+      expect(body.inspection.closeSummary).toBe(`Job complete. Total billed (inc GST): $${M}.`);
+      expect(body.moneyWithheld).toBeUndefined();
+    }
+  });
+
+  it("RA-8683 the write filter drops a technician's echo of the withheld close summary", async () => {
+    const { withoutMoneyWrites } = await import("@/lib/auth/redact-money");
+    expect(withoutMoneyWrites({ closeSummary: null, lossDescription: "Burst pipe" })).toEqual({
+      lossDescription: "Burst pipe",
+    });
   });
 
   it("the scope prompt's past jobs carry a value only for a caller who may see money", async () => {

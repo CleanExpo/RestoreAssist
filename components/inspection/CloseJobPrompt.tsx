@@ -41,6 +41,12 @@ interface Props {
   completedAt?: string | null;
   /** Existing close summary if the inspection has already been closed (locked-state body text). */
   closeSummary?: string | null;
+  /**
+   * RA-8683: true when the server withheld money from this viewer. The saved
+   * summary can quote the invoice total, so a technician receives none; the
+   * locked card then says so in place of the text.
+   */
+  summaryWithheld?: boolean;
   /** Called after a successful close — parent re-fetches the inspection. */
   onClosed?: () => void;
 }
@@ -56,6 +62,7 @@ export default function CloseJobPrompt({
   invoiceId,
   completedAt,
   closeSummary,
+  summaryWithheld,
   onClosed,
 }: Props) {
   const alreadyClosed = useMemo(() => Boolean(completedAt), [completedAt]);
@@ -88,6 +95,10 @@ export default function CloseJobPrompt({
             {closeSummary ? (
               <p className="text-sm text-neutral-700 dark:text-slate-300 mt-3 whitespace-pre-wrap">
                 {closeSummary}
+              </p>
+            ) : summaryWithheld ? (
+              <p className="text-sm text-neutral-700 dark:text-slate-300 mt-3">
+                Only an owner or manager can see the close summary.
               </p>
             ) : null}
           </div>

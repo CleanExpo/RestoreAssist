@@ -447,6 +447,9 @@ export default function InspectionDetailPage({
   // T13: EngagementLicenceModal gate for IICRC report generation (rule 28).
   const [licenceModalOpen, setLicenceModalOpen] = useState(false);
   const [inspection, setInspection] = useState<Inspection | null>(null);
+  // RA-8683: the server's own answer on whether money was withheld from this
+  // viewer (the close summary is withheld with it).
+  const [moneyWithheld, setMoneyWithheld] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<ParsedApiError | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>("overview");
@@ -725,6 +728,7 @@ export default function InspectionDetailPage({
       if (response.ok) {
         const data = await response.json();
         setInspection(data.inspection);
+        setMoneyWithheld(data.moneyWithheld === true);
         setScopeItems(data.inspection.scopeItems ?? []);
         setMoistureReadings(data.inspection.moistureReadings ?? []);
         setAffectedAreas(data.inspection.affectedAreas ?? []);
@@ -1802,6 +1806,7 @@ export default function InspectionDetailPage({
           inspectionNumber={inspection.inspectionNumber}
           completedAt={inspection.completedAt}
           closeSummary={inspection.closeSummary}
+          summaryWithheld={moneyWithheld}
           onClosed={() => fetchInspection()}
         />
       )}

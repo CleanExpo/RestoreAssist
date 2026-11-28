@@ -81,6 +81,12 @@ export const MONEY_KEYS: ReadonlySet<string> = new Set([
   // The cached client summary is written from the priced scope of works
   // (reports/[id]/client-summary): prose, withheld whole.
   "clientSummaryCache",
+  // RA-8683: Inspection.closeSummary is the manager's client-facing close
+  // text. Its draft carries "Total billed (inc GST): $X" (RA-8680) and a
+  // manager can type the total. Prose, withheld whole. Every text column on
+  // Inspection and Report is classified in
+  // lib/auth/__tests__/money-column-classification.test.ts.
+  "closeSummary",
   // Links to the stored priced exports (report Excel, inspection PDF), which
   // a technician may not download.
   "excelReportUrl",
