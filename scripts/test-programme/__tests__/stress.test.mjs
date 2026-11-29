@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { startFaultProxy } from "../lib/fault-proxy.mjs";
-import { assertLocalTarget, fillPath, localFetch, percentile, runScenario, validateLoad } from "../lib/stress.mjs";
+import { assertLocalTarget, fillPath, localFetch, percentile, runScenario, validateEndpoints, validateLoad } from "../lib/stress.mjs";
 
 function server(handler) {
   return new Promise((resolve) => {
@@ -236,6 +236,45 @@ test("planted: an endpoint with no usable expect list is refused before any requ
   } finally {
     await s.close();
   }
+});
+
+test("planted: an endpoint declaration outside the exact contract is refused before any request", async () => {
+  // Codex discovery at 6d65cf9c4: expect [429] with no rateLimit passed on 429 alone, and a
+  // rateLimit with no max (or NaN window) switched the limiter check off.
+  let hits = 0;
+  const s = await server((req, res) => {
+    hits++;
+    ok(req, res);
+  });
+  try {
+    const bad = [
+      { url: "/x", expect: [429] },
+      { url: "/x", expect: [200, 429], rateLimit: { max: 5, windowS: 60 } },
+      { url: "/x", expect: [200], rateLimit: { windowS: 60 } },
+      { url: "/x", expect: [200], rateLimit: { max: 0, windowS: 60 } },
+      { url: "/x", expect: [200], rateLimit: { max: 5, windowS: Number.NaN } },
+      { url: "/x", expect: [200], rateLimit: { max: 5, windowS: 60, burst: 2 } },
+      { url: "/x", expect: [200], ratelimit: { max: 5, windowS: 60 } },
+      { url: "/x", expect: [200], headers: { cookie: 1 } },
+    ];
+    for (const e of bad) {
+      await assert.rejects(
+        runScenario({ origin: s.origin, endpoints: [e], concurrency: 1, durationMs: 50, thresholds }),
+        /stress: \/x /,
+        JSON.stringify(e),
+      );
+    }
+    assert.equal(hits, 0, "a refused scenario must send nothing");
+  } finally {
+    await s.close();
+  }
+});
+
+test("the endpoint shape the CLI builds is accepted (control)", () => {
+  validateEndpoints([
+    { url: "/a", expect: [200], rateLimit: undefined, headers: { "x-forwarded-for": "198.18.0.1" } },
+    { url: "/b", expect: [400, 404], rateLimit: { max: 60, windowS: 900 }, headers: {} },
+  ]);
 });
 
 test("each endpoint needs its own expected answer: a broken one fails beside a healthy one", async () => {

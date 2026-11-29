@@ -64,19 +64,41 @@ export function validateLoad({ concurrency, durationMs, thresholds, timeoutMs = 
 }
 
 /**
- * Refuses an endpoint list that cannot give each entry its own evidence: an empty list, a URL
- * that is not a string, an expect list that is not a non-empty list of whole-number statuses,
- * and a URL declared twice (two entries for one URL would share every answer, so one could
- * pass on the other's answers). Called by runScenario before any request.
+ * The one owner of the endpoint contract. An entry must match this shape exactly, and anything
+ * else is refused before any request, because a field the runner does not understand (a typo,
+ * a missing limit) would switch a check off without a word:
+ *   url        a string, declared once per scenario (two entries for one URL would share
+ *              every answer, so one could pass on the other's answers)
+ *   expect     a non-empty list of whole-number statuses, never 429 (a limiter's 429 is
+ *              declared through rateLimit, so it is counted against the limit, not as a pass)
+ *   rateLimit  undefined, or exactly { max: whole number >= 1, windowS: finite number > 0 }
+ *   headers    undefined, or an object of string values
+ * Called by runScenario before any request.
  */
+const ENDPOINT_KEYS = new Set(["url", "expect", "rateLimit", "headers"]);
+
 export function validateEndpoints(endpoints) {
   if (!Array.isArray(endpoints) || endpoints.length === 0) throw new Error("stress: scenario has no endpoints");
   const seen = new Set();
   for (const e of endpoints) {
     if (typeof e?.url !== "string") throw new Error(`stress: endpoint url ${JSON.stringify(e?.url)} is not a string`);
+    const refuse = (why) => {
+      throw new Error(`stress: ${e.url} ${why}`);
+    };
+    const unknown = Object.keys(e).filter((k) => !ENDPOINT_KEYS.has(k));
+    if (unknown.length) refuse(`has fields the runner does not read: ${unknown.join(", ")}`);
     if (!Array.isArray(e.expect) || e.expect.length === 0 || !e.expect.every((s) => Number.isInteger(s)))
-      throw new Error(`stress: ${e.url} needs an expect list of whole-number statuses, got ${JSON.stringify(e.expect)}`);
-    if (seen.has(e.url)) throw new Error(`stress: ${e.url} is declared more than once; give each URL one entry`);
+      refuse(`needs an expect list of whole-number statuses, got ${JSON.stringify(e.expect)}`);
+    if (e.expect.includes(429)) refuse("expects 429; declare the limiter with rateLimit instead");
+    if (e.rateLimit !== undefined) {
+      const r = e.rateLimit;
+      const keys = r && typeof r === "object" ? Object.keys(r).sort().join(",") : "";
+      if (keys !== "max,windowS" || !Number.isInteger(r.max) || r.max < 1 || !Number.isFinite(r.windowS) || r.windowS <= 0)
+        refuse(`rateLimit must be exactly { max: whole number >= 1, windowS: number > 0 }, got ${JSON.stringify(r)}`);
+    }
+    if (e.headers !== undefined && (typeof e.headers !== "object" || e.headers === null || !Object.values(e.headers).every((v) => typeof v === "string")))
+      refuse("headers must be an object of string values");
+    if (seen.has(e.url)) refuse("is declared more than once; give each URL one entry");
     seen.add(e.url);
   }
 }

@@ -38,7 +38,9 @@ test("every section has a unique id, a name, a pattern and at least one stress e
 
 test("every real section's stress endpoints pass the stress runner's own endpoint check (control)", () => {
   // The CLI hands runScenario one entry per declared path; validateEndpoints is the check it runs.
-  for (const s of SECTIONS) validateEndpoints(s.stress.map((e) => ({ url: e.path, expect: e.expect })));
+  // Same fields as scripts/test-programme/stress.mjs builds, including an undefined rateLimit.
+  for (const s of SECTIONS)
+    validateEndpoints(s.stress.map((e) => ({ url: e.path, expect: e.expect, rateLimit: e.rateLimit, headers: { "x-forwarded-for": "198.18.0.1", ...(e.headers ?? {}) } })));
 });
 
 test("known paths land in the expected section; unknown paths are tooling", () => {
