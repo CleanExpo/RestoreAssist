@@ -23,7 +23,12 @@ vi.mock("next/navigation", () => ({ usePathname: () => ref.pathname }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 vi.mock("@/app/dashboard/DashboardShell", () => ({
-  default: ({ children }: { children: ReactNode }) => <>{children}</>,
+  default: ({ children, accountBar }: { children: ReactNode; accountBar?: ReactNode }) => (
+    <>
+      {accountBar}
+      {children}
+    </>
+  ),
 }));
 
 import DashboardLayout from "@/app/dashboard/layout";

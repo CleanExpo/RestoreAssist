@@ -55,13 +55,17 @@ export default async function DashboardLayout({
 
   return (
     <ShellPlatformProvider isIosShell={isIosShell}>
-      <DashboardShell isPlatformOperator={isPlatformOperator}>
-        <AccountScope>
-          {isPlatformOperator && !isIosShell ? (
-            <AddonPreviewControl operatorId={userId} />
-          ) : null}
-          {children}
-        </AccountScope>
+      <DashboardShell
+        isPlatformOperator={isPlatformOperator}
+        accountBar={
+          isPlatformOperator && !isIosShell ? (
+            <AccountScope>
+              <AddonPreviewControl operatorId={userId} />
+            </AccountScope>
+          ) : null
+        }
+      >
+        <AccountScope>{children}</AccountScope>
       </DashboardShell>
     </ShellPlatformProvider>
   );

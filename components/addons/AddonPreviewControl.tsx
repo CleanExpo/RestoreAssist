@@ -142,9 +142,9 @@ function PreviewControl({ operatorId }: { operatorId: string }) {
       data-testid="addon-preview-control"
       className={
         state === "on"
-          ? // Fixed, so it stays on screen however far the page is scrolled.
-            "fixed inset-x-3 bottom-3 z-50 mx-auto flex max-w-3xl flex-col gap-3 rounded-xl border-2 border-brand-bronze bg-white p-4 shadow-lg sm:flex-row sm:items-center sm:justify-between dark:bg-slate-900"
-          : "mb-4 flex flex-col gap-3 rounded-xl border border-brand-navy/15 bg-white p-4 sm:flex-row sm:items-center sm:justify-between dark:bg-slate-900"
+          ? // Directly under the sticky top bar (3.5rem), however far the page is scrolled.
+            "sticky top-14 z-20 flex flex-col gap-2 border-b-2 border-brand-bronze bg-white px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:px-4 md:px-6 dark:bg-slate-900"
+          : "flex flex-col gap-2 border-b border-brand-navy/15 bg-white px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:px-4 md:px-6 dark:bg-slate-900"
       }
     >
       <p className="text-sm font-medium text-brand-navy dark:text-slate-100">{text}</p>
