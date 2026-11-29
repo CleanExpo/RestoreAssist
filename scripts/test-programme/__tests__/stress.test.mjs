@@ -203,6 +203,59 @@ test("planted: a declared limiter that answers only 429 fails (no expected answe
   }
 });
 
+test("planted: two declarations of one URL are refused, so one cannot pass on the other's answers", async () => {
+  // Codex discovery repro at 638a23052: 99 entries for /same expecting 200 and one expecting 201,
+  // against a server that always answers 200, gave pass=true; the 201 entry never got its answer.
+  const s = await server(ok);
+  try {
+    const endpoints = [{ url: "/same", expect: [200] }, { url: "/same", expect: [201] }];
+    await assert.rejects(
+      runScenario({ origin: s.origin, endpoints, concurrency: 1, durationMs: 100, thresholds: { p95Ms: 500, maxErrorRate: 1 } }),
+      /declared more than once/,
+    );
+  } finally {
+    await s.close();
+  }
+});
+
+test("planted: an endpoint with no usable expect list is refused before any request", async () => {
+  let hits = 0;
+  const s = await server((req, res) => {
+    hits++;
+    ok(req, res);
+  });
+  try {
+    for (const bad of [[], undefined, ["200"], [200.5], "200"]) {
+      await assert.rejects(
+        runScenario({ origin: s.origin, endpoints: [{ url: "/a", expect: bad }], concurrency: 1, durationMs: 50, thresholds }),
+        /expect list/,
+        JSON.stringify(bad),
+      );
+    }
+    assert.equal(hits, 0, "a refused scenario must send nothing");
+  } finally {
+    await s.close();
+  }
+});
+
+test("each endpoint needs its own expected answer: a broken one fails beside a healthy one", async () => {
+  // maxErrorRate 1 so only the per-endpoint evidence rule can fail this run.
+  const s = await server((req, res) => (req.url === "/broken" ? (res.writeHead(500), res.end()) : ok(req, res)));
+  try {
+    const r = await runScenario({
+      origin: s.origin,
+      endpoints: [{ url: "/a", expect: [200] }, { url: "/broken", expect: [200] }],
+      concurrency: 2,
+      durationMs: 200,
+      thresholds: { p95Ms: 500, maxErrorRate: 1 },
+    });
+    assert.equal(r.pass, false);
+    assert.deepEqual(r.failures, ["/broken never gave an expected answer (200)"]);
+  } finally {
+    await s.close();
+  }
+});
+
 test("a fault proxy that would plant nothing is refused", async () => {
   // If a broken proxy starts anyway, close it, so the failure is reported instead of the
   // open server keeping the test process alive.

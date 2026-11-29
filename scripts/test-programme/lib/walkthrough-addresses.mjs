@@ -4,7 +4,10 @@
 // Why: the sign-up and invite routes refuse reserved domains (example.com, .test, .local, ...),
 // so a walkthrough that types one fails at the first step and reports an app defect that is
 // really test drift. Every persona address must come from walkthroughEmail() in recorder.ts,
-// which is the one owner of the walkthrough address domain.
+// which is the one owner of the walkthrough address domain. In the specs, "@" is allowed only
+// in the forms listed in ALLOWED_AT; any other "@" is a finding.
+// Named limit: this is a text check. A string built without an "@" character in the source
+// (String.fromCharCode(64), for example) is not seen. Review catches that, not this check.
 //
 // The CLI wrapper calls main(); tests import scan() and findReserved().
 import { readFileSync } from "node:fs";
@@ -46,6 +49,25 @@ export function findCopiedDomain(text, file) {
   return out;
 }
 
+// Allow-list for "@" in a spec. A list of bad domains cannot see an address glued from pieces
+// ("x@" + "example.com", `${a}@${b}`), so a spec may hold "@" only in these exact forms; every
+// other "@" is a finding. Persona addresses come from walkthroughEmail() in recorder.ts.
+const ALLOWED_AT = [
+  /(^|\s|\})from\s+"@[a-z0-9-]+\/[a-z0-9-]+"/g, // a scoped package import, e.g. from "@playwright/test"
+  /"e2e-tenant-b@restoreassist\.app"/g, // the seeded second-tenant account (sketch-e2e.yml), not a persona
+];
+
+/** Returns one finding per "@" in the text that is not one of the allow-listed forms. */
+export function findUnlistedAt(text, file) {
+  const out = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    let rest = line;
+    for (const re of ALLOWED_AT) rest = rest.replace(re, (m) => m.replace(/@/g, ""));
+    if (rest.includes("@")) out.push({ file, line: i + 1, match: line.trim(), kind: "unlisted-at-sign" });
+  });
+  return out;
+}
+
 /** Scans a set of {file: text}; returns all findings. */
 export function scan(files) {
   const findings = [];
@@ -62,7 +84,7 @@ export function scan(files) {
       findings.push({ file: spec, line: 0, match: "", kind: "spec-missing" });
       continue;
     }
-    findings.push(...findReserved(text, spec), ...findCopiedDomain(text, spec));
+    findings.push(...findReserved(text, spec), ...findCopiedDomain(text, spec), ...findUnlistedAt(text, spec));
   }
   return findings;
 }
@@ -99,9 +121,11 @@ export function selfTest() {
   expect("copied helper domain in a spec is refused", withSpec(`const e = "x@${HELPER_DOMAIN}";`), "copied-helper-domain");
   expect("missing helper export is refused", { ...real, [RECORDER]: (real[RECORDER] ?? "").replace(HELPER_EXPORT, "function notTheHelper()") }, "helper-missing");
   expect("missing spec file is refused, not read as clean", Object.fromEntries(Object.entries(real).filter(([k]) => k !== SPECS[2])), "spec-missing");
+  expect("address glued from two strings is refused", withSpec('const e = "x@" + "example.com";'), "unlisted-at-sign");
+  expect("address built in a template is refused", withSpec("const e = `${local}@${domain}`;"), "unlisted-at-sign");
   expect("helper call is accepted", withSpec('const e = walkthroughEmail(`walkthrough-owner-${RUN}`);'), null);
   expect("real product domain is accepted", withSpec('const e = "e2e-tenant-b@restoreassist.app";'), null);
-  expect("non-address host text is accepted", withSpec("// postgresql://u:p@localhost/db?host=example.invalid"), null);
+  expect("an @ in a comment is refused too: the allow-list has no exceptions by context", withSpec("// postgresql://u:p@localhost/db"), "unlisted-at-sign");
 
   const failed = results.filter((r) => !r.ok);
   console.log(JSON.stringify({ selfTest: true, baselineFindings: base.length, cases: results.length, failed: failed.length, results }, null, 2));

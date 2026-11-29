@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { MATRIX_PATH, REPO_ROOT, checkMatrix, selfTest } from "../lib/matrix.mjs";
 import { countBySection, mergeReports } from "../lib/vitest-by-section.mjs";
+import { validateEndpoints } from "../lib/stress.mjs";
 import { SECTIONS, TEST_TYPES, sectionOf } from "../sections.mjs";
 
 test("matrix checker refuses every planted fault and accepts the clean cases", () => {
@@ -33,6 +34,11 @@ test("every section has a unique id, a name, a pattern and at least one stress e
     }
   }
   assert.equal(TEST_TYPES.length, 6);
+});
+
+test("every real section's stress endpoints pass the stress runner's own endpoint check (control)", () => {
+  // The CLI hands runScenario one entry per declared path; validateEndpoints is the check it runs.
+  for (const s of SECTIONS) validateEndpoints(s.stress.map((e) => ({ url: e.path, expect: e.expect })));
 });
 
 test("known paths land in the expected section; unknown paths are tooling", () => {

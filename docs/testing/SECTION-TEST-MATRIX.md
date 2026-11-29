@@ -75,8 +75,11 @@ specs, both on a disposable local database with no Stripe, Cloudinary, email or 
 These are local results. They are not CI results.
 
 The app code measured was `main` at `60185ae16`. Pull requests 2726, 2732, 2733, 2734, 2735 and
-2736 reached `main` after that. They change the add-on, portal, billing and team screens, and
-these numbers have not been measured again on that code.
+2736 reached `main` after that. They change the add-on, portal, billing and team screens.
+On 29/11/2026 the three programme specs (systems, packages, Mia) ran again on `main` at
+`3ab421ac2` with this branch merged: 31 tests, all as expected (S2 failed, as its known defect
+says). The stress, capability and three-persona walkthrough numbers have not been measured
+again on that code.
 
 How each row is counted:
 
@@ -85,6 +88,13 @@ How each row is counted:
   1500 ms, wrong answers at or under 1%, and every rate limiter holds its declared limit.
 - **systems**, **packages**: Playwright tests in `section-systems.spec.ts` and
   `addon-packages.spec.ts`. A SERVICE_CRM test counts for both `addons` and `integrations`.
+  A systems pass means: signed-out access is refused, tenant A gets the endpoint's declared
+  answer, and tenant B gets an answer from an allow-list (never a crash). **Tenant isolation is
+  proven only on 5 endpoints**: the job list, one job, its photos, its sketches and the client
+  list. On the other 26, tenant A's own answer carries no marker, so "B did not see A's data"
+  proves nothing there. The test labels each endpoint "proven" or "not measured". Proving the
+  rest needs a record of each section's own data made for tenant A, which this branch does
+  not add.
 - **walkthrough (Mia)**: the five tests in `staff-no-billing.spec.ts`, counted for `team`,
   `billing` and `addons`. S2 is marked `test.fail()` for a known defect; it ran and failed,
   so it counts as failed.

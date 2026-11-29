@@ -63,6 +63,24 @@ export function validateLoad({ concurrency, durationMs, thresholds, timeoutMs = 
   if (bad.length) throw new Error(`stress: refusing an invalid load or threshold: ${bad.join("; ")}`);
 }
 
+/**
+ * Refuses an endpoint list that cannot give each entry its own evidence: an empty list, a URL
+ * that is not a string, an expect list that is not a non-empty list of whole-number statuses,
+ * and a URL declared twice (two entries for one URL would share every answer, so one could
+ * pass on the other's answers). Called by runScenario before any request.
+ */
+export function validateEndpoints(endpoints) {
+  if (!Array.isArray(endpoints) || endpoints.length === 0) throw new Error("stress: scenario has no endpoints");
+  const seen = new Set();
+  for (const e of endpoints) {
+    if (typeof e?.url !== "string") throw new Error(`stress: endpoint url ${JSON.stringify(e?.url)} is not a string`);
+    if (!Array.isArray(e.expect) || e.expect.length === 0 || !e.expect.every((s) => Number.isInteger(s)))
+      throw new Error(`stress: ${e.url} needs an expect list of whole-number statuses, got ${JSON.stringify(e.expect)}`);
+    if (seen.has(e.url)) throw new Error(`stress: ${e.url} is declared more than once; give each URL one entry`);
+    seen.add(e.url);
+  }
+}
+
 export function percentile(sorted, p) {
   if (sorted.length === 0) return null;
   const i = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
@@ -93,13 +111,14 @@ async function timedRequest(origin, endpoint, headers, timeoutMs) {
  * Returns the measured summary; never throws for a bad answer (that is data).
  */
 export async function runScenario({ origin, endpoints, concurrency, durationMs, thresholds, timeoutMs = 15_000 }) {
-  if (!endpoints.length) throw new Error("stress: scenario has no endpoints");
+  validateEndpoints(endpoints);
   validateLoad({ concurrency, durationMs, thresholds, timeoutMs });
-  const served = new Map(endpoints.map((e) => [e.url, 0])); // non-429 answers, warm-up included
-  const expected = new Map(endpoints.map((e) => [e.url, 0])); // answers in the endpoint's expect list
+  // Evidence is filed under the endpoint entry itself, never under a key two entries could share.
+  const served = new Map(endpoints.map((e) => [e, 0])); // non-429 answers, warm-up included
+  const expected = new Map(endpoints.map((e) => [e, 0])); // answers in the endpoint's expect list
   const count = (e, status) => {
-    if (status !== 429) served.set(e.url, served.get(e.url) + 1);
-    if (e.expect.includes(status)) expected.set(e.url, expected.get(e.url) + 1);
+    if (status !== 429) served.set(e, served.get(e) + 1);
+    if (e.expect.includes(status)) expected.set(e, expected.get(e) + 1);
   };
   for (const e of endpoints) count(e, (await timedRequest(origin, e, e.headers ?? {}, timeoutMs)).status); // warm-up, not timed
   const samples = [];
@@ -132,11 +151,11 @@ export async function runScenario({ origin, endpoints, concurrency, durationMs, 
   // A pass needs evidence: every endpoint must give at least one answer it is expected to give.
   // Without this, an endpoint that answers only 429 (declared limiter) scores 0 wrong and passes.
   for (const e of endpoints)
-    if (expected.get(e.url) === 0) failures.push(`${e.url} never gave an expected answer (${e.expect.join("/")})`);
+    if (expected.get(e) === 0) failures.push(`${e.url} never gave an expected answer (${e.expect.join("/")})`);
   if (p95 !== null && p95 > thresholds.p95Ms) failures.push(`p95 ${Math.round(p95)} ms > ${thresholds.p95Ms} ms`);
   const limiters = endpoints
     .filter((e) => e.rateLimit !== undefined)
-    .map((e) => ({ url: e.url, ...e.rateLimit, served: served.get(e.url) }));
+    .map((e) => ({ url: e.url, ...e.rateLimit, served: served.get(e) }));
   for (const l of limiters)
     if (durationMs <= l.windowS * 1000 && l.served > l.max)
       failures.push(`limiter on ${l.url} let ${l.served} answers through in ${durationMs / 1000} s; its limit is ${l.max} per ${l.windowS} s`);
