@@ -176,10 +176,12 @@ if reminded "$OUT"; then fail "reminded with no session_id, so nothing can bound
 OUT=$(run_nudge "$R9" '')
 if reminded "$OUT"; then fail "reminded on empty input"; else pass "silent on empty input"; fi
 
-echo "case 10: a marker that cannot be written stays silent"
+echo "case 10: a marker that cannot be saved stays silent"
+# Every way of saving one is made to fail. A failing function stands in for each
+# program, so the same case runs on every platform and as any user.
 R10=$(make_nudge_repo 10)
-: > "$R10/.git/claude-handoff-nudge"
-N=$(count_reminders "$R10" "nudge-10" 3)
+N=$(mkdir() { return 1; }; ln() { return 1; }; mktemp() { return 1; }
+  export -f mkdir ln mktemp; count_reminders "$R10" "nudge-10" 3)
 if (( N == 0 )); then
   pass "silent when the once-per-session marker cannot be saved"
 else
@@ -226,80 +228,101 @@ touch -d '2031-01-01' "$R14/new-work.txt"
 N=$(count_reminders "$R14" "nudge-14" 3)
 if (( N == 1 )); then pass "$N reminder once there is new work"; else fail "$N reminders once there is new work - expected exactly 1"; fi
 
-# Cases 15-18 come from the RA-8717 discovery review. A planted object sits at
-# BOTH marker names: the raw id an earlier version used and the SHA-256 the hook
-# uses now. Where this platform cannot make a real symlink or FIFO the case says
-# "skip" and is not counted as a pass.
+# Cases 15-19 come from two RA-8717 discovery reviews. They cover the KIND, not one
+# object: whatever already sits at a marker name, the hook must not remind twice,
+# hang, or write outside the git directory. Objects are planted at every name a
+# version of the hook has used (raw id, SHA-256 of the id, and the name in use now),
+# so the same case can be watched failing on an earlier version. Where this platform
+# cannot make a real symlink or FIFO the case says "skip", which is not a pass.
 skip() { echo "  skip — $1"; }
-key_of() { printf '%s' "$1" | sha256sum | cut -c1-64; }
+marker_names() {
+  echo "$1/.git/claude-handoff-nudge-$2"
+  echo "$1/.git/claude-handoff-nudge/$2"
+  echo "$1/.git/claude-handoff-nudge/$(printf '%s' "$2" | sha256sum | cut -c1-64)"
+}
 
-echo "case 15: a symlink already at the marker name cannot buy extra reminders"
-R15=$(make_nudge_repo 15)
-mkdir -p "$R15/.git/claude-handoff-nudge"
-ln -s /dev/null "$R15/.git/claude-handoff-nudge/nudge-15" 2>/dev/null
-ln -s /dev/null "$R15/.git/claude-handoff-nudge/$(key_of nudge-15)" 2>/dev/null
-if [[ -L "$R15/.git/claude-handoff-nudge/nudge-15" ]]; then
-  N=$(count_reminders "$R15" "nudge-15" 9)
-  if (( N <= 1 )); then pass "$N reminder(s) across 9 Stops"; else fail "$N reminders across 9 Stops through a symlinked marker"; fi
-else
-  skip "this platform made no real symlink"
-fi
+echo "case 15: whatever is already at the marker name cannot buy extra reminders"
+for KIND in file directory symlink-to-file symlink-to-nothing symlink-to-directory fifo; do
+  R15=$(make_nudge_repo "15-$KIND")
+  OUTSIDE="$TMP/outside-15-$KIND"
+  mkdir -p "$OUTSIDE" "$R15/.git/claude-handoff-nudge"
+  MADE=1
+  while IFS= read -r NAME; do
+    case "$KIND" in
+      file) : > "$NAME" ;;
+      directory) mkdir "$NAME" ;;
+      symlink-to-file) ln -s /dev/null "$NAME" 2>/dev/null; [[ -L "$NAME" ]] || MADE=0 ;;
+      symlink-to-nothing) ln -s "$OUTSIDE/missing" "$NAME" 2>/dev/null; [[ -L "$NAME" ]] || MADE=0 ;;
+      symlink-to-directory) ln -s "$OUTSIDE" "$NAME" 2>/dev/null; [[ -L "$NAME" ]] || MADE=0 ;;
+      fifo) mkfifo "$NAME" 2>/dev/null; [[ -p "$NAME" ]] || MADE=0 ;;
+    esac
+  done < <(marker_names "$R15" "nudge-15")
+  if (( MADE == 0 )); then
+    skip "$KIND: this platform made no real one"
+    continue
+  fi
+  N=0
+  HUNG=0
+  for _ in 1 2 3; do
+    OUT=$(printf '%s' '{"session_id":"nudge-15","stop_hook_active":false}' \
+      | CLAUDE_HANDOFF_NUDGE_SKIP= timeout 10 bash "$R15/.claude/hooks/stop-handoff-nudge.sh" 2>/dev/null)
+    (( $? == 124 )) && HUNG=1
+    reminded "$OUT" && N=$((N + 1))
+    (( HUNG == 1 )) && break
+  done
+  LEFT=$(find "$OUTSIDE" -mindepth 1 | wc -l)
+  if (( N == 0 && HUNG == 0 && LEFT == 0 )); then
+    pass "$KIND: silent, nothing written through it"
+  else
+    fail "$KIND: $N reminder(s) in 3 Stops, hung=$HUNG, $LEFT file(s) written outside - expected 0, 0, 0"
+  fi
+done
 
-echo "case 16: a FIFO already at the marker name cannot hang the hook"
+echo "case 16: a symlinked folder cannot put the marker outside the git directory"
 R16=$(make_nudge_repo 16)
-mkdir -p "$R16/.git/claude-handoff-nudge"
-mkfifo "$R16/.git/claude-handoff-nudge/nudge-16" "$R16/.git/claude-handoff-nudge/$(key_of nudge-16)" 2>/dev/null
-if [[ -p "$R16/.git/claude-handoff-nudge/nudge-16" ]]; then
-  OUT=$(printf '%s' '{"session_id":"nudge-16","stop_hook_active":false}' \
-    | CLAUDE_HANDOFF_NUDGE_SKIP= timeout 10 bash "$R16/.claude/hooks/stop-handoff-nudge.sh" 2>/dev/null)
-  RC=$?
-  if (( RC == 124 )); then
-    fail "the hook hung on a FIFO at the marker name"
-  elif reminded "$OUT"; then
-    fail "reminded although the marker could not be saved"
+mkdir -p "$TMP/outside-16"
+ln -s "$TMP/outside-16" "$R16/.git/claude-handoff-nudge" 2>/dev/null
+if [[ -L "$R16/.git/claude-handoff-nudge" ]]; then
+  N=$(count_reminders "$R16" "nudge-16" 3)
+  LEFT=$(find "$TMP/outside-16" -mindepth 1 | wc -l)
+  if (( N <= 1 && LEFT == 0 )); then
+    pass "$N reminder(s) across 3 Stops, nothing written outside"
   else
-    pass "silent exit $RC"
-  fi
-else
-  skip "this platform made no real FIFO"
-fi
-
-echo "case 17: two different session ids never share a marker"
-R17=$(make_nudge_repo 17)
-N1=$(count_reminders "$R17" "a/b" 2)
-N2=$(count_reminders "$R17" "ab" 2)
-if (( N1 == 1 && N2 == 1 )); then
-  pass "1 reminder each for \"a/b\" and \"ab\""
-else
-  fail "\"a/b\" got $N1 and \"ab\" got $N2 reminders - expected 1 each"
-fi
-
-echo "case 18: a symlinked marker folder cannot put the marker outside the git directory"
-R18=$(make_nudge_repo 18)
-mkdir -p "$TMP/outside-18"
-ln -s "$TMP/outside-18" "$R18/.git/claude-handoff-nudge" 2>/dev/null
-if [[ -L "$R18/.git/claude-handoff-nudge" ]]; then
-  N=$(count_reminders "$R18" "nudge-18" 2)
-  LEFT=$(find "$TMP/outside-18" -mindepth 1 | wc -l)
-  if (( N == 0 && LEFT == 0 )); then
-    pass "silent, nothing written outside"
-  else
-    fail "$N reminder(s), $LEFT file(s) written outside the git directory"
+    fail "$N reminder(s) across 3 Stops, $LEFT file(s) written outside the git directory"
   fi
 else
   skip "this platform made no real symlink"
 fi
 
-echo "case 19: without a working sha256sum the hook falls back to shasum"
-# Stock macOS may have only shasum. A failing function stands in for the missing
-# program, so the same case runs on every platform.
+echo "case 17: an id outside a-z 0-9 _ - (1 to 128 characters) stays silent"
+# Such an id cannot be used unchanged as a file name everywhere, and changing it is
+# how two sessions came to share a marker.
+R17=$(make_nudge_repo 17)
+LONG=$(printf 'a%.0s' $(seq 1 129))
+BAD=0
+for ID in '"a/b"' '"a b"' '"A"' '"a\n"' '"a\r"' '"a\u0000"' '"ä"' '"\ud800"' '".."' '""' \
+  "\"$LONG\"" '[]' '["a"]' '{}' '7' '-1' '1.5' 'true' 'null'; do
+  OUT=$(run_nudge "$R17" "{\"session_id\":$ID,\"stop_hook_active\":false}")
+  if reminded "$OUT"; then BAD=$((BAD + 1)); fail "reminded for session_id ${ID:0:24}"; fi
+done
+OUT=$(run_nudge "$R17" '{"session_id":"a"}{"session_id":"b"}')
+if reminded "$OUT"; then BAD=$((BAD + 1)); fail "reminded for two JSON documents"; fi
+(( BAD == 0 )) && pass "silent for all 20 inputs"
+
+echo "case 18: different accepted ids never share a marker, in the repo case 17 used"
+BAD=0
+for ID in a b ab a-b a_b 0 "${LONG:0:128}" "${LONG:0:127}"; do
+  N=$(count_reminders "$R17" "$ID" 2)
+  (( N == 1 )) || { BAD=$((BAD + 1)); fail "id ${ID:0:8} (${#ID} characters) got $N reminders in 2 Stops - expected exactly 1"; }
+done
+(( BAD == 0 )) && pass "1 reminder each for 8 ids"
+
+echo "case 19: git variables in the environment cannot move the marker"
 R19=$(make_nudge_repo 19)
-if command -v shasum >/dev/null 2>&1; then
-  N=$(sha256sum() { return 127; }; export -f sha256sum; count_reminders "$R19" "nudge-19" 3)
-  if (( N == 1 )); then pass "$N reminder across 3 Stops"; else fail "$N reminders across 3 Stops without sha256sum - expected exactly 1"; fi
-else
-  skip "this platform has no shasum"
-fi
+OTHER19=$(make_nudge_repo 19-other)
+N=$(count_reminders "$R19" "nudge-19" 1)
+M=$(GIT_DIR="$OTHER19/.git" count_reminders "$R19" "nudge-19" 2)
+if (( N == 1 && M == 0 )); then pass "1 reminder, then none"; else fail "$N, then $M more with GIT_DIR pointing elsewhere - expected 1, then 0"; fi
 
 echo
 if (( FAILURES == 0 )); then
