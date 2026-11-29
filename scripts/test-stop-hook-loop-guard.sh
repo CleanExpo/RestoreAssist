@@ -22,6 +22,9 @@ REPORTS_DIR="$REPO_DIR/.claude/verifier-reports"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"; rm -f "$REPORTS_DIR"/loopguard-*.count "$REPORTS_DIR"/loopguard-*-*.json' EXIT
 
+# Keep this test's records out of the repo's real verifier ledger.
+export VERIFIER_LEDGER_DIR="$TMP/ledger.d"
+
 FAILURES=0
 
 # Record a passing case: $1 is what held.
@@ -104,6 +107,198 @@ if blocked "$OUT"; then
   fail "blocked with no way to persist the counter — nothing bounds the loop"
 else
   pass "allowed Stop rather than blocking unbounded"
+fi
+
+# --- The handoff reminder (stop-handoff-nudge.sh) -------------------------
+# RA-8717: the reminder never returns decision:block, but Claude Code 2.1.330
+# turns a Stop hook's additionalContext into a new turn and counts it toward the
+# same 9-block cap. On 2026-11-29 it fired on 9 Stops in a row. The copy that ran
+# was probably an older one, in the main checkout, with no stop_hook_active check;
+# what the CLI sends on such a repeat was not observed. These cases therefore
+# replay stop_hook_active=false on every Stop: the hook must bound itself.
+#
+# The hook works out its repo from its own path, so each case runs a COPY in a
+# throwaway git repo. The real hook and this worktree are never touched.
+NUDGE_SRC="$REPO_DIR/.claude/hooks/stop-handoff-nudge.sh"
+
+# Make a throwaway repo holding a copy of the reminder hook. Prints its path.
+make_nudge_repo() {
+  local dir="$TMP/nudge-$1"
+  mkdir -p "$dir/.claude/hooks"
+  cp "$NUDGE_SRC" "$dir/.claude/hooks/stop-handoff-nudge.sh"
+  git -C "$dir" init -q
+  echo "$dir"
+}
+
+# Fire one Stop at the copy in repo $1.
+#   $2 = the payload JSON to send on stdin
+run_nudge() {
+  printf '%s' "$2" | CLAUDE_HANDOFF_NUDGE_SKIP= bash "$1/.claude/hooks/stop-handoff-nudge.sh" 2>/dev/null
+}
+
+# True when hook output $1 carries a reminder.
+reminded() {
+  [[ -n "$(echo "${1:-}" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)" ]]
+}
+
+# Count reminders over $3 Stops of session $2 in repo $1, stop_hook_active=false.
+count_reminders() {
+  local n=0 out
+  for _ in $(seq 1 "$3"); do
+    out=$(run_nudge "$1" "{\"session_id\":\"$2\",\"stop_hook_active\":false}")
+    reminded "$out" && n=$((n + 1))
+  done
+  echo "$n"
+}
+
+echo "case 6: the reminder shows on the first Stop of a session (positive control)"
+R6=$(make_nudge_repo 6)
+OUT=$(run_nudge "$R6" '{"session_id":"nudge-6","stop_hook_active":false}')
+if reminded "$OUT"; then pass "reminded once"; else fail "expected a reminder, got: ${OUT:-<empty>}"; fi
+
+echo "case 7: 9 Stops of one session with stop_hook_active=false remind at most once"
+R7=$(make_nudge_repo 7)
+N=$(count_reminders "$R7" "nudge-7" 9)
+if (( N == 1 )); then
+  pass "$N reminder across 9 Stops"
+else
+  fail "$N reminders across 9 Stops - expected exactly 1; this is the 9-consecutive-blocks loop"
+fi
+
+echo "case 8: a second session in the same repo is reminded once too"
+N=$(count_reminders "$R7" "nudge-7b" 3)
+if (( N == 1 )); then pass "$N reminder for the new session"; else fail "$N reminders for a new session - expected exactly 1"; fi
+
+echo "case 9: input with no session_id stays silent"
+R9=$(make_nudge_repo 9)
+OUT=$(run_nudge "$R9" '{"stop_hook_active":false}')
+if reminded "$OUT"; then fail "reminded with no session_id, so nothing can bound the repeats"; else pass "silent"; fi
+OUT=$(run_nudge "$R9" '')
+if reminded "$OUT"; then fail "reminded on empty input"; else pass "silent on empty input"; fi
+
+echo "case 10: a marker that cannot be written stays silent"
+R10=$(make_nudge_repo 10)
+: > "$R10/.git/claude-handoff-nudge"
+N=$(count_reminders "$R10" "nudge-10" 3)
+if (( N == 0 )); then
+  pass "silent when the once-per-session marker cannot be saved"
+else
+  fail "$N reminders with no way to save the marker - nothing bounds the repeats"
+fi
+
+echo "case 11: 8 Stops of one session at the same moment remind exactly once"
+# A check followed by a separate create would let several Stops through.
+R11=$(make_nudge_repo 11)
+for i in 1 2 3 4 5 6 7 8; do
+  run_nudge "$R11" '{"session_id":"nudge-11","stop_hook_active":false}' > "$TMP/race-$i.out" &
+done
+wait
+N=0
+for i in 1 2 3 4 5 6 7 8; do
+  reminded "$(cat "$TMP/race-$i.out")" && N=$((N + 1))
+done
+if (( N == 1 )); then pass "$N reminder across 8 Stops at once"; else fail "$N reminders across 8 Stops at once - expected exactly 1"; fi
+
+echo "case 12: a linked git worktree is bounded too"
+# Its git directory is not .git: it is .git/worktrees/<name> in the main repo.
+R12=$(make_nudge_repo 12)
+git -C "$R12" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base
+git -C "$R12" worktree add -q --detach "$TMP/nudge-12-wt" 2>/dev/null
+mkdir -p "$TMP/nudge-12-wt/.claude/hooks"
+cp "$NUDGE_SRC" "$TMP/nudge-12-wt/.claude/hooks/stop-handoff-nudge.sh"
+N=$(count_reminders "$TMP/nudge-12-wt" "nudge-12" 4)
+if (( N == 1 )); then pass "$N reminder across 4 Stops"; else fail "$N reminders across 4 Stops in a linked worktree - expected exactly 1"; fi
+
+echo "case 13: stop_hook_active=true stays silent"
+R13=$(make_nudge_repo 13)
+OUT=$(run_nudge "$R13" '{"session_id":"nudge-13","stop_hook_active":true}')
+if reminded "$OUT"; then fail "reminded while a Stop hook is already driving the turn"; else pass "silent"; fi
+
+echo "case 14: staying silent after a handoff does not use up the one reminder"
+R14=$(make_nudge_repo 14)
+mkdir -p "$R14/docs/session-handoffs"
+: > "$R14/docs/session-handoffs/handoff-20300101T000000Z.md"
+touch -d '2030-01-01' "$R14/docs/session-handoffs/handoff-20300101T000000Z.md"
+N=$(count_reminders "$R14" "nudge-14" 2)
+if (( N == 0 )); then pass "silent while the handoff is newer than the work"; else fail "$N reminders right after a handoff"; fi
+: > "$R14/new-work.txt"
+touch -d '2031-01-01' "$R14/new-work.txt"
+N=$(count_reminders "$R14" "nudge-14" 3)
+if (( N == 1 )); then pass "$N reminder once there is new work"; else fail "$N reminders once there is new work - expected exactly 1"; fi
+
+# Cases 15-18 come from the RA-8717 discovery review. A planted object sits at
+# BOTH marker names: the raw id an earlier version used and the SHA-256 the hook
+# uses now. Where this platform cannot make a real symlink or FIFO the case says
+# "skip" and is not counted as a pass.
+skip() { echo "  skip — $1"; }
+key_of() { printf '%s' "$1" | sha256sum | cut -c1-64; }
+
+echo "case 15: a symlink already at the marker name cannot buy extra reminders"
+R15=$(make_nudge_repo 15)
+mkdir -p "$R15/.git/claude-handoff-nudge"
+ln -s /dev/null "$R15/.git/claude-handoff-nudge/nudge-15" 2>/dev/null
+ln -s /dev/null "$R15/.git/claude-handoff-nudge/$(key_of nudge-15)" 2>/dev/null
+if [[ -L "$R15/.git/claude-handoff-nudge/nudge-15" ]]; then
+  N=$(count_reminders "$R15" "nudge-15" 9)
+  if (( N <= 1 )); then pass "$N reminder(s) across 9 Stops"; else fail "$N reminders across 9 Stops through a symlinked marker"; fi
+else
+  skip "this platform made no real symlink"
+fi
+
+echo "case 16: a FIFO already at the marker name cannot hang the hook"
+R16=$(make_nudge_repo 16)
+mkdir -p "$R16/.git/claude-handoff-nudge"
+mkfifo "$R16/.git/claude-handoff-nudge/nudge-16" "$R16/.git/claude-handoff-nudge/$(key_of nudge-16)" 2>/dev/null
+if [[ -p "$R16/.git/claude-handoff-nudge/nudge-16" ]]; then
+  OUT=$(printf '%s' '{"session_id":"nudge-16","stop_hook_active":false}' \
+    | CLAUDE_HANDOFF_NUDGE_SKIP= timeout 10 bash "$R16/.claude/hooks/stop-handoff-nudge.sh" 2>/dev/null)
+  RC=$?
+  if (( RC == 124 )); then
+    fail "the hook hung on a FIFO at the marker name"
+  elif reminded "$OUT"; then
+    fail "reminded although the marker could not be saved"
+  else
+    pass "silent exit $RC"
+  fi
+else
+  skip "this platform made no real FIFO"
+fi
+
+echo "case 17: two different session ids never share a marker"
+R17=$(make_nudge_repo 17)
+N1=$(count_reminders "$R17" "a/b" 2)
+N2=$(count_reminders "$R17" "ab" 2)
+if (( N1 == 1 && N2 == 1 )); then
+  pass "1 reminder each for \"a/b\" and \"ab\""
+else
+  fail "\"a/b\" got $N1 and \"ab\" got $N2 reminders - expected 1 each"
+fi
+
+echo "case 18: a symlinked marker folder cannot put the marker outside the git directory"
+R18=$(make_nudge_repo 18)
+mkdir -p "$TMP/outside-18"
+ln -s "$TMP/outside-18" "$R18/.git/claude-handoff-nudge" 2>/dev/null
+if [[ -L "$R18/.git/claude-handoff-nudge" ]]; then
+  N=$(count_reminders "$R18" "nudge-18" 2)
+  LEFT=$(find "$TMP/outside-18" -mindepth 1 | wc -l)
+  if (( N == 0 && LEFT == 0 )); then
+    pass "silent, nothing written outside"
+  else
+    fail "$N reminder(s), $LEFT file(s) written outside the git directory"
+  fi
+else
+  skip "this platform made no real symlink"
+fi
+
+echo "case 19: without a working sha256sum the hook falls back to shasum"
+# Stock macOS may have only shasum. A failing function stands in for the missing
+# program, so the same case runs on every platform.
+R19=$(make_nudge_repo 19)
+if command -v shasum >/dev/null 2>&1; then
+  N=$(sha256sum() { return 127; }; export -f sha256sum; count_reminders "$R19" "nudge-19" 3)
+  if (( N == 1 )); then pass "$N reminder across 3 Stops"; else fail "$N reminders across 3 Stops without sha256sum - expected exactly 1"; fi
+else
+  skip "this platform has no shasum"
 fi
 
 echo
