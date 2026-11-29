@@ -6,4 +6,8 @@
 # List only a workflow that deploys nothing, pushes no image, writes nothing to production,
 # calls no paid API and reads no secrets. pr-checks.yml owns "Unit Tests", the check declared
 # in .github/pr-release-gate-full-suite, so it is the one the gate needs before a PR opens.
+#
+# Start it once per commit. Its concurrency group cancels an earlier hand-started run on the
+# same branch, and a gate older than skills-library 239c5720 (28/11/2026) reads that cancelled
+# run as a failure of the commit.
 pr-checks.yml
