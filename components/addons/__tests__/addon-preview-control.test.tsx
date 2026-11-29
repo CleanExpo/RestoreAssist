@@ -13,6 +13,8 @@ const ref = vi.hoisted(() => ({
   server: { user: { id: "founder-1", role: "ADMIN" } } as unknown,
   pathname: "/dashboard/addons",
   userAgent: "Mozilla/5.0",
+  /** What the server layout handed to the page frame for this account. */
+  sent: undefined as unknown,
 }));
 vi.mock("next-auth", () => ({ getServerSession: async () => ref.server }));
 vi.mock("next-auth/react", () => ({ useSession: () => ref.client }));
@@ -23,12 +25,15 @@ vi.mock("next/navigation", () => ({ usePathname: () => ref.pathname }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 vi.mock("@/app/dashboard/DashboardShell", () => ({
-  default: ({ children, accountBar }: { children: ReactNode; accountBar?: ReactNode }) => (
-    <>
-      {accountBar}
-      {children}
-    </>
-  ),
+  default: ({ children, accountBar }: { children: ReactNode; accountBar?: ReactNode }) => {
+    ref.sent = accountBar;
+    return (
+      <>
+        {accountBar}
+        {children}
+      </>
+    );
+  },
 }));
 
 import DashboardLayout from "@/app/dashboard/layout";
@@ -105,6 +110,7 @@ beforeEach(() => {
   ref.server = { user: { id: "founder-1", role: "ADMIN" } };
   ref.pathname = "/dashboard/addons";
   ref.userAgent = "Mozilla/5.0";
+  ref.sent = undefined;
   vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "founder-1");
   tabs.clear();
   vi.stubGlobal("BroadcastChannel", FakeChannel);
@@ -297,6 +303,7 @@ describe("the dashboard layout", () => {
     serve(true);
     await layout();
     expect(await screen.findByText(PREVIEW_BANNER_TEXT)).toBeInTheDocument();
+    expect(ref.sent).toBeTruthy();
   });
 
   it.each<[string, () => void]>([
@@ -325,6 +332,8 @@ describe("the dashboard layout", () => {
     await layout();
     await settle();
     expect(screen.getByText("page")).toBeInTheDocument();
+    // Not only hidden in the browser: the server sends nothing of it.
+    expect(ref.sent).toBeNull();
     expect(drawn()).toBeNull();
     expect(calls).toEqual([]);
   });
