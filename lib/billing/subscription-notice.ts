@@ -1,0 +1,213 @@
+/**
+ * RA-8705 — the one owner of "tell the account holder about their base plan".
+ *
+ * Decides who is told, what they are told, and that they are told once. The
+ * Stripe webhook calls these two functions after its status write. Neither
+ * ever throws: a failed message must not fail the webhook. A failure is
+ * reported, and the email ledger holds the durable outcome (FAILED or
+ * AMBIGUOUS, never SENT without a provider receipt).
+ *
+ * Once only comes from OutboundEmailDelivery.idempotencyKey (unique) for the
+ * email, and from a fixed notification id for the in-app notice. Both are
+ * keyed on the Stripe invoice or subscription, not on the Stripe event, so a
+ * redelivered event and a later retry of the same invoice are silent.
+ */
+
+import type Stripe from "stripe";
+import { getAppUrl } from "@/lib/app-url";
+import { getRecurringAddonBySubscriptionType } from "@/lib/billing/addon-registry";
+import { ownerAllows } from "@/lib/billing/live-base-subscription";
+import {
+  sendPaymentFailedEmail,
+  sendSubscriptionCancelledEmail,
+} from "@/lib/email";
+import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
+import {
+  notifyPaymentFailed,
+  notifySubscriptionCancelled,
+} from "@/lib/notifications";
+import { reportError } from "@/lib/observability";
+import { prisma } from "@/lib/prisma";
+
+const HOLDER_FIELDS = {
+  id: true,
+  name: true,
+  email: true,
+  subscriptionId: true,
+  subscriptionPlan: true,
+  subscriptionEndsAt: true,
+  lifetimeAccess: true,
+} as const;
+
+const DEFAULT_PLAN_NAME = "RestoreAssist";
+
+// The account's billing page, not /billing/upgrade. proxy.ts leaves it open to
+// a locked account, and it holds "Update Payment Method". The upgrade page
+// would sell a past-due customer a second subscription.
+const billingPageUrl = () => `${getAppUrl()}/dashboard/subscription`;
+
+/** The server runs in UTC; a customer's "ended on" date is the Australian day. */
+function australianDate(date: Date): string {
+  return date.toLocaleDateString("en-AU", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "Australia/Sydney",
+  });
+}
+
+/** A failed renewal: one email and one notice per Stripe invoice. */
+export async function tellHolderPaymentFailed(
+  invoice: Stripe.Invoice,
+  subscriptionId: string,
+): Promise<void> {
+  const context = { invoiceId: invoice.id, subscriptionId };
+  try {
+    // Stripe copies the subscription's metadata onto the invoice.
+    const metadata = invoice.parent?.subscription_details?.metadata ?? null;
+    if (
+      metadata?.type &&
+      getRecurringAddonBySubscriptionType(metadata.type)
+    ) {
+      return;
+    }
+
+    // More than one row can hold a subscription id. Only the named owner is
+    // told; with nobody named, only a sole holder is.
+    const holders = (
+      await prisma.user.findMany({
+        where: { subscriptionId },
+        select: HOLDER_FIELDS,
+        take: 10,
+      })
+    ).filter((holder) => ownerAllows({ metadata }, holder.id));
+    if (holders.length !== 1) {
+      // Nobody holds it: an add-on or an unknown subscription. Several do: a
+      // guess could tell the wrong business about someone else's bill.
+      if (holders.length > 1) {
+        reportError(
+          new Error("Payment failed notice not sent: several accounts match"),
+          { stage: "subscription-notice:payment-failed", ...context },
+        );
+      }
+      return;
+    }
+    const holder = holders[0];
+    if (holder.lifetimeAccess) return;
+
+    const amount = (invoice.amount_due / 100).toFixed(2);
+    const currency = (invoice.currency ?? "aud").toUpperCase();
+
+    await deliver(
+      { stage: "subscription-notice:payment-failed", userId: holder.id, ...context },
+      () =>
+        deliverEmailOnce({
+          idempotencyKey: `payment-failed:${invoice.id}`,
+          kind: "PAYMENT_FAILED",
+          recipient: holder.email,
+          payloadIdentity: `${holder.id}|${invoice.id}`,
+          send: () =>
+            sendPaymentFailedEmail({
+              recipientEmail: holder.email,
+              recipientName: holder.name ?? "there",
+              subscriptionPlan: holder.subscriptionPlan ?? DEFAULT_PLAN_NAME,
+              amount,
+              currency,
+              nextAttemptOn: invoice.next_payment_attempt
+                ? australianDate(new Date(invoice.next_payment_attempt * 1000))
+                : null,
+              updatePaymentUrl: billingPageUrl(),
+            }),
+        }),
+    );
+    await notifyPaymentFailed(
+      holder.id,
+      `${currency} ${amount}`,
+      `payment-failed-${invoice.id}`,
+    );
+  } catch (error) {
+    reportError(error, {
+      stage: "subscription-notice:payment-failed",
+      ...context,
+    });
+  }
+}
+
+/**
+ * A base subscription ended: one email and one notice per subscription. Call
+ * it after the downgrade write; the date told is the one read back from there.
+ */
+export async function tellHolderSubscriptionEnded(
+  subscription: Stripe.Subscription,
+  userId: string,
+): Promise<void> {
+  const context = { subscriptionId: subscription.id, userId };
+  const stage = "subscription-notice:ended";
+  try {
+    const holder = await prisma.user.findUnique({
+      where: { id: userId },
+      select: HOLDER_FIELDS,
+    });
+    if (!holder || holder.lifetimeAccess) return;
+
+    // The webhook can reach this account by email address alone. A
+    // subscription naming another owner, or one this account has since
+    // replaced, is not this customer's news.
+    if (
+      !ownerAllows(subscription, holder.id) ||
+      (holder.subscriptionId && holder.subscriptionId !== subscription.id)
+    ) {
+      reportError(
+        new Error(
+          "Subscription ended notice not sent: the subscription is not this account's current plan",
+        ),
+        { stage, ...context },
+      );
+      return;
+    }
+    if (!holder.subscriptionEndsAt) {
+      reportError(
+        new Error("Subscription ended notice not sent: no stored end date"),
+        { stage, ...context },
+      );
+      return;
+    }
+    const endedOn = australianDate(holder.subscriptionEndsAt);
+
+    await deliver({ stage, ...context }, () =>
+      deliverEmailOnce({
+        idempotencyKey: `subscription-ended:${subscription.id}`,
+        kind: "SUBSCRIPTION_ENDED",
+        recipient: holder.email,
+        payloadIdentity: `${holder.id}|${subscription.id}`,
+        send: () =>
+          sendSubscriptionCancelledEmail({
+            recipientEmail: holder.email,
+            recipientName: holder.name ?? "there",
+            subscriptionPlan: holder.subscriptionPlan ?? DEFAULT_PLAN_NAME,
+            endedOn,
+            resubscribeUrl: billingPageUrl(),
+          }),
+      }),
+    );
+    await notifySubscriptionCancelled(
+      holder.id,
+      endedOn,
+      `subscription-ended-${subscription.id}`,
+    );
+  } catch (error) {
+    reportError(error, { stage, ...context });
+  }
+}
+
+/** Waits for the send. A failure is reported and does not stop the notice. */
+async function deliver(
+  context: { stage: string; [key: string]: unknown },
+  send: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await send();
+  } catch (error) {
+    reportError(error, context);
+  }
+}

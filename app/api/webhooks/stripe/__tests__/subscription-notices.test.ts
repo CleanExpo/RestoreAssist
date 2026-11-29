@@ -1,0 +1,459 @@
+/**
+ * RA-8705 — a failed renewal and an ended subscription each tell the account
+ * holder once.
+ *
+ * Drives the real POST route, the real notice owner, the real email ledger and
+ * the real senders. Only the database, Stripe and the last email call are
+ * stand-ins, so "exactly one email" counts what would leave the building.
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { NextRequest } from "next/server";
+
+const mocks = vi.hoisted(() => ({
+  send: vi.fn(),
+  reportError: vi.fn(),
+  users: [] as any[],
+  ledger: new Map<string, any>(),
+  notifications: new Map<string, any>(),
+  webhookEvents: new Map<string, any>(),
+  subscriptionEvents: new Map<string, any>(),
+}));
+
+vi.mock("@/lib/prisma", () => {
+  const unique = () => Object.assign(new Error("unique"), { code: "P2002" });
+  const matches = (row: any, where: any) =>
+    Object.entries(where).every(([k, v]) => row[k] === v);
+  const pick = (where: any) => mocks.users.filter((u) => matches(u, where));
+  const table = (rows: Map<string, any>, key: string) => ({
+    create: async ({ data }: any) => {
+      const id = data[key] ?? `auto-${rows.size}`;
+      if (rows.has(id)) throw unique();
+      const row = { id, createdAt: new Date(), ...data };
+      rows.set(id, row);
+      return row;
+    },
+    findUnique: async ({ where }: any) => rows.get(where[key]) ?? null,
+    updateMany: async ({ where, data }: any) => {
+      const row = rows.get(where[key]);
+      if (!row || !matches(row, where)) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    },
+  });
+  return {
+    prisma: {
+      user: {
+        findMany: async ({ where }: any) => pick(where),
+        findFirst: async ({ where }: any) => pick(where)[0] ?? null,
+        findUnique: async ({ where }: any) => pick(where)[0] ?? null,
+        updateMany: async ({ where, data }: any) => {
+          const rows = pick(where);
+          rows.forEach((r) => Object.assign(r, data));
+          return { count: rows.length };
+        },
+        update: async ({ where, data }: any) =>
+          Object.assign(pick(where)[0], data),
+      },
+      outboundEmailDelivery: table(mocks.ledger, "idempotencyKey"),
+      notification: table(mocks.notifications, "id"),
+      stripeWebhookEvent: table(mocks.webhookEvents, "stripeEventId"),
+      subscriptionEvent: table(mocks.subscriptionEvents, "stripeEventId"),
+      featureEntitlement: { upsert: async () => ({}) },
+    },
+  };
+});
+vi.mock("@/lib/stripe", () => ({
+  stripe: {
+    webhooks: { constructEvent: vi.fn() },
+    customers: {
+      retrieve: vi.fn(async () => ({ email: "owner@example.com" })),
+    },
+  },
+}));
+vi.mock("next/headers", () => ({
+  headers: vi.fn().mockResolvedValue(new Map([["stripe-signature", "sig"]])),
+}));
+vi.mock("@/lib/email/send-transactional", () => ({
+  sendTransactionalEmail: (...args: unknown[]) => mocks.send(...args),
+  EMAIL_SEND_TIMEOUT_MS: 10_000,
+}));
+vi.mock("@/lib/observability", () => ({
+  reportError: (...args: unknown[]) => mocks.reportError(...args),
+}));
+
+import { POST } from "../route";
+import { stripe } from "@/lib/stripe";
+
+const env = { ...process.env };
+// 14:30 UTC on 30 November is already 1 December in eastern Australia.
+const NOW = new Date("2026-11-30T14:30:00Z");
+let eventNumber = 0;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  process.env.STRIPE_WEBHOOK_SECRET = "whsec_test_placeholder";
+  process.env.MAILTRAP_API_KEY = "mt_test_placeholder";
+  process.env.SENDER_EMAIL = "Restore Assist <noreply@restoreassist.app>";
+  process.env.NEXT_PUBLIC_APP_URL = "https://restoreassist.app";
+  mocks.send.mockReset();
+  mocks.send.mockResolvedValue({ data: { id: "msg_1" }, error: null });
+  mocks.reportError.mockReset();
+  for (const rows of [
+    mocks.ledger,
+    mocks.notifications,
+    mocks.webhookEvents,
+    mocks.subscriptionEvents,
+  ]) {
+    rows.clear();
+  }
+  mocks.users.length = 0;
+  mocks.users.push(holder());
+  for (const level of ["log", "warn", "error"] as const) {
+    vi.spyOn(console, level).mockImplementation(() => {});
+  }
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  process.env = { ...env };
+});
+
+function holder(over: Record<string, unknown> = {}) {
+  return {
+    id: "u1",
+    name: "Sam",
+    email: "owner@example.com",
+    subscriptionId: "sub_1",
+    subscriptionPlan: "Monthly Plan",
+    subscriptionStatus: "ACTIVE",
+    subscriptionEndsAt: new Date("2027-01-15T00:00:00Z"),
+    lifetimeAccess: null,
+    ...over,
+  };
+}
+
+function failed(over: Record<string, any> = {}, metadata: any = { userId: "u1" }) {
+  return {
+    id: `evt_${++eventNumber}`,
+    type: "invoice.payment_failed",
+    data: {
+      object: {
+        id: "in_1",
+        amount_due: 9900,
+        currency: "aud",
+        next_payment_attempt: null,
+        parent: { subscription_details: { subscription: "sub_1", metadata } },
+        ...over,
+      },
+    },
+  };
+}
+
+function subscriptionEvent(
+  type: "updated" | "deleted",
+  over: Record<string, any> = {},
+) {
+  return {
+    id: `evt_${++eventNumber}`,
+    type: `customer.subscription.${type}`,
+    data: {
+      object: {
+        id: "sub_1",
+        customer: "cus_1",
+        status: type === "updated" ? "past_due" : "canceled",
+        metadata: { userId: "u1" },
+        items: { data: [] },
+        ...over,
+      },
+    },
+  };
+}
+
+async function deliver(event: unknown) {
+  vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(event as never);
+  const res = await POST(
+    new NextRequest("http://localhost/api/webhooks/stripe", {
+      method: "POST",
+      body: "{}",
+      headers: { "stripe-signature": "sig" },
+    }),
+  );
+  return { status: res.status, body: await res.json() };
+}
+
+const OK = { status: 200, body: { received: true } };
+const mail = (i = 0) => mocks.send.mock.calls[i][0] as any;
+
+describe("a failed renewal", () => {
+  it("emails the holder the invoice's amount and the billing page, and writes one notice", async () => {
+    expect(await deliver(failed())).toEqual(OK);
+
+    expect(mocks.users[0].subscriptionStatus).toBe("PAST_DUE");
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mail().to).toBe("owner@example.com");
+    for (const body of [mail().html, mail().text]) {
+      expect(body).toContain("AUD 99.00");
+      expect(body).toContain("https://restoreassist.app/dashboard/subscription");
+    }
+    expect([...mocks.notifications.values()]).toEqual([
+      expect.objectContaining({
+        userId: "u1",
+        title: "Payment Failed",
+        message: expect.stringContaining("AUD 99.00"),
+      }),
+    ]);
+    expect(mocks.ledger.get("payment-failed:in_1").status).toBe("SENT");
+    expect(mocks.reportError).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing more for a redelivered event, or for a later retry of the same invoice", async () => {
+    const first = failed();
+    await deliver(first);
+    // A crash left the event unfinished, so the route really processes it again.
+    mocks.webhookEvents.get(first.id).status = "FAILED";
+    expect(await deliver(first)).toEqual(OK);
+    expect(await deliver(failed())).toEqual(OK);
+
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.notifications.size).toBe(1);
+    expect(mocks.reportError).not.toHaveBeenCalled();
+  });
+
+  it("tells the holder again about a different invoice", async () => {
+    await deliver(failed());
+    await deliver(failed({ id: "in_2" }));
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["invoice first", () => [failed(), subscriptionEvent("updated")]],
+    ["subscription first", () => [subscriptionEvent("updated"), failed()]],
+  ])("gives exactly one email whichever event lands first: %s", async (_n, events) => {
+    for (const event of events()) expect(await deliver(event)).toEqual(OK);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.users[0].subscriptionStatus).toBe("PAST_DUE");
+  });
+
+  it("promises a retry only when Stripe has scheduled one, in Australian time", async () => {
+    await deliver(failed());
+    expect(mail().text).not.toMatch(/try the payment again/i);
+
+    await deliver(
+      failed({
+        id: "in_2",
+        next_payment_attempt: Date.parse("2026-12-03T14:30:00Z") / 1000,
+      }),
+    );
+    for (const body of [mail(1).html, mail(1).text]) {
+      expect(body).toContain("try the payment again on 4 December 2026");
+    }
+  });
+
+  it("tells only the owner the subscription names when two accounts hold its id", async () => {
+    mocks.users.push(holder({ id: "u2", email: "other@example.com" }));
+    await deliver(failed());
+    expect(mocks.send.mock.calls.map(([m]) => m.to)).toEqual(["owner@example.com"]);
+  });
+
+  it("sends nothing and reports it when two accounts match and nobody is named", async () => {
+    mocks.users.push(holder({ id: "u2", email: "other@example.com" }));
+    expect(await deliver(failed({}, null))).toEqual(OK);
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing to an account the subscription does not name", async () => {
+    await deliver(failed({}, { userId: "someone-else" }));
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.notifications.size).toBe(0);
+  });
+
+  it("sends nothing to a lifetime account", async () => {
+    mocks.users[0].lifetimeAccess = true;
+    expect(await deliver(failed())).toEqual(OK);
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.notifications.size).toBe(0);
+  });
+
+  it("sends no base-plan words for an add-on invoice, matched or not", async () => {
+    const addon = { userId: "u1", type: "voice_addon", workspaceId: "w1" };
+    await deliver(
+      failed({
+        parent: {
+          subscription_details: { subscription: "sub_addon", metadata: addon },
+        },
+      }),
+    );
+    await deliver(failed({ id: "in_2" }, addon));
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.notifications.size).toBe(0);
+  });
+});
+
+describe("an ended subscription", () => {
+  it("sends one email whose date is the stored end date, as an Australian day", async () => {
+    expect(await deliver(subscriptionEvent("deleted"))).toEqual(OK);
+
+    expect(mocks.users[0].subscriptionStatus).toBe("CANCELED");
+    expect(mocks.users[0].subscriptionEndsAt).toEqual(NOW);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    for (const body of [mail().html, mail().text]) {
+      expect(body).toContain("ended on");
+      expect(body).toContain("1 December 2026");
+      expect(body).not.toMatch(/continue to have access|access continues/i);
+    }
+    const [notice] = [...mocks.notifications.values()];
+    expect(notice.message).toContain("1 December 2026");
+    expect(notice.message).not.toMatch(/access continues/i);
+    expect(mocks.notifications.size).toBe(1);
+    expect(mocks.reportError).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing more on redelivery or a second deleted event", async () => {
+    const first = subscriptionEvent("deleted");
+    await deliver(first);
+    mocks.webhookEvents.get(first.id).status = "FAILED";
+    expect(await deliver(first)).toEqual(OK);
+    expect(await deliver(subscriptionEvent("deleted"))).toEqual(OK);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.notifications.size).toBe(1);
+  });
+
+  it("sends nothing to a lifetime account", async () => {
+    mocks.users[0].lifetimeAccess = true;
+    await deliver(subscriptionEvent("deleted"));
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.notifications.size).toBe(0);
+  });
+
+  it("sends nothing for an add-on subscription", async () => {
+    await deliver(
+      subscriptionEvent("deleted", {
+        id: "sub_addon",
+        metadata: { type: "voice_addon", workspaceId: "w1", userId: "u1" },
+      }),
+    );
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.users[0].subscriptionStatus).toBe("ACTIVE");
+  });
+
+  it.each([
+    ["a replaced subscription reached by email address", { id: "sub_old" }],
+    ["a subscription that names another owner", { metadata: { userId: "u9" } }],
+  ])("sends nothing and reports it for %s", async (_n, over) => {
+    expect(await deliver(subscriptionEvent("deleted", over))).toEqual(OK);
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.notifications.size).toBe(0);
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe.each([
+  ["failed renewal", () => failed(), "payment-failed:in_1", "PAST_DUE"],
+  [
+    "ended subscription",
+    () => subscriptionEvent("deleted"),
+    "subscription-ended:sub_1",
+    "CANCELED",
+  ],
+])("a send that does not go out: %s", (_name, event, key, status) => {
+  it.each([
+    [
+      "refused by the provider",
+      () =>
+        mocks.send.mockResolvedValue({
+          data: null,
+          error: { name: "mailtrap_422", message: "refused" },
+        }),
+      "FAILED",
+    ],
+    [
+      "thrown",
+      () => mocks.send.mockRejectedValue(new Error("socket closed")),
+      "AMBIGUOUS",
+    ],
+    [
+      "accepted with no receipt",
+      () =>
+        mocks.send.mockResolvedValue({
+          data: null,
+          error: { name: "mailtrap_missing_receipt" },
+        }),
+      "AMBIGUOUS",
+    ],
+    [
+      "not configured",
+      () => {
+        delete process.env.MAILTRAP_API_KEY;
+      },
+      "FAILED",
+    ],
+  ])("%s: status kept, answer unchanged, recorded and reported", async (_c, arrange, ledgerStatus) => {
+    arrange();
+    expect(await deliver(event())).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe(status);
+    expect(mocks.ledger.get(key).status).toBe(ledgerStatus);
+    expect(mocks.reportError).toHaveBeenCalled();
+    // The in-app notice does not depend on the email provider.
+    expect(mocks.notifications.size).toBe(1);
+  });
+
+  it("a proven refusal is sent by the next delivery; an unclear one never is", async () => {
+    mocks.send.mockResolvedValueOnce({
+      data: null,
+      error: { name: "mailtrap_422", message: "refused" },
+    });
+    await deliver(event());
+    await deliver(event());
+    expect(mocks.ledger.get(key).status).toBe("SENT");
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(mocks.notifications.size).toBe(1);
+
+    mocks.ledger.clear();
+    mocks.send.mockClear();
+    mocks.send.mockRejectedValueOnce(new Error("socket closed"));
+    await deliver(event());
+    await deliver(event());
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the send before it answers", async () => {
+    let settle: (v: unknown) => void = () => {};
+    const started = new Promise<void>((resolveStarted) => {
+      mocks.send.mockImplementation(() => {
+        resolveStarted();
+        return new Promise((resolve) => (settle = resolve));
+      });
+    });
+    let answered = false;
+    const response = deliver(event()).then((r) => {
+      answered = true;
+      return r;
+    });
+    await Promise.race([
+      started,
+      response.then(() => {
+        throw new Error("answered without starting the send");
+      }),
+    ]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(answered).toBe(false);
+    settle({ data: { id: "msg_1" }, error: null });
+    expect(await response).toEqual(OK);
+  });
+
+  it("carries no emoji in the subject, body or log lines", async () => {
+    await deliver(event());
+    const logged = (["log", "warn", "error"] as const).flatMap((level) =>
+      vi.mocked(console[level]).mock.calls.flat().map(String),
+    );
+    // The copyright sign is text, not an emoji.
+    const emoji = /(?!©)\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
+    expect(String.fromCodePoint(0x1f4b3)).toMatch(emoji);
+    for (const text of [mail().subject, mail().html, mail().text, ...logged]) {
+      expect(text).not.toMatch(emoji);
+    }
+  });
+});

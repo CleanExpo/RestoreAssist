@@ -14,6 +14,8 @@ interface CreateNotificationInput {
   message: string;
   type?: NotificationType;
   link?: string;
+  /** Fixed row id for a notice that must be written once. A repeat is a no-op. */
+  onceId?: string;
 }
 
 /**
@@ -26,6 +28,7 @@ export async function createNotification(
   try {
     await prisma.notification.create({
       data: {
+        ...(input.onceId ? { id: input.onceId } : {}),
         userId: input.userId,
         title: input.title,
         message: input.message,
@@ -34,6 +37,9 @@ export async function createNotification(
       },
     });
   } catch (err) {
+    if (input.onceId && (err as { code?: string } | null)?.code === "P2002") {
+      return; // already written
+    }
     // Don't throw — notification creation should never break the primary operation
     console.error("[Notifications] Failed to create notification:", err);
   }
@@ -50,7 +56,7 @@ export type BulkNotificationResult =
  */
 export async function tryCreateNotificationForUsers(
   userIds: string[],
-  notification: Omit<CreateNotificationInput, "userId">,
+  notification: Omit<CreateNotificationInput, "userId" | "onceId">,
 ): Promise<BulkNotificationResult> {
   try {
     const created = await prisma.notification.createMany({
@@ -74,7 +80,7 @@ export async function tryCreateNotificationForUsers(
  */
 export async function createNotificationForUsers(
   userIds: string[],
-  notification: Omit<CreateNotificationInput, "userId">,
+  notification: Omit<CreateNotificationInput, "userId" | "onceId">,
 ): Promise<void> {
   const result = await tryCreateNotificationForUsers(userIds, notification);
   if (!result.ok) {
@@ -86,21 +92,6 @@ export async function createNotificationForUsers(
 }
 
 // ── Pre-built notification factories ──
-
-export function notifyReportCompleted(
-  adminUserId: string,
-  completedByName: string,
-  jobNumber: string,
-  reportId: string,
-) {
-  return createNotification({
-    userId: adminUserId,
-    title: "Report Completed",
-    message: `${completedByName} completed report ${jobNumber}`,
-    type: "SUCCESS",
-    link: `/dashboard/reports/${reportId}`,
-  });
-}
 
 export function notifyTeamMemberJoined(
   adminUserId: string,
@@ -116,23 +107,33 @@ export function notifyTeamMemberJoined(
   });
 }
 
-export function notifyPaymentFailed(userId: string, amount: string) {
+export function notifyPaymentFailed(
+  userId: string,
+  amount: string,
+  onceId: string,
+) {
   return createNotification({
     userId,
     title: "Payment Failed",
     message: `Your payment of ${amount} could not be processed. Please update your payment method.`,
     type: "ERROR",
     link: "/dashboard/subscription",
+    onceId,
   });
 }
 
-export function notifySubscriptionCancelled(userId: string, expiresAt: string) {
+export function notifySubscriptionCancelled(
+  userId: string,
+  endedOn: string,
+  onceId: string,
+) {
   return createNotification({
     userId,
-    title: "Subscription Cancelled",
-    message: `Your subscription has been cancelled. Access continues until ${expiresAt}.`,
+    title: "Subscription Ended",
+    message: `Your subscription ended on ${endedOn}. You can resubscribe to regain access.`,
     type: "WARNING",
     link: "/dashboard/subscription",
+    onceId,
   });
 }
 

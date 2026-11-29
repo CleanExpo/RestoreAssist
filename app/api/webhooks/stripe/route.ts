@@ -21,6 +21,10 @@ import { apiError } from "@/lib/api-errors";
 import { confirmStripeEvent } from "@/lib/billing/confirm-stripe-event";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { ownerAllows } from "@/lib/billing/live-base-subscription";
+import {
+  tellHolderPaymentFailed,
+  tellHolderSubscriptionEnded,
+} from "@/lib/billing/subscription-notice";
 
 /**
  * Best-effort human-readable plan name from a Stripe Subscription.
@@ -322,6 +326,7 @@ export async function POST(request: NextRequest) {
               subscriptionStatus: "PAST_DUE",
             },
           });
+          await tellHolderPaymentFailed(failedInvoice, failedSubscriptionId);
         }
         break;
       }
@@ -874,6 +879,7 @@ export async function handleSubscriptionDeleted(
   if (recorded.kind === "deduped" && !reprocessing) return;
 
   await downgradeUserToCanceled(user.id);
+  await tellHolderSubscriptionEnded(sub, user.id);
 }
 
 /**
