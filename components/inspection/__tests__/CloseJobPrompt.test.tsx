@@ -20,6 +20,9 @@ const baseProps = {
   inspectionNumber: "NIR-2026-05-0001",
   completedAt: null,
   closeSummary: null,
+  // RA-8711: RA-8683 made the page pass this prop; the RA-8680 rule below
+  // wants every prop the page passes to be one this test passes.
+  summaryWithheld: false,
   onClosed: vi.fn(),
 };
 
