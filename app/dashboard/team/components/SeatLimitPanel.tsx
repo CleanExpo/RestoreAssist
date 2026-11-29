@@ -8,7 +8,11 @@ import {
 } from "@/lib/billing/checkout-return";
 import type { CheckoutReply } from "@/lib/billing/checkout-return";
 import { TECHNICIAN_SEATS_ADDON } from "@/lib/billing/technician-seats-addon";
-import { addonControl } from "@/lib/billing/addon-access";
+import {
+  PREVIEW_CONTROL_LABEL,
+  PREVIEW_CONTROL_NOTICE,
+  addonControl,
+} from "@/lib/billing/addon-access";
 import Link from "next/link";
 import BillingGate from "@/components/capacitor/BillingGate";
 import { useAddonVerdict } from "@/components/addons/useAddonVerdict";
@@ -56,7 +60,8 @@ type Props = {
  * RA-8667: the control comes from the server's verdict for the technician
  * seat pack (addonAccess, through GET /api/addons/catalog), turned into a
  * control by the shared addonControl rule, the same one the card deck uses:
- * checkout (buy, add_seat) shows the price and "Buy a seat"; choose_plan
+ * checkout (buy, add_seat) shows the price and "Buy a seat"; preview shows the
+ * same, with a button that only says it is a preview; choose_plan
  * shows the price and a plan link; manage shows a Manage link; ask_owner tells
  * staff who to ask; anything else, or no verdict, shows no control. The page
  * no longer picks a buyer from the session role. In the iOS app only the
@@ -214,7 +219,7 @@ function SeatOffer({
       {verdict?.action === "ask_owner" && (
         <p>Ask your business owner to add a technician seat, then send this again.</p>
       )}
-      {control === "checkout" && !blocked && (
+      {(control === "checkout" || control === "preview") && !blocked && (
         <>
           <p>
             Add a seat for ${TECHNICIAN_SEATS_ADDON.amount} per month (
@@ -223,9 +228,21 @@ function SeatOffer({
             seat for each technician.
           </p>
           <p className="text-neutral-600 dark:text-neutral-300">{ADDON_PRICE_TERMS}</p>
-          <Button type="button" onClick={buySeat} disabled={buying}>
-            Buy a seat
-          </Button>
+          {control === "checkout" ? (
+            <Button type="button" onClick={buySeat} disabled={buying}>
+              Buy a seat
+            </Button>
+          ) : (
+            <>
+              <Button
+                type="button"
+                onClick={() => setMessage(PREVIEW_CONTROL_NOTICE)}
+              >
+                Buy a seat
+              </Button>
+              <p className="font-medium">{PREVIEW_CONTROL_LABEL}</p>
+            </>
+          )}
         </>
       )}
       {(control === "choose_plan" || control === "manage") && verdict && (
