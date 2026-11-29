@@ -42,7 +42,7 @@ const realLocation = window.location;
 let calls: string[] = [];
 
 /** The catalogue as the server answers it: `on` is absent for a non-operator. */
-function serve(on: boolean | undefined, opts: { fail?: boolean; putStatus?: number } = {}) {
+function serve(on: boolean | undefined, opts: { fail?: boolean; getStatus?: number; putStatus?: number } = {}) {
   const now = { on };
   vi.stubGlobal(
     "fetch",
@@ -55,8 +55,8 @@ function serve(on: boolean | undefined, opts: { fail?: boolean; putStatus?: numb
       }
       if (opts.fail) throw new Error("offline");
       return {
-        ok: true,
-        status: 200,
+        ok: (opts.getStatus ?? 200) < 400,
+        status: opts.getStatus ?? 200,
         json: async () => ({
           addons: [],
           owned: [],
@@ -145,9 +145,13 @@ describe("the operator", () => {
     expect(button).toBeEnabled();
   });
 
-  it("a state that could not be read is never shown as off", async () => {
+  it.each<[string, { fail?: boolean; getStatus?: number }]>([
+    ["no reply", { fail: true }],
+    ["a 500 reply", { getStatus: 500 }],
+    ["a 429 reply", { getStatus: 429 }],
+  ])("a state that could not be read (%s) is never shown as off", async (_l, opts) => {
     ref.pathname = "/dashboard/team";
-    serve(false, { fail: true });
+    serve(false, opts);
     control();
     expect(await screen.findByText(PREVIEW_UNKNOWN_TEXT)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Preview as customer" })).toBeNull();
