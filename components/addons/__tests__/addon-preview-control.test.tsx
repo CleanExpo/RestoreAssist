@@ -36,6 +36,7 @@ import { AccountScope } from "@/components/addons/account-scope";
 import {
   AddonPreviewControl,
   PREVIEW_BANNER_TEXT,
+  PREVIEW_CHANNEL,
   PREVIEW_OFF_TEXT,
   PREVIEW_SWITCH_FAILED_TEXT,
   PREVIEW_UNKNOWN_TEXT,
@@ -43,6 +44,20 @@ import {
 import { IOS_SHELL_UA_TOKEN } from "@/lib/capacitor";
 
 const reload = vi.fn();
+const tabs = new Set<FakeChannel>();
+/** As browsers do it: every other channel of that name gets the message, never the sender. */
+class FakeChannel {
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+  constructor(readonly name: string) {
+    tabs.add(this);
+  }
+  postMessage(data: unknown) {
+    for (const t of tabs) if (t !== this && t.name === this.name) t.onmessage?.({ data });
+  }
+  close() {
+    tabs.delete(this);
+  }
+}
 const realLocation = window.location;
 let calls: string[] = [];
 
@@ -91,6 +106,8 @@ beforeEach(() => {
   ref.pathname = "/dashboard/addons";
   ref.userAgent = "Mozilla/5.0";
   vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "founder-1");
+  tabs.clear();
+  vi.stubGlobal("BroadcastChannel", FakeChannel);
   Object.defineProperty(window, "location", {
     configurable: true,
     value: { ...realLocation, pathname: "/dashboard/addons", reload },
@@ -172,6 +189,57 @@ describe("the operator", () => {
     expect(reload).not.toHaveBeenCalled();
     now.on = true;
     fireEvent.focus(window);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("several open tabs", () => {
+  it("switching it tells the other tabs, after the server answered", async () => {
+    const other = new FakeChannel(PREVIEW_CHANNEL);
+    const heard: string[][] = [];
+    other.onmessage = () => heard.push([...calls]);
+    serve(false);
+    control();
+    fireEvent.click(await screen.findByRole("button", { name: "Preview as customer" }));
+    await waitFor(() => expect(heard).toHaveLength(1));
+    expect(heard[0]).toContain('PUT /api/addons/catalog {"on":true}');
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed switch tells no other tab", async () => {
+    const other = new FakeChannel(PREVIEW_CHANNEL);
+    other.onmessage = vi.fn();
+    serve(false, { putStatus: 500 });
+    control();
+    fireEvent.click(await screen.findByRole("button", { name: "Preview as customer" }));
+    await screen.findByText(PREVIEW_SWITCH_FAILED_TEXT);
+    expect(other.onmessage).not.toHaveBeenCalled();
+  });
+
+  it("switched in another tab while this page's first answer is still on its way: reloads", async () => {
+    // The cards already hold their verdicts, and the control's own answer never
+    // arrives before the switch, so nothing on this page could notice the change.
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    control();
+    await settle();
+    new FakeChannel(PREVIEW_CHANNEL).postMessage("switched");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a page that is gone stops listening", async () => {
+    serve(false);
+    control();
+    await settle();
+    cleanup();
+    new FakeChannel(PREVIEW_CHANNEL).postMessage("switched");
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("a browser without BroadcastChannel still works", async () => {
+    vi.stubGlobal("BroadcastChannel", undefined);
+    serve(false);
+    control();
+    fireEvent.click(await screen.findByRole("button", { name: "Preview as customer" }));
     await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
   });
 });

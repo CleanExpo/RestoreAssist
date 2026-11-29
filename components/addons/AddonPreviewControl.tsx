@@ -17,9 +17,9 @@
  * preview is on, and every card's verdict still comes from the catalogue.
  *
  * While the preview is on the banner is on every dashboard page. The switch
- * that turns it on is on the Add-Ons page only. After any change the page
- * loads again, so no screen keeps verdicts from the other state. Nothing is
- * drawn or loaded in the iOS app.
+ * that turns it on is on the Add-Ons page only. After any change every open
+ * page loads again (PREVIEW_CHANNEL tells the other tabs), so no screen keeps
+ * verdicts from the other state. Nothing is drawn or loaded in the iOS app.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -30,7 +30,7 @@ import type { CatalogResponse } from "./AddonCardDeck";
 import { useScopedAccountId, useStillCurrent } from "./account-scope";
 
 export const PREVIEW_BANNER_TEXT =
-  "Customer preview is on. You see the add-on offers as a business owner with no packs. Nothing can be bought, and billing and team changes are off.";
+  "Customer preview is on. You see the add-on offers as a business owner with no packs. Nothing can be bought or changed until you turn it off.";
 export const PREVIEW_OFF_TEXT =
   "Support staff only: see the add-on offers as a business owner with no packs sees them.";
 export const PREVIEW_UNKNOWN_TEXT =
@@ -39,6 +39,13 @@ export const PREVIEW_SWITCH_FAILED_TEXT =
   "The preview could not be changed. Please try again.";
 
 const SWITCH_PATH = "/dashboard/addons";
+
+/**
+ * Tells every open tab that the preview was switched. Each one loads again, so
+ * its cards and its banner never hold answers from the two sides of a change.
+ * The cookie is already set when the message goes out.
+ */
+export const PREVIEW_CHANNEL = "ra-addon-preview";
 
 /** off/on: the server's answer. unknown: the answer could not be read. */
 type State = "checking" | "none" | "unknown" | "off" | "on";
@@ -60,6 +67,7 @@ function PreviewControl({ operatorId }: { operatorId: string }) {
   const [failed, setFailed] = useState(false);
   // What the server said when this page's cards were loaded.
   const loadedOn = useRef<boolean | null>(null);
+  const channel = useRef<BroadcastChannel | null>(null);
 
   const check = useCallback(async () => {
     let next: State = "unknown";
@@ -92,6 +100,17 @@ function PreviewControl({ operatorId }: { operatorId: string }) {
   }, [isOperator, pathname, check]);
 
   useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const opened = new BroadcastChannel(PREVIEW_CHANNEL);
+    opened.onmessage = () => window.location.reload();
+    channel.current = opened;
+    return () => {
+      channel.current = null;
+      opened.close();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!isOperator) return;
     const onVisible = () => {
       if (document.visibilityState === "visible") void check();
@@ -113,6 +132,7 @@ function PreviewControl({ operatorId }: { operatorId: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ on }),
       });
+      if (res.ok) channel.current?.postMessage("switched");
       if (!stillCurrent()) return;
       if (res.ok) {
         window.location.reload();

@@ -1,8 +1,10 @@
 /**
  * RA-8667 item 2: while "Preview as customer" is on, the server refuses every
- * request that could start a checkout, create a Stripe customer or write an
- * entitlement. The routes are found by reading the code, so a new one that is
- * not on the refused list (lib/billing/addon-preview-guard.ts) fails here.
+ * request that changes anything, except a short allowed list
+ * (lib/billing/addon-preview-guard.ts). So no request can start a checkout,
+ * create a Stripe customer or write an entitlement, and a new route is refused
+ * without anyone listing it. A read can write billing too: those reads are found
+ * by reading the code, and one that is not refused fails here.
  */
 import { readFileSync, readdirSync } from "fs";
 import { join, resolve } from "path";
@@ -21,11 +23,12 @@ import { proxy } from "../../proxy";
 import {
   ADDON_PREVIEW_COOKIE,
   ADDON_PREVIEW_REFUSAL,
-  billingWriteRefusedInPreview,
+  refusedInPreview,
 } from "@/lib/billing/addon-preview-guard";
 
 const ROOT = resolve(__dirname, "../..");
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
+const isRead = (method: string) => method === "GET" || method === "HEAD";
 
 /** A Stripe call that changes something: a customer, a checkout, a plan. */
 const STRIPE_WRITE =
@@ -69,39 +72,36 @@ const LIB_WRITER_FILES: Record<string, readonly string[]> = {
   "lib/v1/reference-claim-exit-spine.ts": [],
 };
 
+/** A write to the plan and credit fields on a user, an organisation or a workspace. */
+const PLAN_TABLE_WRITE =
+  /\.\s*(?:user|organization|workspace)\s*\.\s*(?:create|update|upsert)\w*\s*\(/;
+const PLAN_FIELD =
+  /\b(?:subscriptionStatus|subscriptionPlan|subscriptionId|stripeCustomerId|creditsRemaining|lifetimeAccess|trialEndsAt|subscriptionEndsAt|addonReports|signupBonusApplied|nextBillingDate|lastBillingDate)\s*:(?!\s*true\b)/;
+const writesPlan = (src: string) => PLAN_TABLE_WRITE.test(src) && PLAN_FIELD.test(src);
+const STRIPE_CLIENT = /["']@\/lib\/stripe["']|["']stripe["']|\bgetStripe\b/;
+
 /** Lib files that call a writer, and are only reached from exempt routes. */
 const LIB_CALLERS: readonly string[] = ["lib/v1/reference-claim-fixture.ts"];
 
-/** Routes the preview does not refuse, each with the reason it cannot matter. */
-const EXEMPT: readonly { path: RegExp; methods: readonly string[]; reason: string }[] = [
-  {
-    path: /^\/api\/webhooks\//,
-    methods: ["GET", "POST"],
-    reason: "Called by Stripe with a signature. No browser cookie, no signed-in account.",
-  },
+/** Routes no signed-in browser reaches, or that do not exist in production. */
+const EXEMPT: readonly { path: RegExp; reason: string }[] = [
   {
     path: /^\/api\/cron\//,
-    methods: ["GET", "POST"],
     reason: "Called by the scheduler with its secret, with no signed-in account.",
   },
-  {
-    path: /^\/api\/test\//,
-    methods: ["GET", "POST", "DELETE"],
-    reason: "Test fixtures; they answer 404 in production.",
-  },
-  {
-    path: /^\/api\/user\/profile$/,
-    methods: ["GET", "PUT"],
-    reason:
-      "Makes a Stripe customer only when the account has no User row. The preview needs an ADMIN row read from the database.",
-  },
+  { path: /^\/api\/test\//, reason: "Test fixtures; they answer 404 in production." },
 ];
 
-/** Reading methods on a flagged route that write nothing to billing. */
+/** Reads on a flagged route that stay open, each with what they can write. */
 const READS: Record<string, string> = {
-  "/api/subscription GET": "Writes only with ?refresh, which is refused (tested below).",
-  "/api/team/invites GET": "Lists invites.",
-  "/api/invites/x GET": "Reads one invite.",
+  "/api/user/profile":
+    "Makes a Stripe customer only when the account has no User row; the preview needs an ADMIN row read from the database. Can mark an ended trial expired.",
+  "/api/billing/trial-status":
+    "Can mark an ended trial expired. No checkout, customer or entitlement.",
+  "/api/reports/check-credits":
+    "Can reset the monthly report counter. No checkout, customer or entitlement.",
+  "/api/workspace/status":
+    "Can give an owner without a workspace one. No checkout, customer or entitlement.",
 };
 
 const routePath = (file: string) =>
@@ -127,16 +127,52 @@ const writerNames = Object.entries(LIB_WRITER_FILES).flatMap(([file, readers]) =
 const WRITER_CALL = new RegExp(`\\b(?:${writerNames.join("|")})\\b`);
 const LIB_CALLER_IMPORT = /lib\/v1\/reference-claim-fixture["']/;
 
-const flagged = sources("app/api")
+const routes = sources("app/api")
   .filter((f) => /\/route\.tsx?$/.test(f))
-  .map((file) => ({ file, src: code(file) }))
-  .filter(
-    ({ src }) =>
-      STRIPE_WRITE.test(src) ||
-      ENTITLEMENT_WRITE.test(src) ||
-      WRITER_CALL.test(src) ||
-      LIB_CALLER_IMPORT.test(src),
+  .map((file) => ({ file, src: code(file) }));
+
+/** Routes whose code writes to Stripe or to an entitlement, whatever the method. */
+const flagged = routes.filter(
+  ({ src }) =>
+    STRIPE_WRITE.test(src) ||
+    ENTITLEMENT_WRITE.test(src) ||
+    WRITER_CALL.test(src) ||
+    LIB_CALLER_IMPORT.test(src),
+);
+
+/** The lib functions in files that write plan fields. A read that calls one may write. */
+const planWriterNames = libFiles
+  .filter((f) => writesPlan(code(f)))
+  .flatMap((f) =>
+    [...code(f).matchAll(/export\s+(?:async\s+)?function\s+(\w+)/g)].map((m) => m[1]),
   );
+const PLAN_WRITER_CALL = new RegExp(`\\b(?:${planWriterNames.join("|")})\\s*\\(`);
+
+/** A route file without its import lines and without its POST, PUT, PATCH and DELETE. */
+function readPart(src: string): string {
+  return src
+    .replace(/\r/g, "")
+    .split(/\n(?=(?:export\s+)?(?:async\s+)?(?:function|const|let|var|class|type|interface)\b)/)
+    .filter(
+      (p) => !/^export\s+(?:async\s+)?(?:function|const|let|var)\s+(?:POST|PUT|PATCH|DELETE)\b/.test(p),
+    )
+    .join("\n")
+    .replace(/^import[\s\S]*?from\s+["'][^"']+["'];?$/gm, "");
+}
+
+/** Reads that could write billing: any GET beside the Stripe client, or whose own code writes. */
+const flaggedReads = routes.filter(({ src }) => {
+  if (!exportedMethods(src).some(isRead)) return false;
+  const read = readPart(src);
+  return (
+    STRIPE_CLIENT.test(src) ||
+    ENTITLEMENT_WRITE.test(read) ||
+    WRITER_CALL.test(read) ||
+    LIB_CALLER_IMPORT.test(src) ||
+    writesPlan(read) ||
+    PLAN_WRITER_CALL.test(read)
+  );
+});
 
 describe("every billing-writing route is refused or exempt", () => {
   it("the search finds the routes it must find (positive control)", () => {
@@ -198,43 +234,80 @@ describe("every billing-writing route is refused or exempt", () => {
     expect(bad).toEqual([]);
   });
 
-  it("each exported method is refused, a listed read, or exempt", () => {
+  it("every change on every route is refused, except the allowed ones", () => {
+    const open: string[] = [];
+    for (const { file, src } of routes) {
+      const path = routePath(file);
+      for (const method of exportedMethods(src)) {
+        if (isRead(method)) continue;
+        if (!refusedInPreview(method, path)) open.push(`${method} ${path}`);
+      }
+    }
+    expect(open.sort()).toEqual(["POST /api/properties/scrape", "PUT /api/addons/catalog"]);
+    expect(routes.length).toBeGreaterThan(300);
+  });
+
+  it("no billing-writing route is among the allowed ones", () => {
+    const allowed = ["/api/addons/catalog", "/api/properties/scrape", "/api/auth/[...nextauth]"];
+    expect(flagged.map((f) => routePath(f.file)).filter((p) => allowed.includes(p))).toEqual([]);
+    expect(flagged.map((f) => f.file)).not.toContain("app/api/auth/[...nextauth]/route.ts");
+  });
+
+  it("every read that could write billing is refused, a listed read, or exempt", () => {
     const missing: string[] = [];
     const usedReads = new Set<string>();
-    for (const { file, src } of flagged) {
+    for (const { file } of flaggedReads) {
       const path = routePath(file);
-      const methods = exportedMethods(src);
-      expect(methods.length, `${file}: no exported method found`).toBeGreaterThan(0);
-      for (const method of methods) {
-        if (billingWriteRefusedInPreview(method, asUrl(path))) continue;
-        if (EXEMPT.some((e) => e.path.test(path) && e.methods.includes(method))) continue;
-        const key = `${path} ${method}`;
-        if (key in READS) usedReads.add(key);
-        else missing.push(key);
-      }
+      if (refusedInPreview("GET", path)) continue;
+      if (EXEMPT.some((e) => e.path.test(path))) continue;
+      if (path in READS) usedReads.add(path);
+      else missing.push(path);
     }
     expect(missing).toEqual([]);
     // A stale entry would hide a route that no longer matches it.
     expect([...usedReads].sort()).toEqual(Object.keys(READS).sort());
+    // Positive control: the search finds the reads it must find.
+    expect(flaggedReads.map((f) => routePath(f.file))).toEqual(
+      expect.arrayContaining(["/api/subscription", "/api/billing/connect/return"]),
+    );
   });
 
-  it("a refresh of the subscription is refused in every spelling", () => {
-    for (const q of ["refresh=true", "refresh=1", "refresh", "a=b&refresh=true"]) {
-      expect(billingWriteRefusedInPreview("GET", asUrl(`/api/subscription?${q}`))).toBe(true);
+  it("the plan copied from Stripe is refused in every spelling, refresh or not", () => {
+    for (const path of ["/api/subscription", "/api/subscription/", "/api/%73ubscription"]) {
+      for (const method of ["GET", "HEAD", "get"]) {
+        expect(refusedInPreview(method, path), `${method} ${path}`).toBe(true);
+      }
     }
-    expect(billingWriteRefusedInPreview("GET", asUrl("/api/subscription"))).toBe(false);
   });
 
-  it("reads, the catalogue and its switch stay open", () => {
+  it("an unusual spelling of an allowed change is refused", () => {
+    for (const [method, path] of [
+      ["PUT", "/api/addons/catalog/"],
+      ["PUT", "/api/addons%2Fcatalog"],
+      ["POST", "/api/addons/catalog"],
+      ["POST", "/api/auth/signout/../../addons/checkout"],
+      ["POST", "/api/auth/register"],
+      ["POST", "/api/properties/scrape/x"],
+      ["POST", "/dashboard/addons"],
+      ["PROPFIND", "/api/addons/checkout"],
+    ]) {
+      expect(refusedInPreview(method, path), `${method} ${path}`).toBe(true);
+    }
+  });
+
+  it("reads, the switch, sign-out and the floor plan fetch stay open", () => {
     for (const [method, path] of [
       ["GET", "/api/addons/catalog"],
       ["PUT", "/api/addons/catalog"],
       ["GET", "/api/addons/purchases"],
       ["GET", "/api/team/members"],
-      ["POST", "/api/reports"],
+      ["GET", "/dashboard/addons"],
+      ["POST", "/api/properties/scrape"],
       ["POST", "/api/auth/signout"],
+      ["POST", "/api/auth/callback/credentials"],
+      ["POST", "/api/auth/session"],
     ]) {
-      expect(billingWriteRefusedInPreview(method, asUrl(path)), `${method} ${path}`).toBe(false);
+      expect(refusedInPreview(method, path), `${method} ${path}`).toBe(false);
     }
   });
 });
@@ -278,6 +351,7 @@ describe("proxy", () => {
     ["POST", "/api/verify-subscription"],
     ["POST", "/api/check-active-subscription"],
     ["POST", "/api/subscription/portal"],
+    ["GET", "/api/subscription"],
     ["GET", "/api/subscription?refresh=true"],
     ["POST", "/api/billing/connect/onboard"],
     ["GET", "/api/billing/connect/return?workspaceId=w"],
@@ -289,28 +363,46 @@ describe("proxy", () => {
     ["PATCH", "/api/team/members/u1"],
     ["DELETE", "/api/team/members/u1"],
     ["POST", "/api/invites/token-1"],
+    ["POST", "/api/team/invites/inv1/resend"],
+    ["POST", "/api/reports"],
+    ["PUT", "/api/user/profile"],
+    ["POST", "/api/some-route-not-written-yet"],
   ];
 
   it.each(refusedCalls)("%s %s: refused while the preview is on", async (method, path) => {
     signedIn("founder-1");
     const reply = await proxy(request(path, method, on("founder-1")));
-    expect(reply.status).toBe(409);
+    expect(reply.status).toBe(423);
+    // Offline queues hold their writes instead of discarding them.
+    expect(reply.headers.get("x-restoreassist-offline-paused")).toBe("1");
     expect(await reply.json()).toEqual({
-      error: { code: "CONFLICT", message: ADDON_PREVIEW_REFUSAL },
+      error: { code: "FEATURE_UNAVAILABLE", message: ADDON_PREVIEW_REFUSAL },
     });
   });
 
-  it("every found route: refused through the proxy too, unless exempt or a read", async () => {
+  it("every route that writes billing: refused through the proxy too", async () => {
     signedIn("founder-1");
+    let checked = 0;
     for (const { file, src } of flagged) {
       const path = routePath(file);
       for (const method of exportedMethods(src)) {
-        if (`${path} ${method}` in READS) continue;
-        if (EXEMPT.some((e) => e.path.test(path) && e.methods.includes(method))) continue;
+        if (isRead(method)) continue;
         const reply = await proxy(request(path, method, on("founder-1")));
-        expect(reply.status, `${method} ${path}`).toBe(409);
+        expect(reply.status, `${method} ${path}`).toBe(423);
+        checked += 1;
       }
     }
+    expect(checked).toBeGreaterThan(20);
+  });
+
+  it.each([
+    ["GET", "/api/addons/catalog"],
+    ["PUT", "/api/addons/catalog"],
+    ["POST", "/api/auth/signout"],
+    ["POST", "/api/properties/scrape"],
+  ])("%s %s goes through while the preview is on", async (method, path) => {
+    signedIn("founder-1");
+    expect((await proxy(request(path, method, on("founder-1")))).status).not.toBe(423);
   });
 
   it.each([
@@ -322,7 +414,7 @@ describe("proxy", () => {
     signedIn(sub);
     for (const [method, path] of refusedCalls) {
       const reply = await proxy(request(path, method, cookie));
-      expect(reply.status, `${method} ${path}`).not.toBe(409);
+      expect(reply.status, `${method} ${path}`).not.toBe(423);
     }
   });
 

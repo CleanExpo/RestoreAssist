@@ -7,12 +7,13 @@
  *   - the preview verdicts also need a platform support operator, proved from
  *     the allowlist and the database (addon-preview.ts);
  *   - here it only takes rights away. While it is on, the account that holds
- *     it cannot start or change anything in billing.
+ *     it cannot change anything.
  *
- * billingWriteRefusedInPreview is the one list of what is refused. Every route
- * that can start a checkout, create a Stripe customer or write an entitlement
- * must be on it: lib/__tests__/addon-preview-proxy.test.ts finds those routes
- * by reading the code and fails on one that is missing.
+ * refusedInPreview is the one rule. A request that changes something is refused
+ * unless it is on the short allowed list, so a new route is refused without
+ * anyone adding it here. A read (GET) goes through unless it is one of the
+ * reads that also write billing: lib/__tests__/addon-preview-proxy.test.ts
+ * finds those by reading the code and fails on one that is not refused.
  */
 
 export const ADDON_PREVIEW_COOKIE = "ra_addon_preview";
@@ -21,7 +22,7 @@ export const ADDON_PREVIEW_COOKIE = "ra_addon_preview";
 export const ADDON_PREVIEW_MAX_AGE_SECONDS = 2 * 60 * 60;
 
 export const ADDON_PREVIEW_REFUSAL =
-  "Customer preview is on, so billing and team changes are off. Turn the preview off first.";
+  "Customer preview is on, so nothing can be bought or changed. Turn the preview off first.";
 
 type HeadersLike = { get(name: string): string | null };
 
@@ -53,47 +54,53 @@ export function addonPreviewCookieIsFor(
   return cookieAccountIds(headers).includes(userId);
 }
 
-const REFUSED_WRITES: readonly RegExp[] = [
-  // Checkouts, the billing portal and the plan.
-  /^\/api\/addons\/(checkout|verify|check-pending)$/,
-  /^\/api\/create-checkout-session$/,
-  /^\/api\/checkout-lifetime$/,
-  /^\/api\/cancel-subscription$/,
-  /^\/api\/reactivate-subscription$/,
-  /^\/api\/verify-subscription$/,
-  /^\/api\/check-active-subscription$/,
-  /^\/api\/subscription\/portal$/,
-  /^\/api\/invoices\/[^/]+\/checkout$/,
-  /^\/api\/revenue\/job-file-audit\/checkout$/,
-  /^\/api\/account\/delete$/,
-  // Entitlements: the Founding Trial grant, and adding a technician, which
-  // can record the free trial seat.
-  /^\/api\/admin\/founding-trial$/,
-  /^\/api\/team\/invites$/,
-  /^\/api\/team\/members\/[^/]+$/,
-  /^\/api\/invites\/[^/]+$/,
+/**
+ * The only changes let through. The path is matched exactly as it was sent, so
+ * an unusual spelling of it (encoded, or a trailing slash) is refused.
+ */
+const ALLOWED_CHANGES: readonly { method: string; path: RegExp; reason: string }[] = [
+  {
+    method: "PUT",
+    path: /^\/api\/addons\/catalog$/,
+    reason: "The preview switch itself, so it can be turned off.",
+  },
+  {
+    method: "POST",
+    path: /^\/api\/auth\/(?:signin|signout|callback)(?:\/[a-z-]+)?$/,
+    reason: "Signing in and out.",
+  },
+  {
+    method: "POST",
+    path: /^\/api\/auth\/(?:session|_log)$/,
+    reason: "Refreshing the session, and the sign-in library's own error log.",
+  },
+  {
+    method: "POST",
+    path: /^\/api\/properties\/scrape$/,
+    reason:
+      "The floor plan fetch. In the preview it answers what a customer without the pack gets, before it fetches anything.",
+  },
 ];
 
-/** Refused whatever the method: these change Stripe or billing on a GET too. */
-const REFUSED_ANY_METHOD: readonly RegExp[] = [/^\/api\/billing\/connect\//];
+/** Reads that also change billing: a Stripe account link, or a plan copied from Stripe. */
+const REFUSED_READS: readonly RegExp[] = [
+  /^\/api\/billing\/connect\//,
+  /^\/api\/subscription$/,
+];
 
 const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
 
-export function billingWriteRefusedInPreview(
-  method: string,
-  url: { pathname: string; searchParams: URLSearchParams },
-): boolean {
-  let path = url.pathname;
+export function refusedInPreview(method: string, pathname: string): boolean {
+  const verb = method.toUpperCase();
+  if (!READ_METHODS.has(verb)) {
+    return !ALLOWED_CHANGES.some((a) => a.method === verb && a.path.test(pathname));
+  }
+  let path = pathname;
   try {
     path = decodeURIComponent(path);
   } catch {
     // Keep the path as sent.
   }
   path = path.replace(/\/+$/, "");
-  if (REFUSED_ANY_METHOD.some((p) => p.test(`${path}/`))) return true;
-  if (READ_METHODS.has(method.toUpperCase())) {
-    // A refresh copies the Stripe add-on subscriptions into entitlements.
-    return path === "/api/subscription" && url.searchParams.has("refresh");
-  }
-  return REFUSED_WRITES.some((p) => p.test(path));
+  return REFUSED_READS.some((p) => p.test(path) || p.test(`${path}/`));
 }
