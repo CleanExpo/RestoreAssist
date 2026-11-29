@@ -86,8 +86,9 @@ import { POST } from "../route";
 import { stripe } from "@/lib/stripe";
 
 const env = { ...process.env };
-// 14:30 UTC on 30 November is already 1 December in eastern Australia.
-const NOW = new Date("2026-11-30T14:30:00Z");
+// 13:30 UTC on 30 November is already 1 December in Sydney (UTC+11), and still
+// 30 November in UTC and in Brisbane, so no test machine can hide the zone.
+const NOW = new Date("2026-11-30T13:30:00Z");
 let eventNumber = 0;
 
 beforeEach(() => {
@@ -243,7 +244,7 @@ describe("a failed renewal", () => {
     await deliver(
       failed({
         id: "in_2",
-        next_payment_attempt: Date.parse("2026-12-03T14:30:00Z") / 1000,
+        next_payment_attempt: Date.parse("2026-12-03T13:30:00Z") / 1000,
       }),
     );
     for (const body of [mail(1).html, mail(1).text]) {
