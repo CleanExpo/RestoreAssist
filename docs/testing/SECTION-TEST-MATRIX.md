@@ -78,8 +78,10 @@ The app code measured was `main` at `60185ae16`. Pull requests 2726, 2732, 2733,
 2736 reached `main` after that. They change the add-on, portal, billing and team screens.
 On 29/11/2026 the three programme specs (systems, packages, Mia) ran again on `main` at
 `3ab421ac2` with this branch merged: 31 tests, all as expected (S2 failed, as its known defect
-says). The stress, capability and three-persona walkthrough numbers have not been measured
-again on that code.
+says). On 30/11/2026 they ran again on `main` at `1a11fecbd` (after pull requests 2738 and 2739,
+which add the add-on preview switch) with this branch merged: 31 tests, all as expected, S2
+failed as before, none flaky. The stress, capability and three-persona walkthrough numbers have
+not been measured again on either.
 
 How each row is counted:
 

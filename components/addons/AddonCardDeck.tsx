@@ -23,6 +23,8 @@ import {
 import BillingGate from "@/components/capacitor/BillingGate";
 import {
   ADDON_LABEL_TEXT,
+  PREVIEW_CONTROL_LABEL,
+  PREVIEW_CONTROL_NOTICE,
   addonControl,
   billingAudience,
   offerInContext,
@@ -41,12 +43,48 @@ export interface CatalogAddon {
   perSeat: boolean;
 }
 
+/** What the catalogue sends: TechnicianSeatUsage (lib/billing/technician-seats.ts). */
+export interface SeatUse {
+  purchased: number;
+  /** The free trial seat: 1 while it is open to this business. */
+  free?: number;
+  /** Technician members plus live technician invites. */
+  used: number;
+}
+
+/**
+ * RA-8699: the one owner of the seat line, for the card and the in-context
+ * offer. The free trial seat is a seat the business holds. `used` can pass the
+ * seats held (a trial seat that ended, or technicians from before seats were
+ * enforced); then the line says how many seats are needed, never "1 of 0".
+ */
+export function seatUseLine({ purchased, free = 0, used }: SeatUse): string {
+  const held = purchased + free;
+  const needed = used - held;
+  if (held === 0 && needed > 0) {
+    return `No seats held, ${needed} seat${needed === 1 ? "" : "s"} needed`;
+  }
+  const trial =
+    free === 0
+      ? ""
+      : purchased === 0
+        ? " (free trial seat)"
+        : " (1 is the free trial seat)";
+  const more = needed > 0 ? `, ${needed} more needed` : "";
+  return `${Math.min(used, held)} of ${held} seat${held === 1 ? "" : "s"} in use${trial}${more}`;
+}
+
 export interface CatalogResponse {
   addons: CatalogAddon[];
   owned: string[];
-  technicianSeats?: { purchased: number; used: number } | null;
+  technicianSeats?: SeatUse | null;
   /** RA-8466: label and allowed action per pack, decided on the server. */
   access?: Record<string, AddonAccess>;
+  /**
+   * RA-8667 item 2: sent to platform support staff only. Whether "Preview as
+   * customer" is on for them (components/addons/AddonPreviewControl.tsx).
+   */
+  previewSwitch?: { on: boolean };
 }
 
 /** RA-8665: shown on a card when the server sent no verdict for it. */
@@ -535,6 +573,7 @@ function AddonCardDeckContent({
     const notice = notices[addon.sku];
     const busy = buying === addon.sku;
     const control = addonControl(cardState);
+    const addLabel = cardState.action === "add_seat" ? "Add a seat" : "Add pack";
     return (
       <>
         {control === "manage" ? (
@@ -556,12 +595,23 @@ function AddonCardDeckContent({
             disabled={busy || !accountId}
             className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-brand-navy px-4 text-sm font-medium text-white hover:bg-brand-navy-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bronze disabled:opacity-60"
           >
-            {busy
-              ? "Please wait"
-              : cardState.action === "add_seat"
-                ? "Add a seat"
-                : "Add pack"}
+            {busy ? "Please wait" : addLabel}
           </button>
+        ) : control === "preview" ? (
+          // RA-8667 item 2: the customer's button, drawn for platform support
+          // staff. It only says it is a preview; it never reaches handleAdd.
+          <>
+            <button
+              type="button"
+              onClick={() => setNotice(addon.sku, { text: PREVIEW_CONTROL_NOTICE })}
+              className="inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-brand-navy px-4 text-sm font-medium text-white hover:bg-brand-navy-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bronze"
+            >
+              {addLabel}
+            </button>
+            <p className="mt-1 text-center text-xs font-medium text-brand-navy dark:text-slate-100">
+              {PREVIEW_CONTROL_LABEL}
+            </p>
+          </>
         ) : control === "choose_plan" ? (
           <Link
             href={PLAN_PAGE_HREF}
@@ -626,8 +676,7 @@ function AddonCardDeckContent({
                 </p>
                 {seatUse ? (
                   <p className="text-xs font-medium text-brand-navy dark:text-slate-100">
-                    {seatUse.used} of {seatUse.purchased} seat
-                    {seatUse.purchased === 1 ? "" : "s"} in use
+                    {seatUseLine(seatUse)}
                   </p>
                 ) : null}
                 <div className="mt-2 w-full">{renderControl(addon, cardState)}</div>
@@ -709,8 +758,7 @@ function AddonCardDeckContent({
                   </p>
                   {seatUse ? (
                     <p className="mt-1 text-xs font-medium text-brand-navy dark:text-slate-100">
-                      {seatUse.used} of {seatUse.purchased} seat
-                      {seatUse.purchased === 1 ? "" : "s"} in use
+                      {seatUseLine(seatUse)}
                     </p>
                   ) : null}
                 </div>

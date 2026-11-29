@@ -170,18 +170,21 @@ export function offerInContext(
  *   - checkout: buy or add_seat. Only these may start an add-on checkout.
  *   - choose_plan: a link to choose a plan; the pack starts once it is active.
  *   - manage: a link to manage what the business already has.
+ *   - preview: the same Add button, drawn from a preview verdict (RA-8667 item
+ *     2). It says it is a preview and starts nothing. It is its own control, so
+ *     a screen that only knows "checkout" draws no button for it.
  *   - null: no control (ask_owner, none, or no verdict).
  * billingAudience decides words (who reads the intro), never the control.
  */
-export type AddonControl = "checkout" | "choose_plan" | "manage";
+export type AddonControl = "checkout" | "preview" | "choose_plan" | "manage";
 
 export function addonControl(
-  access: Pick<AddonAccess, "action"> | null | undefined,
+  access: Pick<AddonAccess, "action" | "preview"> | null | undefined,
 ): AddonControl | null {
   switch (access?.action) {
     case "buy":
     case "add_seat":
-      return "checkout";
+      return access.preview ? "preview" : "checkout";
     case "choose_plan":
       return "choose_plan";
     case "manage":
@@ -197,7 +200,17 @@ export interface AddonAccess {
   action: AddonAction;
   /** One plain sentence saying why, shown on the card. */
   reason: string;
+  /**
+   * RA-8667 item 2: this verdict was made for a simulated owner, for platform
+   * support staff only (lib/billing/addon-preview.ts). Never set otherwise.
+   */
+  preview?: true;
 }
+
+/** What a preview control says, beside the button and again when it is pressed. */
+export const PREVIEW_CONTROL_LABEL = "Preview only. This button buys nothing.";
+export const PREVIEW_CONTROL_NOTICE =
+  "This is a preview. No checkout was opened and nothing was bought.";
 
 export const OWNER_ONLY_REASON =
   "Only your business owner can add or change packs.";
