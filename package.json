@@ -264,7 +264,7 @@
     "jose": "^6.2.18",
     "jsonwebtoken": "^9.0.2",
     "jspdf": "^4.2.1",
-    "lucide-react": "^1.81.0",
+    "lucide-react": "^1.82.0",
     "mammoth": "^1.13.0",
     "media-chrome": "^4.19.5",
     "ml-kmeans": "^7.0.1",
