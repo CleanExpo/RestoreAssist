@@ -74,6 +74,24 @@ function amountInWords(smallestUnits: number, currency: string): string {
   return (smallestUnits / 10 ** digits).toFixed(digits);
 }
 
+/**
+ * The one rule for "may this account be told about this subscription?". It is
+ * an allow-list: an account is told only on proof that the subscription is its
+ * own. Proof is the stored subscription id; an account with none on file needs
+ * the subscription to name it. Anything else is a no, including an account the
+ * webhook reached by email address alone.
+ */
+function isProvenHolder(
+  holder: { id: string; subscriptionId: string | null },
+  subscriptionId: string,
+  metadata: Stripe.Metadata | null | undefined,
+): boolean {
+  if (!ownerAllows({ metadata }, holder.id)) return false;
+  return holder.subscriptionId
+    ? holder.subscriptionId === subscriptionId
+    : metadata?.userId === holder.id;
+}
+
 /** A failed renewal: one email and one notice per Stripe invoice. */
 export async function tellHolderPaymentFailed(
   invoice: Stripe.Invoice,
@@ -98,10 +116,10 @@ export async function tellHolderPaymentFailed(
     });
     // Nobody holds it: an add-on or an unknown subscription.
     if (!holder || holder.lifetimeAccess) return;
-    if (!ownerAllows({ metadata }, holder.id)) {
+    if (!isProvenHolder(holder, subscriptionId, metadata)) {
       reportError(
         new Error(
-          "Payment failed notice not sent: the subscription names another account",
+          "Payment failed notice not sent: the account is not proven to hold this subscription",
         ),
         {
           stage: "subscription-notice:payment-failed",
@@ -168,16 +186,10 @@ export async function tellHolderSubscriptionEnded(
     });
     if (!holder || holder.lifetimeAccess) return;
 
-    // The webhook can reach this account by email address alone. A
-    // subscription naming another owner, or one this account has since
-    // replaced, is not this customer's news.
-    if (
-      !ownerAllows(subscription, holder.id) ||
-      (holder.subscriptionId && holder.subscriptionId !== subscription.id)
-    ) {
+    if (!isProvenHolder(holder, subscription.id, subscription.metadata)) {
       reportError(
         new Error(
-          "Subscription ended notice not sent: the subscription is not this account's current plan",
+          "Subscription ended notice not sent: the account is not proven to hold this subscription",
         ),
         { stage, ...context },
       );

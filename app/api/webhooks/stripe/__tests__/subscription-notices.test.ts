@@ -379,6 +379,59 @@ describe("an ended subscription", () => {
   });
 });
 
+/**
+ * Every way an account and a subscription can relate, for both notices. Told
+ * only on proof: the stored id, or the subscription naming an account that has
+ * no id on file. The whole table is written out, so no combination is left to
+ * the imagination. "silent" is the failed renewal's lookup finding nobody.
+ */
+describe("who is told: every stored id against every named owner", () => {
+  const STORED = { own: "sub_1", other: "sub_2", none: null } as const;
+  const NAMED = {
+    them: { userId: "u1" },
+    another: { userId: "u9" },
+    "an empty name": { userId: "" },
+    "no name": {},
+    "no metadata": null,
+  } as const;
+  const ENDED: Record<string, Record<string, string>> = {
+    own: { them: "told", another: "reported", "an empty name": "told", "no name": "told", "no metadata": "told" },
+    other: { them: "reported", another: "reported", "an empty name": "reported", "no name": "reported", "no metadata": "reported" },
+    none: { them: "told", another: "reported", "an empty name": "reported", "no name": "reported", "no metadata": "reported" },
+  };
+  const cases = (["failed", "ended"] as const).flatMap((event) =>
+    Object.keys(STORED).flatMap((stored) =>
+      Object.keys(NAMED).map((named) => ({
+        event,
+        stored,
+        named,
+        want:
+          event === "failed" && stored !== "own" ? "silent" : ENDED[stored][named],
+      })),
+    ),
+  );
+
+  it("covers all 30 combinations", () => expect(cases).toHaveLength(30));
+
+  it.each(cases)(
+    "$event, stored id: $stored, subscription names: $named -> $want",
+    async ({ event, stored, named, want }) => {
+      mocks.users[0].subscriptionId = STORED[stored as keyof typeof STORED];
+      const metadata = NAMED[named as keyof typeof NAMED];
+      expect(
+        await deliver(
+          event === "failed"
+            ? failed({}, metadata)
+            : subscriptionEvent("deleted", { metadata }),
+        ),
+      ).toEqual(OK);
+      expect(mocks.send).toHaveBeenCalledTimes(want === "told" ? 1 : 0);
+      expect(mocks.notifications.size).toBe(want === "told" ? 1 : 0);
+      expect(mocks.reportError).toHaveBeenCalledTimes(want === "reported" ? 1 : 0);
+    },
+  );
+});
+
 describe.each([
   ["failed renewal", () => failed(), "payment-failed:in_1", "PAST_DUE"],
   [
