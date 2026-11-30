@@ -161,6 +161,21 @@ describe("DashboardShell sidebar", () => {
   });
 });
 
+describe("DashboardShell account bar (RA-8667 preview banner)", () => {
+  it("draws it directly under the top bar, outside the page content", async () => {
+    signIn("ADMIN");
+    render(
+      <DashboardShell accountBar={<div data-testid="account-bar" />}>
+        <p>page body</p>
+      </DashboardShell>,
+    );
+    const bar = await screen.findByTestId("account-bar");
+    expect(bar.previousElementSibling?.tagName).toBe("HEADER");
+    expect(bar.closest("main")).toBeNull();
+    expect(screen.getByText("page body").closest("main")).not.toBeNull();
+  });
+});
+
 describe("DashboardLayout resolves the platform flag on the server", () => {
   function shellProps(tree: ReactElement): Record<string, unknown> {
     // <ShellPlatformProvider><DashboardShell .../></ShellPlatformProvider>

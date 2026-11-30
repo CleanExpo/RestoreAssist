@@ -38,24 +38,13 @@ import {
 } from "@/lib/sketch/commit-underlay-import";
 import type { UnderlayReferenceBinding } from "@/lib/sketch/reference-room-import";
 import { isUnderlayUrlImportEnabled } from "@/lib/sketch/underlay-import-flag";
-import {
-  FLOORPLAN_UNDERLAY_SKU,
-  FLOORPLAN_UNDERLAY_ADDON,
-} from "@/lib/billing/floorplan-underlay-addon";
+import { FLOORPLAN_UNDERLAY_SKU } from "@/lib/billing/floorplan-underlay-addon";
+import { AddonOffer } from "@/components/addons/AddonOffer";
 import {
   evaluateUnderlayAttestation,
   UNDERLAY_RIGHTS_STATEMENT,
   type UnderlaySource,
 } from "@/lib/sketch/underlay-attestation";
-
-/**
- * Add-on price as shown in the upgrade CTA, derived from the add-on's own SSOT.
- * Same formatting idiom as TierComparison and the marketing home.
- */
-const ADDON_PRICE =
-  FLOORPLAN_UNDERLAY_ADDON.amount % 1 === 0
-    ? `$${FLOORPLAN_UNDERLAY_ADDON.amount}`
-    : `$${FLOORPLAN_UNDERLAY_ADDON.amount.toFixed(2)}`;
 
 function listingSourceLabel(data: ScrapedPropertyData): string {
   try {
@@ -143,8 +132,6 @@ export function FloorPlanUnderlayLoader({
   const [preparingUnderlay, setPreparingUnderlay] = useState(false);
   // RA-6922: set when the scrape route returns 402 (add-on not entitled).
   const [upgradeRequired, setUpgradeRequired] = useState(false);
-  // RA-6922: true while the subscription checkout session is being created.
-  const [upgrading, setUpgrading] = useState(false);
   // RA-6848 [C2] / RA-6849 [C3]: the operator must affirm the client holds the
   // rights + the import complies with the source's terms before any imported
   // plan is applied. Reset per selected plan (below).
@@ -360,33 +347,6 @@ export function FloorPlanUnderlayLoader({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") fetchListing();
   };
-
-  // RA-6922: start the recurring Floor Plan Underlay add-on checkout and
-  // redirect to Stripe. Mirrors app/dashboard/pricing/page.tsx's redirect flow.
-  const handleUpgrade = useCallback(async () => {
-    setUpgrading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/addons/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ addonKey: FLOORPLAN_UNDERLAY_SKU }),
-      });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.url) {
-        window.location.href = json.url as string;
-        return;
-      }
-      setError(
-        apiErrorMessage(json) ??
-          "Couldn't start the upgrade — please try again.",
-      );
-    } catch {
-      setError("Couldn't start the upgrade — check your connection.");
-    } finally {
-      setUpgrading(false);
-    }
-  }, []);
 
   const acceptUploadedFile = useCallback(async (file: File | undefined) => {
     if (!file) return;
@@ -657,32 +617,20 @@ export function FloorPlanUnderlayLoader({
           )}
 
           {/* RA-6922 — the scrape returned 402 (no active Floor Plan Underlay
-              add-on). Offer the recurring upgrade; manual upload below still
-              works without it. The price is derived, never typed: this copy
-              quoted $9.95 for the life of the $9.95 era and would have gone
-              stale the moment the amount moved. */}
+              add-on); manual upload below still works without it.
+              RA-8667: the pack is offered through the shared AddonOffer, so
+              its control comes from the server's verdict: the owner sees Add,
+              staff see who to ask, and the iOS app sees no offer. This panel
+              decides nothing about billing and no longer runs a checkout. */}
           {upgradeRequired && (
             <div className="flex flex-col gap-2 p-3 rounded-lg bg-brand-harbour-500/10 border border-brand-harbour-400/30 text-xs">
               <p className="font-medium text-neutral-700 dark:text-slate-200">
-                Automatic floor plan fetch needs the Floor Plan Underlay add-on
+                Automatic floor plan fetch is not switched on for this account
               </p>
               <p className="text-neutral-500 dark:text-slate-400">
-                Add it for {ADDON_PRICE}/{FLOORPLAN_UNDERLAY_ADDON.interval} (GST
-                inclusive), or upload a floor plan image manually below.
+                You can still upload a floor plan image manually below.
               </p>
-              <button
-                type="button"
-                onClick={handleUpgrade}
-                disabled={upgrading}
-                className="flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-sm font-medium bg-brand-harbour-500 text-white hover:bg-brand-harbour-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                {upgrading ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <Sparkles size={13} />
-                )}
-                {upgrading ? "Starting checkout…" : "Add Floor Plan Underlay"}
-              </button>
+              <AddonOffer sku={FLOORPLAN_UNDERLAY_SKU} />
             </div>
           )}
 
@@ -708,7 +656,6 @@ export function FloorPlanUnderlayLoader({
                         : "border-transparent hover:border-neutral-300 dark:hover:border-slate-500",
                     )}
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={img}
                       alt={`Property image ${i + 1}`}
@@ -733,7 +680,6 @@ export function FloorPlanUnderlayLoader({
                 Ready to place as a reference underlay
               </div>
               <div className="overflow-hidden rounded-lg border border-neutral-200 dark:border-slate-600 bg-neutral-50 dark:bg-slate-900">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={uploadPreview ?? selectedImage}
                   alt="Uploaded floor plan preview"

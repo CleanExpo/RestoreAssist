@@ -4,10 +4,19 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { randomUUID } from "crypto";
 import { withIdempotency } from "@/lib/idempotency";
+import {
+  formAcceptsSignatureWhere,
+  formSignatureRefusal,
+  unsignedSlotWhere,
+} from "@/lib/authority-forms/signed-record-guard";
 import { apiError, fromException } from "@/lib/api-errors";
 import { escapeHtml, getFromEmail } from "@/lib/email";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
+import {
+  SIGNING_LINK_TTL_DAYS,
+  unchangedSlotWhere,
+} from "@/lib/authority-forms/signing-link";
 
 /**
  * POST /api/authority-forms/:id/send-signature-request
@@ -86,6 +95,16 @@ export async function POST(
         });
       }
 
+      // RA-8400: a cancelled or completed form issues no signing link.
+      const closedRefusal = formSignatureRefusal(form);
+      if (closedRefusal) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message: closedRefusal,
+          status: 409,
+        });
+      }
+
       // Get the signature record — scope by instanceId (matches formId
       // from the URL). signatureId is client-supplied; without this guard
       // a caller who owns formId could pass a foreign signatureId and
@@ -126,7 +145,19 @@ export async function POST(
       // so a signature deleted/reassigned between the two calls can't be
       // mutated either.
       const updateResult = await prisma.authorityFormSignature.updateMany({
-        where: { id: signatureId, instanceId: formId },
+        // RA-8400: only an unsigned slot on a form that still accepts
+        // signatures gets a token.
+        where: {
+          id: signatureId,
+          instanceId: formId,
+          ...unsignedSlotWhere(),
+          // RA-8589: the slot must still hold the email and token read above.
+          // A staff correction or cancellation that landed in between leaves
+          // this write matching nothing, so no live link goes to the old
+          // address and a cancelled link is not revived.
+          ...unchangedSlotWhere(signature),
+          instance: formAcceptsSignatureWhere(),
+        },
         data: {
           signatureRequestToken: token,
           signatureRequestSent: true,
@@ -135,6 +166,20 @@ export async function POST(
       });
 
       if (updateResult.count === 0) {
+        // The row is gone (404), or it changed between the read and the write
+        // (409): the caller re-reads and sends again.
+        const stillThere = await prisma.authorityFormSignature.findFirst({
+          where: { id: signatureId, instanceId: formId },
+          select: { id: true },
+        });
+        if (stillThere) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message:
+              "This signatory or form was changed while the request was being sent. Check the details and send again.",
+            status: 409,
+          });
+        }
         return apiError(request, {
           code: "NOT_FOUND",
           message: "Signature not found",
@@ -142,10 +187,11 @@ export async function POST(
         });
       }
 
-      // Update form status
+      // Update form status. Conditional on DRAFT in the write itself, so a
+      // cancellation landing after the read cannot be reopened (RA-8400).
       if (form.status === "DRAFT") {
-        await prisma.authorityFormInstance.update({
-          where: { id: formId },
+        await prisma.authorityFormInstance.updateMany({
+          where: { id: formId, status: "DRAFT" },
           data: { status: "PENDING_SIGNATURES" },
         });
       }
@@ -188,7 +234,7 @@ export async function POST(
                 Review & Sign Form
               </a>
             </div>
-            <p style="font-size: 13px; color: #6b7280;">This link is unique to you and will expire once signed. If you did not expect this request, please disregard this email.</p>
+            <p style="font-size: 13px; color: #6b7280;">This link is unique to you. It stops working once signed, or ${SIGNING_LINK_TTL_DAYS} days after this email was sent. If you did not expect this request, please disregard this email.</p>
           </div>
         </body>
         </html>

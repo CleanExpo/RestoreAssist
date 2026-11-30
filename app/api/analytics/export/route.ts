@@ -8,6 +8,7 @@ import jsPDF from "jspdf";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { toCsv } from "@/lib/csv/csv-cell";
+import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 interface ExportRequest {
   format: "csv" | "excel" | "pdf";
@@ -42,6 +43,15 @@ export async function POST(request: NextRequest) {
       status: 401,
     });
   }
+  // RA-8494: prices only for a caller who may see money (never a technician).
+  const priceGate = await assertMoneyViewer(session);
+  if (!priceGate.ok) {
+    return apiError(request, {
+      code: priceGate.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      message: priceGate.reason,
+      status: priceGate.status,
+    });
+  }
   const userId = session.user.id;
 
   const rateLimited = await applyRateLimit(request, {
@@ -65,7 +75,7 @@ export async function POST(request: NextRequest) {
           status: 400,
         });
       }
-      const { format, dateRange, includeCharts = false } = body;
+      const { format, dateRange, includeCharts: _includeCharts = false } = body;
 
       // Parse dates
       const fromDate = new Date(dateRange.from);

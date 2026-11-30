@@ -43,6 +43,7 @@ import {
   Bot,
   CalendarDays,
   Inbox,
+  GraduationCap,
 } from "lucide-react";
 import { signOutAndConfirm } from "@/lib/oauth-native";
 import { useSession } from "next-auth/react";
@@ -72,6 +73,7 @@ import {
   fieldAddonsTabVisible,
   isAdvancedMode,
   ADMIN_NAV_HREFS,
+  MANAGER_NAV_HREFS,
   platformNavHrefs,
   type ExperienceMode,
   type NavItem,
@@ -102,9 +104,16 @@ const ADMIN_NAV_ICONS: Record<
 
 export default function DashboardShell({
   children,
+  accountBar,
   isPlatformOperator = false,
 }: {
   children: React.ReactNode;
+  /**
+   * Drawn directly under the top bar, before every other banner. It takes its
+   * own space and stays under the top bar while the page scrolls, so it never
+   * covers page content and the mobile menus never cover it.
+   */
+  accountBar?: React.ReactNode;
   /**
    * Resolved on the server by the dashboard layout from the
    * PLATFORM_SUPPORT_USER_IDS allowlist. Only the boolean crosses to the
@@ -349,14 +358,13 @@ export default function DashboardShell({
       label: "Job schedule",
       href: "/dashboard/inspections/schedule",
     },
+    // RA-8523: one source (nav-config MANAGER_NAV_HREFS) for the manager items.
     ...(isManager
-      ? [
-          {
-            icon: Inbox,
-            label: "Completeness inbox",
-            href: "/dashboard/operations/completeness-inbox",
-          },
-        ]
+      ? MANAGER_NAV_HREFS.map((i) => ({
+          icon: Inbox,
+          label: i.label,
+          href: i.href,
+        }))
       : []),
     { icon: Users, label: "Clients", href: "/dashboard/clients" },
     { icon: Receipt, label: "Invoices", href: "/dashboard/invoices" },
@@ -435,6 +443,8 @@ export default function DashboardShell({
       highlight: true,
     },
     { icon: Camera, label: "Media", href: "/dashboard/media" },
+    // Mining pilot slice 6: a technician reads their own training records.
+    { icon: GraduationCap, label: "My training", href: "/dashboard/training" },
     { icon: HelpCircle, label: "Help", href: "/dashboard/help" },
     { icon: Settings, label: "Account", href: "/dashboard/settings" },
   ];
@@ -669,7 +679,7 @@ export default function DashboardShell({
                         : "text-neutral-900 dark:text-slate-50",
                     )}
                   >
-                    Restore Assist
+                    RestoreAssist
                   </span>
                   <span
                     className={cn(
@@ -916,6 +926,7 @@ export default function DashboardShell({
               </div>
             </div>
           </header>
+          {accountBar}
 
           {/* Trial / demo sit under the search bar so a cream banner cannot
               open a white gap above the header (RA-7465 still keeps them

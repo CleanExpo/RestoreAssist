@@ -9,6 +9,7 @@ import { useFetchWithError } from "@/lib/client/useFetchWithError";
 import type { ParsedApiError } from "@/lib/client/parse-api-error";
 import toast from "react-hot-toast";
 import { TechLicenceBanner } from "@/components/dashboard/TechLicenceBanner";
+import { HomeAddons } from "@/components/addons/HomeAddons";
 import { BasicReportWithoutKeyCta } from "@/components/onboarding/BasicReportWithoutKeyCta";
 import { InboundJobAlert } from "@/components/dashboard/InboundJobAlert";
 import { EvaluatorScoreBadge } from "@/components/SessionMetadataCard";
@@ -44,6 +45,12 @@ import {
   resolveHomeFocus,
 } from "@/lib/dashboard/home-focus";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { DashboardInlineNotice } from "@/components/dashboard/DashboardInlineNotice";
+import { WorkspaceAccessNotice } from "@/components/dashboard/WorkspaceAccessNotice";
+import { DashboardLoadFailureList } from "@/components/dashboard/DashboardLoadFailureList";
+import { SignInAgainButton } from "@/components/dashboard/SignInAgainButton";
+import { customerErrorMessage } from "@/lib/client/customer-error-copy";
 
 type InspectionRow = {
   id: string;
@@ -161,37 +168,6 @@ function DashboardOverviewSkeleton() {
   );
 }
 
-function DashboardInlineNotice({
-  title,
-  body,
-  action,
-  tone = "default",
-}: {
-  title: string;
-  body: ReactNode;
-  action?: ReactNode;
-  tone?: "default" | "warning" | "danger";
-}) {
-  return (
-    <div
-      role="alert"
-      className={cn(
-        "rounded-xl border px-4 py-3 sm:px-5 sm:py-4",
-        tone === "danger" &&
-          "border-red-500/30 bg-red-500/10 text-red-900 dark:text-red-200",
-        tone === "warning" &&
-          "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100",
-        tone === "default" &&
-          "border-border bg-muted/40 text-foreground",
-      )}
-    >
-      <p className="text-sm font-semibold">{title}</p>
-      <p className="mt-1 text-sm opacity-90">{body}</p>
-      {action ? <div className="mt-3">{action}</div> : null}
-    </div>
-  );
-}
-
 export default function DashboardPage() {
   const { data: session, status, update } = useSession();
   if (status === "loading") {
@@ -204,12 +180,7 @@ export default function DashboardPage() {
           <p className="text-sm text-muted-foreground">
             Sign in to open your workspace overview.
           </p>
-          <Link
-            href="/login?callbackUrl=/dashboard"
-            className="inline-flex min-h-11 items-center rounded-xl bg-primary px-6 text-sm font-semibold text-primary-foreground"
-          >
-            Sign in
-          </Link>
+          <SignInAgainButton label="Sign in" />
         </div>
       </SimpleDashboardPageFrame>
     );
@@ -288,18 +259,7 @@ function DashboardWorkspace({ session }: { session: Session }) {
     return (
       <SimpleDashboardPageFrame>
         <div className="py-8">
-          <DashboardInlineNotice
-            tone="danger"
-            title="Workspace access could not be confirmed"
-            body={
-              <>
-                HTTP {error.status}.{" "}
-                <Link href="/login" className="font-medium underline">
-                  Sign in again
-                </Link>
-              </>
-            }
-          />
+          <WorkspaceAccessNotice status={error.status} />
         </div>
       </SimpleDashboardPageFrame>
     );
@@ -308,7 +268,7 @@ function DashboardWorkspace({ session }: { session: Session }) {
   const workspaceNotice =
     !loading && error
       ? {
-          message: `Workspace details are unavailable (HTTP ${error.status || "unknown"}).${error.eventId ? ` Error ID: ${error.eventId}.` : ""}`,
+          message: `Workspace details are unavailable. ${customerErrorMessage(error)}${error.eventId ? ` Error ID: ${error.eventId}.` : ""}`,
           onRetry: refetch,
         }
       : !loading && data?.hasWorkspace && data.status !== "READY"
@@ -345,7 +305,11 @@ function DashboardContent({
   workspaceNotice?: { message: string; onRetry: () => void } | null;
 }) {
   const router = useRouter();
-  const searchParams = useSearchParams() ?? new URLSearchParams();
+  const rawSearchParams = useSearchParams();
+  const searchParams = useMemo(
+    () => rawSearchParams ?? new URLSearchParams(),
+    [rawSearchParams],
+  );
 
   useEffect(() => {
     const isWelcome = searchParams?.get("welcome") === "1";
@@ -399,15 +363,6 @@ function DashboardContent({
     "/api/inspections?limit=20&sort=recent",
   );
 
-  const {
-    data: invoicesRaw,
-    loading: invoicesLoading,
-    error: invoicesError,
-    refetch: refetchInvoices,
-  } = useFetchWithError<{ invoices: InvoiceRow[] }>(
-    "/api/invoices?limit=20",
-  );
-
   // The lists above are capped pages for the rows on screen. The figures come
   // from here, and stay null rather than falling back to a list's length.
   const {
@@ -416,6 +371,19 @@ function DashboardContent({
     error: countsFetchError,
     refetch: refetchCounts,
   } = useFetchWithError<HomeCounts>("/api/dashboard/home-counts");
+
+  // RA-8494: a technician never sees money. The totals answer says whether
+  // this user may. The invoice list still loads in parallel (no extra wait for
+  // an owner); for a user who may not see money its deliberate refusal is not
+  // a load failure, and the money sections are left out.
+  const mayViewMoney = countsRaw?.mayViewMoney !== false;
+  const {
+    data: invoicesRaw,
+    loading: invoicesLoading,
+    error: invoicesFetchError,
+    refetch: refetchInvoices,
+  } = useFetchWithError<{ invoices: InvoiceRow[] }>("/api/invoices?limit=20");
+  const invoicesError = mayViewMoney ? invoicesFetchError : null;
 
   useEffect(() => {
     if (!session.user?.name) return;
@@ -478,6 +446,7 @@ function DashboardContent({
       hasAnyWork,
       counts,
       countsFailed: Boolean(countsError),
+      mayViewMoney,
       // Only shown once everything loaded, so these zeros never reach the page
       // in place of a failed read.
       focus: resolveHomeFocus({
@@ -507,6 +476,7 @@ function DashboardContent({
     inspectionsRaw,
     invoicesRaw,
     countsRaw,
+    mayViewMoney,
     reportsLoading,
     clientsLoading,
     inspectionsLoading,
@@ -598,6 +568,9 @@ function DashboardContent({
       )}
       </div>
 
+      {/* RA-8665: the packs, near the top of the home page in both modes. */}
+      <HomeAddons />
+
       {workspaceLoading && (
         <p className="mt-4 flex items-center gap-2 text-sm text-muted-foreground" role="status">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
@@ -617,45 +590,21 @@ function DashboardContent({
               </>
             }
             action={
-          <button
-            type="button"
+              <Button
+                type="button"
+                variant="outline"
+                size="touch"
                 onClick={workspaceNotice.onRetry}
-                className="inline-flex min-h-11 items-center rounded-lg border border-border bg-background px-4 text-sm font-medium"
               >
                 Retry workspace details
-          </button>
+              </Button>
             }
           />
         </div>
       )}
 
       {model.loadFailed && (
-        <div
-          role="alert"
-          className="mt-4 space-y-2 rounded-[10px] border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-800 dark:text-red-300"
-        >
-          <p>Some workspace data could not be loaded. Available sections are shown below.</p>
-          <ul className="space-y-2">
-            {model.failures.map(({ label, error, loading, retry }) => (
-              <li key={label} className="flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {label}: {error!.status ? `HTTP ${error!.status}` : "Network error"}
-                  {error!.code !== "UNKNOWN" ? ` (${error!.code})` : ""}
-                  {error!.eventId ? ` — Error ID: ${error!.eventId}` : ""}
-                  {error!.status === 401 ? ". Sign in again to reload this section." : ""}
-                </span>
-                <button
-                  type="button"
-                  onClick={retry}
-                  disabled={loading}
-                  className="min-h-11 shrink-0 rounded-[10px] border border-red-500/40 px-4 font-medium disabled:opacity-50"
-                >
-                  Retry {label.toLowerCase()}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <DashboardLoadFailureList failures={model.failures} />
       )}
 
       <header className="relative overflow-hidden rounded-2xl border border-brand-mist bg-gradient-to-br from-white via-brand-cloud to-brand-cream p-6 shadow-sm sm:p-8 dark:border-white/10 dark:from-brand-surface dark:via-brand-deep dark:to-brand-canvas dark:shadow-xl dark:shadow-black/50">
@@ -715,11 +664,13 @@ function DashboardContent({
                     label="Open reports"
                     value={model.counts?.openReports ?? null}
                   />
-                  <StatChip
-                    variant="hero"
-                    label="Awaiting payment"
-                    value={model.counts?.awaitingPayment ?? null}
-                  />
+                  {model.mayViewMoney && (
+                    <StatChip
+                      variant="hero"
+                      label="Awaiting payment"
+                      value={model.counts?.awaitingPayment ?? null}
+                    />
+                  )}
                   <StatChip
                     variant="hero"
                     label="Clients"
@@ -775,15 +726,17 @@ function DashboardContent({
             loading={countsLoading}
             unavailable={model.countsFailed}
           />
-          <PipelineStep
-            index={2}
-            href="/dashboard/invoices"
-            label="Invoice"
-            hint="Waiting on payment"
-            value={model.counts?.awaitingPayment ?? null}
-            loading={countsLoading}
-            unavailable={model.countsFailed}
-          />
+          {model.mayViewMoney && (
+            <PipelineStep
+              index={2}
+              href="/dashboard/invoices"
+              label="Invoice"
+              hint="Waiting on payment"
+              value={model.counts?.awaitingPayment ?? null}
+              loading={countsLoading}
+              unavailable={model.countsFailed}
+            />
+          )}
           <PipelineStep
             index={3}
             href="/dashboard/clients"
@@ -952,6 +905,7 @@ function DashboardContent({
           )}
         </DashboardPanel>
 
+        {model.mayViewMoney && (
         <DashboardPanel className="xl:col-span-5 bg-gradient-to-br from-card via-card to-amber-500/[0.05]">
           <DashboardPanelHeader
             title="Unpaid invoices"
@@ -1006,6 +960,7 @@ function DashboardContent({
             </ul>
           )}
         </DashboardPanel>
+        )}
             </div>
 
       <DashboardPanel className="bg-gradient-to-br from-card via-card to-violet-500/[0.05]">
@@ -1263,16 +1218,19 @@ function SectionLabel({
 type HomeCounts = {
   activeJobs: number;
   openReports: number;
-  awaitingPayment: number;
+  /** null for a user who may not see money (RA-8494). */
+  awaitingPayment: number | null;
   clients: number;
+  mayViewMoney?: boolean;
 };
 
 function isHomeCounts(value: unknown): value is HomeCounts {
   const counts = value as Partial<HomeCounts> | null;
+  const withheld = counts?.mayViewMoney === false && counts?.awaitingPayment === null;
   return (
     Number.isInteger(counts?.activeJobs) &&
     Number.isInteger(counts?.openReports) &&
-    Number.isInteger(counts?.awaitingPayment) &&
+    (withheld || Number.isInteger(counts?.awaitingPayment)) &&
     Number.isInteger(counts?.clients)
   );
 }

@@ -14,6 +14,7 @@ import { NextRequest } from "next/server";
 const getServerSession = vi.fn();
 const orgFindUnique = vi.fn();
 const runFoundingTrialGrant = vi.fn();
+const foundingTrialCurrentState = vi.fn();
 
 const OPERATOR = "operator_ra7721";
 const TENANT_ADMIN = "tenant_admin_ra7721";
@@ -42,6 +43,7 @@ vi.mock("@/lib/prisma", () => ({
 vi.mock("@/lib/billing/founding-trial-grant", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/billing/founding-trial-grant")>()),
   runFoundingTrialGrant: (...args: unknown[]) => runFoundingTrialGrant(...args),
+  foundingTrialCurrentState: (...args: unknown[]) => foundingTrialCurrentState(...args),
 }));
 
 import { POST } from "../route";
@@ -64,6 +66,15 @@ beforeEach(() => {
   getServerSession.mockReset();
   orgFindUnique.mockReset();
   runFoundingTrialGrant.mockReset();
+  foundingTrialCurrentState.mockReset();
+  foundingTrialCurrentState.mockResolvedValue({
+    workspaceId: "ws_1",
+    activeAddons: [],
+    foundingTrialAddons: [],
+    paidAddons: [],
+    owner: { subscriptionStatus: "EXPIRED", trialEndsAt: null },
+    founderOverride: null,
+  });
   orgFindUnique.mockImplementation(async ({ where }: { where: { id?: string; abn?: string } }) =>
     where.abn === "51824753556" || where.id === "org_firm" ? { id: "org_firm" } : null,
   );
@@ -194,5 +205,208 @@ describe("POST /api/admin/founding-trial — what it grants", () => {
     runFoundingTrialGrant.mockResolvedValue({ status: "refused", workspaceId: "ws_1", conflicts: [] });
     const res = await post({ organizationId: "org_firm", apply: true, confirmed: CONFIRMED });
     expect(res.status).toBe(409);
+  });
+});
+
+describe("POST /api/admin/founding-trial - Stripe failure and founder override", () => {
+  beforeEach(() => {
+    signIn(OPERATOR);
+    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", OPERATOR);
+  });
+
+  it("RA-8664b: Stripe refusing the app's key is a 424 that says so, not a 503 the host hides", async () => {
+    // The shape stripe/esm/Error.js gives an expired or revoked secret key.
+    runFoundingTrialGrant.mockRejectedValue(
+      Object.assign(new Error("Expired API Key provided"), {
+        type: "StripeAuthenticationError",
+        statusCode: 401,
+      }),
+    );
+    const res = await post({ abn: "51824753556" });
+    expect(res.status).toBe(424);
+    const body = await res.json();
+    expect(body.error.code).toBe("UPSTREAM_FAILED");
+    expect(body.error.message).toMatch(/Stripe refused RestoreAssist's API key/);
+    expect(body.error.message).toMatch(/Nothing was written/);
+    expect(body.error.eventId).toEqual(expect.any(String));
+  });
+
+  it("RA-8664b: a failed second check is a 424 that says the grant was put back, never that nothing was written", async () => {
+    const { FoundingTrialSettleCheckError } = await import(
+      "@/lib/billing/founding-trial-grant"
+    );
+    for (const [type, said] of [
+      ["StripeAuthenticationError", /secret key in production needs replacing/],
+      ["StripeConnectionError", /Try again in a few minutes/],
+    ] as const) {
+      runFoundingTrialGrant.mockRejectedValueOnce(
+        new FoundingTrialSettleCheckError(
+          Object.assign(new Error("Stripe failed"), { type }),
+        ),
+      );
+      const res = await post({ abn: "51824753556" });
+      expect(res.status).toBe(424);
+      const body = await res.json();
+      expect(body.error.code).toBe("UPSTREAM_FAILED");
+      expect(body.error.message).toMatch(/the grant was put back as it was/);
+      expect(body.error.message).toMatch(said);
+      expect(body.error.message).not.toMatch(/Nothing was written/);
+      expect(body.error.eventId).toEqual(expect.any(String));
+    }
+  });
+
+  it("RA-8664b: any other Stripe failure is a 424 that says to try again", async () => {
+    runFoundingTrialGrant.mockRejectedValue(
+      Object.assign(new Error("socket hang up"), { type: "StripeConnectionError" }),
+    );
+    const res = await post({ abn: "51824753556" });
+    expect(res.status).toBe(424);
+    expect((await res.json()).error.message).toMatch(/Try again/);
+  });
+
+  it("RA-8664b: a refused key with Stripe billing on record is a 424 that says what is on record", async () => {
+    const { FoundingTrialBillingUncheckedError, FoundingTrialSettleCheckError } = await import(
+      "@/lib/billing/founding-trial-grant"
+    );
+    const stripeError = Object.assign(new Error("Expired API Key provided"), {
+      type: "StripeAuthenticationError",
+    });
+    runFoundingTrialGrant.mockRejectedValueOnce(
+      new FoundingTrialBillingUncheckedError(stripeError, ["linked_customer", "recent_account_deletion"]),
+    );
+    let res = await post({ abn: "51824753556" });
+    expect(res.status).toBe(424);
+    let body = await res.json();
+    expect(body.error.code).toBe("UPSTREAM_FAILED");
+    expect(body.error.message).toMatch(/Stripe refused RestoreAssist's API key/);
+    expect(body.error.message).toMatch(/a person linked to this business has a Stripe customer record/);
+    expect(body.error.message).toMatch(/an account was deleted in the last 25 hours/);
+    expect(body.error.message).toMatch(/Nothing was written/);
+
+    // The same during the second check: put back, never "nothing was written".
+    runFoundingTrialGrant.mockRejectedValueOnce(
+      new FoundingTrialSettleCheckError(
+        new FoundingTrialBillingUncheckedError(stripeError, ["workspace_customer"]),
+      ),
+    );
+    res = await post({ abn: "51824753556" });
+    expect(res.status).toBe(424);
+    body = await res.json();
+    expect(body.error.message).toMatch(/the grant was put back as it was/);
+    expect(body.error.message).toMatch(/its workspace has a Stripe customer record/);
+    expect(body.error.message).not.toMatch(/Nothing was written/);
+  });
+
+  it("RA-8664: an override reason reaches the grant with the operator's id", async () => {
+    const reason = "  Founder approved: ABR lookup failed at signup.  ";
+    await post({ abn: "51824753556", override: { reason } });
+    expect(runFoundingTrialGrant.mock.calls[0][0].abnOverride).toEqual({
+      reason: reason.trim(),
+      operatorUserId: OPERATOR,
+    });
+  });
+
+  it("RA-8664: an override with a short or missing reason is a 400 before any grant", async () => {
+    expect((await post({ abn: "51824753556", override: { reason: "ok" } })).status).toBe(400);
+    expect((await post({ abn: "51824753556", override: {} })).status).toBe(400);
+    expect(runFoundingTrialGrant).not.toHaveBeenCalled();
+  });
+
+  it("control: no override field sends no override", async () => {
+    await post({ abn: "51824753556" });
+    expect(runFoundingTrialGrant.mock.calls[0][0].abnOverride).toBeUndefined();
+  });
+});
+
+describe("POST /api/admin/founding-trial - Preview shows what the business holds now", () => {
+  const NINE = [
+    "VOICE",
+    "TECHNICIAN_SEATS",
+    "BOOKKEEPING",
+    "SERVICE_CRM",
+    "PAYMENTS",
+    "FLOORPLAN_UNDERLAY",
+    "CLIENT_COMMS",
+    "CLIENT_EDUCATION",
+    "AI_COPILOT",
+  ];
+  const GRANTED = {
+    workspaceId: "ws_1",
+    activeAddons: NINE,
+    foundingTrialAddons: NINE,
+    paidAddons: [],
+    owner: { subscriptionStatus: "TRIAL", trialEndsAt: new Date("2027-01-28T03:00:00.000Z") },
+    founderOverride: { recordedAt: new Date("2026-11-29T01:00:00.000Z") },
+  };
+
+  beforeEach(() => {
+    signIn(OPERATOR);
+    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", OPERATOR);
+    foundingTrialCurrentState.mockResolvedValue(GRANTED);
+  });
+
+  it("a granted business whose ABN is unconfirmed: the refusal carries the grant already in place", async () => {
+    runFoundingTrialGrant.mockResolvedValue({
+      status: "unverified_abn",
+      organizationId: "org_firm",
+      reason: "The Australian Business Register has not confirmed this business's ABN.",
+      overridable: true,
+    });
+    const res = await post({ abn: "51824753556" });
+    const body = await res.json();
+    expect(res.status).toBe(422);
+    expect(body.outcome.status).toBe("unverified_abn");
+    expect(foundingTrialCurrentState).toHaveBeenCalledTimes(1);
+    expect(foundingTrialCurrentState.mock.calls[0][1]).toBe("org_firm");
+    expect(body.current.foundingTrialAddons).toEqual(NINE);
+    expect(body.current.owner).toEqual({
+      subscriptionStatus: "TRIAL",
+      trialEndsAt: "2027-01-28T03:00:00.000Z",
+    });
+    expect(body.current.founderOverride).toEqual({ recordedAt: "2026-11-29T01:00:00.000Z" });
+    expect(body.currentError).toBeUndefined();
+  });
+
+  it("a granted business whose ABN is confirmed: the dry run carries the grant already in place", async () => {
+    const res = await post({ organizationId: "org_firm" });
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.outcome.status).toBe("dry_run");
+    expect(body.current.foundingTrialAddons).toEqual(NINE);
+    expect(body.current.owner.subscriptionStatus).toBe("TRIAL");
+  });
+
+  it("Apply does not read it and does not return it (the write path is unchanged)", async () => {
+    const res = await post({
+      organizationId: "org_firm",
+      apply: true,
+      confirmed: {
+        organizationId: "org_firm",
+        abn: "51824753556",
+        legalName: "WATERLINE RESTORATIONS PTY LTD",
+      },
+    });
+    const body = await res.json();
+    expect(foundingTrialCurrentState).not.toHaveBeenCalled();
+    expect(body).not.toHaveProperty("current");
+  });
+
+  it("a failed read says so and the Preview still answers; it is never shown as an empty state", async () => {
+    foundingTrialCurrentState.mockRejectedValue(new Error("connection reset"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await post({ abn: "51824753556" });
+    const body = await res.json();
+    spy.mockRestore();
+    expect(res.status).toBe(200);
+    expect(body.outcome.status).toBe("dry_run");
+    expect(body.current).toBeNull();
+    expect(body.currentError).toMatch(/could not be read/);
+  });
+
+  it("a tenant ADMIN is refused before anything about the business is read", async () => {
+    signIn(TENANT_ADMIN);
+    const res = await post({ abn: "51824753556" });
+    expect(res.status).toBe(403);
+    expect(foundingTrialCurrentState).not.toHaveBeenCalled();
   });
 });

@@ -132,7 +132,6 @@ export default function ClientsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [selectedClients, setSelectedClients] = useState<string[]>([]);
-  const [duplicating, setDuplicating] = useState<string | null>(null);
   const clientsRequest = useRef<{ promise: Promise<boolean>; controller: AbortController } | null>(null);
 
   // RA-1215 — shared form instance for Add + Edit modals so validation
@@ -380,33 +379,23 @@ export default function ClientsPage() {
     setShowDeleteModal(true);
   };
 
-  // Duplicate client function
-  const duplicateClient = async (clientId: string) => {
-    try {
-      setDuplicating(clientId);
-      const response = await fetch(`/api/clients/${clientId}/duplicate`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-      });
-
-      if (response.ok) {
-        const newClient = await response.json();
-        setClients([newClient, ...clients]);
-        toast.success("Client duplicated successfully");
-      } else {
-        toast.error("Failed to duplicate client");
-      }
-    } catch (error) {
-      console.error("Error duplicating client:", error);
-      toast.error("Failed to duplicate client");
-    } finally {
-      setDuplicating(null);
-    }
+  // RA-8535: a copy is a new client, and every client needs its own email
+  // (one owner cannot hold two clients with the same email). Open the add
+  // form with the details copied and the email left for the user to enter.
+  const duplicateClient = (client: Client) => {
+    form.reset({
+      name: `${client.name} (Copy)`,
+      email: "",
+      phone: client.phone || "",
+      address: client.address || "",
+      company: client.company || "",
+      contactPerson: client.contactPerson || "",
+      notes: client.notes || "",
+      status: client.status,
+    });
+    setShowAddModal(true);
   };
 
-  // Bulk delete functions
   const handleBulkDelete = async () => {
     if (selectedClients.length === 0) return;
 
@@ -716,11 +705,9 @@ export default function ClientsPage() {
                           {client.reportsCount || 0} reports
                         </span>
                         <span className="font-medium text-brand-harbour-600 dark:text-brand-harbour-400">
-                          $
-                          {client.totalRevenue
-                            ? client.totalRevenue.toLocaleString()
-                            : "0"}{" "}
-                          invoiced
+                          {client.totalRevenue == null
+                            ? "Prices hidden"
+                            : `$${client.totalRevenue.toLocaleString()} invoiced`}
                         </span>
                         <span className="text-neutral-500 dark:text-slate-500 truncate">
                           {client.lastJob || "No jobs yet"}
@@ -941,10 +928,9 @@ export default function ClientsPage() {
                             "text-brand-harbour-600 dark:text-brand-harbour-400",
                           )}
                         >
-                          $
-                          {client.totalRevenue
-                            ? client.totalRevenue.toLocaleString()
-                            : "0"}
+                          {client.totalRevenue == null
+                            ? "Hidden"
+                            : `$${client.totalRevenue.toLocaleString()}`}
                         </td>
                         <td
                           className={cn(
@@ -972,16 +958,11 @@ export default function ClientsPage() {
                               <Edit size={16} />
                             </button>
                             <button
-                              onClick={() => duplicateClient(client.id)}
-                              disabled={duplicating === client.id}
-                              className="p-1 hover:bg-neutral-100 dark:hover:bg-slate-700 rounded transition-colors disabled:opacity-50"
+                              onClick={() => duplicateClient(client)}
+                              className="p-1 hover:bg-neutral-100 dark:hover:bg-slate-700 rounded transition-colors"
                               title="Duplicate"
                             >
-                              {duplicating === client.id ? (
-                                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-brand-harbour-500"></div>
-                              ) : (
-                                <Copy size={16} />
-                              )}
+                              <Copy size={16} />
                             </button>
                             <button
                               onClick={() => openDeleteModal(client)}

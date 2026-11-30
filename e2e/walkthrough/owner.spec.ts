@@ -34,7 +34,7 @@ import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateValidAbn } from "../helpers/abn";
-import { BASE_URL, RESULTS_DIR, localClient, localQuery, recordedApi, step, watch, writeState } from "./recorder";
+import { BASE_URL, RESULTS_DIR, localClient, localQuery, recordedApi, step, walkthroughEmail, watch, writeState } from "./recorder";
 
 test.describe.configure({ mode: "serial" });
 
@@ -69,7 +69,6 @@ const ADDONS: Record<string, string> = {
 const TECH_SEATS = 2;
 
 type Role = "ADMIN" | "USER" | "MANAGER";
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = Record<string, any>;
 
 // ---------------------------------------------------------------- small helpers
@@ -310,7 +309,7 @@ test("owner journey: sign up, set up, buy, invite, add a job, load every page, s
   await watch(page);
   const ctx = page.context();
   const ownerName = `Walkthrough Owner ${RUN}`;
-  const ownerEmail = `walkthrough-owner-${RUN}@example.com`;
+  const ownerEmail = walkthroughEmail(`walkthrough-owner-${RUN}`);
   // Generated per run for a synthetic account; never written to state, results or logs.
   const ownerPassword = `Wt-${randomBytes(12).toString("base64url")}9!`;
   const abn = generateValidAbn();
@@ -871,8 +870,8 @@ test("owner journey: sign up, set up, buy, invite, add a job, load every page, s
   // ------------------------------------------------------------ O10
   await step(page, "O10", TITLES.O10, async () => {
     const uid = await ownerId();
-    const techEmail = `walkthrough-tech-${RUN}@example.com`;
-    const mgrEmail = `walkthrough-manager-${RUN}@example.com`;
+    const techEmail = walkthroughEmail(`walkthrough-tech-${RUN}`);
+    const mgrEmail = walkthroughEmail(`walkthrough-manager-${RUN}`);
     await page.goto("/dashboard/team", { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
     const invite = async (email: string, role: Role) => {
       const r = await page.request.post("/api/team/invites", { data: { email, role }, headers: mutation(), failOnStatusCode: false, timeout: 30_000 });
@@ -921,7 +920,7 @@ test("owner journey: sign up, set up, buy, invite, add a job, load every page, s
 
   // ------------------------------------------------------------ O11
   await step(page, "O11", TITLES.O11, async () => {
-    const clientEmail = `walkthrough-client-${RUN}@example.com`;
+    const clientEmail = walkthroughEmail(`walkthrough-client-${RUN}`);
     const notes: string[] = [];
     const c = await page.request.post("/api/clients", {
       data: { name: `Walkthrough Client ${RUN}`, email: clientEmail, phone: "0400000000", address: "12 Walkthrough Street, Brisbane QLD 4000" },
@@ -1093,7 +1092,7 @@ test("owner journey: sign up, set up, buy, invite, add a job, load every page, s
       );
       try {
         const post = (url: string, data: Json) => api.post(url, { data, headers: mutation(), failOnStatusCode: false, timeout: 20_000 });
-        const c = await post("/api/clients", { name: canaryClient, email: `${canary.toLowerCase()}@example.com` });
+        const c = await post("/api/clients", { name: canaryClient, email: walkthroughEmail(canary.toLowerCase()) });
         const i = await post("/api/inspections", { propertyAddress: canaryAddress, propertyPostcode: "4000", claimType: "WATER" });
         const iid = String((await body(i)).inspection?.id ?? "");
         const w = iid ? await post(`/api/inspections/${iid}/workflow`, { jobType: "WATER_DAMAGE" }) : null;
@@ -1117,7 +1116,7 @@ test("owner journey: sign up, set up, buy, invite, add a job, load every page, s
       : null;
     notes.push(`owner control job ${ci.status()}, workflow ${cw?.status() ?? "-"}`);
 
-    const markers = [canaryAddress, canaryClient, `${canary.toLowerCase()}@example.com`, TENANT_B_EMAIL, b.id, b.org, b.orgName].filter(
+    const markers = [canaryAddress, canaryClient, walkthroughEmail(canary.toLowerCase()), TENANT_B_EMAIL, b.id, b.org, b.orgName].filter(
       (m): m is string => !!m,
     );
     const leaks: string[] = [];

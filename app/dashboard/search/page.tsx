@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, Suspense } from "react";
+import { useState, useEffect, useCallback, useMemo, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -12,6 +12,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { statusErrorMessage } from "@/lib/client/customer-error-copy";
 
 interface SearchResultItem {
   id: string;
@@ -138,7 +139,11 @@ const TABS: { label: string; value: FilterType }[] = [
 
 function SearchPageInner() {
   const router = useRouter();
-  const searchParams = useSearchParams() ?? new URLSearchParams();
+  const rawSearchParams = useSearchParams();
+  const searchParams = useMemo(
+    () => rawSearchParams ?? new URLSearchParams(),
+    [rawSearchParams],
+  );
 
   const initialQuery = searchParams.get("q") ?? "";
   const initialType = (searchParams.get("type") as FilterType) ?? "all";
@@ -168,7 +173,7 @@ function SearchPageInner() {
       const res = await fetch(`/api/search?${params.toString()}`);
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(apiErrorMessage(body) ?? `HTTP ${res.status}`);
+        throw new Error(apiErrorMessage(body) ?? statusErrorMessage(res.status));
       }
       const json: SearchResults = await res.json();
       setData(json);
