@@ -46,12 +46,21 @@ export async function deliverEmailOnce<T>({
   kind,
   recipient,
   payloadIdentity,
+  recipientMayChange = false,
   send,
 }: {
   idempotencyKey: string;
   kind: string;
   recipient: string;
   payloadIdentity: string;
+  /**
+   * RA-8705: set only when the message belongs to an account rather than to an
+   * address, so payloadIdentity names the account. A delivery proven not sent
+   * may then go to the account's corrected address; one that was sent, or may
+   * have been, is still never sent again. Off by default: for an invitation or
+   * a sign-in link the address IS the identity.
+   */
+  recipientMayChange?: boolean;
   send: () => Promise<T>;
 }): Promise<{ messageId: string; replayed: boolean; result?: T }> {
   const ledger = (prisma as any).outboundEmailDelivery;
@@ -59,16 +68,11 @@ export async function deliverEmailOnce<T>({
   // Bind the durable identity intrinsically. Callers cannot accidentally reuse
   // a receipt for a different message kind or recipient by supplying the same
   // payloadIdentity string.
-  const payloadHash = createHash("sha256")
-    .update(
-      JSON.stringify([
-        idempotencyKey,
-        kind,
-        canonicalRecipient,
-        payloadIdentity,
-      ]),
-    )
-    .digest("hex");
+  const identityHash = (to: string) =>
+    createHash("sha256")
+      .update(JSON.stringify([idempotencyKey, kind, to, payloadIdentity]))
+      .digest("hex");
+  const payloadHash = identityHash(canonicalRecipient);
   const leaseOwner = randomUUID();
   const leaseExpiresAt = new Date(Date.now() + EMAIL_DELIVERY_LEASE_MS);
 
@@ -88,7 +92,15 @@ export async function deliverEmailOnce<T>({
   } catch (error) {
     if (!isUnique(error)) throw error;
     const existing = await ledger.findUnique({ where: { idempotencyKey } });
-    if (!existing || existing.payloadHash !== payloadHash) {
+    // The stored hash is recomputed with the stored address, so a match proves
+    // the address is the only thing that differs.
+    const sameMessage =
+      existing &&
+      (existing.payloadHash === payloadHash ||
+        (recipientMayChange &&
+          typeof existing.recipient === "string" &&
+          existing.payloadHash === identityHash(existing.recipient)));
+    if (!sameMessage) {
       throw new Error(
         "Outbound email idempotency key conflicts with another payload",
       );
@@ -105,7 +117,7 @@ export async function deliverEmailOnce<T>({
           where: {
             idempotencyKey,
             status: "PENDING",
-            payloadHash,
+            payloadHash: existing.payloadHash,
             leaseOwner: existing.leaseOwner ?? null,
           },
           data: {
@@ -122,9 +134,16 @@ export async function deliverEmailOnce<T>({
     }
     if (existing.status === "FAILED") {
       const reclaimed = await ledger.updateMany({
-        where: { idempotencyKey, status: "FAILED", payloadHash },
+        where: {
+          idempotencyKey,
+          status: "FAILED",
+          payloadHash: existing.payloadHash,
+        },
         data: {
           status: "PENDING",
+          ...(existing.payloadHash === payloadHash
+            ? {}
+            : { recipient: canonicalRecipient, payloadHash }),
           attemptCount: { increment: 1 },
           lastError: null,
           leaseOwner,

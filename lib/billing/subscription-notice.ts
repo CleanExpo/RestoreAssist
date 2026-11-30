@@ -56,6 +56,24 @@ function australianDate(date: Date): string {
   });
 }
 
+/**
+ * Stripe gives amounts in the currency's smallest unit. Most currencies have
+ * two decimals, yen has none and dinar has three. Stripe also sends these two
+ * with two decimals although the currency itself has none.
+ * https://docs.stripe.com/currencies#special-cases
+ */
+const STRIPE_TWO_DECIMALS = ["ISK", "UGX"];
+
+function amountInWords(smallestUnits: number, currency: string): string {
+  const digits = STRIPE_TWO_DECIMALS.includes(currency)
+    ? 2
+    : (new Intl.NumberFormat("en-AU", {
+        style: "currency",
+        currency,
+      }).resolvedOptions().maximumFractionDigits ?? 2);
+  return (smallestUnits / 10 ** digits).toFixed(digits);
+}
+
 /** A failed renewal: one email and one notice per Stripe invoice. */
 export async function tellHolderPaymentFailed(
   invoice: Stripe.Invoice,
@@ -95,8 +113,8 @@ export async function tellHolderPaymentFailed(
     const holder = holders[0];
     if (holder.lifetimeAccess) return;
 
-    const amount = (invoice.amount_due / 100).toFixed(2);
     const currency = (invoice.currency ?? "aud").toUpperCase();
+    const amount = amountInWords(invoice.amount_due, currency);
 
     await deliver(
       { stage: "subscription-notice:payment-failed", userId: holder.id, ...context },
@@ -106,6 +124,7 @@ export async function tellHolderPaymentFailed(
           kind: "PAYMENT_FAILED",
           recipient: holder.email,
           payloadIdentity: `${holder.id}|${invoice.id}`,
+          recipientMayChange: true,
           send: () =>
             sendPaymentFailedEmail({
               recipientEmail: holder.email,
@@ -180,6 +199,7 @@ export async function tellHolderSubscriptionEnded(
         kind: "SUBSCRIPTION_ENDED",
         recipient: holder.email,
         payloadIdentity: `${holder.id}|${subscription.id}`,
+        recipientMayChange: true,
         send: () =>
           sendSubscriptionCancelledEmail({
             recipientEmail: holder.email,

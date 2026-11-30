@@ -237,6 +237,19 @@ describe("a failed renewal", () => {
     expect(mocks.users[0].subscriptionStatus).toBe("PAST_DUE");
   });
 
+  it.each([
+    ["aud", 9900, "AUD 99.00"],
+    ["jpy", 1000, "JPY 1000"],
+    ["kwd", 12340, "KWD 12.340"],
+    ["isk", 100000, "ISK 1000.00"],
+  ])("says the amount in the currency's own units: %s", async (currency, amount_due, words) => {
+    await deliver(failed({ currency, amount_due }));
+    for (const body of [mail().html, mail().text]) {
+      expect(body).toMatch(new RegExp(`${words.replace(".", "\\.")}(?![\\d.]*\\d)`));
+    }
+    expect([...mocks.notifications.values()][0].message).toContain(words);
+  });
+
   it("promises a retry only when Stripe has scheduled one, in Australian time", async () => {
     await deliver(failed());
     expect(mail().text).not.toMatch(/try the payment again/i);
@@ -418,6 +431,42 @@ describe.each([
     await deliver(event());
     await deliver(event());
     expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("a proven refusal goes to the corrected address; a sent or unclear one is never repeated", async () => {
+    mocks.send.mockResolvedValueOnce({
+      data: null,
+      error: { name: "mailtrap_422", message: "refused" },
+    });
+    await deliver(event());
+    expect(mail().to).toBe("owner@example.com");
+
+    mocks.users[0].email = "Corrected@example.com";
+    mocks.reportError.mockClear();
+    await deliver(event());
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(mail(1).to.toLowerCase()).toBe("corrected@example.com");
+    expect(mocks.ledger.get(key)).toMatchObject({
+      status: "SENT",
+      recipient: "corrected@example.com",
+    });
+    expect(mocks.reportError).not.toHaveBeenCalled();
+
+    // Sent: another change of address sends nothing and is not an error.
+    mocks.users[0].email = "third@example.com";
+    await deliver(event());
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(mocks.reportError).not.toHaveBeenCalled();
+
+    // Unclear: it may have arrived, so a change of address does not resend it.
+    mocks.ledger.clear();
+    mocks.send.mockClear();
+    mocks.send.mockRejectedValueOnce(new Error("socket closed"));
+    await deliver(event());
+    mocks.users[0].email = "fourth@example.com";
+    await deliver(event());
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.ledger.get(key).status).toBe("AMBIGUOUS");
   });
 
   it("waits for the send before it answers", async () => {
