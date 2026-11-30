@@ -10,7 +10,7 @@ import {
 export function PortalNotReady() {
   return (
     <div data-testid="portal-not-ready">
-      <ClientPortalShell>
+      <ClientPortalShell conciergeContext="portal.job">
         <div className="mx-auto max-w-md space-y-4 py-8">
           <div className={`${clientPortalPanelPadding} text-center`}>
             <h1 className="mb-2 text-xl font-semibold text-white">

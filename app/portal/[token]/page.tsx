@@ -110,6 +110,7 @@ export default async function ClientPortalPage({ params }: PageProps) {
       logoUrl={org?.logoUrl}
       inspectionNumber={inspection.inspectionNumber}
       inspectionDate={inspectionDate}
+      conciergeContext="portal.job"
     >
       <ClientPortalPropertyCard
         address={inspection.propertyAddress}

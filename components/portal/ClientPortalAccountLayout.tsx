@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import PortalNav from "@/components/portal/PortalNav";
+import { PortalConcierge } from "@/components/portal/PortalConcierge";
 import { cn } from "@/lib/utils";
 import {
   CLIENT_PORTAL_MAX_WIDTH,
@@ -29,6 +30,7 @@ export function ClientPortalAccountLayout({
       >
         {children}
       </div>
+      <PortalConcierge pageContext="portal.account" />
     </div>
   );
 }

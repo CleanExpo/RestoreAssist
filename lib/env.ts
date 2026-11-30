@@ -217,6 +217,8 @@ export const ENV_SCHEMA = {
   BRAND_AMBASSADOR_LLM_PROVIDER: { required: false },
   CLIENT_PORTAL_JWT_SECRET: { required: true },
   CONTRACTOR_ASSISTANT_ENABLED: { required: false },
+  CLIENT_CONCIERGE_ENABLED: { required: false },
+  NEXT_PUBLIC_CLIENT_CONCIERGE_ENABLED: { required: false },
   DOCKER_BUILD: { required: false },
   EMAIL_REPLY_TO: { required: false },
   EVIDENCE_REQUIRE_SIGNED_MANIFEST: { required: false },

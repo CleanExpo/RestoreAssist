@@ -54,7 +54,7 @@ export default function PortalLoginPage() {
   };
 
   return (
-    <ClientPortalShell>
+    <ClientPortalShell conciergeContext="portal.login">
       <div className="mx-auto flex max-w-md flex-col gap-6 py-4">
         <div className="text-center">
           <p className={clientPortalEyebrow}>Homeowner access</p>
