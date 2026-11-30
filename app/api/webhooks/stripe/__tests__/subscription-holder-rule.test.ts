@@ -27,6 +27,8 @@ const store = vi.hoisted(() => ({
   events: [] as Array<{ userId: string; stripeEventId: string | null }>,
   beforeEventRecorded: null as null | (() => void),
   beforeUserWrite: null as null | (() => void),
+  alreadyRecorded: false,
+  recordedInTransaction: [] as boolean[],
 }));
 
 const fake = vi.hoisted(() => {
@@ -55,8 +57,8 @@ const fake = vi.hoisted(() => {
   return { matches, pick, find };
 });
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const client: Record<string, unknown> = {
     user: {
       findFirst: vi.fn(fake.find),
       findUnique: vi.fn(fake.find),
@@ -91,8 +93,20 @@ vi.mock("@/lib/prisma", () => ({
       create: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
-  },
-}));
+  };
+  // A throw puts the history rows back, as a real transaction would. Work done
+  // through any other client than the one handed in is an error here.
+  client.$transaction = vi.fn(async (work: (tx: unknown) => Promise<unknown>) => {
+    const before = [...store.events];
+    try {
+      return await work({ ...client, inTransaction: true });
+    } catch (err) {
+      store.events.splice(0, store.events.length, ...before);
+      throw err;
+    }
+  });
+  return { prisma: client };
+});
 
 const stripeMock = vi.hoisted(() => ({
   webhooks: { constructEvent: vi.fn() },
@@ -105,8 +119,13 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/billing/subscription-event", () => ({
   recordSubscriptionEvent: vi.fn(
-    async (input: { userId: string; stripeEventId: string | null }) => {
+    async (
+      input: { userId: string; stripeEventId: string | null },
+      db?: { inTransaction?: boolean },
+    ) => {
       store.beforeEventRecorded?.();
+      if (store.alreadyRecorded) return { kind: "deduped", existingId: "se_0" };
+      store.recordedInTransaction.push(db?.inTransaction === true);
       store.events.push({
         userId: input.userId,
         stripeEventId: input.stripeEventId,
@@ -123,9 +142,11 @@ import {
   downgradeUserToCanceled,
   handleChargeRefunded,
   handleSubscriptionDeleted,
+  handleSubscriptionUpdated,
   holdsSubscriptionNow,
 } from "../route";
 import { reconcileStripe } from "@/lib/cron/reconcile-stripe";
+import { prisma } from "@/lib/prisma";
 
 const OWNER_EMAIL = "owner@example.com";
 
@@ -192,6 +213,8 @@ beforeEach(() => {
   store.events = [];
   store.beforeEventRecorded = null;
   store.beforeUserWrite = null;
+  store.alreadyRecorded = false;
+  store.recordedInTransaction = [];
   stripeMock.customers.retrieve.mockResolvedValue({
     id: "cus_1",
     deleted: false,
@@ -255,12 +278,29 @@ describe("downgradeUserToCanceled", () => {
       row.subscriptionId = "sub_B";
     };
     const outcome = await downgradeUserToCanceled("user_1", "sub_A");
-    expect(outcome).toMatchObject({
+    expect(outcome).toEqual({
       applied: false,
       reason: "changed-during-write",
+      currentSubscriptionId: "sub_B",
     });
     expect(row.subscriptionStatus).toBe("ACTIVE");
     expect(row.subscriptionEndsAt).toBeNull();
+    // A refusal names both ids, whichever way it was refused.
+    expect(logged(warn)).toContain("sub_A");
+    expect(logged(warn)).toContain("sub_B");
+  });
+
+  it("is still a refusal when the current id cannot be read for the log", async () => {
+    const row = seedUser({ subscriptionId: "sub_A" });
+    store.beforeUserWrite = () => {
+      row.subscriptionId = "sub_B";
+      vi.mocked(prisma.user.findFirst).mockRejectedValueOnce(new Error("down"));
+    };
+    expect(await downgradeUserToCanceled("user_1", "sub_A")).toEqual({
+      applied: false,
+      reason: "changed-during-write",
+      currentSubscriptionId: null,
+    });
   });
 
   it("a user with no id on file who gains one between the read and the write is left alone", async () => {
@@ -333,6 +373,128 @@ describe("customer.subscription.deleted", () => {
     await handleSubscriptionDeleted(deletedEvent("sub_A"));
     expect(row.subscriptionStatus).toBe("ACTIVE");
     expect(row.subscriptionEndsAt).toBeNull();
+    // The cancellation did not happen, so no history row may say it did.
+    expect(store.events).toHaveLength(0);
+  });
+
+  it.each([["sub_B"], [null]])(
+    "leaves no CANCELED history row when the id becomes %s during the write",
+    async (next) => {
+      const row = seedUser({ subscriptionId: "sub_A" });
+      store.beforeUserWrite = () => {
+        row.subscriptionId = next;
+      };
+      await handleSubscriptionDeleted(deletedEvent("sub_A"));
+      expect(row.subscriptionStatus).toBe("ACTIVE");
+      expect(store.events).toHaveLength(0);
+    },
+  );
+
+  it("records the history row inside the same transaction as the change", async () => {
+    seedUser({ subscriptionId: "sub_B" });
+    await handleSubscriptionDeleted(deletedEvent("sub_B"));
+    expect(store.recordedInTransaction).toEqual([true]);
+  });
+
+  it("a repeat of a recorded event changes nothing; a reprocess still applies it", async () => {
+    const row = seedUser({ subscriptionId: "sub_B" });
+    store.alreadyRecorded = true;
+    await handleSubscriptionDeleted(deletedEvent("sub_B"));
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    await handleSubscriptionDeleted(deletedEvent("sub_B"), true);
+    expect(row.subscriptionStatus).toBe("CANCELED");
+  });
+});
+
+describe("customer.subscription.updated goes through the same conditional write", () => {
+  const PERIOD_END = 2_000_000_000;
+  const updatedEvent = (subscriptionId: string, status: string) =>
+    ({
+      id: `evt_up_${subscriptionId}`,
+      type: "customer.subscription.updated",
+      data: {
+        object: {
+          id: subscriptionId,
+          status,
+          metadata: {},
+          items: { data: [{ current_period_end: PERIOD_END }] },
+        },
+      },
+    }) as never;
+
+  it.each([
+    ["canceled", "ACTIVE", "CANCELED"],
+    ["past_due", "ACTIVE", "PAST_DUE"],
+    ["incomplete_expired", "ACTIVE", "EXPIRED"],
+    ["active", "CANCELED", "ACTIVE"],
+  ])("control: %s changes the holder from %s to %s", async (status, from, to) => {
+    const row = seedUser({ subscriptionId: "sub_B", subscriptionStatus: from });
+    await handleSubscriptionUpdated(updatedEvent("sub_B", status));
+    expect(row.subscriptionStatus).toBe(to);
+    expect(row.subscriptionEndsAt).toEqual(new Date(PERIOD_END * 1000));
+    expect(store.events).toHaveLength(1);
+    expect(store.recordedInTransaction).toEqual([true]);
+  });
+
+  for (const when of ["beforeEventRecorded", "beforeUserWrite"] as const) {
+    it.each([
+      ["canceled", "ACTIVE", "sub_B"],
+      ["past_due", "ACTIVE", "sub_B"],
+      ["incomplete_expired", "ACTIVE", "sub_B"],
+      ["active", "CANCELED", "sub_B"],
+      ["canceled", "ACTIVE", null],
+    ])(
+      `%s for a user %s who moves to %s (${when}) changes nothing and records nothing`,
+      async (status, from, next) => {
+        const row = seedUser({ subscriptionId: "sub_A", subscriptionStatus: from });
+        store[when] = () => {
+          row.subscriptionId = next;
+        };
+        await handleSubscriptionUpdated(updatedEvent("sub_A", status));
+        expect(row.subscriptionStatus).toBe(from);
+        expect(row.subscriptionEndsAt).toBeNull();
+        expect(store.events).toHaveLength(0);
+        expect(logged(warn)).toContain("sub_A");
+        if (next) expect(logged(warn)).toContain(next);
+      },
+    );
+  }
+
+  it("control: an unchanged status refreshes the holder's period end", async () => {
+    const row = seedUser({ subscriptionId: "sub_B" });
+    await handleSubscriptionUpdated(updatedEvent("sub_B", "active"));
+    expect(row.subscriptionEndsAt).toEqual(new Date(PERIOD_END * 1000));
+  });
+
+  it("does not put an old plan's period end on a new plan", async () => {
+    const row = seedUser({ subscriptionId: "sub_A" });
+    store.beforeUserWrite = () => {
+      row.subscriptionId = "sub_B";
+    };
+    await handleSubscriptionUpdated(updatedEvent("sub_A", "active"));
+    expect(row.subscriptionEndsAt).toBeNull();
+    expect(logged(warn)).toContain("sub_A");
+    expect(logged(warn)).toContain("sub_B");
+  });
+
+  it("does not swallow any other database error", async () => {
+    seedUser({ subscriptionId: "sub_B" });
+    store.beforeUserWrite = () => {
+      throw new Error("connection lost");
+    };
+    await expect(
+      handleSubscriptionUpdated(updatedEvent("sub_B", "canceled")),
+    ).rejects.toThrow("connection lost");
+    expect(store.events).toHaveLength(0);
+  });
+
+  it("a repeat of a recorded event changes nothing; a reprocess still applies it", async () => {
+    const row = seedUser({ subscriptionId: "sub_B" });
+    store.alreadyRecorded = true;
+    await handleSubscriptionUpdated(updatedEvent("sub_B", "canceled"));
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    await handleSubscriptionUpdated(updatedEvent("sub_B", "canceled"), true);
+    expect(row.subscriptionStatus).toBe("CANCELED");
   });
 });
 

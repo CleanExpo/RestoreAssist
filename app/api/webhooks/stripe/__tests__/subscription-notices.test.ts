@@ -50,8 +50,7 @@ vi.mock("@/lib/prisma", () => {
       return { count: 1 };
     },
   });
-  return {
-    prisma: {
+  const client: any = {
       user: {
         findFirst: async ({ where }: any) => pick(where)[0] ?? null,
         findUnique: async ({ where }: any) => pick(where)[0] ?? null,
@@ -72,7 +71,33 @@ vi.mock("@/lib/prisma", () => {
       stripeWebhookEvent: table(mocks.webhookEvents, "stripeEventId"),
       subscriptionEvent: table(mocks.subscriptionEvents, "stripeEventId"),
       featureEntitlement: { upsert: async () => ({}) },
-    },
+  };
+  // A throw puts the history rows back, as a real transaction would. While one
+  // is open, the history and user tables answer only through its own client:
+  // work done through the outer client would not be rolled back.
+  let open = false;
+  client.$transaction = async (work: (tx: unknown) => Promise<unknown>) => {
+    const before = [...mocks.subscriptionEvents];
+    open = true;
+    try {
+      return await work({ user: client.user, subscriptionEvent: client.subscriptionEvent });
+    } catch (err) {
+      mocks.subscriptionEvents.clear();
+      for (const [key, row] of before) mocks.subscriptionEvents.set(key, row);
+      throw err;
+    } finally {
+      open = false;
+    }
+  };
+  return {
+    prisma: new Proxy(client, {
+      get(target, table) {
+        if (open && (table === "user" || table === "subscriptionEvent")) {
+          throw new Error(`${table} used outside the open transaction`);
+        }
+        return target[table];
+      },
+    }),
   };
 });
 vi.mock("@/lib/stripe", () => ({
@@ -351,6 +376,16 @@ describe("an ended subscription", () => {
     expect(await deliver(subscriptionEvent("deleted"))).toEqual(OK);
     expect(mocks.send).toHaveBeenCalledTimes(1);
     expect(mocks.notifications.size).toBe(1);
+  });
+
+  it("sends nothing and changes nothing for an event whose history row exists", async () => {
+    const event = subscriptionEvent("deleted");
+    mocks.subscriptionEvents.set(event.id, { id: "se_0" });
+    expect(await deliver(event)).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("ACTIVE");
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.notifications.size).toBe(0);
+    expect(mocks.reportError).not.toHaveBeenCalled();
   });
 
   it("sends nothing to a lifetime account", async () => {
