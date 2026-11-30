@@ -3,14 +3,17 @@
 //   node scripts/test-programme/check-matrix.mjs              check the real matrix
 //   node scripts/test-programme/check-matrix.mjs --self-test  prove the checker fails on planted faults
 //
-// A matrix cell passes when it names at least one test file in backticks that exists on
-// disk, or when it starts with "N/A:" followed by a reason. Anything else (empty, "none",
-// "gap", a path that does not exist) fails. Every section also needs at least one row in
-// the results table whose numbers add up (run = passed + failed + skipped).
-import { existsSync, readFileSync } from "node:fs";
+// A matrix cell passes when every path it names in backticks is a test file inside the
+// repository that declares an active test (stress cells may name the stress runner), and it
+// names at least one, or when it starts with "N/A:" followed by a reason. Anything else
+// (empty, "none", "gap", a path that does not exist) fails. Every row of the results table
+// must be for a known section with whole-number counts that add up (run = passed + failed +
+// skipped), and every section needs a row in which a test ran.
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SECTIONS, TEST_TYPES } from "../sections.mjs";
+import { hasActiveTest } from "./active-tests.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(HERE, "../../..");
@@ -27,6 +30,30 @@ function isTestEvidence(type, p) {
   return type === "stress" && p === STRESS_RUNNER;
 }
 
+/** What is wrong with a cited file on disk, or null. Links are followed before judging. */
+function inspectOnDisk(p) {
+  let real;
+  try {
+    real = realpathSync(path.join(REPO_ROOT, p));
+  } catch {
+    return "does not exist";
+  }
+  if (!real.startsWith(realpathSync(REPO_ROOT) + path.sep)) return "points outside the repository";
+  if (!statSync(real).isFile()) return "is not a file";
+  if (p !== STRESS_RUNNER && !hasActiveTest(readFileSync(real, "utf8"), p)) return "declares no active test";
+  return null;
+}
+
+function citationProblem(type, p, inspect) {
+  if (p.startsWith("/") || p.includes("\\") || p.split("/").includes("..")) return "is not written as a path from the repository root";
+  if (!isTestEvidence(type, p)) return `is not a test file (*.test.* or *.spec.*${type === "stress" ? `, or ${STRESS_RUNNER}` : ""})`;
+  return inspect(p);
+}
+
+/** Every backticked token that reads as a path (it has a slash or a file ending), without ":line". */
+const citedPaths = (cell) =>
+  [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1].split(":")[0]).filter((p) => /[/\\]|\.[a-z]{1,4}$/i.test(p));
+
 function block(text, name) {
   const m = text.match(new RegExp(`<!-- ${name}:start -->([\\s\\S]*?)<!-- ${name}:end -->`));
   return m ? m[1] : null;
@@ -41,8 +68,41 @@ function rows(tableText) {
     .slice(1); // header row
 }
 
+/** Problems in the results table: every row must be readable, and every section must have run. */
+function resultProblems(results) {
+  const problems = [];
+  const ran = new Set();
+  for (const cells of rows(results)) {
+    const id = (cells[0].match(/`([a-z0-9-]+)`/) || [])[1];
+    if (!id) {
+      problems.push(`results row without a backticked section id: ${cells[0]}`);
+      continue;
+    }
+    // "tooling" is the counter's row for test files that belong to no section.
+    if (id !== "tooling" && !SECTIONS.some((s) => s.id === id)) {
+      problems.push(`results row ${id} is not a known section`);
+      continue;
+    }
+    const counts = cells.slice(2, 6);
+    if (counts.length !== 4 || !counts.every((c) => /^\d+$/.test(c))) {
+      problems.push(`results row for ${id} (${cells[1]}) has non-numeric counts`);
+      continue;
+    }
+    const [run, passed, failed, skipped] = counts.map(Number);
+    if (run !== passed + failed + skipped) {
+      problems.push(`results row for ${id} (${cells[1]}): run ${run} != passed ${passed} + failed ${failed} + skipped ${skipped}`);
+    } else if (run === 0) {
+      problems.push(`results row for ${id} (${cells[1]}) records no test run; a row of zeros is not evidence`);
+    } else if (passed + failed > 0) {
+      ran.add(id);
+    }
+  }
+  for (const s of SECTIONS) if (!ran.has(s.id)) problems.push(`section ${s.id} has no results row in which a test ran`);
+  return problems;
+}
+
 /** Returns a list of problems; an empty list means the matrix passes. */
-export function checkMatrix(text, { exists = (p) => existsSync(path.join(REPO_ROOT, p)) } = {}) {
+export function checkMatrix(text, { inspect = inspectOnDisk } = {}) {
   const problems = [];
   const matrix = block(text, "matrix");
   if (matrix === null) return ["no <!-- matrix:start --> ... <!-- matrix:end --> block"];
@@ -73,14 +133,14 @@ export function checkMatrix(text, { exists = (p) => existsSync(path.join(REPO_RO
         if (reason.length < MIN_REASON) problems.push(`${s.id} / ${type}: N/A without a real reason`);
         return;
       }
-      const paths = [...cell.matchAll(/`([^`\s]+\.[a-z]{1,4})(?::[^`]*)?`/gi)].map((m) => m[1]);
+      const paths = citedPaths(cell);
       if (paths.length === 0) {
         problems.push(`${s.id} / ${type}: names no test file and is not N/A ("${cell.slice(0, 60)}")`);
         return;
       }
       for (const p of paths) {
-        if (!isTestEvidence(type, p)) problems.push(`${s.id} / ${type}: ${p} is not a test file (*.test.* or *.spec.*${type === "stress" ? `, or ${STRESS_RUNNER}` : ""})`);
-        else if (!exists(p)) problems.push(`${s.id} / ${type}: ${p} does not exist`);
+        const why = citationProblem(type, p, inspect);
+        if (why) problems.push(`${s.id} / ${type}: ${p} ${why}`);
       }
     });
   }
@@ -91,34 +151,15 @@ export function checkMatrix(text, { exists = (p) => existsSync(path.join(REPO_RO
     problems.push("no <!-- results:start --> ... <!-- results:end --> block");
     return problems;
   }
-  const withNumbers = new Set();
-  for (const cells of rows(results)) {
-    const id = (cells[0].match(/`([a-z0-9-]+)`/) || [])[1];
-    const [run, passed, failed, skipped] = cells.slice(2, 6).map((c) => Number(c));
-    if (!id) continue;
-    if ([run, passed, failed, skipped].some((n) => !Number.isInteger(n) || n < 0)) {
-      problems.push(`results row for ${id} (${cells[1]}) has non-numeric counts`);
-      continue;
-    }
-    if (run !== passed + failed + skipped) {
-      problems.push(`results row for ${id} (${cells[1]}): run ${run} != passed ${passed} + failed ${failed} + skipped ${skipped}`);
-      continue;
-    }
-    if (run === 0) {
-      problems.push(`results row for ${id} (${cells[1]}) records no test run; a row of zeros is not evidence`);
-      continue;
-    }
-    withNumbers.add(id);
-  }
-  for (const s of SECTIONS) if (!withNumbers.has(s.id)) problems.push(`section ${s.id} has no results row with numbers`);
-  return problems;
+  return [...problems, ...resultProblems(results)];
 }
 
 export function selfTest() {
   const ids = SECTIONS.map((s) => s.id);
   const okCell = "`real/test.spec.ts`";
   // package.json and the stress runner "exist" here, so a refusal of them can only come from the allow-list.
-  const exists = (p) => p === "real/test.spec.ts" || p === "package.json" || p === STRESS_RUNNER;
+  const known = ["real/test.spec.ts", "package.json", STRESS_RUNNER];
+  const inspect = (p) => (known.includes(p) ? null : "does not exist");
   const capIdx = TEST_TYPES.indexOf("capability");
   const stressIdx = TEST_TYPES.indexOf("stress");
   const withCell = (idx, cell) => [mrow(ids[0], TEST_TYPES.map((_, i) => (i === idx ? cell : okCell))), ...full().slice(1)];
@@ -156,6 +197,9 @@ export function selfTest() {
     { name: "missing results row", text: build({ matrixRows: full(), resultRows: allResults().slice(1) }), want: 1 },
     { name: "results that do not add up", text: build({ matrixRows: full(), resultRows: [rrow(ids[0], [5, 2, 1, 0]), ...allResults().slice(1)] }), want: 1 },
     { name: "results row of zeros", text: build({ matrixRows: full(), resultRows: [rrow(ids[0], [0, 0, 0, 0]), ...allResults().slice(1)] }), want: 1 },
+    { name: "results row where nothing ran", text: build({ matrixRows: full(), resultRows: [rrow(ids[0], [2, 0, 0, 2]), ...allResults().slice(1)] }), want: 1 },
+    { name: "results row with an empty count", text: build({ matrixRows: full(), resultRows: [rrow(ids[0], [3, 3, "", 0]), ...allResults()] }), want: 1 },
+    { name: "a path climbing out of the repository", text: build({ matrixRows: withCell(capIdx, "`../real/test.spec.ts`"), resultRows: allResults() }), want: 1 },
     { name: "an existing non-test file cited as a test", text: build({ matrixRows: withCell(capIdx, "`package.json`"), resultRows: allResults() }), want: 1 },
     { name: "stress runner cited outside a stress cell", text: build({ matrixRows: withCell(capIdx, `\`${STRESS_RUNNER}\``), resultRows: allResults() }), want: 1 },
     { name: "stress runner in a stress cell passes", text: build({ matrixRows: withCell(stressIdx, `\`${STRESS_RUNNER}\` (job list)`), resultRows: allResults() }), want: 0 },
@@ -167,7 +211,7 @@ export function selfTest() {
   ];
   let bad = 0;
   for (const c of cases) {
-    const got = checkMatrix(c.text, { exists }).length > 0 ? 1 : 0;
+    const got = checkMatrix(c.text, { inspect }).length > 0 ? 1 : 0;
     const pass = got === c.want;
     if (!pass) bad++;
     console.log(`${pass ? "ok  " : "FAIL"} ${c.name} (expected ${c.want ? "refused" : "accepted"}, got ${got ? "refused" : "accepted"})`);
