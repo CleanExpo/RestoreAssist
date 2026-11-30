@@ -60,7 +60,7 @@ test("S0 owner invites Mia as office manager through the team-invite API", async
 test.describe("as Mia, office manager", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("S1 accepts the invite through the real form and is signed in as herself", async ({ page, baseURL }) => {
+  test("S1 accepts the invite through the real form and is signed in as herself", async ({ page }) => {
     test.skip(!inviteToken, "S0 did not produce an invite");
     await page.goto(`/invite/${inviteToken}`);
     await expect(page.getByText("You've been invited")).toBeVisible();

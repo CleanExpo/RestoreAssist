@@ -22,7 +22,10 @@ export async function applySessionCookieFromResponse(
     {
       name: cookiePair.slice(0, separatorIndex),
       value: cookiePair.slice(separatorIndex + 1),
-      url: url.origin,
+      // domain + path, not url: Chromium refuses a Secure cookie added with an
+      // http url ("Invalid cookie fields"), but accepts it for localhost this way.
+      domain: url.hostname,
+      path: "/",
       httpOnly: true,
       // Copy the server's own Secure attribute. A production build names the
       // cookie `__Secure-...` and sets Secure even on http://localhost

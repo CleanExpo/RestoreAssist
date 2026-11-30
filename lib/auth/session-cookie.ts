@@ -18,12 +18,14 @@
  * sessions therefore keep working.
  */
 
+import { isProductionBuild } from "@/lib/env";
+
 export const PRODUCTION_SESSION_COOKIE_NAME = "__Secure-next-auth.session-token";
 export const DEVELOPMENT_SESSION_COOKIE_NAME = "next-auth.session-token";
 
 /** True in a production build: the cookie carries the Secure flag. */
 export function sessionCookieSecure(): boolean {
-  return process.env.NODE_ENV === "production";
+  return isProductionBuild();
 }
 
 /** The session cookie name every writer sets and every reader reads. */
