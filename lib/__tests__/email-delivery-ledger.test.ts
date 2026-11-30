@@ -258,13 +258,21 @@ describe("durable outbound delivery ownership", () => {
     });
 
     it.each([
-      ["SENT", { providerMessageId: "p0" }],
       ["AMBIGUOUS", {}],
       ["PENDING", { leaseExpiresAt: new Date(Date.now() + 60_000) }],
     ])("never sends again when the old delivery is %s", async (status, row) => {
       findUnique.mockResolvedValueOnce(stored({ status, ...row }));
       const { send, done } = run();
-      await done.catch((error) => expect(error).toBeInstanceOf(EmailDeliveryPending));
+      await expect(done).rejects.toBeInstanceOf(EmailDeliveryPending);
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("returns the old receipt, and sends nothing, when it was already SENT", async () => {
+      findUnique.mockResolvedValueOnce(
+        stored({ status: "SENT", providerMessageId: "p0" }),
+      );
+      const { send, done } = run();
+      await expect(done).resolves.toMatchObject({ messageId: "p0", replayed: true });
       expect(send).not.toHaveBeenCalled();
     });
 

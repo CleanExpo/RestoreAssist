@@ -851,7 +851,8 @@ export async function handleSubscriptionDeleted(
   reprocessing = false,
 ) {
   const sub = event.data.object as Stripe.Subscription;
-  let user = await prisma.user.findFirst({
+  // subscriptionId is @unique: at most one account holds this subscription.
+  let user = await prisma.user.findUnique({
     where: { subscriptionId: sub.id },
     select: { id: true },
   });

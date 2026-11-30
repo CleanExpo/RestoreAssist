@@ -90,28 +90,27 @@ export async function tellHolderPaymentFailed(
       return;
     }
 
-    // More than one row can hold a subscription id. Only the named owner is
-    // told; with nobody named, only a sole holder is.
-    const holders = (
-      await prisma.user.findMany({
-        where: { subscriptionId },
-        select: HOLDER_FIELDS,
-        take: 10,
-      })
-    ).filter((holder) => ownerAllows({ metadata }, holder.id));
-    if (holders.length !== 1) {
-      // Nobody holds it: an add-on or an unknown subscription. Several do: a
-      // guess could tell the wrong business about someone else's bill.
-      if (holders.length > 1) {
-        reportError(
-          new Error("Payment failed notice not sent: several accounts match"),
-          { stage: "subscription-notice:payment-failed", ...context },
-        );
-      }
+    // User.subscriptionId is @unique, so at most one account holds it.
+    // findUnique compiles only while that is true.
+    const holder = await prisma.user.findUnique({
+      where: { subscriptionId },
+      select: HOLDER_FIELDS,
+    });
+    // Nobody holds it: an add-on or an unknown subscription.
+    if (!holder || holder.lifetimeAccess) return;
+    if (!ownerAllows({ metadata }, holder.id)) {
+      reportError(
+        new Error(
+          "Payment failed notice not sent: the subscription names another account",
+        ),
+        {
+          stage: "subscription-notice:payment-failed",
+          userId: holder.id,
+          ...context,
+        },
+      );
       return;
     }
-    const holder = holders[0];
-    if (holder.lifetimeAccess) return;
 
     const currency = (invoice.currency ?? "aud").toUpperCase();
     const amount = amountInWords(invoice.amount_due, currency);

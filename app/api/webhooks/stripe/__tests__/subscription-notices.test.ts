@@ -44,7 +44,6 @@ vi.mock("@/lib/prisma", () => {
   return {
     prisma: {
       user: {
-        findMany: async ({ where }: any) => pick(where),
         findFirst: async ({ where }: any) => pick(where)[0] ?? null,
         findUnique: async ({ where }: any) => pick(where)[0] ?? null,
         updateMany: async ({ where, data }: any) => {
@@ -265,23 +264,29 @@ describe("a failed renewal", () => {
     }
   });
 
-  it("tells only the owner the subscription names when two accounts hold its id", async () => {
-    mocks.users.push(holder({ id: "u2", email: "other@example.com" }));
-    await deliver(failed());
+  it("tells the holder, not another account, and needs no name on the subscription", async () => {
+    // Another account first in the table. Two accounts cannot hold one id:
+    // User.subscriptionId is @unique.
+    mocks.users.unshift(
+      holder({ id: "u2", email: "other@example.com", subscriptionId: "sub_2" }),
+    );
+    await deliver(failed({}, null));
     expect(mocks.send.mock.calls.map(([m]) => m.to)).toEqual(["owner@example.com"]);
+    expect(mocks.reportError).not.toHaveBeenCalled();
   });
 
-  it("sends nothing and reports it when two accounts match and nobody is named", async () => {
-    mocks.users.push(holder({ id: "u2", email: "other@example.com" }));
-    expect(await deliver(failed({}, null))).toEqual(OK);
+  it("sends nothing when no account holds the subscription", async () => {
+    mocks.users[0].subscriptionId = "sub_2";
+    expect(await deliver(failed())).toEqual(OK);
     expect(mocks.send).not.toHaveBeenCalled();
-    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+    expect(mocks.reportError).not.toHaveBeenCalled();
   });
 
-  it("sends nothing to an account the subscription does not name", async () => {
+  it("sends nothing to an account the subscription does not name, and reports it", async () => {
     await deliver(failed({}, { userId: "someone-else" }));
     expect(mocks.send).not.toHaveBeenCalled();
     expect(mocks.notifications.size).toBe(0);
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
   });
 
   it("sends nothing to a lifetime account", async () => {
@@ -351,6 +356,16 @@ describe("an ended subscription", () => {
     );
     expect(mocks.send).not.toHaveBeenCalled();
     expect(mocks.users[0].subscriptionStatus).toBe("ACTIVE");
+  });
+
+  it("tells the holder, not another account, and needs no name on the subscription", async () => {
+    mocks.users.unshift(
+      holder({ id: "u2", email: "other@example.com", subscriptionId: "sub_2" }),
+    );
+    expect(await deliver(subscriptionEvent("deleted", { metadata: {} }))).toEqual(OK);
+    expect(mocks.send.mock.calls.map(([m]) => m.to)).toEqual(["owner@example.com"]);
+    expect(mocks.users.map((u) => u.subscriptionStatus)).toEqual(["ACTIVE", "CANCELED"]);
+    expect(mocks.reportError).not.toHaveBeenCalled();
   });
 
   it.each([
