@@ -21,22 +21,32 @@ set -uo pipefail
 # set, its fixtures were committed into the caller's repo. exec keeps the process id,
 # so the restarted copy knows itself and an argument typed by hand does not match.
 if [[ "${1:-}" != "clean-env-$$" ]]; then
+  # exec gives away this process, so prove first that env runs what it is given.
+  [[ "$(env -i PROBE=works "$BASH" -c 'echo "${PROBE:-}"' 2>/dev/null)" == works ]] ||
+    { echo "stop-hook loop guard: NOT RUN, env does not work here"; exit 2; }
   exec env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" SYSTEMROOT="${SYSTEMROOT:-}" \
     "$BASH" "${BASH_SOURCE[0]}" "clean-env-$$"
 fi
 
-for P in git jq timeout sha256sum; do
-  "$P" --version > /dev/null 2>&1 || { echo "stop-hook loop guard: NOT RUN, $P does not work here"; exit 2; }
+# It uses only programs and flags that a plain Mac and a plain Linux both have: not every
+# Mac has timeout or sha256sum, and a Mac's touch refuses -d with a date and no time.
+for P in "git --version" "jq --version" "sleep 0"; do
+  $P > /dev/null 2>&1 || { echo "stop-hook loop guard: NOT RUN, ${P%% *} does not work here"; exit 2; }
 done
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOOK="$REPO_DIR/.claude/hooks/stop-verifier.sh"
-TMP=$(mktemp -d) || exit 2
+# A full template, because without one the macOS mktemp ignores TMPDIR.
+TMP=$(mktemp -d "${TMPDIR%/}/loop-guard.XXXXXX") && [[ -d "$TMP" ]] && TMP=$(cd "$TMP" && pwd -P) ||
+  { echo "stop-hook loop guard: NOT RUN, no temporary folder could be made"; exit 2; }
 trap 'rm -rf "$TMP"' EXIT
 
 # Everything the hooks and git read or write by default stays inside TMP too.
 export HOME="$TMP" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export VERIFIER_LEDGER_DIR="$TMP/ledger.d" VERIFIER_REPORTS_DIR="$TMP/reports"
+export GIT_CEILING_DIRECTORIES="$TMP" HOOK_TMP="$TMP/hook.XXXXXX"
+mktemp() { command mktemp "${@:-$HOOK_TMP}"; }
+export -f mktemp
 
 FAILURES=0
 CHECKS=0
@@ -44,24 +54,58 @@ CHECKS=0
 # Hook runs since the last check that prove nothing, one line each.
 BAD_RUNS="$TMP/bad-runs"
 
-# The one way this test runs a hook: $@ is the command, the payload is on stdin. No
-# output means "silent" only for a run that finished, exit 0, and printed nothing or
-# one JSON object. Anything else goes in BAD_RUNS, and pass() then refuses to say ok.
+# What one hook run said, as one word, from every byte it wrote. No word: none of these.
+WORD='if length == 1 and (.[0] | type) == "object" then .[0] else empty end
+  | if keys == ["decision", "reason"] and .decision == "block"
+      and (.reason | type == "string" and length > 0) then "blocked"
+    elif keys == ["hookSpecificOutput"] and (.hookSpecificOutput | type == "object"
+      and .hookEventName == "Stop"
+      and (.additionalContext | type == "string" and contains("/session-handoff"))) then "reminded"
+    else empty end'
+
+# The one way this test runs a hook: $1 is the one word it may say besides "silent", the
+# rest is the command, the payload is on stdin. Prints that word. "silent" means it
+# finished, exit 0, and wrote 0 bytes. Any other run (non-zero, hung, a blank line, some
+# other object) prints nothing and goes in BAD_RUNS, and pass() then refuses to say ok.
 run_checked() {
-  local out rc
+  local may_say="$1" dir hook watch rc word=""
+  shift
   if [[ -f "$TMP/hung" ]]; then
     echo "not run, an earlier hook run hung" >> "$BAD_RUNS"
+    cat > /dev/null
     return
   fi
-  out=$(timeout -k 5 20 "$@" 2>/dev/null)
+  dir=$(command mktemp -d "$TMP/run.XXXXXX") || { echo "no folder for its output" >> "$BAD_RUNS"; return; }
+  cat > "$dir/in"
+  # set -m gives each its own process group, so a hook ends with everything it started.
+  set -m
+  "$@" < "$dir/in" > "$dir/out" 2>/dev/null &
+  hook=$!
+  # Stopping the watcher is not one step everywhere: on Windows its sleep can end first.
+  # So it acts only after a whole sleep, and only if the hook has not finished.
+  { sleep 20 && [[ ! -e "$dir/done" ]] && : > "$dir/hung" && kill -9 -- "-$hook"; } < /dev/null > /dev/null 2>&1 &
+  watch=$!
+  set +m
+  wait "$hook" 2>/dev/null
   rc=$?
-  if (( rc == 124 || rc == 137 )); then : > "$TMP/hung"; fi
-  if (( rc != 0 )); then
+  : > "$dir/done"
+  kill -9 -- "-$watch" "-$hook" 2>/dev/null
+  wait "$watch" 2>/dev/null
+  if [[ -f "$dir/hung" ]]; then
+    : > "$TMP/hung"
+    echo "hung" >> "$BAD_RUNS"
+  elif (( rc != 0 )); then
     echo "exit $rc" >> "$BAD_RUNS"
-  elif [[ -n "$out" ]] && ! jq -es 'length == 1 and (.[0] | type) == "object"' <<< "$out" > /dev/null 2>&1; then
-    echo "printed something that is not one JSON object" >> "$BAD_RUNS"
+  elif [[ -f "$dir/out" && ! -s "$dir/out" ]]; then
+    echo silent
+  else
+    word=$(jq -rs "$WORD" "$dir/out" 2>/dev/null)
+    if [[ "${word%$'\r'}" == "$may_say" ]]; then
+      echo "$may_say"
+    else
+      echo "wrote $(wc -c < "$dir/out") bytes that are not the one object it may print" >> "$BAD_RUNS"
+    fi
   fi
-  printf '%s' "$out"
 }
 
 # Record a passing case: $1 is what held.
@@ -90,17 +134,17 @@ cat > "$TRANSCRIPT" <<'EOF'
 {"type":"assistant","message":{"content":[{"type":"text","text":"Fixed it. All tests pass."}]}}
 EOF
 
-# Fire one Stop at the hook and echo whatever it puts on stdout.
+# Fire one Stop at the hook. Prints blocked or silent.
 #   $1 = session id — give each case its own so the on-disk counter starts clean
 #   $2 = stop_hook_active, "true" or "false"
 run_hook() {
   jq -n --arg s "$1" --arg t "$TRANSCRIPT" --argjson a "$2" \
     '{session_id:$s, transcript_path:$t, stop_hook_active:$a}' \
-    | run_checked "$HOOK"
+    | run_checked blocked "$HOOK"
 }
 
-# True when hook output $1 is a block decision. Empty output means allow.
-blocked() { [[ "$(echo "${1:-}" | jq -r '.decision // "allow"' 2>/dev/null)" == "block" ]]; }
+# True when the hook run that printed $1 blocked the Stop.
+blocked() { [[ "${1:-}" == blocked ]]; }
 
 echo "case 1: an unbacked pass-claim blocks the first Stop"
 OUT=$(run_hook "loopguard-1" false)
@@ -148,12 +192,15 @@ else
 fi
 
 echo "case 5: a counter that cannot be persisted fails open"
-# Simulate an unwritable reports dir by pointing the counter at a path the
-# hook cannot create (a file where a directory must be).
+# Twice: the whole reports dir cannot be made (a file is where a directory must be), and
+# only the counter cannot be written (a directory is where its file must be). With the
+# first alone the static check cannot run either, so the counter is never reached.
 BADDIR="$TMP/not-a-dir"
 : > "$BADDIR"
+mkdir -p "$TMP/reports-5/loopguard-4.count"
 OUT=$(VERIFIER_REPORTS_DIR="$BADDIR/reports" run_hook "loopguard-4" false)
-if blocked "$OUT"; then
+OUT2=$(VERIFIER_REPORTS_DIR="$TMP/reports-5" run_hook "loopguard-4" false)
+if blocked "$OUT" || blocked "$OUT2"; then
   fail "blocked with no way to persist the counter — nothing bounds the loop"
 elif ! blocked "$(run_hook "loopguard-4" false)"; then
   fail "control: the same Stop with a writable reports dir did not block"
@@ -182,16 +229,14 @@ make_nudge_repo() {
   echo "$dir"
 }
 
-# Fire one Stop at the copy in repo $1.
+# Fire one Stop at the copy in repo $1. Prints reminded or silent.
 #   $2 = the payload JSON to send on stdin
 run_nudge() {
-  printf '%s' "$2" | run_checked bash "$1/.claude/hooks/stop-handoff-nudge.sh"
+  printf '%s' "$2" | run_checked reminded "$BASH" "$1/.claude/hooks/stop-handoff-nudge.sh"
 }
 
-# True when hook output $1 carries a reminder.
-reminded() {
-  [[ -n "$(echo "${1:-}" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)" ]]
-}
+# True when the hook run that printed $1 reminded.
+reminded() { [[ "${1:-}" == reminded ]]; }
 
 # Count reminders over $3 Stops of session $2 in repo $1, stop_hook_active=false.
 count_reminders() {
@@ -277,7 +322,11 @@ git -C "$R12" worktree add -q --detach "$TMP/nudge-12-wt" 2>/dev/null
 mkdir -p "$TMP/nudge-12-wt/.claude/hooks"
 cp "$NUDGE_SRC" "$TMP/nudge-12-wt/.claude/hooks/stop-handoff-nudge.sh"
 N=$(count_reminders "$TMP/nudge-12-wt" "nudge-12" 4)
-if (( N == 1 )); then pass "$N reminder across 4 Stops"; else fail "$N reminders across 4 Stops in a linked worktree - expected exactly 1"; fi
+if (( N == 1 )) && [[ -f "$TMP/nudge-12-wt/.git" ]]; then
+  pass "$N reminder across 4 Stops"
+else
+  fail "$N reminders across 4 Stops in a linked worktree - expected exactly 1, or no linked worktree was made"
+fi
 
 echo "case 13: stop_hook_active=true stays silent"
 R13=$(make_nudge_repo 13)
@@ -293,13 +342,17 @@ fi
 echo "case 14: staying silent after a handoff does not use up the one reminder"
 R14=$(make_nudge_repo 14)
 mkdir -p "$R14/docs/session-handoffs"
-: > "$R14/docs/session-handoffs/handoff-20300101T000000Z.md"
-touch -d '2030-01-01' "$R14/docs/session-handoffs/handoff-20300101T000000Z.md"
+HANDOFF14="$R14/docs/session-handoffs/handoff-20300101T000000Z.md"
+: > "$HANDOFF14"
+touch -t 203001010000 "$HANDOFF14"
+: > "$TMP/now-14"
 N=$(count_reminders "$R14" "nudge-14" 2)
 : > "$R14/new-work.txt"
-touch -d '2031-01-01' "$R14/new-work.txt"
+touch -t 203101010000 "$R14/new-work.txt"
 M=$(count_reminders "$R14" "nudge-14" 3)
-if (( N == 0 && M == 1 )); then
+if ! [[ "$HANDOFF14" -nt "$TMP/now-14" && "$R14/new-work.txt" -nt "$HANDOFF14" ]]; then
+  fail "touch did not set the file times this case is about"
+elif (( N == 0 && M == 1 )); then
   pass "silent while the handoff is newer than the work, then $M reminder once there is new work"
 else
   fail "$N reminders right after a handoff, $M once there is new work - expected 0, then exactly 1"
@@ -308,16 +361,28 @@ fi
 # Cases 15-19 come from two RA-8717 discovery reviews. They cover the KIND, not one
 # object: whatever already sits at a marker name, the hook must not remind twice,
 # hang, or write outside the git directory. Objects are planted at every name a
-# version of the hook has used (raw id, SHA-256 of the id, and the name in use now),
-# so the same case can be watched failing on an earlier version. Where this platform
-# cannot make a real symlink or FIFO the case says "skip", which is not a pass.
+# version of the hook has used (the name in use now, raw id, SHA-256 of the id),
+# so the same case can be watched failing on an earlier version. Windows may not be able
+# to make a real symlink or FIFO, and then the case says "skip", which is not a pass.
+# Every other system can, so there it is a failure.
 SKIPS=0
-skip() { echo "  skip — $1"; CHECKS=$((CHECKS + 1)); SKIPS=$((SKIPS + 1)); }
-marker_names() {
-  echo "$1/.git/claude-handoff-nudge-$2"
-  echo "$1/.git/claude-handoff-nudge/$2"
-  echo "$1/.git/claude-handoff-nudge/$(printf '%s' "$2" | sha256sum | cut -c1-64)"
+skip() {
+  if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+    fail "$1"
+    return
+  fi
+  echo "  skip — $1"
+  CHECKS=$((CHECKS + 1))
+  SKIPS=$((SKIPS + 1))
 }
+marker_names() {
+  echo "$1/.git/claude-handoff-nudge-nudge-15"
+  echo "$1/.git/claude-handoff-nudge/nudge-15"
+  echo "$1/.git/claude-handoff-nudge/4afd288cc4d355ce70f1e07008186c7c4927369b225ec8548b9045148068657c"
+}
+
+# How many files and folders are in folder $1. Bash alone: no program to be missing.
+files_in() ( shopt -s dotglob nullglob; [[ -d "$1" ]] && set -- "$1"/* && echo "$#" )
 
 echo "case 15: whatever is already at the marker name cannot buy extra reminders"
 for KIND in file directory symlink-to-file symlink-to-nothing symlink-to-directory fifo; do
@@ -334,14 +399,14 @@ for KIND in file directory symlink-to-file symlink-to-nothing symlink-to-directo
       symlink-to-directory) ln -s "$OUTSIDE" "$NAME" 2>/dev/null; [[ -L "$NAME" ]] || MADE=0 ;;
       fifo) mkfifo "$NAME" 2>/dev/null; [[ -p "$NAME" ]] || MADE=0 ;;
     esac
-  done < <(marker_names "$R15" "nudge-15")
+  done < <(marker_names "$R15")
   if (( MADE == 0 )); then
     skip "$KIND: this platform made no real one"
     continue
   fi
   N=$(count_reminders "$R15" "nudge-15" 3)
-  LEFT=$(find "$OUTSIDE" -mindepth 1 | wc -l)
-  if (( N == 0 && LEFT == 0 )) && can_speak "$R15" "control-15"; then
+  LEFT=$(files_in "$OUTSIDE")
+  if (( N == 0 )) && [[ "$LEFT" == 0 ]] && can_speak "$R15" "control-15"; then
     pass "$KIND: silent, nothing written through it, and another session is reminded"
   else
     fail "$KIND: $N reminder(s) in 3 Stops, $LEFT file(s) written outside - expected 0, 0, and 1 for another session"
@@ -354,8 +419,8 @@ mkdir -p "$TMP/outside-16"
 ln -s "$TMP/outside-16" "$R16/.git/claude-handoff-nudge" 2>/dev/null
 if [[ -L "$R16/.git/claude-handoff-nudge" ]]; then
   N=$(count_reminders "$R16" "nudge-16" 3)
-  LEFT=$(find "$TMP/outside-16" -mindepth 1 | wc -l)
-  if (( N == 1 && LEFT == 0 )); then
+  LEFT=$(files_in "$TMP/outside-16")
+  if (( N == 1 )) && [[ "$LEFT" == 0 ]]; then
     pass "$N reminder(s) across 3 Stops, nothing written outside"
   else
     fail "$N reminder(s) across 3 Stops, $LEFT file(s) written outside the git directory"
