@@ -148,6 +148,47 @@ apply_all() {
 # destructive SQL from the check, a false red makes the check noisy enough to be
 # ignored. A gate whose instrument is untested is a gate that reports whatever
 # the instrument happens to say.
+# A reviewed destructive migration (RA-8757). additive-only fails on any DROP,
+# RENAME, type change, SET NOT NULL, TRUNCATE or DELETE FROM in a new migration.
+# Some of those are deliberate and safe (a unique index replaced by a narrower
+# one, a NOT NULL set after a backfill). For those, the migration's OWN folder
+# may carry DESTRUCTIVE_APPROVED.md with two lines:
+#
+#   Approved-by: <the owner, Phill McGurk, unless he names someone else>
+#   Reason: <why this destructive statement is safe for client data>
+#
+# The check then reports each destructive line as a warning instead of failing.
+# Rules, each fail-closed: a regular file (not a symlink), both lines present
+# with a non-empty value, and only its own folder counts. A malformed file
+# exempts nothing and says why. It never rescues exit 4 (no merge base) or
+# 5 (lexer selftest). NAMED LIMIT: the check cannot tell who typed the
+# Approved-by line; the file is visible in review, and that review is the
+# control.
+APPROVAL_FILE=DESTRUCTIVE_APPROVED.md
+
+# The value of a "Key: value" line, first match, surrounding space trimmed.
+approval_field() {
+  grep -m1 -E "^$1:" "$2" 2>/dev/null | sed -E "s/^$1:[[:space:]]*//; s/[[:space:]]+\$//" || true
+}
+
+# Prints a one-line verdict. Exit 0 = a valid approval, 1 = none or malformed.
+approval_verdict() {
+  local p="$1" who why
+  if [ -L "$p" ]; then echo "$APPROVAL_FILE is a symlink; it must be a regular file"; return 1; fi
+  if [ ! -e "$p" ]; then echo "no $APPROVAL_FILE in this migration's folder"; return 1; fi
+  if [ ! -f "$p" ]; then echo "$APPROVAL_FILE is not a regular file"; return 1; fi
+  who="$(approval_field Approved-by "$p")"
+  why="$(approval_field Reason "$p")"
+  if [ -z "$who" ]; then echo "$APPROVAL_FILE has no non-empty 'Approved-by:' line"; return 1; fi
+  if [ -z "$why" ]; then echo "$APPROVAL_FILE has no non-empty 'Reason:' line"; return 1; fi
+  echo "approved by $who; reason: $why"
+}
+
+# GitHub workflow-command escaping, so text from a PR's files can neither end
+# the annotation early nor start a second command.
+gh_data() { printf '%s' "$1" | tr -d '\r\n' | sed -e 's/%/%25/g'; }
+gh_prop() { gh_data "$1" | sed -e 's/:/%3A/g' -e 's/,/%2C/g'; }
+
 python3 scripts/ci/sql_ident.py --selftest >&2 || {
   echo "REFUSING TO RUN: the SQL lexer failed its own selftest" >&2
   exit 5
@@ -174,6 +215,7 @@ case "$MODE" in
       done < <(new_migrations) | xargs python3 scripts/ci/sql_list_tables.py
     )"
     rc=0
+    approved=0
     while read -r mig; do
       [ -n "$mig" ] || continue
       f="prisma/migrations/$mig/migration.sql"
@@ -194,12 +236,36 @@ case "$MODE" in
       # line-level filter let a second statement travel on the first one's
       # exemption; see the python file for the whole history.
       if [ -n "$hits" ]; then
-        echo "NOT ADDITIVE — $f" >&2
-        printf '%s\n' "$hits" >&2
-        rc=1
+        # Only this migration's own folder can approve its destructive lines.
+        if verdict="$(approval_verdict "prisma/migrations/$mig/$APPROVAL_FILE")"; then
+          echo "APPROVED DESTRUCTIVE — $f ($verdict)" >&2
+          printf '%s\n' "$hits" >&2
+          # One warning annotation per destructive line, on stdout where the
+          # runner reads workflow commands. Harmless text when run locally.
+          while IFS= read -r hit; do
+            [ -n "$hit" ] || continue
+            echo "::warning file=$(gh_prop "$f"),line=$(gh_prop "${hit%%:*}"),title=Approved destructive migration::$(gh_data "${hit#*:}") ($(gh_data "$verdict"))"
+          done <<EOF_HITS
+$hits
+EOF_HITS
+          approved=$((approved + 1))
+        else
+          echo "NOT ADDITIVE — $f" >&2
+          printf '%s\n' "$hits" >&2
+          if [ -e "prisma/migrations/$mig/$APPROVAL_FILE" ] || [ -L "prisma/migrations/$mig/$APPROVAL_FILE" ]; then
+            echo "  exception NOT accepted: $verdict" >&2
+          fi
+          rc=1
+        fi
       fi
     done < <(new_migrations)
-    [ "$rc" = "0" ] && echo "additive-only: PASS — new migrations create, they do not alter or destroy"
+    if [ "$rc" = "0" ]; then
+      if [ "$approved" = "0" ]; then
+        echo "additive-only: PASS — new migrations create, they do not alter or destroy"
+      else
+        echo "additive-only: PASS WITH APPROVED DESTRUCTIVE SQL — $approved new migration(s) DO alter or destroy existing schema or data under a $APPROVAL_FILE exception (see the warnings above); every other new migration only creates"
+      fi
+    fi
     exit "$rc"
     ;;
 
