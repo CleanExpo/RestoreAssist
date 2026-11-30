@@ -5,18 +5,18 @@
  * failed and subscription ended emails. The senders stayed, typed and tested,
  * with nobody calling them, so nothing failed and customers were told nothing.
  *
- * This asks the TypeScript compiler what each call resolves to, so only a call
- * to the guarded export itself counts: not a comment, an import, a type, or an
- * unrelated function or method that has the same name. It fails when a guarded
- * export has no live call outside its own file and outside tests. Live means
- * the call is not in a function its own file never reaches, and not in code the
- * compiler reports as unreachable. The notice owner is guarded too: deleting
- * the webhook's call to it would otherwise leave the sender "called" by a
- * function nobody runs.
+ * CALL_SITES is the register: every place that calls a sender, as file and
+ * enclosing functions. The TypeScript compiler makes the real list (so a
+ * comment, an import, a type or another function of the same name is not a
+ * call), and the two must be equal. A call that is deleted, moved or added
+ * fails until the register is changed in the same commit, where a reviewer
+ * sees it. The notice owner is in it too: deleting the webhook's call to it
+ * would otherwise leave the sender "called" by a function nobody runs.
  *
- * Named limit: an EXPORTED function that nothing imports counts as live. Being
- * run by the framework (a route, a page, a cron) and being dead look the same
- * from inside one file.
+ * Named limit: this proves where the calls are, not that a line runs. It does
+ * not judge whether code is alive, beyond dropping what the compiler itself
+ * reports as unreachable. That a listed call runs is proven by its caller's
+ * own tests (for the notices: subscription-notices.test.ts).
  */
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -30,6 +30,51 @@ const GUARDED = [
   { file: "lib/email.ts", name: /^send/ },
   { file: "lib/billing/subscription-notice.ts", name: /^tell/ },
 ];
+
+/**
+ * Sender -> the places that call it, sorted, one entry per call. If this fails
+ * because you moved or added a call, copy the received list here.
+ */
+const CALL_SITES: Record<string, string[]> = {
+  sendInviteEmail: [
+    "app/api/team/invites/[id]/resend/route.ts > POST.withIdempotency().{send}",
+    "app/api/team/invites/route.ts > POST.withIdempotency().{send}",
+    "app/api/team/invites/route.ts > POST.withIdempotency().{send}",
+  ],
+  sendPasswordResetEmail: ["app/api/auth/forgot-password/route.ts > POST.{send}"],
+  sendPaymentFailedEmail: [
+    "lib/billing/subscription-notice.ts > tellHolderPaymentFailed.deliver().{send}",
+  ],
+  sendPricingSetupReminderEmail: [
+    "lib/cron/pricing-setup-reminders.ts > sendPricingSetupReminders.{send}",
+  ],
+  sendPulseUpdateEmail: [
+    "lib/pulse/dispatcher.ts > dispatchPulseNotification",
+    "lib/pulse/review-ask.ts > dispatchReviewAskNotification",
+  ],
+  sendSignedFormEmail: [
+    "app/api/authority-forms/[id]/send-completed/route.ts > POST.withIdempotency().map().{send}",
+    "lib/authority-forms/notify-signatory-copy.ts > notifySignatoryOfSignedCopy",
+  ],
+  sendSubscriptionActivatedEmail: [
+    "app/api/webhooks/stripe/route.ts > handleCheckoutCompleted",
+  ],
+  sendSubscriptionCancelledEmail: [
+    "lib/billing/subscription-notice.ts > tellHolderSubscriptionEnded.deliver().{send}",
+  ],
+  sendSupportReplyEmail: ["app/api/support/tickets/[id]/reply/route.ts > POST.{send}"],
+  sendTrialExpiringEmail: ["lib/cron/trial-reminders.ts > sendTrialReminders.{send}"],
+  sendWelcomeEmail: [
+    "app/api/auth/google-signin/route.ts > POST.{send}",
+    "app/api/auth/register/route.ts > POST.{send}",
+    "app/api/setup/activate/route.ts > POST",
+  ],
+  sendWinbackEmail: ["lib/cron/winback.ts > sendWinback.{send}"],
+  tellHolderPaymentFailed: ["app/api/webhooks/stripe/route.ts > POST"],
+  tellHolderSubscriptionEnded: [
+    "app/api/webhooks/stripe/route.ts > handleSubscriptionDeleted",
+  ],
+};
 
 /** Exported name -> why it may have no caller. Empty: every one is called. */
 const ALLOWED_WITHOUT_CALLER: Record<string, string> = {};
@@ -111,11 +156,13 @@ function programFor(sources: Source[]): ts.Program {
 
 const UNREACHABLE_CODE = 7027;
 
-/** The declarations that live code in this file calls. */
-function liveCallTargets(program: ts.Program, file: ts.SourceFile): Set<ts.Node> {
+/** Every call in this file: what it resolves to, and where it is written. */
+function callsIn(
+  program: ts.Program,
+  file: ts.SourceFile,
+): { target: ts.Node; where: string }[] {
   const checker = program.getTypeChecker();
-  const targets = new Set<ts.Node>();
-  const reached = new Set<ts.Node>();
+  const calls: { target: ts.Node; where: string }[] = [];
   const unreachable = program
     .getSemanticDiagnostics(file)
     .filter((d) => d.code === UNREACHABLE_CODE)
@@ -148,22 +195,33 @@ function liveCallTargets(program: ts.Program, file: ts.SourceFile): Set<ts.Node>
     return found;
   };
 
-  /** A named function that runs only if something names it. */
-  const waits = (node: ts.Node) =>
-    (ts.isFunctionDeclaration(node) &&
-      !(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export)) ||
-    (ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      !!node.initializer &&
-      (ts.isArrowFunction(node.initializer) ||
-        ts.isFunctionExpression(node.initializer)) &&
-      !(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export));
-
-  const reach = (node: ts.Node) => {
-    if (reached.has(node)) return;
-    reached.add(node);
-    ts.forEachChild(node, visit);
+  /**
+   * The functions, classes and namespaces a node is written in, outermost
+   * first. A function that is a member of an object is written {name}.
+   */
+  const enclosing = (node: ts.Node): string => {
+    const names: string[] = [];
+    for (let n = node.parent; n && !ts.isSourceFile(n); n = n.parent) {
+      if (ts.isClassLike(n)) names.unshift(n.name?.text ?? "(class)");
+      if (ts.isModuleDeclaration(n)) names.unshift(`namespace ${n.name.text}`);
+      if (!ts.isFunctionLike(n)) continue;
+      const own = n.name ?? (ts.isVariableDeclaration(n.parent) ||
+        ts.isPropertyAssignment(n.parent) ||
+        ts.isPropertyDeclaration(n.parent)
+        ? n.parent.name
+        : undefined);
+      const inObject =
+        ts.isObjectLiteralExpression(n.parent) || ts.isPropertyAssignment(n.parent);
+      if (own) names.unshift(inObject ? `{${own.getText(file)}}` : own.getText(file));
+      else if (ts.isCallExpression(n.parent) && n.parent.expression !== n) {
+        const callee = n.parent.expression;
+        const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+        names.unshift(`${ts.isIdentifier(name) ? name.text : "(call)"}()`);
+      } else names.unshift("(function)");
+    }
+    return names.join(".") || "(module)";
   };
+
   const visit = (node: ts.Node): void => {
     const start = node.getStart(file);
     if (unreachable.some(([from, to]) => start >= from && start < to)) return;
@@ -171,26 +229,27 @@ function liveCallTargets(program: ts.Program, file: ts.SourceFile): Set<ts.Node>
       const callee = node.expression;
       const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
       if (ts.isIdentifier(name)) {
-        for (const d of declarationsOf(name)) targets.add(d);
-      }
-    }
-    if (waits(node)) return;
-    // A name in live code brings the waiting function it stands for to life.
-    if (ts.isIdentifier(node)) {
-      for (const d of declarationsOf(node)) {
-        if (d.getSourceFile() === file && waits(d)) reach(d);
+        const where = `${file.fileName.slice(1)} > ${enclosing(node)}`;
+        for (const target of new Set(declarationsOf(name))) {
+          calls.push({ target, where });
+        }
       }
     }
     ts.forEachChild(node, visit);
   };
   ts.forEachChild(file, visit);
-  return targets;
+  return calls;
 }
 
 const isTest = (path: string) =>
   /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/.test(path);
 
-function uncalled(own: Source, name: RegExp, sources: Source[]): string[] {
+/** Every wanted export of `own`, with the places that call it. */
+function callSites(
+  own: Source,
+  name: RegExp,
+  sources: Source[],
+): Record<string, string[]> {
   const wanted = exportedNames(own, name);
   const candidates = sources.filter(
     (s) =>
@@ -211,14 +270,17 @@ function uncalled(own: Source, name: RegExp, sources: Source[]): string[] {
         : exported;
     for (const d of target.declarations ?? []) declared.set(d, exported.name);
   }
-  const called = new Set<string>();
+  const found: Record<string, string[]> = Object.fromEntries(
+    wanted.map((n) => [n, []]),
+  );
   for (const { path } of candidates) {
-    for (const d of liveCallTargets(program, program.getSourceFile(`/${path}`)!)) {
-      const exported = declared.get(d);
-      if (exported) called.add(exported);
+    for (const { target, where } of callsIn(program, program.getSourceFile(`/${path}`)!)) {
+      const exported = declared.get(target);
+      if (exported) found[exported].push(where);
     }
   }
-  return wanted.filter((n) => !called.has(n));
+  for (const list of Object.values(found)) list.sort();
+  return found;
 }
 
 function readTree(): Source[] {
@@ -242,22 +304,28 @@ function readTree(): Source[] {
 
 describe("every sender has a caller (RA-8705)", () => {
   const tree = readTree();
-
-  it.each(GUARDED)("$file", ({ file, name }) => {
+  const sitesOf = ({ file, name }: (typeof GUARDED)[number]) => {
     const own = tree.find((s) => s.path === file);
-    expect(own, `${file} was not found, so nothing was checked`).toBeDefined();
-    expect(exportedNames(own!, name).length).toBeGreaterThan(0);
-    expect(
-      uncalled(own!, name, tree).filter((n) => !(n in ALLOWED_WITHOUT_CALLER)),
-      "nothing sends these messages: restore the call, or delete the sender",
-    ).toEqual([]);
+    return own ? callSites(own, name, tree) : {};
+  };
+  const actual: Record<string, string[]> = Object.assign({}, ...GUARDED.map(sitesOf));
+
+  it.each(GUARDED)("$file is read, and its exports are found", (guarded) => {
+    expect(Object.keys(sitesOf(guarded)).length).toBeGreaterThan(0);
   });
 
-  it("the allow-list holds no stale entry", () => {
-    const dead = GUARDED.flatMap(({ file, name }) =>
-      uncalled(tree.find((s) => s.path === file)!, name, tree),
-    );
-    expect(Object.keys(ALLOWED_WITHOUT_CALLER).filter((n) => !dead.includes(n))).toEqual([]);
+  it("the register is exactly what the code calls", () => {
+    expect(
+      actual,
+      "a call was deleted, moved or added: restore it, or change CALL_SITES in this commit",
+    ).toEqual(CALL_SITES);
+  });
+
+  it("only an allow-listed sender has no caller, and the allow-list is not stale", () => {
+    expect(
+      Object.keys(actual).filter((n) => actual[n].length === 0),
+      "nothing sends these messages: restore the call, or delete the sender",
+    ).toEqual(Object.keys(ALLOWED_WITHOUT_CALLER));
   });
 });
 
@@ -266,11 +334,15 @@ describe("the guard itself", () => {
     path: "lib/email.ts",
     text: "export async function sendA() {}\nexport const sendB = () => 1;\nfunction sendC() {}\nexport { sendC };\nsendA();",
   };
-  const ALL = ["sendA", "sendB", "sendC"];
   const IMPORT = 'import { sendA, sendB, sendC } from "@/lib/email";\n';
   const CALLS = "sendA(); sendB(); sendC();";
   const run = (text: string, path = "app/x.ts") =>
-    uncalled(own, /^send/, [own, { path, text }]);
+    callSites(own, /^send/, [own, { path, text }]);
+  const at = (where: string, path = "app/x.ts") => {
+    const site = [`${path} > ${where}`];
+    return { sendA: site, sendB: site, sendC: site };
+  };
+  const NOWHERE = { sendA: [], sendB: [], sendC: [] };
 
   it.each([
     ["an import", IMPORT],
@@ -283,41 +355,75 @@ describe("the guard itself", () => {
     ["the same name from another module", `import { sendA, sendB, sendC } from "@/lib/other";\n${CALLS}`],
     ["a local name that hides the import", `${IMPORT}export function f(sendA: () => void, sendB: () => void, sendC: () => void) { ${CALLS} }`],
     ["a name with no import", CALLS],
-    ["a function nobody calls", `${IMPORT}function neverCalled() { ${CALLS} }`],
-    ["an arrow function nobody calls", `${IMPORT}const neverCalled = () => { ${CALLS} };`],
-    ["two dead functions calling each other", `${IMPORT}function a() { b(); ${CALLS} } function b() { a(); }`],
     ["code after a return", `${IMPORT}export function f() { return; ${CALLS} }`],
     ["a branch that is always false", `${IMPORT}export function f() { if (false) { ${CALLS} } }`],
   ])("does not count %s", (_name, text) => {
-    expect(run(text)).toEqual(ALL);
+    expect(run(text)).toEqual(NOWHERE);
   });
 
   it.each(["app/__tests__/x.ts", "app/x.test.ts"])("does not count a test: %s", (path) => {
-    expect(run(IMPORT + CALLS, path)).toEqual(ALL);
+    expect(run(IMPORT + CALLS, path)).toEqual(NOWHERE);
   });
 
   it("does not count the own file", () => {
-    expect(run("")).toEqual(ALL);
+    expect(run("")).toEqual(NOWHERE);
   });
 
   it.each([
-    ["plain", IMPORT + CALLS],
-    ["aliased", 'import { sendA as a, sendB as b, sendC as c } from "@/lib/email"; a(); b(); c();'],
-    ["namespaced", 'import * as email from "@/lib/email"; email.sendA(); email.sendB(); email.sendC();'],
-    ["relative", `import { sendA, sendB, sendC } from "../lib/email";\n${CALLS}`],
-    ["destructured from a dynamic import", `export async function f() { const { sendA: a, sendB, sendC } = await import("@/lib/email"); a(); sendB(); sendC(); }`],
-    ["on a dynamic import", `export async function f() { const m = await import("@/lib/email"); m.sendA(); (await import("@/lib/email")).sendB(); m.sendC(); }`],
-    ["in a then", 'import("@/lib/email").then((m) => { m.sendA(); m.sendB(); m.sendC(); });'],
-    ["in a callback", `${IMPORT}export function f(run: (g: () => void) => void) { run(() => { ${CALLS} }); }`],
-    ["in a helper that live code calls", `${IMPORT}function helper() { ${CALLS} }\nexport function f() { helper(); }`],
-    ["in a helper passed by name", `${IMPORT}const helper = () => { ${CALLS} };\nexport function f(run: (g: () => void) => void) { run(helper); }`],
-    ["in a helper exported by name", `${IMPORT}function helper() { ${CALLS} }\nexport { helper };`],
-    ["in a default export", `${IMPORT}export default async function f() { ${CALLS} }`],
-  ])("counts a call: %s", (_name, text) => {
-    expect(run(text)).toEqual([]);
+    ["plain", IMPORT + CALLS, "(module)"],
+    ["aliased", 'import { sendA as a, sendB as b, sendC as c } from "@/lib/email"; a(); b(); c();', "(module)"],
+    ["namespaced", 'import * as email from "@/lib/email"; email.sendA(); email.sendB(); email.sendC();', "(module)"],
+    ["relative", `import { sendA, sendB, sendC } from "../lib/email";\n${CALLS}`, "(module)"],
+    ["destructured from a dynamic import", `export async function f() { const { sendA: a, sendB, sendC } = await import("@/lib/email"); a(); sendB(); sendC(); }`, "f"],
+    ["on a dynamic import", `export async function f() { const m = await import("@/lib/email"); m.sendA(); (await import("@/lib/email")).sendB(); m.sendC(); }`, "f"],
+    ["in a then", 'import("@/lib/email").then((m) => { m.sendA(); m.sendB(); m.sendC(); });', "then()"],
+    ["in a callback", `${IMPORT}export function f(run: (g: () => void) => void) { run(() => { ${CALLS} }); }`, "f.run()"],
+    ["in a property of a call's options", `${IMPORT}export function f(run: (o: object) => void) { run({ send: () => { ${CALLS} } }); }`, "f.{send}"],
+    ["in a default export", `${IMPORT}export default async function () { ${CALLS} }`, "(function)"],
+  ])("finds a call and says where it is: %s", (_name, text, where) => {
+    expect(run(text)).toEqual(at(where));
   });
 
-  it("counts one sender at a time", () => {
-    expect(run(`${IMPORT}sendB();`)).toEqual(["sendA", "sendC"]);
+  // The register says the call is in f. The real call is gone, and one that
+  // nobody runs is left somewhere else. Every one has another address, so the
+  // register no longer matches. No form needs a rule of its own.
+  it.each([
+    ["nothing", ""],
+    ["a function", `function dead() { ${CALLS} }`],
+    ["an arrow function", `const dead = () => { ${CALLS} };`],
+    ["two functions calling each other", `function a() { b(); ${CALLS} } function b() { a(); }`],
+    ["a class method", `class Dead { f() { ${CALLS} } }`],
+    ["a class method named like the class", `class f { f() { ${CALLS} } }`],
+    ["a static method", `class Dead { static f() { ${CALLS} } }`],
+    ["a class property", `class Dead { f = () => { ${CALLS} }; }`],
+    ["a constructor", `class Dead { constructor() { ${CALLS} } }`],
+    ["a getter", `class Dead { get f() { ${CALLS} return 1; } }`],
+    ["an anonymous class", `const Dead = class { f() { ${CALLS} } };`],
+    ["an object method", `const dead = { f() { ${CALLS} } };`],
+    ["an object property", `const dead = { f: () => { ${CALLS} } };`],
+    ["a nested object", `const dead = { a: { f() { ${CALLS} } } };`],
+    ["a namespace", `namespace dead { export function f() { ${CALLS} } }`],
+    ["a nested function", `export function f() { const dead = () => { ${CALLS} }; }`],
+    ["a function in an array", `export function f() { return [() => { ${CALLS} }]; }`],
+    ["a function that is only an expression", `export function f() { void (() => { ${CALLS} }); }`],
+    ["another exported function", `export function g() { ${CALLS} }`],
+  ])("a call left in %s does not match the register", (_name, text) => {
+    expect(run(`${IMPORT}${text}`)).not.toEqual(at("f"));
+    expect(run(`${IMPORT}export function f() { ${CALLS} }`)).toEqual(at("f"));
+  });
+
+  it("another file does not match the register", () => {
+    const text = `${IMPORT}export function f() { ${CALLS} }`;
+    expect(run(text, "app/y.ts")).not.toEqual(at("f"));
+  });
+
+  it("lists every call: one of two deleted does not match the register", () => {
+    const f = (body: string) => run(`${IMPORT}export function f() { ${body} }`);
+    expect(f("sendA(); sendA();").sendA).toEqual(["app/x.ts > f", "app/x.ts > f"]);
+    expect(f("sendA();").sendA).toEqual(["app/x.ts > f"]);
+  });
+
+  it("lists one sender at a time", () => {
+    expect(run(`${IMPORT}sendB();`)).toEqual({ ...NOWHERE, sendB: ["app/x.ts > (module)"] });
   });
 });
