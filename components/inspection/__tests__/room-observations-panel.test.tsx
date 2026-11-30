@@ -3,6 +3,7 @@
  * RA-7694: the room observations panel. A failed read is an error, never an
  * empty list; a save posts the structured fields; a refusal is shown.
  */
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { RoomObservationsPanel } from "../RoomObservationsPanel";
@@ -143,6 +144,47 @@ describe("RoomObservationsPanel", () => {
     await stale;
     await new Promise((r) => setTimeout(r, 0));
 
+    expect(screen.queryByTestId("room-observations-empty")).toBeNull();
+    expect(screen.getByTestId("room-observations-list").textContent).toContain("Bedroom 2");
+  });
+
+  it("under StrictMode's double mount, the first mount's read answering last never hides the saved row", async () => {
+    const saved = { roomLabel: "Bedroom 2", kind: "ODOUR", basis: "OBSERVED", odourDescriptor: "musty" };
+    let posted = false;
+    let releaseFirstMount: (r: Response) => void = () => {};
+    const firstMount = new Promise<Response>((resolve) => {
+      releaseFirstMount = resolve;
+    });
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_u: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posted = true;
+          return json(201, { observation: { id: "ro_1" } });
+        }
+        reads += 1;
+        // Read 1 belongs to the mount StrictMode throws away; it answers last.
+        if (reads === 1) return firstMount;
+        return json(200, { observations: posted ? [saved] : [] });
+      }),
+    );
+    render(
+      <StrictMode>
+        <RoomObservationsPanel inspectionId="i1" />
+      </StrictMode>,
+    );
+    await screen.findByTestId("room-observations-empty");
+    fireEvent.change(screen.getByLabelText("Room"), { target: { value: "Bedroom 2" } });
+    fireEvent.change(screen.getByLabelText("Smell (for example musty)"), { target: { value: "musty" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save observation" }));
+    await screen.findByTestId("room-observations-list");
+
+    releaseFirstMount(new Response(JSON.stringify({ observations: [] }), { status: 200 }));
+    await firstMount;
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(reads).toBeGreaterThanOrEqual(3);
     expect(screen.queryByTestId("room-observations-empty")).toBeNull();
     expect(screen.getByTestId("room-observations-list").textContent).toContain("Bedroom 2");
   });
