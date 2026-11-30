@@ -17,8 +17,9 @@ name: Migration merge gate
 # applies a migration. After the apply, re-run this job ("Re-run failed jobs");
 # a re-run reads the base branch tip and production as they are at that time.
 #
-# Read-only by construction: no secrets, no installs, no database connection,
-# no writes. It only calls the same public route migration-ledger-parity.yml
+# Read-only by construction: no secrets (only the job's read-only token, for
+# the one fetch of the PR head), no installs, no database connection, no
+# writes. It only calls the same public route migration-ledger-parity.yml
 # calls.
 #
 # No paths filter on purpose: a required check that a paths filter skips stays
@@ -61,10 +62,19 @@ jobs:
         with:
           node-version-file: ".nvmrc"
 
+      # The repository is private (since 30/11/2026, RA-8736), so this fetch
+      # needs a credential. The job's own read-only token (contents: read) is
+      # given to this one command as a header. It is never written to
+      # .git/config, so the gate script in the next step runs with none.
       - name: Fetch the PR head commit
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          basic="$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::${basic}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}" \
+            fetch --no-tags --depth=1 origin "$HEAD_SHA"
 
       # Exit 1 = production has not applied a migration this PR adds.
       # Exit 2 = could not check. Both fail the job.
