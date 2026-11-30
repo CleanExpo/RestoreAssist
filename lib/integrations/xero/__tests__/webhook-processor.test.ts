@@ -13,6 +13,15 @@ import { createHmac } from "crypto";
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // D-030: dispatch asks the connection owner's integration access; every
+    // connection here belongs to a paying owner.
+    user: {
+      findUnique: async ({ where }: { where: { id: string } }) => ({
+        id: where.id, role: "ADMIN", organization: null,
+        subscriptionStatus: "ACTIVE", subscriptionPlan: null,
+        subscriptionEndsAt: null, trialEndsAt: null, lifetimeAccess: false,
+      }),
+    },
     webhookEvent: {
       findMany: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }), // atomic claim: always succeeds in tests

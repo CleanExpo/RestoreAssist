@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 // Exercise the actual routes, base guard, add-on guard and workspace resolver.
 // Only persistence, authentication and provider operations use synthetic doubles.
 const h = vi.hoisted(() => ({
-  session: vi.fn(), user: vi.fn(), workspace: vi.fn(), membership: vi.fn(),
+  session: vi.fn(), user: vi.fn(), workspace: vi.fn(), workspaceById: vi.fn(), membership: vi.fn(),
   entitlement: vi.fn(), integration: vi.fn(), create: vi.fn(), update: vi.fn(),
   state: vi.fn(), authorise: vi.fn(), clients: vi.fn(), jobs: vi.fn(),
   disconnect: vi.fn(), deleteClients: vi.fn(), deleteJobs: vi.fn(),
@@ -13,7 +13,7 @@ const h = vi.hoisted(() => ({
 vi.mock("next-auth", () => ({ getServerSession: h.session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
-  user: { findUnique: h.user }, workspace: { findFirst: h.workspace },
+  user: { findUnique: h.user }, workspace: { findFirst: h.workspace, findUnique: h.workspaceById },
   workspaceMember: { findFirst: h.membership },
   featureEntitlement: { findUnique: h.entitlement },
   integration: { findFirst: h.integration, create: h.create, update: h.update },
@@ -75,6 +75,13 @@ beforeEach(() => {
   });
   h.workspace.mockImplementation(async ({ where }: { where: { ownerId: string } }) =>
     where.ownerId === "synthetic-owner" ? { id: "synthetic-workspace", name: "Synthetic" } : null);
+  // Trial full plan (founder ruling 30/11/2026): the add-on gate reads the
+  // workspace owner's plan. The owner is the persisted `user`, so the gate and
+  // the base guard judge the same plan.
+  h.workspaceById.mockImplementation(async ({ where }: { where: { id: string } }) =>
+    where.id === "synthetic-workspace"
+      ? { status: "READY", owner: user ? { subscriptionStatus: user.subscriptionStatus, trialEndsAt: user.trialEndsAt } : null }
+      : null);
   h.membership.mockResolvedValue(null);
   h.entitlement.mockImplementation(async ({ where }: { where: { workspaceId_sku: { workspaceId: string; sku: string } } }) =>
     where.workspaceId_sku.workspaceId === "synthetic-workspace" && where.workspaceId_sku.sku === "BOOKKEEPING" ? addon : null);
@@ -119,12 +126,16 @@ describe.each(routes)("Xero $name base entitlement", ({ handle, name }) => {
     expect(name === "connect" ? h.authorise : h.clients).toHaveBeenCalledOnce();
   });
 
-  it("rechecks a removed complimentary grant on the next attempt", async () => {
+  // Trial full plan (founder ruling 30/11/2026): while the trial runs, a removed
+  // grant no longer refuses Xero. The trial ending does, on the next attempt.
+  it("rechecks the trial on the next attempt: a removed grant passes while it runs, an ended trial is refused", async () => {
     user = { ...persistedUser(), subscriptionStatus: "TRIAL", trialEndsAt: new Date("2099-01-01") };
     addon = { id: "synthetic-founder-grant", active: true,
       stripePriceId: "complimentary:founding-trial", workspace: { ownerId: "synthetic-owner", status: "READY" } };
     expect((await handle(request(), context())).status).toBe(200);
     addon = null; vi.clearAllMocks();
+    expect((await handle(request(), context())).status).toBe(200);
+    user = { ...user, trialEndsAt: new Date("2000-01-01") }; vi.clearAllMocks();
     expect((await handle(request(), context())).status).toBe(403);
     expectNoWork();
   });
@@ -215,12 +226,27 @@ describe.each(routes)("Xero $name base entitlement", ({ handle, name }) => {
 
   it.each([
     ["expired trial", new Date("2000-01-01"), true, "complimentary:founding-trial", "synthetic-owner"],
-    ["ordinary paid add-on", new Date("2099-01-01"), true, "price_synthetic", "synthetic-owner"],
-    ["revoked grant", new Date("2099-01-01"), false, "complimentary:founding-trial", "synthetic-owner"],
-    ["foreign workspace grant", new Date("2099-01-01"), true, "complimentary:founding-trial", "synthetic-other"],
   ] as const)("denies a %s without calling the provider", async (_case, trialEndsAt, active, stripePriceId, ownerId) => {
     user = { ...persistedUser(), subscriptionStatus: "TRIAL", trialEndsAt };
     addon = { id: "synthetic-grant", active, stripePriceId, workspace: { ownerId, status: "READY" } };
+    expect((await handle(request(), context())).status).toBe(403);
+    expectNoWork();
+  });
+
+  // Trial full plan (founder ruling 30/11/2026): a current trial uses Xero with
+  // any grant or none. These grants still never count as the Founding Trial's
+  // own grant (nothing is bound to their workspace), and once the trial ends
+  // they are refused without calling the provider.
+  it.each([
+    ["ordinary paid add-on", true, "price_synthetic", "synthetic-owner"],
+    ["revoked grant", false, "complimentary:founding-trial", "synthetic-owner"],
+    ["foreign workspace grant", true, "complimentary:founding-trial", "synthetic-other"],
+  ] as const)("does not treat a %s as the Founding Trial grant, and denies it once the trial ends", async (_case, active, stripePriceId, ownerId) => {
+    user = { ...persistedUser(), subscriptionStatus: "TRIAL", trialEndsAt: new Date("2099-01-01") };
+    addon = { id: "synthetic-grant", active, stripePriceId, workspace: { ownerId, status: "READY" } };
+    expect((await checkIntegrationAccess("synthetic-owner", "XERO")).foundingTrialWorkspaceId).toBeUndefined();
+    expect((await handle(request(), context())).status).toBe(200);
+    user = { ...user, trialEndsAt: new Date("2000-01-01") }; vi.clearAllMocks();
     expect((await handle(request(), context())).status).toBe(403);
     expectNoWork();
   });
@@ -287,10 +313,18 @@ it.each(["XERO", "QUICKBOOKS", "MYOB"])("uses the same current founder grant for
   });
 });
 
+// Trial full plan (founder ruling 30/11/2026): a current trial now uses these
+// providers too, but never through the Bookkeeping grant: the grant is not read
+// and nothing is bound to its workspace. Once the trial ends they are refused.
 it.each([undefined, "ASCORA", "SERVICEM8", "UNKNOWN"])("does not use a Bookkeeping grant for %s", async provider => {
   user = { ...persistedUser(), subscriptionStatus: "TRIAL", trialEndsAt: new Date("2099-01-01") };
   addon = { id: "synthetic-founder-grant", active: true,
     stripePriceId: "complimentary:founding-trial", workspace: { ownerId: "synthetic-owner", status: "READY" } };
+  const during = await checkIntegrationAccess("synthetic-owner", provider);
+  expect(during.isAllowed).toBe(true);
+  expect(during.foundingTrialWorkspaceId).toBeUndefined();
+  expect(h.entitlement).not.toHaveBeenCalled();
+  user = { ...user, trialEndsAt: new Date("2000-01-01") };
   expect((await checkIntegrationAccess("synthetic-owner", provider)).isAllowed).toBe(false);
   expect(h.entitlement).not.toHaveBeenCalled();
 });

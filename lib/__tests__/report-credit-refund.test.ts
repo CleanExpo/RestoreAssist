@@ -264,7 +264,12 @@ describe("reports POST route wires the refund onto every post-deduct failure pat
 
   it("refunds inside the create-stage catch, before re-raising via fromException", () => {
     const catchIdx = routeSrc.indexOf("} catch (error) {");
-    const refundIdx = routeSrc.indexOf("refundCharge(userId)", catchIdx);
+    // Trial full plan (founder ruling 30/11/2026): the refund is handed what
+    // the deduct actually took, so an uncharged trial report is not refunded.
+    const refundIdx = routeSrc.indexOf(
+      "refundCharge(userId, chargeResult)",
+      catchIdx,
+    );
     const fromExcIdx = routeSrc.indexOf('stage: "create"', catchIdx);
     expect(catchIdx).toBeGreaterThan(-1);
     expect(refundIdx).toBeGreaterThan(catchIdx);

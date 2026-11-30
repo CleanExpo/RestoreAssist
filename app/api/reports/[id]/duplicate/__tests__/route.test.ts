@@ -117,7 +117,7 @@ beforeEach(() => {
   );
   reportFindFirst.mockResolvedValue(originalReport);
   canCreateReport.mockResolvedValue({ allowed: true });
-  deductCreditsAndTrackUsage.mockResolvedValue(undefined);
+  deductCreditsAndTrackUsage.mockResolvedValue({ charged: true });
   refundCreditsAndTrackUsage.mockResolvedValue({ refunded: true });
   reportCreate.mockResolvedValue({ id: "copy-1" });
 });
@@ -173,6 +173,8 @@ describe("POST /api/reports/[id]/duplicate — RA-6982 charge-before-create", ()
     expect(res.status).toBe(500);
     expect(deductCreditsAndTrackUsage).toHaveBeenCalledTimes(1);
     expect(refundCreditsAndTrackUsage).toHaveBeenCalledTimes(1);
-    expect(refundCreditsAndTrackUsage).toHaveBeenCalledWith("user-1");
+    expect(refundCreditsAndTrackUsage).toHaveBeenCalledWith("user-1", {
+      charged: true,
+    });
   });
 });

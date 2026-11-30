@@ -19,6 +19,10 @@ import { isReadyOAuthCandidate, OAUTH_CREDENTIAL_PRESENT_WHERE } from "@/lib/ser
 import { MAX_WEBHOOK_CANDIDATES, resolveReadyWebhookIntegration, type NotReadyReason } from "@/lib/integrations/webhook-binding";
 import { reclaimStaleWebhookEvents } from "@/lib/jobs/webhook-reclaim";
 import { prisma } from "@/lib/prisma";
+import {
+  OWNER_NO_INTEGRATION_ACCESS_MESSAGE,
+  ownerMayDispatchIntegrationWork,
+} from "@/lib/integrations/subscription-guard";
 import { queueInvoiceSync } from "@/lib/integrations/sync-queue";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { XERO_REQUEST_TIMEOUT_MS } from "@/lib/integrations/xero/request-timeout";
@@ -185,6 +189,17 @@ export async function processXeroWebhookBatch(
       });
       if (!integration || !isReadyForTenant(integration, payload?.tenantId)) {
         throw new Error("Xero webhook tenant/integration binding is no longer valid");
+      }
+      // D-030: the owner may no longer have integration access (a trial that
+      // ended). Close the event as SKIPPED rather than leave it at the head of
+      // the queue, and leave the Integration row alone.
+      if (!(await ownerMayDispatchIntegrationWork(integration, "Xero Webhook"))) {
+        await prisma.webhookEvent.update({
+          where: { id: event.id },
+          data: { status: "SKIPPED", processedAt: new Date(), errorMessage: OWNER_NO_INTEGRATION_ACCESS_MESSAGE },
+        });
+        result.skipped++;
+        continue;
       }
 
       // RA-8427: accept lists are owned by lib/integrations/webhook-event-types.ts.

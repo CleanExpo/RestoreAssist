@@ -12,6 +12,9 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     featureEntitlement: { findMany: vi.fn() },
     user: { findUnique: vi.fn() },
+    // Trial full plan (founder ruling 30/11/2026): the catalogue reads the
+    // workspace owner's plan (a paid owner here, set in beforeEach).
+    workspace: { findUnique: vi.fn() },
   },
 }));
 vi.mock("@/lib/stripe", () => ({
@@ -75,6 +78,10 @@ beforeEach(() => {
       trialEndsAt: null,
     }),
   );
+  mock(prisma.workspace.findUnique).mockResolvedValue({
+    status: "READY",
+    owner: { subscriptionStatus: "ACTIVE", trialEndsAt: null },
+  });
   mock(getOrganizationOwner).mockImplementation(async (id: string) => id);
   mock(getEntitlementWorkspaceForUser).mockResolvedValue({ id: "ws1", name: "W" });
   // The founder holds every pack free, as on production.
@@ -116,7 +123,12 @@ describe("GET /api/addons/catalog, preview on", () => {
       expect(addonControl(json.access[a.sku] as AddonAccess)).toBe("preview");
     }
     expect(json.owned).toEqual([]);
-    expect(json.technicianSeats).toEqual({ purchased: 0, free: 0, used: 0 });
+    expect(json.technicianSeats).toEqual({
+      purchased: 0,
+      free: 0,
+      used: 0,
+      unlimited: false,
+    });
     expect(json.previewSwitch).toEqual({ on: true });
   });
 
@@ -126,6 +138,7 @@ describe("GET /api/addons/catalog, preview on", () => {
     expect(prisma.featureEntitlement.findMany).not.toHaveBeenCalled();
     expect(technicianSeatUsage).not.toHaveBeenCalled();
     expect(getEntitlementWorkspaceForUser).not.toHaveBeenCalled();
+    expect(prisma.workspace.findUnique).not.toHaveBeenCalled();
     expect(addonCheckoutHasWorkspace).not.toHaveBeenCalled();
     expect(getOrganizationOwner).not.toHaveBeenCalled();
     expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);

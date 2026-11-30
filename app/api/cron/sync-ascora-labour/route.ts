@@ -27,11 +27,13 @@ import { isEncryptedToken } from "@/lib/auth/account-tokens";
 import { fetchAscoraWithRetry } from "@/lib/integrations/ascora/fetch-with-retry";
 import { describeShape, normalizeJobLabours, type AscoraJobLabourRaw } from "./labour-parser";
 import { aggregateIntoPricingDb } from "@/app/api/ascora/sync/route";
+import { ascoraOwnerMayDispatch } from "@/lib/integrations/ascora/dispatch-gate";
 
 export const maxDuration = 800;
 
 const DEFAULT_BATCH = 200;
 const MAX_BATCH = 500;
+const MAX_INTEGRATIONS = 100;
 
 /** "Senior Technician" → "LABOUR-SENIOR-TECHNICIAN" */
 function labourPartNumber(roleName?: string): string {
@@ -53,29 +55,60 @@ export async function GET(request: NextRequest) {
   );
 
   const jobResult = await runCronJob("sync-ascora-labour", async () => {
-    const integration = await (prisma as any).ascoraIntegration.findFirst({
+    // D-030: each job is fetched with its own integration's key, and only for
+    // an integration whose owner may still use Service CRM. A refused
+    // integration is skipped (its jobs stay unsynced, so they resume if the
+    // business takes the add-on) and the run continues with the rest. A
+    // failed check throws, failing the run, never a skip.
+    const integrations = await (prisma as any).ascoraIntegration.findMany({
       where: { isActive: true },
+      orderBy: { createdAt: "asc" },
+      take: MAX_INTEGRATIONS,
     });
-    if (!integration) {
+    if (integrations.length === 0) {
       return {
         itemsProcessed: 0,
         metadata: { reason: "No active Ascora integration yet" },
       };
     }
 
-    const apiKey = isEncryptedToken(integration.apiKey)
-      ? decrypt(integration.apiKey)
-      : integration.apiKey;
-    const baseUrl = (integration.baseUrl ?? "https://api.ascora.com.au").replace(
-      /\/$/,
-      "",
-    );
+    const credentials = new Map<string, { apiKey: string; baseUrl: string }>();
+    let skippedIntegrations = 0;
+    for (const integration of integrations) {
+      if (!(await ascoraOwnerMayDispatch(integration, "sync-ascora-labour"))) {
+        skippedIntegrations++;
+        continue;
+      }
+      credentials.set(integration.id, {
+        apiKey: isEncryptedToken(integration.apiKey)
+          ? decrypt(integration.apiKey)
+          : integration.apiKey,
+        baseUrl: (integration.baseUrl ?? "https://api.ascora.com.au").replace(
+          /\/$/,
+          "",
+        ),
+      });
+    }
+    if (credentials.size === 0) {
+      return {
+        itemsProcessed: 0,
+        metadata: {
+          reason: "No Ascora integration whose owner may use Service CRM",
+          skippedIntegrations,
+        },
+      };
+    }
+    const allowedIntegrationIds = [...credentials.keys()];
 
     const jobs = await (prisma as any).ascoraJob.findMany({
-      where: { labourSyncedAt: null },
+      where: {
+        labourSyncedAt: null,
+        integrationId: { in: allowedIntegrationIds },
+      },
       orderBy: { createdAt: "asc" },
       select: {
         id: true,
+        integrationId: true,
         ascoraJobId: true,
         ascoraJobNumber: true,
         claimType: true,
@@ -113,6 +146,7 @@ export async function GET(request: NextRequest) {
         continue;
       }
 
+      const { apiKey, baseUrl } = credentials.get(job.integrationId)!;
       let labours: AscoraJobLabourRaw[];
       try {
         const res = await fetchAscoraWithRetry(
@@ -203,7 +237,7 @@ export async function GET(request: NextRequest) {
     }
 
     const remaining = await (prisma as any).ascoraJob.count({
-      where: { labourSyncedAt: null },
+      where: { labourSyncedAt: null, integrationId: { in: allowedIntegrationIds } },
     });
 
     return {
@@ -214,6 +248,7 @@ export async function GET(request: NextRequest) {
         pricingPartsUpserted,
         fetchErrors,
         remaining,
+        skippedIntegrations,
         // Empty when parsing works; if the shape is still wrong these are the
         // real Ascora response keys to map (RA-7026 self-diagnosis).
         emptyShapes: emptyShapes.slice(0, 3),

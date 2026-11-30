@@ -23,6 +23,15 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: (...a: unknown[]) => ascoraIntegrationFindUnique(...a),
       update: (...a: unknown[]) => ascoraIntegrationUpdate(...a),
     },
+    // D-030: the route asks the integration owner's access before recording
+    // the event (ascoraOwnerMayDispatch). user_1's business has a Stripe
+    // subscription (paid history), so the event is recorded as before.
+    user: {
+      findUnique: async ({ where }: { where: { id: string } }) => ({
+        id: where.id, role: "ADMIN", organization: null,
+        lifetimeAccess: false, subscriptionId: "sub_1",
+      }),
+    },
   },
 }));
 

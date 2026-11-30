@@ -6,6 +6,7 @@ import { runCronJob } from "@/lib/cron/runner";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
 import { WebhookReclaimError } from "@/lib/jobs/webhook-reclaim";
+import { ownerMayDispatchIntegrationWork } from "@/lib/integrations/subscription-guard";
 
 const MAX_XERO_INTEGRATIONS_PER_CRON_RUN = 100;
 
@@ -108,6 +109,11 @@ async function syncXeroPaymentsOnce() {
     if (!isReadyOAuthCandidate(integration, "XERO") || !integration.tenantId) continue;
 
     try {
+      // D-030: skip (never delete or re-status) a row whose owner has no
+      // integration access now, before any call to Xero; a check that fails
+      // is counted below like any integration error.
+      if (!(await ownerMayDispatchIntegrationWork(integration, "Xero Payment Sync"))) continue;
+
       // Service-layer credentials result — log + continue on failure so a single
       // disconnected integration doesn't abort the rest of the cron run.
       const credResult = await getValidXeroAccessToken(integration.id, { expectedTenantId: integration.tenantId ?? undefined, expectedUserId: integration.userId, expectedWorkspaceId: integration.workspaceId });

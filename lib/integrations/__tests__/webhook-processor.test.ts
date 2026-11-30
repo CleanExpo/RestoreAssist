@@ -22,6 +22,15 @@ const directInvoiceAuditLogCreate = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // D-030: dispatch asks the connection owner's integration access; every
+    // connection here belongs to a paying owner.
+    user: {
+      findUnique: async ({ where }: { where: { id: string } }) => ({
+        id: where.id, role: "ADMIN", organization: null,
+        subscriptionStatus: "ACTIVE", subscriptionPlan: null,
+        subscriptionEndsAt: null, trialEndsAt: null, lifetimeAccess: false,
+      }),
+    },
     webhookEvent: {
       findUnique: vi.fn(),
       findMany: vi.fn(),

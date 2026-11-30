@@ -38,8 +38,10 @@ import {
   addonFeatureLive,
   holdingFor,
   type AddonAccess,
+  type AddonHolding,
   type AddonHoldingRow,
 } from "@/lib/billing/addon-access";
+import { workspaceHasTrialFullPlan } from "@/lib/billing/trial-full-plan";
 
 export async function GET(req: NextRequest) {
   try {
@@ -73,7 +75,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({
         addons,
         owned: [],
-        technicianSeats: { purchased: 0, free: 0, used: 0 },
+        technicianSeats: { purchased: 0, free: 0, used: 0, unlimited: false },
         access,
         previewSwitch: { on: true },
       });
@@ -84,6 +86,12 @@ export async function GET(req: NextRequest) {
     let owned: string[] = [];
     const rows = new Map<string, AddonHoldingRow>();
     const workspace = await getEntitlementWorkspaceForUser(session.user.id);
+    // Trial full plan: the same check, on the same workspace, the add-on gate
+    // (requireAddonForWorkspace) makes, so a card never says on what the gate
+    // refuses, or off what it allows.
+    const trialFullPlan = workspace
+      ? await workspaceHasTrialFullPlan(workspace.id)
+      : false;
     if (workspace) {
       const skus = addons.map((a) => a.sku);
       const entitlements = await prisma.featureEntitlement.findMany({
@@ -91,9 +99,14 @@ export async function GET(req: NextRequest) {
         select: { sku: true, stripePriceId: true, stripeSubscriptionId: true },
         take: 100,
       });
-      owned = entitlements.map((e) => e.sku);
       for (const e of entitlements) rows.set(e.sku, e);
+      owned = trialFullPlan ? addons.map((a) => a.sku) : entitlements.map((e) => e.sku);
     }
+    const holding = (sku: string): AddonHolding => {
+      const row = rows.get(sku);
+      if (row) return holdingFor(row);
+      return trialFullPlan ? "trial" : "none";
+    };
 
     // J-09: seats in use vs purchased, so the seat card can say how many are
     // left and offer another seat once the pack is active.
@@ -136,7 +149,7 @@ export async function GET(req: NextRequest) {
     for (const a of addons) {
       access[a.sku] = addonAccess({
         perSeat: a.perSeat,
-        holding: holdingFor(rows.get(a.sku)),
+        holding: holding(a.sku),
         viewer,
         featureLive: addonFeatureLive(a.sku),
       });

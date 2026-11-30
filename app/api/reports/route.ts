@@ -15,6 +15,8 @@ import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
 } from "@/lib/ai/resolve-workspace-ai-key";
+import type { ReportCharge } from "@/lib/report-limits";
+import type { WorkspaceAiKeySource } from "@/lib/ai/resolve-workspace-ai-key";
 import { moneySafe } from "@/lib/auth/redact-money";
 
 export async function GET(request: NextRequest) {
@@ -158,9 +160,15 @@ export async function POST(request: NextRequest) {
     // path. `refundCharge` is captured from the dynamic import so the catch can
     // call the inverse of deductCreditsAndTrackUsage.
     let charged = false;
+    // Trial full plan: what the deduct actually took, handed back to the
+    // refund so an uncharged trial report is never refunded a credit.
+    let chargeResult: ReportCharge = { charged: true };
     let reportPersisted = false;
     let refundCharge:
-      | ((creatorUserId: string) => Promise<{ refunded: boolean }>)
+      | ((
+          creatorUserId: string,
+          charge?: ReportCharge,
+        ) => Promise<{ refunded: boolean }>)
       | null = null;
 
     try {
@@ -277,9 +285,11 @@ export async function POST(request: NextRequest) {
       // being charged a credit. Never falls through to the platform
       // ANTHROPIC_API_KEY; the resolved key is passed into generateDetailedReport.
       let anthropicApiKey: string;
+      let aiKeySource: WorkspaceAiKeySource;
       try {
-        anthropicApiKey = (await resolveWorkspaceAiKey(userId, "ANTHROPIC"))
-          .apiKey;
+        const resolved = await resolveWorkspaceAiKey(userId, "ANTHROPIC");
+        anthropicApiKey = resolved.apiKey;
+        aiKeySource = resolved.source;
       } catch (error) {
         if (error instanceof NoWorkspaceKeyError) {
           return apiError(request, {
@@ -296,7 +306,9 @@ export async function POST(request: NextRequest) {
       // transaction. Mark `charged` so a post-deduct, pre-create failure can be
       // compensated with a refund in the create-stage catch.
       try {
-        await deductCreditsAndTrackUsage(userId);
+        chargeResult = await deductCreditsAndTrackUsage(userId, undefined, {
+          aiKeySource,
+        });
         charged = true;
       } catch (creditError) {
         if (
@@ -481,7 +493,7 @@ export async function POST(request: NextRequest) {
       // refund on a charge that did produce a report.
       if (charged && !reportPersisted && refundCharge) {
         try {
-          const { refunded } = await refundCharge(userId);
+          const { refunded } = await refundCharge(userId, chargeResult);
           if (!refunded) {
             console.error(
               `[reports] credit/usage refund incomplete after failed report creation for user ${userId}`,

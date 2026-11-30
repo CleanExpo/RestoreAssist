@@ -155,7 +155,7 @@ vi.mock("@/lib/bulk-operations", () => ({
   rateLimit: vi.fn(() => ({ allowed: true })),
   validateReportIds: vi.fn(async (ids: string[]) => ids),
   validateBatchSize: vi.fn(() => ({ valid: true })),
-  deductBulkCredits: vi.fn(async () => ({ success: true, creditsRemaining: 4 })),
+  deductBulkCredits: vi.fn(async () => ({ success: true, creditsRemaining: 4, charged: 1 })),
   refundBulkCredits: vi.fn(async () => undefined),
   formatBulkResponse: vi.fn(),
   getUnauthorizedReportIds: vi.fn(async () => []),

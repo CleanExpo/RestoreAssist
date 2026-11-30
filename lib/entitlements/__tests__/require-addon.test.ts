@@ -22,6 +22,13 @@ vi.mock("@/lib/prisma", () => ({
     // owner OWNS (no membership fallback).
     workspace: {
       findFirst: vi.fn(),
+      // Trial full plan (founder ruling 30/11/2026): with no active row the gate
+      // also reads the workspace owner's plan. A paid (non-trial) owner keeps
+      // these tests on the rows alone.
+      findUnique: vi.fn(async () => ({
+        status: "READY",
+        owner: { subscriptionStatus: "ACTIVE", trialEndsAt: null },
+      })),
     },
   },
 }));

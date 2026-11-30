@@ -50,6 +50,8 @@ export interface SeatUse {
   free?: number;
   /** Technician members plus live technician invites. */
   used: number;
+  /** On a current trial every technician fits (lib/billing/trial-full-plan.ts). */
+  unlimited?: boolean;
 }
 
 /**
@@ -58,7 +60,10 @@ export interface SeatUse {
  * seats held (a trial seat that ended, or technicians from before seats were
  * enforced); then the line says how many seats are needed, never "1 of 0".
  */
-export function seatUseLine({ purchased, free = 0, used }: SeatUse): string {
+export function seatUseLine({ purchased, free = 0, used, unlimited }: SeatUse): string {
+  if (unlimited) {
+    return `${used} technician${used === 1 ? "" : "s"}, unlimited seats free during your trial`;
+  }
   const held = purchased + free;
   const needed = used - held;
   if (held === 0 && needed > 0) {
