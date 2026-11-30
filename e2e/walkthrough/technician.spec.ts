@@ -34,6 +34,7 @@ import {
   readState,
   setOffline,
   step,
+  walkthroughEmail,
   watch,
   writeState,
   type StepResult,
@@ -298,7 +299,7 @@ test("technician journey: invite to report on a phone (T1-T14)", async ({ page, 
       }
     } else {
       tech.fallback = true;
-      const email = `wt-tech-${run}@test.local`;
+      const email = walkthroughEmail(`wt-tech-${run}`);
       const h = await helperSignIn(page, context, base, email);
       notes.push(`FALLBACK: technician seeded via /api/test/sign-in-as {role:USER} as ${email} (${h.status}${h.note ? ` ${h.note}` : ""}); it has its own stub organisation, NOT the owner's`);
       await open(page, "/dashboard/field");
@@ -327,6 +328,12 @@ test("technician journey: invite to report on a phone (T1-T14)", async ({ page, 
       note: `${note}. Likely causes: (1) no Cloudinary credentials in the local stack (acceptance uploads the headshot first, app/api/invites/[token]/route.ts); (2) the invite was already used or expired; (3) the session cookie was not accepted by the browser`,
     };
   });
+
+  // The first-visit product tour is a modal dialog. While it is open the page behind it is hidden
+  // from role queries, so T3, T5 and T12 failed on it, not on the app. Tom dismisses it once, as a
+  // user would, through the endpoint its "Skip tour" button calls (components/onboarding/ProductTour.tsx).
+  const tourDismissed = await api(page, "POST", "/api/user/product-tour", { action: "dismiss" });
+  if (!tourDismissed.ok) console.warn(`product tour not dismissed: ${brief(tourDismissed)}; tour-covered steps may fail`);
 
   await step(page, "T2", "Sees the field menu", async () => {
     const status = await open(page, "/dashboard");
@@ -365,7 +372,7 @@ test("technician journey: invite to report on a phone (T1-T14)", async ({ page, 
       open(page, "/dashboard/field"),
     ]);
     const heading = await page
-      .getByRole("heading", { name: "Field Dashboard" })
+      .getByRole("heading", { name: "Field Mode" })
       .waitFor({ timeout: 15_000 })
       .then(() => true)
       .catch(() => false);
@@ -536,7 +543,8 @@ test("technician journey: invite to report on a phone (T1-T14)", async ({ page, 
       { "x-client-updated-at": String(Date.now()) },
     );
     const estimate = await api(page, "GET", jobApi("/sketches/estimate"));
-    const areas = ((estimate.body as { lineItems?: Array<{ areaM2?: number }> } | null)?.lineItems ?? []).filter((li) => typeof li.areaM2 === "number");
+    const estBody = estimate.body as { estimate?: { lineItems?: Array<{ areaM2?: number }> } } | null;
+    const areas = (estBody?.estimate?.lineItems ?? []).filter((li) => typeof li.areaM2 === "number");
     const affected = await api(page, "POST", jobApi("/affected-areas"), {
       roomZoneId: "Bathroom",
       affectedAreaSqm: 9,

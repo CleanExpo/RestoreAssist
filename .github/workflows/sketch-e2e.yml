@@ -283,6 +283,18 @@ jobs:
           e2e/billing/webhook-race.spec.ts
           --project=chromium --reporter=line
 
+      # Section test programme (docs/testing/SECTION-TEST-MATRIX.md): every section's systems
+      # check (signed out, other tenant, security headers), the add-on and plan packages
+      # check, and the staff-without-billing walkthrough.
+      - name: Run section programme E2E
+        if: ${{ !cancelled() }}
+        run: >-
+          npx --no-install playwright test -c config/playwright.config.ts
+          e2e/programme/section-systems.spec.ts
+          e2e/programme/addon-packages.spec.ts
+          e2e/programme/staff-no-billing.spec.ts
+          --project=chromium --reporter=line
+
       # The 36 specs below were every remaining spec declared unrun because "no pipeline
       # boots the app with a seeded database and an authenticated session". That statement
       # was true when it was written and stopped being true when the billing step above
