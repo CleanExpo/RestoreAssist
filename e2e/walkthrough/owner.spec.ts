@@ -9,9 +9,8 @@
  * client journeys what they need through state.json (see recorder.ts).
  *
  * What this spec is written around (each checked in the source, 19/09/2026):
- * - Local production build on plain http: lib/auth.ts names the session cookie
- *   `__Secure-next-auth.session-token`, but proxy.ts getToken() reads
- *   `next-auth.session-token` because NEXTAUTH_URL is not https. See setSessionCookies().
+ * - Sessions: the server picks the session cookie name (lib/auth/session-cookie.ts,
+ *   RA-8755), and this spec stores the helper's JWT under the name the server set.
  * - No Stripe keys: every checkout route stops at the Stripe call. Purchases are SIMULATED
  *   (a correctly signed webhook, only when STRIPE_WEBHOOK_SECRET is exported) or BYPASS (the
  *   entitlement is written to the LOCAL database the way scripts/seed-full-access-account.ts
@@ -50,8 +49,8 @@ const TITLES: Record<string, string> = Object.fromEntries(
 const BASE = BASE_URL;
 const HOST = new URL(BASE).hostname;
 const RUN = `${Date.now().toString(36)}${randomBytes(2).toString("hex")}`;
-const SECURE_COOKIE = "__Secure-next-auth.session-token";
-const PLAIN_COOKIE = "next-auth.session-token";
+// The development or production session cookie, whichever the server set.
+const SESSION_COOKIE = /^(?:__Secure-)?next-auth\.session-token$/;
 // Tenant B: seeded by .github/workflows/sketch-e2e.yml through scripts/seed-e2e-user.ts (role USER).
 const TENANT_B_EMAIL = "e2e-tenant-b@restoreassist.app";
 // AddonSku -> Stripe subscription metadata.type (lib/billing/*-addon.ts, addon-registry.ts).
@@ -102,7 +101,7 @@ function errText(j: Json): string {
 
 // ---------------------------------------------------------------- sessions
 /** Mint a session JWT through the test helper, from a cookie-less context (the helper is not setup-gate exempt). */
-async function helperJwt(email: string, role: Role, setupDone: boolean): Promise<{ jwt?: string; status: number; note: string }> {
+async function helperJwt(email: string, role: Role, setupDone: boolean): Promise<{ name?: string; jwt?: string; status: number; note: string }> {
   const api = recordedApi(await pwRequest.newContext({ baseURL: BASE }));
   try {
     const res = await api.post("/api/test/sign-in-as", {
@@ -110,9 +109,10 @@ async function helperJwt(email: string, role: Role, setupDone: boolean): Promise
       failOnStatusCode: false,
       timeout: 20_000,
     });
-    const m = (res.headers()["set-cookie"] ?? "").match(/next-auth\.session-token=([^;\s]+)/);
+    const m = (res.headers()["set-cookie"] ?? "").match(/((?:__Secure-)?next-auth\.session-token)=([^;\s]+)/);
     return {
-      jwt: res.ok() && m ? m[1] : undefined,
+      name: res.ok() && m ? m[1] : undefined,
+      jwt: res.ok() && m ? m[2] : undefined,
       status: res.status(),
       note: res.ok() ? "" : clip(await res.text().catch(() => ""), 160),
     };
@@ -121,24 +121,15 @@ async function helperJwt(email: string, role: Role, setupDone: boolean): Promise
   }
 }
 
-/**
- * Local-http harness workaround, not product behaviour: store the one session JWT under BOTH
- * cookie names, because proxy.ts (middleware) reads `next-auth.session-token` on http while
- * NextAuth and getServerSession use `__Secure-next-auth.session-token` in a production build.
- */
-async function setSessionCookies(ctx: BrowserContext, jwt: string): Promise<string[]> {
-  const problems: string[] = [];
-  for (const [name, secure] of [
-    [PLAIN_COOKIE, false],
-    [SECURE_COOKIE, true],
-  ] as const) {
-    try {
-      await ctx.addCookies([{ name, value: jwt, domain: HOST, path: "/", httpOnly: true, secure, sameSite: "Lax" }]);
-    } catch (e) {
-      problems.push(`${name}: ${clip((e as Error).message, 100)}`);
-    }
+/** Store the helper's session JWT under the cookie name the server set (a `__Secure-` name needs Secure). */
+async function setSessionCookie(ctx: BrowserContext, name: string, jwt: string): Promise<string[]> {
+  try {
+    const secure = name.startsWith("__Secure-");
+    await ctx.addCookies([{ name, value: jwt, domain: HOST, path: "/", httpOnly: true, secure, sameSite: "Lax" }]);
+    return [];
+  } catch (e) {
+    return [`${name}: ${clip((e as Error).message, 100)}`];
   }
-  return problems;
 }
 
 /** Who getServerSession says is signed in (the API side, not the middleware side). */
@@ -149,8 +140,8 @@ async function sessionEmail(page: Page): Promise<string> {
 
 async function signInAs(page: Page, email: string, role: Role, setupDone: boolean): Promise<{ ok: boolean; note: string }> {
   const h = await helperJwt(email, role, setupDone);
-  if (!h.jwt) return { ok: false, note: `sign-in-as ${h.status} ${h.note}` };
-  const problems = await setSessionCookies(page.context(), h.jwt);
+  if (!h.jwt || !h.name) return { ok: false, note: `sign-in-as ${h.status} ${h.note}` };
+  const problems = await setSessionCookie(page.context(), h.name, h.jwt);
   const who = await sessionEmail(page);
   return {
     ok: who === email.toLowerCase(),
@@ -158,11 +149,10 @@ async function signInAs(page: Page, email: string, role: Role, setupDone: boolea
   };
 }
 
-/** Re-use the browser's own NextAuth cookie when it has one; returns the email the server then sees. */
+/** When the browser holds its own NextAuth cookie, the email the server sees for it; else "". */
 async function mirrorRealCookie(page: Page): Promise<string> {
-  const real = (await page.context().cookies()).find((c) => c.name === SECURE_COOKIE);
+  const real = (await page.context().cookies()).find((c) => SESSION_COOKIE.test(c.name));
   if (!real) return "";
-  await setSessionCookies(page.context(), real.value);
   return sessionEmail(page);
 }
 
@@ -1083,11 +1073,11 @@ test("owner journey: sign up, set up, buy, invite, add a job, load every page, s
     const canaryClient = `${canary} Client`;
     const bj = await helperJwt(TENANT_B_EMAIL, b.role as Role, true);
     let planted = `tenant B sign-in ${bj.status}`;
-    if (bj.jwt) {
+    if (bj.jwt && bj.name) {
       const api = recordedApi(
         await pwRequest.newContext({
           baseURL: BASE,
-          extraHTTPHeaders: { cookie: `${SECURE_COOKIE}=${bj.jwt}; ${PLAIN_COOKIE}=${bj.jwt}`, origin: BASE },
+          extraHTTPHeaders: { cookie: `${bj.name}=${bj.jwt}`, origin: BASE },
         }),
       );
       try {

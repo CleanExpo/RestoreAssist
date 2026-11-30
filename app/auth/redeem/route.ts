@@ -29,11 +29,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
+import { sessionCookieName, sessionCookieSecure } from "@/lib/auth/session-cookie";
 
-const SESSION_COOKIE_NAME =
-  process.env.NODE_ENV === "production"
-    ? "__Secure-next-auth.session-token"
-    : "next-auth.session-token";
+const SESSION_COOKIE_NAME = sessionCookieName();
 
 // Match NextAuth's session.maxAge (lib/auth.ts:291). Keeping these in
 // sync is important: if NextAuth's cookie maxAge differs from this one,
@@ -119,7 +117,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     name: SESSION_COOKIE_NAME,
     value: row.encodedJwt,
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: sessionCookieSecure(),
     sameSite: "lax",
     path: "/",
     maxAge: COOKIE_MAX_AGE_SECONDS,

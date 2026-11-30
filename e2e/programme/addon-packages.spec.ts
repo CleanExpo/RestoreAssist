@@ -24,6 +24,7 @@
  */
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { sessionCookieHeaderFromSetCookie } from "../helpers/session-cookie";
 import { Client } from "pg";
 
 test.describe.configure({ mode: "serial" });
@@ -57,10 +58,9 @@ async function sql<T = Record<string, unknown>>(text: string, params: unknown[] 
 async function signIn(request: APIRequestContext, role: "ADMIN" | "USER", email: string) {
   const res = await request.post("/api/test/sign-in-as", { data: { role, email }, failOnStatusCode: false });
   expect(res.status(), `sign-in-as ${email}: ${await res.text()}`).toBe(200);
-  const token = (res.headers()["set-cookie"] || "").match(/next-auth\.session-token=([^;]+)/)?.[1];
-  expect(token, "session cookie").toBeTruthy();
-  // Both names: see e2e/programme/staff-no-billing.spec.ts mirrorSessionCookie.
-  return `__Secure-next-auth.session-token=${token}; next-auth.session-token=${token}`;
+  const cookie = sessionCookieHeaderFromSetCookie(res.headers()["set-cookie"]);
+  expect(cookie, "session cookie").toBeTruthy();
+  return cookie as string;
 }
 
 async function setAddon(workspaceId: string, sku: string, active: boolean) {
@@ -136,9 +136,9 @@ for (const g of GATED) {
 async function withPlanClaims(request: APIRequestContext, cookie: string) {
   const res = await request.get("/api/auth/session", { headers: { cookie }, failOnStatusCode: false });
   expect(res.status()).toBe(200);
-  const token = (res.headers()["set-cookie"] || "").match(/next-auth.session-token=([^;]+)/)?.[1];
-  expect(token, "the session read re-issued the cookie with the plan claims").toBeTruthy();
-  return `__Secure-next-auth.session-token=${token}; next-auth.session-token=${token}`;
+  const refreshed = sessionCookieHeaderFromSetCookie(res.headers()["set-cookie"]);
+  expect(refreshed, "the session read re-issued the cookie with the plan claims").toBeTruthy();
+  return refreshed as string;
 }
 
 const PLANS = [

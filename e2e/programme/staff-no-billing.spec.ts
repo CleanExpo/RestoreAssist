@@ -31,19 +31,6 @@ type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 let inviteToken = "";
 let miaState: StorageState | null = null;
 
-// lib/auth.ts names the session cookie `__Secure-next-auth.session-token` in a production
-// build, while proxy.ts getToken() reads `next-auth.session-token` when NEXTAUTH_URL is plain
-// http. On a local production build the browser therefore holds a cookie the proxy cannot
-// see. Mirror it under the plain name; under `next dev` (CI) only the plain name exists and
-// this does nothing.
-async function mirrorSessionCookie(context: BrowserContext, baseURL: string) {
-  const cookies = await context.cookies(baseURL);
-  const secure = cookies.find((c) => c.name === "__Secure-next-auth.session-token");
-  if (secure && !cookies.some((c) => c.name === "next-auth.session-token")) {
-    await context.addCookies([{ ...secure, name: "next-auth.session-token", secure: false }]);
-  }
-}
-
 async function post(page: Page, baseURL: string, url: string, data: unknown): Promise<APIResponse> {
   return page.request.post(url, { data, headers: { origin: new URL(baseURL).origin, "idempotency-key": randomUUID() }, failOnStatusCode: false });
 }
@@ -52,7 +39,6 @@ test("S0 owner invites Mia as office manager through the team-invite API", async
   test.skip(process.env.ALLOW_TEST_HELPERS !== "true", "Set ALLOW_TEST_HELPERS=true for the owner sign-in helper");
   const signIn = await post(page, baseURL!, "/api/test/sign-in-as", { role: "ADMIN", email: OWNER_EMAIL });
   expect(signIn.status(), await signIn.text()).toBe(200);
-  await mirrorSessionCookie(page.context(), baseURL!);
 
   const invite = await post(page, baseURL!, "/api/team/invites", { email: MIA_EMAIL, role: "MANAGER" });
   const inviteBody = (await invite.json().catch(() => ({}))) as { partial?: boolean; invite?: { email?: string } };
@@ -87,7 +73,6 @@ test.describe("as Mia, office manager", () => {
     await page.getByLabel(/chain-of-custody/).check();
     await page.getByRole("button", { name: /^Join / }).click();
     await page.waitForURL((u) => !u.pathname.startsWith("/invite/"), { timeout: 30_000 });
-    await mirrorSessionCookie(page.context(), baseURL!);
     const me = await page.request.get("/api/auth/session");
     const session = (await me.json()) as { user?: { email?: string; role?: string } };
     expect(session.user?.email, "Mia is signed in as herself").toBe(MIA_EMAIL);
@@ -152,7 +137,6 @@ test("control: the owner's own add-on checkout is not given the staff refusal", 
   test.skip(process.env.ALLOW_TEST_HELPERS !== "true", "Set ALLOW_TEST_HELPERS=true for the owner sign-in helper");
   const signIn = await post(page, baseURL!, "/api/test/sign-in-as", { role: "ADMIN", email: OWNER_EMAIL });
   expect(signIn.status()).toBe(200);
-  await mirrorSessionCookie(page.context(), baseURL!);
   const addon = await post(page, baseURL!, "/api/addons/checkout", { addonKey: "BOOKKEEPING" });
   // No live Stripe here, so the owner's call may stop later (Stripe or validation), but
   // never at the staff refusal.

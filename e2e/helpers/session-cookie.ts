@@ -24,8 +24,28 @@ export async function applySessionCookieFromResponse(
       value: cookiePair.slice(separatorIndex + 1),
       url: url.origin,
       httpOnly: true,
-      secure: url.protocol === "https:",
+      // Copy the server's own Secure attribute. A production build names the
+      // cookie `__Secure-...` and sets Secure even on http://localhost
+      // (lib/auth/session-cookie.ts); the browser refuses that name without it.
+      secure: url.protocol === "https:" || hasSecureAttribute(setCookie),
       sameSite: "Lax",
     },
   ]);
+}
+
+function hasSecureAttribute(setCookie: string): boolean {
+  return setCookie
+    .split(";")
+    .slice(1)
+    .some((attribute) => attribute.trim().toLowerCase() === "secure");
+}
+
+/**
+ * `name=value` for a request Cookie header, taken from a sign-in response's
+ * Set-Cookie. The server picks the name (development or production build), so
+ * the spec never has to guess it.
+ */
+export function sessionCookieHeaderFromSetCookie(setCookie: string | undefined): string | undefined {
+  const match = (setCookie ?? "").match(/((?:__Secure-)?next-auth\.session-token)=([^;\s]+)/);
+  return match ? `${match[1]}=${match[2]}` : undefined;
 }
