@@ -170,6 +170,28 @@ export async function tellHolderPaymentFailed(
 }
 
 /**
+ * RA-8711: the one report for "a subscription ended, and this account was not
+ * told because it is not proven to hold it". Used here, and by the Stripe
+ * webhook when the RA-8707 holder rule refuses the downgrade, so the two
+ * paths cannot drift apart.
+ */
+export function reportEndedNoticeWithheld(
+  subscription: Stripe.Subscription,
+  userId: string,
+): void {
+  reportError(
+    new Error(
+      "Subscription ended notice not sent: the account is not proven to hold this subscription",
+    ),
+    {
+      stage: "subscription-notice:ended",
+      subscriptionId: subscription.id,
+      userId,
+    },
+  );
+}
+
+/**
  * A base subscription ended: one email and one notice per subscription. Call
  * it after the downgrade write; the date told is the one read back from there.
  */
@@ -187,12 +209,7 @@ export async function tellHolderSubscriptionEnded(
     if (!holder || holder.lifetimeAccess) return;
 
     if (!isProvenHolder(holder, subscription.id, subscription.metadata)) {
-      reportError(
-        new Error(
-          "Subscription ended notice not sent: the account is not proven to hold this subscription",
-        ),
-        { stage, ...context },
-      );
+      reportEndedNoticeWithheld(subscription, userId);
       return;
     }
     if (!holder.subscriptionEndsAt) {

@@ -1,0 +1,411 @@
+/**
+ * RA-8707 - a Stripe event about subscription X may only cancel a user who
+ * holds X now (or who has no subscription id on file).
+ *
+ * One rule, three callers: the deleted-subscription handler, the refund
+ * handler and the reconcile cron. Each is driven here against an in-memory
+ * user table, with no database, so the file runs in a normal unit run.
+ *
+ * The fake table honours `select`: a caller that forgets to read
+ * `subscriptionId` gets `undefined`, exactly as it would from Prisma.
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+type Row = {
+  id: string;
+  email: string;
+  stripeCustomerId: string | null;
+  subscriptionId: string | null;
+  subscriptionStatus: string;
+  subscriptionEndsAt: Date | null;
+};
+type Where = Record<string, unknown>;
+
+const store = vi.hoisted(() => ({
+  rows: [] as Row[],
+  events: [] as Array<{ userId: string; stripeEventId: string | null }>,
+  beforeEventRecorded: null as null | (() => void),
+  beforeUserWrite: null as null | (() => void),
+}));
+
+const fake = vi.hoisted(() => {
+  const asRecord = (row: Row) => row as unknown as Record<string, unknown>;
+  const matches = (row: Row, where: Where): boolean =>
+    Object.entries(where).every(([key, value]) =>
+      key === "AND"
+        ? (value as Where[]).every((part) => matches(row, part))
+        : asRecord(row)[key] === value,
+    );
+  const pick = (row: Row, select?: Record<string, boolean>) => {
+    if (!select) return { ...row };
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(select)) {
+      if (select[key]) out[key] = asRecord(row)[key];
+    }
+    return out;
+  };
+  const find = async (args: {
+    where: Where;
+    select?: Record<string, boolean>;
+  }) => {
+    const hit = store.rows.find((row) => matches(row, args.where));
+    return hit ? pick(hit, args.select) : null;
+  };
+  return { matches, pick, find };
+});
+
+vi.mock("@/lib/prisma", () => ({
+  prisma: {
+    user: {
+      findFirst: vi.fn(fake.find),
+      findUnique: vi.fn(fake.find),
+      findMany: vi.fn(async (args: { where: Where }) => {
+        // The cron's seat check asks by stripeCustomerId; nothing to report.
+        if ("stripeCustomerId" in args.where) return [];
+        return store.rows
+          .filter(
+            (row) =>
+              row.subscriptionStatus === "ACTIVE" &&
+              row.subscriptionId !== null,
+          )
+          .map((row) => ({ id: row.id, subscriptionId: row.subscriptionId }));
+      }),
+      count: vi.fn().mockResolvedValue(0),
+      update: vi.fn(async (args: { where: Where; data: Partial<Row> }) => {
+        store.beforeUserWrite?.();
+        const row = store.rows.find((r) => fake.matches(r, args.where));
+        if (!row) {
+          // Prisma's "record to update not found".
+          throw Object.assign(new Error("No record was found for an update."), {
+            code: "P2025",
+          });
+        }
+        Object.assign(row, args.data);
+        return { ...row };
+      }),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
+    featureEntitlement: { findMany: vi.fn().mockResolvedValue([]) },
+    stripeWebhookEvent: {
+      create: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
+  },
+}));
+
+const stripeMock = vi.hoisted(() => ({
+  webhooks: { constructEvent: vi.fn() },
+  customers: { retrieve: vi.fn() },
+  invoices: { retrieve: vi.fn() },
+  invoicePayments: { list: vi.fn() },
+  subscriptions: { retrieve: vi.fn(), list: vi.fn() },
+}));
+vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
+
+vi.mock("@/lib/billing/subscription-event", () => ({
+  recordSubscriptionEvent: vi.fn(
+    async (input: { userId: string; stripeEventId: string | null }) => {
+      store.beforeEventRecorded?.();
+      store.events.push({
+        userId: input.userId,
+        stripeEventId: input.stripeEventId,
+      });
+      return { kind: "recorded", id: "se_1" };
+    },
+  ),
+}));
+vi.mock("next/headers", () => ({
+  headers: vi.fn().mockResolvedValue(new Map([["stripe-signature", "sig"]])),
+}));
+
+import {
+  downgradeUserToCanceled,
+  handleChargeRefunded,
+  handleSubscriptionDeleted,
+  holdsSubscriptionNow,
+} from "../route";
+import { reconcileStripe } from "@/lib/cron/reconcile-stripe";
+
+const OWNER_EMAIL = "owner@example.com";
+
+function seedUser(overrides: Partial<Row> = {}): Row {
+  const row: Row = {
+    id: "user_1",
+    email: OWNER_EMAIL,
+    stripeCustomerId: "cus_1",
+    subscriptionId: "sub_B",
+    subscriptionStatus: "ACTIVE",
+    subscriptionEndsAt: null,
+    ...overrides,
+  };
+  store.rows = [row];
+  return row;
+}
+
+const deletedEvent = (subscriptionId: string) =>
+  ({
+    id: `evt_${subscriptionId}`,
+    type: "customer.subscription.deleted",
+    data: {
+      object: { id: subscriptionId, customer: "cus_1", status: "canceled" },
+    },
+  }) as never;
+
+/** A fully refunded charge whose invoice belongs to `subscriptionId`. */
+function refundEvent(subscriptionId: string) {
+  stripeMock.invoicePayments.list.mockResolvedValue({
+    data: [{ invoice: "in_1" }],
+  });
+  stripeMock.invoices.retrieve.mockResolvedValue({
+    id: "in_1",
+    parent: { subscription_details: { subscription: subscriptionId } },
+  });
+  return {
+    id: `evt_refund_${subscriptionId}`,
+    type: "charge.refunded",
+    data: {
+      object: {
+        id: "ch_1",
+        refunded: true,
+        customer: "cus_1",
+        payment_intent: "pi_1",
+      },
+    },
+  } as never;
+}
+
+/** Everything written to the console, as one searchable string. */
+function logged(...spies: Array<ReturnType<typeof vi.spyOn>>): string {
+  return spies
+    .flatMap((spy) => spy.mock.calls)
+    .map((call) => JSON.stringify(call))
+    .join("\n");
+}
+
+let warn: ReturnType<typeof vi.spyOn>;
+let log: ReturnType<typeof vi.spyOn>;
+let error: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  store.rows = [];
+  store.events = [];
+  store.beforeEventRecorded = null;
+  store.beforeUserWrite = null;
+  stripeMock.customers.retrieve.mockResolvedValue({
+    id: "cus_1",
+    deleted: false,
+    email: OWNER_EMAIL,
+  });
+  stripeMock.subscriptions.list.mockResolvedValue({ data: [] });
+  warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  log = vi.spyOn(console, "log").mockImplementation(() => {});
+  error = vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  warn.mockRestore();
+  log.mockRestore();
+  error.mockRestore();
+});
+
+describe("holdsSubscriptionNow (the one rule)", () => {
+  it("is true only for the same id or for no id on file", () => {
+    expect(holdsSubscriptionNow("sub_A", "sub_A")).toBe(true);
+    expect(holdsSubscriptionNow(null, "sub_A")).toBe(true);
+    expect(holdsSubscriptionNow(undefined, "sub_A")).toBe(true);
+    expect(holdsSubscriptionNow("", "sub_A")).toBe(true);
+    expect(holdsSubscriptionNow("sub_B", "sub_A")).toBe(false);
+  });
+});
+
+describe("downgradeUserToCanceled", () => {
+  it("cancels a user who holds the subscription the event is about", async () => {
+    const row = seedUser({ subscriptionId: "sub_A" });
+    const outcome = await downgradeUserToCanceled("user_1", "sub_A");
+    expect(outcome).toEqual({ applied: true });
+    expect(row.subscriptionStatus).toBe("CANCELED");
+    expect(row.subscriptionEndsAt).toBeInstanceOf(Date);
+  });
+
+  it("refuses a user who holds a different subscription, and logs both ids", async () => {
+    const row = seedUser({ subscriptionId: "sub_B" });
+    const outcome = await downgradeUserToCanceled("user_1", "sub_A");
+    expect(outcome).toEqual({
+      applied: false,
+      reason: "holds-another-subscription",
+      currentSubscriptionId: "sub_B",
+    });
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    expect(row.subscriptionEndsAt).toBeNull();
+    expect(row.subscriptionId).toBe("sub_B");
+    const text = logged(warn);
+    expect(text).toContain("sub_A");
+    expect(text).toContain("sub_B");
+  });
+
+  it("refuses, without throwing, when the user does not exist", async () => {
+    const outcome = await downgradeUserToCanceled("user_missing", "sub_A");
+    expect(outcome).toMatchObject({ applied: false, reason: "user-not-found" });
+  });
+
+  it("refuses when the user moves to a new subscription between its own read and its write", async () => {
+    const row = seedUser({ subscriptionId: "sub_A" });
+    store.beforeUserWrite = () => {
+      row.subscriptionId = "sub_B";
+    };
+    const outcome = await downgradeUserToCanceled("user_1", "sub_A");
+    expect(outcome).toMatchObject({
+      applied: false,
+      reason: "changed-during-write",
+    });
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    expect(row.subscriptionEndsAt).toBeNull();
+  });
+
+  it("a user with no id on file who gains one between the read and the write is left alone", async () => {
+    const row = seedUser({ subscriptionId: null });
+    store.beforeUserWrite = () => {
+      row.subscriptionId = "sub_B";
+    };
+    const outcome = await downgradeUserToCanceled("user_1", "sub_A");
+    expect(outcome.applied).toBe(false);
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+  });
+
+  it("does not swallow any other database error", async () => {
+    seedUser({ subscriptionId: "sub_A" });
+    store.beforeUserWrite = () => {
+      throw Object.assign(new Error("connection lost"), { code: "P1001" });
+    };
+    await expect(downgradeUserToCanceled("user_1", "sub_A")).rejects.toThrow(
+      "connection lost",
+    );
+  });
+});
+
+describe("customer.subscription.deleted", () => {
+  it("control: deleting the subscription the user holds cancels them", async () => {
+    const row = seedUser({ subscriptionId: "sub_B" });
+    await handleSubscriptionDeleted(deletedEvent("sub_B"));
+    expect(row.subscriptionStatus).toBe("CANCELED");
+    expect(row.subscriptionEndsAt).toBeInstanceOf(Date);
+    expect(store.events).toHaveLength(1);
+  });
+
+  it("deleting OLD sub_A leaves a user who holds sub_B untouched", async () => {
+    const row = seedUser({ subscriptionId: "sub_B" });
+    await handleSubscriptionDeleted(deletedEvent("sub_A"));
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    expect(row.subscriptionEndsAt).toBeNull();
+    expect(row.subscriptionId).toBe("sub_B");
+  });
+
+  it("writes no CANCELED history row for the refused event, and logs both ids", async () => {
+    seedUser({ subscriptionId: "sub_B" });
+    await handleSubscriptionDeleted(deletedEvent("sub_A"));
+    expect(store.events).toHaveLength(0);
+    const text = logged(warn);
+    expect(text).toContain("sub_A");
+    expect(text).toContain("sub_B");
+    expect(text).toContain("evt_sub_A");
+  });
+
+  it("RA-6939 stays covered: a user with no subscription id on file is cancelled through the email fallback", async () => {
+    const row = seedUser({ subscriptionId: null });
+    await handleSubscriptionDeleted(deletedEvent("sub_A"));
+    expect(row.subscriptionStatus).toBe("CANCELED");
+    expect(store.events).toHaveLength(1);
+  });
+
+  it("control: an old subscription whose customer email matches nobody changes nothing", async () => {
+    const row = seedUser({ email: "someone-else@example.com" });
+    await handleSubscriptionDeleted(deletedEvent("sub_A"));
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    expect(store.events).toHaveLength(0);
+  });
+
+  it("does not cancel when the user moves to a new subscription between the lookup and the write", async () => {
+    const row = seedUser({ subscriptionId: "sub_A" });
+    store.beforeEventRecorded = () => {
+      row.subscriptionId = "sub_B";
+    };
+    await handleSubscriptionDeleted(deletedEvent("sub_A"));
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    expect(row.subscriptionEndsAt).toBeNull();
+  });
+});
+
+describe("charge.refunded goes through the same rule", () => {
+  it("a refund on a replaced subscription leaves the current one alone", async () => {
+    const row = seedUser({ subscriptionId: "sub_B" });
+    await handleChargeRefunded(refundEvent("sub_A"));
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    expect(row.subscriptionEndsAt).toBeNull();
+    const text = logged(warn, log);
+    expect(text).toContain("sub_A");
+    expect(text).toContain("sub_B");
+  });
+
+  it("control: a refund on the subscription the user holds cancels them", async () => {
+    const row = seedUser({ subscriptionId: "sub_B" });
+    await handleChargeRefunded(refundEvent("sub_B"));
+    expect(row.subscriptionStatus).toBe("CANCELED");
+  });
+
+  it("control: a refund for a user with no subscription id on file cancels them", async () => {
+    const row = seedUser({ subscriptionId: null });
+    await handleChargeRefunded(refundEvent("sub_A"));
+    expect(row.subscriptionStatus).toBe("CANCELED");
+  });
+});
+
+describe("reconcile cron goes through the same rule", () => {
+  it("control: a subscription Stripe reports canceled downgrades its holder", async () => {
+    const row = seedUser({ subscriptionId: "sub_A" });
+    stripeMock.subscriptions.retrieve.mockResolvedValue({
+      id: "sub_A",
+      status: "canceled",
+    });
+    const result = await reconcileStripe();
+    expect(row.subscriptionStatus).toBe("CANCELED");
+    expect(result.itemsProcessed).toBe(1);
+  });
+
+  it("does not downgrade a user who moved to a new subscription while Stripe was being asked", async () => {
+    const row = seedUser({ subscriptionId: "sub_A" });
+    stripeMock.subscriptions.retrieve.mockImplementation(async () => {
+      row.subscriptionId = "sub_B";
+      return { id: "sub_A", status: "canceled" };
+    });
+    const result = await reconcileStripe();
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    expect(row.subscriptionEndsAt).toBeNull();
+    expect(result.itemsProcessed).toBe(0);
+  });
+
+  it("applies the same rule when Stripe no longer knows the subscription", async () => {
+    const row = seedUser({ subscriptionId: "sub_A" });
+    stripeMock.subscriptions.retrieve.mockImplementation(async () => {
+      row.subscriptionId = "sub_B";
+      throw Object.assign(new Error("No such subscription"), {
+        code: "resource_missing",
+      });
+    });
+    const result = await reconcileStripe();
+    expect(row.subscriptionStatus).toBe("ACTIVE");
+    expect(result.itemsProcessed).toBe(0);
+  });
+
+  it("control: a subscription Stripe no longer knows downgrades its holder", async () => {
+    const row = seedUser({ subscriptionId: "sub_A" });
+    stripeMock.subscriptions.retrieve.mockRejectedValue(
+      Object.assign(new Error("No such subscription"), {
+        code: "resource_missing",
+      }),
+    );
+    const result = await reconcileStripe();
+    expect(row.subscriptionStatus).toBe("CANCELED");
+    expect(result.itemsProcessed).toBe(1);
+  });
+});

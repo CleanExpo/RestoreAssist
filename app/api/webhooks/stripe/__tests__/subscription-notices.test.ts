@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn(),
   reportError: vi.fn(),
   users: [] as any[],
+  // RA-8711: runs just before the conditional user write, so a test can
+  // change the row between the downgrade's read and its write.
+  beforeUserUpdate: null as null | (() => void),
   ledger: new Map<string, any>(),
   notifications: new Map<string, any>(),
   webhookEvents: new Map<string, any>(),
@@ -22,8 +25,14 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/prisma", () => {
   const unique = () => Object.assign(new Error("unique"), { code: "P2002" });
-  const matches = (row: any, where: any) =>
-    Object.entries(where).every(([k, v]) => row[k] === v);
+  // RA-8711: the RA-8707 downgrade writes with `AND: [{ subscriptionId }]`
+  // and expects P2025 when no row matches, so the mock answers both.
+  const matches = (row: any, where: any): boolean =>
+    Object.entries(where).every(([k, v]) =>
+      k === "AND"
+        ? (v as any[]).every((w) => matches(row, w))
+        : row[k] === v,
+    );
   const pick = (where: any) => mocks.users.filter((u) => matches(u, where));
   const table = (rows: Map<string, any>, key: string) => ({
     create: async ({ data }: any) => {
@@ -51,8 +60,12 @@ vi.mock("@/lib/prisma", () => {
           rows.forEach((r) => Object.assign(r, data));
           return { count: rows.length };
         },
-        update: async ({ where, data }: any) =>
-          Object.assign(pick(where)[0], data),
+        update: async ({ where, data }: any) => {
+          mocks.beforeUserUpdate?.();
+          const row = pick(where)[0];
+          if (!row) throw Object.assign(new Error("no row"), { code: "P2025" });
+          return Object.assign(row, data);
+        },
       },
       outboundEmailDelivery: table(mocks.ledger, "idempotencyKey"),
       notification: table(mocks.notifications, "id"),
@@ -377,6 +390,30 @@ describe("an ended subscription", () => {
     expect(mocks.notifications.size).toBe(0);
     expect(mocks.reportError).toHaveBeenCalledTimes(1);
   });
+
+  // RA-8711 (RA-8705 meets RA-8707): the notice follows the downgrade. When
+  // the holder rule refuses the downgrade, the account keeps its plan, so
+  // "your subscription has ended" must not be sent. An id cleared during the
+  // write passes the notice's own plan check, so only the refusal stops it.
+  it.each([["replaced", "sub_new"], ["cleared", null]])(
+    "sends nothing and reports it when the downgrade is refused because the plan was %s during the write",
+    async (_how, newId) => {
+    mocks.users[0].subscriptionEndsAt = NOW;
+    mocks.beforeUserUpdate = () => {
+      mocks.users[0].subscriptionId = newId;
+    };
+    try {
+      expect(await deliver(subscriptionEvent("deleted"))).toEqual(OK);
+    } finally {
+      mocks.beforeUserUpdate = null;
+    }
+    expect(mocks.users[0].subscriptionStatus).toBe("ACTIVE");
+    expect(mocks.users[0].subscriptionId).toBe(newId);
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.notifications.size).toBe(0);
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 /**
@@ -428,6 +465,18 @@ describe("who is told: every stored id against every named owner", () => {
       expect(mocks.send).toHaveBeenCalledTimes(want === "told" ? 1 : 0);
       expect(mocks.notifications.size).toBe(want === "told" ? 1 : 0);
       expect(mocks.reportError).toHaveBeenCalledTimes(want === "reported" ? 1 : 0);
+
+      // RA-8707: who is cancelled by a deleted subscription. The stored id
+      // decides; by email alone, only an account with no id on file that the
+      // subscription does not deny (RA-6939).
+      if (event === "ended") {
+        const cancelled =
+          stored === "own" || (stored === "none" && named !== "another");
+        expect(mocks.users[0].subscriptionStatus).toBe(
+          cancelled ? "CANCELED" : "ACTIVE",
+        );
+        expect(mocks.subscriptionEvents.size).toBe(cancelled ? 1 : 0);
+      }
     },
   );
 });
