@@ -26,6 +26,7 @@ description: >-
 | AU standards & copy | `standards-regulatory-au` | IICRC, regulatory registry, AU English, help copy |
 | Linear & waves program | `program-linear-delivery` | wave-0…6, tracker, PR scope, pilot runbooks |
 | Production (W6+) | `production-readiness-w6` | RLS roadmap, release gate, audit retention |
+| Client + pilot concierge (RA-8203) | `concierge-ra8203` | portal/dashboard concierge, pilot-help |
 
 ## Cross-cutting skills (still in `.claude/skills/`)
 

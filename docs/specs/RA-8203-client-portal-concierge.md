@@ -1,100 +1,57 @@
-# RA-8203 — Kalach DRC client portal concierge
+# RA-8203 — Kalach DRC concierge (client + contractor)
 
 **Linear:** [RA-8203](https://linear.app/unite-group/issue/RA-8203/kalach-drc-concierge-bot-in-product-assistant-so-clients-dont-need)  
-**Status:** QA-hardened & locally verified (not deployed)
+**Status:** Implementation complete · merge/deploy pending  
+**Pilot enablement:** see env table below + `OPENROUTER_API_KEY`
 
-## QA hardening (2026-11-30)
+## Surfaces delivered
 
-| Issue | Severity | Fix | Verified |
-|-------|----------|-----|----------|
-| Signed-in account context never reached API (`credentials` only, JWT in `localStorage`) | **Critical** | `portalFetch()` attaches Bearer token | Unit route test + client-session contract |
-| Client could inject fake assistant turns / corpus probes | **High** | `validateConciergeConversation()` | `validate-messages.test.ts`, route 400 test |
-| Unbounded help corpus when query vague | **Medium** | Page-context default topics + max 4 articles | `grounding.test.ts` |
-| Model could leak `/dashboard/*` or meta | **High** | `finalizeConciergeReply()` | `finalize-reply.test.ts` |
-| `brandName` prompt injection | **Medium** | `sanitizeConciergeBrandName()` | `sanitize-brand.test.ts` |
-| Invalid `helpArticleSlug` from client | **Low** | Resolve via `getClientHelpArticle()` only | Route test |
-| No concierge on signed-in `/portal` account home | **High** | `ClientPortalAccountLayout` mounts concierge | Manual / code review |
-| Poor error recovery, no retry, plain paths | **Medium** | Retry control, linkified `/portal/*`, footer Help/Recovery links | UX review |
-| ESLint RA-7784 on raw `process.env` | **Low** | `feature-flags.ts` via `readEnv()` | ESLint pass |  
-**Pilot enablement:** `CLIENT_CONCIERGE_ENABLED=true` + `NEXT_PUBLIC_CLIENT_CONCIERGE_ENABLED=true` + platform `OPENROUTER_API_KEY`
+| Audience | UI | API | Corpus |
+|----------|----|-----|--------|
+| **Homeowners / client portal** | `PortalConcierge` on `ClientPortalShell` + signed-in `/portal` | `POST /api/portal/concierge/chat` | `lib/portal/client-help` |
+| **Contractors (Kalach/DRC pilot)** | `ContractorConcierge` on `DashboardShell` (replaces `Chatbot` when flag on) | `POST /api/concierge/contractor/chat` | `lib/concierge/pilot-help` |
 
-## 1. Before / after
+Both are read-only, conversation-validated, reply-finalized, rate-limited, and org/client-scoped.
 
-| Area | Before | After |
-|------|--------|-------|
-| Client help | Static articles (`lib/portal/client-help.ts`) + UX shell | Same corpus, plus NL concierge grounded on that corpus only |
-| Contractor AI | `/api/assistant/chat`, dashboard `Chatbot`, BYOK | Unchanged; concierge does not call these |
-| Public Margot | `/api/margot/public-chat` | Unchanged |
-| Client portal UI | Help, job links, login, recovery | Floating **Help concierge** on all `ClientPortalShell` surfaces |
+## Contractor topics (RA-8203 ask)
 
-## 2. Customer-facing behaviour
+- Job submit / inspections / field capture  
+- Photos + moisture + N/A on dense screens  
+- Client portal links (no Zoom)  
+- Zoho CRM pilot (honest outbound scope)  
+- Integrations health, Xero/Ascora pointers  
+- Privacy / data residency (high level → support)  
+- Escalation → `/dashboard/support`
 
-- Discoverable **Help** launcher (bottom-right) on client portal pages when `NEXT_PUBLIC_CLIENT_CONCIERGE_ENABLED=true`.
-- Conversational UI with context-based suggested questions, loading/error states, and AU-plain copy.
-- Answers are **read-only guidance**; the system prompt forbids claiming completed actions.
-- Links stay on `/portal/*` paths from approved help.
-- Escalation copy points to recovery (`/portal/recovery`) or the customer’s restoration contractor.
+## Configuration
 
-## 3. Architecture
+| Variable | Surface |
+|----------|---------|
+| `CLIENT_CONCIERGE_ENABLED` + `NEXT_PUBLIC_CLIENT_CONCIERGE_ENABLED` | Client portal |
+| `CONTRACTOR_CONCIERGE_ENABLED` + `NEXT_PUBLIC_CONTRACTOR_CONCIERGE_ENABLED` | Dashboard pilot |
+| `OPENROUTER_API_KEY` | Platform model (both) |
 
-- **API:** `POST /api/portal/concierge/chat` — feature-flagged, rate-limited (20 / 15 min / IP, memory), platform OpenRouter via `createMargotModel()` (same pattern as public Margot).
-- **Grounding:** `buildConciergeHelpCorpus()` — `CLIENT_HELP_*` only; topic keyword retrieval; optional current article slug.
-- **Context:** `pageContext` from shell + optional JWT via `authenticateClientRequest` → `buildClientAccountContext()` (report counts, pending approvals — no PII).
-- **Prompt:** `buildConciergeSystemPrompt()` — anti-injection rules, no dashboard/Xero/subscription leakage.
+## Verification
 
-## 4. Security & tenancy
-
-- Route lives under `app/api/portal/` (public-token audit class — unauthenticated job-link users allowed; rate limit + no secrets in responses).
-- Signed-in clients only get **their** `clientId` aggregates; no cross-tenant queries.
-- No contractor workspace data, pricing, or inspections in corpus or DB reads.
-- Dark by default: 404 when `CLIENT_CONCIERGE_ENABLED` ≠ `true`.
-
-## 5. Database
-
-No schema migrations.
-
-## 6. Tests (executed)
-
-```text
-npm run test:unit -- --run lib/portal/concierge app/api/portal/concierge
-→ 3 files, 11 tests, all passed
+```bash
+npm run test:unit -- --run lib/portal/concierge lib/concierge app/api/portal/concierge app/api/concierge
+npm run type-check
+npm run build
 ```
 
-Coverage: corpus retrieval, page hints, account context scoping, route gating, system prompt boundaries, authenticated account summary.
+## QA hardening (summary)
 
-## 7. Build / type-check
+See earlier sections in git history for client-portal QA matrix. Contractor path reuses `validateConciergeConversation`, separate `finalizeContractorConciergeReply`, and `buildContractorOrgContext` (integration providers + open job count only).
 
-- Concierge files type-check clean after `ConciergeMessagePane` fix.
-- Full `npm run type-check` may still report pre-existing issues elsewhere (e.g. `app/dashboard/inspections/page.tsx`).
+## Not in scope (explicit)
 
-## 8. Configuration
+- Usage analytics events (recommend `portal.concierge.*` / `contractor.concierge.*` when analytics convention is fixed)  
+- Streaming responses  
+- Per-tenant custom corpora beyond org name in prompt  
 
-| Variable | Role |
-|----------|------|
-| `CLIENT_CONCIERGE_ENABLED` | Server gate (`true`) |
-| `NEXT_PUBLIC_CLIENT_CONCIERGE_ENABLED` | Client UI (`true`) |
-| `OPENROUTER_API_KEY` | Platform model (required for live replies) |
+## Production checklist
 
-Documented in `.env.example` and `lib/env.ts`.
-
-## 9. Analytics (not in v1)
-
-Usage, resolution rate, escalation rate, and AI cost metrics are **not** instrumented yet; recommend portal analytics event `portal.concierge.message` when product analytics conventions are confirmed.
-
-## 10. Limitations & follow-ups
-
-- No streaming responses (single `generateText` round-trip).
-- No per-org branding in system prompt (optional `brandName` hook exists but is not wired from org on job pages).
-- Invoice-only surfaces: add `conciergeContext="portal.invoice"` when invoice public viewer uses `ClientPortalShell`.
-- Kalach/DRC pilot: enable flags in staging; validate with SDA screenshots at 390/768/1440 when pilot is customer-visible.
-
-## 11. Changed files (summary)
-
-- `lib/portal/concierge/*` — types, grounding, prompt, account context, tests
-- `app/api/portal/concierge/chat/route.ts` + tests
-- `components/portal/PortalConcierge.tsx`, `ClientPortalShell.tsx`
-- Portal pages: login, recovery, help, job, learn, not-ready, link-expired
-- `.env.example`, `lib/env.ts`
-- This spec
-
-**Deployed:** No — requires explicit env enablement in target environment.
+1. Enable four flags + `OPENROUTER_API_KEY` in staging  
+2. Kalach pilot smoke: dashboard Concierge (Zoho question), client portal Help (expired link)  
+3. CI green on merge branch  
+4. Phil sign-off on Linear → **In review** → **Done** after staging
