@@ -189,6 +189,46 @@ describe("RoomObservationsPanel", () => {
     expect(screen.getByTestId("room-observations-list").textContent).toContain("Bedroom 2");
   });
 
+  it("a save still in flight for one job never sets what another job's panel shows", async () => {
+    const rowsFor: Record<string, unknown[]> = {
+      i1: [{ roomLabel: "Old job room", kind: "STAINING", basis: "OBSERVED", surface: "wall" }],
+      i2: [{ roomLabel: "New job room", kind: "STAINING", basis: "OBSERVED", surface: "ceiling" }],
+    };
+    let releaseOldSave: (r: Response) => void = () => {};
+    const oldSave = new Promise<Response>((resolve) => {
+      releaseOldSave = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((u: string, init?: RequestInit) => {
+        const job = u.includes("/i1/") ? "i1" : "i2";
+        if (init?.method === "POST") return oldSave;
+        return json(200, { observations: rowsFor[job] });
+      }),
+    );
+    const { rerender } = render(<RoomObservationsPanel inspectionId="i1" />);
+    await screen.findByTestId("room-observations-list");
+    fireEvent.change(screen.getByLabelText("What did you record"), { target: { value: "STAINING" } });
+    fireEvent.change(screen.getByLabelText("Room"), { target: { value: "Old job room" } });
+    fireEvent.change(screen.getByLabelText("Surface or material"), { target: { value: "wall" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save observation" }));
+
+    // The same panel is now shown for another job before job i1's save answers.
+    rerender(<RoomObservationsPanel inspectionId="i2" />);
+    await waitFor(() =>
+      expect(screen.getByTestId("room-observations-list").textContent).toContain("New job room"),
+    );
+
+    releaseOldSave(new Response(JSON.stringify({ observation: { id: "ro_1" } }), { status: 201 }));
+    await oldSave;
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    const list = screen.getByTestId("room-observations-list").textContent ?? "";
+    expect(list).toContain("New job room");
+    expect(list).not.toContain("Old job room");
+  });
+
   it("a stale failed read that answers after the save never shows the load error", async () => {
     let posted = false;
     let releaseStale: (r: Response) => void = () => {};

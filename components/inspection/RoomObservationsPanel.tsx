@@ -19,18 +19,22 @@ type Kind = "ODOUR" | "VISIBLE_GROWTH" | "STAINING";
 const FIELD =
   "w-full rounded-lg border border-neutral-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-neutral-900 dark:text-slate-100";
 
+type PanelProps = { inspectionId: string; className?: string };
+
 /**
  * RA-7694: record odour, visible growth and staining per room. What the report
  * prints in Section 6C comes from here. Records what was seen, smelt or
  * measured: no species, no diagnosis.
+ *
+ * RA-8748: one panel instance per job. Keyed by the inspection id, so a read,
+ * a save or typed text belonging to one job can never set what another job's
+ * panel shows.
  */
-export function RoomObservationsPanel({
-  inspectionId,
-  className,
-}: {
-  inspectionId: string;
-  className?: string;
-}) {
+export function RoomObservationsPanel(props: PanelProps) {
+  return <RoomObservationsPanelForJob key={props.inspectionId} {...props} />;
+}
+
+function RoomObservationsPanelForJob({ inspectionId, className }: PanelProps) {
   const [rows, setRows] = useState<ReportRoomObservation[] | null>(null);
   const [omitted, setOmitted] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -52,7 +56,8 @@ export function RoomObservationsPanel({
   // RA-8748: reads can answer out of order (the dev mount starts two, and a
   // save starts another). Only the newest read may set what the panel shows,
   // so a read started before a save can never replace the saved row with its
-  // older list, or with an error.
+  // older list, or with an error. Reads from another job cannot reach this
+  // counter: each job has its own panel instance (see RoomObservationsPanel).
   const latestRead = useRef(0);
 
   const load = useCallback(async () => {
@@ -77,10 +82,6 @@ export function RoomObservationsPanel({
 
   useEffect(() => {
     void load();
-    return () => {
-      // An unmounted panel's reads are all stale.
-      latestRead.current += 1;
-    };
   }, [load]);
 
   const save = async () => {
