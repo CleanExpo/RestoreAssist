@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -49,7 +49,14 @@ export function RoomObservationsPanel({
 
   const url = `/api/inspections/${encodeURIComponent(inspectionId)}/room-observations`;
 
+  // RA-8748: reads can answer out of order (the dev mount starts two, and a
+  // save starts another). Only the newest read may set what the panel shows,
+  // so a read started before a save can never replace the saved row with its
+  // older list, or with an error.
+  const latestRead = useRef(0);
+
   const load = useCallback(async () => {
+    const read = ++latestRead.current;
     setLoadFailed(false);
     try {
       const r = await fetch(url);
@@ -58,9 +65,11 @@ export function RoomObservationsPanel({
         observations: ReportRoomObservation[];
         omitted?: number;
       };
+      if (read !== latestRead.current) return;
       setRows(j.observations);
       setOmitted(j.omitted ?? 0);
     } catch {
+      if (read !== latestRead.current) return;
       setRows(null);
       setLoadFailed(true);
     }
@@ -68,6 +77,10 @@ export function RoomObservationsPanel({
 
   useEffect(() => {
     void load();
+    return () => {
+      // An unmounted panel's reads are all stale.
+      latestRead.current += 1;
+    };
   }, [load]);
 
   const save = async () => {

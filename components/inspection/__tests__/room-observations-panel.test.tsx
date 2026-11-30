@@ -99,6 +99,92 @@ describe("RoomObservationsPanel", () => {
     });
   });
 
+  // RA-8748. In dev the panel mounts twice, so two list reads start before the
+  // technician saves. On a slow CI runner one of them answered after the
+  // post-save reload and replaced the saved row with its stale empty list.
+  // Only the newest read may set what the panel shows.
+  it("a stale list read that answers after the save never hides the saved row", async () => {
+    const saved = {
+      roomLabel: "Bedroom 2",
+      kind: "ODOUR",
+      basis: "OBSERVED",
+      odourDescriptor: "musty",
+      odourPattern: "INTERMITTENT",
+      odourIntensity: 2,
+    };
+    let posted = false;
+    let releaseStale: (r: Response) => void = () => {};
+    const stale = new Promise<Response>((resolve) => {
+      releaseStale = resolve;
+    });
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_u: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posted = true;
+          return json(201, { observation: { id: "ro_1" } });
+        }
+        reads += 1;
+        // The mount-time read is held until after the save has reloaded.
+        if (reads === 1) return stale;
+        return json(200, { observations: posted ? [saved] : [] });
+      }),
+    );
+    render(<RoomObservationsPanel inspectionId="i1" />);
+    fireEvent.change(screen.getByLabelText("Room"), { target: { value: "Bedroom 2" } });
+    fireEvent.change(screen.getByLabelText("Smell (for example musty)"), { target: { value: "musty" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save observation" }));
+    const list = await screen.findByTestId("room-observations-list");
+    expect(list.textContent).toContain("Bedroom 2");
+
+    // The stale read, started before the save, answers last with no rows.
+    releaseStale(new Response(JSON.stringify({ observations: [] }), { status: 200 }));
+    await stale;
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(screen.queryByTestId("room-observations-empty")).toBeNull();
+    expect(screen.getByTestId("room-observations-list").textContent).toContain("Bedroom 2");
+  });
+
+  it("a stale failed read that answers after the save never shows the load error", async () => {
+    let posted = false;
+    let releaseStale: (r: Response) => void = () => {};
+    const stale = new Promise<Response>((resolve) => {
+      releaseStale = resolve;
+    });
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_u: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posted = true;
+          return json(201, { observation: { id: "ro_1" } });
+        }
+        reads += 1;
+        if (reads === 1) return stale;
+        return json(200, {
+          observations: posted
+            ? [{ roomLabel: "Hall", kind: "STAINING", basis: "OBSERVED", surface: "wall" }]
+            : [],
+        });
+      }),
+    );
+    render(<RoomObservationsPanel inspectionId="i1" />);
+    fireEvent.change(screen.getByLabelText("What did you record"), { target: { value: "STAINING" } });
+    fireEvent.change(screen.getByLabelText("Room"), { target: { value: "Hall" } });
+    fireEvent.change(screen.getByLabelText("Surface or material"), { target: { value: "wall" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save observation" }));
+    await screen.findByTestId("room-observations-list");
+
+    releaseStale(new Response(JSON.stringify({ error: "x" }), { status: 500 }));
+    await stale;
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(screen.queryByText(/could not load the recorded observations/i)).toBeNull();
+    expect(screen.getByTestId("room-observations-list").textContent).toContain("Hall");
+  });
+
   it("shows the server's refusal and keeps what was typed", async () => {
     vi.stubGlobal(
       "fetch",
