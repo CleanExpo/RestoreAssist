@@ -16,22 +16,70 @@
 
 set -uo pipefail
 
+# Start again in an environment of this test's own (RA-8717). An allow-list, because
+# anything the caller exports could move what the test reads or writes: with GIT_DIR
+# set, its fixtures were committed into the caller's repo. exec keeps the process id,
+# so the restarted copy knows itself and an argument typed by hand does not match.
+if [[ "${1:-}" != "clean-env-$$" ]]; then
+  exec env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" SYSTEMROOT="${SYSTEMROOT:-}" \
+    "$BASH" "${BASH_SOURCE[0]}" "clean-env-$$"
+fi
+
+for P in git jq timeout sha256sum; do
+  "$P" --version > /dev/null 2>&1 || { echo "stop-hook loop guard: NOT RUN, $P does not work here"; exit 2; }
+done
+
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOOK="$REPO_DIR/.claude/hooks/stop-verifier.sh"
-REPORTS_DIR="$REPO_DIR/.claude/verifier-reports"
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"; rm -f "$REPORTS_DIR"/loopguard-*.count "$REPORTS_DIR"/loopguard-*-*.json' EXIT
+TMP=$(mktemp -d) || exit 2
+trap 'rm -rf "$TMP"' EXIT
 
-# Keep this test's records out of the repo's real verifier ledger.
-export VERIFIER_LEDGER_DIR="$TMP/ledger.d"
+# Everything the hooks and git read or write by default stays inside TMP too.
+export HOME="$TMP" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export VERIFIER_LEDGER_DIR="$TMP/ledger.d" VERIFIER_REPORTS_DIR="$TMP/reports"
 
 FAILURES=0
+CHECKS=0
+
+# Hook runs since the last check that prove nothing, one line each.
+BAD_RUNS="$TMP/bad-runs"
+
+# The one way this test runs a hook: $@ is the command, the payload is on stdin. No
+# output means "silent" only for a run that finished, exit 0, and printed nothing or
+# one JSON object. Anything else goes in BAD_RUNS, and pass() then refuses to say ok.
+run_checked() {
+  local out rc
+  if [[ -f "$TMP/hung" ]]; then
+    echo "not run, an earlier hook run hung" >> "$BAD_RUNS"
+    return
+  fi
+  out=$(timeout -k 5 20 "$@" 2>/dev/null)
+  rc=$?
+  if (( rc == 124 || rc == 137 )); then : > "$TMP/hung"; fi
+  if (( rc != 0 )); then
+    echo "exit $rc" >> "$BAD_RUNS"
+  elif [[ -n "$out" ]] && ! jq -es 'length == 1 and (.[0] | type) == "object"' <<< "$out" > /dev/null 2>&1; then
+    echo "printed something that is not one JSON object" >> "$BAD_RUNS"
+  fi
+  printf '%s' "$out"
+}
 
 # Record a passing case: $1 is what held.
-pass() { echo "  ok   — $1"; }
+pass() {
+  if [[ -s "$BAD_RUNS" ]]; then
+    fail "$1 - not proven, a hook run was bad: $(head -n 1 "$BAD_RUNS")"
+    return
+  fi
+  echo "  ok   — $1"
+  CHECKS=$((CHECKS + 1))
+}
 
 # Record a failing case: $1 is what should have held. Sets the exit status.
-fail() { echo "  FAIL — $1"; FAILURES=$((FAILURES + 1)); }
+fail() {
+  echo "  FAIL — $1"
+  FAILURES=$((FAILURES + 1))
+  rm -f "$BAD_RUNS"
+}
 
 # A transcript whose final turn edits a file and asserts tests pass with no
 # Bash call — exactly what claim-truthfulness blocks on.
@@ -48,7 +96,7 @@ EOF
 run_hook() {
   jq -n --arg s "$1" --arg t "$TRANSCRIPT" --argjson a "$2" \
     '{session_id:$s, transcript_path:$t, stop_hook_active:$a}' \
-    | "$HOOK" 2>/dev/null
+    | run_checked "$HOOK"
 }
 
 # True when hook output $1 is a block decision. Empty output means allow.
@@ -62,6 +110,8 @@ echo "case 2: stop_hook_active=true always allows (CLI recursion guard)"
 OUT=$(run_hook "loopguard-2" true)
 if blocked "$OUT"; then
   fail "hook blocked while stop_hook_active=true — this is the N-consecutive-blocks loop"
+elif ! blocked "$(run_hook "loopguard-2" false)"; then
+  fail "control: the same Stop with stop_hook_active=false did not block"
 else
   pass "allowed while a Stop hook is already driving the turn"
 fi
@@ -105,6 +155,8 @@ BADDIR="$TMP/not-a-dir"
 OUT=$(VERIFIER_REPORTS_DIR="$BADDIR/reports" run_hook "loopguard-4" false)
 if blocked "$OUT"; then
   fail "blocked with no way to persist the counter — nothing bounds the loop"
+elif ! blocked "$(run_hook "loopguard-4" false)"; then
+  fail "control: the same Stop with a writable reports dir did not block"
 else
   pass "allowed Stop rather than blocking unbounded"
 fi
@@ -133,7 +185,7 @@ make_nudge_repo() {
 # Fire one Stop at the copy in repo $1.
 #   $2 = the payload JSON to send on stdin
 run_nudge() {
-  printf '%s' "$2" | CLAUDE_HANDOFF_NUDGE_SKIP= bash "$1/.claude/hooks/stop-handoff-nudge.sh" 2>/dev/null
+  printf '%s' "$2" | run_checked bash "$1/.claude/hooks/stop-handoff-nudge.sh"
 }
 
 # True when hook output $1 carries a reminder.
@@ -150,6 +202,10 @@ count_reminders() {
   done
   echo "$n"
 }
+
+# Control for a silence check: session $2, new to repo $1, gets its reminder there.
+# Silence means nothing from a hook that cannot speak in that repo at all.
+can_speak() { (( $(count_reminders "$1" "$2" 1) == 1 )); }
 
 echo "case 6: the reminder shows on the first Stop of a session (positive control)"
 R6=$(make_nudge_repo 6)
@@ -172,9 +228,21 @@ if (( N == 1 )); then pass "$N reminder for the new session"; else fail "$N remi
 echo "case 9: input with no session_id stays silent"
 R9=$(make_nudge_repo 9)
 OUT=$(run_nudge "$R9" '{"stop_hook_active":false}')
-if reminded "$OUT"; then fail "reminded with no session_id, so nothing can bound the repeats"; else pass "silent"; fi
+if reminded "$OUT"; then
+  fail "reminded with no session_id, so nothing can bound the repeats"
+elif can_speak "$R9" "control-9"; then
+  pass "silent"
+else
+  fail "control: no reminder here for a usable session_id either"
+fi
 OUT=$(run_nudge "$R9" '')
-if reminded "$OUT"; then fail "reminded on empty input"; else pass "silent on empty input"; fi
+if reminded "$OUT"; then
+  fail "reminded on empty input"
+elif can_speak "$R9" "control-9b"; then
+  pass "silent on empty input"
+else
+  fail "control: no reminder here for a usable session_id either"
+fi
 
 echo "case 10: a marker that cannot be saved stays silent"
 # Every way of saving one is made to fail. A failing function stands in for each
@@ -182,10 +250,10 @@ echo "case 10: a marker that cannot be saved stays silent"
 R10=$(make_nudge_repo 10)
 N=$(mkdir() { return 1; }; ln() { return 1; }; mktemp() { return 1; }
   export -f mkdir ln mktemp; count_reminders "$R10" "nudge-10" 3)
-if (( N == 0 )); then
+if (( N == 0 )) && can_speak "$R10" "nudge-10"; then
   pass "silent when the once-per-session marker cannot be saved"
 else
-  fail "$N reminders with no way to save the marker - nothing bounds the repeats"
+  fail "$N reminders with no way to save the marker (expected 0), or none after it could be saved again"
 fi
 
 echo "case 11: 8 Stops of one session at the same moment remind exactly once"
@@ -214,7 +282,13 @@ if (( N == 1 )); then pass "$N reminder across 4 Stops"; else fail "$N reminders
 echo "case 13: stop_hook_active=true stays silent"
 R13=$(make_nudge_repo 13)
 OUT=$(run_nudge "$R13" '{"session_id":"nudge-13","stop_hook_active":true}')
-if reminded "$OUT"; then fail "reminded while a Stop hook is already driving the turn"; else pass "silent"; fi
+if reminded "$OUT"; then
+  fail "reminded while a Stop hook is already driving the turn"
+elif can_speak "$R13" "nudge-13"; then
+  pass "silent"
+else
+  fail "control: the same session got no reminder with stop_hook_active=false either"
+fi
 
 echo "case 14: staying silent after a handoff does not use up the one reminder"
 R14=$(make_nudge_repo 14)
@@ -222,11 +296,14 @@ mkdir -p "$R14/docs/session-handoffs"
 : > "$R14/docs/session-handoffs/handoff-20300101T000000Z.md"
 touch -d '2030-01-01' "$R14/docs/session-handoffs/handoff-20300101T000000Z.md"
 N=$(count_reminders "$R14" "nudge-14" 2)
-if (( N == 0 )); then pass "silent while the handoff is newer than the work"; else fail "$N reminders right after a handoff"; fi
 : > "$R14/new-work.txt"
 touch -d '2031-01-01' "$R14/new-work.txt"
-N=$(count_reminders "$R14" "nudge-14" 3)
-if (( N == 1 )); then pass "$N reminder once there is new work"; else fail "$N reminders once there is new work - expected exactly 1"; fi
+M=$(count_reminders "$R14" "nudge-14" 3)
+if (( N == 0 && M == 1 )); then
+  pass "silent while the handoff is newer than the work, then $M reminder once there is new work"
+else
+  fail "$N reminders right after a handoff, $M once there is new work - expected 0, then exactly 1"
+fi
 
 # Cases 15-19 come from two RA-8717 discovery reviews. They cover the KIND, not one
 # object: whatever already sits at a marker name, the hook must not remind twice,
@@ -234,7 +311,8 @@ if (( N == 1 )); then pass "$N reminder once there is new work"; else fail "$N r
 # version of the hook has used (raw id, SHA-256 of the id, and the name in use now),
 # so the same case can be watched failing on an earlier version. Where this platform
 # cannot make a real symlink or FIFO the case says "skip", which is not a pass.
-skip() { echo "  skip — $1"; }
+SKIPS=0
+skip() { echo "  skip — $1"; CHECKS=$((CHECKS + 1)); SKIPS=$((SKIPS + 1)); }
 marker_names() {
   echo "$1/.git/claude-handoff-nudge-$2"
   echo "$1/.git/claude-handoff-nudge/$2"
@@ -261,20 +339,12 @@ for KIND in file directory symlink-to-file symlink-to-nothing symlink-to-directo
     skip "$KIND: this platform made no real one"
     continue
   fi
-  N=0
-  HUNG=0
-  for _ in 1 2 3; do
-    OUT=$(printf '%s' '{"session_id":"nudge-15","stop_hook_active":false}' \
-      | CLAUDE_HANDOFF_NUDGE_SKIP= timeout 10 bash "$R15/.claude/hooks/stop-handoff-nudge.sh" 2>/dev/null)
-    (( $? == 124 )) && HUNG=1
-    reminded "$OUT" && N=$((N + 1))
-    (( HUNG == 1 )) && break
-  done
+  N=$(count_reminders "$R15" "nudge-15" 3)
   LEFT=$(find "$OUTSIDE" -mindepth 1 | wc -l)
-  if (( N == 0 && HUNG == 0 && LEFT == 0 )); then
-    pass "$KIND: silent, nothing written through it"
+  if (( N == 0 && LEFT == 0 )) && can_speak "$R15" "control-15"; then
+    pass "$KIND: silent, nothing written through it, and another session is reminded"
   else
-    fail "$KIND: $N reminder(s) in 3 Stops, hung=$HUNG, $LEFT file(s) written outside - expected 0, 0, 0"
+    fail "$KIND: $N reminder(s) in 3 Stops, $LEFT file(s) written outside - expected 0, 0, and 1 for another session"
   fi
 done
 
@@ -285,7 +355,7 @@ ln -s "$TMP/outside-16" "$R16/.git/claude-handoff-nudge" 2>/dev/null
 if [[ -L "$R16/.git/claude-handoff-nudge" ]]; then
   N=$(count_reminders "$R16" "nudge-16" 3)
   LEFT=$(find "$TMP/outside-16" -mindepth 1 | wc -l)
-  if (( N <= 1 && LEFT == 0 )); then
+  if (( N == 1 && LEFT == 0 )); then
     pass "$N reminder(s) across 3 Stops, nothing written outside"
   else
     fail "$N reminder(s) across 3 Stops, $LEFT file(s) written outside the git directory"
@@ -307,7 +377,11 @@ for ID in '"a/b"' '"a b"' '"A"' '"a\n"' '"a\r"' '"a\u0000"' '"ä"' '"\ud800"' '"
 done
 OUT=$(run_nudge "$R17" '{"session_id":"a"}{"session_id":"b"}')
 if reminded "$OUT"; then BAD=$((BAD + 1)); fail "reminded for two JSON documents"; fi
-(( BAD == 0 )) && pass "silent for all 20 inputs"
+if ! can_speak "$R17" "control-17"; then
+  fail "control: no reminder here for a usable session_id either"
+elif (( BAD == 0 )); then
+  pass "silent for all 20 inputs"
+fi
 
 echo "case 18: different accepted ids never share a marker, in the repo case 17 used"
 BAD=0
@@ -322,11 +396,18 @@ R19=$(make_nudge_repo 19)
 OTHER19=$(make_nudge_repo 19-other)
 N=$(count_reminders "$R19" "nudge-19" 1)
 M=$(GIT_DIR="$OTHER19/.git" count_reminders "$R19" "nudge-19" 2)
-if (( N == 1 && M == 0 )); then pass "1 reminder, then none"; else fail "$N, then $M more with GIT_DIR pointing elsewhere - expected 1, then 0"; fi
+K=$(GIT_DIR="$OTHER19/.git" count_reminders "$R19" "control-19" 1)
+if (( N == 1 && M == 0 && K == 1 )); then
+  pass "1 reminder, then none, and another session is reminded"
+else
+  fail "$N, then $M more with GIT_DIR pointing elsewhere, $K for another session - expected 1, 0, 1"
+fi
 
 echo
+[[ -s "$BAD_RUNS" ]] && fail "a hook run after the last check was bad: $(head -n 1 "$BAD_RUNS")"
+(( FAILURES == 0 && CHECKS != 25 )) && fail "$CHECKS checks reported - expected 25, so some never ran"
 if (( FAILURES == 0 )); then
-  echo "stop-hook loop guard: all cases pass"
+  echo "stop-hook loop guard: all cases pass, $SKIPS skipped"
   exit 0
 fi
 echo "stop-hook loop guard: $FAILURES case(s) failed"
