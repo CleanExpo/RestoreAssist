@@ -57,7 +57,7 @@ case "$rc" in
     exit 1
     ;;
   1)
-    echo "::error ${title}::A new migration alters or destroys existing schema or data (DROP, RENAME, type change, SET NOT NULL, TRUNCATE or DELETE FROM). If it is deliberate and safe, add DESTRUCTIVE_APPROVED.md to that migration's folder with 'Approved-by:' (the owner, Phill McGurk) and 'Reason:' lines."
+    echo "::error ${title}::A new migration alters or destroys existing schema or data (DROP, including DROP POLICY, RENAME, type change, SET NOT NULL, TRUNCATE or DELETE FROM), or runs dynamic SQL the check cannot read (EXECUTE of a built string). If it is deliberate and safe, add DESTRUCTIVE_APPROVED.md to that migration's folder with 'Approved-by:' (the owner, Phill McGurk) and 'Reason:' lines."
     ;;
   4)
     echo "::error ${title}::Could not resolve the merge base with the base branch, so new migrations cannot be told from old ones. Refusing to guess."

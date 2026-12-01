@@ -9,7 +9,10 @@ name: Migration additive-only check
 #   no new migration folder          -> passes ("not applicable" notice)
 #   new migrations only create       -> passes
 #   DROP, RENAME, ALTER COLUMN TYPE, SET NOT NULL, TRUNCATE or DELETE FROM in
-#   a new migration, on one line or split across lines -> fails
+#   a new migration, on one line or split across lines, or inside a string
+#   that runs (EXECUTE '...', DO '...', a '...' function body) -> fails
+#   EXECUTE of a string built at run time (dynamic SQL)  -> fails
+#   DROP POLICY, including on a table the PR creates     -> fails
 #   merge base unresolvable (4), lexer or matcher selftest failed (5), unsafe
 #   migration folder name (6), or any other result     -> fails
 #
@@ -37,10 +40,11 @@ name: Migration additive-only check
 # "Expected" forever and blocks every other PR.
 #
 # Measured before wiring (60 most recent migration folders, 46 landing
-# commits): 7 commits would have failed, none of them a table or column drop
-# (DROP INDEX, DROP CONSTRAINT, SET NOT NULL after a backfill, DROP NOT NULL,
-# DROP DEFAULT, DROP POLICY on an existing table). Those are what the
-# exception file is for.
+# commits): 8 commits would have failed (7 with the old per-line grep), none of
+# them a table or column drop (DROP INDEX, DROP CONSTRAINT, SET NOT NULL after
+# a backfill, DROP NOT NULL, DROP DEFAULT, DROP POLICY, re-created RLS
+# policies). Those are what the exception file is for. Last 20 folders: 2 of
+# 19 commits.
 #
 # NAMED LIMITS:
 # - The pattern is the one the static check always had, not widened (the brief
@@ -51,9 +55,14 @@ name: Migration additive-only check
 # - Only NEW migration folders are judged. A PR that edits the SQL inside an
 #   existing folder reports "no new migrations" (Prisma does not re-run an
 #   applied migration, so the edit does not reach production by itself).
-# - The DROP POLICY exemption for a table the branch itself creates is off
-#   when a new migration mentions search_path, and never applies outside the
-#   public schema or to a table any merge-base migration creates.
+# - There is no DROP POLICY exemption: deciding "a table this branch creates"
+#   needs the active schema, which a static check cannot know. A migration
+#   that re-creates its own policies needs the exception file.
+# - SQL run by other means than EXECUTE (dblink_exec(), query_to_xml() and the
+#   like take a string) and ALTER TABLE ... DISABLE ROW LEVEL SECURITY are not
+#   matched. A migration written to hide what it does can get past a static
+#   check; the exception file is self-service, so the review of the PR is the
+#   real control against that.
 # - The check cannot tell who typed Approved-by; the file is visible in
 #   review, and that review is the control.
 # - A PR could add a different workflow that also reports a job named

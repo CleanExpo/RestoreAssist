@@ -16,8 +16,6 @@ const SCRIPTS = [
   "scripts/ci/migration-roundtrip.sh",
   "scripts/ci/check-migration-additive.sh",
   "scripts/ci/sql_ident.py",
-  "scripts/ci/sql_blank_nonexecutable.py",
-  "scripts/ci/sql_list_tables.py",
   "scripts/ci/sql_find_destructive.py",
 ];
 const WRAPPER = "scripts/ci/check-migration-additive.sh";
@@ -86,10 +84,10 @@ function repo({ files = {}, baseScripts = SCRIPTS } = {}) {
 const mig = (name = NEW_MIGRATION) => `prisma/migrations/${name}/migration.sql`;
 const approval = (name = NEW_MIGRATION) => `prisma/migrations/${name}/DESTRUCTIVE_APPROVED.md`;
 
-function run(root, script, { baseRef = "main" } = {}) {
+function run(root, script, { baseRef = "main", env = {} } = {}) {
   const r = spawnSync("bash", [script, ...(script.endsWith("roundtrip.sh") ? ["additive-only"] : [])], {
     cwd: root,
-    env: { ...GIT_ENV, RA_ROUNDTRIP_BASE_REF: baseRef },
+    env: { ...GIT_ENV, RA_ROUNDTRIP_BASE_REF: baseRef, ...env },
     encoding: "utf8",
   });
   return { code: r.status, out: `${r.stdout}${r.stderr}`, stdout: r.stdout };
@@ -252,68 +250,72 @@ test("a column type change is matched within its statement, not across a later C
   assert.equal(ci.code, 0, ci.out);
 });
 
-// Codex discovery, class false-new-table-exemption: CREATE TABLE IF NOT EXISTS
-// on a table the base already has does nothing on a live database, so it must
-// never make a DROP POLICY on that table look like it is on a new table.
-test("CREATE TABLE IF NOT EXISTS does not exempt a DROP POLICY on an existing table", () => {
-  const root = repo({
-    files: { [mig()]: 'CREATE TABLE IF NOT EXISTS "Job" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n' },
-  });
-  const ci = runWrapper(root);
-  assert.equal(ci.code, 1, ci.out);
-  assert.match(ci.out, /NOT ADDITIVE/);
-  // Also for a name no migration creates: a table can exist outside the
-  // migrations (made by hand or by the platform), and IF NOT EXISTS is exactly
-  // how a migration says "it may already be there".
-  const legacy = runWrapper(
-    repo({ files: { [mig()]: 'CREATE TABLE IF NOT EXISTS "Legacy" ("id" TEXT);\nDROP POLICY "p" ON "Legacy";\n' } }),
-  );
-  assert.equal(legacy.code, 1, legacy.out);
+// Codex discovery and advisor review, class false-new-table-exemption, found
+// THREE times (IF NOT EXISTS; another schema, a line break in a name,
+// search_path; then a search_path name built at run time with ||). The
+// exemption for a DROP POLICY on "a table this branch creates" had to decide
+// which table an unqualified name means, and a static check cannot know the
+// active schema. The exemption is gone: every DROP POLICY in a new migration
+// is reported, and a deliberate one carries DESTRUCTIVE_APPROVED.md.
+test("no DROP POLICY is exempt, whatever the branch creates", () => {
+  const cases = [
+    'CREATE TABLE "Thing" ("id" TEXT NOT NULL);\nDROP POLICY IF EXISTS "p" ON "Thing";\nCREATE POLICY "p" ON "Thing" USING (true);\n',
+    'CREATE TABLE IF NOT EXISTS "Job" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n',
+    'CREATE SCHEMA "s";\nCREATE TABLE "s"."Job" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n',
+    'CREATE TABLE "x\nJob" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n',
+    'CREATE TABLE "Thing" ("id" TEXT);\nSET search_path TO auth;\nDROP POLICY "p" ON "Thing";\n',
+    "CREATE TABLE \"Thing\" (\"id\" int);\nSELECT set_config('search' || '_path', 'auth', false);\nDROP POLICY \"tenant\" ON \"Thing\";\n",
+  ];
+  for (const sql of cases) {
+    const ci = runWrapper(repo({ files: { [mig()]: sql } }));
+    assert.equal(ci.code, 1, `${sql}\n${ci.out}`);
+    assert.match(ci.out, /NOT ADDITIVE/);
+  }
+  // Nothing outside the migration can switch an exemption back on.
+  const env = runWrapper(repo({ files: { [mig()]: 'DROP POLICY "tenant" ON "Job";\n' } }), { env: { NEW_TABLES: "Job" } });
+  assert.equal(env.code, 1, env.out);
 });
 
-// Same kind, second instance (advisor review of d422ad3). The exemption decided
-// "new table" from the PR's own CREATE text, by bare name: the schema was
-// discarded on both sides, a quoted name holding a line break became two names,
-// and a search_path change moved an unqualified DROP POLICY onto another table.
-// Design now: a name is new only if no migration at the merge base creates it,
-// in any form; only public (or unqualified) names count on both sides; a name
-// with a line break never counts; any search_path in a new migration turns the
-// exemption off.
-test("the DROP POLICY exemption cannot be reached for a table the base already has, or outside public", () => {
+test("a deliberate DROP POLICY passes with a valid exception file", () => {
+  const root = repo({
+    files: {
+      [mig()]: 'CREATE TABLE "Thing" ("id" TEXT NOT NULL);\nDROP POLICY IF EXISTS "p" ON "Thing";\nCREATE POLICY "p" ON "Thing" USING (true);\n',
+      [approval()]: VALID_APPROVAL,
+    },
+  });
+  const ci = runWrapper(root);
+  assert.equal(ci.code, 0, ci.out);
+  assert.match(ci.out, /::warning file=prisma\/migrations\/[^,]+,line=2,title=Approved destructive migration::/);
+});
+
+// Codex discovery, class dynamic-sql-hidden-by-literal-blanking: string
+// literals were blanked before the match, on the assumption that a literal
+// never runs. EXECUTE '...', DO '...' and a function body in '...' all run. The
+// matcher now sees literals (comments stay blanked), and EXECUTE of a built
+// string, which no pattern can read, is reported as dynamic SQL.
+test("destructive SQL inside a string that runs is still found, and EXECUTE of a built string fails", () => {
   const cases = [
-    'CREATE SCHEMA "s";\nCREATE TABLE "s"."Job" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n',
-    'CREATE SCHEMA "s";\nSET search_path TO "s";\nCREATE TABLE "Job" ("id" TEXT);\nDROP POLICY "tenant" ON "public"."Job";\n',
-    'CREATE TABLE "Thing" ("id" TEXT);\nDROP POLICY "tenant" ON "auth"."Thing";\n',
-    'CREATE TABLE "x\nJob" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n',
-    'CREATE TABLE "users" ("id" TEXT);\nSET search_path TO auth;\nDROP POLICY "p" ON "users";\n',
-    "CREATE TABLE \"users\" (\"id\" TEXT);\nSELECT set_config('search_path', 'auth', false);\nDROP POLICY \"p\" ON \"users\";\n",
-    'CREATE SCHEMA "s";\nCREATE TABLE "s"."Outside" ("id" TEXT);\nDROP POLICY "p" ON "Outside";\n',
+    "DO $$ BEGIN EXECUTE 'DROP TABLE \"Job\"'; END $$;\n",
+    "DO 'BEGIN DROP TABLE \"Job\"; END';\n",
+    "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS 'BEGIN DROP TABLE \"Job\"; END';\nSELECT f();\n",
+    "DO $$ BEGIN EXECUTE 'DR' || 'OP TABLE \"Job\"'; END $$;\n",
+    "DO $$ BEGIN EXECUTE format('%s %s', 'DROP', 'TABLE \"Job\"'); END $$;\n",
   ];
   for (const sql of cases) {
     const ci = runWrapper(repo({ files: { [mig()]: sql } }));
     assert.equal(ci.code, 1, `${sql}\n${ci.out}`);
   }
-  // The base set comes from the merge-base tree, not the working tree, so a PR
-  // that also rewrites the old migration cannot make "Job" look new.
-  const edited = runWrapper(
-    repo({
-      files: {
-        [mig(BASE_MIGRATION)]: "SELECT 1;\n",
-        [mig()]: 'CREATE TABLE "Job" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n',
-      },
-    }),
-  );
-  assert.equal(edited.code, 1, edited.out);
 });
 
-test("a DROP POLICY on a table this branch really creates stays exempt", () => {
-  const root = repo({
-    files: {
-      [mig()]:
-        'CREATE TABLE "Thing" ("id" TEXT NOT NULL);\nDROP POLICY IF EXISTS "p" ON "Thing";\nCREATE POLICY "p" ON "Thing" USING (true);\n',
-    },
-  });
-  const ci = runWrapper(root);
+test("controls: trigger EXECUTE FUNCTION, GRANT EXECUTE ON and a DROP in a comment stay green", () => {
+  const sql =
+    'CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;\n' +
+    'CREATE TRIGGER "t1" BEFORE INSERT ON "Job" FOR EACH ROW EXECUTE FUNCTION f();\n' +
+    'CREATE TRIGGER "t2" BEFORE UPDATE ON "Job" FOR EACH ROW EXECUTE PROCEDURE f();\n' +
+    "GRANT EXECUTE ON FUNCTION f() TO authenticated;\n" +
+    "REVOKE EXECUTE ON FUNCTION f() FROM anon;\n" +
+    '-- DROP TABLE "Job" was considered and rejected\n';
+  const ci = runWrapper(repo({ files: { [mig()]: sql } }));
   assert.equal(ci.code, 0, ci.out);
 });
 

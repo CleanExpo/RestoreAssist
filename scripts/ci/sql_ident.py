@@ -32,10 +32,8 @@ import sys
 # A Postgres identifier: quoted (with "" as an escaped quote) or bare.
 IDENT = r'"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*'
 
-# Optional schema qualifier in front of an object name. Captured as `schema`
-# (None when absent): the DROP POLICY exemption must not treat "s"."Job" or
-# "auth"."Job" as the public table "Job" (RA-8757).
-_QUALIFIER = r"(?:(?P<schema>" + IDENT + r")\s*\.\s*)?"
+# Optional schema qualifier in front of an object name.
+_QUALIFIER = r"(?:(?:" + IDENT + r")\s*\.\s*)?"
 
 CREATE_POLICY = re.compile(
     r"CREATE\s+POLICY\s+(?P<pol>" + IDENT + r")"
@@ -60,16 +58,6 @@ def fold(token: str) -> str:
     if token.startswith('"'):
         return token[1:-1].replace('""', '"')
     return token.lower()
-
-
-def in_public(schema) -> bool:
-    """True when a captured `schema` qualifier is absent or names public.
-
-    An unqualified name is taken as public, which is only safe while nothing
-    moves search_path; sql_list_tables.py turns the exemption off when a new
-    migration mentions search_path at all.
-    """
-    return schema is None or fold(schema) == "public"
 
 
 _DOLLAR_TAG = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$")
@@ -113,8 +101,14 @@ def _scan_quoted(src, i, closer, backslash_escapes):
     return n
 
 
-def blank_noncode(src: str) -> str:
+def blank_noncode(src: str, keep_literals: bool = False) -> str:
     """Blank comments and string literals in one LEFT-TO-RIGHT pass.
+
+    keep_literals=True blanks comments only and leaves every string literal in
+    place (still scanned as a unit, so its contents cannot open a comment).
+    The additive-only matcher uses it (RA-8757): a literal can be code that
+    runs -- EXECUTE 'DROP ...', DO '...', a function body in '...' -- so it
+    must be read, not blanked.
 
     Replaces each blanked character with a space and keeps every newline, so line
     numbers reported against the result still point at the real line.
@@ -203,7 +197,7 @@ def blank_noncode(src: str) -> str:
         ):
             quote_at = i if ch == "'" else i + 1
             j = _scan_quoted(src, quote_at, "'", backslash_escapes=(ch in "Ee"))
-            blank(src[i:j])
+            (keep if keep_literals else blank)(src[i:j])
             i = j
             continue
 
@@ -241,7 +235,7 @@ def blank_noncode(src: str) -> str:
                     i = n
                     continue
                 keep(marker)
-                keep(blank_noncode(src[tag.end():close]))
+                keep(blank_noncode(src[tag.end():close], keep_literals))
                 keep(marker)
                 i = close + len(marker)
                 continue

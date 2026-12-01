@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """Find the statements in a migration that alter or destroy existing schema or data.
 
-Used by scripts/ci/migration-roundtrip.sh (additive-only mode, RA-8757). Reads
-SQL that scripts/ci/sql_blank_nonexecutable.py has already blanked (comments,
-string literals and exempted DROP POLICY statements replaced by spaces, line
-numbers kept) on stdin, and prints one `<line>:<text of that line>` for every
-line on which a destructive statement STARTS. No output means nothing matched.
-Exit 0 on success; 2 on a read error. `--selftest` proves the pattern first.
+Used by scripts/ci/migration-roundtrip.sh (additive-only mode, RA-8757).
+Usage: sql_find_destructive.py <migration.sql>   |   --selftest
+Prints one `<line>:<text of that line>` for every line on which a destructive
+statement STARTS; no output means nothing matched. Exit 0 on success, 2 on a
+read error (the caller turns that into exit 5, never a clean result).
 
-Why this is not the per-line `grep -E` it replaces (RA-8757, Codex review):
-grep matches one line at a time, so a statement with a line break inside its
-keyword phrase -- `DROP` on one line, `TABLE "Job"` on the next, or
-`ALTER COLUMN "x"` then `TYPE int` -- matched nothing and the check passed a
-table drop. Postgres treats a line break as any other whitespace. Here the
-whole text is matched at once and `\\s` includes the line break.
+What the pattern reads: the migration with COMMENTS blanked and everything
+else kept, string literals included (sql_ident.blank_noncode, keep_literals).
+Codex review found that blanking literals hid SQL that runs: `EXECUTE 'DROP
+TABLE ...'`, `DO '...'`, a function body written as '...'. A literal can be
+code, so it is read. The cost is a false red on a destructive phrase inside a
+data string or a COMMENT ON text, which DESTRUCTIVE_APPROVED.md covers.
+
+Why this is not the per-line `grep -E` it replaces (Codex review): grep matched
+one line at a time, so `DROP` on one line and `TABLE "Job"` on the next matched
+nothing. Postgres treats a line break as any other whitespace. Here the whole
+text is matched at once and `\\s` includes the line break.
 
 The pattern is the same set of statements the grep looked for -- not widened:
   DROP [TABLE|COLUMN|CONSTRAINT|INDEX|TYPE|SCHEMA|SEQUENCE|VIEW|TRIGGER|FUNCTION]
@@ -25,6 +29,14 @@ The pattern is the same set of statements the grep looked for -- not widened:
                              the match does not swallow a DROP between them and
                              every destructive line still gets its own report)
   SET NOT NULL, TRUNCATE, DELETE FROM
+
+A separate rule, not part of that pattern: DYNAMIC SQL. `EXECUTE <expression>`
+runs a string built at run time (`'DR' || 'OP ...'`, format(), a variable),
+which no pattern can read, so it is reported as "dynamic SQL, cannot be judged"
+and needs the same reviewed exception. Not dynamic, and not reported: a
+trigger's `EXECUTE FUNCTION` / `EXECUTE PROCEDURE`, and `GRANT` / `REVOKE
+EXECUTE ON`.
+
 NAMED LIMITS -- shapes the pattern does not match, kept because the brief
 forbids widening it (an owner decision, RA-8757). Each is a selftest case
 below, so a change to any of them is deliberate:
@@ -32,10 +44,18 @@ below, so a change to any of them is deliberate:
   ALTER TABLE t RENAME "col" TO "x"        Postgres allows RENAME without COLUMN
   ALTER TABLE t ALTER "col" TYPE int       and ALTER without COLUMN
   RENAME CONSTRAINT, ALTER TYPE ... RENAME VALUE
+  DISABLE ROW LEVEL SECURITY               found by Codex review; owner decision
+  SQL run another way than EXECUTE         dblink_exec(), query_to_xml() and the
+                                           like take a string too; not matched
 """
 
+import os
 import re
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from sql_ident import blank_noncode  # noqa: E402
 
 DESTRUCTIVE = re.compile(
     r"DROP\s+(?:TABLE|COLUMN|CONSTRAINT|INDEX|TYPE|SCHEMA|SEQUENCE|VIEW|TRIGGER|FUNCTION)?\s*"
@@ -48,18 +68,25 @@ DESTRUCTIVE = re.compile(
     re.I,
 )
 
+DYNAMIC = re.compile(r"\bEXECUTE\b(?!\s+(?:FUNCTION|PROCEDURE|ON)\b)", re.I)
+DYNAMIC_LABEL = "[dynamic SQL, cannot be judged] "
 
-def find(src: str):
-    """[(line number, text of that line)] for each line a destructive match starts on."""
+
+def find(sql: str):
+    """[(line number, text)] for each line a destructive or dynamic match starts on.
+
+    `sql` is the RAW migration text; comments are blanked here, literals kept.
+    """
+    src = blank_noncode(sql, keep_literals=True)
     lines = src.split("\n")
-    hits = []
-    seen = set()
+    starts = {}
     for match in DESTRUCTIVE.finditer(src):
+        starts.setdefault(src.count("\n", 0, match.start()) + 1, "")
+    for match in DYNAMIC.finditer(src):
         n = src.count("\n", 0, match.start()) + 1
-        if n not in seen:
-            seen.add(n)
-            hits.append((n, lines[n - 1]))
-    return hits
+        if n not in starts:
+            starts[n] = DYNAMIC_LABEL
+    return [(n, starts[n] + lines[n - 1]) for n in sorted(starts)]
 
 
 # (name, sql, the line numbers that must be reported)
@@ -91,6 +118,23 @@ SELFTEST_CASES = [
     ("named limit: RENAME CONSTRAINT is not matched", 'ALTER TABLE "Job" RENAME CONSTRAINT "a" TO "b";', []),
     ("named limit: ALTER TYPE RENAME VALUE is not matched", "ALTER TYPE \"Mood\" RENAME VALUE 'a' TO 'b';", []),
     ("blanked text is not matched", "                ;", []),
+    ("a DROP in a line comment is not matched", '-- DROP TABLE "Job"\nSELECT 1;', []),
+    ("a DROP in a block comment is not matched", '/* DROP TABLE "Job" */ SELECT 1;', []),
+    ("EXECUTE of a literal: the DROP inside is read", "DO $$ BEGIN EXECUTE 'DROP TABLE \"Job\"'; END $$;", [1]),
+    ("DO with a single-quoted body: read", "DO 'BEGIN\nDROP TABLE \"Job\"; END';", [2]),
+    ("function body as a literal: read",
+     "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS 'BEGIN DROP TABLE \"Job\"; END';", [1]),
+    ("a literal inside a dollar body is read too",
+     "DO $$ BEGIN PERFORM dblink_exec('DROP TABLE \"Job\"'); END $$;", [1]),
+    ("EXECUTE of a built string: dynamic", "DO $$ BEGIN\nEXECUTE 'DR' || 'OP TABLE x';\nEND $$;", [2]),
+    ("EXECUTE format(): dynamic", "DO $$ BEGIN EXECUTE format('%s', v); END $$;", [1]),
+    ("trigger EXECUTE FUNCTION is not dynamic",
+     'CREATE TRIGGER t BEFORE INSERT ON "Job" FOR EACH ROW EXECUTE FUNCTION f();', []),
+    ("trigger EXECUTE PROCEDURE is not dynamic",
+     'CREATE TRIGGER t BEFORE INSERT ON "Job" FOR EACH ROW\nEXECUTE\nPROCEDURE f();', []),
+    ("GRANT EXECUTE ON is not dynamic", "GRANT EXECUTE ON FUNCTION f() TO authenticated;", []),
+    ("REVOKE EXECUTE ON is not dynamic", "REVOKE EXECUTE ON FUNCTION f() FROM anon;", []),
+    ("named limit: DISABLE ROW LEVEL SECURITY is not matched", 'ALTER TABLE "Job" DISABLE ROW LEVEL SECURITY;', []),
 ]
 
 
@@ -108,11 +152,14 @@ def selftest() -> int:
     return 0
 
 
-def main() -> int:
+def main(argv) -> int:
+    if len(argv) != 1:
+        sys.stderr.write("usage: sql_find_destructive.py <migration.sql> | --selftest\n")
+        return 2
     try:
-        src = sys.stdin.read()
+        src = open(argv[0], encoding="utf8").read()
     except (OSError, UnicodeDecodeError) as exc:
-        sys.stderr.write("sql_find_destructive: cannot read stdin: %s\n" % exc)
+        sys.stderr.write("sql_find_destructive: cannot read %s: %s\n" % (argv[0], exc))
         return 2
     for n, text in find(src):
         sys.stdout.write("%d:%s\n" % (n, text))
@@ -120,4 +167,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(selftest() if "--selftest" in sys.argv else main())
+    raise SystemExit(selftest() if "--selftest" in sys.argv else main(sys.argv[1:]))

@@ -243,55 +243,28 @@ case "$MODE" in
       exit 5
     }
     require_new_migrations
-    # Every table the NEW migrations create, gathered BEFORE the per-file loop
-    # because the DROP POLICY exemption below is cross-file: this branch creates
-    # its tables in one migration and its policies in the next.
-    # Every table the NEW migrations create, gathered BEFORE the per-file loop
-    # because the DROP POLICY exemption is cross-file: this branch creates its
-    # tables in one migration and its policies in the next. Names are folded the
-    # way Postgres folds them, which is why this is a python helper and not a
-    # grep -- see scripts/ci/sql_list_tables.py.
-    # RA-8757: a name is new only if no migration AT THE MERGE BASE creates it,
-    # so the base's migrations are exported from that commit, not read from the
-    # working tree (a PR can edit an old migration). One helper call with every
-    # new file, never xargs: a split batch would apply the search_path rule to
-    # part of the branch only.
-    merge_base="$(git merge-base HEAD "$BASE_REF")"
-    base_tree="$(mktemp -d)"
-    trap 'rm -rf "$base_tree"' EXIT
-    git archive "$merge_base" prisma/migrations | tar -x -C "$base_tree"
-    new_sql=()
-    while IFS= read -r m; do
-      [ -n "$m" ] || continue
-      [ -f "prisma/migrations/$m/migration.sql" ] || continue
-      new_sql+=("prisma/migrations/$m/migration.sql")
-    done < <(new_migrations)
-    NEW_TABLES="$(python3 scripts/ci/sql_list_tables.py --base-dir "$base_tree/prisma/migrations" ${new_sql[@]+"${new_sql[@]}"})"
+    # RA-8757: there is no DROP POLICY exemption any more. It let a DROP POLICY
+    # pass when it targeted "a table this branch creates", which needs knowing
+    # which table an unqualified name means; review found three ways a live
+    # table passed as new (IF NOT EXISTS, another schema, search_path, built at
+    # run time). Every DROP POLICY is reported; a deliberate one carries
+    # DESTRUCTIVE_APPROVED.md like any other destructive statement.
     rc=0
     approved=0
     while read -r mig; do
       [ -n "$mig" ] || continue
       f="prisma/migrations/$mig/migration.sql"
       [ -f "$f" ] || continue
-      # Blank everything the destructive-SQL match must not see: block
-      # comments, string literals, line comments, and the DROP POLICY
-      # statements exempted because they target a table this branch itself
-      # creates. Line numbers are preserved. Why each pass exists, and what is
-      # deliberately NOT blanked (dollar-quoted bodies), is documented in
-      # scripts/ci/sql_blank_nonexecutable.py.
-      stripped="$(NEW_TABLES="$NEW_TABLES" python3 scripts/ci/sql_blank_nonexecutable.py "$f")"
-      # The pattern, and why it matches across line breaks, live in one place:
-      # scripts/ci/sql_find_destructive.py. Output: "<line>:<text>" for each
-      # line a destructive statement starts on. A matcher that cannot run is
-      # exit 5, never an empty (clean) result.
-      if ! hits="$(printf '%s\n' "$stripped" | python3 scripts/ci/sql_find_destructive.py)"; then
+      # The pattern, what the matcher reads (comments blanked, string literals
+      # KEPT, because a literal can be SQL that runs) and why it matches across
+      # line breaks live in one place: scripts/ci/sql_find_destructive.py.
+      # Output: "<line>:<text>" for each line a destructive or dynamic
+      # statement starts on. A matcher that cannot run is exit 5, never an
+      # empty (clean) result.
+      if ! hits="$(python3 scripts/ci/sql_find_destructive.py "$f")"; then
         echo "REFUSING TO RUN: the destructive-statement matcher failed on $f" >&2
         exit 5
       fi
-      # The DROP POLICY exemption was applied ABOVE, per STATEMENT, before this
-      # match ran — deliberately not as a filter over these result lines. A
-      # line-level filter let a second statement travel on the first one's
-      # exemption; see the python file for the whole history.
       if [ -n "$hits" ]; then
         # Only this migration's own folder can approve its destructive lines.
         if verdict="$(approval_verdict "prisma/migrations/$mig/$APPROVAL_FILE")"; then
