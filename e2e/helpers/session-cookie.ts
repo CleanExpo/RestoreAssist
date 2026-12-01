@@ -5,8 +5,7 @@ import { LOCAL_ORIGIN } from "./local-origin";
  * The two names NextAuth gives the session cookie: `__Secure-` in a production
  * build, plain in `next dev` (lib/auth/session-cookie.ts owns the choice for the
  * app). This file is the only E2E file that spells them; every spec imports
- * these, and tests/unit/e2e-session-cookie-parser.test.ts fails on any other
- * spelling.
+ * these. tests/unit/e2e-session-cookie-parser.test.ts pins the parser below.
  */
 export const PRODUCTION_SESSION_COOKIE = "__Secure-next-auth.session-token";
 export const DEVELOPMENT_SESSION_COOKIE = "next-auth.session-token";
