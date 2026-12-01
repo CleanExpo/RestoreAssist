@@ -27,10 +27,26 @@ afterEach(() => {
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-async function renderLoaded(extraScopeItems: Array<Record<string, unknown>> = []) {
+type DraftReply = { ok: boolean; status: number; json: () => Promise<unknown> };
+
+async function renderLoaded(
+  extraScopeItems: Array<Record<string, unknown>> = [],
+  options: {
+    // Replaces the default first line, scope-form-1 ("1.2 m").
+    formLine?: Record<string, unknown>;
+    shownValue?: string;
+    // The reply to the nth draft save (1-based); default 200.
+    draftReply?: (n: number) => Promise<DraftReply> | DraftReply;
+  } = {},
+) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
+  let draftSaves = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
+    if (url.endsWith("/draft-snapshot") && options.draftReply) {
+      draftSaves += 1;
+      return options.draftReply(draftSaves);
+    }
     if (url.startsWith("/api/inspections?reportId=")) {
       return {
         ok: true,
@@ -47,8 +63,8 @@ async function renderLoaded(extraScopeItems: Array<Record<string, unknown>> = []
             }],
             scopeItems: [
               // The form's own checkbox line, with a stored specification.
-              { id: "scope-form-1", itemType: "demolish_drywall", description: "Demolish Drywall",
-                specification: "1.2 m", source: null },
+              options.formLine ?? { id: "scope-form-1", itemType: "demolish_drywall",
+                description: "Demolish Drywall", specification: "1.2 m", source: null },
               // Written by the equipment calculator: not a type the form shows.
               { id: "scope-calc-1", itemType: "air_mover", description: "Air Mover x3",
                 quantity: 3, unit: "unit/day", source: "equipment_calculator" },
@@ -65,7 +81,7 @@ async function renderLoaded(extraScopeItems: Array<Record<string, unknown>> = []
     return { ok: true, json: async () => ({}) };
   }));
   await act(async () => { render(<NIRTechnicianInputForm reportId="rep-1" />); });
-  await screen.findByDisplayValue("1.2 m");
+  await screen.findByDisplayValue(options.shownValue ?? "1.2 m");
   return calls;
 }
 
@@ -183,6 +199,80 @@ describe("NIRTechnicianInputForm draft save sends a specification only when the 
       { id: "scope-form-1", itemType: "demolish_drywall", description: "Demolish Drywall", specification: "1.5 m" },
       { id: "scope-second", itemType: "demolish_drywall", description: "Demolish Drywall" },
     ]);
+  });
+
+  // Advisor review of 7a36cf071: edits were never consumed, so every later
+  // save re-sent the typed value and would overwrite a specification changed
+  // on another screen after it was saved.
+  it("sends a typed specification once: a later save leaves the stored line alone", async () => {
+    const calls = await renderLoaded();
+    fireEvent.change(screen.getByDisplayValue("1.2 m"), { target: { value: "1.5 m" } });
+    const first = await saveDraft(calls, 1);
+    expect(first.scopeItems[0]).toHaveProperty("specification", "1.5 m");
+    const second = await saveDraft(calls, 2);
+    expect(second.scopeItems).toEqual([
+      { id: "scope-form-1", itemType: "demolish_drywall", description: "Demolish Drywall" },
+    ]);
+  });
+
+  it("sends the typed specification again when the save carrying it failed", async () => {
+    const calls = await renderLoaded([], {
+      draftReply: (n) => (n === 1
+        ? { ok: false, status: 500, json: async () => ({ error: "Server fault" }) }
+        : { ok: true, status: 200, json: async () => ({}) }),
+    });
+    fireEvent.change(screen.getByDisplayValue("1.2 m"), { target: { value: "1.5 m" } });
+    await saveDraft(calls, 1);
+    const retry = await saveDraft(calls, 2);
+    expect(retry.scopeItems[0]).toHaveProperty("specification", "1.5 m");
+    const after = await saveDraft(calls, 3);
+    expect(after.scopeItems[0]).not.toHaveProperty("specification");
+  });
+
+  it("sends the newer value when the technician types while a save is out", async () => {
+    let release: (reply: DraftReply) => void = () => {};
+    const calls = await renderLoaded([], {
+      draftReply: (n) => (n === 1
+        ? new Promise<DraftReply>((resolve) => { release = resolve; })
+        : { ok: true, status: 200, json: async () => ({}) }),
+    });
+    fireEvent.change(screen.getByDisplayValue("1.2 m"), { target: { value: "1.5 m" } });
+    const first = await saveDraft(calls, 1);
+    expect(first.scopeItems[0]).toHaveProperty("specification", "1.5 m");
+    fireEvent.change(screen.getByDisplayValue("1.5 m"), { target: { value: "1.6 m" } });
+    await act(async () => { release({ ok: true, status: 200, json: async () => ({}) }); });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save Draft" })).not.toBeDisabled());
+    const second = await saveDraft(calls, 2);
+    expect(second.scopeItems[0]).toHaveProperty("specification", "1.6 m");
+  });
+
+  it("shows and edits the line that holds the specification when the first line has none", async () => {
+    const calls = await renderLoaded(
+      [{ id: "scope-second", itemType: "demolish_drywall", description: "Demolish Drywall",
+        specification: "2.4 m", source: null }],
+      { formLine: { id: "scope-first", itemType: "demolish_drywall", description: "Demolish Drywall",
+        specification: null, source: null }, shownValue: "2.4 m" },
+    );
+    fireEvent.change(screen.getByDisplayValue("2.4 m"), { target: { value: "2.5 m" } });
+    const body = await saveDraft(calls, 1);
+    expect(body.scopeItems).toEqual([
+      { id: "scope-first", itemType: "demolish_drywall", description: "Demolish Drywall" },
+      { id: "scope-second", itemType: "demolish_drywall", description: "Demolish Drywall", specification: "2.5 m" },
+    ]);
+  });
+
+  it("gives a newly ticked type its typed specification once, on one client id", async () => {
+    const calls = await renderLoaded([], { formLine: { id: "scope-carpet-1", itemType: "remove_carpet",
+      description: "Remove Carpet", specification: "Lounge", source: null }, shownValue: "Tech" });
+    fireEvent.click(scopeCheckbox("Demolish Drywall"));
+    fireEvent.change(screen.getByPlaceholderText("Height (e.g., 2ft)"), { target: { value: "1.8 m" } });
+    const first = await saveDraft(calls, 1);
+    const added = first.scopeItems.find((item: { itemType: string }) => item.itemType === "demolish_drywall");
+    expect(added.id).toMatch(UUID_V4);
+    expect(added).toHaveProperty("specification", "1.8 m");
+    const second = await saveDraft(calls, 2);
+    expect(second.scopeItems.filter((item: { itemType: string }) => item.itemType === "demolish_drywall"))
+      .toEqual([{ id: added.id, itemType: "demolish_drywall", description: "Demolish Drywall" }]);
   });
 
   it("starts a line ticked again after its removal was saved with an empty field and no specification", async () => {

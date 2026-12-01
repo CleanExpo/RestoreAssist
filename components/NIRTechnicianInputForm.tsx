@@ -162,33 +162,41 @@ const SCOPE_ITEM_TYPES = [
  * stored lines the form holds for it, by id. A newly ticked type gets a client
  * id here, recorded in `rowIds` before the request, so a lost reply cannot
  * make the next save add a second line. A specification is sent only for a
- * line whose specification the technician typed in this form (`editedRows`,
- * by row id: the unit the server writes). Every other line keeps its stored
- * specification. The edit is recorded, never inferred from the displayed
- * value: unticking and ticking a type again, a type with no field, or another
- * line of the same type is not an edit. `heldTypes` are the types the form
- * held before this save; a type first held while the request is out is not
- * removed by its reply.
+ * line whose specification the technician typed in this form and no
+ * confirmed save has yet carried (`editedRows`: row id, the unit the server
+ * writes, to an edit count). Every other line keeps its stored specification,
+ * including a value changed on another screen after the edit was saved. The
+ * edit is recorded, never inferred from the displayed value: unticking and
+ * ticking a type again, a type with no field, or another line of the same type
+ * is not an edit. `sentEdits` are the edit counts this save carries; a
+ * confirmed save consumes each one not typed over while the request was out.
+ * `heldTypes` are the types the form held before this save; a type first held
+ * while the request is out is not removed by its reply.
  */
 function scopeLinesForDraftSave(
   selected: ReadonlySet<string>,
   specs: Record<string, string>,
   rowIds: Record<string, string[]>,
-  editedRows: ReadonlySet<string>,
+  editedRows: Readonly<Record<string, number>>,
 ) {
   const heldTypes = Object.keys(rowIds);
   const sentTypes = new Set<string>();
+  const sentEdits: Record<string, number> = {};
   const scopeItems = SCOPE_ITEM_TYPES.filter((type) => selected.has(type.id)).flatMap((type) => {
     if (!rowIds[type.id]?.length) rowIds[type.id] = [crypto.randomUUID()];
     sentTypes.add(type.id);
-    return rowIds[type.id].map((rowId) => ({
-      id: rowId,
-      itemType: type.id,
-      description: type.label,
-      ...(editedRows.has(rowId) && { specification: specs[type.id] || null }),
-    }));
+    return rowIds[type.id].map((rowId) => {
+      const editCount = editedRows[rowId];
+      if (editCount !== undefined) sentEdits[rowId] = editCount;
+      return {
+        id: rowId,
+        itemType: type.id,
+        description: type.label,
+        ...(editCount !== undefined && { specification: specs[type.id] || null }),
+      };
+    });
   });
-  return { scopeItems, sentTypes, heldTypes };
+  return { scopeItems, sentTypes, heldTypes, sentEdits };
 }
 
 // Equipment types for scope items
@@ -482,9 +490,10 @@ export default function NIRTechnicianInputForm({
   // The one line per type whose specification the field shows and edits: the
   // first loaded line with a specification, else the type's first line.
   const scopeSpecRowIds = useRef<Record<string, string>>({});
-  // The lines whose specification the technician typed in, by row id. Only
-  // these send a specification; every other line keeps its stored one.
-  const editedScopeSpecRows = useRef<Set<string>>(new Set());
+  // The lines whose specification the technician typed in and no confirmed
+  // save has carried yet: row id to edit count. Only these send a
+  // specification; every other line keeps its stored one.
+  const editedScopeSpecRows = useRef<Record<string, number>>({});
   // RA-8388: the server's own words when the last draft save was REFUSED (a
   // 4xx: for example it would change a signed reading, or this person may not
   // save the whole draft); null otherwise.
@@ -999,7 +1008,7 @@ export default function NIRTechnicianInputForm({
             scopeRowIds.current = rowIds;
             scopeSpecRowIds.current = specRowIds;
             savedScopeItemIds.current = new Set(Object.values(rowIds).flat());
-            editedScopeSpecRows.current = new Set();
+            editedScopeSpecRows.current = {};
             setSelectedScopeItems(new Set(Object.keys(rowIds)));
             setScopeItemSpecs(specs);
           }
@@ -1822,7 +1831,7 @@ export default function NIRTechnicianInputForm({
     // RA-8756: areas and scope lines follow the same rule, ids recorded first.
     const areaIds = affectedAreas.map((area) => area.id);
     for (const areaId of areaIds) savedAreaIds.current.add(areaId);
-    const { scopeItems, sentTypes, heldTypes } = scopeLinesForDraftSave(
+    const { scopeItems, sentTypes, heldTypes, sentEdits } = scopeLinesForDraftSave(
       selectedScopeItems, scopeItemSpecs, scopeRowIds.current, editedScopeSpecRows.current,
     );
     for (const item of scopeItems) savedScopeItemIds.current.add(item.id);
@@ -1883,11 +1892,16 @@ export default function NIRTechnicianInputForm({
     savedEnvironmentalId.current = environmentalId;
     savedAreaIds.current = new Set(areaIds);
     savedScopeItemIds.current = new Set(scopeItems.map((item) => item.id));
+    // Stored now, so later saves leave the line's specification alone, unless
+    // the technician typed again while the request was out.
+    for (const [rowId, editCount] of Object.entries(sentEdits)) {
+      if (editedScopeSpecRows.current[rowId] === editCount) delete editedScopeSpecRows.current[rowId];
+    }
     // An unticked type's lines are gone, with their specifications; ticking
     // it again starts a new line with an empty field.
     const removedScopeTypes = heldTypes.filter((typeId) => !sentTypes.has(typeId));
     for (const typeId of removedScopeTypes) {
-      for (const rowId of scopeRowIds.current[typeId] ?? []) editedScopeSpecRows.current.delete(rowId);
+      for (const rowId of scopeRowIds.current[typeId] ?? []) delete editedScopeSpecRows.current[rowId];
       delete scopeRowIds.current[typeId];
       delete scopeSpecRowIds.current[typeId];
     }
@@ -4265,7 +4279,8 @@ export default function NIRTechnicianInputForm({
                       }
                       const rowId = (scopeSpecRowIds.current[item.id] ??=
                         scopeRowIds.current[item.id][0]);
-                      editedScopeSpecRows.current.add(rowId);
+                      editedScopeSpecRows.current[rowId] =
+                        (editedScopeSpecRows.current[rowId] ?? 0) + 1;
                       setScopeItemSpecs((prev) => ({
                         ...prev,
                         [item.id]: e.target.value,
