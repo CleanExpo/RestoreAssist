@@ -3,12 +3,12 @@
 /**
  * RA-1260 — Dashboard → Security (2FA setup)
  *
- * Phase 1: users can enable/disable 2FA here. The NextAuth login flow
- * will start enforcing the code prompt in Phase 2 (separate PR) to
- * keep the blast radius of this change contained.
+ * RA-8776 — three states: on, off and unknown. While the state is unknown the
+ * page offers neither set up nor turn off. New recovery codes stay on screen
+ * until the person says they have saved them.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import { Loader2, Shield, ShieldCheck, Copy, Check } from "lucide-react";
 import toast from "react-hot-toast";
@@ -16,44 +16,70 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { apiErrorMessage } from "@/lib/api-error-message";
+import { RecoveryCodesPanel } from "./RecoveryCodesPanel";
 
 interface SetupResponse {
   otpauthUrl: string;
   qrDataUrl: string;
   manualEntryKey: string;
+  pending: string;
 }
 
-interface ProfileResponse {
-  profile?: { twoFactorEnabled?: boolean };
+interface TwoFactorStatus {
+  enabled: boolean;
+  hasPassword: boolean;
+  recoveryCodesLeft: number;
 }
+
+/** The status, or null when it could not be read. Never a guess. */
+async function readStatus(): Promise<TwoFactorStatus | null> {
+  try {
+    const res = await fetch("/api/auth/2fa/status", { cache: "no-store" });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<TwoFactorStatus> | null;
+    return typeof data?.enabled === "boolean" &&
+      typeof data.hasPassword === "boolean" &&
+      typeof data.recoveryCodesLeft === "number"
+      ? (data as TwoFactorStatus)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+const UNCERTAIN =
+  "We could not confirm whether that worked. Check the state shown here before you try again.";
 
 export default function SecurityPage() {
-  const [loadingProfile, setLoadingProfile] = useState(true);
-  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [status, setStatus] = useState<TwoFactorStatus | null>(null);
+  const twoFactorEnabled = status?.enabled === true;
+
+  const [newCodes, setNewCodes] = useState<string[] | null>(null);
 
   const [setupData, setSetupData] = useState<SetupResponse | null>(null);
   const [startingSetup, setStartingSetup] = useState(false);
   const [verifyCode, setVerifyCode] = useState("");
   const [verifying, setVerifying] = useState(false);
 
-  const [disablePassword, setDisablePassword] = useState("");
+  // The password, or for an account without one a code.
+  const [proof, setProof] = useState("");
   const [disabling, setDisabling] = useState(false);
+  const [makingCodes, setMakingCodes] = useState(false);
 
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const res = await fetch("/api/user/profile");
-        if (res.ok) {
-          const data = (await res.json()) as ProfileResponse;
-          setTwoFactorEnabled(data.profile?.twoFactorEnabled === true);
-        }
-      } finally {
-        setLoadingProfile(false);
-      }
-    })();
+  const reload = useCallback(async () => {
+    const next = await readStatus();
+    setStatus(next);
+    if (next?.enabled !== false) setSetupData(null);
+    setLoadingStatus(false);
   }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
   const handleStartSetup = async () => {
     setStartingSetup(true);
@@ -64,7 +90,13 @@ export default function SecurityPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(data.error ?? "Failed to start 2FA setup");
+        toast.error(apiErrorMessage(data) ?? "Failed to start 2FA setup");
+        // 409: it was turned on elsewhere, for example in another tab.
+        if (res.status === 409) await reload();
+        return;
+      }
+      if (!data.manualEntryKey || !data.pending) {
+        toast.error("Failed to start 2FA setup");
         return;
       }
       setSetupData(data as SetupResponse);
@@ -77,6 +109,7 @@ export default function SecurityPage() {
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!setupData) return;
     if (!/^\d{6}$/.test(verifyCode)) {
       toast.error("Enter the 6-digit code from your authenticator");
       return;
@@ -86,26 +119,51 @@ export default function SecurityPage() {
       const res = await fetch("/api/auth/2fa/enable", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: verifyCode }),
+        body: JSON.stringify({
+          code: verifyCode,
+          pending: setupData.pending,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(data.error ?? "Verification failed");
+        toast.error(apiErrorMessage(data) ?? "Verification failed");
+        if (res.status === 409) await reload();
         return;
       }
-      toast.success("Two-factor authentication enabled");
-      setTwoFactorEnabled(true);
-      setSetupData(null);
       setVerifyCode("");
+      setSetupData(null);
+      showNewCodes(data.recoveryCodes);
+      toast.success("Two-factor authentication enabled");
+      await reload();
+    } catch {
+      toast.error(UNCERTAIN);
+      await reload();
     } finally {
       setVerifying(false);
     }
   };
 
+  const showNewCodes = (codes: unknown) => {
+    if (Array.isArray(codes) && codes.length > 0) {
+      setNewCodes(codes as string[]);
+      return;
+    }
+    toast.error(
+      "Your recovery codes did not arrive. Make new recovery codes below.",
+    );
+  };
+
+  const proofBody = () =>
+    JSON.stringify(
+      status?.hasPassword ? { currentPassword: proof } : { code: proof.trim() },
+    );
+
   const handleDisable = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!disablePassword) {
-      toast.error("Enter your current password");
+    if (!proof) {
+      toast.error(
+        status?.hasPassword ? "Enter your current password" : "Enter a code",
+      );
       return;
     }
     setDisabling(true);
@@ -113,18 +171,53 @@ export default function SecurityPage() {
       const res = await fetch("/api/auth/2fa/disable", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ currentPassword: disablePassword }),
+        body: proofBody(),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(data.error ?? "Failed to disable 2FA");
+        toast.error(apiErrorMessage(data) ?? "Failed to disable 2FA");
+        if (res.status === 409) await reload();
         return;
       }
       toast.success("Two-factor authentication disabled");
-      setTwoFactorEnabled(false);
-      setDisablePassword("");
+      setProof("");
+      await reload();
+    } catch {
+      toast.error(UNCERTAIN);
+      await reload();
     } finally {
       setDisabling(false);
+    }
+  };
+
+  const handleNewCodes = async () => {
+    if (!proof) {
+      toast.error(
+        status?.hasPassword ? "Enter your current password" : "Enter a code",
+      );
+      return;
+    }
+    setMakingCodes(true);
+    try {
+      const res = await fetch("/api/auth/2fa/recovery-codes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: proofBody(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(apiErrorMessage(data) ?? "Failed to make recovery codes");
+        if (res.status === 409) await reload();
+        return;
+      }
+      setProof("");
+      showNewCodes(data.recoveryCodes);
+      await reload();
+    } catch {
+      toast.error(UNCERTAIN);
+      await reload();
+    } finally {
+      setMakingCodes(false);
     }
   };
 
@@ -139,7 +232,7 @@ export default function SecurityPage() {
     }
   };
 
-  if (loadingProfile) {
+  if (loadingStatus) {
     return (
       <div className="flex items-center justify-center py-12 text-brand-slate dark:text-slate-400">
         <Loader2 className="h-5 w-5 animate-spin mr-2" /> Loading…
@@ -171,6 +264,8 @@ export default function SecurityPage() {
                   />
                   Two-factor authentication is on
                 </>
+              ) : !status ? (
+                "We could not check your two-factor setting"
               ) : (
                 <>
                   <Shield className="h-5 w-5 text-brand-slate dark:text-slate-400" aria-hidden />
@@ -179,13 +274,39 @@ export default function SecurityPage() {
               )}
             </h2>
             <p className="text-sm text-brand-slate dark:text-slate-400">
-              When enabled, signing in will require a 6-digit code from your
-              authenticator app in addition to your password.
+              When it is on, signing in on the web asks for a 6-digit code from
+              your authenticator app. The phone app does not accept accounts
+              with two-factor authentication on.
             </p>
           </div>
         </div>
 
-        {!twoFactorEnabled && !setupData && (
+        {newCodes && (
+          <RecoveryCodesPanel
+            codes={newCodes}
+            onSaved={() => setNewCodes(null)}
+          />
+        )}
+
+        {!newCodes && !status && (
+          <div className="space-y-3">
+            <p className="text-sm text-brand-slate dark:text-slate-400">
+              Nothing has been changed by this check. Please try again before
+              you change anything.
+            </p>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setLoadingStatus(true);
+                void reload();
+              }}
+            >
+              Try again
+            </Button>
+          </div>
+        )}
+
+        {!newCodes && status?.enabled === false && !setupData && (
           <Button
             onClick={handleStartSetup}
             disabled={startingSetup}
@@ -201,7 +322,7 @@ export default function SecurityPage() {
           </Button>
         )}
 
-        {!twoFactorEnabled && setupData && (
+        {!newCodes && status?.enabled === false && setupData && (
           <div className="space-y-4 rounded-lg bg-white dark:bg-slate-800/50 p-4">
             <div className="space-y-2">
               <p className="text-sm text-brand-slate dark:text-slate-300">
@@ -288,44 +409,59 @@ export default function SecurityPage() {
           </div>
         )}
 
-        {twoFactorEnabled && (
+        {!newCodes && status && twoFactorEnabled && (
           <form method="post" onSubmit={handleDisable} className="space-y-3">
             <Alert>
               <AlertDescription className="text-sm">
-                To turn 2FA off, confirm your current password. Losing your
-                authenticator device will lock you out until you disable 2FA, so
-                keep one recovery method handy (we'll add backup codes in a
-                future update).
+                <p>
+                  You have {status.recoveryCodesLeft} recovery{" "}
+                  {status.recoveryCodesLeft === 1 ? "code" : "codes"} left. Each
+                  one signs you in once if you lose your device. If you do not
+                  have them saved, make new ones now. Your old codes then stop
+                  working.
+                </p>
               </AlertDescription>
             </Alert>
             <div className="space-y-2">
-              <Label htmlFor="disablePassword">Current password</Label>
+              <Label htmlFor="twoFactorProof">
+                {status.hasPassword
+                  ? "Current password"
+                  : "Code from your authenticator app, or a recovery code"}
+              </Label>
               <Input
-                id="disablePassword"
-                type="password"
-                value={disablePassword}
-                onChange={(e) => setDisablePassword(e.target.value)}
-                autoComplete="current-password"
+                id="twoFactorProof"
+                type={status.hasPassword ? "password" : "text"}
+                value={proof}
+                onChange={(e) => setProof(e.target.value)}
+                autoComplete={
+                  status.hasPassword ? "current-password" : "one-time-code"
+                }
                 required
               />
             </div>
-            <Button type="submit" variant="destructive" disabled={disabling}>
-              {disabling ? (
-                <>
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Disabling…
-                </>
-              ) : (
-                "Disable 2FA"
-              )}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleNewCodes}
+                disabled={makingCodes || disabling}
+              >
+                Make new recovery codes
+              </Button>
+              <Button type="submit" variant="destructive" disabled={disabling || makingCodes}>
+                {disabling ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Disabling…
+                  </>
+                ) : (
+                  "Disable 2FA"
+                )}
+              </Button>
+            </div>
           </form>
         )}
       </div>
 
-      <p className="text-xs text-slate-500">
-        You can turn two-factor authentication on or off here. Asking for the
-        code each time you sign in is not switched on yet.
-      </p>
     </div>
   );
 }
