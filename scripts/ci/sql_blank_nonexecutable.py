@@ -27,7 +27,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from sql_ident import DROP_POLICY, blank_noncode, fold  # noqa: E402
+from sql_ident import DROP_POLICY, blank_noncode, fold, in_public  # noqa: E402
 
 
 def main() -> int:
@@ -59,8 +59,10 @@ def main() -> int:
     # only because it happened to fail CLOSED and turned a clean tree red.
     new_tables = {t for t in os.environ.get("NEW_TABLES", "").splitlines() if t.strip()}
 
+    # Only an unqualified or public target can be exempt (RA-8757): new_tables
+    # holds public names only, so "auth"."Thing" must not match "Thing".
     def exempt(match: "re.Match[str]") -> str:
-        if fold(match.group("tbl")) in new_tables:
+        if in_public(match.group("schema")) and fold(match.group("tbl")) in new_tables:
             return re.sub(r"[^\n]", " ", match.group(0))
         return match.group(0)
 

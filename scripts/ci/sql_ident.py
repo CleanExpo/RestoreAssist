@@ -32,8 +32,10 @@ import sys
 # A Postgres identifier: quoted (with "" as an escaped quote) or bare.
 IDENT = r'"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*'
 
-# Optional schema qualifier in front of an object name.
-_QUALIFIER = r"(?:(?:" + IDENT + r")\s*\.\s*)?"
+# Optional schema qualifier in front of an object name. Captured as `schema`
+# (None when absent): the DROP POLICY exemption must not treat "s"."Job" or
+# "auth"."Job" as the public table "Job" (RA-8757).
+_QUALIFIER = r"(?:(?P<schema>" + IDENT + r")\s*\.\s*)?"
 
 CREATE_POLICY = re.compile(
     r"CREATE\s+POLICY\s+(?P<pol>" + IDENT + r")"
@@ -58,6 +60,16 @@ def fold(token: str) -> str:
     if token.startswith('"'):
         return token[1:-1].replace('""', '"')
     return token.lower()
+
+
+def in_public(schema) -> bool:
+    """True when a captured `schema` qualifier is absent or names public.
+
+    An unqualified name is taken as public, which is only safe while nothing
+    moves search_path; sql_list_tables.py turns the exemption off when a new
+    migration mentions search_path at all.
+    """
+    return schema is None or fold(schema) == "public"
 
 
 _DOLLAR_TAG = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$")

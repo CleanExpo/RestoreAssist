@@ -262,6 +262,48 @@ test("CREATE TABLE IF NOT EXISTS does not exempt a DROP POLICY on an existing ta
   const ci = runWrapper(root);
   assert.equal(ci.code, 1, ci.out);
   assert.match(ci.out, /NOT ADDITIVE/);
+  // Also for a name no migration creates: a table can exist outside the
+  // migrations (made by hand or by the platform), and IF NOT EXISTS is exactly
+  // how a migration says "it may already be there".
+  const legacy = runWrapper(
+    repo({ files: { [mig()]: 'CREATE TABLE IF NOT EXISTS "Legacy" ("id" TEXT);\nDROP POLICY "p" ON "Legacy";\n' } }),
+  );
+  assert.equal(legacy.code, 1, legacy.out);
+});
+
+// Same kind, second instance (advisor review of d422ad3). The exemption decided
+// "new table" from the PR's own CREATE text, by bare name: the schema was
+// discarded on both sides, a quoted name holding a line break became two names,
+// and a search_path change moved an unqualified DROP POLICY onto another table.
+// Design now: a name is new only if no migration at the merge base creates it,
+// in any form; only public (or unqualified) names count on both sides; a name
+// with a line break never counts; any search_path in a new migration turns the
+// exemption off.
+test("the DROP POLICY exemption cannot be reached for a table the base already has, or outside public", () => {
+  const cases = [
+    'CREATE SCHEMA "s";\nCREATE TABLE "s"."Job" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n',
+    'CREATE SCHEMA "s";\nSET search_path TO "s";\nCREATE TABLE "Job" ("id" TEXT);\nDROP POLICY "tenant" ON "public"."Job";\n',
+    'CREATE TABLE "Thing" ("id" TEXT);\nDROP POLICY "tenant" ON "auth"."Thing";\n',
+    'CREATE TABLE "x\nJob" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n',
+    'CREATE TABLE "users" ("id" TEXT);\nSET search_path TO auth;\nDROP POLICY "p" ON "users";\n',
+    "CREATE TABLE \"users\" (\"id\" TEXT);\nSELECT set_config('search_path', 'auth', false);\nDROP POLICY \"p\" ON \"users\";\n",
+    'CREATE SCHEMA "s";\nCREATE TABLE "s"."Outside" ("id" TEXT);\nDROP POLICY "p" ON "Outside";\n',
+  ];
+  for (const sql of cases) {
+    const ci = runWrapper(repo({ files: { [mig()]: sql } }));
+    assert.equal(ci.code, 1, `${sql}\n${ci.out}`);
+  }
+  // The base set comes from the merge-base tree, not the working tree, so a PR
+  // that also rewrites the old migration cannot make "Job" look new.
+  const edited = runWrapper(
+    repo({
+      files: {
+        [mig(BASE_MIGRATION)]: "SELECT 1;\n",
+        [mig()]: 'CREATE TABLE "Job" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n',
+      },
+    }),
+  );
+  assert.equal(edited.code, 1, edited.out);
 });
 
 test("a DROP POLICY on a table this branch really creates stays exempt", () => {

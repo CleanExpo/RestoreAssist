@@ -251,13 +251,22 @@ case "$MODE" in
     # tables in one migration and its policies in the next. Names are folded the
     # way Postgres folds them, which is why this is a python helper and not a
     # grep -- see scripts/ci/sql_list_tables.py.
-    NEW_TABLES="$(
-      while read -r m; do
-        [ -n "$m" ] || continue
-        [ -f "prisma/migrations/$m/migration.sql" ] || continue
-        printf '%s\n' "prisma/migrations/$m/migration.sql"
-      done < <(new_migrations) | xargs python3 scripts/ci/sql_list_tables.py
-    )"
+    # RA-8757: a name is new only if no migration AT THE MERGE BASE creates it,
+    # so the base's migrations are exported from that commit, not read from the
+    # working tree (a PR can edit an old migration). One helper call with every
+    # new file, never xargs: a split batch would apply the search_path rule to
+    # part of the branch only.
+    merge_base="$(git merge-base HEAD "$BASE_REF")"
+    base_tree="$(mktemp -d)"
+    trap 'rm -rf "$base_tree"' EXIT
+    git archive "$merge_base" prisma/migrations | tar -x -C "$base_tree"
+    new_sql=()
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      [ -f "prisma/migrations/$m/migration.sql" ] || continue
+      new_sql+=("prisma/migrations/$m/migration.sql")
+    done < <(new_migrations)
+    NEW_TABLES="$(python3 scripts/ci/sql_list_tables.py --base-dir "$base_tree/prisma/migrations" ${new_sql[@]+"${new_sql[@]}"})"
     rc=0
     approved=0
     while read -r mig; do

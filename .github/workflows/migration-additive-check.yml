@@ -42,11 +42,23 @@ name: Migration additive-only check
 # DROP DEFAULT, DROP POLICY on an existing table). Those are what the
 # exception file is for.
 #
-# NAMED LIMITS: UPDATE is not checked (a backfill is normal). The check cannot
-# tell who typed Approved-by; the file is visible in review, and that review is
-# the control. A PR could add a different workflow that also reports a job
-# named "Migration additive-only"; making this check required on main should
-# name this workflow as the source (an owner decision, not made here).
+# NAMED LIMITS:
+# - The pattern is the one the static check always had, not widened (the brief
+#   forbids it). It does not match UPDATE (a backfill is normal), RENAME or
+#   ALTER ... TYPE written without the optional COLUMN keyword, RENAME
+#   CONSTRAINT, or ALTER TYPE ... RENAME VALUE. Each is a selftest case in
+#   scripts/ci/sql_find_destructive.py; widening is an owner decision.
+# - Only NEW migration folders are judged. A PR that edits the SQL inside an
+#   existing folder reports "no new migrations" (Prisma does not re-run an
+#   applied migration, so the edit does not reach production by itself).
+# - The DROP POLICY exemption for a table the branch itself creates is off
+#   when a new migration mentions search_path, and never applies outside the
+#   public schema or to a table any merge-base migration creates.
+# - The check cannot tell who typed Approved-by; the file is visible in
+#   review, and that review is the control.
+# - A PR could add a different workflow that also reports a job named
+#   "Migration additive-only"; making this check required on main should name
+#   this workflow as the source (an owner decision, not made here).
 
 on:
   pull_request_target:

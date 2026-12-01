@@ -21,10 +21,17 @@ The pattern is the same set of statements the grep looked for -- not widened:
                              and DROP NOT NULL / DROP DEFAULT / DROP POLICY match)
   RENAME TO, RENAME COLUMN
   ALTER COLUMN ... TYPE     (bounded by the statement's `;`, so a later
-                             CREATE TYPE cannot complete it)
+                             CREATE TYPE cannot complete it; a lookahead, so
+                             the match does not swallow a DROP between them and
+                             every destructive line still gets its own report)
   SET NOT NULL, TRUNCATE, DELETE FROM
-NAMED LIMIT: UPDATE is not matched. A backfill is normal and is not a loss of
-schema; a destructive UPDATE needs a human reviewer.
+NAMED LIMITS -- shapes the pattern does not match, kept because the brief
+forbids widening it (an owner decision, RA-8757). Each is a selftest case
+below, so a change to any of them is deliberate:
+  UPDATE                                   a backfill is normal
+  ALTER TABLE t RENAME "col" TO "x"        Postgres allows RENAME without COLUMN
+  ALTER TABLE t ALTER "col" TYPE int       and ALTER without COLUMN
+  RENAME CONSTRAINT, ALTER TYPE ... RENAME VALUE
 """
 
 import re
@@ -34,7 +41,7 @@ DESTRUCTIVE = re.compile(
     r"DROP\s+(?:TABLE|COLUMN|CONSTRAINT|INDEX|TYPE|SCHEMA|SEQUENCE|VIEW|TRIGGER|FUNCTION)?\s*"
     r"(?:IF\s+EXISTS\s+)?\"?[A-Za-z_]"
     r"|RENAME\s+(?:TO|COLUMN)"
-    r"|ALTER\s+COLUMN\s+[^;]*?\sTYPE\s"
+    r"|ALTER\s+COLUMN\s+(?=[^;]*?\sTYPE\s)"
     r"|SET\s+NOT\s+NULL"
     r"|TRUNCATE"
     r"|DELETE\s+FROM",
@@ -76,7 +83,13 @@ SELFTEST_CASES = [
     ("add column is additive", 'ALTER TABLE "Job" ADD COLUMN "c" TEXT;', []),
     ("set default then a later CREATE TYPE is not a type change",
      'ALTER TABLE "Job" ALTER COLUMN "n" SET DEFAULT \'x\';\nCREATE TYPE "Mood" AS ENUM (\'ok\');', []),
-    ("UPDATE is a named limit, not matched", 'UPDATE "Job" SET "n" = 1;', []),
+    ("type change after a DROP in one statement: every line reported",
+     'ALTER TABLE "J" ALTER COLUMN a SET DEFAULT 1,\nDROP COLUMN b,\nALTER COLUMN c TYPE int;', [1, 2, 3]),
+    ("named limit: UPDATE is not matched", 'UPDATE "Job" SET "n" = 1;', []),
+    ("named limit: RENAME without COLUMN is not matched", 'ALTER TABLE "Job" RENAME "notes" TO "x";', []),
+    ("named limit: ALTER without COLUMN ... TYPE is not matched", 'ALTER TABLE "Job" ALTER "notes" TYPE INT;', []),
+    ("named limit: RENAME CONSTRAINT is not matched", 'ALTER TABLE "Job" RENAME CONSTRAINT "a" TO "b";', []),
+    ("named limit: ALTER TYPE RENAME VALUE is not matched", "ALTER TYPE \"Mood\" RENAME VALUE 'a' TO 'b';", []),
     ("blanked text is not matched", "                ;", []),
 ]
 

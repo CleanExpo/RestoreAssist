@@ -30,8 +30,10 @@
 # origin/main). Needs full history (fetch-depth: 0); a shallow clone is exit 4.
 #
 # NAMED LIMITS: UPDATE is not checked (a backfill is normal and an UPDATE that
-# overwrites client data looks the same); the check cannot tell who typed an
-# Approved-by line; the patterns it fails on are listed in migration-roundtrip.sh.
+# overwrites client data looks the same), nor are the other shapes listed in
+# scripts/ci/sql_find_destructive.py; only new migration folders are judged;
+# the check cannot tell who typed an Approved-by line. The full list is in the
+# header of .github/workflows/migration-additive-check.yml.
 set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
