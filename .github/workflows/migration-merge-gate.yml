@@ -156,6 +156,15 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           base_sha="$(git rev-parse HEAD)"
+          # Judge the PR in a throwaway clone, never in this checkout: the
+          # lines below detach HEAD and replace scripts/ci, and the release
+          # gate's local CI mirror runs this step in a developer's worktree.
+          # --shared borrows this checkout's objects (the PR head was fetched
+          # into them above), so nothing is copied.
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          git clone --quiet --shared --no-checkout . "$work/pr"
+          cd "$work/pr"
           git -c advice.detachedHead=false checkout --quiet --detach "$HEAD_SHA"
           if git cat-file -e "${base_sha}:scripts/ci/check-migration-additive.sh" 2>/dev/null; then
             # Remove every PR file under scripts/ci first: restoring over the

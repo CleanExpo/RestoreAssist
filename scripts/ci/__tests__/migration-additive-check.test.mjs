@@ -214,15 +214,27 @@ function workflowStep(name) {
   return text;
 }
 
-/** Run the step as the runner does: bash -eo pipefail, from a checkout of the base tip. */
+/**
+ * Run the step as the runner does: bash -eo pipefail, from a checkout of the
+ * base tip. Then require that the step left that checkout exactly as it found
+ * it: the release gate's local CI mirror runs this step in a developer's own
+ * worktree, where a detached HEAD or a replaced scripts/ci is real damage
+ * (seen 01/12/2026: the mirror left this worktree detached).
+ */
 function runStep(root, headSha) {
   git(root, "checkout", "-q", "main");
+  const untracked = join(root, "scripts", "ci", "local-untracked-note.txt");
+  writeFileSync(untracked, "a developer's uncommitted file\n");
   const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", workflowStep("Require new migrations to be additive")], {
     cwd: root,
     env: { ...GIT_ENV, HEAD_SHA: headSha },
     encoding: "utf8",
   });
-  return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  const out = `${r.stdout}${r.stderr}`;
+  assert.equal(git(root, "symbolic-ref", "--short", "HEAD"), "main", `the step moved HEAD\n${out}`);
+  assert.equal(readFileSync(untracked, "utf8"), "a developer's uncommitted file\n", "the step removed an untracked file");
+  assert.equal(git(root, "status", "--porcelain"), "?? scripts/ci/local-untracked-note.txt", `the step changed the checkout\n${out}`);
+  return { code: r.status, out };
 }
 
 test("workflow: the base branch's checker runs, and PR-planted scripts/ci files are removed first", () => {
