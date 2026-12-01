@@ -165,6 +165,10 @@ describe("canUsePlatformTrialCredential / hasReportGenerationCredential", () => 
   const originalKey = process.env.ANTHROPIC_API_KEY;
 
   beforeEach(() => {
+    // The functions below read the real clock. Freeze it, so `future` stays in the
+    // future whatever day this runs (RA-8778). Only Date is faked: the awaits stay real.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
     getEffectiveSubscription.mockReset();
     hasActiveOperatingProviderConnection.mockReset();
     getOrganizationOwner.mockReset().mockImplementation(async (userId: string) => userId);
@@ -173,6 +177,7 @@ describe("canUsePlatformTrialCredential / hasReportGenerationCredential", () => 
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     if (originalKey === undefined) delete process.env.ANTHROPIC_API_KEY;
     else process.env.ANTHROPIC_API_KEY = originalKey;
   });
