@@ -21,6 +21,13 @@
       "step": "Fetch the PR head commit",
       "test_gap": true,
       "reason": "RA-8736: the repository is private, so this step fetches the PR head with the job's own read-only ${{ github.token }}, which the local copy cannot and must not resolve. Locally the PR head is already in the worktree, so the next step (the gate itself) still runs. The step's own proof is GitHub: the pull_request event runs the PR's copy of this workflow, so a change that breaks the fetch fails that PR's own Migration merge gate check."
+    },
+    {
+      "workflow": "migration-merge-gate.yml",
+      "job": "additive",
+      "step": "Fetch the PR head commit",
+      "test_gap": true,
+      "reason": "RA-8757: the same token-only fetch as the gate job's step above. It fetches the PR head with the job's own read-only ${{ github.token }}, which the local copy cannot and must not resolve. Locally the PR head is already in the worktree, so the next step (the additive-only check) still runs. That step's logic is also covered by scripts/ci/__tests__/migration-additive-check.test.mjs, which runs its exact bash text against temporary git repositories. The fetch itself is proved by GitHub: the pull_request event runs the PR's copy of this workflow, so a change that breaks the fetch fails that PR's own Migration additive-only check."
     }
   ]
 }
