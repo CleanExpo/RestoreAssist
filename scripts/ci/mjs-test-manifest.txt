@@ -55,5 +55,7 @@ scripts/ci/nexus-receipt/verdict.test.mjs                          run
 scripts/test-programme/__tests__/matrix-and-sections.test.mjs   run
 scripts/test-programme/__tests__/stress.test.mjs                run
 scripts/test-programme/__tests__/walkthrough-addresses.test.mjs run
+scripts/test-programme/__tests__/evidence-records.test.mjs      run
+scripts/test-programme/__tests__/evidence-stress.test.mjs       run
 scripts/ci/nexus-receipt/sandbox.test.mjs                          run
 scripts/ci/nexus-receipt/fake-model.test.mjs                       run
