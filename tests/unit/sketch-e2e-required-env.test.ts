@@ -94,6 +94,7 @@ function verifySigned(
   });
   const signer = new Stripe("sk_test_signer_only", {
     apiVersion: STRIPE_API_VERSION,
+    typescript: true,
   });
   const header = signer.webhooks.generateTestHeaderString({ payload, secret });
   return stripe.webhooks.constructEvent(payload, header, secret);
