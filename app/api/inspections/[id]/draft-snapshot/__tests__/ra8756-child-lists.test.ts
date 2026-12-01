@@ -58,6 +58,7 @@ vi.mock("@/lib/prisma", () => ({
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
 import { PUT } from "../route";
+import { expectRefused } from "@/tests/helpers/expect-refused";
 
 const LOADED_SCOPE = "c1a2b3c4d5e6f7g8h9i0scope"; // a stored cuid the form loaded
 const NEW_SCOPE = "2f0d6c1e-3b4a-4c5d-8e9f-0a1b2c3d4e5f"; // a fresh client UUID
@@ -196,7 +197,7 @@ describe("RA-8756 draft save: scope lines", () => {
     const res = await put({
       scopeItems: [{ itemType: "remove_carpet", description: "Remove Carpet", specification: null }],
     });
-    expect(res.status).toBe(409);
+    await expectRefused(res, 409, /This form is out of date/);
     expect(transaction).not.toHaveBeenCalled();
   });
 
@@ -207,7 +208,7 @@ describe("RA-8756 draft save: scope lines", () => {
       baseIds: { scopeItems: [LOADED_SCOPE] },
       scopeItems: [{ id: LOADED_SCOPE, itemType: "demolish_drywall", description: "Demolish Drywall", specification: "2 m" }],
     });
-    expect(res.status).toBe(409);
+    await expectRefused(res, 409, /This job changed while saving/);
     expect(tx.scopeItem.createMany).not.toHaveBeenCalled();
   });
 
@@ -221,14 +222,14 @@ describe("RA-8756 draft save: scope lines", () => {
       baseIds: { scopeItems: [LOADED_SCOPE] },
       scopeItems: [{ id: LOADED_SCOPE, itemType: "demolish_drywall", description: "Demolish Drywall" }],
     });
-    expect(res.status).toBe(409);
+    await expectRefused(res, 409, /This job changed while saving/);
     expect(tx.scopeItem.createMany).not.toHaveBeenCalled();
   });
 
   it("refuses the same scope line id twice", async () => {
     const line = { id: NEW_SCOPE, itemType: "remove_carpet", description: "Remove Carpet" };
     const res = await put({ baseIds: { scopeItems: [NEW_SCOPE] }, scopeItems: [line, line] });
-    expect(res.status).toBe(400);
+    await expectRefused(res, 400, /Duplicate scope item ID/);
     expect(transaction).not.toHaveBeenCalled();
   });
 
@@ -238,8 +239,7 @@ describe("RA-8756 draft save: scope lines", () => {
       baseIds: { scopeItems: [NEW_SCOPE] },
       scopeItems: [{ id: NEW_SCOPE, itemType: "remove_carpet", description: "Remove Carpet" }],
     });
-    expect(res.status).toBe(422);
-    expect((await res.json()).error.message).toBe("Invalid scope item ID");
+    await expectRefused(res, 422, /Invalid scope item ID/);
   });
 
   it("refuses a stored id this job does not hold", async () => {
@@ -247,7 +247,7 @@ describe("RA-8756 draft save: scope lines", () => {
       baseIds: { scopeItems: [] },
       scopeItems: [{ id: "c0therjobscope000000001", itemType: "remove_carpet", description: "Remove Carpet" }],
     });
-    expect(res.status).toBe(422);
+    await expectRefused(res, 422, /Invalid scope item ID/);
     expect(transaction).not.toHaveBeenCalled();
   });
 });
@@ -286,7 +286,7 @@ describe("RA-8756 draft save: affected areas", () => {
   it("refuses an area with no id as an out-of-date form, and changes nothing", async () => {
     const { id: _id, ...noId } = area(NEW_AREA);
     const res = await put({ affectedAreas: [noId] });
-    expect(res.status).toBe(409);
+    await expectRefused(res, 409, /This form is out of date/);
     expect(transaction).not.toHaveBeenCalled();
   });
 
@@ -294,7 +294,7 @@ describe("RA-8756 draft save: affected areas", () => {
     areaFindMany.mockResolvedValue([{ id: LOADED_AREA }]);
     tx.affectedArea.updateMany.mockResolvedValueOnce({ count: 0 });
     const res = await put({ baseIds: { affectedAreas: [LOADED_AREA] }, affectedAreas: [area(LOADED_AREA)] });
-    expect(res.status).toBe(409);
+    await expectRefused(res, 409, /This job changed while saving/);
   });
 });
 
@@ -355,8 +355,7 @@ describe("RA-8756 draft save: a stored row the form never claimed is never writt
     it(`refuses a stored ${list} absent from baseIds, writing nothing`, async () => {
       arrange();
       const res = await put(body(false));
-      expect(res.status).toBe(409);
-      expect((await res.json()).error.message).toBe("This form is out of date. Reload the job, then save again.");
+      await expectRefused(res, 409, /This form is out of date/);
       expect(transaction).not.toHaveBeenCalled();
     });
 
@@ -370,7 +369,7 @@ describe("RA-8756 draft save: a stored row the form never claimed is never writt
   it("refuses a stored ambient reading when the save names no ambient list at all", async () => {
     vi.mocked(prisma.environmentalData.findMany).mockResolvedValue([storedAmbient] as never);
     const res = await put({ environmentalData: ambient });
-    expect(res.status).toBe(409);
+    await expectRefused(res, 409, /This form is out of date/);
     expect(transaction).not.toHaveBeenCalled();
   });
 });

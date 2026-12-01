@@ -27,6 +27,7 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { PUT } from "../route";
+import { expectRefused } from "@/tests/helpers/expect-refused";
 
 const HAS_DB = !!process.env.DATABASE_URL;
 const S = `ra8756-${Date.now().toString(36)}`;
@@ -235,7 +236,7 @@ describe.skipIf(!HAS_DB)("RA-8756 draft save keeps child rows it did not load", 
     const res = await put(insp.id, {
       baseIds: { moistureReadings: [signed.id], scopeItems: [line.id] },
     });
-    expect(res.status).toBe(409);
+    await expectRefused(res, 409, /SIGNED_ROW_REFUSED/);
     expect(await prisma.moistureReading.count({ where: { id: signed.id } })).toBe(1);
     expect(await prisma.scopeItem.count({ where: { id: line.id } })).toBe(1);
   });
@@ -267,12 +268,12 @@ describe.skipIf(!HAS_DB)("RA-8756 draft save keeps child rows it did not load", 
       baseIds: { moistureReadings: [], scopeItems: [] },
       scopeItems: [{ id: line.id, itemType: "demolish_drywall", description: "Demolish Drywall", specification: "overwritten" }],
     });
-    expect(scopeRes.status).toBe(409);
+    await expectRefused(scopeRes, 409, /This form is out of date/);
     const areaRes = await put(insp.id, {
       baseIds: { moistureReadings: [], affectedAreas: [] },
       affectedAreas: [areaPayload({ id: area.id, roomZoneId: "Overwritten" })],
     });
-    expect(areaRes.status).toBe(409);
+    await expectRefused(areaRes, 409, /This form is out of date/);
 
     expect(snapshot(await prisma.scopeItem.findUnique({ where: { id: line.id } }), SCOPE_COLUMNS))
       .toBe(snapshot(line, SCOPE_COLUMNS));
@@ -287,7 +288,7 @@ describe.skipIf(!HAS_DB)("RA-8756 draft save keeps child rows it did not load", 
       baseIds: { moistureReadings: [] },
       scopeItems: [{ itemType: "remove_carpet", description: "Remove Carpet", specification: null }],
     });
-    expect(res.status).toBe(409);
+    await expectRefused(res, 409, /This form is out of date/);
     const after = await prisma.scopeItem.findMany({ where: { inspectionId: insp.id } });
     expect(after.map((row) => row.id)).toEqual([line.id]);
   });
