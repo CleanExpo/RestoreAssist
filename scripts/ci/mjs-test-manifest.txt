@@ -34,6 +34,7 @@ scripts/ci/__tests__/dependabot-capacitor-group.test.mjs          run
 scripts/ci/__tests__/expected-migration-ledger.test.mjs           run
 scripts/ci/__tests__/migration-ledger-issue.test.mjs              run
 scripts/ci/__tests__/migration-merge-gate.test.mjs               run
+scripts/ci/__tests__/migration-additive-check.test.mjs           run
 scripts/ci/__tests__/e2e-coverage.test.mjs                        run
 scripts/ci/__tests__/run-mjs-tests.test.mjs                       run
 scripts/ci/__tests__/production-deployment-blocked.test.mjs       run
@@ -55,5 +56,7 @@ scripts/ci/nexus-receipt/verdict.test.mjs                          run
 scripts/test-programme/__tests__/matrix-and-sections.test.mjs   run
 scripts/test-programme/__tests__/stress.test.mjs                run
 scripts/test-programme/__tests__/walkthrough-addresses.test.mjs run
+scripts/test-programme/__tests__/evidence-records.test.mjs      run
+scripts/test-programme/__tests__/evidence-stress.test.mjs       run
 scripts/ci/nexus-receipt/sandbox.test.mjs                          run
 scripts/ci/nexus-receipt/fake-model.test.mjs                       run

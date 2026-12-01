@@ -12,12 +12,15 @@
 //
 // Load:      --concurrency virtual users, each sending its next request as soon as the last
 //            answer arrives, for --duration seconds per section.
-// Pass:      p95 latency <= --p95-ms AND wrong answers <= --max-error-rate, per section.
+// Pass:      every endpoint of the section, on its own measured answers, gives an expected
+//            answer, has p95 latency <= --p95-ms and wrong answers <= --max-error-rate
+//            (at most 0.05); every declared limiter is shown to hold. See lib/stress.mjs.
 // Personas:  "anon" sends no cookie. "owner" signs in through the test-only route
 //            /api/test/sign-in-as as the seeded ADMIN account (E2E_USER_EMAIL, default
 //            test@restoreassist.app), so the target must run with ALLOW_TEST_HELPERS=true.
 // Planted fault: --plant-delay-ms / --plant-status with --plant-match put a fault proxy
 //            (lib/fault-proxy.mjs) in front of the target; the matching section must FAIL.
+//            Exit 2 if the fault is asked for without --plant-match, or no request hit it.
 import { writeFileSync } from "node:fs";
 import { SECTIONS, byPriority } from "./sections.mjs";
 import { startFaultProxy } from "./lib/fault-proxy.mjs";
@@ -41,6 +44,7 @@ function parse(argv) {
     else throw new Error(`unknown argument ${k}`);
   }
   if (!o.base) throw new Error("--base is required (a local origin such as http://127.0.0.1:3100)");
+  if ((o.plantDelayMs !== 0 || o.plantStatus !== 0) && !o.plantMatch) throw new Error("--plant-delay-ms and --plant-status need --plant-match, or nothing is planted");
   return o;
 }
 
@@ -111,11 +115,14 @@ async function main(argv) {
     );
     if (!r.pass) console.log(`     answers: ${JSON.stringify(r.statusCounts)}`);
   }
-  if (proxy) await proxy.close();
+  if (proxy) {
+    await proxy.close();
+    if (proxy.hits() === 0) throw new Error(`the planted fault was never hit: no request path matched ${o.plantMatch}`);
+  }
   const failed = results.filter((r) => !r.pass).length;
   const summary = { target: appOrigin, plantedFault: o.plantMatch ? { match: o.plantMatch, delayMs: o.plantDelayMs, status: o.plantStatus } : null, load: { concurrency: o.concurrency, durationS: o.duration }, thresholds, sections: results.length, passed: results.length - failed, failed, results };
   if (o.out) writeFileSync(o.out, JSON.stringify(summary, null, 2));
-  console.log(`stress: ${results.length} sections, ${results.length - failed} passed, ${failed} failed (load ${o.concurrency} users x ${o.duration} s each; pass = p95 <= ${o.p95Ms} ms and wrong answers <= ${o.maxErrorRate * 100}%)`);
+  console.log(`stress: ${results.length} sections, ${results.length - failed} passed, ${failed} failed (load ${o.concurrency} users x ${o.duration} s each; pass = every endpoint answers as expected with p95 <= ${o.p95Ms} ms and wrong answers <= ${o.maxErrorRate * 100}%, and every limiter holds)`);
   return failed ? 1 : 0;
 }
 
