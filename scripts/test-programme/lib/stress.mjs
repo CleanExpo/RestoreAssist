@@ -3,17 +3,26 @@
 // Model: closed loop. `concurrency` virtual users each send one request, wait for the
 // answer, and send the next, until `durationMs` has passed. Every answer is timed. An
 // answer is "wrong" when the request failed outright or its status is not in the
-// endpoint's `expect` list. A scenario passes when BOTH hold:
+// endpoint's `expect` list. A scenario passes when EVERY endpoint, on its own measured
+// answers, holds all of these (lib/stress-verdict.mjs):
+//   - at least one expected answer
 //   - p95 latency  <= thresholds.p95Ms
-//   - wrong answers / all answers <= thresholds.maxErrorRate
-// The first answer from each endpoint is a warm-up and is not counted.
+//   - wrong answers / answers <= thresholds.maxErrorRate (at most MAX_ERROR_RATE_CEILING)
+// The first answer from each endpoint is a warm-up: it is not measured and proves nothing.
 //
 // Rate limits: an endpoint guarded by a limiter declares rateLimit: { max, windowS } (the
 // same numbers as its applyRateLimit call). Its 429 answers are counted as "throttled",
-// not wrong, and the limiter itself is checked: when the run is no longer than windowS it
-// must not let more than `max` answers through (the limiters in lib/rate-limiter.ts use a
-// sliding window, so no reset can fall inside the run). A 429 from an endpoint that
-// declares no limit is a wrong answer.
+// neither wrong nor measured, and the limiter itself must be shown to hold: the run is
+// shorter than windowS, no more than `max` requests got through (warm-up included; the
+// limiters in lib/rate-limiter.ts use a sliding window, so no reset can fall inside the run)
+// and at least one was refused. A 429 from an endpoint that declares no limit is a wrong
+// answer.
+import { judge, percentile } from "./stress-verdict.mjs";
+
+export { percentile };
+
+/** The highest error rate a run may be asked to tolerate. */
+export const MAX_ERROR_RATE_CEILING = 0.05;
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
@@ -59,7 +68,7 @@ export function validateLoad({ concurrency, durationMs, thresholds, timeoutMs = 
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) bad.push(`timeout ${timeoutMs} ms (> 0)`);
   if (!Number.isFinite(thresholds?.p95Ms) || thresholds.p95Ms <= 0) bad.push(`p95 threshold ${thresholds?.p95Ms} ms (> 0)`);
   const rate = thresholds?.maxErrorRate;
-  if (!Number.isFinite(rate) || rate < 0 || rate > 1) bad.push(`max error rate ${rate} (0 to 1)`);
+  if (!Number.isFinite(rate) || rate < 0 || rate > MAX_ERROR_RATE_CEILING) bad.push(`max error rate ${rate} (0 to ${MAX_ERROR_RATE_CEILING})`);
   if (bad.length) throw new Error(`stress: refusing an invalid load or threshold: ${bad.join("; ")}`);
 }
 
@@ -103,12 +112,6 @@ export function validateEndpoints(endpoints) {
   }
 }
 
-export function percentile(sorted, p) {
-  if (sorted.length === 0) return null;
-  const i = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
-  return sorted[i];
-}
-
 /** Fills {name} placeholders in an endpoint path from `vars`; throws on a missing one. */
 export function fillPath(p, vars = {}) {
   return p.replace(/\{([a-zA-Z]+)\}/g, (_, k) => {
@@ -135,67 +138,69 @@ async function timedRequest(origin, endpoint, headers, timeoutMs) {
 export async function runScenario({ origin, endpoints, concurrency, durationMs, thresholds, timeoutMs = 15_000 }) {
   validateEndpoints(endpoints);
   validateLoad({ concurrency, durationMs, thresholds, timeoutMs });
-  // Evidence is filed under the endpoint entry itself, never under a key two entries could share.
-  const served = new Map(endpoints.map((e) => [e, 0])); // non-429 answers, warm-up included
-  const expected = new Map(endpoints.map((e) => [e, 0])); // answers in the endpoint's expect list
-  const count = (e, status) => {
-    if (status !== 429) served.set(e, served.get(e) + 1);
-    if (e.expect.includes(status)) expected.set(e, expected.get(e) + 1);
-  };
-  for (const e of endpoints) count(e, (await timedRequest(origin, e, e.headers ?? {}, timeoutMs)).status); // warm-up, not timed
-  const samples = [];
-  let throttled = 0;
-  const statusCounts = {};
-  const deadline = performance.now() + durationMs;
-  let next = 0;
   const startedAt = performance.now();
+  const run = await drive({ origin, endpoints, concurrency, durationMs, timeoutMs });
+  const spanS = (performance.now() - startedAt) / 1000; // warm-up included: it spends limiter allowance
+  const { samples } = run;
+  const limiters = endpoints
+    .filter((e) => e.rateLimit !== undefined)
+    .map((e) => ({ url: e.url, ...e.rateLimit, served: run.served.get(e), throttled: samples.filter((s) => s.endpoint === e && s.throttled).length }));
+  const failures = judge({ endpoints, samples, limiters, spanS, thresholds });
+  return {
+    load: { concurrency, durationS: durationMs / 1000, endpoints: endpoints.map((e) => e.url) },
+    thresholds,
+    ...summarise(samples, run.measuredS),
+    limiters,
+    statusCounts: run.statusCounts,
+    pass: failures.length === 0,
+    failures,
+  };
+}
+
+/** Sends the warm-up and the measured load. `served` counts HTTP answers other than 429. */
+async function drive({ origin, endpoints, concurrency, durationMs, timeoutMs }) {
+  // Evidence is filed under the endpoint entry itself, never under a key two entries could share.
+  const served = new Map(endpoints.map((e) => [e, 0]));
+  const send = async (e) => {
+    const r = await timedRequest(origin, e, e.headers ?? {}, timeoutMs);
+    if (r.status > 0 && r.status !== 429) served.set(e, served.get(e) + 1);
+    return r;
+  };
+  for (const e of endpoints) await send(e); // warm-up
+  const samples = [];
+  const statusCounts = {};
+  const startedAt = performance.now();
+  const deadline = startedAt + durationMs;
+  let next = 0;
   async function user() {
     while (performance.now() < deadline) {
       const e = endpoints[next++ % endpoints.length];
-      const r = await timedRequest(origin, e, e.headers ?? {}, timeoutMs);
-      count(e, r.status);
-      const isThrottle = r.status === 429 && e.rateLimit !== undefined;
-      if (isThrottle) throttled++;
-      const wrong = r.status === 0 || (!isThrottle && !e.expect.includes(r.status));
-      samples.push({ ms: r.ms, wrong, url: e.url });
+      const r = await send(e);
+      const throttled = r.status === 429 && e.rateLimit !== undefined;
+      const wrong = !throttled && !e.expect.includes(r.status);
+      samples.push({ endpoint: e, ms: r.ms, status: r.status, wrong, throttled });
       const key = `${e.url} ${r.status || r.error}`;
       statusCounts[key] = (statusCounts[key] ?? 0) + 1;
     }
   }
   await Promise.all(Array.from({ length: concurrency }, user));
-  const elapsedS = (performance.now() - startedAt) / 1000;
-  const sorted = samples.map((s) => s.ms).sort((a, b) => a - b);
-  const wrong = samples.filter((s) => s.wrong).length;
-  const errorRate = samples.length ? wrong / samples.length : 1;
-  const p95 = percentile(sorted, 95);
-  const failures = [];
-  if (samples.length === 0) failures.push("no requests completed");
-  // A pass needs evidence: every endpoint must give at least one answer it is expected to give.
-  // Without this, an endpoint that answers only 429 (declared limiter) scores 0 wrong and passes.
-  for (const e of endpoints)
-    if (expected.get(e) === 0) failures.push(`${e.url} never gave an expected answer (${e.expect.join("/")})`);
-  if (p95 !== null && p95 > thresholds.p95Ms) failures.push(`p95 ${Math.round(p95)} ms > ${thresholds.p95Ms} ms`);
-  const limiters = endpoints
-    .filter((e) => e.rateLimit !== undefined)
-    .map((e) => ({ url: e.url, ...e.rateLimit, served: served.get(e) }));
-  for (const l of limiters)
-    if (durationMs <= l.windowS * 1000 && l.served > l.max)
-      failures.push(`limiter on ${l.url} let ${l.served} answers through in ${durationMs / 1000} s; its limit is ${l.max} per ${l.windowS} s`);
-  if (errorRate > thresholds.maxErrorRate) failures.push(`wrong answers ${(errorRate * 100).toFixed(2)}% > ${(thresholds.maxErrorRate * 100).toFixed(2)}%`);
+  return { samples, statusCounts, served, measuredS: (performance.now() - startedAt) / 1000 };
+}
+
+/** Headline figures. Latency and error rate leave out limiter refusals, which are counted apart. */
+function summarise(samples, measuredS) {
+  const answers = samples.filter((s) => !s.throttled);
+  const sorted = answers.map((s) => s.ms).sort((a, b) => a - b);
+  const wrong = answers.filter((s) => s.wrong).length;
+  const rounded = (p) => (sorted.length ? Math.round(percentile(sorted, p)) : null);
   return {
-    load: { concurrency, durationS: durationMs / 1000, endpoints: endpoints.map((e) => e.url) },
-    thresholds,
     requests: samples.length,
     wrong,
-    throttled,
-    limiters,
-    errorRate: Number(errorRate.toFixed(4)),
-    rps: Number((samples.length / elapsedS).toFixed(1)),
-    p50Ms: sorted.length ? Math.round(percentile(sorted, 50)) : null,
-    p95Ms: p95 === null ? null : Math.round(p95),
-    maxMs: sorted.length ? Math.round(sorted[sorted.length - 1]) : null,
-    statusCounts,
-    pass: failures.length === 0,
-    failures,
+    throttled: samples.length - answers.length,
+    errorRate: Number((answers.length ? wrong / answers.length : 1).toFixed(4)),
+    rps: Number((samples.length / measuredS).toFixed(1)),
+    p50Ms: rounded(50),
+    p95Ms: rounded(95),
+    maxMs: rounded(100),
   };
 }

@@ -10,20 +10,23 @@
 // (String.fromCharCode(64), for example) is not seen. Review catches that, not this check.
 //
 // The CLI wrapper calls main(); tests import scan() and findReserved().
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const FOLDER = "e2e/walkthrough";
 const RECORDER = "e2e/walkthrough/recorder.ts";
+// These three must exist. Every other spec in the folder is found and checked too.
 const SPECS = ["e2e/walkthrough/owner.spec.ts", "e2e/walkthrough/technician.spec.ts", "e2e/walkthrough/client.spec.ts"];
 const HELPER_DOMAIN = "walkthrough.restoreassist.app";
 
 // An address part ends at whitespace, a quote, a backtick, a slash or a closing bracket.
 const ADDR = "@[^\\s\"'`/<>)\\]]*";
 const RESERVED = [
-  new RegExp(`${ADDR}\\bexample\\.(?:com|net|org)(?![\\w.-])`, "g"),
-  new RegExp(`${ADDR}\\.(?:test|invalid|example|local|localhost)(?![\\w.-])`, "g"),
+  // Domain names are not case-sensitive, so neither is the check.
+  new RegExp(`${ADDR}\\bexample\\.(?:com|net|org)(?![\\w.-])`, "gi"),
+  new RegExp(`${ADDR}\\.(?:test|invalid|example|local|localhost)(?![\\w.-])`, "gi"),
 ];
 const HELPER_EXPORT = /export\s+function\s+walkthroughEmail\s*\(\s*localPart\s*:\s*string\s*\)\s*:\s*string/;
 
@@ -44,7 +47,7 @@ export function findReserved(text, file) {
 export function findCopiedDomain(text, file) {
   const out = [];
   text.split(/\r?\n/).forEach((line, i) => {
-    if (line.includes(`@${HELPER_DOMAIN}`)) out.push({ file, line: i + 1, match: line.trim(), kind: "copied-helper-domain" });
+    if (line.toLowerCase().includes(`@${HELPER_DOMAIN}`)) out.push({ file, line: i + 1, match: line.trim(), kind: "copied-helper-domain" });
   });
   return out;
 }
@@ -78,7 +81,7 @@ export function scan(files) {
     if (!recorder.includes(`@${HELPER_DOMAIN}`)) findings.push({ file: RECORDER, line: 0, match: "", kind: "helper-domain-missing" });
     findings.push(...findReserved(recorder, RECORDER));
   }
-  for (const spec of SPECS) {
+  for (const spec of new Set([...SPECS, ...Object.keys(files).filter((f) => f.endsWith(".spec.ts"))])) {
     const text = files[spec];
     if (text === undefined) {
       findings.push({ file: spec, line: 0, match: "", kind: "spec-missing" });
@@ -89,11 +92,22 @@ export function scan(files) {
   return findings;
 }
 
-export function readReal() {
+/** Every spec under the walkthrough folder. A missing folder lists nothing; scan() reports it. */
+function foundSpecs(root) {
+  try {
+    return readdirSync(join(root, FOLDER), { recursive: true })
+      .map((name) => `${FOLDER}/${String(name).replace(/\\/g, "/")}`)
+      .filter((f) => f.endsWith(".spec.ts"));
+  } catch {
+    return [];
+  }
+}
+
+export function readReal(root = ROOT) {
   const files = {};
-  for (const f of [RECORDER, ...SPECS]) {
+  for (const f of new Set([RECORDER, ...SPECS, ...foundSpecs(root)])) {
     try {
-      files[f] = readFileSync(join(ROOT, f), "utf8");
+      files[f] = readFileSync(join(root, f), "utf8");
     } catch {
       // Left undefined: scan() reports it as missing rather than as clean.
     }
@@ -135,8 +149,9 @@ export function selfTest() {
 /** Runs the check (or --self-test) and returns the exit code. */
 export function main(argv) {
   if (argv.includes("--self-test")) return selfTest();
-  const findings = scan(readReal());
-  console.log(JSON.stringify({ files: 1 + SPECS.length, findings: findings.length, details: findings }, null, 2));
+  const files = readReal();
+  const findings = scan(files);
+  console.log(JSON.stringify({ files: Object.keys(files).length, findings: findings.length, details: findings }, null, 2));
   return findings.length === 0 ? 0 : 1;
 }
 

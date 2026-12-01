@@ -210,7 +210,7 @@ test("planted: two declarations of one URL are refused, so one cannot pass on th
   try {
     const endpoints = [{ url: "/same", expect: [200] }, { url: "/same", expect: [201] }];
     await assert.rejects(
-      runScenario({ origin: s.origin, endpoints, concurrency: 1, durationMs: 100, thresholds: { p95Ms: 500, maxErrorRate: 1 } }),
+      runScenario({ origin: s.origin, endpoints, concurrency: 1, durationMs: 100, thresholds }),
       /declared more than once/,
     );
   } finally {
@@ -278,7 +278,6 @@ test("the endpoint shape the CLI builds is accepted (control)", () => {
 });
 
 test("each endpoint needs its own expected answer: a broken one fails beside a healthy one", async () => {
-  // maxErrorRate 1 so only the per-endpoint evidence rule can fail this run.
   const s = await server((req, res) => (req.url === "/broken" ? (res.writeHead(500), res.end()) : ok(req, res)));
   try {
     const r = await runScenario({
@@ -286,10 +285,11 @@ test("each endpoint needs its own expected answer: a broken one fails beside a h
       endpoints: [{ url: "/a", expect: [200] }, { url: "/broken", expect: [200] }],
       concurrency: 2,
       durationMs: 200,
-      thresholds: { p95Ms: 500, maxErrorRate: 1 },
+      thresholds,
     });
     assert.equal(r.pass, false);
-    assert.deepEqual(r.failures, ["/broken never gave an expected answer (200)"]);
+    assert.ok(r.failures.includes("/broken never gave an expected answer (200)"), r.failures.join("; "));
+    assert.deepEqual(r.failures.filter((f) => !f.startsWith("/broken ")), [], "the healthy endpoint is not blamed");
   } finally {
     await s.close();
   }

@@ -173,7 +173,9 @@ export default function EditReportPage({
               inspectionData.inspectionDate ||
               (report?.inspectionDate ? "" : null),
             title: inspectionData.title || report?.reportNumber,
-            description: "Initial Inspection Report",
+            // RA-8758: no description is sent. This page has no description
+            // field, and the route keeps the stored value when the key is
+            // absent; a fixed string here overwrote it on every save.
           }),
         });
 

@@ -682,7 +682,12 @@ function runParityStep(env) {
     `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\nexit "\${FAKE_EXIT:-0}"\n`,
   );
   chmodSync(join(dir, "node"), 0o755);
-  const run = spawnSync("bash", ["-e", "-c", body], {
+  // --norc --noprofile: bash spawned from Node has a socket for stdin, so it
+  // takes itself for a remote shell and reads ~/.bashrc even when
+  // non-interactive. An rc file that prepends PATH would hide the fake node
+  // below (RA-8783, seen on the Mac mini 01/12/2026). GitHub Actions does not
+  // read an rc file here, so this only makes local runs match CI.
+  const run = spawnSync("bash", ["--norc", "--noprofile", "-e", "-c", body], {
     env: { PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, ...env },
     encoding: "utf8",
   });

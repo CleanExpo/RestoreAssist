@@ -5,8 +5,12 @@ for each of six kinds of test. A cell names a real test file, or says `N/A:` wit
 reason the kind does not apply. Nothing else is allowed in a cell.
 
 `node scripts/test-programme/check-matrix.mjs` checks this file. It fails when a section has
-no row, a cell is empty, a named file does not exist, an `N/A:` has no reason, or a section
-has no results row whose numbers add up. `--self-test` proves the checker can fail.
+no row, a cell is empty, an `N/A:` has no reason, or a named path is not a test file inside the
+repository that declares an active test (stress cells may name the stress runner). It also fails
+when a results row names no known section, has a count that is not a whole number or counts that
+do not add up, or when a section has no results row in which a test ran. It does not prove that a
+pipeline runs a named file or that the test passes: the results table and CI do that.
+`--self-test` proves the checker can fail.
 
 ## The sections
 
@@ -54,7 +58,7 @@ phone, `e2e/walkthrough/technician.spec.ts` T1-T14), Claire (portal client on a 
 | `money` Estimates, scopes, invoices and payments | `scripts/test-programme/stress.mjs` (invoice list, estimate list) | `app/api/inspections/__tests__/technician-no-money.test.ts`, `app/api/pricing-config/__tests__/range-refusal.ra8281.test.ts` | `e2e/nz-org-gst.spec.ts` | `app/api/billing/connect/onboard/__tests__/route.test.ts`, `app/api/invoices/[id]/checkout/__tests__/connect-gating.test.ts` (Payments add-on) | `e2e/programme/section-systems.spec.ts` | `e2e/walkthrough/client.spec.ts` (Claire, C11 public invoice link) |
 | `dashboard` Dashboard home, navigation, search and help | `scripts/test-programme/stress.mjs` (home counts, notifications) | `app/dashboard/__tests__/page.resource-errors.test.tsx`, `app/dashboard/__tests__/platform-layout-gates.test.tsx` | `e2e/dashboard-connected-journey.spec.ts`, `e2e/navigation.spec.ts`, `e2e/help/search-cmd-k.spec.ts` | N/A: the dashboard itself is the plan, not an add-on; its paywall is checked in the billing row | `e2e/programme/section-systems.spec.ts` | `e2e/walkthrough/owner.spec.ts` (Olivia, O13 every dashboard page) |
 | `auth` Sign-in, sign-up and accounts | `scripts/test-programme/stress.mjs` (login page, session) | `lib/auth/__tests__/assert-tenancy.test.ts`, `lib/__tests__/admin-auth.test.ts` | `e2e/login-callback-url.spec.ts`, `e2e/account-deletion.spec.ts` | N/A: signing in and signing up come before any plan or add-on exists | `e2e/programme/section-systems.spec.ts`, `e2e/security.spec.ts` | `e2e/walkthrough/owner.spec.ts` (Olivia, O2 sign-up) and `e2e/walkthrough/technician.spec.ts` (Tom, T1) |
-| `setup` Setup wizard and onboarding | `scripts/test-programme/stress.mjs` (setup state, onboarding status) | `lib/__tests__/middleware-setup-gate.test.ts`, `components/setup/__tests__/SetupShell.test.tsx` | `e2e/setup-resume.spec.ts`, `e2e/setup-technician-gate.spec.ts`, `e2e/setup-no-abn.spec.ts` | N/A: the setup wizard runs during the trial for every new business, before any purchase | `e2e/programme/section-systems.spec.ts` | `e2e/walkthrough/owner.spec.ts` (Olivia, O3) |
+| `setup` Setup wizard and onboarding | `scripts/test-programme/stress.mjs` (setup state, onboarding status) | `lib/__tests__/middleware-setup-gate.test.ts`, `components/setup/__tests__/SetupShell.test.tsx` | `e2e/setup-resume.spec.ts`, `e2e/setup-technician-gate.spec.ts` | N/A: the setup wizard runs during the trial for every new business, before any purchase | `e2e/programme/section-systems.spec.ts` | `e2e/walkthrough/owner.spec.ts` (Olivia, O3) |
 | `team` Team, seats and roles | `scripts/test-programme/stress.mjs` (members, invites) | `app/api/team/training-records/__tests__/route.test.ts`, `app/api/invites/[token]/__tests__/route-extended.test.ts` | `e2e/invite-tech-happy-path.spec.ts`, `e2e/invite-tech-expired.spec.ts` | `app/api/addons/checkout/__tests__/technician-seats-checkout.test.ts` (Technician Seats add-on) | `e2e/programme/section-systems.spec.ts`, `e2e/programme/staff-no-billing.spec.ts` | `e2e/programme/staff-no-billing.spec.ts` (Mia) and `e2e/walkthrough/owner.spec.ts` (Olivia, O10) |
 | `billing` Billing, plans and subscription | `scripts/test-programme/stress.mjs` (subscription, trial status) | `lib/billing/__tests__/founding-trial-grant.test.ts`, `lib/__tests__/stripe-mode-guard.test.ts` | `e2e/billing/trial-expired-soft-gate.spec.ts`, `e2e/stripe-payment-intent-webhook.spec.ts`, `e2e/billing/webhook-race.spec.ts` | `e2e/programme/addon-packages.spec.ts` (cancelled and past-due plans are sent to the upgrade page; active is not) | `e2e/programme/section-systems.spec.ts`, `e2e/programme/staff-no-billing.spec.ts` | `e2e/programme/staff-no-billing.spec.ts` (Mia is refused) and `e2e/walkthrough/owner.spec.ts` (Olivia, O5 and O12) |
 | `addons` Add-on packages | `scripts/test-programme/stress.mjs` (catalogue, purchases) | `app/api/addons/checkout/__tests__/technician-seats-checkout.test.ts`, `lib/entitlements/__tests__/require-addon.test.ts` | `e2e/programme/addon-packages.spec.ts` | `e2e/programme/addon-packages.spec.ts`, `lib/entitlements/__tests__/require-addon.test.ts` | `e2e/programme/section-systems.spec.ts` | `e2e/walkthrough/owner.spec.ts` (Olivia, O4 and O6) and `e2e/programme/staff-no-billing.spec.ts` (Mia) |
@@ -86,8 +90,23 @@ not been measured again on either.
 How each row is counted:
 
 - **capability**: vitest test cases in the section's files (the sort rule is in `sections.mjs`).
-- **stress**: one scenario per section, 10 users for 20 seconds. Pass means p95 at or under
-  1500 ms, wrong answers at or under 1%, and every rate limiter holds its declared limit.
+- **stress**: one scenario per section, 10 users for 20 seconds. Pass means that every endpoint,
+  on its own measured answers, gives at least one expected answer, has p95 at or under 1500 ms and
+  wrong answers at or under 1% (the runner accepts no limit above 5%), and that every rate limiter
+  is shown to hold: it refuses at least one request and lets no more than its limit through.
+  The rows dated 29/11/2026 were measured under an earlier rule that pooled a section's endpoints
+  into one p95 and one error rate.
+- **Rows withdrawn on 30/11/2026 (RA-8691):** the `admin-ops` stress row was recorded as passed
+  and is now UNPROVEN. Its two endpoints take turns, one of them is the health check with a limit
+  of 60 per 60 s, and the run recorded 3245 requests, so about 1600 went to the limited endpoint
+  and no more than 60 of those can have been real answers if the limit held. The recorded p95 and
+  error rate therefore mixed in the limiter's refusals. It needs a new run.
+- **Citation removed on 30/11/2026 (RA-8691):** the `setup` product cell named the ABN-free
+  signup spec (setup-no-abn). Its only test is switched off with `test.skip` because the screen it
+  drives is not built, so it proves nothing about that flow.
+- **Capability rows dated 29/11/2026** were counted before the counter reported a test file that
+  failed outside its tests (for example one that did not load). Their "0 failed" is not proven by
+  those rows alone. They have not been counted again.
 - **systems**, **packages**: Playwright tests in `section-systems.spec.ts` and
   `addon-packages.spec.ts`. A SERVICE_CRM test counts for both `addons` and `integrations`.
   A systems pass means: signed-out access is refused, tenant A gets the endpoint's declared
@@ -178,7 +197,7 @@ How each row is counted:
 | `compliance` | systems (Playwright) | 1 | 1 | 0 | 0 | section-systems.spec.ts local 29/11/2026 |
 | `compliance` | walkthrough (Olivia, Tom, Claire steps) | 2 | 0 | 2 | 0 | walkthrough local 29/11/2026: C3 FAIL, T11 FAIL |
 | `admin-ops` | capability (vitest, 72 files) | 499 | 499 | 0 | 0 | vitest local 29/11/2026 |
-| `admin-ops` | stress (1 scenario, 10 users x 20 s) | 1 | 1 | 0 | 0 | stress.mjs local 29/11/2026: p95 181 ms, 3245 requests, error rate 0 |
+| `admin-ops` | stress (1 scenario, 10 users x 20 s) | 1 | 0 | 0 | 1 | UNPROVEN since 30/11/2026 (RA-8691), not measured again. Was recorded passed: stress.mjs local 29/11/2026: p95 181 ms, 3245 requests, error rate 0 |
 | `admin-ops` | systems (Playwright) | 1 | 1 | 0 | 0 | section-systems.spec.ts local 29/11/2026 |
 | `admin-ops` | walkthrough (Olivia, Tom, Claire steps) | 1 | 1 | 0 | 0 | walkthrough local 29/11/2026: O14 PASS |
 | `public-site` | capability (vitest, 7 files) | 47 | 47 | 0 | 0 | vitest local 29/11/2026 |
