@@ -90,9 +90,10 @@ jobs:
 
       # Nothing the tests print proves that they tested anything. So they also run
       # on copies: the plain copy must pass, and a copy with a hook that speaks on
-      # every Stop must fail with exit 1, which means cases failed.
+      # every Stop must fail with exit 1, which means cases failed. Three runs, so
+      # three times the limit of the step above.
       - name: Prove the loop tests can fail
-        timeout-minutes: 10
+        timeout-minutes: 30
         run: |
           for plant in none stop-handoff-nudge stop-verifier; do
             case "$plant" in
