@@ -83,13 +83,32 @@ jobs:
         run: bash .claude/hooks/tests/test-ledger-append.sh
 
       # A Stop hook that keeps speaking holds the turn open until Claude Code's
-      # 9-block cap ends it (RA-8717). Exit 0 is not enough here: the test also
-      # exits 0 when it skips a case, so the step asks for the line that says
-      # every case ran and none was skipped.
+      # 9-block cap ends it (RA-8717).
       - name: Run the Stop-hook loop tests
         timeout-minutes: 10
+        run: bash scripts/test-stop-hook-loop-guard.sh
+
+      # Nothing the tests print proves that they tested anything. So they also run
+      # on copies: the plain copy must pass, and a copy with a hook that speaks on
+      # every Stop must fail with exit 1, which means cases failed.
+      - name: Prove the loop tests can fail
+        timeout-minutes: 10
         run: |
-          set -o pipefail
-          log="$(mktemp)"
-          bash scripts/test-stop-hook-loop-guard.sh | tee "$log"
-          grep -qxF 'stop-hook loop guard: all cases pass, 0 skipped' "$log"
+          for plant in none stop-handoff-nudge stop-verifier; do
+            case "$plant" in
+              none) want=0 ;;
+              stop-handoff-nudge) want=1 says='{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"/session-handoff"}}' ;;
+              stop-verifier) want=1 says='{"decision":"block","reason":"again"}' ;;
+            esac
+            copy="$(mktemp -d)"
+            mkdir "$copy/scripts" "$copy/.claude"
+            cp -R .claude/hooks "$copy/.claude/"
+            cp scripts/test-stop-hook-loop-guard.sh "$copy/scripts/"
+            if [ "$plant" != none ]; then
+              printf "#!/bin/sh\ncat > /dev/null\necho '%s'\n" "$says" > "$copy/.claude/hooks/$plant.sh"
+            fi
+            got=0
+            bash "$copy/scripts/test-stop-hook-loop-guard.sh" > "$copy/log" 2>&1 || got=$?
+            echo "loop tests on a copy, planted hook: $plant, exit $got, expected $want"
+            if [ "$got" -ne "$want" ]; then cat "$copy/log"; exit 1; fi
+          done
