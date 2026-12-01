@@ -250,10 +250,21 @@ export async function attributeAdvisories(
       attributed.set(versionKey(name, versions[0]), advisories);
       continue;
     }
+    let found = 0;
     for (const version of versions) {
       const single = parseBulkResponse(await lookup({ [name]: [version] }));
       const list = single[name];
-      if (list && list.length > 0) attributed.set(versionKey(name, version), list);
+      if (list && list.length > 0) {
+        attributed.set(versionKey(name, version), list);
+        found += 1;
+      }
+    }
+    if (found === 0) {
+      // Flagged in the first answer, yet no single version reproduces it: the
+      // list moved between requests. That is "could not check", never "clean".
+      throw new Error(
+        `advisory answers disagree for ${name}: flagged for ${versions.join(", ")} together, but for no single version`,
+      );
     }
   }
   return attributed;

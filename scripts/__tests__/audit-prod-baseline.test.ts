@@ -234,6 +234,18 @@ describe("attributeAdvisories", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("fails closed when a package is flagged for its versions together but for none alone", async () => {
+    // The list moved between the first request and the per-version re-asks.
+    let call = 0;
+    const lookup: AdvisoryLookup = async () => {
+      call += 1;
+      return call === 1 ? { lodash: [advisory("GHSA-35jh-r3h4-6jhm")] } : {};
+    };
+    await expect(
+      attributeAdvisories({ lodash: ["4.17.15", "4.17.21"] }, lookup),
+    ).rejects.toThrow("answers disagree");
+  });
+
   it("rejects an answer about a package it did not ask about", async () => {
     const lookup: AdvisoryLookup = async () => ({
       stranger: [advisory("GHSA-aaaa-bbbb-cccc")],

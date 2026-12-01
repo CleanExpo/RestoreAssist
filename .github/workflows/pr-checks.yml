@@ -464,23 +464,31 @@ jobs:
       - name: Audit dependencies
         env:
           AUDIT_EVENT: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           if [ "$AUDIT_EVENT" != "pull_request" ]; then
             npm run audit:prod
             exit 0
           fi
-          # The checkout is the PR merged into the base branch. The first parent
-          # of that merge commit (HEAD^1) is the base tip the PR will merge onto.
-          # The checkout is shallow, which hides parents from rev-parse, so read
-          # them from the commit object itself.
+          # On GitHub the checkout is the PR merged into the base branch, and the
+          # first parent of that merge commit (HEAD^1) is the base tip the PR will
+          # merge onto. The checkout is shallow, which hides parents from
+          # rev-parse, so read them from the commit object itself. The release
+          # gate's local CI mirror checks out the branch itself (one parent) and
+          # supplies the merge-base as the PR base sha, which is used instead.
+          # With neither, the base cannot be identified: fail closed.
           mapfile -t parents < <(git cat-file -p HEAD | sed -n 's/^parent //p')
-          if [ "${#parents[@]}" -ne 2 ]; then
-            echo "::error::Audit baseline: HEAD is not a two-parent merge commit, so the base branch cannot be identified. Failing closed."
+          if [ "${#parents[@]}" -eq 2 ]; then
+            BASE_SHA="${parents[0]}"
+          elif [ -n "$PR_BASE_SHA" ]; then
+            BASE_SHA="$PR_BASE_SHA"
+          else
+            echo "::error::Audit baseline: HEAD is not a two-parent merge commit and no PR base sha was given, so the base branch cannot be identified. Failing closed."
             exit 1
           fi
-          git fetch --no-tags --depth=1 origin "${parents[0]}"
-          git show "${parents[0]}:package-lock.json" > "$RUNNER_TEMP/base-package-lock.json"
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git show "${BASE_SHA}:package-lock.json" > "$RUNNER_TEMP/base-package-lock.json"
           npm run audit:prod -- --mode=pr --base-lockfile="$RUNNER_TEMP/base-package-lock.json"
 
       # RA-1546 — Prisma migration-drift gate. Applies every migration
