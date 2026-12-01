@@ -41,17 +41,6 @@ CREATE_POLICY = re.compile(
     re.I | re.S,
 )
 
-CREATE_TABLE = re.compile(
-    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?" + _QUALIFIER + r"(?P<tbl>" + IDENT + r")",
-    re.I | re.S,
-)
-
-DROP_POLICY = re.compile(
-    r"DROP\s+POLICY\s+(?:IF\s+EXISTS\s+)?(?:" + IDENT + r")"
-    r"\s+ON\s+(?:ONLY\s+)?" + _QUALIFIER + r"(?P<tbl>" + IDENT + r")",
-    re.I | re.S,
-)
-
 
 def fold(token: str) -> str:
     """Fold an identifier the way Postgres does: quoted keeps case, bare lower-cases."""
@@ -101,8 +90,14 @@ def _scan_quoted(src, i, closer, backslash_escapes):
     return n
 
 
-def blank_noncode(src: str) -> str:
+def blank_noncode(src: str, keep_literals: bool = False) -> str:
     """Blank comments and string literals in one LEFT-TO-RIGHT pass.
+
+    keep_literals=True blanks comments only and leaves every string literal in
+    place (still scanned as a unit, so its contents cannot open a comment).
+    The additive-only matcher uses it (RA-8757): a literal can be code that
+    runs -- EXECUTE 'DROP ...', DO '...', a function body in '...' -- so it
+    must be read, not blanked.
 
     Replaces each blanked character with a space and keeps every newline, so line
     numbers reported against the result still point at the real line.
@@ -191,7 +186,7 @@ def blank_noncode(src: str) -> str:
         ):
             quote_at = i if ch == "'" else i + 1
             j = _scan_quoted(src, quote_at, "'", backslash_escapes=(ch in "Ee"))
-            blank(src[i:j])
+            (keep if keep_literals else blank)(src[i:j])
             i = j
             continue
 
@@ -229,7 +224,7 @@ def blank_noncode(src: str) -> str:
                     i = n
                     continue
                 keep(marker)
-                keep(blank_noncode(src[tag.end():close]))
+                keep(blank_noncode(src[tag.end():close], keep_literals))
                 keep(marker)
                 i = close + len(marker)
                 continue

@@ -7,7 +7,7 @@ import { assertLocalTarget } from "./stress.mjs";
 
 /**
  * startFaultProxy({ target, match: RegExp, delayMs?: number, status?: number, port?: number })
- * Resolves to { url, close() }.
+ * Resolves to { url, hits(), close() }; hits() counts the requests a fault was planted on.
  */
 export function startFaultProxy({ target, match, delayMs = 0, status = 0, port = 0 }) {
   const origin = new URL(assertLocalTarget(target));
@@ -18,8 +18,10 @@ export function startFaultProxy({ target, match, delayMs = 0, status = 0, port =
   if (!Number.isInteger(status) || (status !== 0 && (status < 100 || status > 599))) bad.push(`status ${status} (0, or 100 to 599)`);
   if (bad.length === 0 && delayMs === 0 && status === 0) bad.push("neither a delay nor a status is planted");
   if (bad.length) return Promise.reject(new Error(`fault proxy: refusing a fault that plants nothing: ${bad.join("; ")}`));
+  let hits = 0;
   const server = http.createServer((req, res) => {
     const planted = match.test(req.url || "");
+    if (planted) hits += 1;
     const forward = () => {
       if (planted && status) {
         res.writeHead(status, { "content-type": "application/json" });
@@ -45,7 +47,7 @@ export function startFaultProxy({ target, match, delayMs = 0, status = 0, port =
   return new Promise((resolve) => {
     server.listen(port, "127.0.0.1", () => {
       const { port: p } = server.address();
-      resolve({ url: `http://127.0.0.1:${p}`, close: () => new Promise((r) => server.close(() => r())) });
+      resolve({ url: `http://127.0.0.1:${p}`, hits: () => hits, close: () => new Promise((r) => server.close(() => r())) });
     });
   });
 }

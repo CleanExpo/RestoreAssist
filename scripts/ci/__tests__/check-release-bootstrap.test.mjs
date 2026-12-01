@@ -802,7 +802,15 @@ test("semantic workflow inspection covers the current workflow population", () =
     .filter((name) => /\.ya?ml$/i.test(name));
   // A deliberate review tripwire: adding a workflow must force someone to
   // re-confirm the inspection below still holds over the new population.
-  // Reviewed 2026-11-29 at 31 -> 32: nexus-sandbox-proof.yml (RA-8676). Runs on
+  // Reviewed 2026-12-01 at 32 -> 33: migration-additive-check.yml (RA-8757).
+  // pull_request_target, so the base branch's copy runs; contents: read, no
+  // secrets, no environment, no install, no migrate, no deploy. Checkout of the
+  // base branch only (SHA-pinned, persist-credentials false); the PR head is
+  // fetched with the job token as a one-command header and only its migration
+  // SQL is read, by the base branch's scripts/ci. findReleaseBootstrapViolations
+  // returned 0 over all 33, and on an exported copy flagged a planted
+  // `actions/checkout@v4` in this file, so the inspection covers it.
+  // Prior review 2026-11-29 at 31 -> 32: nexus-sandbox-proof.yml (RA-8676). Runs on
   // pull_request, push to main, a weekly schedule and workflow_dispatch with
   // contents: read only, no secrets and no environment; checkout
   // (persist-credentials false) and setup-node SHA-pinned; it installs the pinned
@@ -829,7 +837,7 @@ test("semantic workflow inspection covers the current workflow population", () =
   // Prior review 2026-11-02 at 26 -> 27: check-visuals.yml (PR 2483).
   // Prior reviews 2026-09-21 at 25 -> 26 (RA-7466) and 24 -> 25 (RA-7597);
   // 2026-09-06 at 20 -> 24.
-  assert.equal(workflowPopulation.length, 32);
+  assert.equal(workflowPopulation.length, 33);
   assert.deepEqual(findReleaseBootstrapViolations(process.cwd()), []);
 });
 
