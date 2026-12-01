@@ -1,0 +1,129 @@
+name: Dependency audit (main)
+
+# RA-8830. The PR check (pr-checks.yml, "Audit dependencies") fails a PR only on
+# advisories the PR newly adds, because an advisory published against code that
+# is already on main is not that PR's fault and used to turn every open PR red
+# at once. This workflow is the other half: it audits main itself, in full, every
+# day, and keeps ONE open tracking issue until the advisories are fixed, so a
+# known advisory is repaired on a clock instead of by whichever PR meets it
+# first. It uses only the repository's own GITHUB_TOKEN: no new secret.
+#
+# While the issue is open, later runs update it in place; they never open a
+# second one. A run that passes closes it. The run itself still ends red when
+# the audit fails or could not run, so Actions shows the state too.
+
+on:
+  schedule:
+    - cron: "17 21 * * *" # daily, 21:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+# One run at a time, so two overlapping runs cannot both see "no open issue"
+# and open two.
+concurrency:
+  group: dependency-audit-main
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Full audit of main
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # A manual run from a branch still audits main.
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      # Exit code recorded in $GITHUB_OUTPUT: 0 clean, 1 advisories found,
+      # 2 could not check (including a failed install). Never swallowed: the
+      # last step fails the job for any non-zero code.
+      - name: Full audit
+        id: audit
+        env:
+          HUSKY: "0"
+        run: |
+          set +e
+          if ! npm ci --ignore-scripts --no-audit --no-fund >"$RUNNER_TEMP/install.log" 2>&1; then
+            { echo "npm ci failed, so the audit could not run:"; tail -40 "$RUNNER_TEMP/install.log"; } | tee "$RUNNER_TEMP/audit.log"
+            code=2
+          else
+            npm run audit:prod 2>&1 | tee "$RUNNER_TEMP/audit.log"
+            code=${PIPESTATUS[0]}
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Update the tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          AUDIT_CODE: ${{ steps.audit.outputs.code }}
+          AUDIT_SHA: ${{ github.sha }}
+          # The owner named in .github/CODEOWNERS (solo-founder repository).
+          OWNER_LOGIN: CleanExpo
+        run: |
+          set -euo pipefail
+          LABEL=dependency-audit
+          gh label create "$LABEL" --force --color B60205 \
+            --description "Known advisory on main. One open issue, updated in place (RA-8830)."
+          # Lowest-numbered open issue wins if there is ever more than one.
+          existing=$(gh issue list --label "$LABEL" --state open --json number \
+            --jq 'sort_by(.number) | .[0].number // empty')
+
+          if [ "$AUDIT_CODE" = "0" ]; then
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --comment "The full audit of main passed on $AUDIT_SHA ($RUN_URL). Closing. The next failing run opens a fresh issue."
+              echo "Closed dependency-audit issue #$existing."
+            else
+              echo "Audit clean and no open issue: nothing to do."
+            fi
+            exit 0
+          fi
+
+          if [ "$AUDIT_CODE" = "1" ]; then
+            headline="The full production dependency audit of main found high or critical advisories."
+          else
+            headline="The full production dependency audit of main could not run (exit ${AUDIT_CODE:-unknown}). That is a failure, not a clean result."
+          fi
+          # Strip colour codes and keep the body under GitHub's 65,536 character cap.
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/audit.log" | tail -c 50000 > "$RUNNER_TEMP/audit-clean.log"
+          {
+            echo "$headline"
+            echo
+            echo "- Owner: @$OWNER_LOGIN"
+            echo "- Commit audited: $AUDIT_SHA"
+            echo "- Last run: $RUN_URL ($(date -u '+%Y-%m-%d %H:%M UTC'))"
+            echo
+            echo "Fix the advisories on main by upgrading the packages. This issue is updated in place by the daily run and closes itself when the audit passes. It is the clock for advisories that open pull requests are no longer blocked by."
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/audit-clean.log"
+            echo '```'
+          } > "$RUNNER_TEMP/issue-body.md"
+
+          title="[dependency-audit] Production dependency advisories on main"
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --title "$title" --body-file "$RUNNER_TEMP/issue-body.md"
+            echo "Updated dependency-audit issue #$existing."
+          else
+            gh issue create --title "$title" --label "$LABEL" --assignee "$OWNER_LOGIN" \
+              --body-file "$RUNNER_TEMP/issue-body.md"
+          fi
+
+      - name: Fail the run when the audit failed
+        if: steps.audit.outputs.code != '0'
+        run: |
+          echo "::error::Full dependency audit of main did not pass (exit ${{ steps.audit.outputs.code }}). See the dependency-audit issue."
+          exit 1

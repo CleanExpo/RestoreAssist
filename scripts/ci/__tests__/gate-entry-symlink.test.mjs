@@ -92,7 +92,8 @@ const RECIPES = {
         write(cwd, "package.json", "{}\n");
         write(cwd, "package-lock.json", "{}\n");
       },
-      code: 1,
+      // Exit 2 is "could not check" (RA-8830); exit 1 is a real finding.
+      code: 2,
       match: /\[audit:prod\] failed: .*package-lock\.json has no packages map/,
     },
   ],

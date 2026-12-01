@@ -450,8 +450,38 @@ jobs:
       # PR regardless of CVE state. `audit:prod` queries the bulk advisory
       # endpoint with identical semantics (prod deps, high/critical, same
       # ignoreGhsas suppressions).
+      #
+      # RA-8830 (2026-12-02): the audit failed every open PR three times in two
+      # days, each time from an advisory published after main last passed and
+      # unrelated to the PR's diff. On a pull request this step now compares the
+      # PR's prod advisories with the base branch's own lockfile and fails only
+      # on advisories the PR newly adds. Advisories already on the base print as
+      # a labelled warning (log and job summary) and are tracked by the daily
+      # full audit, dependency-audit-main.yml. Everything that is not a pull
+      # request (main, the daily schedule, manual runs) keeps the hard fail on
+      # the whole prod closure. Exit 2 means the audit could not run (no
+      # baseline, endpoint down): that fails the step too, never a pass.
       - name: Audit dependencies
-        run: npm run audit:prod
+        env:
+          AUDIT_EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$AUDIT_EVENT" != "pull_request" ]; then
+            npm run audit:prod
+            exit 0
+          fi
+          # The checkout is the PR merged into the base branch. The first parent
+          # of that merge commit (HEAD^1) is the base tip the PR will merge onto.
+          # The checkout is shallow, which hides parents from rev-parse, so read
+          # them from the commit object itself.
+          mapfile -t parents < <(git cat-file -p HEAD | sed -n 's/^parent //p')
+          if [ "${#parents[@]}" -ne 2 ]; then
+            echo "::error::Audit baseline: HEAD is not a two-parent merge commit, so the base branch cannot be identified. Failing closed."
+            exit 1
+          fi
+          git fetch --no-tags --depth=1 origin "${parents[0]}"
+          git show "${parents[0]}:package-lock.json" > "$RUNNER_TEMP/base-package-lock.json"
+          npm run audit:prod -- --mode=pr --base-lockfile="$RUNNER_TEMP/base-package-lock.json"
 
       # RA-1546 — Prisma migration-drift gate. Applies every migration
       # in `prisma/migrations/` against the ephemeral Postgres service
