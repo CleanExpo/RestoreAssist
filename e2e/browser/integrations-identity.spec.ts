@@ -1,5 +1,6 @@
 import { test as baseTest, expect, type Page, type Route } from "@playwright/test";
 import { encode } from "next-auth/jwt";
+import { DEVELOPMENT_SESSION_COOKIE, PRODUCTION_SESSION_COOKIE } from "../helpers/session-cookie";
 
 // Fixed loopback target. Never take a production URL, storage state or secret
 // from the environment. API replies and writes in this file are synthetic.
@@ -85,7 +86,7 @@ const test = baseTest.extend<{ app: Fixture }>({
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await context.addCookies([{
-      name: "next-auth.session-token", url: BASE, httpOnly: true, sameSite: "Lax",
+      name: DEVELOPMENT_SESSION_COOKIE, url: BASE, httpOnly: true, sameSite: "Lax",
       value: await syntheticToken(app.user),
     }]);
 
@@ -169,7 +170,7 @@ const test = baseTest.extend<{ app: Fixture }>({
           url: `${BASE}/dashboard/integrations`, maxRedirects: 0,
           headers: {
             ...request.headers(),
-            cookie: `next-auth.session-token=${jwt}; __Secure-next-auth.session-token=${jwt}`,
+            cookie: `${DEVELOPMENT_SESSION_COOKIE}=${jwt}; ${PRODUCTION_SESSION_COOKIE}=${jwt}`,
           },
         });
         return route.fulfill({ response });
@@ -337,7 +338,7 @@ test("a same-document account switch clears old cards and typed keys while new m
   app.metadata = { ...metadata([], [canonical("GOOGLE")]), workspaceId: "synthetic-workspace-b" };
   app.metadataWait = gate.promise;
   await context.addCookies([{
-    name: "next-auth.session-token", url: BASE, httpOnly: true, sameSite: "Lax",
+    name: DEVELOPMENT_SESSION_COOKIE, url: BASE, httpOnly: true, sameSite: "Lax",
     value: await syntheticToken(app.user),
   }]);
   const before = app.sessionReads;

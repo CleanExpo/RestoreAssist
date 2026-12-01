@@ -404,9 +404,6 @@ test("owner journey: sign up, set up, buy, invite, add a job, load every page, s
         )[0];
       }
     }
-    notes.push(
-      "local-http harness workaround: session copied under both cookie names (middleware reads next-auth.session-token on http, the app sets __Secure-next-auth.session-token); not product behaviour",
-    );
     if (row) {
       ownerUserId = row.id;
       writeState({ ownerEmail, ownerUserId });

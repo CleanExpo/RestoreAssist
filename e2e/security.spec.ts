@@ -31,8 +31,8 @@ import { parseSessionCookie } from "./helpers/session-cookie";
  * against a booted app, both endpoints, same credentials:
  *
  *   POST /api/auth/signin/credentials    200, sets csrf-token + callback-url
- *                                        and NO session-token
- *   POST /api/auth/callback/credentials  200, sets next-auth.session-token
+ *                                        and NO session cookie
+ *   POST /api/auth/callback/credentials  200, sets the session cookie
  *
  * 1. NextAuth's credentials provider mints a session only on the CALLBACK
  *    endpoint. `signin` renders the sign-in page. The doc comment on this
@@ -84,13 +84,13 @@ async function getSessionCookie(
   for (const header of res.headersArray()) {
     if (header.name.toLowerCase() !== "set-cookie") continue;
     // The shared parser matches the exact cookie name, never a name that merely
-    // ENDS in `next-auth.session-token` (gemini, 07/09/2026; Codex, RA-8755).
+    // ends in the session cookie name (gemini, 07/09/2026; Codex, RA-8755).
     const session = parseSessionCookie(header.value);
     if (session) return `${session.name}=${session.value}`;
   }
   throw new Error(
     `getSessionCookie(${email}): POST /api/auth/callback/credentials returned ` +
-      `${res.status()} with no next-auth.session-token cookie. Wrong ` +
+      `${res.status()} with no session cookie. Wrong ` +
       `credentials, or the user is not seeded in this database.`,
   );
 }

@@ -71,13 +71,30 @@ describe("one session-cookie parser for the E2E suite", () => {
     });
   }
 
-  it("no spec writes its own regex for the session cookie", () => {
-    // A regex literal containing `next-auth\.session-token` is a hand parser.
-    const handParser = /next-auth\\\.session-token/;
+  // The cookie name in any spelling: plain, regex-escaped, an unescaped regex dot,
+  // a character class or a string split with `+`. Only the owner may spell it;
+  // every other file imports the owner's constants and parser (Codex, RA-8755:
+  // an earlier version of this scan matched only the escaped form).
+  const cookieName = /auth\W{0,8}session\W{0,8}token/i;
+
+  it("no E2E file outside the owner spells the session cookie name", () => {
     const offenders = files(e2eRoot)
       .filter((f) => f !== owner)
-      .filter((f) => handParser.test(readFileSync(f, "utf8")))
+      .filter((f) => cookieName.test(readFileSync(f, "utf8")))
       .map((f) => path.relative(e2eRoot, f));
     expect(offenders).toEqual([]);
+  });
+
+  it("control: the scan catches every spelling a hand parser has used", () => {
+    for (const planted of [
+      'const m = h.match(/next-auth.session-token=([^;]+)/);',
+      'const m = h.match(/^((?:__Secure-)?next-auth\\.session-token=[^;]+)/);',
+      'await ctx.addCookies([{ name: "next-auth.session-token", value }]);',
+      'const name = "next-auth." + "session-token";',
+      "const re = /next-auth[.]session-token/;",
+    ]) {
+      expect(cookieName.test(planted), planted).toBe(true);
+    }
+    expect(cookieName.test(" * the session token could be hidden")).toBe(false);
   });
 });
