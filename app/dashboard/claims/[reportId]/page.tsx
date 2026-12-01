@@ -23,6 +23,8 @@ import {
 import ClaimActions, {
   type LegalAction,
 } from "@/components/progress/ClaimActions";
+import { SwmsAttestNotice } from "@/components/progress/SwmsAttestNotice";
+import { isSwmsSigned, loadSwmsSignature } from "@/lib/swms/sign-swms";
 
 export const metadata = {
   title: "Claim — RestoreAssist",
@@ -148,6 +150,19 @@ export default async function ClaimDetailPage({ params }: Props) {
     attestationType: ACTION_META[k]?.attestationType,
   }));
 
+  // RA-8798: "Attest stabilisation" is refused until the job's SWMS is
+  // signed. Ask the same owner the guard asks, and tell the person before
+  // they press the button, with a link to the place that fixes it.
+  const stabilisationInspectionId =
+    !cp.closedAt && cp.currentState === "STABILISATION_ACTIVE"
+      ? (cp.report.inspection?.id ?? null)
+      : null;
+  const swmsSignature = stabilisationInspectionId
+    ? await loadSwmsSignature(prisma, stabilisationInspectionId)
+    : null;
+  const swmsBlocksAttest =
+    stabilisationInspectionId !== null && !isSwmsSigned(swmsSignature);
+
   const [recentTransitions, recentAttestations] = await Promise.all([
     prisma.progressTransition.findMany({
       where: { claimProgressId: cp.id },
@@ -235,6 +250,12 @@ export default async function ClaimDetailPage({ params }: Props) {
       {!cp.closedAt ? (
         <section className="space-y-2">
           <h2 className="text-lg font-medium">Next steps</h2>
+          {swmsBlocksAttest && stabilisationInspectionId ? (
+            <SwmsAttestNotice
+              inspectionId={stabilisationInspectionId}
+              hasDraft={swmsSignature !== null}
+            />
+          ) : null}
           <ClaimActions
             reportId={cp.reportId}
             expectedVersion={cp.version}

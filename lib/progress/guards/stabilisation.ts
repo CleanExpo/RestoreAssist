@@ -20,6 +20,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
+import { isSwmsSigned, loadSwmsSignature } from "@/lib/swms/sign-swms";
 import type { GuardFn } from "./types";
 
 type Db = Pick<
@@ -44,10 +45,8 @@ export const attestStabilisationGuard: GuardFn = async (db, ctx) => {
 
   const [makeSafe, swms, whs] = await Promise.all([
     loadMakeSafeCompletion(ctx.inspectionId, { db: prisma }),
-    prisma.swmsDraft.findFirst({
-      where: { inspectionId: ctx.inspectionId },
-      select: { id: true, signedAt: true },
-    }),
+    // RA-8798: the SWMS owner answers "is it signed"; no second copy here.
+    loadSwmsSignature(prisma, ctx.inspectionId),
     prisma.wHSIncident.findMany({
       where: {
         inspectionId: ctx.inspectionId,
@@ -76,7 +75,7 @@ export const attestStabilisationGuard: GuardFn = async (db, ctx) => {
     };
   }
 
-  if (!swms?.signedAt) {
+  if (!isSwmsSigned(swms)) {
     return {
       passed: false,
       reason: "SwmsDraft must be signed before stabilisation attestation",
