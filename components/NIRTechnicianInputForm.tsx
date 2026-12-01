@@ -162,17 +162,21 @@ const SCOPE_ITEM_TYPES = [
  * stored lines the form holds for it, by id. A newly ticked type gets a client
  * id here, recorded in `rowIds` before the request, so a lost reply cannot
  * make the next save add a second line. A specification is sent only for a
- * type whose specification field the technician typed in (`edited`); every
- * other line keeps its stored specification. The edit is recorded, never
- * inferred from the displayed value: unticking and ticking a type again, or a
- * type with no field at all, is not an edit.
+ * line whose specification the technician typed in this form (`editedRows`,
+ * by row id: the unit the server writes). Every other line keeps its stored
+ * specification. The edit is recorded, never inferred from the displayed
+ * value: unticking and ticking a type again, a type with no field, or another
+ * line of the same type is not an edit. `heldTypes` are the types the form
+ * held before this save; a type first held while the request is out is not
+ * removed by its reply.
  */
 function scopeLinesForDraftSave(
   selected: ReadonlySet<string>,
   specs: Record<string, string>,
   rowIds: Record<string, string[]>,
-  edited: ReadonlySet<string>,
+  editedRows: ReadonlySet<string>,
 ) {
+  const heldTypes = Object.keys(rowIds);
   const sentTypes = new Set<string>();
   const scopeItems = SCOPE_ITEM_TYPES.filter((type) => selected.has(type.id)).flatMap((type) => {
     if (!rowIds[type.id]?.length) rowIds[type.id] = [crypto.randomUUID()];
@@ -181,10 +185,10 @@ function scopeLinesForDraftSave(
       id: rowId,
       itemType: type.id,
       description: type.label,
-      ...(edited.has(type.id) && { specification: specs[type.id] || null }),
+      ...(editedRows.has(rowId) && { specification: specs[type.id] || null }),
     }));
   });
-  return { scopeItems, sentTypes };
+  return { scopeItems, sentTypes, heldTypes };
 }
 
 // Equipment types for scope items
@@ -475,9 +479,12 @@ export default function NIRTechnicianInputForm({
   // The stored scope lines this form holds, by checkbox type. One type can
   // hold more than one line; a newly ticked type gets a client id on save.
   const scopeRowIds = useRef<Record<string, string[]>>({});
-  // The types whose specification field the technician typed in. Only these
-  // send a specification; every other line keeps its stored one.
-  const editedScopeSpecTypes = useRef<Set<string>>(new Set());
+  // The one line per type whose specification the field shows and edits: the
+  // first loaded line with a specification, else the type's first line.
+  const scopeSpecRowIds = useRef<Record<string, string>>({});
+  // The lines whose specification the technician typed in, by row id. Only
+  // these send a specification; every other line keeps its stored one.
+  const editedScopeSpecRows = useRef<Set<string>>(new Set());
   // RA-8388: the server's own words when the last draft save was REFUSED (a
   // 4xx: for example it would change a signed reading, or this person may not
   // save the whole draft); null otherwise.
@@ -975,6 +982,7 @@ export default function NIRTechnicianInputForm({
             // loaded, so reopening and saving does not blank them.
             const rowIds: Record<string, string[]> = {};
             const specs: Record<string, string> = {};
+            const specRowIds: Record<string, string> = {};
             for (const item of data.inspection.scopeItems as Array<{
               id: string;
               itemType: string;
@@ -984,11 +992,14 @@ export default function NIRTechnicianInputForm({
               rowIds[item.itemType] = [...(rowIds[item.itemType] ?? []), item.id];
               if (item.specification && specs[item.itemType] === undefined) {
                 specs[item.itemType] = item.specification;
+                specRowIds[item.itemType] = item.id;
               }
             }
+            for (const [typeId, ids] of Object.entries(rowIds)) specRowIds[typeId] ??= ids[0];
             scopeRowIds.current = rowIds;
+            scopeSpecRowIds.current = specRowIds;
             savedScopeItemIds.current = new Set(Object.values(rowIds).flat());
-            editedScopeSpecTypes.current = new Set();
+            editedScopeSpecRows.current = new Set();
             setSelectedScopeItems(new Set(Object.keys(rowIds)));
             setScopeItemSpecs(specs);
           }
@@ -1811,8 +1822,8 @@ export default function NIRTechnicianInputForm({
     // RA-8756: areas and scope lines follow the same rule, ids recorded first.
     const areaIds = affectedAreas.map((area) => area.id);
     for (const areaId of areaIds) savedAreaIds.current.add(areaId);
-    const { scopeItems, sentTypes } = scopeLinesForDraftSave(
-      selectedScopeItems, scopeItemSpecs, scopeRowIds.current, editedScopeSpecTypes.current,
+    const { scopeItems, sentTypes, heldTypes } = scopeLinesForDraftSave(
+      selectedScopeItems, scopeItemSpecs, scopeRowIds.current, editedScopeSpecRows.current,
     );
     for (const item of scopeItems) savedScopeItemIds.current.add(item.id);
     const response = await fetch(
@@ -1872,18 +1883,21 @@ export default function NIRTechnicianInputForm({
     savedEnvironmentalId.current = environmentalId;
     savedAreaIds.current = new Set(areaIds);
     savedScopeItemIds.current = new Set(scopeItems.map((item) => item.id));
-    // An unticked type's lines are gone; ticking it again starts a new line.
-    for (const typeId of Object.keys(scopeRowIds.current)) {
-      if (!sentTypes.has(typeId)) delete scopeRowIds.current[typeId];
+    // An unticked type's lines are gone, with their specifications; ticking
+    // it again starts a new line with an empty field.
+    const removedScopeTypes = heldTypes.filter((typeId) => !sentTypes.has(typeId));
+    for (const typeId of removedScopeTypes) {
+      for (const rowId of scopeRowIds.current[typeId] ?? []) editedScopeSpecRows.current.delete(rowId);
+      delete scopeRowIds.current[typeId];
+      delete scopeSpecRowIds.current[typeId];
     }
-    // Their stored specifications went with them, unless the technician typed one.
-    setScopeItemSpecs((prev) => {
-      const next = { ...prev };
-      for (const typeId of Object.keys(prev)) {
-        if (!sentTypes.has(typeId) && !editedScopeSpecTypes.current.has(typeId)) delete next[typeId];
-      }
-      return next;
-    });
+    if (removedScopeTypes.length > 0) {
+      setScopeItemSpecs((prev) => {
+        const next = { ...prev };
+        for (const typeId of removedScopeTypes) delete next[typeId];
+        return next;
+      });
+    }
   };
 
   const handleSubmit = async () => {
@@ -4244,7 +4258,14 @@ export default function NIRTechnicianInputForm({
                     placeholder="Height (e.g., 2ft)"
                     value={scopeItemSpecs[item.id] || ""}
                     onChange={(e) => {
-                      editedScopeSpecTypes.current.add(item.id);
+                      // RA-8756: the edit belongs to the one line this field
+                      // shows; a type with no line yet gets its client id now.
+                      if (!scopeRowIds.current[item.id]?.length) {
+                        scopeRowIds.current[item.id] = [crypto.randomUUID()];
+                      }
+                      const rowId = (scopeSpecRowIds.current[item.id] ??=
+                        scopeRowIds.current[item.id][0]);
+                      editedScopeSpecRows.current.add(rowId);
                       setScopeItemSpecs((prev) => ({
                         ...prev,
                         [item.id]: e.target.value,

@@ -171,6 +171,20 @@ describe("NIRTechnicianInputForm draft save sends a specification only when the 
     ]);
   });
 
+  // Codex verdict on 623061afe: the edit was recorded by type, so typing in
+  // the one field sent the new value for every line of that type and
+  // overwrote a second line's own stored specification.
+  it("sends a typed specification only for the line the field shows, never another line of the type", async () => {
+    const calls = await renderLoaded([{ id: "scope-second", itemType: "demolish_drywall",
+      description: "Demolish Drywall", specification: "2.4 m", source: null }]);
+    fireEvent.change(screen.getByDisplayValue("1.2 m"), { target: { value: "1.5 m" } });
+    const body = await saveDraft(calls, 1);
+    expect(body.scopeItems).toEqual([
+      { id: "scope-form-1", itemType: "demolish_drywall", description: "Demolish Drywall", specification: "1.5 m" },
+      { id: "scope-second", itemType: "demolish_drywall", description: "Demolish Drywall" },
+    ]);
+  });
+
   it("starts a line ticked again after its removal was saved with an empty field and no specification", async () => {
     const calls = await renderLoaded();
     fireEvent.click(scopeCheckbox("Demolish Drywall"));
