@@ -255,6 +255,31 @@ describe.skipIf(!HAS_DB)("RA-8756 draft save keeps child rows it did not load", 
     expect(await prisma.affectedArea.count({ where: { inspectionId: insp.id } })).toBe(1);
   });
 
+  it("refuses a save that holds a stored line or area it never claimed as loaded, and changes nothing", async () => {
+    const { insp, room, sketchRoom } = await job();
+    const line = await plantScope(insp.id, room.id, sketchRoom.id, 10, { itemType: "demolish_drywall" });
+    const area = await prisma.affectedArea.create({
+      data: { inspectionId: insp.id, roomZoneId: "Ensuite", affectedSquareFootage: 30, affectedAreaSqm: 2.8,
+        waterSource: "Clean Water", roomId: room.id, description: "Added on the job page" },
+    });
+
+    const scopeRes = await put(insp.id, {
+      baseIds: { moistureReadings: [], scopeItems: [] },
+      scopeItems: [{ id: line.id, itemType: "demolish_drywall", description: "Demolish Drywall", specification: "overwritten" }],
+    });
+    expect(scopeRes.status).toBe(409);
+    const areaRes = await put(insp.id, {
+      baseIds: { moistureReadings: [], affectedAreas: [] },
+      affectedAreas: [areaPayload({ id: area.id, roomZoneId: "Overwritten" })],
+    });
+    expect(areaRes.status).toBe(409);
+
+    expect(snapshot(await prisma.scopeItem.findUnique({ where: { id: line.id } }), SCOPE_COLUMNS))
+      .toBe(snapshot(line, SCOPE_COLUMNS));
+    expect(snapshot(await prisma.affectedArea.findUnique({ where: { id: area.id } }), AREA_COLUMNS))
+      .toBe(snapshot(area, AREA_COLUMNS));
+  });
+
   it("refuses an out-of-date form that sends scope lines without ids, and changes nothing", async () => {
     const { insp, room, sketchRoom } = await job();
     const line = await plantScope(insp.id, room.id, sketchRoom.id, 9, { itemType: "remove_carpet" });

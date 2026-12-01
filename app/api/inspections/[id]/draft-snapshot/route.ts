@@ -14,7 +14,10 @@ import {
   MANUAL_OVERRIDE_REFERENCE,
 } from "@/lib/nir-classification-engine";
 import { persistInspectionClassification } from "@/lib/nir-classification-persist";
-import { droppedRowIds } from "@/lib/inspections/draft-snapshot-rows";
+import {
+  droppedRowIds,
+  unclaimedRowIds,
+} from "@/lib/inspections/draft-snapshot-rows";
 import {
   SignedRowError,
   changedSignedFields,
@@ -578,6 +581,25 @@ export async function PUT(
     }
     const droppedAreaIds = droppedRowIds(data.baseIds.affectedAreas, areaIds);
     const droppedScopeIds = droppedRowIds(data.baseIds.scopeItems, scopeIds);
+    // RA-8756: the same rule bounds writes. A stored row this save holds but
+    // never named as loaded is not the form's to change, in any list.
+    if (
+      [
+        unclaimedRowIds(data.baseIds.moistureReadings, [...retainedReadingIds]),
+        unclaimedRowIds(
+          data.baseIds.environmentalData,
+          environmentalRetained ? [existingEnvironmental[0].id] : [],
+        ),
+        unclaimedRowIds(data.baseIds.affectedAreas, [...retainedAreaIds]),
+        unclaimedRowIds(data.baseIds.scopeItems, [...retainedScopeIds]),
+      ].some((unclaimed) => unclaimed.length > 0)
+    ) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "This form is out of date. Reload the job, then save again.",
+        status: 409,
+      });
+    }
 
     const requestedRoomIds = [
       ...new Set(
@@ -814,7 +836,20 @@ export async function PUT(
       }
 
       // RA-8756: a kept line changes only the specification the form edits,
-      // and only when the form sends one.
+      // and only when the form sends one. Every kept line is still confirmed
+      // here, as kept readings and areas are by their updates: one deleted
+      // elsewhere since the check is refused, never reported as saved.
+      const unchangedKeptScopeIds = data.scopeItems.flatMap((item) =>
+        item.id && retainedScopeIds.has(item.id) && item.specification === undefined
+          ? [item.id]
+          : [],
+      );
+      if (unchangedKeptScopeIds.length > 0) {
+        const stillStored = await tx.scopeItem.count({
+          where: { inspectionId: id, id: { in: unchangedKeptScopeIds } },
+        });
+        if (stillStored !== unchangedKeptScopeIds.length) throw new RowChangedError();
+      }
       for (const item of data.scopeItems) {
         if (!item.id || !retainedScopeIds.has(item.id)) continue;
         if (item.specification === undefined) continue;

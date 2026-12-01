@@ -24,10 +24,10 @@ const { resolveInspectionWrite, inspectionFindUnique, areaFindMany, scopeFindMan
   vi.hoisted(() => {
     const tx = {
       inspection: { updateMany: vi.fn() },
-      environmentalData: { deleteMany: vi.fn(), create: vi.fn() },
-      moistureReading: { deleteMany: vi.fn(), createMany: vi.fn() },
+      environmentalData: { deleteMany: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
+      moistureReading: { deleteMany: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() },
       affectedArea: { deleteMany: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() },
-      scopeItem: { deleteMany: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() },
+      scopeItem: { deleteMany: vi.fn(), createMany: vi.fn(), updateMany: vi.fn(), count: vi.fn() },
       waterDamageClassification: { upsert: vi.fn() },
       auditLog: { create: vi.fn() },
       classification: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
@@ -56,6 +56,7 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 import { getServerSession } from "next-auth";
+import { prisma } from "@/lib/prisma";
 import { PUT } from "../route";
 
 const LOADED_SCOPE = "c1a2b3c4d5e6f7g8h9i0scope"; // a stored cuid the form loaded
@@ -116,6 +117,14 @@ beforeEach(() => {
   tx.inspection.updateMany.mockResolvedValue({ count: 1 });
   tx.affectedArea.updateMany.mockResolvedValue({ count: 1 });
   tx.scopeItem.updateMany.mockResolvedValue({ count: 1 });
+  tx.moistureReading.updateMany.mockResolvedValue({ count: 1 });
+  tx.environmentalData.updateMany.mockResolvedValue({ count: 1 });
+  // Every kept line asked about is still there, unless a test says otherwise.
+  tx.scopeItem.count.mockImplementation(async (args: { where: { id: { in: string[] } } }) =>
+    args.where.id.in.length,
+  );
+  vi.mocked(prisma.moistureReading.findMany).mockResolvedValue([]);
+  vi.mocked(prisma.environmentalData.findMany).mockResolvedValue([]);
   transaction.mockImplementation(async (callback: (client: typeof tx) => unknown) => callback(tx));
 });
 
@@ -202,6 +211,20 @@ describe("RA-8756 draft save: scope lines", () => {
     expect(tx.scopeItem.createMany).not.toHaveBeenCalled();
   });
 
+  it("answers 409 when a kept line the save leaves unchanged is deleted elsewhere during the save", async () => {
+    // The usual save: the technician did not touch the specification, so the
+    // line is sent without one and no update runs. The line must still be
+    // confirmed inside the transaction, or the save reports success over it.
+    scopeFindMany.mockResolvedValue([{ id: LOADED_SCOPE }]);
+    tx.scopeItem.count.mockResolvedValueOnce(0);
+    const res = await put({
+      baseIds: { scopeItems: [LOADED_SCOPE] },
+      scopeItems: [{ id: LOADED_SCOPE, itemType: "demolish_drywall", description: "Demolish Drywall" }],
+    });
+    expect(res.status).toBe(409);
+    expect(tx.scopeItem.createMany).not.toHaveBeenCalled();
+  });
+
   it("refuses the same scope line id twice", async () => {
     const line = { id: NEW_SCOPE, itemType: "remove_carpet", description: "Remove Carpet" };
     const res = await put({ baseIds: { scopeItems: [NEW_SCOPE] }, scopeItems: [line, line] });
@@ -272,5 +295,82 @@ describe("RA-8756 draft save: affected areas", () => {
     tx.affectedArea.updateMany.mockResolvedValueOnce({ count: 0 });
     const res = await put({ baseIds: { affectedAreas: [LOADED_AREA] }, affectedAreas: [area(LOADED_AREA)] });
     expect(res.status).toBe(409);
+  });
+});
+
+/**
+ * RA-8756 (discovery round): the same rule bounds writes, not only deletes. A
+ * stored row the form holds but never named as loaded is one it has no claim
+ * to: an honest form records every id it sends in baseIds first. Each list is
+ * refused by name with nothing written, and the same row named in baseIds saves.
+ */
+describe("RA-8756 draft save: a stored row the form never claimed is never written", () => {
+  const STORED_READING = "c7a6b5c4d3e2f1g0h9reading";
+  const STORED_AMBIENT = "c5a4b3c2d1e0f9g8h7ambient";
+  const reading = {
+    id: STORED_READING, location: "Kitchen wall", surfaceType: "Drywall", moistureLevel: 18, depth: "Surface",
+  };
+  const ambient = { id: STORED_AMBIENT, ambientTemperature: 21, humidityLevel: 55, airCirculation: true };
+  const storedReading = {
+    id: STORED_READING, evidenceItemId: null, location: "Kitchen wall", surfaceType: "Drywall", moistureLevel: 18, depth: "Surface",
+  };
+  const storedAmbient = { id: STORED_AMBIENT, evidenceItemId: null, ambientTemperature: 21, humidityLevel: 55, location: null };
+
+  const cases: Array<{ list: string; arrange: () => void; body: (claimed: boolean) => Record<string, unknown> }> = [
+    {
+      list: "scope line",
+      arrange: () => scopeFindMany.mockResolvedValue([{ id: LOADED_SCOPE }]),
+      body: (claimed) => ({
+        baseIds: { scopeItems: claimed ? [LOADED_SCOPE] : [] },
+        scopeItems: [{ id: LOADED_SCOPE, itemType: "demolish_drywall", description: "Demolish Drywall", specification: "overwritten" }],
+      }),
+    },
+    {
+      list: "affected area",
+      arrange: () => areaFindMany.mockResolvedValue([{ id: LOADED_AREA }]),
+      body: (claimed) => ({
+        baseIds: { affectedAreas: claimed ? [LOADED_AREA] : [] },
+        affectedAreas: [area(LOADED_AREA)],
+      }),
+    },
+    {
+      list: "moisture reading",
+      arrange: () => vi.mocked(prisma.moistureReading.findMany).mockResolvedValue([storedReading] as never),
+      body: (claimed) => ({
+        baseIds: { moistureReadings: claimed ? [STORED_READING] : [] },
+        moistureReadings: [reading],
+      }),
+    },
+    {
+      list: "ambient reading",
+      arrange: () => vi.mocked(prisma.environmentalData.findMany).mockResolvedValue([storedAmbient] as never),
+      body: (claimed) => ({
+        baseIds: { environmentalData: claimed ? [STORED_AMBIENT] : [] },
+        environmentalData: ambient,
+      }),
+    },
+  ];
+
+  for (const { list, arrange, body } of cases) {
+    it(`refuses a stored ${list} absent from baseIds, writing nothing`, async () => {
+      arrange();
+      const res = await put(body(false));
+      expect(res.status).toBe(409);
+      expect((await res.json()).error.message).toBe("This form is out of date. Reload the job, then save again.");
+      expect(transaction).not.toHaveBeenCalled();
+    });
+
+    it(`saves the same stored ${list} when baseIds names it`, async () => {
+      arrange();
+      const res = await put(body(true));
+      expect(res.status).toBe(200);
+    });
+  }
+
+  it("refuses a stored ambient reading when the save names no ambient list at all", async () => {
+    vi.mocked(prisma.environmentalData.findMany).mockResolvedValue([storedAmbient] as never);
+    const res = await put({ environmentalData: ambient });
+    expect(res.status).toBe(409);
+    expect(transaction).not.toHaveBeenCalled();
   });
 });

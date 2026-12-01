@@ -23,3 +23,21 @@ export function droppedRowIds(
   const kept = new Set(keptIds);
   return [...new Set(baseIds.filter((baseId) => !kept.has(baseId)))];
 }
+
+/**
+ * RA-8756: the same rule, for writes. `storedHeldIds` are the ids the save
+ * sends that already exist on this job. A save may update a stored row only
+ * when it names that row in the list's `baseIds`: the form records every id it
+ * sends there before sending, so a stored row it holds without naming is one
+ * it never loaded and has no claim to. The route refuses the whole save when
+ * this returns anything, before it writes.
+ *
+ * `baseIds` absent claims nothing, so every stored row held is named.
+ */
+export function unclaimedRowIds(
+  baseIds: readonly string[] | undefined,
+  storedHeldIds: readonly string[],
+): string[] {
+  const claimed = new Set(baseIds ?? []);
+  return [...new Set(storedHeldIds.filter((rowId) => !claimed.has(rowId)))];
+}

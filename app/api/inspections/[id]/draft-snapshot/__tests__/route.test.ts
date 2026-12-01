@@ -250,10 +250,12 @@ describe("PUT inspection draft snapshot", () => {
     const context = { params: Promise.resolve({ id: "insp_1" }) };
     expect((await PUT(request({ ...payload, affectedAreas: areas }), context)).status).toBe(200);
     areaFindMany.mockResolvedValue(areas.map((area) => ({ id: area.id })));
-    expect((await PUT(request({ ...payload, affectedAreas: areas }), context)).status).toBe(200);
+    // RA-8756: the form names every area it saved, so the second save claims
+    // both stored rows. It keeps both, so it deletes none.
+    const baseIds = { moistureReadings: [], affectedAreas: areas.map((area) => area.id) };
+    expect((await PUT(request({ ...payload, baseIds, affectedAreas: areas }), context)).status).toBe(200);
     expect(tx.affectedArea.createMany).toHaveBeenCalledOnce();
     expect(tx.affectedArea.updateMany).toHaveBeenCalledTimes(2);
-    // RA-8756: the save loaded no area (no baseIds), so it deletes none.
     expect(tx.affectedArea.deleteMany).toHaveBeenLastCalledWith({
       where: { inspectionId: "insp_1", id: { in: [] } },
     });
@@ -306,7 +308,8 @@ describe("PUT inspection draft snapshot", () => {
     const area = { ...payload.affectedAreas[0], id: "area_12345678" };
     const { description: _description, ...withoutDescription } = area;
     areaFindMany.mockResolvedValue([{ id: area.id }]);
-    const response = await PUT(request({ ...payload, affectedAreas: [withoutDescription] }), {
+    const baseIds = { moistureReadings: [], affectedAreas: [area.id] };
+    const response = await PUT(request({ ...payload, baseIds, affectedAreas: [withoutDescription] }), {
       params: Promise.resolve({ id: "insp_1" }),
     });
     expect(response.status).toBe(200);
