@@ -165,9 +165,9 @@ jobs:
       # RA-8755: lib/env-check.ts REQUIRED_VARS. `next start` refuses every request
       # without it ("Cannot start in production without: ..."); `next dev` never
       # checked. Any non-empty string signs portal tokens; this one is fake.
-      # tests/unit/sketch-e2e-required-env.test.ts fails if a required name is missing.
+      # tests/unit/sketch-e2e-required-env.test.ts fails if a required name is missing or empty.
       CLIENT_PORTAL_JWT_SECRET: e2e-client-portal-jwt-secret-not-for-prod
-      # Required as a direct consequence of the line above, and not obvious.
+      # Required as a direct consequence of STRIPE_WEBHOOK_SECRET above, and not obvious.
       # lib/stripe.ts exports a Proxy whose every property access runs
       # getInstance(), which throws "STRIPE_SECRET_KEY is not set" on a falsy
       # key. app/api/webhooks/stripe/route.ts reaches the verifier through that
@@ -179,7 +179,14 @@ jobs:
       # worse than the skip it replaces, so the key goes in with the secret.
       # STRIPE_SECRET_KEY is RECOMMENDED, not REQUIRED, in lib/env-check.ts, so
       # .claude/done/check-sketch-env.py does not cover this line.
-      STRIPE_SECRET_KEY: sk_test_ci_placeholder
+      # RA-8755: under `next start` (NODE_ENV=production, no VERCEL_ENV) the same
+      # getInstance() also demands a live-prefixed key, and threw "must be a live
+      # key" into that try/catch, so the signed-webhook test got 400 again. The
+      # value below is fake: it only carries the prefix the guard checks, Stripe
+      # rejects it, and no real key may ever go here. `next dev` accepts it with a
+      # warning. tests/unit/sketch-e2e-required-env.test.ts runs this env through
+      # lib/env-check.ts and a signed round trip through lib/stripe.ts.
+      STRIPE_SECRET_KEY: sk_live_e2e_fake_not_a_real_key
 
     steps:
       # The app server listens on E2E_PORT when set (the release gate's local CI mirror
