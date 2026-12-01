@@ -41,17 +41,6 @@ CREATE_POLICY = re.compile(
     re.I | re.S,
 )
 
-CREATE_TABLE = re.compile(
-    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?" + _QUALIFIER + r"(?P<tbl>" + IDENT + r")",
-    re.I | re.S,
-)
-
-DROP_POLICY = re.compile(
-    r"DROP\s+POLICY\s+(?:IF\s+EXISTS\s+)?(?:" + IDENT + r")"
-    r"\s+ON\s+(?:ONLY\s+)?" + _QUALIFIER + r"(?P<tbl>" + IDENT + r")",
-    re.I | re.S,
-)
-
 
 def fold(token: str) -> str:
     """Fold an identifier the way Postgres does: quoted keeps case, bare lower-cases."""
