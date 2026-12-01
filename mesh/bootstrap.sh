@@ -15,6 +15,34 @@ HOST="$(hostname | cut -d. -f1)"
 : "${PI_CEO_API_URL:=https://pi-dev-ops-production.up.railway.app}"
 DAEMON_PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
+RUNNER_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --runner-only) RUNNER_ONLY=1 ;;
+  esac
+done
+
+if [ "$RUNNER_ONLY" = 1 ]; then
+  say "Mesh runner-only restart on $HOST"
+  OS="$(uname -s)"
+  if [ "$OS" != "Darwin" ]; then
+    warn "runner-only restart is only supported on macOS (launchd)"
+    exit 2
+  fi
+  RUNNER_PLIST="$HOME/Library/LaunchAgents/com.unite-group.mesh-runner.plist"
+  if [ ! -f "$RUNNER_PLIST" ]; then
+    warn "runner plist missing — run full mesh/bootstrap.sh first"
+    exit 1
+  fi
+  launchctl bootout "gui/$(id -u)" "$RUNNER_PLIST" 2>/dev/null || launchctl unload "$RUNNER_PLIST" 2>/dev/null || true
+  if launchctl bootstrap "gui/$(id -u)" "$RUNNER_PLIST" 2>/dev/null || launchctl load "$RUNNER_PLIST"; then
+    say "Mesh work runner reloaded"
+    exit 0
+  fi
+  warn "launchd could not reload the work runner"
+  exit 1
+fi
+
 say "Nexus Mesh bootstrap on $HOST"
 
 # 1. Prereqs

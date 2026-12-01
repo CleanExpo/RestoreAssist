@@ -25,10 +25,22 @@ Mirror these paths from the sibling `Pi-Dev-Ops` checkout at the same commit:
 - `app/server/mesh_run_record.py` — add `runner_down` error code
 - `app/server/routes/mesh.py` — inline reap sweep calls `release_runner_down`
 
+## QA audit improvements (5193f16ed+)
+
+- Recovery state fully clears when polling resumes (no stuck `requeued`).
+- Kickstart → `bootstrap.sh --runner-only` → full bootstrap → requeue pipeline.
+- Failed bootstrap retries after `MESH_BOOTSTRAP_RETRY_S` (300s), not blocked for 1h.
+- Claims released via `GET /api/mesh/claims?machine=` (not whole fleet parse).
+- Heartbeat logs `operator_hint`, `breadcrumb_age_s`, and explicit `action` values.
+- `mesh/bootstrap.sh --runner-only` for fast macOS launchd runner reload (~45s cap).
+
 ## Verification
 
 ```bash
-# Pi-Dev-Ops venv
+# RestoreAssist (node-side, no Pi-CEO)
+cd restore-assist && PYTHONPATH=mesh python3 -m pytest tests/mesh/test_runner_recover_node.py -q
+
+# Pi-Dev-Ops venv (full stack)
 cd /path/to/Pi-Dev-Ops && . .venv/bin/activate
 python3 -m pytest tests/test_mesh_runner_recover_ra8406.py tests/test_mesh_runner_watchdog.py -q
 ```
