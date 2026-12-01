@@ -24,6 +24,7 @@ import {
   type Response as PwResponse,
 } from "@playwright/test";
 import { TEST_HEADSHOT_JPEG } from "../fixtures/headshot-jpeg";
+import { isSessionCookieName, parseSessionCookie } from "../helpers/session-cookie";
 import {
   localQuery,
   readState,
@@ -37,8 +38,6 @@ import {
 
 test.describe.configure({ mode: "serial" });
 
-// The development or production session cookie, whichever the server set.
-const SESSION_COOKIE = /^(?:__Secure-)?next-auth\.session-token$/;
 const BRISBANE = { lat: -27.4698, lng: 153.0251 };
 const JPEG_B64 = TEST_HEADSHOT_JPEG.toString("base64");
 const WAV_B64 = silentWav().toString("base64");
@@ -189,15 +188,15 @@ const noJob = (): StepResult =>
 /** Store the session value under the cookie name the server set (see the header comment). */
 async function adoptSession(context: BrowserContext, base: string, setCookie = ""): Promise<boolean> {
   const host = new URL(base).hostname;
-  const m = setCookie.match(/((?:__Secure-)?next-auth\.session-token)=([^;\s]+)/);
-  if (m) {
-    const [, name, value] = m;
+  const session = parseSessionCookie(setCookie);
+  if (session) {
+    const { name, value } = session;
     const secure = name.startsWith("__Secure-");
     await context.addCookies([{ name, value, domain: host, path: "/", httpOnly: true, secure, sameSite: "Lax" }]);
     return true;
   }
   // No Set-Cookie to copy: the browser may already hold its own session cookie.
-  return (await context.cookies()).some((c) => SESSION_COOKIE.test(c.name));
+  return (await context.cookies()).some((c) => isSessionCookieName(c.name));
 }
 
 /** Test-helper sign-in as a role-USER (technician) account; creates it if absent. */

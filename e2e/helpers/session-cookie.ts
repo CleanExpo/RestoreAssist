@@ -1,6 +1,42 @@
 import type { APIResponse, BrowserContext } from "@playwright/test";
 import { LOCAL_ORIGIN } from "./local-origin";
 
+/**
+ * The two names NextAuth gives the session cookie: `__Secure-` in a production
+ * build, plain in `next dev` (lib/auth/session-cookie.ts owns the choice).
+ */
+export const SESSION_COOKIE_NAMES = [
+  "__Secure-next-auth.session-token",
+  "next-auth.session-token",
+] as const;
+
+/** True only for an exact session cookie name, never a name that merely ends in one. */
+export function isSessionCookieName(name: string): boolean {
+  return (SESSION_COOKIE_NAMES as readonly string[]).includes(name);
+}
+
+/**
+ * The one parser for a session cookie in a Set-Cookie header (RA-8755). Every
+ * E2E spec that reads the session cookie calls this; do not write another regex.
+ *
+ * Playwright joins several Set-Cookie headers with newlines. Each line's cookie
+ * pair is the text before its first `;`, and its name must equal a session
+ * cookie name exactly, so `bogus-next-auth.session-token=x` is not a session.
+ */
+export function parseSessionCookie(
+  setCookie: string | undefined,
+): { name: string; value: string } | undefined {
+  for (const line of (setCookie ?? "").split("\n")) {
+    const pair = line.split(";", 1)[0].trim();
+    const separatorIndex = pair.indexOf("=");
+    if (separatorIndex <= 0) continue;
+    const name = pair.slice(0, separatorIndex).trim();
+    const value = pair.slice(separatorIndex + 1).trim();
+    if (isSessionCookieName(name) && value) return { name, value };
+  }
+  return undefined;
+}
+
 export async function applySessionCookieFromResponse(
   context: BrowserContext,
   response: APIResponse,
@@ -10,18 +46,17 @@ export async function applySessionCookieFromResponse(
     throw new Error("Expected sign-in helper response to include Set-Cookie");
   }
 
-  const [cookiePair] = setCookie.split(";");
-  const separatorIndex = cookiePair.indexOf("=");
-  if (separatorIndex <= 0) {
-    throw new Error("Malformed Set-Cookie header from sign-in helper");
+  const session = parseSessionCookie(setCookie);
+  if (!session) {
+    throw new Error("Sign-in helper Set-Cookie carried no session cookie");
   }
 
   const url = new URL(process.env.PLAYWRIGHT_BASE_URL ?? LOCAL_ORIGIN);
 
   await context.addCookies([
     {
-      name: cookiePair.slice(0, separatorIndex),
-      value: cookiePair.slice(separatorIndex + 1),
+      name: session.name,
+      value: session.value,
       // domain + path, not url: Chromium refuses a Secure cookie added with an
       // http url ("Invalid cookie fields"), but accepts it for localhost this way.
       domain: url.hostname,
@@ -37,7 +72,10 @@ export async function applySessionCookieFromResponse(
 }
 
 function hasSecureAttribute(setCookie: string): boolean {
-  return setCookie
+  const line = setCookie
+    .split("\n")
+    .find((l) => isSessionCookieName(l.split(";", 1)[0].split("=", 1)[0].trim()));
+  return (line ?? "")
     .split(";")
     .slice(1)
     .some((attribute) => attribute.trim().toLowerCase() === "secure");
@@ -49,6 +87,6 @@ function hasSecureAttribute(setCookie: string): boolean {
  * the spec never has to guess it.
  */
 export function sessionCookieHeaderFromSetCookie(setCookie: string | undefined): string | undefined {
-  const match = (setCookie ?? "").match(/((?:__Secure-)?next-auth\.session-token)=([^;\s]+)/);
-  return match ? `${match[1]}=${match[2]}` : undefined;
+  const session = parseSessionCookie(setCookie);
+  return session ? `${session.name}=${session.value}` : undefined;
 }

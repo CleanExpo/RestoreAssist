@@ -33,6 +33,7 @@ import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateValidAbn } from "../helpers/abn";
+import { isSessionCookieName, parseSessionCookie } from "../helpers/session-cookie";
 import { BASE_URL, RESULTS_DIR, localClient, localQuery, recordedApi, step, walkthroughEmail, watch, writeState } from "./recorder";
 
 test.describe.configure({ mode: "serial" });
@@ -49,8 +50,6 @@ const TITLES: Record<string, string> = Object.fromEntries(
 const BASE = BASE_URL;
 const HOST = new URL(BASE).hostname;
 const RUN = `${Date.now().toString(36)}${randomBytes(2).toString("hex")}`;
-// The development or production session cookie, whichever the server set.
-const SESSION_COOKIE = /^(?:__Secure-)?next-auth\.session-token$/;
 // Tenant B: seeded by .github/workflows/sketch-e2e.yml through scripts/seed-e2e-user.ts (role USER).
 const TENANT_B_EMAIL = "e2e-tenant-b@restoreassist.app";
 // AddonSku -> Stripe subscription metadata.type (lib/billing/*-addon.ts, addon-registry.ts).
@@ -109,10 +108,10 @@ async function helperJwt(email: string, role: Role, setupDone: boolean): Promise
       failOnStatusCode: false,
       timeout: 20_000,
     });
-    const m = (res.headers()["set-cookie"] ?? "").match(/((?:__Secure-)?next-auth\.session-token)=([^;\s]+)/);
+    const session = parseSessionCookie(res.headers()["set-cookie"]);
     return {
-      name: res.ok() && m ? m[1] : undefined,
-      jwt: res.ok() && m ? m[2] : undefined,
+      name: res.ok() && session ? session.name : undefined,
+      jwt: res.ok() && session ? session.value : undefined,
       status: res.status(),
       note: res.ok() ? "" : clip(await res.text().catch(() => ""), 160),
     };
@@ -151,7 +150,7 @@ async function signInAs(page: Page, email: string, role: Role, setupDone: boolea
 
 /** When the browser holds its own NextAuth cookie, the email the server sees for it; else "". */
 async function mirrorRealCookie(page: Page): Promise<string> {
-  const real = (await page.context().cookies()).find((c) => SESSION_COOKIE.test(c.name));
+  const real = (await page.context().cookies()).find((c) => isSessionCookieName(c.name));
   if (!real) return "";
   return sessionEmail(page);
 }
