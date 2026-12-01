@@ -69,11 +69,50 @@ new_migrations() {
   fi
   comm -13 \
     <(printf '%s\n' "$base_list" | sed 's#prisma/migrations/##' | sed 's#/$##' | sort) \
-    <(ls -1 prisma/migrations | grep -v '^migration_lock.toml$' | sort)
+    <(migration_dirs | sort)
+}
+
+# Every migration folder name, one per line. Directories only: Prisma reads a
+# migration from a directory and ignores files such as migration_lock.toml.
+# A glob, never `ls`, so a name is one word whatever it contains.
+migration_dirs() {
+  local p
+  for p in prisma/migrations/* prisma/migrations/.[!.]* prisma/migrations/..?*; do
+    [ -d "$p" ] || continue
+    printf '%s\n' "${p#prisma/migrations/}"
+  done
+}
+
+# RA-8757 (Codex review). Every name above is passed around one per line, so a
+# folder name holding a line break became two names, neither of them real, and
+# that migration's SQL was never read: a DROP TABLE passed. Names are
+# allow-listed instead of escaped. Every folder in this repository already fits
+# (letters, digits, underscore); anything else stops the check with exit 6
+# before any SQL is judged. The characters are spelled out, not written as a
+# range, because a range like A-Z follows the locale.
+MIGRATION_NAME_CHARS=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_
+require_safe_migration_names() {
+  local p name bad=0
+  for p in prisma/migrations/* prisma/migrations/.[!.]* prisma/migrations/..?*; do
+    [ -d "$p" ] || continue
+    name="${p#prisma/migrations/}"
+    case "$name" in
+      *[!$MIGRATION_NAME_CHARS]*)
+        printf 'Unsafe migration folder name: %q\n' "$name" >&2
+        bad=1
+        ;;
+    esac
+  done
+  if [ "$bad" = "1" ]; then
+    echo "A migration folder name may contain only letters, digits and underscore." >&2
+    echo "Refusing to judge any migration until it is renamed." >&2
+    exit 6
+  fi
 }
 
 require_new_migrations() {
   local n
+  require_safe_migration_names
   n="$(new_migrations | wc -l | tr -d ' ')"
   if [ "$n" = "0" ]; then
     # A branch that adds no migration cannot fail these checks, and must not be
@@ -160,8 +199,8 @@ apply_all() {
 # The check then reports each destructive line as a warning instead of failing.
 # Rules, each fail-closed: a regular file (not a symlink), both lines present
 # with a non-empty value, and only its own folder counts. A malformed file
-# exempts nothing and says why. It never rescues exit 4 (no merge base) or
-# 5 (lexer selftest). NAMED LIMIT: the check cannot tell who typed the
+# exempts nothing and says why. It never rescues exit 4 (no merge base),
+# 5 (lexer or matcher selftest) or 6 (unsafe folder name). NAMED LIMIT: the check cannot tell who typed the
 # Approved-by line; the file is visible in review, and that review is the
 # control.
 APPROVAL_FILE=DESTRUCTIVE_APPROVED.md
@@ -198,6 +237,11 @@ case "$MODE" in
   additive-only)
     # Static check. No database needed: a destructive statement is destructive
     # whether or not it happens to succeed today.
+    # The destructive-statement matcher proves itself first, like the lexer.
+    python3 scripts/ci/sql_find_destructive.py --selftest >&2 || {
+      echo "REFUSING TO RUN: the destructive-statement matcher failed its own selftest" >&2
+      exit 5
+    }
     require_new_migrations
     # Every table the NEW migrations create, gathered BEFORE the per-file loop
     # because the DROP POLICY exemption below is cross-file: this branch creates
@@ -227,10 +271,14 @@ case "$MODE" in
       # deliberately NOT blanked (dollar-quoted bodies), is documented in
       # scripts/ci/sql_blank_nonexecutable.py.
       stripped="$(NEW_TABLES="$NEW_TABLES" python3 scripts/ci/sql_blank_nonexecutable.py "$f")"
-      # DROP <object> — the object keyword is OPTIONAL in Postgres for a column,
-      # so `ALTER TABLE foo DROP bar` is a column drop and must match. Hence
-      # `DROP` followed by an optional keyword, then an identifier.
-      hits="$(printf '%s\n' "$stripped" | grep -nEi '(DROP[[:space:]]+(TABLE|COLUMN|CONSTRAINT|INDEX|TYPE|SCHEMA|SEQUENCE|VIEW|TRIGGER|FUNCTION)?[[:space:]]*(IF[[:space:]]+EXISTS[[:space:]]+)?"?[A-Za-z_]|RENAME[[:space:]]+(TO|COLUMN)|ALTER[[:space:]]+COLUMN[[:space:]]+.*[[:space:]]TYPE[[:space:]]|SET[[:space:]]+NOT[[:space:]]+NULL|TRUNCATE|DELETE[[:space:]]+FROM)' || true)"
+      # The pattern, and why it matches across line breaks, live in one place:
+      # scripts/ci/sql_find_destructive.py. Output: "<line>:<text>" for each
+      # line a destructive statement starts on. A matcher that cannot run is
+      # exit 5, never an empty (clean) result.
+      if ! hits="$(printf '%s\n' "$stripped" | python3 scripts/ci/sql_find_destructive.py)"; then
+        echo "REFUSING TO RUN: the destructive-statement matcher failed on $f" >&2
+        exit 5
+      fi
       # The DROP POLICY exemption was applied ABOVE, per STATEMENT, before this
       # match ran — deliberately not as a filter over these result lines. A
       # line-level filter let a second statement travel on the first one's

@@ -2,7 +2,7 @@
 #
 # RestoreAssist: the pull-request form of `migration-roundtrip.sh additive-only`
 # (RA-8757). Run by the "Migration additive-only" job in
-# .github/workflows/migration-merge-gate.yml, and by its guard tests.
+# .github/workflows/migration-additive-check.yml, and by its guard tests.
 #
 # WHY: a migration that drops or renames a column, changes its type or deletes
 # rows loses client data, and nothing ran the static check that would catch it.
@@ -17,7 +17,10 @@
 #                        from anywhere else cannot read as "nothing to check".
 #   roundtrip exit 1  -> FAIL: a new migration is not additive
 #   roundtrip exit 4  -> FAIL: the merge base could not be resolved
-#   roundtrip exit 5  -> FAIL: the SQL lexer failed its own selftest
+#   roundtrip exit 5  -> FAIL: the SQL lexer or the destructive-statement
+#                        matcher failed its own selftest, or could not run
+#   roundtrip exit 6  -> FAIL: a migration folder name is outside
+#                        [A-Za-z0-9_], so it cannot be listed safely
 #   anything else     -> FAIL
 #
 # A failure exits with the roundtrip's own code (or 1 for a rejected exit 3), so
@@ -58,7 +61,10 @@ case "$rc" in
     echo "::error ${title}::Could not resolve the merge base with the base branch, so new migrations cannot be told from old ones. Refusing to guess."
     ;;
   5)
-    echo "::error ${title}::The SQL lexer failed its own selftest, so its verdict cannot be trusted."
+    echo "::error ${title}::The SQL lexer or the destructive-statement matcher failed its own selftest or could not run, so its verdict cannot be trusted."
+    ;;
+  6)
+    echo "::error ${title}::A migration folder name is outside letters, digits and underscore, so the folders cannot be listed safely. Rename it."
     ;;
   *)
     echo "::error ${title}::The check exited ${rc}, which is not a known result. Treating it as a failure."

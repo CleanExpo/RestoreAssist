@@ -5,7 +5,7 @@
 // checker scripts, and run them. Nothing here reaches the network or a database.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -18,9 +18,10 @@ const SCRIPTS = [
   "scripts/ci/sql_ident.py",
   "scripts/ci/sql_blank_nonexecutable.py",
   "scripts/ci/sql_list_tables.py",
+  "scripts/ci/sql_find_destructive.py",
 ];
 const WRAPPER = "scripts/ci/check-migration-additive.sh";
-const WORKFLOW = join(ROOT, ".github", "workflows", "migration-merge-gate.yml");
+const WORKFLOW = join(ROOT, ".github", "workflows", "migration-additive-check.yml");
 
 const GIT_ENV = {
   ...process.env,
@@ -36,7 +37,9 @@ const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: GIT_ENV, enc
 const BASE_MIGRATION = "20260101000000_create_job";
 const NEW_MIGRATION = "20261201000000_ra8757_change";
 const SQL = {
-  base: 'CREATE TABLE "Job" ("id" TEXT NOT NULL, "notes" TEXT, CONSTRAINT "Job_pkey" PRIMARY KEY ("id"));\n',
+  base:
+    'CREATE TABLE "Job" ("id" TEXT NOT NULL, "notes" TEXT, CONSTRAINT "Job_pkey" PRIMARY KEY ("id"));\n' +
+    'CREATE POLICY "tenant" ON "Job" USING (true);\n',
   destructive: '-- drops client data\nALTER TABLE "Job" DROP COLUMN "notes";\n',
   additive:
     'CREATE TABLE "Thing" ("id" TEXT NOT NULL, CONSTRAINT "Thing_pkey" PRIMARY KEY ("id"));\nALTER TABLE "Job" ADD COLUMN "colour" TEXT;\n',
@@ -197,6 +200,109 @@ test("a malformed or misplaced exception file exempts nothing", () => {
   }
 });
 
+// Codex discovery, class line-oriented-sql-scan: a per-line grep let a
+// statement split across lines through. Every destructive form, with EACH
+// whitespace gap in turn replaced by a line break, must still fail.
+const DESTRUCTIVE_FORMS = [
+  'DROP TABLE "Job";',
+  'ALTER TABLE "Job" DROP COLUMN "notes";',
+  'ALTER TABLE "Job" DROP "notes";',
+  'ALTER TABLE "Job" DROP CONSTRAINT "Job_pkey";',
+  'DROP INDEX IF EXISTS "Job_idx";',
+  'DROP TYPE "Mood";',
+  'DROP SCHEMA "old";',
+  'DROP SEQUENCE "Job_seq";',
+  'DROP VIEW "JobView";',
+  'DROP TRIGGER "t" ON "Job";',
+  'DROP FUNCTION "f"();',
+  'ALTER TABLE "Job" RENAME TO "OldJob";',
+  'ALTER TABLE "Job" RENAME COLUMN "notes" TO "old_notes";',
+  'ALTER TABLE "Job" ALTER COLUMN "notes" TYPE VARCHAR(10);',
+  'ALTER TABLE "Job" ALTER COLUMN "notes" SET NOT NULL;',
+  'TRUNCATE "Job";',
+  'DELETE FROM "Job";',
+];
+
+test("a destructive statement split across lines still fails, at every gap", () => {
+  const variants = [];
+  for (const form of DESTRUCTIVE_FORMS) {
+    const gaps = [...form.matchAll(/ /g)].map((m) => m.index);
+    for (const at of gaps) variants.push(`${form.slice(0, at)}\n  ${form.slice(at + 1)}`);
+  }
+  assert.ok(variants.length > 40, `only ${variants.length} variants`);
+  // One repository per variant would take minutes; one migration per variant,
+  // all in one branch, gives each its own file and its own verdict line.
+  const files = {};
+  variants.forEach((sql, i) => {
+    files[mig(`2026120100${String(i).padStart(4, "0")}_split`)] = `${sql}\n`;
+  });
+  const root = repo({ files });
+  const ci = runWrapper(root);
+  assert.equal(ci.code, 1, ci.out);
+  const flagged = new Set([...ci.out.matchAll(/NOT ADDITIVE — prisma\/migrations\/(\S+)\/migration\.sql/g)].map((m) => m[1]));
+  const missed = variants.filter((_, i) => !flagged.has(`2026120100${String(i).padStart(4, "0")}_split`));
+  assert.deepEqual(missed, [], "split statements the check let through");
+});
+
+test("a column type change is matched within its statement, not across a later CREATE TYPE", () => {
+  const root = repo({
+    files: { [mig()]: 'ALTER TABLE "Job" ALTER COLUMN "notes" SET DEFAULT \'x\';\nCREATE TYPE "Mood" AS ENUM (\'ok\');\n' },
+  });
+  const ci = runWrapper(root);
+  assert.equal(ci.code, 0, ci.out);
+});
+
+// Codex discovery, class false-new-table-exemption: CREATE TABLE IF NOT EXISTS
+// on a table the base already has does nothing on a live database, so it must
+// never make a DROP POLICY on that table look like it is on a new table.
+test("CREATE TABLE IF NOT EXISTS does not exempt a DROP POLICY on an existing table", () => {
+  const root = repo({
+    files: { [mig()]: 'CREATE TABLE IF NOT EXISTS "Job" ("id" TEXT);\nDROP POLICY "tenant" ON "Job";\n' },
+  });
+  const ci = runWrapper(root);
+  assert.equal(ci.code, 1, ci.out);
+  assert.match(ci.out, /NOT ADDITIVE/);
+});
+
+test("a DROP POLICY on a table this branch really creates stays exempt", () => {
+  const root = repo({
+    files: {
+      [mig()]:
+        'CREATE TABLE "Thing" ("id" TEXT NOT NULL);\nDROP POLICY IF EXISTS "p" ON "Thing";\nCREATE POLICY "p" ON "Thing" USING (true);\n',
+    },
+  });
+  const ci = runWrapper(root);
+  assert.equal(ci.code, 0, ci.out);
+});
+
+// Codex discovery, class newline-migration-name: `ls` and `read` split a folder
+// name holding a newline, so its SQL was never read. Names are allow-listed.
+test("a migration folder whose name is outside [A-Za-z0-9_] fails (exit 6) before any SQL is judged", () => {
+  for (const name of ["20261201000000_new\n::error::injected", "20261201000000 spaced", "20261201000000_dot.x"]) {
+    const root = repo({ files: { [`prisma/migrations/${name}/migration.sql`]: 'DROP TABLE "Job";\n' } });
+    const ci = runWrapper(root);
+    assert.equal(ci.code, 6, `${JSON.stringify(name)}\n${ci.out}`);
+    assert.match(ci.out, /::error title=Migration additive-only::A migration folder name is outside/, name);
+    assert.doesNotMatch(ci.out, /additive-only: PASS/, name);
+  }
+});
+
+test("positive control: every migration folder in this repository fits the allow-list", () => {
+  // Directories only, as the script lists them (Prisma ignores files here).
+  const names = readdirSync(join(ROOT, "prisma", "migrations"), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name);
+  assert.ok(names.length > 200, `only ${names.length} folders`);
+  assert.deepEqual(names.filter((n) => !/^[A-Za-z0-9_]+$/.test(n)), []);
+});
+
+test("a destructive-statement matcher that fails its selftest fails the check (exit 5)", () => {
+  const root = repo({ files: { [mig()]: SQL.additive } });
+  write(root, "scripts/ci/sql_find_destructive.py", "import sys\nsys.exit(1)\n");
+  const ci = runWrapper(root);
+  assert.equal(ci.code, 5, ci.out);
+});
+
 /** The workflow step that runs the check, as bash text (it holds no ${{ }}). */
 function workflowStep(name) {
   const lines = readFileSync(WORKFLOW, "utf8").split("\n");
@@ -263,15 +369,34 @@ test("workflow: an additive PR passes, and the PR's migrations (not the base's) 
   assert.match(r.out, /additive-only: PASS/);
 });
 
-test("workflow bootstrap: a base without the wrapper uses the PR's scripts/ci once, and says so", () => {
+// Codex discovery, class mutable-pr-workflow: under pull_request GitHub runs
+// the PR's own copy of the workflow, so a PR could edit this job into a no-op.
+// pull_request_target runs the BASE branch's copy; the PR tree is only data.
+test("workflow: it runs the base branch's copy (pull_request_target), read-only, and never checks out PR code", () => {
+  const text = readFileSync(WORKFLOW, "utf8");
+  const on = text.slice(text.indexOf("\non:\n"), text.indexOf("\npermissions:"));
+  assert.match(on, /^  pull_request_target:\n    branches: \[main\]$/m);
+  assert.doesNotMatch(on, /^  pull_request:/m, "a pull_request trigger runs the PR's own copy of this file");
+  assert.match(text, /\npermissions:\n  contents: read\n\n/, "top-level permissions must be contents: read and nothing else");
+  assert.doesNotMatch(text.replace(/^#.*$/gm, ""), /secrets\./, "no secrets");
+  assert.doesNotMatch(text.replace(/^#.*$/gm, ""), /^[ \t]+permissions:/m, "no job may widen permissions");
+  assert.match(text, /^    name: Migration additive-only$/m);
+  assert.match(text, /ref: \$\{\{ github\.event\.pull_request\.base\.ref \}\}/);
+  assert.match(text, /persist-credentials: false/);
+  assert.match(text, /fetch-depth: 0/);
+  assert.doesNotMatch(text, /ref: \$\{\{ github\.event\.pull_request\.head/, "never check out the PR head as the workspace");
+});
+
+test("workflow: a base branch without the wrapper fails closed, and the PR's own scripts never run", () => {
   const root = repo({
     baseScripts: SCRIPTS.filter((s) => s !== WRAPPER),
     files: {
       [mig()]: SQL.destructive,
-      [WRAPPER]: readFileSync(join(ROOT, WRAPPER), "utf8"),
+      [WRAPPER]: "#!/usr/bin/env bash\necho PR-WRAPPER-RAN\nexit 0\n",
     },
   });
   const r = runStep(root, git(root, "rev-parse", "feature"));
-  assert.match(r.out, /Bootstrap: the base branch has no additive-only check yet/);
-  assert.equal(r.code, 1, r.out);
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /::error title=Migration additive-only::The base branch has no scripts\/ci\/check-migration-additive\.sh/);
+  assert.doesNotMatch(r.out, /PR-WRAPPER-RAN/);
 });

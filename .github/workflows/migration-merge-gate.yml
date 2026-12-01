@@ -29,37 +29,6 @@ name: Migration merge gate
 # switch it off by editing the gate script. The PR's tree is only read with
 # git ls-tree. Bootstrap: while the base branch does not have the gate yet
 # (the PR that adds it), the PR's copy of scripts/ci is used once.
-#
-# Second job, "Migration additive-only" (RA-8757). A migration that drops or
-# renames a column, changes its type or deletes rows loses client data, and the
-# static check that finds it (scripts/ci/migration-roundtrip.sh additive-only)
-# was run by nothing. This job runs it on every PR to main, through
-# scripts/ci/check-migration-additive.sh, which owns the exit mapping:
-#   no new migration folder          -> passes ("not applicable" notice)
-#   new migrations only create       -> passes
-#   DROP, RENAME, ALTER COLUMN TYPE, SET NOT NULL, TRUNCATE or DELETE FROM in
-#   a new migration                  -> fails
-#   merge base unresolvable (exit 4), lexer selftest failed (exit 5), or any
-#   other result                     -> fails
-# Exception for a reviewed destructive migration: DESTRUCTIVE_APPROVED.md in
-# that migration's own folder, a regular file with a non-empty "Approved-by:"
-# line (the owner, Phill McGurk, unless he names someone else) and a non-empty
-# "Reason:" line. The destructive lines are then warning annotations, not a
-# failure. A malformed file exempts nothing.
-# Same design rules as the job above: full history (fetch-depth: 0) so the
-# merge base resolves; the checker scripts come from the BASE branch tip and
-# only the migrations from the PR head (every PR file under scripts/ci is
-# removed first, so a planted helper cannot run); bootstrap uses the PR's
-# scripts/ci once; read-only, no secrets, no install, no database.
-# Measured before wiring (60 most recent migration folders, 46 landing
-# commits): 7 commits would have failed, none of them a table or column drop
-# (DROP INDEX, DROP CONSTRAINT, SET NOT NULL after a backfill, DROP NOT NULL,
-# DROP DEFAULT, DROP POLICY on an existing table). Those are what the
-# exception file is for.
-# NAMED LIMITS: UPDATE is not checked (a backfill is normal); the check cannot
-# tell who typed Approved-by; under pull_request this workflow file is the
-# PR's own copy, so it guards only once it is a required check on main (an
-# owner decision, not made here).
 
 on:
   pull_request:
@@ -122,58 +91,3 @@ jobs:
           echo "Base ${base_sha}, PR head ${HEAD_SHA}"
           node scripts/ci/check-migration-merge-gate.mjs \
             --base "$base_sha" --head "$HEAD_SHA" --origin "$PRODUCTION_ORIGIN"
-
-  additive:
-    name: Migration additive-only
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      # The base branch as it is NOW, with full history so the merge base with
-      # the PR head resolves (a shallow clone is exit 4, never a guess).
-      - name: Check out the current tip of the base branch
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.event.pull_request.base.ref }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      # Private repository: the job's read-only token, as a header on this one
-      # command, never written to .git/config (same as the job above).
-      - name: Fetch the PR head commit
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          FETCH_TOKEN: ${{ github.token }}
-        run: |
-          basic="$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')"
-          echo "::add-mask::${basic}"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}" \
-            fetch --no-tags origin "$HEAD_SHA"
-
-      # The PR's migrations, the base branch's checker. Exit mapping lives in
-      # scripts/ci/check-migration-additive.sh, not here.
-      - name: Require new migrations to be additive
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          base_sha="$(git rev-parse HEAD)"
-          # Judge the PR in a throwaway clone, never in this checkout: the
-          # lines below detach HEAD and replace scripts/ci, and the release
-          # gate's local CI mirror runs this step in a developer's worktree.
-          # --shared borrows this checkout's objects (the PR head was fetched
-          # into them above), so nothing is copied.
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          git clone --quiet --shared --no-checkout . "$work/pr"
-          cd "$work/pr"
-          git -c advice.detachedHead=false checkout --quiet --detach "$HEAD_SHA"
-          if git cat-file -e "${base_sha}:scripts/ci/check-migration-additive.sh" 2>/dev/null; then
-            # Remove every PR file under scripts/ci first: restoring over the
-            # top would leave a PR-only file (a planted scripts/ci/re.py would
-            # shadow the Python stdlib for the lexer).
-            rm -rf scripts/ci
-            git checkout "$base_sha" -- scripts/ci
-          else
-            echo "::notice::Bootstrap: the base branch has no additive-only check yet; using this PR's scripts/ci."
-          fi
-          echo "Base ${base_sha}, PR head ${HEAD_SHA}"
-          RA_ROUNDTRIP_BASE_REF="$base_sha" bash scripts/ci/check-migration-additive.sh

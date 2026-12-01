@@ -16,14 +16,25 @@ sql_ident.py, one copy.
 Comments and string literals are blanked first, so a CREATE TABLE mentioned in a
 comment does not silently widen the DROP POLICY exemption to a table the branch
 does not actually create.
+
+CREATE TABLE IF NOT EXISTS is NOT counted (RA-8757, Codex review). On a
+database that already has the table it does nothing, so it proves nothing about
+whether the table is new: `CREATE TABLE IF NOT EXISTS "Job" (...)` followed by
+`DROP POLICY "tenant" ON "Job"` would have exempted a policy drop on a live
+table. Only a plain CREATE TABLE, which fails if the table exists, counts. A
+genuinely new table created with IF NOT EXISTS then has its DROP POLICY
+reported -- a false red the DESTRUCTIVE_APPROVED.md exception covers.
 """
 
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sql_ident import CREATE_TABLE, blank_noncode, fold  # noqa: E402
+
+IF_NOT_EXISTS = re.compile(r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s", re.I)
 
 
 def main() -> int:
@@ -39,6 +50,8 @@ def main() -> int:
             sys.stderr.write("sql_list_tables: cannot read %s: %s\n" % (path, exc))
             return 2
         for match in CREATE_TABLE.finditer(src):
+            if IF_NOT_EXISTS.match(match.group(0)):
+                continue
             seen.add(fold(match.group("tbl")))
     for name in sorted(seen):
         sys.stdout.write(name + "\n")

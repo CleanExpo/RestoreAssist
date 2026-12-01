@@ -1,0 +1,120 @@
+name: Migration additive-only check
+
+# RA-8757. A migration that drops or renames a column, changes its type or
+# deletes rows loses client data, and merging to main deploys production. The
+# static check that finds such a migration (scripts/ci/migration-roundtrip.sh
+# additive-only) was run by nothing. This workflow runs it on every pull
+# request to main, through scripts/ci/check-migration-additive.sh, which owns
+# the exit mapping:
+#   no new migration folder          -> passes ("not applicable" notice)
+#   new migrations only create       -> passes
+#   DROP, RENAME, ALTER COLUMN TYPE, SET NOT NULL, TRUNCATE or DELETE FROM in
+#   a new migration, on one line or split across lines -> fails
+#   merge base unresolvable (4), lexer or matcher selftest failed (5), unsafe
+#   migration folder name (6), or any other result     -> fails
+#
+# Exception for a reviewed destructive migration: DESTRUCTIVE_APPROVED.md in
+# that migration's own folder, a regular file with a non-empty "Approved-by:"
+# line (the owner, Phill McGurk, unless he names someone else) and a non-empty
+# "Reason:" line. The destructive lines are then warning annotations, not a
+# failure. A malformed file exempts nothing.
+#
+# WHY pull_request_target, not pull_request: under pull_request GitHub runs the
+# PR's own copy of this file, so a PR could edit the job into a no-op and still
+# show a green "Migration additive-only". Under pull_request_target GitHub runs
+# the copy on the base branch. The PR's tree is DATA only: its migrations are
+# read, none of its code runs. The checker scripts come from the base branch tip
+# (every PR file under scripts/ci is removed first, so a planted helper such as
+# scripts/ci/re.py cannot shadow the Python standard library). There is no
+# bootstrap: a base branch without the checker fails closed. Read-only by
+# construction: contents: read, no secrets, no install, no database, and the
+# job token is given only to the one fetch of the PR head, as a header.
+#
+# Consequence: this workflow does not run on the pull request that adds it. It
+# first runs on the next pull request after it reaches main.
+#
+# No paths filter on purpose: a required check that a paths filter skips stays
+# "Expected" forever and blocks every other PR.
+#
+# Measured before wiring (60 most recent migration folders, 46 landing
+# commits): 7 commits would have failed, none of them a table or column drop
+# (DROP INDEX, DROP CONSTRAINT, SET NOT NULL after a backfill, DROP NOT NULL,
+# DROP DEFAULT, DROP POLICY on an existing table). Those are what the
+# exception file is for.
+#
+# NAMED LIMITS: UPDATE is not checked (a backfill is normal). The check cannot
+# tell who typed Approved-by; the file is visible in review, and that review is
+# the control. A PR could add a different workflow that also reports a job
+# named "Migration additive-only"; making this check required on main should
+# name this workflow as the source (an owner decision, not made here).
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: migration-additive-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  additive:
+    name: Migration additive-only
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The base branch as it is NOW, with full history so the merge base with
+      # the PR head resolves (a shallow clone is exit 4, never a guess). A
+      # re-run keeps the original event, so the event's base sha could be stale.
+      - name: Check out the current tip of the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The repository is private (since 30/11/2026, RA-8736), so this fetch
+      # needs a credential. The job's own read-only token is given to this one
+      # command as a header and is never written to .git/config, so the check
+      # in the next step runs with none.
+      - name: Fetch the PR head commit
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          basic="$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::${basic}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}" \
+            fetch --no-tags origin "$HEAD_SHA"
+
+      # The PR's migrations, the base branch's checker. Exit mapping lives in
+      # scripts/ci/check-migration-additive.sh, not here.
+      - name: Require new migrations to be additive
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base_sha="$(git rev-parse HEAD)"
+          if ! git cat-file -e "${base_sha}:scripts/ci/check-migration-additive.sh" 2>/dev/null; then
+            echo "::error title=Migration additive-only::The base branch has no scripts/ci/check-migration-additive.sh, so there is no trusted checker. Refusing to run the pull request's own copy."
+            exit 1
+          fi
+          # Judge the PR in a throwaway clone, never in this checkout: the
+          # lines below detach HEAD and replace scripts/ci, and the release
+          # gate's local CI mirror runs this step in a developer's worktree.
+          # --shared borrows this checkout's objects (the PR head was fetched
+          # into them above), so nothing is copied.
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          git clone --quiet --shared --no-checkout . "$work/pr"
+          cd "$work/pr"
+          git -c advice.detachedHead=false checkout --quiet --detach "$HEAD_SHA"
+          # Remove every PR file under scripts/ci first: restoring over the top
+          # would leave a PR-only file (a planted scripts/ci/re.py would shadow
+          # the Python standard library for the lexer).
+          rm -rf scripts/ci
+          git checkout "$base_sha" -- scripts/ci
+          echo "Base ${base_sha}, PR head ${HEAD_SHA}"
+          RA_ROUNDTRIP_BASE_REF="$base_sha" bash scripts/ci/check-migration-additive.sh
