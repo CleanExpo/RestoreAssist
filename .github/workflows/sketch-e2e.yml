@@ -162,6 +162,11 @@ jobs:
       GOOGLE_CLIENT_SECRET: ci-placeholder-google-client-secret
       NEXT_PUBLIC_GOOGLE_ANDROID_WEB_CLIENT_ID: ci-placeholder-android.apps.googleusercontent.com
       STRIPE_WEBHOOK_SECRET: whsec_ci_placeholder
+      # RA-8755: lib/env-check.ts REQUIRED_VARS. `next start` refuses every request
+      # without it ("Cannot start in production without: ..."); `next dev` never
+      # checked. Any non-empty string signs portal tokens; this one is fake.
+      # tests/unit/sketch-e2e-required-env.test.ts fails if a required name is missing.
+      CLIENT_PORTAL_JWT_SECRET: e2e-client-portal-jwt-secret-not-for-prod
       # Required as a direct consequence of the line above, and not obvious.
       # lib/stripe.ts exports a Proxy whose every property access runs
       # getInstance(), which throws "STRIPE_SECRET_KEY is not set" on a falsy
