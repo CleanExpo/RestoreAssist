@@ -9,8 +9,9 @@ name: Migration additive-only check
 #   no new migration folder          -> passes ("not applicable" notice)
 #   new migrations only create       -> passes
 #   DROP, RENAME, ALTER COLUMN TYPE, SET NOT NULL, TRUNCATE or DELETE FROM in
-#   a new migration, on one line or split across lines, or inside a string
-#   that runs (EXECUTE '...', DO '...', a '...' function body) -> fails
+#   a new migration, on one line or split across lines, with any valid name
+#   (quoted, digit-led, non-ASCII, no space before a quote), or inside a
+#   string that runs (EXECUTE '...', DO '...', a '...' function body) -> fails
 #   EXECUTE of a string built at run time (dynamic SQL)  -> fails
 #   DROP POLICY, including on a table the PR creates     -> fails
 #   merge base unresolvable (4), lexer or matcher selftest failed (5), unsafe
@@ -59,8 +60,10 @@ name: Migration additive-only check
 #   needs the active schema, which a static check cannot know. A migration
 #   that re-creates its own policies needs the exception file.
 # - SQL run by other means than EXECUTE (dblink_exec(), query_to_xml() and the
-#   like take a string) and ALTER TABLE ... DISABLE ROW LEVEL SECURITY are not
-#   matched. A migration written to hide what it does can get past a static
+#   like take a string) is read only when that string is a literal; escape
+#   sequences in E'' and U&'' strings (\x44ROP) are not decoded; and ALTER
+#   TABLE ... DISABLE ROW LEVEL SECURITY is not matched. A migration written
+#   to hide what it does can get past a static
 #   check; the exception file is self-service, so the review of the PR is the
 #   real control against that.
 # - The check cannot tell who typed Approved-by; the file is visible in

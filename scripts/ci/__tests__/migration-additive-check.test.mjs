@@ -250,6 +250,32 @@ test("a column type change is matched within its statement, not across a later C
   assert.equal(ci.code, 0, ci.out);
 });
 
+// Codex discovery, class quoted-identifier-boundary: the pattern guessed where
+// a name starts and ends. `[^;]` stopped at a semicolon inside a quoted name,
+// `"?[A-Za-z_]` missed a quoted name starting with a digit and a non-ASCII
+// bare name, and `\s+` missed a quoted name written with no space before it.
+// All of these are valid Postgres, so each must fail.
+test("a destructive statement with an unusual but valid name or spacing still fails", () => {
+  const cases = [
+    'ALTER TABLE "Job" ALTER COLUMN "note;old" TYPE VARCHAR(12);',
+    'ALTER TABLE "Job" ALTER COLUMN "a;b" SET DATA TYPE int;',
+    'ALTER TABLE "Job" DROP "1";',
+    'ALTER TABLE "Job" DROP été;',
+    'ALTER TABLE "Job" DROP"notes";',
+    'ALTER TABLE "Job" ALTER COLUMN"notes"TYPE"Mood";',
+    'ALTER TABLE "Job" ALTER COLUMN "a" TYPE"Mood";',
+  ];
+  const files = {};
+  cases.forEach((sql, i) => {
+    files[mig(`2026120200${String(i).padStart(4, "0")}_names`)] = `${sql}\n`;
+  });
+  const ci = runWrapper(repo({ files }));
+  assert.equal(ci.code, 1, ci.out);
+  const flagged = new Set([...ci.out.matchAll(/NOT ADDITIVE — prisma\/migrations\/(\S+)\/migration\.sql/g)].map((m) => m[1]));
+  const missed = cases.filter((_, i) => !flagged.has(`2026120200${String(i).padStart(4, "0")}_names`));
+  assert.deepEqual(missed, [], "statements the check let through");
+});
+
 // Codex discovery and advisor review, class false-new-table-exemption, found
 // THREE times (IF NOT EXISTS; another schema, a line break in a name,
 // search_path; then a search_path name built at run time with ||). The

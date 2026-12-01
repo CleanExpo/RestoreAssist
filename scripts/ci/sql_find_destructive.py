@@ -19,6 +19,15 @@ one line at a time, so `DROP` on one line and `TABLE "Job"` on the next matched
 nothing. Postgres treats a line break as any other whitespace. Here the whole
 text is matched at once and `\\s` includes the line break.
 
+Names and spacing (Codex review, class quoted-identifier-boundary): the
+pattern used to guess where a name starts and ends, and missed valid Postgres
+-- a `;` inside a quoted column name ended the type-change bound, `"1"` and a
+non-ASCII bare name did not count as a name, and `DROP"x"` has no space. A
+keyword now meets the next token at whitespace or at a double quote, a quoted
+name is stepped over as one unit, and a name starts with a quote, a Unicode
+letter or underscore, or a backslash (an escaped quote in an E'' string).
+These change how a statement is recognised, not which statements are.
+
 The pattern is the same set of statements the grep looked for -- not widened:
   DROP [TABLE|COLUMN|CONSTRAINT|INDEX|TYPE|SCHEMA|SEQUENCE|VIEW|TRIGGER|FUNCTION]
        [IF EXISTS] <name>   (the keyword is optional: `DROP "col"` drops a column,
@@ -46,7 +55,15 @@ below, so a change to any of them is deliberate:
   RENAME CONSTRAINT, ALTER TYPE ... RENAME VALUE
   DISABLE ROW LEVEL SECURITY               found by Codex review; owner decision
   SQL run another way than EXECUTE         dblink_exec(), query_to_xml() and the
-                                           like take a string too; not matched
+                                           like take a string too; a literal
+                                           argument is read, a built one is not
+  escape sequences in E'' and U&''         `\\x44ROP` spells DROP at run time;
+                                           escapes are not decoded
+  deliberate obfuscation in general        a text check cannot hold against an
+                                           author set on hiding a statement; the
+                                           pull request's human review is the
+                                           control, as it is for who typed
+                                           Approved-by
 """
 
 import os
@@ -57,11 +74,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sql_ident import blank_noncode  # noqa: E402
 
+# Where a keyword may meet the next token. Postgres needs no space before a
+# quoted name (`DROP"x"`, `COLUMN"a"TYPE`), so the boundary is whitespace OR
+# the position right before (or right after) a double quote.
+_GAP = r'(?:\s+|(?="))'
+_TYPE_BEFORE = r'(?:\s|(?<="))'
+# A whole quoted name, `""` included, stepped over as ONE unit so a `;` inside
+# it cannot end the statement early.
+_QUOTED = r'"(?:[^"]|"")*"'
+# The first character of a name: a double quote (any quoted name, even one
+# starting with a digit), a Unicode letter or underscore (a bare name), or a
+# backslash (an escaped quote inside an E'' string that runs).
+_NAME_START = r'(?:["\\]|[^\W\d])'
+
 DESTRUCTIVE = re.compile(
-    r"DROP\s+(?:TABLE|COLUMN|CONSTRAINT|INDEX|TYPE|SCHEMA|SEQUENCE|VIEW|TRIGGER|FUNCTION)?\s*"
-    r"(?:IF\s+EXISTS\s+)?\"?[A-Za-z_]"
-    r"|RENAME\s+(?:TO|COLUMN)"
-    r"|ALTER\s+COLUMN\s+(?=[^;]*?\sTYPE\s)"
+    r"DROP" + _GAP + r"(?:(?:TABLE|COLUMN|CONSTRAINT|INDEX|TYPE|SCHEMA|SEQUENCE|VIEW|TRIGGER|FUNCTION)" + _GAP + r")?"
+    r"(?:IF\s+EXISTS" + _GAP + r")?" + _NAME_START
+    + r"|RENAME\s+(?:TO|COLUMN)"
+    r"|ALTER\s+COLUMN(?=(?:" + _QUOTED + r'|[^;"])*?' + _TYPE_BEFORE + r'TYPE(?:\s|"))'
     r"|SET\s+NOT\s+NULL"
     r"|TRUNCATE"
     r"|DELETE\s+FROM",
@@ -135,6 +165,15 @@ SELFTEST_CASES = [
     ("GRANT EXECUTE ON is not dynamic", "GRANT EXECUTE ON FUNCTION f() TO authenticated;", []),
     ("REVOKE EXECUTE ON is not dynamic", "REVOKE EXECUTE ON FUNCTION f() FROM anon;", []),
     ("named limit: DISABLE ROW LEVEL SECURITY is not matched", 'ALTER TABLE "Job" DISABLE ROW LEVEL SECURITY;', []),
+    ("a semicolon inside a quoted column name does not end the type change",
+     'ALTER TABLE "Job" ALTER COLUMN "note;old" TYPE VARCHAR(12);', [1]),
+    ("a quoted name starting with a digit", 'ALTER TABLE "Job" DROP "1";', [1]),
+    ("a non-ASCII bare name", 'ALTER TABLE "Job" DROP été;', [1]),
+    ("no space before a quoted name", 'ALTER TABLE "Job" DROP"notes";', [1]),
+    ("no spaces around quoted names in a type change", 'ALTER TABLE "Job" ALTER COLUMN"a"TYPE"Mood";', [1]),
+    ("an escaped quote inside an E'' string that runs", "DO E'BEGIN DROP TABLE \\\"Job\\\"; END';", [1]),
+    ("named limit: an escape sequence spelling a keyword is not decoded",
+     "DO E'BEGIN \\x44ROP TABLE x; END';", []),
 ]
 
 
