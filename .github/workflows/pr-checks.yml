@@ -478,9 +478,11 @@ jobs:
           # gate's local CI mirror checks out the branch itself (one parent) and
           # supplies the merge-base as the PR base sha, which is used instead.
           # With neither, the base cannot be identified: fail closed.
-          mapfile -t parents < <(git cat-file -p HEAD | sed -n 's/^parent //p')
-          if [ "${#parents[@]}" -eq 2 ]; then
-            BASE_SHA="${parents[0]}"
+          # (No mapfile: the local mirror runs bash 3.2.)
+          parents="$(git cat-file -p HEAD | sed -n 's/^parent //p')"
+          parent_count="$(printf '%s\n' "$parents" | grep -c . || true)"
+          if [ "$parent_count" -eq 2 ]; then
+            BASE_SHA="$(printf '%s\n' "$parents" | sed -n 1p)"
           elif [ -n "$PR_BASE_SHA" ]; then
             BASE_SHA="$PR_BASE_SHA"
           else
