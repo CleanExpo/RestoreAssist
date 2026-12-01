@@ -161,29 +161,30 @@ const SCOPE_ITEM_TYPES = [
  * RA-8756: the scope lines a draft save sends. Each ticked type is sent as the
  * stored lines the form holds for it, by id. A newly ticked type gets a client
  * id here, recorded in `rowIds` before the request, so a lost reply cannot
- * make the next save add a second line. A kept line's specification is sent
- * only when the technician changed it, so other values stay as stored.
+ * make the next save add a second line. A specification is sent only for a
+ * type whose specification field the technician typed in (`edited`); every
+ * other line keeps its stored specification. The edit is recorded, never
+ * inferred from the displayed value: unticking and ticking a type again, or a
+ * type with no field at all, is not an edit.
  */
 function scopeLinesForDraftSave(
   selected: ReadonlySet<string>,
   specs: Record<string, string>,
   rowIds: Record<string, string[]>,
-  savedSpecs: Record<string, string>,
+  edited: ReadonlySet<string>,
 ) {
-  const sentScopeSpecs: Record<string, string> = {};
+  const sentTypes = new Set<string>();
   const scopeItems = SCOPE_ITEM_TYPES.filter((type) => selected.has(type.id)).flatMap((type) => {
     if (!rowIds[type.id]?.length) rowIds[type.id] = [crypto.randomUUID()];
-    const specification = specs[type.id] ?? "";
-    sentScopeSpecs[type.id] = specification;
-    const specificationChanged = specification !== (savedSpecs[type.id] ?? "");
+    sentTypes.add(type.id);
     return rowIds[type.id].map((rowId) => ({
       id: rowId,
       itemType: type.id,
       description: type.label,
-      ...(specificationChanged && { specification: specification || null }),
+      ...(edited.has(type.id) && { specification: specs[type.id] || null }),
     }));
   });
-  return { scopeItems, sentScopeSpecs };
+  return { scopeItems, sentTypes };
 }
 
 // Equipment types for scope items
@@ -474,9 +475,9 @@ export default function NIRTechnicianInputForm({
   // The stored scope lines this form holds, by checkbox type. One type can
   // hold more than one line; a newly ticked type gets a client id on save.
   const scopeRowIds = useRef<Record<string, string[]>>({});
-  // Each type's specification as loaded or last saved. A kept line's
-  // specification is sent only when the technician has changed it.
-  const savedScopeSpecs = useRef<Record<string, string>>({});
+  // The types whose specification field the technician typed in. Only these
+  // send a specification; every other line keeps its stored one.
+  const editedScopeSpecTypes = useRef<Set<string>>(new Set());
   // RA-8388: the server's own words when the last draft save was REFUSED (a
   // 4xx: for example it would change a signed reading, or this person may not
   // save the whole draft); null otherwise.
@@ -987,7 +988,7 @@ export default function NIRTechnicianInputForm({
             }
             scopeRowIds.current = rowIds;
             savedScopeItemIds.current = new Set(Object.values(rowIds).flat());
-            savedScopeSpecs.current = { ...specs };
+            editedScopeSpecTypes.current = new Set();
             setSelectedScopeItems(new Set(Object.keys(rowIds)));
             setScopeItemSpecs(specs);
           }
@@ -1422,11 +1423,10 @@ export default function NIRTechnicianInputForm({
   const handleScopeItemToggle = (itemId: string) => {
     const newSelected = new Set(selectedScopeItems);
     if (newSelected.has(itemId)) {
+      // RA-8756: the specification is kept, so ticking the type again before
+      // a save shows its stored value. A save that removes the type's lines
+      // clears it (saveDraftSnapshot).
       newSelected.delete(itemId);
-      // Remove spec if deselecting
-      const newSpecs = { ...scopeItemSpecs };
-      delete newSpecs[itemId];
-      setScopeItemSpecs(newSpecs);
     } else {
       newSelected.add(itemId);
     }
@@ -1811,8 +1811,8 @@ export default function NIRTechnicianInputForm({
     // RA-8756: areas and scope lines follow the same rule, ids recorded first.
     const areaIds = affectedAreas.map((area) => area.id);
     for (const areaId of areaIds) savedAreaIds.current.add(areaId);
-    const { scopeItems, sentScopeSpecs } = scopeLinesForDraftSave(
-      selectedScopeItems, scopeItemSpecs, scopeRowIds.current, savedScopeSpecs.current,
+    const { scopeItems, sentTypes } = scopeLinesForDraftSave(
+      selectedScopeItems, scopeItemSpecs, scopeRowIds.current, editedScopeSpecTypes.current,
     );
     for (const item of scopeItems) savedScopeItemIds.current.add(item.id);
     const response = await fetch(
@@ -1874,9 +1874,16 @@ export default function NIRTechnicianInputForm({
     savedScopeItemIds.current = new Set(scopeItems.map((item) => item.id));
     // An unticked type's lines are gone; ticking it again starts a new line.
     for (const typeId of Object.keys(scopeRowIds.current)) {
-      if (!(typeId in sentScopeSpecs)) delete scopeRowIds.current[typeId];
+      if (!sentTypes.has(typeId)) delete scopeRowIds.current[typeId];
     }
-    savedScopeSpecs.current = sentScopeSpecs;
+    // Their stored specifications went with them, unless the technician typed one.
+    setScopeItemSpecs((prev) => {
+      const next = { ...prev };
+      for (const typeId of Object.keys(prev)) {
+        if (!sentTypes.has(typeId) && !editedScopeSpecTypes.current.has(typeId)) delete next[typeId];
+      }
+      return next;
+    });
   };
 
   const handleSubmit = async () => {
@@ -4236,12 +4243,13 @@ export default function NIRTechnicianInputForm({
                     type="text"
                     placeholder="Height (e.g., 2ft)"
                     value={scopeItemSpecs[item.id] || ""}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      editedScopeSpecTypes.current.add(item.id);
                       setScopeItemSpecs((prev) => ({
                         ...prev,
                         [item.id]: e.target.value,
-                      }))
-                    }
+                      }));
+                    }}
                     className="w-24 px-2 py-1 bg-slate-700/50 border border-slate-600 rounded text-white text-xs"
                   />
                 )}

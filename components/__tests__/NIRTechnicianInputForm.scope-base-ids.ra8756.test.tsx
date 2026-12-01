@@ -27,7 +27,7 @@ afterEach(() => {
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-async function renderLoaded() {
+async function renderLoaded(extraScopeItems: Array<Record<string, unknown>> = []) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
@@ -55,6 +55,7 @@ async function renderLoaded() {
               // Added on the Scope screen with a free-text type.
               { id: "scope-screen-1", itemType: "Extraction", description: "Truck-mount extraction",
                 quantity: 1, unit: "job", source: null },
+              ...extraScopeItems,
             ],
             photos: [],
           },
@@ -129,5 +130,57 @@ describe("NIRTechnicianInputForm draft save names the scope lines and areas it l
 
     const second = await saveDraft(calls, 2);
     expect(second.baseIds.scopeItems).toEqual([]);
+  });
+});
+
+// Codex verdict on ec8140b4b: unticking a loaded type and ticking it again
+// before saving sent specification: null, so the save blanked a stored
+// specification. Remove Carpet has no specification field, so the technician
+// could neither see nor restore it. A specification is now sent only when the
+// technician typed in that type's field in this form.
+describe("NIRTechnicianInputForm draft save sends a specification only when the technician typed it (RA-8756)", () => {
+  const carpetLine = { id: "scope-carpet-1", itemType: "remove_carpet", description: "Remove Carpet",
+    specification: "Preserve material note", source: null };
+
+  it("leaves a stored specification alone when a type with no field is unticked and ticked again", async () => {
+    const calls = await renderLoaded([carpetLine]);
+    fireEvent.click(scopeCheckbox("Remove Carpet"));
+    fireEvent.click(scopeCheckbox("Remove Carpet"));
+    const body = await saveDraft(calls, 1);
+    expect(body.scopeItems).toContainEqual(
+      { id: "scope-carpet-1", itemType: "remove_carpet", description: "Remove Carpet" });
+  });
+
+  it("shows and keeps the stored specification when its field's type is unticked and ticked again", async () => {
+    const calls = await renderLoaded();
+    fireEvent.click(scopeCheckbox("Demolish Drywall"));
+    fireEvent.click(scopeCheckbox("Demolish Drywall"));
+    expect(screen.getByDisplayValue("1.2 m")).toBeInTheDocument();
+    const body = await saveDraft(calls, 1);
+    expect(body.scopeItems).toEqual([
+      { id: "scope-form-1", itemType: "demolish_drywall", description: "Demolish Drywall" },
+    ]);
+  });
+
+  it("sends null when the technician clears the field", async () => {
+    const calls = await renderLoaded();
+    fireEvent.change(screen.getByDisplayValue("1.2 m"), { target: { value: "" } });
+    const body = await saveDraft(calls, 1);
+    expect(body.scopeItems).toEqual([
+      { id: "scope-form-1", itemType: "demolish_drywall", description: "Demolish Drywall", specification: null },
+    ]);
+  });
+
+  it("starts a line ticked again after its removal was saved with an empty field and no specification", async () => {
+    const calls = await renderLoaded();
+    fireEvent.click(scopeCheckbox("Demolish Drywall"));
+    await saveDraft(calls, 1);
+    fireEvent.click(scopeCheckbox("Demolish Drywall"));
+    expect(screen.queryByDisplayValue("1.2 m")).not.toBeInTheDocument();
+    const second = await saveDraft(calls, 2);
+    const line = second.scopeItems.find((item: { itemType: string }) => item.itemType === "demolish_drywall");
+    expect(line.id).toMatch(UUID_V4);
+    expect(line.id).not.toBe("scope-form-1");
+    expect(line).not.toHaveProperty("specification");
   });
 });
