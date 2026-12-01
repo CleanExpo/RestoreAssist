@@ -196,7 +196,7 @@ describe("issueInvoiceGuard", () => {
   ) {
     return {
       invoice: {
-        findFirst: async () => invoice,
+        findMany: async () => (invoice ? [invoice] : []),
       },
     };
   }
@@ -267,13 +267,17 @@ describe("recordPaymentGuard", () => {
   }) {
     return {
       invoice: {
-        findFirst: async () =>
-          opts.invoice === undefined
-            ? { id: "inv_1", status: "PAID", amountDue: 0, totalIncGST: 1100 }
-            : opts.invoice,
+        findMany: async () => {
+          const row =
+            opts.invoice === undefined
+              ? { id: "inv_1", status: "PAID", amountDue: 0, totalIncGST: 1100 }
+              : opts.invoice;
+          return row ? [row] : [];
+        },
       },
       invoicePayment: {
-        count: async () => opts.paymentCount ?? 1,
+        findMany: async () =>
+          (opts.paymentCount ?? 1) > 0 ? [{ invoiceId: "inv_1" }] : [],
       },
     };
   }
@@ -331,11 +335,13 @@ describe("closeClaimGuard", () => {
   }) {
     return {
       invoice: {
-        findFirst: async () => ({
-          id: "inv_1",
-          status: opts.invoiceStatus ?? "PAID",
-          amountDue: 0,
-        }),
+        findMany: async () => [
+          {
+            id: "inv_1",
+            status: opts.invoiceStatus ?? "PAID",
+            amountDue: 0,
+          },
+        ],
       },
       scopeVariation: {
         count: async () => opts.pendingVariations ?? 0,

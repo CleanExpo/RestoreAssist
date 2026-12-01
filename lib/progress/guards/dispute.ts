@@ -15,7 +15,9 @@
  *    - No DB gate — admin-only terminal decision.
  *
  *  INVOICE_PAID → CLOSED (close_claim)
- *    - Invoice status must be PAID (belt-and-braces check over invoice guard)
+ *    - Every invoice of the Report that is not cancelled must be PAID
+ *      (belt-and-braces check over invoice guard; RA-8806: which invoices
+ *      belong to the claim is owned by ./claim-invoices)
  *    - No open WHSIncident HIGH/CRITICAL
  *    - No PENDING ScopeVariation
  *
@@ -25,8 +27,9 @@
 
 import type { PrismaClient } from "@prisma/client";
 import type { GuardFn } from "./types";
+import { loadClaimInvoices, settlementOf } from "./claim-invoices";
 
-type Db = Pick<PrismaClient, "invoice" | "scopeVariation" | "wHSIncident">;
+type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident">;
 
 export const raiseDisputeGuard: GuardFn = async (_db, _ctx) => {
   // Evidence + reason enforced at API layer (min 20 char reason +
@@ -46,19 +49,20 @@ export const writeOffGuard: GuardFn = async (_db, _ctx) => {
 export const closeClaimGuard: GuardFn = async (db, ctx) => {
   const prisma = db as Db;
 
-  const invoice = await prisma.invoice.findFirst({
-    where: { reportId: ctx.reportId },
-    orderBy: { createdAt: "desc" },
-    select: { id: true, status: true, amountDue: true },
-  });
+  const claim = await loadClaimInvoices(db, ctx.reportId);
+  const settlement = settlementOf(claim, "paid_state");
 
-  if (!invoice || invoice.status !== "PAID") {
+  if (!settlement.settled) {
     return {
       passed: false,
-      reason: `Invoice must be PAID before claim can close (current: ${invoice?.status ?? "none"})`,
-      snapshot: { invoiceId: invoice?.id, status: invoice?.status },
+      reason: `Invoice must be PAID before claim can close: ${settlement.reason}`,
+      snapshot: {
+        invoiceId: settlement.invoice?.id,
+        status: settlement.invoice?.status,
+      },
     };
   }
+  const invoice = settlement.invoices[0];
 
   if (!ctx.inspectionId) {
     // Without an inspection link we can't check WHS/variations — allow

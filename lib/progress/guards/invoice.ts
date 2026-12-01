@@ -8,25 +8,34 @@
  *    - No open HIGH/CRITICAL WHSIncident
  *
  *  CLOSEOUT → INVOICE_ISSUED (issue_invoice)
- *    - An Invoice exists for the Report with status=SENT
+ *    - An issued Invoice exists for the Report (sent, or any state that can
+ *      only follow sending: see ISSUED_STATUSES in lib/invoice-status.ts)
  *    - Invoice.totalIncGST > 0
  *    - GST consistent (subtotal + gst = totalIncGST, tolerance ±1 cent)
  *
  *  INVOICE_ISSUED → INVOICE_PAID (record_payment)
- *    - Invoice.status = PAID OR Invoice.amountDue = 0
- *    - At least one InvoicePayment row
+ *    - Every invoice of the Report that is not cancelled is paid, or is
+ *      issued with nothing left to pay
+ *    - At least one InvoicePayment row against each of them
  *
  *  CLOSEOUT → DRYING_ACTIVE (reopen_drying)
  *  No DB gate — admin-only transition enforced by permissions.
+ *
+ * RA-8806: which invoices belong to the claim, and which states count, is
+ * owned by ./claim-invoices. This file does not read invoices itself.
  */
 
 import type { PrismaClient } from "@prisma/client";
 import type { GuardFn } from "./types";
+import {
+  invoiceLabel,
+  invoicesWithoutPayment,
+  loadClaimInvoices,
+  newestIssuedInvoice,
+  settlementOf,
+} from "./claim-invoices";
 
-type Db = Pick<
-  PrismaClient,
-  "scopeVariation" | "wHSIncident" | "invoice" | "invoicePayment"
->;
+type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident">;
 
 export const initiateCloseoutGuard: GuardFn = async (db, ctx) => {
   if (!ctx.inspectionId) {
@@ -77,25 +86,19 @@ export const initiateCloseoutGuard: GuardFn = async (db, ctx) => {
 };
 
 export const issueInvoiceGuard: GuardFn = async (db, ctx) => {
-  const prisma = db as Db;
-
-  const invoice = await prisma.invoice.findFirst({
-    where: { reportId: ctx.reportId, status: "SENT" },
-    orderBy: { createdAt: "desc" },
-    select: {
-      id: true,
-      status: true,
-      subtotalExGST: true,
-      gstAmount: true,
-      totalIncGST: true,
-    },
-  });
+  const claim = await loadClaimInvoices(db, ctx.reportId);
+  const invoice = newestIssuedInvoice(claim);
 
   if (!invoice) {
+    const newest = claim.invoices[0];
     return {
       passed: false,
-      reason: "No Invoice with status=SENT for this report",
-      snapshot: {},
+      reason: newest
+        ? `No issued Invoice for this report: invoice ${invoiceLabel(newest)} has status=${newest.status} and must be sent first`
+        : "No Invoice for this report",
+      snapshot: newest
+        ? { invoiceId: newest.id, status: newest.status }
+        : {},
     };
   }
 
@@ -128,6 +131,7 @@ export const issueInvoiceGuard: GuardFn = async (db, ctx) => {
     passed: true,
     snapshot: {
       invoiceId: invoice.id,
+      status: invoice.status,
       totalIncGST: total,
       subtotalExGST: sub,
       gstAmount: gst,
@@ -136,53 +140,48 @@ export const issueInvoiceGuard: GuardFn = async (db, ctx) => {
 };
 
 export const recordPaymentGuard: GuardFn = async (db, ctx) => {
-  const prisma = db as Db;
+  const claim = await loadClaimInvoices(db, ctx.reportId);
+  const settlement = settlementOf(claim, "paid_or_nothing_due");
 
-  const invoice = await prisma.invoice.findFirst({
-    where: { reportId: ctx.reportId },
-    orderBy: { createdAt: "desc" },
-    select: { id: true, status: true, amountDue: true, totalIncGST: true },
-  });
-  if (!invoice) {
+  if (!settlement.settled) {
+    const blocking = settlement.invoice;
     return {
       passed: false,
-      reason: "No Invoice for this report",
-      snapshot: {},
+      reason: settlement.reason,
+      snapshot: blocking
+        ? {
+            invoiceId: blocking.id,
+            status: blocking.status,
+            amountDue: blocking.amountDue,
+          }
+        : {},
     };
   }
 
-  const paymentCount = await prisma.invoicePayment.count({
-    where: { invoiceId: invoice.id },
-  });
-
-  const amountDue = Number(invoice.amountDue ?? 0);
-  const paid =
-    invoice.status === "PAID" ||
-    (Number.isFinite(amountDue) && amountDue <= 0.01);
-
-  if (!paid) {
+  // The payment-row rule is unchanged by RA-8806: a payment must be recorded
+  // against each invoice. It now names the invoice that has none.
+  const unrecorded = await invoicesWithoutPayment(db, settlement.invoices);
+  if (unrecorded.length > 0) {
+    const first = unrecorded[unrecorded.length - 1];
     return {
       passed: false,
-      reason: `Invoice ${invoice.id} not settled (status=${invoice.status}, amountDue=${amountDue})`,
-      snapshot: { invoiceId: invoice.id, status: invoice.status, amountDue },
-    };
-  }
-  if (paymentCount === 0) {
-    return {
-      passed: false,
-      reason:
-        "No InvoicePayment row — payment must be recorded against the invoice",
-      snapshot: { invoiceId: invoice.id },
+      reason: `No InvoicePayment row for invoice ${invoiceLabel(first)}: payment must be recorded against the invoice`,
+      snapshot: {
+        invoiceId: first.id,
+        invoicesWithoutPayment: unrecorded.map((invoice) => invoice.id),
+      },
     };
   }
 
+  const newest = settlement.invoices[0];
   return {
     passed: true,
     snapshot: {
-      invoiceId: invoice.id,
-      status: invoice.status,
-      amountDue,
-      paymentCount,
+      invoiceId: newest.id,
+      status: newest.status,
+      amountDue: newest.amountDue,
+      invoiceIds: settlement.invoices.map((invoice) => invoice.id),
+      invoicesWithPayment: settlement.invoices.length,
     },
   };
 };

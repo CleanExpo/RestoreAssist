@@ -39,6 +39,18 @@ export const OUTSTANDING_STATUSES: readonly InvoiceStatus[] = [
 
 export type OutstandingStatus = (typeof OUTSTANDING_STATUSES)[number];
 
+/**
+ * Statuses of an invoice that has been issued to the customer and still
+ * stands: sent, and anything that can only follow sending. An invoice leaves
+ * SENT as soon as the customer opens it (VIEWED) or pays (PARTIALLY_PAID,
+ * PAID), so "has this invoice been issued" must never be asked as
+ * `status === "SENT"` (RA-8806).
+ */
+export const ISSUED_STATUSES: readonly InvoiceStatus[] = [
+  ...OUTSTANDING_STATUSES,
+  "PAID",
+] as const;
+
 /** Statuses that exclude from revenue / active counts (drafts and cancelled). */
 export const EXCLUDED_FROM_REVENUE: readonly InvoiceStatus[] = [
   "DRAFT",
@@ -136,6 +148,15 @@ export function isDraft(status: string): boolean {
 
 export function isCancelled(status: string): boolean {
   return status === "CANCELLED";
+}
+
+/** Issued to the customer and still standing (see ISSUED_STATUSES). */
+export function isIssued(status: string): boolean {
+  return (ISSUED_STATUSES as readonly string[]).includes(status);
+}
+
+export function isPaid(status: string): boolean {
+  return status === "PAID";
 }
 
 export function isOutstanding(status: string): boolean {

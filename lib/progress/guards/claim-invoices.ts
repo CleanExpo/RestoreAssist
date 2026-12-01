@@ -1,0 +1,176 @@
+/**
+ * The invoices of a claim: the one owner of "which invoices belong to this
+ * claim" and "which states count" for the Progress guards (RA-8806).
+ *
+ * Before this module each guard typed its own rule. issue_invoice asked for
+ * the exact state SENT, which an invoice leaves as soon as the customer
+ * opens it. record_payment and close_claim read only the newest invoice of
+ * the report, so a draft variation invoice blocked a paid claim and an older
+ * unpaid invoice was never looked at.
+ *
+ * Rules:
+ *  - A claim's invoices are every Invoice row with the claim's reportId.
+ *    A report can hold more than one (variation invoices copy reportId).
+ *  - A CANCELLED invoice is not part of the claim's money.
+ *  - "Issued" is ISSUED_STATUSES in lib/invoice-status.ts, not SENT.
+ *  - "Settled" needs EVERY invoice that is not cancelled to be settled.
+ *    A draft blocks, and the reason says what to do with it.
+ *
+ * No guard file reads `invoice` or `invoicePayment`, or names an invoice
+ * state, except through this module. lib/__tests__/
+ * claim-invoice-one-reader-guard.test.ts enforces that.
+ */
+
+import type { PrismaClient } from "@prisma/client";
+import { isCancelled, isDraft, isIssued, isPaid } from "@/lib/invoice-status";
+
+/**
+ * Most invoices read for one claim. A real claim has one invoice and a few
+ * variations. Past the cap the settlement check refuses: it cannot say
+ * "every invoice is settled" about rows it did not read.
+ */
+export const CLAIM_INVOICE_READ_CAP = 50;
+
+type Db = Pick<PrismaClient, "invoice" | "invoicePayment">;
+
+export interface ClaimInvoice {
+  id: string;
+  invoiceNumber: string | null;
+  status: string;
+  subtotalExGST: number;
+  gstAmount: number;
+  totalIncGST: number;
+  amountDue: number;
+}
+
+export interface ClaimInvoices {
+  /** Newest first. At most CLAIM_INVOICE_READ_CAP rows. */
+  invoices: ClaimInvoice[];
+  /** true when the report holds more invoices than were read. */
+  truncated: boolean;
+}
+
+/** The name a person can find on the Invoices page. */
+export function invoiceLabel(invoice: ClaimInvoice): string {
+  return invoice.invoiceNumber || invoice.id;
+}
+
+export async function loadClaimInvoices(
+  db: unknown,
+  reportId: string,
+): Promise<ClaimInvoices> {
+  const prisma = db as Db;
+  const rows = await prisma.invoice.findMany({
+    where: { reportId },
+    orderBy: { createdAt: "desc" },
+    take: CLAIM_INVOICE_READ_CAP + 1,
+    select: {
+      id: true,
+      invoiceNumber: true,
+      status: true,
+      subtotalExGST: true,
+      gstAmount: true,
+      totalIncGST: true,
+      amountDue: true,
+    },
+  });
+  const invoices = rows.slice(0, CLAIM_INVOICE_READ_CAP).map((row) => ({
+    id: row.id,
+    invoiceNumber: row.invoiceNumber ?? null,
+    status: String(row.status),
+    subtotalExGST: Number(row.subtotalExGST),
+    gstAmount: Number(row.gstAmount),
+    totalIncGST: Number(row.totalIncGST),
+    amountDue: Number(row.amountDue ?? 0),
+  }));
+  return { invoices, truncated: rows.length > CLAIM_INVOICE_READ_CAP };
+}
+
+/** The newest invoice that has been issued to the customer, if any. */
+export function newestIssuedInvoice(claim: ClaimInvoices): ClaimInvoice | null {
+  return claim.invoices.find((invoice) => isIssued(invoice.status)) ?? null;
+}
+
+/**
+ * Which rule decides that one invoice is settled.
+ *  - "paid_state": the state must be PAID (close_claim, the strict check).
+ *  - "paid_or_nothing_due": PAID, or issued with nothing left to pay
+ *    (record_payment, as before RA-8806).
+ */
+export type SettledRule = "paid_state" | "paid_or_nothing_due";
+
+export type Settlement =
+  | { settled: true; invoices: ClaimInvoice[] }
+  | { settled: false; reason: string; invoice?: ClaimInvoice };
+
+function isSettled(invoice: ClaimInvoice, rule: SettledRule): boolean {
+  if (isPaid(invoice.status)) return true;
+  if (rule !== "paid_or_nothing_due") return false;
+  return (
+    isIssued(invoice.status) &&
+    Number.isFinite(invoice.amountDue) &&
+    invoice.amountDue <= 0.01
+  );
+}
+
+/**
+ * Are all of the claim's invoices settled? Answers with the invoice that
+ * blocks, oldest first, and a reason a person can act on.
+ */
+export function settlementOf(
+  claim: ClaimInvoices,
+  rule: SettledRule,
+): Settlement {
+  if (claim.truncated) {
+    return {
+      settled: false,
+      reason: `More than ${CLAIM_INVOICE_READ_CAP} invoices for this report: cannot confirm that every invoice is settled`,
+    };
+  }
+
+  const live = claim.invoices.filter(
+    (invoice) => !isCancelled(invoice.status),
+  );
+  if (live.length === 0) {
+    return { settled: false, reason: "No Invoice for this report" };
+  }
+
+  for (const invoice of [...live].reverse()) {
+    if (isDraft(invoice.status)) {
+      return {
+        settled: false,
+        invoice,
+        reason: `Invoice ${invoiceLabel(invoice)} is still a draft: send it or delete it first`,
+      };
+    }
+    if (!isSettled(invoice, rule)) {
+      return {
+        settled: false,
+        invoice,
+        reason: `Invoice ${invoiceLabel(invoice)} not settled (status=${invoice.status}, amountDue=${invoice.amountDue})`,
+      };
+    }
+  }
+
+  return { settled: true, invoices: live };
+}
+
+/**
+ * The invoices, of those given, that have no InvoicePayment row. One read.
+ */
+export async function invoicesWithoutPayment(
+  db: unknown,
+  invoices: ClaimInvoice[],
+): Promise<ClaimInvoice[]> {
+  if (invoices.length === 0) return [];
+  const prisma = db as Db;
+  const ids = invoices.map((invoice) => invoice.id);
+  const rows = await prisma.invoicePayment.findMany({
+    where: { invoiceId: { in: ids } },
+    select: { invoiceId: true },
+    distinct: ["invoiceId"],
+    take: ids.length,
+  });
+  const withPayment = new Set(rows.map((row) => row.invoiceId));
+  return invoices.filter((invoice) => !withPayment.has(invoice.id));
+}
