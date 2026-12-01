@@ -122,18 +122,32 @@ function packageNameFromLockPath(path: string): string | null {
  * alias and hide the real package from the advisory lookup.
  */
 export function listProdInstalls(lockfile: Lockfile): LockInstall[] {
-  if (!lockfile.packages || typeof lockfile.packages !== "object") {
+  // The one place a lockfile's shape is judged (head and base both pass here).
+  // An array or a non-object entry would otherwise read as "nothing installed".
+  const packages: unknown = lockfile?.packages;
+  if (!packages) {
     throw new Error("package-lock.json has no packages map");
   }
+  if (typeof packages !== "object" || Array.isArray(packages)) {
+    throw new Error("package-lock.json packages map is not an object map");
+  }
   const installs: LockInstall[] = [];
-  for (const [path, metadata] of Object.entries(lockfile.packages)) {
-    if (metadata.dev === true || !metadata.version) continue;
+  for (const [path, metadata] of Object.entries(
+    packages as Record<string, unknown>,
+  )) {
+    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+      throw new Error(`package-lock.json entry "${path}" is not an object`);
+    }
+    // The empty path is the project itself, not a dependency.
+    if (path === "") continue;
+    const entry = metadata as LockPackage;
+    if (entry.dev === true || !entry.version) continue;
     const name =
-      typeof metadata.name === "string" && metadata.name
-        ? metadata.name
+      typeof entry.name === "string" && entry.name
+        ? entry.name
         : packageNameFromLockPath(path);
     if (!name) continue;
-    installs.push({ path, name, version: metadata.version });
+    installs.push({ path, name, version: entry.version });
   }
   return installs;
 }
@@ -227,6 +241,26 @@ export function parseBulkResponse(raw: unknown): BulkResponse {
 const versionKey = (name: string, version: string) => `${name}@${version}`;
 
 /**
+ * The one way to ask the endpoint. Every request, first or per-version, goes
+ * through here, so an answer about a package that was not asked about (even
+ * with an empty list) is "could not check" on every path, not only the first.
+ */
+async function askChecked(
+  lookup: AdvisoryLookup,
+  query: Record<string, string[]>,
+): Promise<BulkResponse> {
+  const answer = parseBulkResponse(await lookup(query));
+  for (const name of Object.keys(answer)) {
+    if (!Object.prototype.hasOwnProperty.call(query, name)) {
+      throw new Error(
+        `advisory endpoint answered for a package not asked about: ${name}`,
+      );
+    }
+  }
+  return answer;
+}
+
+/**
  * Ask the endpoint once for every package, then attribute each advisory to the
  * exact version it applies to. The endpoint says which package is affected,
  * not which of several submitted versions, so a flagged package that is
@@ -239,20 +273,17 @@ export async function attributeAdvisories(
   lookup: AdvisoryLookup,
 ): Promise<Map<string, BulkAdvisory[]>> {
   const attributed = new Map<string, BulkAdvisory[]>();
-  const first = parseBulkResponse(await lookup(deps));
+  const first = await askChecked(lookup, deps);
   for (const [name, advisories] of Object.entries(first)) {
     if (advisories.length === 0) continue;
     const versions = deps[name];
-    if (!versions) {
-      throw new Error(`advisory endpoint answered for a package not asked about: ${name}`);
-    }
     if (versions.length === 1) {
       attributed.set(versionKey(name, versions[0]), advisories);
       continue;
     }
     let found = 0;
     for (const version of versions) {
-      const single = parseBulkResponse(await lookup({ [name]: [version] }));
+      const single = await askChecked(lookup, { [name]: [version] });
       const list = single[name];
       if (list && list.length > 0) {
         attributed.set(versionKey(name, version), list);

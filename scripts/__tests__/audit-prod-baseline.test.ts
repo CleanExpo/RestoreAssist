@@ -303,6 +303,94 @@ describe("listProdInstalls / depsFromInstalls", () => {
   });
 });
 
+// Kind: "malformed input accepted as clean" (Codex discovery, 02/12/2026, two
+// instances). The design answer is one owner per boundary: one lockfile
+// validator that every lockfile read goes through, and one checked endpoint
+// call that every advisory request goes through.
+describe("malformed lockfile is 'could not check', never 'nothing installed'", () => {
+  const cases: Array<[string, unknown]> = [
+    ["a packages array", { packages: [] }],
+    ["a null packages map", { packages: null }],
+    ["a packages entry that is not an object", { packages: { "node_modules/a": null } }],
+    ["a string packages map", { packages: "x" }],
+  ];
+  for (const [label, bad] of cases) {
+    it(`listProdInstalls refuses ${label}`, () => {
+      expect(() => listProdInstalls(bad as never)).toThrow("package-lock.json");
+    });
+  }
+
+  it("evaluatePr exits via a throw when the BASE lockfile has a packages array", async () => {
+    const { lookup } = fakeEndpoint({});
+    await expect(
+      evaluatePr({
+        headLockfile: lock({}),
+        baseLockfile: { packages: [] } as never,
+        ignoredGhsas: NONE,
+        lookup,
+      }),
+    ).rejects.toThrow("package-lock.json");
+  });
+
+  it("evaluatePr throws when the HEAD lockfile has a packages array", async () => {
+    const { lookup } = fakeEndpoint({});
+    await expect(
+      evaluatePr({
+        headLockfile: { packages: [] } as never,
+        baseLockfile: lock({}),
+        ignoredGhsas: NONE,
+        lookup,
+      }),
+    ).rejects.toThrow("package-lock.json");
+  });
+});
+
+describe("the root project entry is not a dependency", () => {
+  it("skips the empty path even when it carries a name, and never asks the endpoint about it", async () => {
+    const root = { packages: { "": { name: "restoreassist", version: "1.0.0" } } };
+    expect(listProdInstalls(root)).toEqual([]);
+    const { lookup, calls } = fakeEndpoint({
+      restoreassist: { "1.0.0": [advisory("GHSA-aaaa-bbbb-cccc")] },
+    });
+    const result = await evaluatePr({
+      headLockfile: root,
+      baseLockfile: root,
+      ignoredGhsas: NONE,
+      lookup,
+    });
+    expect(result.added).toEqual([]);
+    expect(JSON.stringify(calls)).not.toContain("restoreassist");
+  });
+});
+
+describe("every advisory request is checked, including the per-version re-asks", () => {
+  it("rejects an unrequested package name in a per-version answer", async () => {
+    const lookup: AdvisoryLookup = async (query) => {
+      const names = Object.keys(query);
+      if (names.length === 1 && query.a?.length === 2) {
+        return { a: [advisory("GHSA-aaaa-bbbb-cccc")] };
+      }
+      if (query.a?.[0] === "1") {
+        return {
+          a: [advisory("GHSA-aaaa-bbbb-cccc")],
+          stranger: [advisory("GHSA-dddd-eeee-ffff")],
+        };
+      }
+      return {};
+    };
+    await expect(
+      attributeAdvisories({ a: ["1", "2"] }, lookup),
+    ).rejects.toThrow("not asked about");
+  });
+
+  it("rejects an unrequested package name even when its advisory list is empty", async () => {
+    const lookup: AdvisoryLookup = async () => ({ stranger: [] });
+    await expect(attributeAdvisories({ a: ["1.0.0"] }, lookup)).rejects.toThrow(
+      "not asked about",
+    );
+  });
+});
+
 describe("parseBulkResponse (a drifted answer must not read as clean)", () => {
   it.each([
     ["null", null],

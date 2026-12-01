@@ -80,14 +80,20 @@ jobs:
           LABEL=dependency-audit
           gh label create "$LABEL" --force --color B60205 \
             --description "Known advisory on main. One open issue, updated in place (RA-8830)."
-          # Lowest-numbered open issue wins if there is ever more than one.
-          existing=$(gh issue list --label "$LABEL" --state open --json number \
-            --jq 'sort_by(.number) | .[0].number // empty')
+          # Lowest-numbered open issue is the one tracking record. Any others
+          # (for example a person opened one by hand) are reconciled below, so
+          # "one open issue" holds even when this workflow did not create them.
+          open_numbers=$(gh issue list --label "$LABEL" --state open --limit 100 --json number \
+            --jq 'sort_by(.number) | .[].number')
+          existing=$(printf '%s\n' "$open_numbers" | sed -n 1p)
+          extras=$(printf '%s\n' "$open_numbers" | sed -n '2,$p')
 
           if [ "$AUDIT_CODE" = "0" ]; then
-            if [ -n "$existing" ]; then
-              gh issue close "$existing" --comment "The full audit of main passed on $AUDIT_SHA ($RUN_URL). Closing. The next failing run opens a fresh issue."
-              echo "Closed dependency-audit issue #$existing."
+            if [ -n "$open_numbers" ]; then
+              for n in $open_numbers; do
+                gh issue close "$n" --comment "The full audit of main passed on $AUDIT_SHA ($RUN_URL). Closing. The next failing run opens a fresh issue."
+                echo "Closed dependency-audit issue #$n."
+              done
             else
               echo "Audit clean and no open issue: nothing to do."
             fi
@@ -119,6 +125,10 @@ jobs:
           if [ -n "$existing" ]; then
             gh issue edit "$existing" --title "$title" --body-file "$RUNNER_TEMP/issue-body.md"
             echo "Updated dependency-audit issue #$existing."
+            for n in $extras; do
+              gh issue close "$n" --reason "not planned" --comment "Duplicate tracking issue. The daily audit tracks this in #$existing ($RUN_URL)."
+              echo "Closed duplicate dependency-audit issue #$n."
+            done
           else
             gh issue create --title "$title" --label "$LABEL" --assignee "$OWNER_LOGIN" \
               --body-file "$RUNNER_TEMP/issue-body.md"
