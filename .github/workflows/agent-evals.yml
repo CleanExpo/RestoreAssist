@@ -23,6 +23,7 @@ on:
       - "docs/project/REVIEW.md"
       - ".claude/**"
       - "scripts/agent-evals/**"
+      - "scripts/test-stop-hook-loop-guard.sh"
       # Its own definition. A workflow-only edit can disable a step or widen
       # permissions without ever running the gate that would notice.
       - ".github/workflows/agent-evals.yml"
@@ -80,3 +81,15 @@ jobs:
       # TypeScript writer's, or two records of one event disagree.
       - name: Run the ledger-append tests
         run: bash .claude/hooks/tests/test-ledger-append.sh
+
+      # A Stop hook that keeps speaking holds the turn open until Claude Code's
+      # 9-block cap ends it (RA-8717). Exit 0 is not enough here: the test also
+      # exits 0 when it skips a case, so the step asks for the line that says
+      # every case ran and none was skipped.
+      - name: Run the Stop-hook loop tests
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          log="$(mktemp)"
+          bash scripts/test-stop-hook-loop-guard.sh | tee "$log"
+          grep -qxF 'stop-hook loop guard: all cases pass, 0 skipped' "$log"
