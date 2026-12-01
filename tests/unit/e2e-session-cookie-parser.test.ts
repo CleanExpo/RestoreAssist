@@ -71,13 +71,19 @@ describe("one session-cookie parser for the E2E suite", () => {
     });
   }
 
-  // The cookie name in any spelling: plain, regex-escaped, an unescaped regex dot,
-  // a character class or a string split with `+`. Only the owner may spell it;
-  // every other file imports the owner's constants and parser (Codex, RA-8755:
-  // an earlier version of this scan matched only the escaped form).
+  // The cookie name written out in source: plain, regex-escaped, an unescaped regex
+  // dot, a character class or a string split with `+`. Only the owner may write it;
+  // every other file imports the owner's constants and parser.
+  //
+  // NAMED LIMIT (repeated-finding rule 4, RA-8755): a text scan cannot see a name
+  // assembled at run time (`"next-auth.".concat(...)`, String.fromCharCode, and so
+  // on); Codex showed one in review round 2. This guard does not claim to catch
+  // those. It catches the written-out spellings, which is every form a hand parser
+  // in this repository has actually taken (security.spec.ts 07/09/2026, and the
+  // four E2E copies this change removed). Review is the control for the rest.
   const cookieName = /auth\W{0,8}session\W{0,8}token/i;
 
-  it("no E2E file outside the owner spells the session cookie name", () => {
+  it("no E2E file outside the owner writes out the session cookie name", () => {
     const offenders = files(e2eRoot)
       .filter((f) => f !== owner)
       .filter((f) => cookieName.test(readFileSync(f, "utf8")))
