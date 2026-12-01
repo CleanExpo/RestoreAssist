@@ -40,6 +40,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findUnique: inspectionFindUnique },
     affectedArea: { findMany: areaFindMany },
+    scopeItem: { findMany: vi.fn().mockResolvedValue([]) },
     sketchRoom: { findMany: sketchRoomFindMany },
     // RA-8388: a save that drops a reading asks whether it was a signed one.
     // None of the readings in this file are.
@@ -73,8 +74,11 @@ const payload = {
       mapY: 0.5,
     },
   ],
+  // RA-8756: every area and scope line carries an id (a stored id or a fresh
+  // client UUID); a row without one is refused as an out-of-date form.
   affectedAreas: [
     {
+      id: "0b3a8a3e-6f0e-4f8e-9a51-6a2b7c1d9e01",
       roomZoneId: "Master Bedroom",
       affectedAreaSqm: 22,
       waterSource: "Clean Water",
@@ -84,6 +88,7 @@ const payload = {
   ],
   scopeItems: [
     {
+      id: "4c9d2b1a-7e3f-4a6b-8c5d-1e2f3a4b5c6d",
       itemType: "extract_standing_water",
       description: "Extract Standing Water",
       specification: "Mock scope",
@@ -248,8 +253,9 @@ describe("PUT inspection draft snapshot", () => {
     expect((await PUT(request({ ...payload, affectedAreas: areas }), context)).status).toBe(200);
     expect(tx.affectedArea.createMany).toHaveBeenCalledOnce();
     expect(tx.affectedArea.updateMany).toHaveBeenCalledTimes(2);
+    // RA-8756: the save loaded no area (no baseIds), so it deletes none.
     expect(tx.affectedArea.deleteMany).toHaveBeenLastCalledWith({
-      where: { inspectionId: "insp_1", id: { notIn: areas.map((area) => area.id) } },
+      where: { inspectionId: "insp_1", id: { in: [] } },
     });
     expect(tx.affectedArea.updateMany.mock.calls[0][0]).toMatchObject({
       where: { id: areas[0].id, inspectionId: "insp_1" },

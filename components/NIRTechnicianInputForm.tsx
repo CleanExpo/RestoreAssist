@@ -157,6 +157,35 @@ const SCOPE_ITEM_TYPES = [
   { id: "ppe_required", label: "PPE Required" },
 ];
 
+/**
+ * RA-8756: the scope lines a draft save sends. Each ticked type is sent as the
+ * stored lines the form holds for it, by id. A newly ticked type gets a client
+ * id here, recorded in `rowIds` before the request, so a lost reply cannot
+ * make the next save add a second line. A kept line's specification is sent
+ * only when the technician changed it, so other values stay as stored.
+ */
+function scopeLinesForDraftSave(
+  selected: ReadonlySet<string>,
+  specs: Record<string, string>,
+  rowIds: Record<string, string[]>,
+  savedSpecs: Record<string, string>,
+) {
+  const sentScopeSpecs: Record<string, string> = {};
+  const scopeItems = SCOPE_ITEM_TYPES.filter((type) => selected.has(type.id)).flatMap((type) => {
+    if (!rowIds[type.id]?.length) rowIds[type.id] = [crypto.randomUUID()];
+    const specification = specs[type.id] ?? "";
+    sentScopeSpecs[type.id] = specification;
+    const specificationChanged = specification !== (savedSpecs[type.id] ?? "");
+    return rowIds[type.id].map((rowId) => ({
+      id: rowId,
+      itemType: type.id,
+      description: type.label,
+      ...(specificationChanged && { specification: specification || null }),
+    }));
+  });
+  return { scopeItems, sentScopeSpecs };
+}
+
 // Equipment types for scope items
 const EQUIPMENT_TYPES = [
   "Air Mover",
@@ -437,6 +466,17 @@ export default function NIRTechnicianInputForm({
   // after the form opened is never erased.
   const savedReadingIds = useRef<Set<string>>(new Set());
   const savedEnvironmentalId = useRef<string | null>(null);
+  // RA-8756: the same rule for affected areas and scope lines. A scope line
+  // added on the Scope screen, by the equipment calculator or by AI scope,
+  // and an area added on another screen, are never named, so never deleted.
+  const savedAreaIds = useRef<Set<string>>(new Set());
+  const savedScopeItemIds = useRef<Set<string>>(new Set());
+  // The stored scope lines this form holds, by checkbox type. One type can
+  // hold more than one line; a newly ticked type gets a client id on save.
+  const scopeRowIds = useRef<Record<string, string[]>>({});
+  // Each type's specification as loaded or last saved. A kept line's
+  // specification is sent only when the technician has changed it.
+  const savedScopeSpecs = useRef<Record<string, string>>({});
   // RA-8388: the server's own words when the last draft save was REFUSED (a
   // 4xx: for example it would change a signed reading, or this person may not
   // save the whole draft); null otherwise.
@@ -923,14 +963,33 @@ export default function NIRTechnicianInputForm({
             setAffectedAreas(
               data.inspection.affectedAreas.map(hydrateAffectedAreaDraft),
             );
+            savedAreaIds.current = new Set(
+              data.inspection.affectedAreas.map((area: { id: string }) => area.id),
+            );
           }
           if (data.inspection.scopeItems) {
-            const selected = new Set<string>(
-              data.inspection.scopeItems.map(
-                (item: any) => item.itemType as string,
-              ),
-            );
-            setSelectedScopeItems(selected);
+            // RA-8756: the form shows only its checkbox types, so it holds
+            // only lines of those types. Any other line is never sent or
+            // named, and the server keeps it. Stored specifications are
+            // loaded, so reopening and saving does not blank them.
+            const rowIds: Record<string, string[]> = {};
+            const specs: Record<string, string> = {};
+            for (const item of data.inspection.scopeItems as Array<{
+              id: string;
+              itemType: string;
+              specification?: string | null;
+            }>) {
+              if (!SCOPE_ITEM_TYPES.some((type) => type.id === item.itemType)) continue;
+              rowIds[item.itemType] = [...(rowIds[item.itemType] ?? []), item.id];
+              if (item.specification && specs[item.itemType] === undefined) {
+                specs[item.itemType] = item.specification;
+              }
+            }
+            scopeRowIds.current = rowIds;
+            savedScopeItemIds.current = new Set(Object.values(rowIds).flat());
+            savedScopeSpecs.current = { ...specs };
+            setSelectedScopeItems(new Set(Object.keys(rowIds)));
+            setScopeItemSpecs(specs);
           }
           if (data.inspection.propertyAddress) {
             setPropertyAddress(data.inspection.propertyAddress);
@@ -1749,6 +1808,13 @@ export default function NIRTechnicianInputForm({
     const environmentalId = measuredEnvironmentalData
       ? (savedEnvironmentalId.current ??= crypto.randomUUID())
       : null;
+    // RA-8756: areas and scope lines follow the same rule, ids recorded first.
+    const areaIds = affectedAreas.map((area) => area.id);
+    for (const areaId of areaIds) savedAreaIds.current.add(areaId);
+    const { scopeItems, sentScopeSpecs } = scopeLinesForDraftSave(
+      selectedScopeItems, scopeItemSpecs, scopeRowIds.current, savedScopeSpecs.current,
+    );
+    for (const item of scopeItems) savedScopeItemIds.current.add(item.id);
     const response = await fetch(
       `/api/inspections/${currentInspectionId}/draft-snapshot`,
       {
@@ -1767,6 +1833,8 @@ export default function NIRTechnicianInputForm({
             environmentalData: savedEnvironmentalId.current
               ? [savedEnvironmentalId.current]
               : [],
+            affectedAreas: [...savedAreaIds.current],
+            scopeItems: [...savedScopeItemIds.current],
           },
           moistureReadings: moistureReadings.map((reading) => {
             const mapPoint = moistureMapPoints.find(
@@ -1778,18 +1846,7 @@ export default function NIRTechnicianInputForm({
             return buildMoistureReadingDraftPayload(reading, normalizedPoint);
           }),
           affectedAreas: affectedAreas.map(buildAffectedAreaPayload),
-          scopeItems: Array.from(selectedScopeItems).flatMap((itemId) => {
-            const item = SCOPE_ITEM_TYPES.find((candidate) => candidate.id === itemId);
-            return item
-              ? [
-                  {
-                    itemType: itemId,
-                    description: item.label,
-                    specification: scopeItemSpecs[itemId] || null,
-                  },
-                ]
-              : [];
-          }),
+          scopeItems,
           manualClassification: manualClassificationPayload(
             manualClassification,
             hadManualChoice.current,
@@ -1813,6 +1870,13 @@ export default function NIRTechnicianInputForm({
     // Confirmed: rows the form removed are gone, so stop naming them.
     savedReadingIds.current = new Set(readingIds);
     savedEnvironmentalId.current = environmentalId;
+    savedAreaIds.current = new Set(areaIds);
+    savedScopeItemIds.current = new Set(scopeItems.map((item) => item.id));
+    // An unticked type's lines are gone; ticking it again starts a new line.
+    for (const typeId of Object.keys(scopeRowIds.current)) {
+      if (!(typeId in sentScopeSpecs)) delete scopeRowIds.current[typeId];
+    }
+    savedScopeSpecs.current = sentScopeSpecs;
   };
 
   const handleSubmit = async () => {

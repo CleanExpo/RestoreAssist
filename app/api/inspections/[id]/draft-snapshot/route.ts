@@ -14,6 +14,7 @@ import {
   MANUAL_OVERRIDE_REFERENCE,
 } from "@/lib/nir-classification-engine";
 import { persistInspectionClassification } from "@/lib/nir-classification-persist";
+import { droppedRowIds } from "@/lib/inspections/draft-snapshot-rows";
 import {
   SignedRowError,
   changedSignedFields,
@@ -66,8 +67,12 @@ const affectedAreaSchema = z.object({
 });
 
 const scopeItemSchema = z.object({
+  // RA-8756: a stored line's id, or a fresh client UUID for a newly ticked
+  // line. Optional only so an older form gets the named 409 below, not a 400.
+  id: rowIdSchema.optional(),
   itemType: z.string().trim().min(1).max(100),
   description: z.string().trim().min(1).max(2000),
+  // Absent on a kept line leaves its stored specification alone.
   specification: z.string().max(2000).nullable().optional(),
 });
 
@@ -77,12 +82,15 @@ const snapshotSchema = z.object({
   technicianName: z.string().max(200).optional(),
   environmentalData: environmentalSchema.nullable(),
   moistureReadings: z.array(moistureSchema).max(500),
-  // The readings this form loaded or has since saved (B23). A save deletes
-  // only these, so evidence captured on another screen is never erased.
+  // The rows this form loaded or has since saved (B23, RA-8756). A save
+  // deletes only these, so a row written on another screen is never erased.
+  // A list the client does not name deletes nothing.
   baseIds: z
     .object({
       moistureReadings: z.array(rowIdSchema).max(1000),
       environmentalData: z.array(rowIdSchema).max(1000).optional(),
+      affectedAreas: z.array(rowIdSchema).max(1000).optional(),
+      scopeItems: z.array(rowIdSchema).max(1000).optional(),
     })
     .optional(),
   affectedAreas: z.array(affectedAreaSchema).max(100),
@@ -101,6 +109,8 @@ const clientAreaUuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3
 class AreaIdCollisionError extends Error {}
 class ReadingIdCollisionError extends Error {}
 class ReadingChangedError extends Error {}
+class RowChangedError extends Error {}
+class ScopeIdCollisionError extends Error {}
 class InspectionNotDraftError extends Error {}
 
 /**
@@ -185,8 +195,8 @@ export async function PUT(
   const { id } = await params;
   const tenancy = await resolveInspectionWrite(session, id);
   if (!tenancy.ok) {
-    // D-028: a snapshot save deletes rows (readings the form dropped, areas,
-    // every scope item, the classification choice), and deletes stay with the
+    // D-028: a snapshot save deletes rows (the readings, areas and scope
+    // lines the form dropped, the classification choice), and deletes stay with the
     // owner's reach. The job's assigned technician is told so plainly; their
     // field edits go through the per-record routes. Anyone else gets the
     // opaque 404 below.
@@ -294,6 +304,19 @@ export async function PUT(
     // removed reading from one captured on another screen since. Refuse it
     // rather than guess, and change nothing.
     if (!data.baseIds) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "This form is out of date. Reload the job, then save again.",
+        status: 409,
+      });
+    }
+    // RA-8756: an area or scope line without an id cannot be matched to a
+    // stored row. Deleting nothing and creating it again would add a copy on
+    // every save, so a form that sends one is out of date, as above.
+    if (
+      data.affectedAreas.some((area) => !area.id) ||
+      data.scopeItems.some((item) => !item.id)
+    ) {
       return apiError(request, {
         code: "CONFLICT",
         message: "This form is out of date. Reload the job, then save again.",
@@ -417,13 +440,15 @@ export async function PUT(
     }
     // Rows the form loaded and no longer sends would be deleted below. Asked
     // only when there is such a row, so a save that removes nothing costs no
-    // extra query.
-    const droppedReadingIds = data.baseIds.moistureReadings.filter(
-      (baseId) => !readingIds.includes(baseId),
+    // extra query. RA-8756: every list uses the one rule in droppedRowIds.
+    const droppedReadingIds = droppedRowIds(
+      data.baseIds.moistureReadings,
+      readingIds,
     );
-    const droppedEnvironmentalIds = (
-      data.baseIds.environmentalData ?? []
-    ).filter((baseId) => baseId !== environmentalId);
+    const droppedEnvironmentalIds = droppedRowIds(
+      data.baseIds.environmentalData,
+      environmentalId ? [environmentalId] : [],
+    );
     const [signedDroppedReading, signedDroppedEnvironmental] =
       await Promise.all([
         droppedReadingIds.length > 0
@@ -494,7 +519,7 @@ export async function PUT(
 
     // A new NIR row carries a UUID; a resumed row carries its stored cuid.
     // Look up only this inspection's rows, never probing whether an ID exists
-    // on another tenant. Older clients omit IDs and keep server-generated IDs.
+    // on another tenant. A row without an id was refused above (RA-8756).
     const areaIds = data.affectedAreas.flatMap((area) =>
       area.id ? [area.id] : [],
     );
@@ -522,6 +547,37 @@ export async function PUT(
           status: 422,
         });
     }
+
+    // RA-8756: scope lines reconcile by id, as areas do. A kept line is
+    // updated in place, so the quantity, unit, rate, clause, justification,
+    // Xero code and room links other screens set on it are never rewritten.
+    const scopeIds = data.scopeItems.flatMap((item) => (item.id ? [item.id] : []));
+    if (new Set(scopeIds).size !== scopeIds.length) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Duplicate scope item ID",
+        status: 400,
+      });
+    }
+    const existingScopeItems = scopeIds.length > 0
+      ? await prisma.scopeItem.findMany({
+        where: { id: { in: scopeIds }, inspectionId: id },
+        select: { id: true },
+        take: scopeIds.length,
+      })
+      : [];
+    const retainedScopeIds = new Set(existingScopeItems.map((item) => item.id));
+    if (scopeIds.some((scopeId) =>
+      !retainedScopeIds.has(scopeId) && !clientAreaUuidV4.test(scopeId)
+    )) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Invalid scope item ID",
+        status: 422,
+      });
+    }
+    const droppedAreaIds = droppedRowIds(data.baseIds.affectedAreas, areaIds);
+    const droppedScopeIds = droppedRowIds(data.baseIds.scopeItems, scopeIds);
 
     const requestedRoomIds = [
       ...new Set(
@@ -595,17 +651,15 @@ export async function PUT(
       });
       if (parent.count !== 1) throw new InspectionNotDraftError();
 
-      // B23: delete only rows this form loaded or saved and no longer holds.
-      // A reading captured elsewhere after the form loaded is not in baseIds,
-      // so it survives with its pin, room, photo links and history.
-      const baseIds = data.baseIds!;
+      // B23, RA-8756: delete only rows this form loaded or saved and no
+      // longer holds, in every list. A row written elsewhere after the form
+      // loaded (a reading, an area, a scope line from the Scope screen, the
+      // equipment calculator or AI scope) is not in baseIds, so it survives
+      // with every field. Each delete is bounded by an explicit id list.
       await tx.environmentalData.deleteMany({
         where: {
           inspectionId: id,
-          id: {
-            in: baseIds.environmentalData ?? [],
-            ...(environmentalId && { notIn: [environmentalId] }),
-          },
+          id: { in: droppedEnvironmentalIds },
           // RA-8388: a signed row is never deleted by this form. The check
           // before the transaction refuses by name; this makes it impossible
           // rather than merely checked.
@@ -615,20 +669,18 @@ export async function PUT(
       await tx.moistureReading.deleteMany({
         where: {
           inspectionId: id,
-          id: { in: baseIds.moistureReadings, notIn: readingIds },
+          id: { in: droppedReadingIds },
           evidenceItemId: null,
         },
       });
-      // Reconcile by stable ID. Updating in place retains roomId, photos,
+      // Kept areas are updated in place below, which retains roomId, photos,
       // classification and other metadata that this NIR form never edits.
-      // Omitted IDs still use the old snapshot replacement behaviour.
       await tx.affectedArea.deleteMany({
-        where: {
-          inspectionId: id,
-          ...(areaIds.length > 0 && { id: { notIn: areaIds } }),
-        },
+        where: { inspectionId: id, id: { in: droppedAreaIds } },
       });
-      await tx.scopeItem.deleteMany({ where: { inspectionId: id } });
+      await tx.scopeItem.deleteMany({
+        where: { inspectionId: id, id: { in: droppedScopeIds } },
+      });
 
       if (data.environmentalData) {
         const { id: _environmentalId, ...environmental } = data.environmentalData;
@@ -743,9 +795,8 @@ export async function PUT(
             where: { id: areaId, inspectionId: id },
             data: changes,
           });
-          if (updated.count !== 1) {
-            throw new Error("Affected area changed during draft save");
-          }
+          // Deleted elsewhere since the check: refuse, never re-create it.
+          if (updated.count !== 1) throw new RowChangedError();
         }
         const newAreas = affectedAreas.filter(
           (area) => !area.id || !retainedAreaIds.has(area.id),
@@ -762,20 +813,47 @@ export async function PUT(
         }
       }
 
-      if (data.scopeItems.length > 0) {
-        await tx.scopeItem.createMany({
-          data: data.scopeItems.map((item) => ({
-            inspectionId: id,
-            itemType: sanitizeString(item.itemType, 100),
-            description: sanitizeString(item.description, 2000),
+      // RA-8756: a kept line changes only the specification the form edits,
+      // and only when the form sends one.
+      for (const item of data.scopeItems) {
+        if (!item.id || !retainedScopeIds.has(item.id)) continue;
+        if (item.specification === undefined) continue;
+        const updated = await tx.scopeItem.updateMany({
+          where: { id: item.id, inspectionId: id },
+          data: {
             specification: item.specification
               ? sanitizeString(item.specification, 2000)
               : null,
-            autoDetermined: false,
-            isRequired: true,
-            isSelected: true,
-          })),
+          },
         });
+        // Deleted elsewhere since the check: refuse, never re-create it.
+        if (updated.count !== 1) throw new RowChangedError();
+      }
+      const newScopeItems = data.scopeItems.filter(
+        (item) => !item.id || !retainedScopeIds.has(item.id),
+      );
+      if (newScopeItems.length > 0) {
+        try {
+          await tx.scopeItem.createMany({
+            data: newScopeItems.map((item) => ({
+              ...(item.id && { id: item.id }),
+              inspectionId: id,
+              itemType: sanitizeString(item.itemType, 100),
+              description: sanitizeString(item.description, 2000),
+              specification: item.specification
+                ? sanitizeString(item.specification, 2000)
+                : null,
+              autoDetermined: false,
+              isRequired: true,
+              isSelected: true,
+            })),
+          });
+        } catch (error) {
+          if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+            throw new ScopeIdCollisionError();
+          }
+          throw error;
+        }
       }
 
       if (data.manualClassification) {
@@ -860,6 +938,20 @@ export async function PUT(
         code: "CONFLICT",
         message: "A reading changed while saving. Reload the job, then save again.",
         status: 409,
+      });
+    }
+    if (error instanceof RowChangedError) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "This job changed while saving. Reload the job, then save again.",
+        status: 409,
+      });
+    }
+    if (error instanceof ScopeIdCollisionError) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Invalid scope item ID",
+        status: 422,
       });
     }
     if (error instanceof InspectionNotDraftError) {

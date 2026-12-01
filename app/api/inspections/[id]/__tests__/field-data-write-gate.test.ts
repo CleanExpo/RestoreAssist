@@ -107,7 +107,7 @@ const EXCLUDED: Record<string, Record<string, string>> = {
   },
   "contents-manifest/route.ts": { POST: AI_SPEND },
   "draft-snapshot/route.ts": {
-    PUT: "a snapshot save deletes readings, areas, every scope item and the classification choice; deletes stay owner/manager",
+    PUT: "a snapshot save deletes the readings, areas and scope lines the form dropped, and the classification choice; deletes stay owner/manager",
   },
   "contents-pack-out/route.ts": { POST: PACK_OUT_MONEY },
   "contents-pack-out/[itemId]/route.ts": {

@@ -1,0 +1,133 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+// RA-8756: draft save deleted every scope line on the job and wrote back only
+// the form's checkbox types, and deleted every area the payload did not name.
+// The server now deletes only scope lines and areas named in baseIds (the B23
+// rule). This pins the form's side: it names only the lines and areas it
+// loaded, sends each line by id, leaves lines it cannot show out of the save,
+// and does not blank a stored specification on reopen.
+
+vi.mock("next-auth/react", () => ({ useSession: () => ({ data: { user: { id: "synthetic-owner" } } }) }));
+vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("@/components/inspection/MoistureMappingCanvas", () => ({ default: () => null }));
+vi.mock("@/components/inspection/ClassificationSuggestion", () => ({ default: () => null }));
+vi.mock("@/components/inspection/NIRClaimAssessmentPanel", () => ({ default: () => null }));
+vi.mock("@/components/inspection/MakeSafeChecklist", () => ({ MakeSafeChecklist: () => null }));
+vi.mock("@/components/inspection/ClaimTypePicker", () => ({ default: () => null }));
+
+import NIRTechnicianInputForm from "@/components/NIRTechnicianInputForm";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+async function renderLoaded() {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    calls.push({ url, init });
+    if (url.startsWith("/api/inspections?reportId=")) {
+      return {
+        ok: true,
+        json: async () => ({
+          inspection: {
+            id: "insp-1", claimType: "WATER", propertyAddress: "1 Test St",
+            propertyPostcode: "4000", technicianName: "Tech",
+            environmentalData: [],
+            moistureReadings: [],
+            affectedAreas: [{
+              id: "area-loaded-1", roomZoneId: "Kitchen", affectedAreaSqm: 10,
+              affectedSquareFootage: 107.6, waterSource: "Clean Water", timeSinceLoss: 4,
+              description: "Dimensions: 2m × 5m × 2.4m. Materials: Carpet", height: 2.4,
+            }],
+            scopeItems: [
+              // The form's own checkbox line, with a stored specification.
+              { id: "scope-form-1", itemType: "demolish_drywall", description: "Demolish Drywall",
+                specification: "1.2 m", source: null },
+              // Written by the equipment calculator: not a type the form shows.
+              { id: "scope-calc-1", itemType: "air_mover", description: "Air Mover x3",
+                quantity: 3, unit: "unit/day", source: "equipment_calculator" },
+              // Added on the Scope screen with a free-text type.
+              { id: "scope-screen-1", itemType: "Extraction", description: "Truck-mount extraction",
+                quantity: 1, unit: "job", source: null },
+            ],
+            photos: [],
+          },
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({}) };
+  }));
+  await act(async () => { render(<NIRTechnicianInputForm reportId="rep-1" />); });
+  await screen.findByDisplayValue("1.2 m");
+  return calls;
+}
+
+async function saveDraft(calls: Array<{ url: string; init?: RequestInit }>, n: number) {
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save Draft" })); });
+  const saves = await waitFor(() => {
+    const found = calls.filter((call) => call.url.endsWith("/draft-snapshot"));
+    if (found.length < n) throw new Error(`expected ${n} draft saves, saw ${found.length}`);
+    return found;
+  });
+  return JSON.parse(String(saves[n - 1].init?.body));
+}
+
+function scopeCheckbox(label: string) {
+  const box = screen.getByText(label).parentElement?.querySelector('input[type="checkbox"]');
+  if (!box) throw new Error(`no checkbox for ${label}`);
+  return box;
+}
+
+describe("NIRTechnicianInputForm draft save names the scope lines and areas it loaded (RA-8756)", () => {
+  it("names only its own loaded line and area, sends the line by id, and leaves its stored specification alone", async () => {
+    const calls = await renderLoaded();
+    const body = await saveDraft(calls, 1);
+
+    expect(body.baseIds.scopeItems).toEqual(["scope-form-1"]);
+    expect(body.baseIds.affectedAreas).toEqual(["area-loaded-1"]);
+    // Lines written elsewhere are neither sent nor named, so the server keeps them.
+    expect(body.scopeItems).toEqual([
+      { id: "scope-form-1", itemType: "demolish_drywall", description: "Demolish Drywall" },
+    ]);
+    expect(body.affectedAreas.map((a: { id: string }) => a.id)).toEqual(["area-loaded-1"]);
+  });
+
+  it("sends a changed specification for a kept line", async () => {
+    const calls = await renderLoaded();
+    fireEvent.change(screen.getByDisplayValue("1.2 m"), { target: { value: "1.5 m" } });
+    const body = await saveDraft(calls, 1);
+    expect(body.scopeItems).toEqual([
+      { id: "scope-form-1", itemType: "demolish_drywall", description: "Demolish Drywall", specification: "1.5 m" },
+    ]);
+  });
+
+  it("gives a newly ticked line a client id, names it, and reuses it on the next save", async () => {
+    const calls = await renderLoaded();
+    fireEvent.click(scopeCheckbox("Remove Carpet"));
+    const first = await saveDraft(calls, 1);
+    const added = first.scopeItems.find((item: { itemType: string }) => item.itemType === "remove_carpet");
+    expect(added.id).toMatch(UUID_V4);
+    expect(first.baseIds.scopeItems).toContain(added.id);
+
+    const second = await saveDraft(calls, 2);
+    const again = second.scopeItems.filter((item: { itemType: string }) => item.itemType === "remove_carpet");
+    expect(again.map((item: { id: string }) => item.id)).toEqual([added.id]);
+  });
+
+  it("names an unticked loaded line once, so the server removes it, then stops naming it", async () => {
+    const calls = await renderLoaded();
+    fireEvent.click(scopeCheckbox("Demolish Drywall"));
+    const first = await saveDraft(calls, 1);
+    expect(first.baseIds.scopeItems).toEqual(["scope-form-1"]);
+    expect(first.scopeItems).toEqual([]);
+
+    const second = await saveDraft(calls, 2);
+    expect(second.baseIds.scopeItems).toEqual([]);
+  });
+});
