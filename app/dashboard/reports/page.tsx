@@ -48,6 +48,10 @@ import type { DataSource } from "@/lib/synced-data/types";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { synopsisErrorMessage } from "@/lib/reports/synopsis-error-message";
 import { claimWritersNotice } from "@/lib/claims/claim-profiles";
+import {
+  bulkZipResultMessage,
+  readBulkZipSummary,
+} from "@/lib/reports/bulk-zip-summary";
 
 const REPORT_STATUS_TONES: Record<string, StatusTone> = {
   COMPLETED: "success",
@@ -273,7 +277,7 @@ export default function ReportsPage() {
       const response = await fetch("/api/reports/bulk-export-zip", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: selectedReports, pdfType: "basic" }),
+        body: JSON.stringify({ ids: selectedReports }),
       });
 
       if (!response.ok) {
@@ -296,10 +300,14 @@ export default function ReportsPage() {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
 
+      // RA-8773: count what the server put in the ZIP, not what was ticked.
+      const result = bulkZipResultMessage(readBulkZipSummary(response.headers));
       toast.dismiss(loadingToast);
-      toast.success(
-        `Downloaded ${selectedReports.length} report${selectedReports.length > 1 ? "s" : ""} as ZIP.`,
-      );
+      if (result.complete) {
+        toast.success(result.message);
+      } else {
+        toast.error(result.message, { duration: 10000 });
+      }
     } catch (error) {
       toast.dismiss(loadingToast);
       toast.error(

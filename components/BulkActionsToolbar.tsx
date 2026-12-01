@@ -10,6 +10,10 @@ import {
   Archive,
 } from "lucide-react";
 import toast from "react-hot-toast";
+import {
+  bulkZipResultMessage,
+  readBulkZipSummary,
+} from "@/lib/reports/bulk-zip-summary";
 
 interface BulkActionsToolbarProps {
   selectedCount: number;
@@ -100,10 +104,7 @@ export function BulkActionsToolbar({
       const response = await fetch("/api/reports/bulk-export-zip", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ids: selectedIds,
-          pdfType: "enhanced",
-        }),
+        body: JSON.stringify({ ids: selectedIds }),
       });
 
       if (!response.ok) {
@@ -122,7 +123,12 @@ export function BulkActionsToolbar({
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
 
-      toast.success(`Exported ${selectedCount} PDF(s) to ZIP`, {
+      // RA-8773: count what the server put in the ZIP, not what was ticked.
+      const result = bulkZipResultMessage(readBulkZipSummary(response.headers));
+      if (!result.complete) {
+        throw new Error(result.message);
+      }
+      toast.success(result.message, {
         duration: 4000,
         style: {
           background: "#1e293b",

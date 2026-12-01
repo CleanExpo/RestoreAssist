@@ -208,7 +208,6 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/reports/[id]/weakness-check/route.ts#POST": "selects incident and water fields; answers findings text",
   "api/reports/analyze-technician-report/route.ts#POST": "prompt is the field report, address and dates; no totals",
   "api/reports/bulk-delete/route.ts#DELETE": "answers a message and the deleted count",
-  "api/reports/bulk-export-zip/route.ts#POST": "each PDF is fetched from /api/reports/[id]/download without the caller's session, so no priced PDF is returned (that route also refuses a technician)",
   "api/reports/bulk-status/route.ts#PATCH": "answers updated and failed counts and warnings",
   "api/reports/completeness-check/route.ts#POST": "answers scores and section text; no values",
   "api/reports/generate-enhanced/route.ts#POST": "answers the narrative it just generated from the caller's own notes, photos and form fields; no price is an input",

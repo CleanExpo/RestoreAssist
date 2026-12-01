@@ -2,28 +2,12 @@ import { NextRequest } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
-import { resolveOrgBrandTheme } from "@/lib/clients/brand";
-import { claimSketchesToFloors } from "@/lib/reports/claim-sketch-floors";
-import { appendSketchPages } from "@/lib/reports/append-sketch-pages";
-import { prepareReportPhotos } from "@/lib/reports/inspection-photos-to-images";
-import { appendPhotoPages } from "@/lib/reports/append-photo-pages";
 import { verifyReportReaderToken } from "@/lib/report-share/access";
 import { applyRateLimit, getClientIp } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
-import { isAiDraftPending } from "@/lib/reports/ai-ownership";
-import { crossReferenceEvidencePhotos } from "@/lib/reports/evidence-map";
-import {
-  WORKSPACE_OWNER_SELECT,
-  workspaceBusiness,
-} from "@/lib/reports/workspace-business";
-import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
 import { assertMoneyViewer, canSeeMoney } from "@/lib/auth/redact-money";
-import {
-  clientReportPdfData,
-  toClientReportView,
-} from "@/lib/portal/client-report-view";
+import { renderReportPdf } from "@/lib/reports/render-report-pdf";
 
 /**
  * GET /api/reports/[id]/pdf
@@ -106,181 +90,11 @@ export async function GET(
     });
     if (rlError) return rlError;
 
-    const report = await prisma.report.findUnique({
-      where: { id },
-      include: {
-        user: {
-          select: {
-            name: true,
-            email: true,
-            businessName: true,
-            businessAddress: true,
-            businessABN: true,
-            // RA-7727: the header names the workspace owner's business.
-            role: WORKSPACE_OWNER_SELECT.role,
-            // Firm branding (setup BrandCard) → drives the report's logo + accent.
-            organization: {
-              select: {
-                logoUrl: true,
-                primaryColor: true,
-                ...WORKSPACE_OWNER_SELECT.organization.select,
-              },
-            },
-          },
-        },
-        client: {
-          select: {
-            name: true,
-            email: true,
-            phone: true,
-            company: true,
-          },
-        },
-        // RA-120 (PR2): per-floor sketches (underlay + annotations) embedded
-        // into the report. Only floors with a rendered PNG can be drawn.
-        inspection: {
-          select: {
-            id: true,
-            // RA-7686: Section 6A (sampling & laboratory results).
-            claimType: true,
-            mouldRemediationAssessment: {
-              select: {
-                mouldConditionLevel: true,
-                airSamplingRequired: true,
-                samplingDate: true,
-                labName: true,
-                labReportReference: true,
-                sporeType: true,
-                sporeCountPreRemediation: true,
-                sporeCountPostRemediation: true,
-                outdoorBaselineCount: true,
-                clearanceCriterion: true,
-                iepAssessmentRequired: true,
-              },
-            },
-            // RA-8592: storm record, printed in Sections 6D and 6E.
-            stormDamageAssessment: {
-              select: {
-                bomEventReference: true,
-                windSpeedKmh: true,
-                eventType: true,
-                eventTimestamp: true,
-                roofMaterialType: true,
-                roofDamageAreaM2: true,
-                damagePenetration: true,
-                waterIngressPoints: true,
-                engineerClearanceRequired: true,
-                emergencyTarpingCompleted: true,
-                emergencyTarpingM2: true,
-                emergencyTarpingTimestamp: true,
-                waterCategory: true,
-                asbestosRiskFlag: true,
-              },
-            },
-            // RA-7694: Section 6C (room observations). Bounded read.
-            roomObservations: {
-              orderBy: { observedAt: "asc" },
-              take: 500,
-              select: {
-                roomLabel: true,
-                kind: true,
-                basis: true,
-                odourDescriptor: true,
-                odourIntensity: true,
-                odourPattern: true,
-                areaM2: true,
-                surface: true,
-                detail: true,
-                observedAt: true,
-              },
-            },
-            _count: { select: { photos: true, roomObservations: true } },
-            // RA-8847: the client copy lists the captured work to be done.
-            scopeItems: {
-              where: { isSelected: true },
-              orderBy: { createdAt: "asc" },
-              take: 200,
-              select: { description: true, quantity: true, unit: true },
-            },
-            moistureReadings: {
-              where: { invalidatedAt: null },
-              orderBy: { recordedAt: "asc" },
-              select: {
-                location: true,
-                surfaceType: true,
-                moistureLevel: true,
-                depth: true,
-                unit: true,
-                isBaseline: true,
-                isMonitoringPoint: true,
-                recordedAt: true,
-                createdAt: true,
-              },
-            },
-            // RA-7006 Gap 6: uploaded floor-plan image, appended to the PDF.
-            claimSketches: {
-              select: {
-                floorNumber: true,
-                floorLabel: true,
-                renderedPngUrl: true,
-                sketchData: true,
-                // RA-120 §3: moisture-overlay pins, overlaid on the sketch image
-                // so the moisture map is included alongside the structural sketch.
-                moisturePoints: true,
-                underlayReferences: {
-                  select: { verifiedAt: true, verificationJson: true },
-                  orderBy: { createdAt: "desc" },
-                  take: 1,
-                },
-                inspection: {
-                  select: {
-                    sketchUnderlayReferences: {
-                      select: {
-                        floorNumber: true,
-                        verifiedAt: true,
-                        verificationJson: true,
-                      },
-                    },
-                  },
-                },
-                evidencePins: {
-                  orderBy: { createdAt: "asc" },
-                  take: 1000,
-                  select: {
-                    id: true,
-                    inspectionPhotoId: true,
-                    nx: true,
-                    ny: true,
-                    caption: true,
-                    sketchRoom: { select: { name: true } },
-                  },
-                },
-              },
-            },
-            // RA-120 (PR3): inspection evidence photos → captioned grid at the
-            // end of the report.
-            photos: {
-              select: {
-                id: true,
-                inspectionId: true,
-                url: true,
-                thumbnailUrl: true,
-                description: true,
-                location: true,
-                roomType: true,
-                mimeType: true,
-              },
-              orderBy: { timestamp: "asc" },
-              // Bounded so one large job cannot exhaust memory; photos past
-              // the limit are counted and stated in the PDF.
-              take: 500,
-            },
-          },
-        },
-      },
-    });
+    // RA-8773: the rendering lives in lib/reports/render-report-pdf.ts, the
+    // one renderer this route and the bulk ZIP route both call.
+    const rendered = await renderReportPdf(id, { clientCopy: viaShareLink });
 
-    if (!report) {
+    if (!rendered.ok && rendered.reason === "not-found") {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Report not found",
@@ -288,109 +102,11 @@ export async function GET(
       });
     }
 
-    // RA-8847: a client link gets the allow-listed client view and nothing else
-    // from the record. Floor plan pages are not on the list: their pins and
-    // drawing carry the technician's captions.
-    const client = viaShareLink ? toClientReportView(report) : null;
-
-    // Parse JSON fields before passing to PDF generator
-    const reportData = client
-      ? clientReportPdfData(client)
-      : {
-          ...report,
-          // RA-7727: header business details are the workspace owner's, whoever
-          // wrote the report; the author stays the named technician.
-          user: report.user && {
-            ...report.user,
-            ...workspaceBusiness(report.user),
-          },
-          // Structured Basic/Enhanced reports store JSON in detailedReport —
-          // Section 7 renders a text narrative, so raw JSON must not leak into
-          // the client PDF (RA-7003).
-          detailedReport: report.detailedReport?.trimStart().startsWith("{")
-            ? null
-            : report.detailedReport,
-          moistureReadings: (() => {
-            const relational = report.inspection?.moistureReadings?.length
-              ? relationalMoistureToPdfRows(report.inspection.moistureReadings)
-              : null;
-            if (relational && relational.length > 0) return relational;
-            return report.moistureReadings
-              ? JSON.parse(report.moistureReadings as string)
-              : null;
-          })(),
-          psychrometricReadings: report.psychrometricReadings
-            ? JSON.parse(report.psychrometricReadings as string)
-            : null,
-          psychrometricAssessment: report.psychrometricAssessment
-            ? JSON.parse(report.psychrometricAssessment as string)
-            : null,
-          // RA-8281 B1 round 13: passed on as stored; the PDF reads it through
-          // readEquipmentDeploymentLog.
-          equipmentSelection: report.equipmentSelection,
-          scopeAreas: report.scopeAreas
-            ? JSON.parse(report.scopeAreas as string)
-            : null,
-          claimType: report.inspection?.claimType ?? null,
-          mouldAssessment:
-            report.inspection?.mouldRemediationAssessment ?? null,
-          stormAssessment: report.inspection?.stormDamageAssessment ?? null,
-          roomObservations: report.inspection?.roomObservations ?? [],
-          // Said in the PDF, never silent: how many were beyond the bounded read.
-          roomObservationsOmitted: Math.max(
-            0,
-            (report.inspection?._count?.roomObservations ?? 0) -
-              (report.inspection?.roomObservations?.length ?? 0),
-          ),
-        };
-
-    // Brand the report with the contractor's own firm identity (logo + accent
-    // colour). Falls back to RestoreAssist defaults when the org has no branding.
-    const theme = resolveOrgBrandTheme(report.user?.organization);
-    let pdfBytes = await generateIICRCReportPDF(reportData as any, {
-      theme,
-      showAiDraftWatermark: isAiDraftPending(report),
-    });
-
-    // RA-120 (PR2): embed each floor's sketch (underlay + annotations) as its
-    // own page so the floor plan lives inside the canonical report. A failed
-    // image fetch skips that floor — it must never block the download.
-    const parsedFloors = await claimSketchesToFloors(
-      client ? [] : (report.inspection?.claimSketches ?? []),
-      { inspectionId: report.inspection?.id ?? "" },
-    );
-    const { floors, labelsByPhotoId } =
-      crossReferenceEvidencePhotos(parsedFloors);
-    pdfBytes = await appendSketchPages(pdfBytes, floors, {
-      propertyAddress: report.propertyAddress ?? undefined,
-      reportNumber: report.reportNumber ?? undefined,
-    });
-
-    // RA-120 (PR3): append the inspection's evidence photos as a captioned
-    // grid. A broken image never blocks the download, and the PDF states how
-    // many photos it could not include.
-    const { photos, missing } = await prepareReportPhotos(
-      client ? client.photos : (report.inspection?.photos ?? []),
-      {
-        evidenceLabelsByPhotoId: labelsByPhotoId,
-        inspectionId: report.inspection?.id,
-        reportId: report.id,
-        totalCount: report.inspection?._count?.photos,
-      },
-    );
-    pdfBytes = await appendPhotoPages(pdfBytes, photos, {
-      propertyAddress: report.propertyAddress ?? undefined,
-      reportNumber: report.reportNumber ?? undefined,
-      missingCount: missing,
-    });
-
-    // RA-1331: guard against OOM on very large reports (embedded photos can
-    // reach 20-50 MB). 60 MB is a generous cap — beyond that, the Vercel
-    // function would likely OOM under concurrent generation.
-    const MAX_PDF_BYTES = 60 * 1024 * 1024; // 60 MB
-    if (pdfBytes.length > MAX_PDF_BYTES) {
+    // RA-1331: past 60 MB (MAX_REPORT_PDF_BYTES) the PDF is refused; the
+    // function would likely run out of memory under concurrent generation.
+    if (!rendered.ok) {
       console.warn(
-        `[reports/pdf] PDF too large (${Math.round(pdfBytes.length / 1024 / 1024)} MB) for report ${id}`,
+        `[reports/pdf] PDF too large (${Math.round(rendered.sizeBytes / 1024 / 1024)} MB) for report ${id}`,
       );
       return apiError(request, {
         code: "VALIDATION",
@@ -399,8 +115,9 @@ export async function GET(
         status: 413,
       });
     }
+    const pdfBytes = rendered.bytes;
 
-    const filename = `RestoreAssist-${report.reportNumber ?? id}.pdf`.replace(
+    const filename = `RestoreAssist-${rendered.reportNumber ?? id}.pdf`.replace(
       /[^a-zA-Z0-9.\-_]/g,
       "-",
     );

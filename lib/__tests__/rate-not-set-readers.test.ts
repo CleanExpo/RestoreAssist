@@ -221,6 +221,9 @@ export const RATE_READERS = [
   // all behind the one reader.
   "app/api/reports/[id]/route.ts",
   "app/api/reports/[id]/pdf/route.ts",
+  // RA-8773: the PDF route's rendering (and its read of the stored selection)
+  // moved here; the route and the bulk ZIP route both call it.
+  "lib/reports/render-report-pdf.ts",
   "app/api/reports/[id]/generate-forensic-pdf/route.ts",
   "app/api/reports/initial-entry/route.ts",
   "app/portal/insurer/[token]/page.tsx",
