@@ -10,6 +10,11 @@
  *
  * It only reports. It never runs a cron job and never changes the schedule.
  *
+ * A send that returns no message id is retried at the next check, even though
+ * the provider may have accepted it (a timeout, or a server error after
+ * acceptance). One outage can then produce a second email. That is deliberate:
+ * a repeated alarm costs less than a missed one.
+ *
  * What it cannot see: the app itself being down (smoke-prod.yml watches that
  * from outside), the email provider refusing mail, and a job fired by hand,
  * which counts as a run.
