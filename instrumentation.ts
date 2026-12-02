@@ -11,11 +11,20 @@
  * See docs/compliance/OBSERVABILITY-SETUP.md for the full stack.
  */
 import type { Instrumentation } from "next";
+import { isNodeRuntime } from "@/lib/env";
 import { reportError } from "@/lib/observability";
 
 export async function register() {
-  // No-op today — reserved for future Node-runtime-only setup. The export's
-  // presence is what turns on Vercel's Node instrumentation.
+  if (!isNodeRuntime()) return;
+  // RA-8843: the live web service watches that the scheduler outside it is
+  // still calling in. A watch that cannot start must not stop the server.
+  try {
+    const { startSchedulerWatch } =
+      await import("@/lib/cron/scheduler-deadman");
+    startSchedulerWatch();
+  } catch (error) {
+    reportError(error, { stage: "scheduler-watch-start" });
+  }
 }
 
 export const onRequestError: Instrumentation.onRequestError = async (
