@@ -3,6 +3,15 @@ import { NextRequest } from "next/server";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/billing/invoice-number", () => ({
+  resolveBillingSeriesKey: vi.fn().mockResolvedValue("u_1"),
+  allocateInvoiceNumber: vi.fn().mockResolvedValue({
+    invoiceNumber: "INV-0001",
+    seriesKey: "u_1",
+    sequenceValue: 1,
+  }),
+}));
+
 vi.mock("@/lib/gst/resolve-user-gst", () => ({
   resolveUserGstTreatment: vi.fn().mockResolvedValue({
     country: "AU",
@@ -15,18 +24,14 @@ vi.mock("@/lib/gst/resolve-user-gst", () => ({
 // through to the handler — the real implementation is fine here.
 
 const {
-  txSequenceUpsert,
   txInvoiceCreate,
   txAuditCreate,
   invoiceFindFirst,
-  sequenceUpsert,
   $transaction,
 } = vi.hoisted(() => ({
-  txSequenceUpsert: vi.fn(),
   txInvoiceCreate: vi.fn(),
   txAuditCreate: vi.fn(),
   invoiceFindFirst: vi.fn(),
-  sequenceUpsert: vi.fn(),
   $transaction: vi.fn(),
 }));
 
@@ -35,7 +40,6 @@ vi.mock("@/lib/prisma", () => ({
     // The money gate re-reads the caller's role; the caller is an owner.
     user: { findUnique: vi.fn().mockResolvedValue({ id: "u_1", role: "ADMIN" }) },
     invoice: { findFirst: invoiceFindFirst },
-    invoiceSequence: { upsert: sequenceUpsert },
     $transaction,
   },
 }));
@@ -52,11 +56,9 @@ const p = prisma as unknown as {
 beforeEach(() => {
   vi.clearAllMocks();
   mockSession.mockResolvedValue({ user: { id: "u_1" } });
-  txSequenceUpsert.mockResolvedValue({ prefix: "RA", lastNumber: 1 });
   txAuditCreate.mockResolvedValue({});
   $transaction.mockImplementation(async (cb: any) =>
     cb({
-      invoiceSequence: { upsert: txSequenceUpsert },
       invoice: { create: txInvoiceCreate },
       invoiceAuditLog: { create: txAuditCreate },
     }),

@@ -19,6 +19,15 @@ vi.mock("@/lib/gst/resolve-user-gst", () => ({
     qboTaxRateName: "GST",
   }),
 }));
+vi.mock("@/lib/billing/invoice-number", () => ({
+  resolveBillingSeriesKey: vi.fn().mockResolvedValue("u_1"),
+  allocateInvoiceNumber: vi.fn().mockResolvedValue({
+    invoiceNumber: "INV-0001",
+    seriesKey: "u_1",
+    sequenceValue: 1,
+  }),
+}));
+
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: (_req: unknown, _uid: string, fn: () => Promise<unknown>) =>
     fn(),
@@ -45,7 +54,6 @@ const {
   txInvoiceFindFirst,
   txInvoiceCreate,
   txEstimateUpdateMany,
-  txSequenceUpsert,
   txAuditCreate,
   txInspectionAuditCreate,
   txInspectionUpdateMany,
@@ -65,7 +73,6 @@ const {
   txInvoiceFindFirst: vi.fn(),
   txInvoiceCreate: vi.fn(),
   txEstimateUpdateMany: vi.fn(),
-  txSequenceUpsert: vi.fn(),
   txAuditCreate: vi.fn(),
   txInspectionAuditCreate: vi.fn(),
   txInspectionUpdateMany: vi.fn(),
@@ -111,7 +118,6 @@ vi.mock("@/lib/prisma", () => ({
     estimateVersion: { findUnique: vi.fn().mockResolvedValue(null) },
     invoice: { findFirst: invoiceFindFirst, findUnique: invoiceFindUnique },
     client: { findFirst: clientFindFirst },
-    invoiceSequence: { upsert: vi.fn() },
     $transaction,
   },
 }));
@@ -132,7 +138,6 @@ beforeEach(() => {
   resolveCanonicalClient.mockResolvedValue(null);
   txInvoiceFindFirst.mockResolvedValue(null);
   txEstimateUpdateMany.mockResolvedValue({ count: 1 });
-  txSequenceUpsert.mockResolvedValue({ prefix: "RA", lastNumber: 1 });
   txAuditCreate.mockResolvedValue({});
   txInspectionAuditCreate.mockResolvedValue({});
   txInspectionUpdateMany.mockResolvedValue({ count: 1 });
@@ -145,7 +150,6 @@ beforeEach(() => {
   canTransition.mockReturnValue({ ok: true, softGaps: [] });
   $transaction.mockImplementation(async (cb: any) =>
     cb({
-      invoiceSequence: { upsert: txSequenceUpsert },
       // RA-8273: the row lock returns the locked status row.
       $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
       invoiceLineItem: { deleteMany: vi.fn() },
@@ -237,7 +241,7 @@ describe("inspection generate-invoice source link", () => {
     });
     txInvoiceCreate.mockResolvedValue({
       id: "inv_1",
-      invoiceNumber: "RA-2026-0001",
+      invoiceNumber: "INV-0001",
       totalIncGST: 11000,
       lineItems: [{ id: "li1" }],
     });
@@ -332,7 +336,7 @@ describe("inspection generate-invoice source link", () => {
     });
     txInvoiceCreate.mockImplementation(async ({ data }: any) => ({
       id: "inv_1",
-      invoiceNumber: "RA-2026-0001",
+      invoiceNumber: "INV-0001",
       totalIncGST: data.totalIncGST,
       lineItems: [{ id: "li1" }],
     }));
@@ -461,7 +465,7 @@ describe("inspection generate-invoice source link", () => {
     });
     invoiceFindFirst.mockResolvedValue({
       id: "inv_existing",
-      invoiceNumber: "RA-2026-0042",
+      invoiceNumber: "INV-0042",
       totalIncGST: 16_000,
       lineItems: [{ id: "invoice_line_existing" }],
     });
@@ -474,7 +478,7 @@ describe("inspection generate-invoice source link", () => {
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual({
       invoiceId: "inv_existing",
-      invoiceNumber: "RA-2026-0042",
+      invoiceNumber: "INV-0042",
       totalIncGST: 16_000,
       lineItemCount: 1,
       reused: true,
@@ -556,7 +560,7 @@ describe("inspection generate-invoice source link", () => {
     });
     txInvoiceCreate.mockImplementation(async ({ data }: any) => ({
       id: "inv_1",
-      invoiceNumber: "RA-2026-0001",
+      invoiceNumber: "INV-0001",
       totalIncGST: data.totalIncGST,
       lineItems: [{ id: "li1" }, { id: "li2" }],
     }));
@@ -639,7 +643,7 @@ describe("inspection generate-invoice source link", () => {
     });
     txInvoiceCreate.mockImplementation(async ({ data }: any) => ({
       id: "inv_rounded",
-      invoiceNumber: "RA-2026-0001",
+      invoiceNumber: "INV-0001",
       totalIncGST: data.totalIncGST,
       lineItems: [{ id: "li1" }],
     }));
@@ -715,7 +719,7 @@ describe("inspection generate-invoice source link", () => {
     });
     txInvoiceCreate.mockImplementation(async ({ data }: any) => ({
       id: "inv_float",
-      invoiceNumber: "RA-2026-0001",
+      invoiceNumber: "INV-0001",
       totalIncGST: data.totalIncGST,
       lineItems: [{ id: "li1" }],
     }));
@@ -791,7 +795,7 @@ describe("inspection generate-invoice source link", () => {
     });
     txInvoiceCreate.mockImplementation(async ({ data }: any) => ({
       id: "inv_line",
-      invoiceNumber: "RA-2026-0001",
+      invoiceNumber: "INV-0001",
       totalIncGST: data.totalIncGST,
       lineItems: [{ id: "li1" }],
     }));

@@ -4,7 +4,14 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { assertFinancialWriter } from "@/lib/auth/assert-tenancy";
+import {
+  assertFinancialWriter,
+  resolveInvoiceReach,
+} from "@/lib/auth/assert-tenancy";
+import {
+  allocateCreditNoteNumber,
+  resolveBillingSeriesKey,
+} from "@/lib/billing/invoice-number";
 import {
   getGstTreatmentForCurrency,
   resolveLineGstRatePercent,
@@ -32,8 +39,17 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    const reach = await resolveInvoiceReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: reach.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
+
     const creditNotes = await prisma.creditNote.findMany({
-      where: { userId: session.user.id },
+      where: { invoice: reach.data },
       include: {
         invoice: {
           select: { invoiceNumber: true, customerName: true },
@@ -126,10 +142,18 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Verify the invoice belongs to this user
+      const reach = await resolveInvoiceReach(session);
+      if (!reach.ok) {
+        return apiError(request, {
+          code: reach.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+          message: reach.reason,
+          status: reach.status,
+        });
+      }
+
       const invoice = await prisma.invoice.findFirst({
-        where: { id: invoiceId, userId },
-        select: { id: true, currency: true },
+        where: { AND: [{ id: invoiceId }, reach.data] },
+        select: { id: true, currency: true, seriesKey: true },
       });
 
       if (!invoice) {
@@ -140,13 +164,6 @@ export async function POST(request: NextRequest) {
         });
       }
       const gstTreatment = getGstTreatmentForCurrency(invoice.currency);
-
-      // Generate credit note number
-      const count = await prisma.creditNote.count({
-        where: { userId },
-      });
-      const year = new Date().getFullYear();
-      const creditNoteNumber = `CN-${year}-${String(count + 1).padStart(4, "0")}`;
 
       // Calculate totals from line items
       const items: Array<{
@@ -185,50 +202,60 @@ export async function POST(request: NextRequest) {
       const gstAmount = lines.reduce((sum, l) => sum + l.gstAmount, 0);
       const totalIncGST = subtotalExGST + gstAmount;
 
-      const creditNote = await prisma.creditNote.create({
-        data: {
-          creditNoteNumber,
-          invoiceId,
-          userId,
-          reason,
-          reasonNotes: reasonNotes || null,
-          creditDate: creditDate ? new Date(creditDate) : new Date(),
-          subtotalExGST,
-          gstAmount,
-          totalIncGST,
-          refundMethod: refundMethod || null,
-          refundReference: refundReference || null,
-          status: "DRAFT",
-          lineItems: {
-            create: lines.map((l, idx) => ({
-              description: l.item.description,
-              quantity: l.item.quantity,
-              unitPrice: l.unitPrice,
-              gstRate: l.gstRate,
-              subtotal: l.subtotal,
-              gstAmount: l.gstAmount,
-              total: l.total,
-              sortOrder: idx,
-            })),
-          },
-        },
-        include: {
-          lineItems: {
-            select: {
-              id: true,
-              description: true,
-              quantity: true,
-              unitPrice: true,
-              subtotal: true,
-              gstRate: true,
-              gstAmount: true,
-              total: true,
-              sortOrder: true,
-              creditNoteId: true,
-              createdAt: true,
+      const creditNote = await prisma.$transaction(async (tx) => {
+        const seriesKey =
+          invoice.seriesKey ?? (await resolveBillingSeriesKey(tx, userId));
+        const { creditNoteNumber } = await allocateCreditNoteNumber(
+          tx,
+          seriesKey,
+        );
+
+        return tx.creditNote.create({
+          data: {
+            creditNoteNumber,
+            seriesKey,
+            invoiceId,
+            userId,
+            reason,
+            reasonNotes: reasonNotes || null,
+            creditDate: creditDate ? new Date(creditDate) : new Date(),
+            subtotalExGST,
+            gstAmount,
+            totalIncGST,
+            refundMethod: refundMethod || null,
+            refundReference: refundReference || null,
+            status: "DRAFT",
+            lineItems: {
+              create: lines.map((l, idx) => ({
+                description: l.item.description,
+                quantity: l.item.quantity,
+                unitPrice: l.unitPrice,
+                gstRate: l.gstRate,
+                subtotal: l.subtotal,
+                gstAmount: l.gstAmount,
+                total: l.total,
+                sortOrder: idx,
+              })),
             },
           },
-        },
+          include: {
+            lineItems: {
+              select: {
+                id: true,
+                description: true,
+                quantity: true,
+                unitPrice: true,
+                subtotal: true,
+                gstRate: true,
+                gstAmount: true,
+                total: true,
+                sortOrder: true,
+                creditNoteId: true,
+                createdAt: true,
+              },
+            },
+          },
+        });
       });
 
       return NextResponse.json({ creditNote }, { status: 201 });

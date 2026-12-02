@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
   txEstimateUpdateMany: vi.fn(),
   txInspectionUpdateMany: vi.fn(),
   txInspectionFindFirst: vi.fn(),
-  txSequenceUpsert: vi.fn(),
   txInvoiceAuditCreate: vi.fn(),
   txAuditCreate: vi.fn(),
   txClaimProgressUpdateMany: vi.fn(),
@@ -50,6 +49,15 @@ vi.mock("@prisma/client", () => ({
     INVOICE_ISSUED: "INVOICE_ISSUED",
   },
 }));
+vi.mock("@/lib/billing/invoice-number", () => ({
+  resolveBillingSeriesKey: vi.fn().mockResolvedValue("u1"),
+  allocateInvoiceNumber: vi.fn().mockResolvedValue({
+    invoiceNumber: "INV-0001",
+    seriesKey: "u1",
+    sequenceValue: 1,
+  }),
+}));
+
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: (
     _request: NextRequest,
@@ -81,7 +89,6 @@ vi.mock("@/lib/prisma", () => ({
     estimate: { findFirst: mocks.estimateFindFirst },
     // No frozen approval snapshot: the route falls back to the live lines.
     estimateVersion: { findUnique: vi.fn().mockResolvedValue(null) },
-    invoiceSequence: { upsert: vi.fn() },
     $transaction: mocks.transaction,
   },
 }));
@@ -107,7 +114,6 @@ describe("inspection invoice lifecycle", () => {
     mocks.txInvoiceFindFirst.mockResolvedValue(null);
     mocks.txEstimateUpdateMany.mockResolvedValue({ count: 1 });
     mocks.txInspectionUpdateMany.mockResolvedValue({ count: 1 });
-    mocks.txSequenceUpsert.mockResolvedValue({ prefix: "RA", lastNumber: 1 });
     mocks.txInvoiceAuditCreate.mockResolvedValue({});
     mocks.txAuditCreate.mockResolvedValue({});
     mocks.txClaimProgressUpdateMany.mockResolvedValue({ count: 1 });
@@ -128,7 +134,6 @@ describe("inspection invoice lifecycle", () => {
             updateMany: mocks.txInspectionUpdateMany,
             findFirst: mocks.txInspectionFindFirst,
           },
-          invoiceSequence: { upsert: mocks.txSequenceUpsert },
           invoiceAuditLog: { create: mocks.txInvoiceAuditCreate },
           auditLog: { create: mocks.txAuditCreate },
           claimProgress: {
@@ -186,7 +191,7 @@ describe("inspection invoice lifecycle", () => {
     });
     mocks.txInvoiceCreate.mockResolvedValue({
       id: "inv1",
-      invoiceNumber: "RA-2026-0001",
+      invoiceNumber: "INV-0001",
       totalIncGST: 11_000,
       lineItems: [{ id: "li1" }],
     });
@@ -315,7 +320,7 @@ describe("inspection invoice lifecycle", () => {
     });
     mocks.invoiceFindFirst.mockResolvedValue({
       id: "inv-existing",
-      invoiceNumber: "RA-2026-0042",
+      invoiceNumber: "INV-0042",
       totalIncGST: 11_000,
       lineItems: [{ id: "li1" }],
     });
@@ -336,7 +341,7 @@ describe("inspection invoice lifecycle", () => {
   it("heals a signed SUBMITTED inspection when its invoice already exists", async () => {
     mocks.invoiceFindFirst.mockResolvedValue({
       id: "inv-existing",
-      invoiceNumber: "RA-2026-0042",
+      invoiceNumber: "INV-0042",
       totalIncGST: 11_000,
       lineItems: [{ id: "li1" }],
     });

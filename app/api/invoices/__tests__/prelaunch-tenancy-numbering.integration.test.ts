@@ -39,7 +39,6 @@ import { GET, PUT } from "../[id]/route";
 import { POST as POST_RECURRING } from "../recurring/route";
 
 const S = `prelaunch-inv-${Date.now().toString(36)}`;
-const YEAR = new Date().getFullYear();
 const ids = { a: "", b: "", bClient: "", bReport: "", bEstimate: "", aClient: "" };
 
 const LOCK_WAIT_POLL_MS = 25;
@@ -138,6 +137,9 @@ describe.skipIf(!process.env.DATABASE_URL)(
       const users = [ids.a, ids.b].filter(Boolean);
       await prisma.recurringInvoice.deleteMany({ where: { userId: { in: users } } });
       await prisma.invoice.deleteMany({ where: { userId: { in: users } } });
+      await prisma.billingSeriesSequence.deleteMany({
+        where: { seriesKey: { in: users } },
+      });
       await prisma.invoiceSequence.deleteMany({ where: { userId: { in: users } } });
       await prisma.estimate.deleteMany({ where: { userId: { in: users } } });
       await prisma.report.deleteMany({ where: { userId: { in: users } } });
@@ -215,10 +217,10 @@ describe.skipIf(!process.env.DATABASE_URL)(
         (await first.json()).invoice.invoiceNumber,
         (await second.json()).invoice.invoiceNumber,
       ];
-      expect(numbers).toEqual([`RA-${YEAR}-0001`, `RA-${YEAR}-0002`]);
-      // Business A already holds RA-{year}-0001 from the test above.
+      expect(numbers).toEqual(["INV-0001", "INV-0002"]);
+      // Business A already holds INV-0001 from the client-link test above.
       const shared = await prisma.invoice.count({
-        where: { invoiceNumber: `RA-${YEAR}-0001`, userId: { in: [ids.a, ids.b] } },
+        where: { invoiceNumber: "INV-0001", userId: { in: [ids.a, ids.b] } },
       });
       expect(shared).toBe(2);
     });

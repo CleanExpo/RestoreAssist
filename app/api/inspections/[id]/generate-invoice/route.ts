@@ -17,6 +17,10 @@ import { mirrorClaimProgressLifecycleState } from "@/lib/claim-progress/mirror-l
 import { resolveCanonicalClientForInspection } from "@/lib/canonical/resolve-job-client";
 import { loadActorProgressRole } from "@/lib/progress/actor-role";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  allocateInvoiceNumber,
+  resolveBillingSeriesKey,
+} from "@/lib/billing/invoice-number";
 
 const toCents = (amount: number | null) => dollarsToCents(amount ?? 0);
 
@@ -622,9 +626,6 @@ export async function POST(
       const adjustmentAmount = totalIncGST - calculatedTotalIncGST;
       const notes = `Generated from approved estimate ${estimate.id} (version ${estimate.version}) for inspection ${inspection.inspectionNumber}`;
 
-      // Use the invoice sequence to generate a number, within a transaction
-      const year = new Date().getFullYear();
-
       const runCreate = async () =>
         prisma.$transaction(async (tx) => {
           // Re-check inside the transaction so different idempotency keys or
@@ -690,21 +691,13 @@ export async function POST(
             billingActor,
           );
 
-          const sequence = await tx.invoiceSequence.upsert({
-            where: { userId_year: { userId: userId, year } },
-            update: { lastNumber: { increment: 1 } },
-            create: {
-              userId: userId,
-              year,
-              prefix: "RA",
-              lastNumber: 1,
-            },
-          });
-          const invoiceNumber = `${sequence.prefix}-${year}-${String(sequence.lastNumber).padStart(4, "0")}`;
+          const seriesKey = await resolveBillingSeriesKey(tx, userId);
+          const { invoiceNumber } = await allocateInvoiceNumber(tx, seriesKey);
 
           const invoice = await tx.invoice.create({
             data: {
               invoiceNumber,
+              seriesKey,
               status: "DRAFT",
               userId,
               reportId: report.id,
@@ -776,43 +769,7 @@ export async function POST(
           return { kind: "created" as const, invoice, billingResult };
         });
 
-      let result;
-      try {
-        result = await runCreate();
-      } catch (firstError: any) {
-        if (firstError?.code === "P2002") {
-          // Sequence conflict — sync and retry
-          const prefix = "RA";
-          const latestInvoice = await prisma.invoice.findFirst({
-            where: {
-              userId: userId,
-              invoiceNumber: { startsWith: `${prefix}-${year}-` },
-            },
-            select: { invoiceNumber: true },
-            orderBy: { invoiceNumber: "desc" },
-          });
-          const latestNumber = latestInvoice
-            ? parseInt(
-                latestInvoice.invoiceNumber.replace(`${prefix}-${year}-`, ""),
-                10,
-              )
-            : 0;
-          const maxNum = Number.isNaN(latestNumber) ? 0 : latestNumber;
-          await prisma.invoiceSequence.upsert({
-            where: { userId_year: { userId: userId, year } },
-            update: { lastNumber: maxNum },
-            create: {
-              userId: userId,
-              year,
-              prefix: "RA",
-              lastNumber: maxNum,
-            },
-          });
-          result = await runCreate();
-        } else {
-          throw firstError;
-        }
-      }
+      const result = await runCreate();
 
       if (result.kind === "estimate-unavailable") {
         return apiError(request, {
