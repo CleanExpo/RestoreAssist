@@ -453,43 +453,82 @@ jobs:
       #
       # RA-8830 (2026-12-02): the audit failed every open PR three times in two
       # days, each time from an advisory published after main last passed and
-      # unrelated to the PR's diff. On a pull request this step now compares the
-      # PR's prod advisories with the base branch's own lockfile and fails only
-      # on advisories the PR newly adds. Advisories already on the base print as
-      # a labelled warning (log and job summary) and are tracked by the daily
-      # full audit, dependency-audit-main.yml. Everything that is not a pull
-      # request (main, the daily schedule, manual runs) keeps the hard fail on
-      # the whole prod closure. Exit 2 means the audit could not run (no
-      # baseline, endpoint down): that fails the step too, never a pass.
+      # unrelated to the PR's diff. A proposed change is now compared with the
+      # lockfile it started from and fails only on advisories it newly adds.
+      # Advisories already there print as a labelled warning (log and job
+      # summary) and are tracked by the daily full audit,
+      # dependency-audit-main.yml.
+      #
+      # The full audit is the default. Only two cases are compared with a
+      # baseline: a pull request, and a hand-started run on a feature branch
+      # that has commits of its own (the release gate starts one before a pull
+      # request can open; without this, any advisory on main blocked every new
+      # pull request). main, sandbox, tags, the daily schedule, push, and a
+      # branch pointing at a commit already on main keep the hard fail on the
+      # whole prod closure. Exit 2 means the audit could not run (no baseline,
+      # endpoint down): that fails the step too, never a pass.
       - name: Audit dependencies
         env:
           AUDIT_EVENT: ${{ github.event_name }}
+          AUDIT_REF: ${{ github.ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          if [ "$AUDIT_EVENT" != "pull_request" ]; then
+          feature_branch=no
+          if [ "$AUDIT_EVENT" = "workflow_dispatch" ]; then
+            case "$AUDIT_REF" in
+              refs/heads/main | refs/heads/sandbox) ;;
+              refs/heads/?*) feature_branch=yes ;;
+            esac
+          fi
+
+          if [ "$AUDIT_EVENT" = "pull_request" ]; then
+            # On GitHub the checkout is the PR merged into the base branch, and
+            # that merge commit's first parent is the base tip. It is recognised
+            # by its second parent being the PR head: a branch's own merge
+            # commit (main merged into it) also has two parents, and its first
+            # parent is the branch itself. The shallow checkout hides parents
+            # from rev-parse, so read them from the commit object. Anything else
+            # (the release gate's local CI mirror checks out the branch) uses
+            # the PR base sha. With neither, fail closed. (No mapfile: the local
+            # mirror runs bash 3.2.)
+            parents="$(git cat-file -p HEAD | sed -n 's/^parent //p')"
+            parent_count="$(printf '%s\n' "$parents" | grep -c . || true)"
+            second_parent="$(printf '%s\n' "$parents" | sed -n 2p)"
+            if [ "$parent_count" -eq 2 ] && [ -n "$PR_HEAD_SHA" ] && [ "$second_parent" = "$PR_HEAD_SHA" ]; then
+              BASE_SHA="$(printf '%s\n' "$parents" | sed -n 1p)"
+            elif [ -n "$PR_BASE_SHA" ]; then
+              BASE_SHA="$PR_BASE_SHA"
+            else
+              echo "::error::Audit baseline: HEAD is not the pull request's merge commit and no PR base sha was given, so the base branch cannot be identified. Failing closed."
+              exit 1
+            fi
+            git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          elif [ "$feature_branch" = "yes" ]; then
+            # The baseline is where the branch left main. The checkout is one
+            # commit deep, so fetch the history (commits and trees only) of both.
+            head_sha="$(git rev-parse HEAD)"
+            history=""
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              history="--unshallow"
+            fi
+            git fetch --no-tags --filter=blob:none $history origin "+refs/heads/main:refs/remotes/origin/main" "$head_sha"
+            if ! BASE_SHA="$(git merge-base HEAD refs/remotes/origin/main)"; then
+              echo "::error::Audit baseline: no merge base between this branch and main. Failing closed."
+              exit 1
+            fi
+            if [ "$BASE_SHA" = "$head_sha" ]; then
+              echo "Audit: this commit is already on main, so it gets the full audit."
+              npm run audit:prod
+              exit 0
+            fi
+          else
             npm run audit:prod
             exit 0
           fi
-          # On GitHub the checkout is the PR merged into the base branch, and the
-          # first parent of that merge commit (HEAD^1) is the base tip the PR will
-          # merge onto. The checkout is shallow, which hides parents from
-          # rev-parse, so read them from the commit object itself. The release
-          # gate's local CI mirror checks out the branch itself (one parent) and
-          # supplies the merge-base as the PR base sha, which is used instead.
-          # With neither, the base cannot be identified: fail closed.
-          # (No mapfile: the local mirror runs bash 3.2.)
-          parents="$(git cat-file -p HEAD | sed -n 's/^parent //p')"
-          parent_count="$(printf '%s\n' "$parents" | grep -c . || true)"
-          if [ "$parent_count" -eq 2 ]; then
-            BASE_SHA="$(printf '%s\n' "$parents" | sed -n 1p)"
-          elif [ -n "$PR_BASE_SHA" ]; then
-            BASE_SHA="$PR_BASE_SHA"
-          else
-            echo "::error::Audit baseline: HEAD is not a two-parent merge commit and no PR base sha was given, so the base branch cannot be identified. Failing closed."
-            exit 1
-          fi
-          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+
+          echo "Audit: comparing with the baseline lockfile of $BASE_SHA."
           git show "${BASE_SHA}:package-lock.json" > "$RUNNER_TEMP/base-package-lock.json"
           npm run audit:prod -- --mode=pr --base-lockfile="$RUNNER_TEMP/base-package-lock.json"
 
