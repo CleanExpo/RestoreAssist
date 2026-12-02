@@ -523,6 +523,58 @@ describe.each([
   });
 });
 
+describe("RA-8847 the price block of the link PDF is readable", () => {
+  /** The page content streams of a pdf-lib document, as text. */
+  async function content(): Promise<string> {
+    const { GET } = await import("@/app/api/reports/[id]/pdf/route");
+    const res = await GET(
+      new NextRequest(`http://localhost/api/reports/rep_1/pdf?token=${token}`),
+      { params: Promise.resolve({ id: "rep_1" }) },
+    );
+    const buf = Buffer.from(await res.arrayBuffer());
+    const out: string[] = [];
+    let idx = buf.indexOf("stream");
+    while (idx !== -1) {
+      let start = idx + "stream".length;
+      if (buf[start] === 0x0d) start++;
+      if (buf[start] === 0x0a) start++;
+      const end = buf.indexOf("endstream", start);
+      if (end === -1) break;
+      try {
+        out.push(inflateSync(buf.subarray(start, end)).toString("latin1"));
+      } catch {
+        /* not a Flate stream */
+      }
+      idx = buf.indexOf("stream", end + "endstream".length);
+    }
+    return out.join("\n");
+  }
+
+  it("rules no line through the estimated total", async () => {
+    const pdfContent = await content();
+    const label = Buffer.from("Estimated Total:", "latin1")
+      .toString("hex")
+      .toUpperCase();
+    const before = pdfContent.slice(0, pdfContent.indexOf(`<${label}> Tj`));
+    const textY = Number(
+      [...before.matchAll(/1 0 0 1 [\d.]+ ([\d.]+) Tm/g)].at(-1)?.[1],
+    );
+    const lineY = Number(
+      [...before.matchAll(/[\d.]+ ([\d.]+) m\s+[\d.]+ \1 l/g)].at(-1)?.[1],
+    );
+    expect(textY).toBeGreaterThan(0);
+    expect(lineY).toBeGreaterThan(0);
+    // The label is 9 pt: the rule above it must clear the whole line of text.
+    expect(lineY - textY).toBeGreaterThanOrEqual(9);
+  });
+
+  it("separates a quantity from its work line", async () => {
+    const { text } = await pdf(`?token=${token}`);
+    expect(text).toContain("Remove wet carpet, 12 m2");
+    expect(text).toContain("Carpet removal, 12 m2: $1,234.50");
+  });
+});
+
 describe("RA-8847 a link for another report", () => {
   it("control: is refused", async () => {
     expect((await pdf("?token=stored-other")).status).toBe(401);

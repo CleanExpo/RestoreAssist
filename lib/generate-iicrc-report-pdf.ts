@@ -1005,8 +1005,9 @@ export async function generateIICRCReportPDF(
     w.ensureSpace(40);
     w.sectionHeader("SECTION 8 — WORK TO BE DONE AND PRICE");
     w.gap(4);
+    // A comma: the PDF fonts' text clean-up drops a dash used as a separator.
     const amount = (q: number | null, unit: string | null) =>
-      q == null ? "" : ` — ${q} ${unit ?? ""}`.trimEnd();
+      q == null ? "" : `, ${q} ${unit ?? ""}`.trimEnd();
     for (const item of work.items) {
       w.text(`- ${item.description}${amount(item.quantity, item.unit)}`, {
         size: 9,
@@ -1026,6 +1027,7 @@ export async function generateIICRCReportPDF(
     }
     w.gap(6);
     w.rule(C_CYAN);
+    w.gap(6); // a rule leaves too little room for the line of text under it
     w.kv(
       "Estimated Total:",
       work.totalCost == null ? "To be confirmed" : fmtCurrency(work.totalCost),
