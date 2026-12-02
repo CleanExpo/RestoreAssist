@@ -141,9 +141,18 @@ interface Outcome {
   head: string;
 }
 
+interface StepEnv {
+  event: string;
+  ref: string;
+  prBase?: string;
+  prHead?: string;
+  /** What the stub `npm` exits with: the audit's verdict. */
+  npmExit?: number;
+}
+
 function runStep(
   branch: string,
-  env: { event: string; ref: string; prBase?: string; prHead?: string },
+  env: StepEnv,
   beforeRun?: (work: string) => void,
 ): Outcome {
   const dir = mkdtempSync(path.join(root, "run-"));
@@ -168,6 +177,7 @@ function runStep(
       "#!/bin/sh",
       'echo "$*" > "$RUNNER_TEMP/npm-args"',
       'for a in "$@"; do case "$a" in --base-lockfile=*) cp "${a#--base-lockfile=}" "$RUNNER_TEMP/seen-base";; esac; done',
+      `exit ${env.npmExit ?? 0}`,
     ].join("\n"),
   );
   chmodSync(path.join(bin, "npm"), 0o755);
@@ -366,5 +376,52 @@ describe("a pull request", () => {
 
   it("fails closed with no way to identify the base", () => {
     expectFailClosed(pull("claude/adds"));
+  });
+});
+
+// Findings (1) and "could not check" (2) must reach the step on every path.
+describe("the audit's exit code is the step's exit code", () => {
+  const paths: Array<[string, string, () => StepEnv]> = [
+    [
+      "push",
+      "claude/adds",
+      () => ({ event: "push", ref: "refs/heads/codex/field-runtime-policy" }),
+    ],
+    [
+      "a hand-started run on main",
+      "main",
+      () => ({ event: "workflow_dispatch", ref: "refs/heads/main" }),
+    ],
+    [
+      "a branch at a commit already on main",
+      "claude/points-at-main",
+      () => ({
+        event: "workflow_dispatch",
+        ref: "refs/heads/claude/points-at-main",
+      }),
+    ],
+    [
+      "a hand-started run on a feature branch",
+      "claude/adds",
+      () => ({ event: "workflow_dispatch", ref: "refs/heads/claude/adds" }),
+    ],
+    [
+      "a pull request",
+      "synthetic",
+      () => ({
+        event: "pull_request",
+        ref: "refs/pull/0/merge",
+        prBase: sha.tip,
+        prHead: sha.adds,
+      }),
+    ],
+  ];
+
+  describe.each(paths)("%s", (_name, branch, env) => {
+    it.each([1, 2])("exit %i", (code) => {
+      const outcome = runStep(branch, { ...env(), npmExit: code });
+      expect(outcome.npmArgs, outcome.log).toContain("run audit:prod");
+      expect(outcome.status, outcome.log).toBe(code);
+    });
   });
 });
