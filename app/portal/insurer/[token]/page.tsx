@@ -2,6 +2,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
 import { formatMoney } from "@/lib/locale/format";
+import { moistureReadingText } from "@/lib/moisture/units";
 import {
   clientReportPagePhotos,
   loadClientReportView,
@@ -247,7 +248,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
                     {[
                       "Location",
                       "Material",
-                      "Reading (%)",
+                      "Reading",
                       "Status",
                       "Date",
                     ].map((h) => (
@@ -279,12 +280,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
                           {r.material ?? "—"}
                         </td>
                         <td className="px-3 py-1.5 text-slate-700">
-                          {/* RA-8508: only moisture content is a percentage. */}
-                          {r.moistureLevel === null
-                            ? "—"
-                            : !r.unit || ["%", "PERCENT_MC"].includes(r.unit)
-                              ? `${r.moistureLevel}%`
-                              : `${r.moistureLevel} ${r.unit}`}
+                          {moistureReadingText(r.moistureLevel, r.unit)}
                         </td>
                         <td className={`px-3 py-1.5 ${statusColor}`}>
                           {r.status}

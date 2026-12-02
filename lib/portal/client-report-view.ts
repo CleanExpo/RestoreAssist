@@ -291,12 +291,12 @@ function str(...values: unknown[]): string | null {
   return null;
 }
 
+/** A number, or text that reads as one. Nothing else is converted. */
 function num(...values: unknown[]): number | null {
   for (const v of values) {
-    if (v === null || v === undefined || v === "" || typeof v === "boolean") {
+    if (typeof v !== "number" && (typeof v !== "string" || v.trim() === "")) {
       continue;
     }
-    // A Prisma Decimal arrives as an object with a numeric string form.
     const n = Number(v);
     if (Number.isFinite(n)) return n;
   }
@@ -351,6 +351,32 @@ function workItem(row: Rec): ClientWorkItem | null {
 
 const workItems = (rows: Rec[]): ClientWorkItem[] =>
   rows.map(workItem).filter((item): item is ClientWorkItem => item !== null);
+
+/**
+ * The price a link shows. A total is above zero or "To be confirmed", and a
+ * cost line is shown only beside a total that the lines add up to. The
+ * report's recorded total wins, zero included, so an older figure never comes
+ * back; a zero cannot be told from "not priced".
+ */
+function clientPrice(
+  recorded: unknown,
+  structured: Rec,
+): { totalCost: number | null; costEstimates: ClientCostLine[] } {
+  const totalCost = positive(
+    num(recorded) ?? num(rec(structured.summary).totalCost),
+  );
+  if (totalCost === null) return { totalCost, costEstimates: [] };
+  const lines = list(structured.costEstimates).flatMap((c) => {
+    const item = workItem(c);
+    return item ? [{ ...item, total: num(c.total) }] : [];
+  });
+  // A line without a figure makes the sum NaN, which matches no total.
+  const sum = lines.reduce((acc, line) => acc + (line.total ?? NaN), 0);
+  return {
+    totalCost,
+    costEstimates: Math.abs(sum - totalCost) < 0.005 ? lines : [],
+  };
+}
 
 function rooms(scopeAreas: unknown, structured: Rec): ClientRoom[] {
   const stored = list(parseJson(scopeAreas));
@@ -528,20 +554,6 @@ export function toClientReportView(source: unknown): ClientReportView {
           ...list(inspection?.scopeItems),
         ]);
 
-  // The report's own total wins, zero included, so an older figure never comes
-  // back. Lines are shown only when they add up to the total beside them.
-  const chosenTotal =
-    num(r.totalCost) ?? positive(rec(structured.summary).totalCost);
-  const lines = list(structured.costEstimates).flatMap((c) => {
-    const item = workItem(c);
-    return item ? [{ ...item, total: num(c.total) }] : [];
-  });
-  const lineSum = lines.reduce((sum, line) => sum + (line.total ?? NaN), 0);
-  const costEstimates =
-    chosenTotal === null || Math.abs(lineSum - chosenTotal) < 0.005
-      ? lines
-      : [];
-
   const photos = list(inspection?.photos)
     .map(photo)
     .filter((p): p is InspectionPhotoRow => p !== null);
@@ -608,9 +620,7 @@ export function toClientReportView(source: unknown): ClientReportView {
       (num(counts.roomObservations) ?? 0) - roomObservations.length,
     ),
     scopeItems,
-    costEstimates,
-    // A zero cannot be told from "not priced", so it reads "To be confirmed".
-    totalCost: positive(chosenTotal),
+    ...clientPrice(r.totalCost, structured),
     photos,
     photoCount: Math.max(num(counts.photos) ?? 0, photos.length),
     photoBinding:

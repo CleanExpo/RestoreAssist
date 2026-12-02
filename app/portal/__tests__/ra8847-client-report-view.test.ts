@@ -639,6 +639,154 @@ describe("RA-8847 a price that no longer matches is not shown", () => {
   });
 });
 
+describe("RA-8847 a cost line is shown only beside a total it adds up to", () => {
+  const line = (total: unknown) => ({ description: "Carpet removal", total });
+  const BAD = { toString: null, valueOf: null };
+  const recorded = [null, 0, -5, 1234.5, 5000, "abc", BAD];
+  const summaries = [undefined, null, 0, -1, 1234.5, "x", BAD];
+  const lineSets = [
+    [],
+    [line(1234.5)],
+    [line(99)],
+    [line(undefined)],
+    [line(1000), line(234.5)],
+    [line(0)],
+    [line(-5)],
+    [line(1234.5), line(BAD)],
+  ];
+
+  it("holds for every combination of total and lines", async () => {
+    const { toClientReportView } =
+      await import("@/lib/portal/client-report-view");
+    let shown = 0;
+    for (const totalCost of recorded) {
+      for (const summary of summaries) {
+        for (const costEstimates of lineSets) {
+          const view = toClientReportView(
+            reportRow({
+              totalCost,
+              detailedReport: JSON.stringify({
+                type: "restoration_inspection_report",
+                summary: { totalCost: summary },
+                costEstimates,
+              }),
+            }),
+          );
+          const label = JSON.stringify({ totalCost, summary, costEstimates });
+          if (view.totalCost !== null) {
+            expect(view.totalCost, label).toBeGreaterThan(0);
+          }
+          if (view.costEstimates.length === 0) continue;
+          shown++;
+          expect(view.totalCost, label).not.toBeNull();
+          const sum = view.costEstimates.reduce(
+            (s, c) => s + (c.total ?? NaN),
+            0,
+          );
+          expect(sum, label).toBeCloseTo(view.totalCost as number, 2);
+        }
+      }
+    }
+    // Control: lines do reach a client when they add up.
+    expect(shown).toBeGreaterThan(0);
+  });
+
+  it("shows no cost line when the report records no total at all", async () => {
+    const block = JSON.parse(structuredReport());
+    delete block.summary.totalCost;
+    h.report = reportRow({
+      totalCost: null,
+      detailedReport: JSON.stringify(block),
+    });
+    const html = await insurerPage();
+    expect(html).toContain("To be confirmed");
+    expect(html).not.toContain("1,234.50");
+    expect((await pdf(`?token=${token}`)).text).not.toContain("1,234.50");
+  });
+});
+
+describe("RA-8847 a malformed value in a stored report is dropped, not fatal", () => {
+  /** An object that throws if anything turns it into text or a number. */
+  const HOSTILE = { toString: null, valueOf: null };
+  /** Every leaf replaced; the keys, and the structured block's type, are kept. */
+  function poison(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(poison);
+    if (value === null || typeof value !== "object") return HOSTILE;
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [
+        k,
+        k === "type" && v === "restoration_inspection_report" ? v : poison(v),
+      ]),
+    );
+  }
+
+  it("still draws the page, the view page and the PDF", async () => {
+    const base = reportRow();
+    const column = (v: unknown) =>
+      JSON.stringify(poison(JSON.parse(v as string)));
+    h.report = reportRow({
+      detailedReport: column(base.detailedReport),
+      scopeAreas: column(base.scopeAreas),
+      psychrometricReadings: column(base.psychrometricReadings),
+      equipmentSelection: column(base.equipmentSelection),
+      scopeOfWorksData: JSON.stringify(
+        poison({ lineItems: [{ description: "a", quantity: 1, unit: "m2" }] }),
+      ),
+      moistureReadings: JSON.stringify(
+        poison([{ location: "a", value: 1, unit: "%", date: "2026-11-30" }]),
+      ),
+      psychrometricAssessment: JSON.stringify(
+        poison({ readings: [{ temperature: 1 }] }),
+      ),
+    });
+    expect(await insurerPage()).toContain("Remove wet carpet");
+    expect((await viewPage()).markup).toContain("Remove wet carpet");
+    const { status, text } = await pdf(`?token=${token}`);
+    expect(status).toBe(200);
+    expect(text).toContain("Remove wet carpet");
+  });
+});
+
+describe("RA-8847 a reading is printed in its own unit, the same on page and PDF", () => {
+  function withReading(unit: string | null) {
+    const row = reportRow();
+    const inspection = row.inspection as Record<string, unknown>;
+    const [first] = inspection.moistureReadings as Record<string, unknown>[];
+    inspection.moistureReadings = [{ ...first, moistureLevel: 31, unit }];
+    h.report = row;
+  }
+
+  it.each([[null], ["%"], ["PERCENT_MC"], ["WME"]])(
+    "moisture content (%s) is a percentage judged against a goal",
+    async (unit) => {
+      withReading(unit);
+      for (const out of [
+        await insurerPage(),
+        (await pdf(`?token=${token}`)).text,
+      ]) {
+        expect(out).toContain("31%");
+        expect(out).toContain("ABOVE GOAL");
+      }
+    },
+  );
+
+  it.each([["RH"], ["CELSIUS"]])(
+    "a %s reading is neither a percentage of moisture nor judged as one",
+    async (unit) => {
+      withReading(unit);
+      for (const out of [
+        await insurerPage(),
+        (await pdf(`?token=${token}`)).text,
+      ]) {
+        expect(out).toContain(`31 ${unit}`);
+        expect(out).not.toContain("31%");
+        expect(out).not.toMatch(/ABOVE GOAL|WITHIN GOAL|MONITORING/);
+        expect(out).not.toContain("Reading (%)");
+      }
+    },
+  );
+});
+
 describe("RA-8847 the exits of the page behind a link", () => {
   it("shows the expired page when the report is gone", async () => {
     h.report = null;

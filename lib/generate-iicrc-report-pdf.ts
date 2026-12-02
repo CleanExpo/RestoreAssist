@@ -46,6 +46,7 @@ import {
   buildVerificationHandoff,
   verificationHandoffRows,
 } from "@/lib/reports/independent-verification-handoff";
+import { moistureReadingText } from "@/lib/moisture/units";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import {
   hexToRgb,
@@ -694,7 +695,7 @@ export async function generateIICRCReportPDF(
     const mCols = [
       "Location / Room",
       "Material",
-      "Reading (%)",
+      "Reading",
       "Threshold",
       "Status",
       "Date",
@@ -721,7 +722,7 @@ export async function generateIICRCReportPDF(
         [
           r.location ?? r.room ?? r.roomZoneId ?? "—",
           r.material ?? r.materialType ?? "—",
-          val ? `${val}%` : "—",
+          moistureReadingText(val, r.unit),
           rowGoal.goalText,
           status,
           r.date
