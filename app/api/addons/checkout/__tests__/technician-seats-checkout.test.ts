@@ -10,19 +10,31 @@
  * Prisma and the workspace provider are mocked exactly as in the sibling tests.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // RA-8845: checkout now refuses a pack whose feature cannot work. This suite
 // tests the sale mechanics of Floor Plan Underlay for the day a fetched
 // listing plan can be saved, so both flag exports are set to that state
-// together (never one without the other).
-vi.mock("@/lib/sketch/underlay-import-flag", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/lib/sketch/underlay-import-flag")
-  >()),
-  UNDERLAY_URL_SAVE_BUILT: true,
-  isUnderlayUrlImportEnabled: () => true,
-}));
+// together (never one without the other), the gate still reads the legal env
+// switch, and the switch is set on for every test in this file.
+vi.mock("@/lib/sketch/underlay-import-flag", async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import("@/lib/sketch/underlay-import-flag")>();
+  return {
+    ...real,
+    UNDERLAY_URL_SAVE_BUILT: true,
+    isUnderlayUrlImportEnabled: () =>
+      real.parseUnderlayUrlImportEnv(
+        process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT,
+      ),
+  };
+});
+beforeEach(() => {
+  vi.stubEnv("NEXT_PUBLIC_UNDERLAY_URL_IMPORT", "1");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 import { NextRequest } from "next/server";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));

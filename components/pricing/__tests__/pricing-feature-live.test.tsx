@@ -68,8 +68,19 @@ describe("public pricing while a fetched plan cannot be saved (real flag module)
     const { cost } = await renderPricing();
     const row = addonRow(cost, FLOORPLAN_UNDERLAY_ADDON.name);
     expect(row).toHaveTextContent("Not available yet");
-    expect(row).not.toHaveTextContent("$11");
-    expect(row).not.toHaveTextContent(/per month/i);
+    // Any currency amount, not only today's $11, is a price for a pack that
+    // cannot be bought.
+    expect(row.textContent ?? "").not.toMatch(/\$\s*\d/);
+    expect(row.textContent ?? "").not.toMatch(/\bper\s+(month|year|week|seat)\b/i);
+  });
+
+  it("does not tell the buyer the unavailable pack can be switched on", async () => {
+    const { cost } = await renderPricing();
+    const text = cost.textContent ?? "";
+    expect(text).toContain(
+      "A pack marked Not available yet cannot be bought or switched on, and shows no price.",
+    );
+    expect(text).not.toContain("Each is a separate recurring subscription you switch on yourself");
   });
 
   it("still prices a pack whose feature is live", async () => {
@@ -95,15 +106,17 @@ describe("control: once a fetched plan can be saved", () => {
       return {
         ...real,
         UNDERLAY_URL_SAVE_BUILT: true,
-        isUnderlayUrlImportEnabled: (
-          raw: string | undefined = process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT,
-        ) => real.parseUnderlayUrlImportEnv(raw),
+        isUnderlayUrlImportEnabled: () =>
+          real.parseUnderlayUrlImportEnv(
+            process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT,
+          ),
       };
     });
     const { cost, tiers } = await renderPricing();
     const row = addonRow(cost, FLOORPLAN_UNDERLAY_ADDON.name);
     expect(row).toHaveTextContent("$11");
     expect(row).not.toHaveTextContent("Not available yet");
+    expect(cost.textContent ?? "").not.toContain("A pack marked Not available yet");
     expect(tiers.textContent ?? "").toContain(
       `They are ${ALL} optional recurring add-ons`,
     );

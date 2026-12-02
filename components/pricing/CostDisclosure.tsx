@@ -317,10 +317,13 @@ export function CostDisclosure({ className }: CostDisclosureProps) {
                 </h3>
                 <p className="mt-2 text-sm leading-relaxed text-slate-600">
                   None of these is required to run the product, and none is
-                  included in the plan above. Each is a separate recurring
-                  subscription you switch on yourself, and each can be
-                  cancelled on its own. All {ADDON_ROWS.length} are listed
+                  included in the plan above. Each pack on sale is a separate
+                  recurring subscription you switch on yourself, and each can
+                  be cancelled on its own. All {ADDON_ROWS.length} are listed
                   here.
+                  {ADDON_ROWS.some((addon) => !addonFeatureLive(addon.sku))
+                    ? " A pack marked Not available yet cannot be bought or switched on, and shows no price."
+                    : null}
                 </p>
               </div>
             </div>

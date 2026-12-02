@@ -12,9 +12,10 @@ vi.mock("@/lib/sketch/underlay-import-flag", async (importOriginal) => {
   return {
     ...real,
     UNDERLAY_URL_SAVE_BUILT: true,
-    isUnderlayUrlImportEnabled: (
-      raw: string | undefined = process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT,
-    ) => real.parseUnderlayUrlImportEnv(raw),
+    isUnderlayUrlImportEnabled: () =>
+      real.parseUnderlayUrlImportEnv(
+        process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT,
+      ),
   };
 });
 

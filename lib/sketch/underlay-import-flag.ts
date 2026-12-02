@@ -39,10 +39,24 @@ export function parseUnderlayUrlImportEnv(raw: string | undefined): boolean {
 /**
  * Whether the listing (URL) floor-plan import is on: the save path exists AND
  * the legal env switch is open. Every consumer (listing search, its health
- * check, the sketch screen, the pack card and checkout) asks this one function.
+ * check, the sketch screen, the pack card, checkout and the pricing page) asks
+ * this one function.
+ *
+ * It takes no argument on purpose: a parameter, even an optional one, would let
+ * a caller pass its own value for the legal switch and open the import with
+ * the env off. Tests of the parser call `parseUnderlayUrlImportEnv` directly.
  */
-export function isUnderlayUrlImportEnabled(
-  raw: string | undefined = process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT,
-): boolean {
-  return UNDERLAY_URL_SAVE_BUILT && parseUnderlayUrlImportEnv(raw);
+export function isUnderlayUrlImportEnabled(): boolean {
+  return (
+    UNDERLAY_URL_SAVE_BUILT &&
+    parseUnderlayUrlImportEnv(process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT)
+  );
 }
+
+/**
+ * Compile-time guard (checked by `npm run type-check`): adding any parameter to
+ * the gate, optional or not, turns this assignment into a type error.
+ */
+type GateTakesNoArguments =
+  Parameters<typeof isUnderlayUrlImportEnabled> extends [] ? true : never;
+export const _UNDERLAY_GATE_TAKES_NO_ARGUMENTS: GateTakesNoArguments = true;

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as flag from "../underlay-import-flag";
 import {
   isUnderlayUrlImportEnabled,
@@ -39,22 +39,39 @@ describe("parseUnderlayUrlImportEnv", () => {
 // RA-8845: the save route refuses every fetched listing plan, so the import
 // must not read as on, whatever the env says, until that save path exists.
 describe("isUnderlayUrlImportEnabled (RA-8845)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("is OFF with the env switch on while no fetched-plan save path exists", () => {
     expect(UNDERLAY_URL_SAVE_BUILT).toBe(false);
     for (const raw of ["1", "true", "on", " ON "]) {
-      expect(isUnderlayUrlImportEnabled(raw)).toBe(false);
+      vi.stubEnv("NEXT_PUBLIC_UNDERLAY_URL_IMPORT", raw);
+      expect(isUnderlayUrlImportEnabled()).toBe(false);
     }
   });
 
   it("is exactly 'save path built AND env switch on'", () => {
-    for (const raw of [undefined, "", "0", "1", "true", "on", "yes"]) {
-      expect(isUnderlayUrlImportEnabled(raw)).toBe(
+    for (const raw of ["", "0", "1", "true", "on", "yes"]) {
+      vi.stubEnv("NEXT_PUBLIC_UNDERLAY_URL_IMPORT", raw);
+      expect(isUnderlayUrlImportEnabled()).toBe(
         UNDERLAY_URL_SAVE_BUILT && parseUnderlayUrlImportEnv(raw),
       );
     }
   });
 
-  it("takes no second argument that could bypass the save-path owner", () => {
-    expect(flag.isUnderlayUrlImportEnabled.length).toBeLessThanOrEqual(1);
+  // A defaulted parameter leaves Function.length at 0, so length alone cannot
+  // see a bypass. Read the declared parameter list itself: it must be empty.
+  it("declares no parameter that could carry a caller's own legal switch", () => {
+    const declared = String(flag.isUnderlayUrlImportEnabled);
+    const params = declared.slice(declared.indexOf("(") + 1, declared.indexOf(")"));
+    expect(params.trim()).toBe("");
+    expect(flag._UNDERLAY_GATE_TAKES_NO_ARGUMENTS).toBe(true);
+  });
+
+  it("ignores any argument a caller passes anyway", () => {
+    vi.stubEnv("NEXT_PUBLIC_UNDERLAY_URL_IMPORT", "0");
+    const call = flag.isUnderlayUrlImportEnabled as (...args: unknown[]) => boolean;
+    expect(call("1", true, "on")).toBe(false);
   });
 });
