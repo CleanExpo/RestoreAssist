@@ -23,7 +23,10 @@ import {
   seatWorkspaceFor,
   seatsNeededToBuy,
 } from "@/lib/billing/technician-seats";
-import { planAllowsAddonPurchase } from "@/lib/billing/addon-access";
+import {
+  addonFeatureLive,
+  planAllowsAddonPurchase,
+} from "@/lib/billing/addon-access";
 import {
   CHECKOUT_NO_WORKSPACE_MESSAGE,
   addonCheckoutHasWorkspace,
@@ -140,6 +143,17 @@ export async function POST(request: NextRequest) {
           code: "VALIDATION",
           message: "Invalid add-on",
           status: 400,
+        });
+      }
+
+      // RA-8845: never take money for a pack whose feature cannot work. The
+      // Add-ons card asks the same function, so a stale tab or a direct
+      // request cannot buy what the card no longer offers.
+      if (recurringAddon && !addonFeatureLive(recurringAddon.sku)) {
+        return apiError(request, {
+          code: "FEATURE_UNAVAILABLE",
+          message: "This pack is not available yet.",
+          status: 409,
         });
       }
 

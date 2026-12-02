@@ -10,6 +10,18 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+
+// RA-8845: checkout now refuses a pack whose feature cannot work. This suite
+// tests the sale mechanics of Floor Plan Underlay for the day a fetched
+// listing plan can be saved, so both flag exports are set to that state
+// together (never one without the other).
+vi.mock("@/lib/sketch/underlay-import-flag", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/sketch/underlay-import-flag")
+  >()),
+  UNDERLAY_URL_SAVE_BUILT: true,
+  isUnderlayUrlImportEnabled: () => true,
+}));
 import { NextRequest } from "next/server";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));

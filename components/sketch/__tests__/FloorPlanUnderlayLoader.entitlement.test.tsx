@@ -3,6 +3,21 @@ import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+// RA-8845: this suite exercises the Floor Plan Underlay pack as it will work
+// once a fetched listing plan can be saved. Both flag exports are set to that
+// state together (never one without the other); the env switch still decides.
+vi.mock("@/lib/sketch/underlay-import-flag", async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import("@/lib/sketch/underlay-import-flag")>();
+  return {
+    ...real,
+    UNDERLAY_URL_SAVE_BUILT: true,
+    isUnderlayUrlImportEnabled: (
+      raw: string | undefined = process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT,
+    ) => real.parseUnderlayUrlImportEnv(raw),
+  };
+});
+
 const session = vi.hoisted(() => ({ role: "ADMIN" }));
 // RA-8667: the add-on offer reads the signed-in account.
 vi.mock("next-auth/react", () => ({
