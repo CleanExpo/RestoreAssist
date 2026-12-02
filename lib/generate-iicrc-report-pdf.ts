@@ -104,6 +104,21 @@ export interface IICRCReportData {
   detailedReport?: string | null;
   scopeOfWorksDocument?: string | null;
   totalCost?: number | null;
+  /**
+   * RA-8847: the work and price of a client copy, already picked field by field
+   * by lib/portal/client-report-view.ts. A client copy sends this instead of
+   * the written scope of works document.
+   */
+  clientWork?: {
+    items: Array<{ description: string; quantity: number | null; unit: string | null }>;
+    costLines: Array<{
+      description: string;
+      quantity: number | null;
+      unit: string | null;
+      total: number | null;
+    }>;
+    totalCost: number | null;
+  };
   insurerClaimNumber?: string | null;
   moistureReadings?: any;
   psychrometricReadings?: any;
@@ -980,6 +995,40 @@ export async function generateIICRCReportPDF(
       w.rule(C_CYAN);
       w.kv("Estimated Total Cost (excl. GST):", fmtCurrency(data.totalCost));
     }
+    w.gap(8);
+  }
+
+  // ── SECTION 8, client copy: work to be done and price (RA-8847) ─────────────
+  const work = data.clientWork;
+  if (work && (work.items.length || work.costLines.length || work.totalCost != null)) {
+    w.ensureSpace(40);
+    w.sectionHeader("SECTION 8 — WORK TO BE DONE AND PRICE");
+    w.gap(4);
+    const amount = (q: number | null, unit: string | null) =>
+      q == null ? "" : ` — ${q} ${unit ?? ""}`.trimEnd();
+    for (const item of work.items) {
+      w.text(`- ${item.description}${amount(item.quantity, item.unit)}`, {
+        size: 9,
+        maxWidth: COL_W,
+      });
+    }
+    if (work.costLines.length) {
+      w.gap(4);
+      w.text("Price", { size: 10, bold: true, color: C_NAVY });
+      for (const line of work.costLines) {
+        const price = line.total == null ? "To be confirmed" : fmtCurrency(line.total);
+        w.text(`- ${line.description}${amount(line.quantity, line.unit)}: ${price}`, {
+          size: 9,
+          maxWidth: COL_W,
+        });
+      }
+    }
+    w.gap(6);
+    w.rule(C_CYAN);
+    w.kv(
+      "Estimated Total:",
+      work.totalCost == null ? "To be confirmed" : fmtCurrency(work.totalCost),
+    );
     w.gap(8);
   }
 

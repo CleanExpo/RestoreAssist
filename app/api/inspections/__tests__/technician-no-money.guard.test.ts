@@ -181,7 +181,6 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/user/profile/route.ts#PUT": "the caller's own profile and plan state; no job money",
   "api/webhooks/stripe-connect/route.ts": "Stripe signature only; no session",
   "api/webhooks/stripe/route.ts": "Stripe signature only; no session",
-  "portal/insurer/[token]/page.tsx": "no staff session: the insurer token; renders no cost or total",
 };
 
 function serverFiles(rel = ""): string[] {

@@ -1,10 +1,16 @@
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
+import { formatMoney } from "@/lib/locale/format";
+import {
+  clientReportPagePhotos,
+  loadClientReportView,
+} from "@/lib/portal/client-report-view";
 import { verifyReportReaderToken } from "@/lib/report-share/access";
-import { prisma } from "@/lib/prisma";
 import {
   reportAlignedStandard,
   standardCite,
 } from "@/lib/nir-standards-mapping";
-import { readEquipmentDeploymentLog } from "@/lib/reports/stored-equipment-pricing";
 
 interface PageProps {
   params: Promise<{ token: string }>;
@@ -26,41 +32,24 @@ export default async function InsurerPortalPage({ params }: PageProps) {
     return <ExpiredPage />;
   }
 
-  const report = await prisma.report.findUnique({
-    where: { id: verified.reportId },
-    include: {
-      user: {
-        select: {
-          name: true,
-          email: true,
-          businessName: true,
-          businessAddress: true,
-          businessABN: true,
-        },
-      },
-      // RA-8282: the claim type decides which standard the portal names.
-      inspection: { select: { claimType: true } },
-    },
-  });
-
-  if (!report) {
+  // RA-8847: everything on this page comes from the client view.
+  const view = await loadClientReportView(verified.reportId);
+  if (!view) {
     return <ExpiredPage />;
   }
 
-  // Parse JSON fields
-  const moistureReadings = report.moistureReadings
-    ? JSON.parse(report.moistureReadings as string)
-    : null;
-  const scopeAreas = report.scopeAreas
-    ? JSON.parse(report.scopeAreas as string)
-    : null;
-  // RA-8281 B1 round 13: read by the one reader of the stored value. No
-  // money is read here.
-  const eqArr = readEquipmentDeploymentLog(report.equipmentSelection);
+  // RA-8494: the link does not lift the money rule for a technician who opens
+  // it while signed in.
+  const session = await getServerSession(authOptions);
+  const withholdPrice = Boolean(session?.user?.id) && !(await canSeeMoney(session));
+  const report = withholdPrice ? redactMoney(view) : view;
 
-  const moistureArr = Array.isArray(moistureReadings) ? moistureReadings : [];
-
-  const areasArr = Array.isArray(scopeAreas) ? scopeAreas : [];
+  const areasArr = report.rooms;
+  const moistureArr = report.moistureReadings;
+  const eqArr = report.equipment;
+  const { photos, notShown } = await clientReportPagePhotos(report);
+  const price = (n: number | null) =>
+    n === null ? "To be confirmed" : formatMoney(Math.round(n * 100), "AU");
 
   const inspDate = report.inspectionDate
     ? new Date(report.inspectionDate).toLocaleDateString("en-AU", {
@@ -75,7 +64,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
   // RA-7665 / RA-8282: name the standard the report is aligned to for its
   // claim type, as a reference. Never "compliant".
   const alignedStd = reportAlignedStandard(
-    report.inspection?.claimType,
+    report.claimType,
     report.hazardType,
   );
   const alignedCite = alignedStd ? `IICRC ${standardCite(alignedStd)}` : null;
@@ -210,13 +199,13 @@ export default async function InsurerPortalPage({ params }: PageProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {areasArr.map((area: any, i: number) => (
+                  {areasArr.map((area, i) => (
                     <tr
                       key={i}
                       className={i % 2 === 0 ? "bg-white" : "bg-slate-50"}
                     >
                       <td className="px-3 py-1.5 text-slate-700">
-                        {area.roomName ?? area.name ?? "—"}
+                        {area.name ?? "—"}
                       </td>
                       <td className="px-3 py-1.5 text-slate-700">
                         {area.material ?? "—"}
@@ -228,7 +217,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
                         {area.class ?? "—"}
                       </td>
                       <td className="px-3 py-1.5 text-slate-700">
-                        {area.area ?? area.affectedSquareFootage ?? "—"}
+                        {area.area ?? "—"}
                       </td>
                     </tr>
                   ))}
@@ -269,40 +258,36 @@ export default async function InsurerPortalPage({ params }: PageProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {moistureArr.map((r: any, i: number) => {
-                    const val = parseFloat(
-                      r.moistureLevel ?? r.value ?? r.reading ?? "",
-                    );
-                    const statusColor = isNaN(val)
-                      ? "text-slate-400"
-                      : val > 18
+                  {moistureArr.map((r, i) => {
+                    const statusColor =
+                      r.status === "ABOVE GOAL"
                         ? "text-destructive font-semibold"
-                        : val > 14
+                        : r.status === "MONITORING"
                           ? "text-amber-600 font-semibold"
-                          : "text-success font-semibold";
-                    const statusLabel = isNaN(val)
-                      ? "—"
-                      : val > 18
-                        ? "Above goal"
-                        : val > 14
-                          ? "Monitoring"
-                          : "Within goal";
+                          : r.status === "WITHIN GOAL"
+                            ? "text-success font-semibold"
+                            : "text-slate-400";
                     return (
                       <tr
                         key={i}
                         className={i % 2 === 0 ? "bg-white" : "bg-slate-50"}
                       >
                         <td className="px-3 py-1.5 text-slate-700">
-                          {r.location ?? r.room ?? "—"}
+                          {r.location ?? "—"}
                         </td>
                         <td className="px-3 py-1.5 text-slate-700">
                           {r.material ?? "—"}
                         </td>
                         <td className="px-3 py-1.5 text-slate-700">
-                          {isNaN(val) ? "—" : `${val}%`}
+                          {/* RA-8508: only moisture content is a percentage. */}
+                          {r.moistureLevel === null
+                            ? "—"
+                            : !r.unit || ["%", "PERCENT_MC"].includes(r.unit)
+                              ? `${r.moistureLevel}%`
+                              : `${r.moistureLevel} ${r.unit}`}
                         </td>
                         <td className={`px-3 py-1.5 ${statusColor}`}>
-                          {statusLabel}
+                          {r.status}
                         </td>
                         <td className="px-3 py-1.5 text-slate-700">
                           {r.date
@@ -369,15 +354,71 @@ export default async function InsurerPortalPage({ params }: PageProps) {
           </div>
         )}
 
-        {/* Report narrative */}
-        {report.detailedReport && (
+        {/* Work to be done */}
+        {report.scopeItems.length > 0 && (
           <div className="bg-white rounded-xl border border-slate-200 p-5">
             <h2 className="text-sm font-semibold text-slate-700 mb-3">
-              Inspection Report
+              Work to be Done
             </h2>
-            <div className="text-sm text-slate-700 whitespace-pre-wrap leading-relaxed max-h-96 overflow-y-auto">
-              {report.detailedReport}
+            <ul className="space-y-1 text-sm text-slate-700">
+              {report.scopeItems.map((item, i) => (
+                <li key={i}>
+                  {item.description}
+                  {item.quantity !== null &&
+                    ` — ${item.quantity} ${item.unit ?? ""}`}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Price: withheld from a signed-in caller who may not see money */}
+        {!withholdPrice && (
+          <div className="bg-white rounded-xl border border-slate-200 p-5">
+            <h2 className="text-sm font-semibold text-slate-700 mb-3">Price</h2>
+            {report.costEstimates.length > 0 && (
+              <ul className="mb-3 space-y-1 text-sm text-slate-700">
+                {report.costEstimates.map((line, i) => (
+                  <li key={i} className="flex justify-between gap-4">
+                    <span>
+                      {line.description}
+                      {line.quantity !== null &&
+                        ` — ${line.quantity} ${line.unit ?? ""}`}
+                    </span>
+                    <span className="shrink-0">{price(line.total)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="flex justify-between gap-4 border-t border-slate-200 pt-2 text-sm font-bold text-slate-900">
+              <span>Estimated total</span>
+              <span>{price(report.totalCost)}</span>
+            </p>
+          </div>
+        )}
+
+        {/* Photos */}
+        {report.photoCount > 0 && (
+          <div className="bg-white rounded-xl border border-slate-200 p-5">
+            <h2 className="text-sm font-semibold text-slate-700 mb-3">
+              Photos
+            </h2>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {photos.map((photo, i) => (
+                <img
+                  key={i}
+                  src={photo.src}
+                  alt={`Inspection evidence ${i + 1}`}
+                  className="h-32 w-full rounded-lg object-cover"
+                />
+              ))}
             </div>
+            {notShown > 0 && (
+              <p className="mt-3 text-xs text-slate-500">
+                {notShown} more {notShown === 1 ? "photo is" : "photos are"} not
+                shown on this page. Use Download PDF.
+              </p>
+            )}
           </div>
         )}
 

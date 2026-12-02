@@ -27,32 +27,37 @@ import { isCapacitorIOS, shareBlobNatively } from "@/lib/capacitor";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { statusErrorMessage } from "@/lib/client/customer-error-copy";
 
+/** RA-8847: the fields of the client view this page draws. */
 interface ReportViewData {
   id: string;
   reportNumber: string | null;
   title: string;
-  status: string;
   clientName: string;
   propertyAddress: string;
   propertyPostcode: string | null;
   hazardType: string;
-  incidentDate: Date | null;
   inspectionDate: Date | null;
-  completionDate: Date | null;
+  createdAt: Date | null;
   waterCategory: string | null;
   waterClass: string | null;
   sourceOfWater: string | null;
   affectedArea: number | null;
   technicianName: string | null;
-  technicianFieldReport: string | null;
-  accessNotes: string | null;
   structureType: string | null;
   buildingAge: number | null;
-  scopeOfWorksDocument: string | null;
-  scopeAreas: string | null;
-  detailedReport: string | null;
+  rooms: Array<{ name: string | null; wetPercentage: number | null }>;
+  scopeItems: Array<{
+    description: string;
+    quantity: number | null;
+    unit: string | null;
+  }>;
+  costEstimates: Array<{
+    description: string;
+    quantity: number | null;
+    unit: string | null;
+    total: number | null;
+  }>;
   totalCost: number | null;
-  createdAt: Date;
   user: {
     name: string | null;
     email: string | null;
@@ -62,21 +67,7 @@ interface ReportViewData {
     businessPhone: string | null;
     businessEmail: string | null;
   };
-  client: {
-    name: string;
-    email: string;
-    phone: string | null;
-  } | null;
-}
-
-interface ScopeArea {
-  name?: string;
-  room?: string;
-  length?: number;
-  width?: number;
-  height?: number;
-  wetPercentage?: number;
-  notes?: string;
+  client: { name: string } | null;
 }
 
 function formatDate(date: Date | string | null): string {
@@ -123,16 +114,6 @@ function plainWaterClass(waterClass: string | null): string {
   return waterClass;
 }
 
-function parseScopeAreas(raw: string | null): ScopeArea[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
 export function DamageReportView({
   report,
   shareToken,
@@ -143,7 +124,6 @@ export function DamageReportView({
   const [downloading, setDownloading] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
-  const scopeAreas = parseScopeAreas(report.scopeAreas);
   const restorer =
     report.user.businessName ?? report.user.name ?? "Your restoration company";
 
@@ -318,11 +298,7 @@ export function DamageReportView({
 
         {/* 2. What happened */}
         <Section title="What happened" number={2}>
-          <p>
-            {report.detailedReport
-              ? firstParagraph(report.detailedReport)
-              : defaultSummary(report.hazardType, report.sourceOfWater)}
-          </p>
+          <p>{defaultSummary(report.hazardType, report.sourceOfWater)}</p>
           <p className="mt-4 font-semibold text-brand-navy">
             What this means for you:
           </p>
@@ -348,9 +324,6 @@ export function DamageReportView({
           <DetailRow label="Inspected on">
             {report.inspectionDate ? formatDate(report.inspectionDate) : "Unknown"}
           </DetailRow>
-          {report.accessNotes && (
-            <DetailRow label="Access notes">{report.accessNotes}</DetailRow>
-          )}
         </Section>
 
         {/* 4. What we found */}
@@ -373,18 +346,17 @@ export function DamageReportView({
               </InfoBadge>
             )}
           </div>
-          {scopeAreas.length > 0 && (
+          {report.rooms.length > 0 && (
             <>
               <p className="mt-6 font-medium text-brand-navy">Affected rooms</p>
               <ul className="mt-2 space-y-1">
-                {scopeAreas.map((area, i) => (
+                {report.rooms.map((area, i) => (
                   <li key={i} className="text-sm text-brand-slate">
                     <span className="font-medium text-brand-navy">
-                      {area.name ?? area.room ?? `Area ${i + 1}`}
+                      {area.name ?? `Area ${i + 1}`}
                     </span>
                     {area.wetPercentage != null &&
                       ` — ${area.wetPercentage}% of the room is wet`}
-                    {area.notes && ` · ${area.notes}`}
                   </li>
                 ))}
               </ul>
@@ -409,26 +381,43 @@ export function DamageReportView({
 
         {/* 6. What we're going to do */}
         <Section title="What we're going to do" number={6}>
-          {report.scopeOfWorksDocument ? (
-            <div className="whitespace-pre-wrap rounded border border-brand-bronze/20 bg-white p-4 text-sm leading-relaxed text-brand-navy">
-              {report.scopeOfWorksDocument}
-            </div>
+          {report.scopeItems.length > 0 ? (
+            <ul className="space-y-1 rounded border border-brand-bronze/20 bg-white p-4 text-sm leading-relaxed text-brand-navy">
+              {report.scopeItems.map((item, i) => (
+                <li key={i}>
+                  {item.description}
+                  {item.quantity != null &&
+                    ` — ${item.quantity} ${item.unit ?? ""}`}
+                </li>
+              ))}
+            </ul>
           ) : (
             <p>
               Scope of works is being finalised. Your restorer will share the
               detailed task list with prices before work begins.
             </p>
           )}
+          {report.costEstimates.length > 0 && (
+            <ul className="mt-4 space-y-1 text-sm text-brand-navy">
+              {report.costEstimates.map((line, i) => (
+                <li key={i} className="flex justify-between gap-4">
+                  <span>
+                    {line.description}
+                    {line.quantity != null &&
+                      ` — ${line.quantity} ${line.unit ?? ""}`}
+                  </span>
+                  <span className="shrink-0">{formatAUD(line.total)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
           {report.totalCost != null && (
             <div className="mt-4 rounded bg-brand-navy p-4 text-white">
               <p className="text-xs uppercase tracking-wide opacity-75">
-                Estimated total (inc. GST)
+                Estimated total
               </p>
               <p className="text-2xl font-bold">
                 {formatAUD(report.totalCost)}
-              </p>
-              <p className="text-xs opacity-75">
-                Ex. GST: {formatAUD(report.totalCost / 1.1)}
               </p>
             </div>
           )}
@@ -478,12 +467,6 @@ export function DamageReportView({
               <p className="font-medium text-brand-navy">
                 {report.client?.name ?? report.clientName}
               </p>
-              {report.client?.phone && (
-                <p className="text-sm">{report.client.phone}</p>
-              )}
-              {report.client?.email && (
-                <p className="text-sm">{report.client.email}</p>
-              )}
             </div>
           </div>
           <p className="mt-4">
@@ -609,15 +592,7 @@ function Checklist({ items }: { items: string[] }) {
   );
 }
 
-function firstParagraph(text: string): string {
-  const trimmed = text.trim();
-  const idx = trimmed.indexOf("\n\n");
-  const para = idx === -1 ? trimmed : trimmed.slice(0, idx);
-  if (para.length <= 600) return para;
-  return para.slice(0, 600) + "…";
-}
-
 function defaultSummary(hazardType: string, source: string | null): string {
-  const what = source ? ` from ${source}` : "";
-  return `Water entered the property${what}. The affected areas were inspected and measured on the date above. Hazard type: ${hazardType}.`;
+  const what = source ? ` Recorded source of water: ${source}.` : "";
+  return `The affected areas of the property were inspected. Hazard type: ${hazardType}.${what}`;
 }

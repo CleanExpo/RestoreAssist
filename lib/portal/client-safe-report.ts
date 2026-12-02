@@ -26,7 +26,6 @@ export function toClientPortalReportListItem(
   report: {
     id: string;
     title: string;
-    description: string | null;
     status: string;
     propertyAddress: string;
     hazardType: string;
@@ -49,7 +48,8 @@ export function toClientPortalReportListItem(
   return {
     id: report.id,
     title: report.title,
-    description: report.description,
+    // RA-8847: contractor free text. The detail view already withholds it.
+    description: null,
     status: report.status,
     propertyAddress: report.propertyAddress,
     hazardType: report.hazardType,
