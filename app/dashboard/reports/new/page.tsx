@@ -41,6 +41,15 @@ type InspectionPrefillData = ReportPrefillFields & { lawJurisdiction?: string | 
 /** A prefill that has not answered by then is abandoned and the form shown empty. */
 const PREFILL_TIMEOUT_MS = 8_000;
 
+/** The job this URL asks the form to be prefilled from, or null when it asks for none. */
+function prefillTargetOf(params: URLSearchParams): string | null {
+  const inspectionId = params.get("inspectionId");
+  if (!inspectionId || params.get("reportId") || params.get("interviewData")) {
+    return null;
+  }
+  return inspectionId;
+}
+
 export default function NewReportPage() {
   const router = useRouter();
   const rawSearchParams = useSearchParams();
@@ -54,18 +63,25 @@ export default function NewReportPage() {
   const [uploadedData, setUploadedData] = useState<any>(null);
   // RA-8878: the form takes its values once, at mount, and replaces typed
   // values when they change. So with ?inspectionId= the form is not shown
-  // until the job's prefill has settled, or a late prefill (now carrying the
+  // until THAT job's prefill has settled, or a late prefill (now carrying the
   // client's name and contact) would overwrite what the technician typed.
-  const [inspectionPrefill, setInspectionPrefill] =
-    useState<InspectionPrefillData | null>(null);
-  const [prefillPending, setPrefillPending] = useState(() => {
-    const params = rawSearchParams ?? new URLSearchParams();
-    return Boolean(
-      params.get("inspectionId") &&
-        !params.get("reportId") &&
-        !params.get("interviewData"),
-    );
-  });
+  // Everything is keyed to the job: a prefill is used only for the job it was
+  // loaded for, and "still waiting" is derived from the job in the URL, so
+  // moving to another job waits again and never shows the first job's client.
+  const prefillTarget = prefillTargetOf(searchParams);
+  const [inspectionPrefill, setInspectionPrefill] = useState<{
+    inspectionId: string;
+    data: InspectionPrefillData;
+  } | null>(null);
+  const [prefillSettledFor, setPrefillSettledFor] = useState<string | null>(
+    null,
+  );
+  const prefillPending =
+    prefillTarget !== null && prefillSettledFor !== prefillTarget;
+  const prefillForForm =
+    prefillTarget !== null && inspectionPrefill?.inspectionId === prefillTarget
+      ? inspectionPrefill.data
+      : null;
   const [fileName, setFileName] = useState<string>("");
   const [reportId, setReportId] = useState<string | null>(null);
   const [loadingReport, setLoadingReport] = useState(false);
@@ -213,8 +229,12 @@ export default function NewReportPage() {
     // (lib/reports/inspection-prefill.ts) rather than inline here, because this
     // file already carries one hand-rolled mapping and a second one would be the
     // same fact computed two ways.
-    if (inspectionIdParam && !urlReportId && !interviewDataParam) {
-      loadInspectionPrefill(inspectionIdParam);
+    // RA-8878: one request per job. Leaving the job (another inspectionId,
+    // or unmounting) cancels it, and a cancelled request changes nothing.
+    const prefillRequest = new AbortController();
+    const target = prefillTargetOf(searchParams);
+    if (target) {
+      loadInspectionPrefill(target, prefillRequest.signal);
     }
 
     // Handle interview data from guided interview
@@ -321,16 +341,25 @@ export default function NewReportPage() {
         setFileName("");
       }
     }
+    return () => prefillRequest.abort();
   }, [searchParams]);
 
-  const loadInspectionPrefill = async (inspectionId: string) => {
+  const loadInspectionPrefill = async (
+    inspectionId: string,
+    jobSignal: AbortSignal,
+  ) => {
+    // Aborted by the 8-second limit or by leaving the job. Only leaving the
+    // job (jobSignal) makes the answer irrelevant; a timeout still settles.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), PREFILL_TIMEOUT_MS);
+    const abortRequest = () => controller.abort();
+    jobSignal.addEventListener("abort", abortRequest);
     try {
       const response = await fetch(
         `/api/inspections/${encodeURIComponent(inspectionId)}/report-prefill`,
         { signal: controller.signal },
       );
+      if (jobSignal.aborted) return;
       if (!response.ok) {
         // Not fatal: the form still works, it just is not pre-filled. Saying so
         // matters -- a silent failure looks identical to an inspection that
@@ -344,6 +373,7 @@ export default function NewReportPage() {
         return;
       }
       const data = await response.json();
+      if (jobSignal.aborted) return;
       const filled: string[] = Array.isArray(data?.filled) ? data.filled : [];
       // RA-8878: the client read failed (a fault, not "no client"), so the
       // client fields are empty for a reason the technician needs to know.
@@ -361,21 +391,26 @@ export default function NewReportPage() {
       // RA-7625: the job's country travels with the prefill so the form's
       // default report instructions name NZ law on a New Zealand job.
       setInspectionPrefill({
-        ...(data.fields as ReportPrefillFields),
-        lawJurisdiction: data.lawJurisdiction,
+        inspectionId,
+        data: {
+          ...(data.fields as ReportPrefillFields),
+          lawJurisdiction: data.lawJurisdiction,
+        },
       });
       toast.success(
         `${filled.length} field${filled.length === 1 ? "" : "s"} pre-filled from ${data?.inspectionNumber ?? "the inspection"}. Check them before generating.`,
         { duration: 5000 },
       );
     } catch (error) {
+      if (jobSignal.aborted) return;
       console.error("Error loading inspection prefill:", error);
       toast.error(
         "Could not pre-fill from the inspection. The form is empty; nothing was lost.",
       );
     } finally {
       clearTimeout(timer);
-      setPrefillPending(false);
+      jobSignal.removeEventListener("abort", abortRequest);
+      if (!jobSignal.aborted) setPrefillSettledFor(inspectionId);
     }
   };
 
@@ -951,9 +986,12 @@ export default function NewReportPage() {
           </div>
         ) : canCreateReport && (onboardingComplete || !hasCheckedOnboarding) ? (
           <ReportWorkflow
+            // RA-8878: a new job starts a new form, so nothing typed or
+            // prefilled for the previous job carries over.
+            key={prefillTarget ?? "no-job"}
             reportId={reportId || undefined}
             onComplete={handleComplete}
-            initialFormData={uploadedData || inspectionPrefill || undefined}
+            initialFormData={uploadedData || prefillForForm || undefined}
             subscriptionStatus={subscriptionStatus || undefined}
             inspectionId={searchParams.get("inspectionId") || undefined}
           />

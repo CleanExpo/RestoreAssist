@@ -13,23 +13,24 @@ const notification = vi.hoisted(() => Object.assign(vi.fn(), {
   error: vi.fn(), success: vi.fn(), loading: vi.fn(), dismiss: vi.fn(),
 }));
 
-// One instance for the whole run, as Next.js gives for an unchanged URL: the
-// page loads the prefill in an effect keyed on it, so a fresh object on every
-// render would make the test re-fetch forever.
-const searchParams = vi.hoisted(() => new URLSearchParams("inspectionId=insp-1"));
+// One instance per URL, as Next.js gives for an unchanged URL: the page loads
+// the prefill in an effect keyed on it, so a fresh object on every render
+// would make the test re-fetch forever. A test "navigates" by replacing it.
+const url = vi.hoisted(() => ({ params: new URLSearchParams("inspectionId=insp-1") }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-  useSearchParams: () => searchParams,
+  useSearchParams: () => url.params,
 }));
 vi.mock("next-auth/react", () => ({ useSession: () => ({ data: { user: { id: "synthetic-owner" } }, update: vi.fn() }) }));
 vi.mock("react-hot-toast", () => ({ default: notification }));
 vi.mock("@/lib/capacitor", () => ({ isCapacitorIOS: () => false }));
 vi.mock("@/components/AiOwnershipPreGenerateNotice", () => ({ default: () => null }));
 vi.mock("@/components/ReportWorkflow", () => ({
-  // Stands in for the form: one input that takes its value from the prefill
-  // once, at mount, as InitialDataEntryForm does.
+  // Stands in for the form: one input showing the client name the page hands
+  // it. The real form also copies a changed initialFormData over its fields
+  // (InitialDataEntryForm), so the current prop is what the technician sees.
   default: ({ initialFormData }: { initialFormData?: { clientName?: string } }) => (
-    <input aria-label="Client name" defaultValue={initialFormData?.clientName ?? ""} />
+    <input aria-label="Client name" readOnly value={initialFormData?.clientName ?? ""} />
   ),
 }));
 
@@ -52,6 +53,7 @@ function memoryStorage(): Storage {
 
 beforeEach(() => {
   vi.stubGlobal("localStorage", memoryStorage());
+  url.params = new URLSearchParams("inspectionId=insp-1");
 });
 
 afterEach(() => {
@@ -73,9 +75,9 @@ function json(body: unknown, status = 200) {
 }
 
 /** Answers every page check; the prefill request is left to `prefill`. */
-function stubFetch(prefill: (signal?: AbortSignal) => Promise<unknown>) {
+function stubFetch(prefill: (signal?: AbortSignal, url?: string) => Promise<unknown>) {
   vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
-    if (url.includes("/report-prefill")) return prefill(init?.signal ?? undefined);
+    if (url.includes("/report-prefill")) return prefill(init?.signal ?? undefined, url);
     if (url === "/api/reports/check-credits") return Promise.resolve(json({ allowed: true }));
     if (url === "/api/onboarding/status") return Promise.resolve(json({ isComplete: true, steps: {} }));
     if (url === "/api/user/profile") return Promise.resolve(json({ profile: { subscriptionStatus: "ACTIVE" } }));
@@ -132,5 +134,58 @@ describe("new report page waits for the job's prefill (RA-8878)", () => {
     expect(notification.error).toHaveBeenCalledWith(
       "Client details could not be loaded; check them before generating.",
     );
+  });
+
+  // Codex discovery, RA-8878: the prefill belongs to one job. When the same
+  // page moves to another job, nothing from the first job may reach the form.
+  function clientFor(name: string) {
+    return json({ ...PREFILL, fields: { clientName: name }, filled: ["clientName"] });
+  }
+
+  function goTo(inspectionId: string, rerender: (ui: React.ReactElement) => void) {
+    url.params = new URLSearchParams(`inspectionId=${inspectionId}`);
+    rerender(<NewReportPage />);
+  }
+
+  it("moving to another job waits for it and never shows the first job's client", async () => {
+    stubFetch((_signal, url) => url?.includes("insp-1")
+      ? Promise.resolve(clientFor("Client A Pty Ltd"))
+      : new Promise(() => {}));
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<NewReportPage />); });
+    expect(await screen.findByLabelText("Client name")).toHaveValue("Client A Pty Ltd");
+
+    await act(async () => { goTo("insp-2", view.rerender); });
+    expect(screen.queryByLabelText("Client name")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading job details…")).toBeInTheDocument();
+  });
+
+  it("a failed load for the second job shows an empty form, not the first job's client", async () => {
+    stubFetch((_signal, url) => Promise.resolve(url?.includes("insp-1")
+      ? clientFor("Client A Pty Ltd")
+      : json({ error: "Inspection not found" }, 404)));
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<NewReportPage />); });
+    expect(await screen.findByLabelText("Client name")).toHaveValue("Client A Pty Ltd");
+
+    await act(async () => { goTo("insp-2", view.rerender); });
+    expect(await screen.findByLabelText("Client name")).toHaveValue("");
+  });
+
+  it("a late answer for the first job never replaces the second job's client", async () => {
+    let releaseA: (value: unknown) => void = () => {};
+    let releaseB: (value: unknown) => void = () => {};
+    stubFetch((_signal, url) => new Promise((resolve) => {
+      if (url?.includes("insp-1")) releaseA = resolve; else releaseB = resolve;
+    }));
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<NewReportPage />); });
+    await act(async () => { goTo("insp-2", view.rerender); });
+
+    await act(async () => { releaseB(clientFor("Client B Pty Ltd")); });
+    expect(await screen.findByLabelText("Client name")).toHaveValue("Client B Pty Ltd");
+
+    await act(async () => { releaseA(clientFor("Client A Pty Ltd")); });
+    expect(screen.getByLabelText("Client name")).toHaveValue("Client B Pty Ltd");
   });
 });
