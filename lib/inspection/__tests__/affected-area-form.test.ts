@@ -30,6 +30,7 @@ const ONE_FIELD_TYPED: Array<[string, Partial<AffectedAreaFormValues>]> = [
   ["waterSource", { waterSource: "Grey Water" }],
   ["timeSinceLoss", { timeSinceLoss: 12 }],
   ["originalDescription", { originalDescription: "Stain under the window" }],
+  ["recalculateArea", { recalculateArea: true }],
 ];
 
 describe("affectedAreaFormChanged", () => {
@@ -59,6 +60,10 @@ describe("affectedAreaFormChanged", () => {
     const baseline = { ...BLANK, roomName: "Bedroom 2" };
     expect(affectedAreaFormChanged({ ...BLANK, roomName: " Bedroom 2 " }, baseline)).toBe(false);
     expect(affectedAreaFormChanged({ ...BLANK, originalDescription: "" }, BLANK)).toBe(false);
+  });
+
+  it("treats an absent recalculation choice as not chosen", () => {
+    expect(affectedAreaFormChanged({ ...BLANK, recalculateArea: false }, BLANK)).toBe(false);
   });
 
   it("compares an edit with the room it loaded, not with a blank form", () => {

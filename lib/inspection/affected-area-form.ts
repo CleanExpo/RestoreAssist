@@ -24,6 +24,12 @@ export interface AffectedAreaFormValues {
   waterSource: string;
   timeSinceLoss: number | null;
   originalDescription: string | null;
+  /**
+   * Edit only: "Replace the recorded affected area with length x width". Not
+   * part of the form's values but a choice the technician makes about the
+   * room, so leaving it unapplied is unsaved work too. Absent means false.
+   */
+  recalculateArea?: boolean;
 }
 
 /** The fields a technician sets. affectedSquareFootage is derived, so absent. */
@@ -37,6 +43,7 @@ export const COMPARED_AREA_FIELDS = [
   "waterSource",
   "timeSinceLoss",
   "originalDescription",
+  "recalculateArea",
 ] as const;
 
 type ComparedField = (typeof COMPARED_AREA_FIELDS)[number];
@@ -57,6 +64,8 @@ function sameField(
     }
     case "originalDescription":
       return (current.originalDescription ?? "") === (baseline.originalDescription ?? "");
+    case "recalculateArea":
+      return Boolean(current.recalculateArea) === Boolean(baseline.recalculateArea);
     default:
       return Object.is(current[field], baseline[field]);
   }

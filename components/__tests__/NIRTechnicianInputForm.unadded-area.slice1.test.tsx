@@ -48,7 +48,7 @@ type DraftBody = {
   affectedAreas: Array<{ id: string; roomZoneId: string; affectedAreaSqm?: number; description?: string }>;
 };
 
-async function renderLoaded() {
+async function renderLoaded({ recordedSqm = 10 } = {}) {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
@@ -67,7 +67,7 @@ async function renderLoaded() {
             moistureReadings: [{ id: "reading-1", location: "Kitchen", surfaceType: "Carpet",
               moistureLevel: 40, depth: "Surface", mapX: null, mapY: null }],
             affectedAreas: [{
-              id: "area-loaded-1", roomZoneId: "Kitchen", affectedAreaSqm: 10,
+              id: "area-loaded-1", roomZoneId: "Kitchen", affectedAreaSqm: recordedSqm,
               affectedSquareFootage: 107.6, waterSource: "Clean Water", timeSinceLoss: 4,
               description: "Dimensions: 2m × 5m × 2.4m. Materials: Carpet", height: 2.4,
             }],
@@ -213,6 +213,31 @@ describe("NIRTechnicianInputForm never drops a typed room (slice 1 PR-A)", () =>
     const [kitchen] = bodyOf(drafts(calls)[0]).affectedAreas;
     expect(kitchen).toMatchObject({ id: "area-loaded-1", roomZoneId: "Kitchen", affectedAreaSqm: 10 });
     expect(kitchen.description ?? "").not.toContain("6m");
+  });
+
+  it("ticking only 'replace the recorded area' on an edit asks; Update room saves the new size", async () => {
+    // Codex review round 1 (RA-8877): the choice lives outside the form values,
+    // so it was not compared and the save went out with the old 8 m2.
+    const calls = await renderLoaded({ recordedSqm: 8 });
+    fireEvent.click(screen.getByRole("button", { name: "Edit Kitchen" }));
+    fireEvent.click(screen.getByLabelText(/Replace the recorded affected area/));
+    await pressSaveDraft();
+
+    await unaddedDialog();
+    expect(drafts(calls)).toHaveLength(0);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update room" })); });
+    await waitFor(() => expect(drafts(calls)).toHaveLength(1));
+    const [kitchen] = bodyOf(drafts(calls)[0]).affectedAreas;
+    expect(kitchen).toMatchObject({ id: "area-loaded-1", affectedAreaSqm: 10 });
+  });
+
+  it("an edit whose recorded size already differs saves unchanged without asking", async () => {
+    const calls = await renderLoaded({ recordedSqm: 8 });
+    fireEvent.click(screen.getByRole("button", { name: "Edit Kitchen" }));
+    await pressSaveDraft();
+    await waitFor(() => expect(drafts(calls)).toHaveLength(1));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(bodyOf(drafts(calls)[0]).affectedAreas[0]).toMatchObject({ affectedAreaSqm: 8 });
   });
 
   it("a room that fails Add validation is not saved; focus returns to the room name", async () => {

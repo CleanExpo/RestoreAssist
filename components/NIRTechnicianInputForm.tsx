@@ -606,9 +606,13 @@ export default function NIRTechnicianInputForm({
   // Set in the same handler as the form, never by an effect, so a save resumed
   // on the next commit compares against the baseline the reset wrote.
   const areaFormBaseline = useRef<AffectedAreaFormValues>(newAffectedArea);
-  const resetAreaForm = (values: AffectedAreaFormValues & { affectedSquareFootage: number }) => {
-    areaFormBaseline.current = values;
+  const resetAreaForm = (
+    values: AffectedAreaFormValues & { affectedSquareFootage: number },
+    recalculateArea = false,
+  ) => {
+    areaFormBaseline.current = { ...values, recalculateArea };
     setNewAffectedArea(values);
+    setRecalculateAffectedArea(recalculateArea);
   };
   const [unaddedAreaAction, setUnaddedAreaAction] = useState<UnaddedAreaAction | null>(null);
   const [resumeAreaAction, setResumeAreaAction] = useState<UnaddedAreaAction | null>(null);
@@ -1490,12 +1494,11 @@ export default function NIRTechnicianInputForm({
     // A form-authored room whose recorded size already equals L×W should keep
     // recalculating when dimensions change. Historical or smaller affected
     // footprints stay unchanged until the technician explicitly opts in.
-    setRecalculateAffectedArea(
+    const recalculate =
       area.detailsKnown !== false &&
       area.length > 0 &&
       area.width > 0 &&
-      Math.abs(area.affectedSquareFootage - area.length * area.width) < 0.01,
-    );
+      Math.abs(area.affectedSquareFootage - area.length * area.width) < 0.01;
     resetAreaForm({
       roomType: area.roomType,
       roomName: area.customRoomName ?? area.roomZoneId,
@@ -1507,7 +1510,7 @@ export default function NIRTechnicianInputForm({
       waterSource: area.waterSource,
       timeSinceLoss: area.timeSinceLoss,
       originalDescription: area.originalDescription ?? null,
-    });
+    }, recalculate);
     document.getElementById("affected-area-room-name")?.focus();
   };
 
@@ -2165,7 +2168,8 @@ export default function NIRTechnicianInputForm({
   // of the save without a word. Save Draft, Review and Submit stop here first
   // and ask: add the room, or discard what was typed.
   function stopForUnaddedArea(action: UnaddedAreaAction): boolean {
-    if (!affectedAreaFormChanged(newAffectedArea, areaFormBaseline.current)) return false;
+    const current = { ...newAffectedArea, recalculateArea: recalculateAffectedArea };
+    if (!affectedAreaFormChanged(current, areaFormBaseline.current)) return false;
     // Submit is pressed on the review screen; the form (and the dialog) live
     // on the edit screen.
     if (action === "submit") setShowReview(false);
@@ -2329,7 +2333,10 @@ export default function NIRTechnicianInputForm({
   const handleUnaddedAreaDiscard = () => {
     const action = unaddedAreaAction;
     if (editingAffectedAreaId) handleCancelAffectedAreaEdit();
-    else resetAreaForm({ ...areaFormBaseline.current, affectedSquareFootage: 0 });
+    else {
+      const { recalculateArea, ...baseline } = areaFormBaseline.current;
+      resetAreaForm({ ...baseline, affectedSquareFootage: 0 }, recalculateArea ?? false);
+    }
     setUnaddedAreaAction(null);
     if (action) setResumeAreaAction(action);
   };
