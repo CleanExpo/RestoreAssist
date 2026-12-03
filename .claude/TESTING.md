@@ -104,12 +104,13 @@ one part of this repo that no other suite covers.
 bash .claude/hooks/tests/test-guards.sh        # the two PreToolUse guards
 bash .claude/hooks/tests/test-hook-resolution.sh # settings.json hook commands with a wrong CLAUDE_PROJECT_DIR
 bash .claude/hooks/tests/test-ledger-append.sh # the Stop hook's metrics write
+bash scripts/test-stop-hook-loop-guard.sh # the Stop hooks cannot hold a turn open
 bash scripts/agent-evals/check.sh                            # skills, rules and CLAUDE.md
 ```
 
-All three run in `.github/workflows/agent-evals.yml` on any change to
-`CLAUDE.md`, `AGENTS.md`, `docs/project/REVIEW.md`, `.claude/**`, `scripts/agent-evals/**`, or the workflow
-itself, and nightly. None needs an API key or a network.
+All of them run in `.github/workflows/agent-evals.yml` on any change to
+`CLAUDE.md`, `AGENTS.md`, `docs/project/REVIEW.md`, `.claude/**`, `scripts/agent-evals/**`,
+`scripts/test-stop-hook-loop-guard.sh`, or the workflow itself, and nightly. None needs an API key or a network.
 
 ### The guard tests
 
