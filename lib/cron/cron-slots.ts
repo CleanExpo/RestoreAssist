@@ -1,0 +1,272 @@
+/**
+ * RA-8843 / D-032 — the one owner of the rules that stop GitHub and the live
+ * app's backup scheduler running the same slot of a production job.
+ *
+ * Both sides write CronJobRun rows with fixed ids, so there is no migration:
+ *  - cron-external:<path>         one row per route, holding when something
+ *                                 other than the backup last called it
+ *  - cron-backup:<path>:<slot>    one row per slot the backup claimed
+ * and both take the advisory lock cron-slot:<path> before they claim or record.
+ *
+ * A slot is the UTC quarter hour a tick job runs in, or for a daily job the
+ * latest HH:00 UTC at or before now.
+ */
+
+import type { Prisma } from "@prisma/client";
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { PRODUCTION_MONITORED_CRONS } from "./expected-jobs";
+import {
+  PRODUCTION_ENABLED,
+  PRODUCTION_TICK_SCHEDULE,
+  dailyHour,
+  dueProductionCrons,
+  type ProductionCadence,
+  type ProductionCron,
+} from "./production-schedule";
+import { CRON_CLAIM_TRANSACTION_OPTIONS } from "./runner";
+
+/** Sent by the backup with the id of the claim it holds for that call. */
+export const BACKUP_CLAIM_HEADER = "x-cron-backup-claim";
+export const BACKUP_REFUSAL_REASON = "the backup scheduler ran this slot";
+
+/**
+ * From 1 November to 1 December 2026 GitHub never left more than 81 minutes
+ * between two scheduled runs (2,946 runs), so two hours of silence is a stop,
+ * not a late start.
+ */
+export const SCHEDULER_SILENT_AFTER_MINUTES = 120;
+/** A claim still "running" after this long belongs to a call that was lost. */
+const RUNNING_CLAIM_MINUTES = 10;
+const QUARTER_HOUR_MS = 15 * 60_000;
+
+const TICK_CRONS = PRODUCTION_ENABLED.filter(
+  (cron) => dailyHour(cron.cadence) === null,
+);
+
+/** Jobs the quarter-hour tick starts that also write a CronJobRun row. */
+export const SCHEDULER_HEARTBEAT_JOBS: readonly string[] =
+  PRODUCTION_MONITORED_CRONS.filter((monitored) =>
+    TICK_CRONS.some((cron) => cron.path === monitored.path),
+  ).map((monitored) => monitored.jobName);
+
+export const externalCallId = (path: string) => `cron-external:${path}`;
+export const backupJobName = (path: string) => `cron-backup:${path}`;
+export const backupClaimId = (path: string, slot: Date) =>
+  `${backupJobName(path)}:${slot.toISOString()}`;
+
+const minutesBefore = (now: Date, minutes: number) =>
+  new Date(now.getTime() - minutes * 60_000);
+
+export function slotStart(cadence: ProductionCadence, now: Date): Date {
+  const hour = dailyHour(cadence);
+  if (hour === null) {
+    return new Date(
+      Math.floor(now.getTime() / QUARTER_HOUR_MS) * QUARTER_HOUR_MS,
+    );
+  }
+  const slot = new Date(now);
+  slot.setUTCHours(hour, 0, 0, 0);
+  if (slot > now) slot.setUTCDate(slot.getUTCDate() - 1);
+  return slot;
+}
+
+type Db = Pick<Prisma.TransactionClient, "cronJobRun">;
+
+const lockSlot = (tx: Prisma.TransactionClient, path: string) =>
+  tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('cron-slot:' || ${path}))`;
+
+/**
+ * When something other than the backup last called a quarter-hour tick route;
+ * null when nothing is on record.
+ *
+ * Until the first such call is recorded (just after this shipped), the newest
+ * tick job run stands in, ignoring every run from the first backup claim on:
+ * those may be the backup's own.
+ */
+export async function lastOutsideTickCall(
+  db: Db = prisma,
+): Promise<Date | null> {
+  const call = await db.cronJobRun.findFirst({
+    where: {
+      jobName: { in: TICK_CRONS.map((cron) => externalCallId(cron.path)) },
+    },
+    orderBy: { startedAt: "desc" },
+    select: { startedAt: true },
+  });
+  if (call) return call.startedAt;
+
+  const firstClaim = await db.cronJobRun.findFirst({
+    where: {
+      jobName: {
+        in: PRODUCTION_ENABLED.map((cron) => backupJobName(cron.path)),
+      },
+    },
+    orderBy: { startedAt: "asc" },
+    select: { startedAt: true },
+  });
+  const run = await db.cronJobRun.findFirst({
+    where: {
+      jobName: { in: [...SCHEDULER_HEARTBEAT_JOBS] },
+      ...(firstClaim ? { startedAt: { lt: firstClaim.startedAt } } : {}),
+    },
+    orderBy: { startedAt: "desc" },
+    select: { startedAt: true },
+  });
+  return run?.startedAt ?? null;
+}
+
+export function isSchedulerSilent(lastCall: Date | null, now: Date): boolean {
+  return (
+    !lastCall || lastCall < minutesBefore(now, SCHEDULER_SILENT_AFTER_MINUTES)
+  );
+}
+
+/**
+ * The jobs the backup may fire at `now` if the scheduler is silent: the ones a
+ * tick starting now would fire, and each daily job whose hour passed at least
+ * SCHEDULER_SILENT_AFTER_MINUTES ago.
+ */
+export function backupDueCrons(now: Date): ProductionCron[] {
+  const tick = dueProductionCrons(PRODUCTION_TICK_SCHEDULE, now);
+  if (!tick.ok) throw new Error(tick.error);
+  const daily = PRODUCTION_ENABLED.filter(
+    (cron) =>
+      dailyHour(cron.cadence) !== null &&
+      slotStart(cron.cadence, now) <=
+        minutesBefore(now, SCHEDULER_SILENT_AFTER_MINUTES),
+  );
+  return [...tick.jobs, ...daily];
+}
+
+/**
+ * Claim the current slot of one job for the backup. Null when it must not run:
+ * no longer due (earlier jobs in the pass may have run past its slot), the
+ * scheduler is calling again, the route was already called since the slot
+ * started (a daily job: or run), or the slot is already claimed.
+ */
+export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
+  return prisma.$transaction(async (tx) => {
+    await lockSlot(tx, cron.path);
+    const now = new Date();
+    if (!backupDueCrons(now).some((due) => due.path === cron.path)) return null;
+    if (!isSchedulerSilent(await lastOutsideTickCall(tx), now)) return null;
+
+    const slot = slotStart(cron.cadence, now);
+    const used = [externalCallId(cron.path)];
+    // A daily job has one slot a day, so a run of any origin has used it.
+    if (dailyHour(cron.cadence) !== null) used.push(cron.path);
+    const since = await tx.cronJobRun.findFirst({
+      where: { jobName: { in: used }, startedAt: { gte: slot } },
+      select: { id: true },
+    });
+    if (since) return null;
+
+    const id = backupClaimId(cron.path, slot);
+    const claimed = await tx.cronJobRun.findUnique({
+      where: { id },
+      select: { id: true },
+    });
+    if (claimed) return null;
+
+    await tx.cronJobRun.create({
+      data: {
+        id,
+        jobName: backupJobName(cron.path),
+        status: "running",
+        startedAt: now,
+      },
+    });
+    return id;
+  }, CRON_CLAIM_TRANSACTION_OPTIONS);
+}
+
+/** `failure` is a status code or an error name, never a response body. */
+export async function finishBackupClaim(
+  id: string,
+  failure: string | null,
+): Promise<void> {
+  await prisma.cronJobRun.update({
+    where: { id },
+    data: {
+      status: failure ? "failed" : "completed",
+      completedAt: new Date(),
+      errorMessage: failure,
+    },
+  });
+}
+
+async function isBackupCall(
+  request: NextRequest,
+  path: string,
+): Promise<boolean> {
+  const id = request.headers.get(BACKUP_CLAIM_HEADER);
+  if (!id) return false;
+  const claim = await prisma.cronJobRun.findUnique({
+    where: { id },
+    select: { jobName: true, status: true },
+  });
+  return claim?.jobName === backupJobName(path) && claim.status === "running";
+}
+
+/** Record an outside call; true when the backup already has this slot. */
+function recordOutsideCall(cron: ProductionCron): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    await lockSlot(tx, cron.path);
+    const now = new Date();
+    const id = externalCallId(cron.path);
+    await tx.cronJobRun.upsert({
+      where: { id },
+      create: {
+        id,
+        jobName: id,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+      },
+      update: { startedAt: now, completedAt: now },
+    });
+    const claim = await tx.cronJobRun.findUnique({
+      where: { id: backupClaimId(cron.path, slotStart(cron.cadence, now)) },
+      select: { status: true, startedAt: true },
+    });
+    if (!claim) return false;
+    if (claim.status === "completed") return true;
+    return (
+      claim.status === "running" &&
+      claim.startedAt > minutesBefore(now, RUNNING_CLAIM_MINUTES)
+    );
+  }, CRON_CLAIM_TRANSACTION_OPTIONS);
+}
+
+/**
+ * Every enabled production route calls this after its auth check. Null means
+ * run the job; a response means answer with it and do nothing.
+ *
+ * The backup's own call, naming a claim it holds, runs and records nothing.
+ * Any other call is recorded, which stands the backup down, and is refused only
+ * when the backup has run, or is running, this slot. A database error here
+ * runs the job: the gate must never be what stops the schedule.
+ */
+export async function gateScheduledCall(
+  request: NextRequest,
+  path: string,
+): Promise<NextResponse | null> {
+  const cron = PRODUCTION_ENABLED.find((enabled) => enabled.path === path);
+  if (!cron) return null;
+  try {
+    if (await isBackupCall(request, path)) return null;
+    if (!(await recordOutsideCall(cron))) return null;
+  } catch (error) {
+    console.error(
+      `[cron-slot] ${path}: the slot check did not run; running the job`,
+      error,
+    );
+    return null;
+  }
+  return NextResponse.json({
+    status: "skipped",
+    reason: BACKUP_REFUSAL_REASON,
+    itemsProcessed: 0,
+  });
+}

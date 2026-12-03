@@ -12,6 +12,10 @@ const { sweepDeadLettersMock } = vi.hoisted(() => ({
 vi.mock("@/lib/lifecycle/subscribers/mirror-recovery", () => ({
   sweepDeadLetters: sweepDeadLettersMock,
 }));
+// D-032: the slot gate writes to the database; its rules are tested in lib/cron.
+vi.mock("@/lib/cron/cron-slots", () => ({
+  gateScheduledCall: async () => null,
+}));
 
 import { GET } from "@/app/api/cron/storage-mirror-recovery/route";
 

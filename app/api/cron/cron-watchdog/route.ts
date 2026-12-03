@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyCronAuth, runCronJob } from "@/lib/cron";
+import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { prisma } from "@/lib/prisma";
 import { sendEmail } from "@/lib/email-send";
 import { readEnv } from "@/lib/env";
@@ -55,6 +56,8 @@ async function buildSummary(jobName: string, windowStart: Date): Promise<CronJob
 export async function GET(request: NextRequest) {
   const authError = verifyCronAuth(request);
   if (authError) return authError;
+  const refused = await gateScheduledCall(request, "cron-watchdog");
+  if (refused) return refused;
 
   const result = await runCronJob("cron-watchdog", async () => {
     const now = new Date();

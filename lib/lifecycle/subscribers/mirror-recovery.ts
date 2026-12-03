@@ -8,8 +8,10 @@
  * reconnect Drive, fix credentials, or shelve the queue.
  *
  * Idempotency: the sweep's selection filter excludes `DEAD_LETTER` rows
- * (only `FAILED` matches). Once promoted, a row is never re-selected, so
- * a second cron pass on the same data is a structural no-op. No AuditLog
+ * (only `FAILED` matches), so a later pass never re-selects a promoted row.
+ * Two passes at once can both select it, so the flip is conditional on the
+ * row still being `FAILED`, and only the pass that flipped it notifies
+ * (RA-8843). No AuditLog
  * row is written because `AuditLog.inspectionId` is required and most
  * mirror jobs (kind=PHOTO|REPORT|INVOICE) have no inspectionId; the status
  * column itself is the durable record.
@@ -75,10 +77,12 @@ export async function sweepDeadLetters(): Promise<SweepResult> {
     // Flip status regardless of org lookup — we never want to re-select
     // this row. If the org is gone, the notification step is skipped but
     // the audit-by-status guard still holds.
-    await prisma.storageMirrorJob.update({
-      where: { id: job.id },
+    const flipped = await prisma.storageMirrorJob.updateMany({
+      where: { id: job.id, status: "FAILED" },
       data: { status: "DEAD_LETTER" },
     });
+    // Another pass got there first; it does the notifying.
+    if (flipped.count !== 1) continue;
     deadLettered += 1;
 
     if (!org) {

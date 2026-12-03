@@ -13,6 +13,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { verifyCronAuth } from "@/lib/cron/auth";
+import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { fromException } from "@/lib/api-errors";
 import { sweepDeadLetters } from "@/lib/lifecycle/subscribers/mirror-recovery";
 
@@ -22,6 +23,8 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   const authError = verifyCronAuth(request);
   if (authError) return authError;
+  const refused = await gateScheduledCall(request, "storage-mirror-recovery");
+  if (refused) return refused;
 
   try {
     const stats = await sweepDeadLetters();

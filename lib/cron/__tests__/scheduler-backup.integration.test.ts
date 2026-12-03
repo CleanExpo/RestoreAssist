@@ -1,0 +1,568 @@
+/**
+ * RA-8843 / D-032 — the live app fires the production jobs only after GitHub
+ * has been silent for two hours, never repeats a slot, and does not silence the
+ * alarm that says GitHub stopped.
+ *
+ * Real Postgres and the real route handlers: the injected fetch dispatches to
+ * them, so the claim header and the slot gate are exercised end to end. Only
+ * outbound email is replaced. Only Date is faked, so the database driver keeps
+ * real timers; Prisma fills now() defaults from that same clock.
+ *
+ * Races are forced as in runner-claim.integration.test.ts: each chosen read is
+ * held until a second one has returned, or HOLD_MS passes.
+ */
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import pg from "pg";
+import { NextRequest } from "next/server";
+
+const sendEmail = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/email-send", () => ({ sendEmail }));
+vi.mock("@/lib/email", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/email")>()),
+  sendTrialExpiringEmail: vi.fn(),
+  sendWinbackEmail: vi.fn(),
+  sendPricingSetupReminderEmail: vi.fn(),
+}));
+
+import { GET as cronWatchdog } from "@/app/api/cron/cron-watchdog/route";
+import { GET as pricingSetupReminders } from "@/app/api/cron/pricing-setup-reminders/route";
+import { GET as retryFailedWebhooks } from "@/app/api/cron/retry-failed-webhooks/route";
+import { GET as storageMirror } from "@/app/api/cron/storage-mirror/route";
+import { GET as storageMirrorRecovery } from "@/app/api/cron/storage-mirror-recovery/route";
+import { GET as syncInvoices } from "@/app/api/cron/sync-invoices/route";
+import { GET as syncXeroPayments } from "@/app/api/cron/sync-xero-payments/route";
+import { GET as trialReminders } from "@/app/api/cron/trial-reminders/route";
+import { GET as winback } from "@/app/api/cron/winback/route";
+import { sweepDeadLetters } from "@/lib/lifecycle/subscribers/mirror-recovery";
+import { prisma } from "@/lib/prisma";
+import {
+  BACKUP_CLAIM_HEADER,
+  BACKUP_REFUSAL_REASON,
+  backupClaimId,
+  backupJobName,
+  externalCallId,
+  lastOutsideTickCall,
+  slotStart,
+} from "../cron-slots";
+import {
+  PRODUCTION_ENABLED,
+  PRODUCTION_ORIGIN,
+  PRODUCTION_TICK_SCHEDULE,
+  dueProductionCrons,
+} from "../production-schedule";
+import { runSchedulerBackup } from "../scheduler-backup";
+import {
+  SCHEDULER_ALERT_JOB,
+  checkProductionScheduler,
+} from "../scheduler-deadman";
+
+const SECRET = "fake-cron-secret-for-tests";
+const HOLD_MS = 1_500;
+const ALL_PATHS = PRODUCTION_ENABLED.map((cron) => cron.path).sort();
+
+const ROUTES: Record<string, (request: NextRequest) => Promise<Response>> = {
+  "cron-watchdog": cronWatchdog,
+  "pricing-setup-reminders": pricingSetupReminders,
+  "retry-failed-webhooks": retryFailedWebhooks,
+  "storage-mirror": storageMirror,
+  "storage-mirror-recovery": storageMirrorRecovery,
+  "sync-invoices": syncInvoices,
+  "sync-xero-payments": syncXeroPayments,
+  "trial-reminders": trialReminders,
+  winback,
+};
+
+/** A quarter-hour slot start at which every tick cadence is due. */
+const NOON = Date.parse("2097-03-10T12:00:00.000Z");
+const at = (minutes: number) => new Date(NOON + minutes * 60_000);
+const clock = (minutes: number) => vi.setSystemTime(at(minutes));
+
+function cronRequest(url: string | URL, headers: Record<string, string> = {}) {
+  return new NextRequest(url, {
+    method: "GET",
+    headers: { authorization: `Bearer ${SECRET}`, ...headers },
+  });
+}
+
+/** A call from outside the app, as the GitHub workflow makes it. */
+async function github(path: string, headers: Record<string, string> = {}) {
+  const response = await ROUTES[path](
+    cronRequest(`${PRODUCTION_ORIGIN}/api/cron/${path}`, headers),
+  );
+  return { status: response.status, body: await response.json() };
+}
+
+async function githubTick() {
+  const due = dueProductionCrons(PRODUCTION_TICK_SCHEDULE, new Date());
+  if (!due.ok) throw new Error(due.error);
+  for (const job of due.jobs) {
+    expect((await github(job.path)).status, job.path).toBe(200);
+  }
+}
+
+/** GitHub last ticked three hours before noon, then stopped. */
+async function stoppedScheduler() {
+  clock(-180);
+  await githubTick();
+  clock(0);
+}
+
+/** The app calling its own public address, answered by the real handlers. */
+function appFetch(answers: Record<string, () => Response> = {}) {
+  const calls: string[] = [];
+  const send = (async (input: URL, init: RequestInit) => {
+    const url = new URL(input);
+    expect(url.origin).toBe(PRODUCTION_ORIGIN);
+    const path = url.pathname.replace("/api/cron/", "");
+    calls.push(path);
+    if (answers[path]) return answers[path]();
+    return ROUTES[path](cronRequest(url, init.headers as never));
+  }) as unknown as typeof fetch;
+  return { send, calls };
+}
+
+/** A tick job run left in the audit table, with no outside call recorded. */
+async function tickRunAt(minutes: number) {
+  await prisma.cronJobRun.create({
+    data: {
+      jobName: "sync-xero-payments",
+      status: "completed",
+      startedAt: at(minutes),
+    },
+  });
+}
+
+const claims = () =>
+  prisma.cronJobRun.findMany({
+    where: { jobName: { in: ALL_PATHS.map(backupJobName) } },
+    select: { jobName: true, status: true, errorMessage: true },
+    take: 200,
+  });
+
+const runsSince = (jobName: string, minutes: number) =>
+  prisma.cronJobRun.count({
+    where: { jobName, startedAt: { gte: at(minutes) } },
+  });
+
+const alarmEmails = () =>
+  sendEmail.mock.calls.filter(([email]) =>
+    email.subject.includes("production scheduler has stopped"),
+  );
+
+type QueryFn = (...args: unknown[]) => unknown;
+
+/** Hold each matching read until a second has returned, or HOLD_MS. */
+function holdReads(matches: (text: string, values: unknown[]) => boolean) {
+  const original = pg.Client.prototype.query as unknown as QueryFn;
+  const prototype = pg.Client.prototype as unknown as { query: QueryFn };
+  const waiters: Array<() => void> = [];
+  const held = {
+    reads: 0,
+    restore: () => {
+      prototype.query = original;
+    },
+  };
+  const bothRead = () =>
+    new Promise<void>((resolve) => {
+      if (held.reads >= 2) return resolve();
+      waiters.push(resolve);
+      setTimeout(resolve, HOLD_MS);
+    });
+  prototype.query = function (this: unknown, ...args: unknown[]) {
+    const query = args[0] as { text?: unknown; values?: unknown } | undefined;
+    const values = (query?.values ?? args[1]) as unknown[] | undefined;
+    if (
+      typeof query?.text !== "string" ||
+      !/^\s*SELECT\b/i.test(query.text) ||
+      !matches(query.text, Array.isArray(values) ? values : [])
+    ) {
+      return original.apply(this, args);
+    }
+    const callback =
+      typeof args[args.length - 1] === "function"
+        ? (args.pop() as (err: unknown, res?: unknown) => void)
+        : undefined;
+    const result = (original.apply(this, args) as Promise<unknown>).then(
+      async (res) => {
+        held.reads += 1;
+        if (held.reads >= 2) waiters.splice(0).forEach((go) => go());
+        await bothRead();
+        return res;
+      },
+    );
+    if (!callback) return result;
+    result.then(
+      (res) => callback(null, res),
+      (err) => callback(err),
+    );
+    return undefined;
+  };
+  return held;
+}
+
+/** The read of one slot's claim row, by the backup and by the gate alike. */
+const holdClaimReads = (path: string) =>
+  holdReads(
+    (text, values) =>
+      text.includes('"CronJobRun"') &&
+      values.some(
+        (value) =>
+          typeof value === "string" &&
+          value.startsWith(`${backupJobName(path)}:`),
+      ),
+  );
+
+describe.skipIf(!process.env.DATABASE_URL)(
+  "production scheduler backup on real Postgres (RA-8843)",
+  () => {
+    async function clear() {
+      await prisma.cronJobRun.deleteMany({
+        where: {
+          jobName: {
+            in: [
+              SCHEDULER_ALERT_JOB,
+              ...ALL_PATHS,
+              ...ALL_PATHS.map(externalCallId),
+              ...ALL_PATHS.map(backupJobName),
+            ],
+          },
+        },
+      });
+    }
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      clock(0);
+      vi.stubEnv("CRON_SECRET", SECRET);
+      vi.stubEnv("CRON_ALERT_EMAIL", "ops@example.com");
+      vi.stubGlobal("fetch", () => {
+        throw new Error("External network denied");
+      });
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      sendEmail.mockReset();
+      sendEmail.mockResolvedValue("message-1");
+      await clear();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    afterAll(async () => {
+      await clear();
+      await prisma.$disconnect();
+    });
+
+    it("dispatches to every enabled route", () => {
+      expect(Object.keys(ROUTES).sort()).toEqual(ALL_PATHS);
+    });
+
+    it("forced GitHub stop: the backup fires every due job and the alarm is raised", async () => {
+      await stoppedScheduler();
+      const app = appFetch();
+
+      const fired = await runSchedulerBackup(app.send);
+
+      expect([...fired].sort()).toEqual(ALL_PATHS);
+      expect([...app.calls].sort()).toEqual(ALL_PATHS);
+      const rows = await claims();
+      expect(rows).toHaveLength(ALL_PATHS.length);
+      expect(rows.filter((row) => row.status !== "completed")).toEqual([]);
+      // The jobs themselves ran: runCronJob recorded them at noon.
+      for (const jobName of [
+        "sync-xero-payments",
+        "retry-failed-webhooks",
+        "sync-invoices",
+        "cron-watchdog",
+        "trial-reminders",
+        "winback",
+        "pricing-setup-reminders",
+      ]) {
+        expect(await runsSince(jobName, 0), jobName).toBe(1);
+      }
+      await expect(checkProductionScheduler(new Date())).resolves.toBe(
+        "alerted",
+      );
+      expect(alarmEmails()).toHaveLength(1);
+    });
+
+    it("normal run: GitHub calling in means the backup fires nothing", async () => {
+      clock(-120);
+      await githubTick();
+      const app = appFetch();
+
+      for (const minutes of [-115, -60, -39, 0]) {
+        clock(minutes);
+        await expect(runSchedulerBackup(app.send)).resolves.toEqual([]);
+      }
+
+      expect(app.calls).toEqual([]);
+      expect(await claims()).toEqual([]);
+      await expect(checkProductionScheduler(new Date())).resolves.toBe("alive");
+    });
+
+    it("two instances at once fire each job slot once", async () => {
+      await stoppedScheduler();
+      const app = appFetch();
+      const held = holdClaimReads("sync-xero-payments");
+
+      try {
+        await Promise.all([
+          runSchedulerBackup(app.send),
+          runSchedulerBackup(app.send),
+        ]);
+      } finally {
+        held.restore();
+      }
+
+      expect(held.reads).toBeGreaterThanOrEqual(2);
+      expect([...app.calls].sort()).toEqual(ALL_PATHS);
+      expect(await claims()).toHaveLength(ALL_PATHS.length);
+      // The second instance sees the claim; it does not collide with it.
+      expect(console.error).not.toHaveBeenCalledWith(
+        expect.stringContaining("did not run"),
+        expect.anything(),
+      );
+    });
+
+    it("a GitHub call arriving as the backup claims runs the job once", async () => {
+      await stoppedScheduler();
+      const app = appFetch();
+      const held = holdClaimReads("sync-xero-payments");
+
+      let call: Awaited<ReturnType<typeof github>>;
+      try {
+        [, call] = await Promise.all([
+          runSchedulerBackup(app.send),
+          github("sync-xero-payments"),
+        ]);
+      } finally {
+        held.restore();
+      }
+
+      expect(held.reads).toBeGreaterThanOrEqual(1);
+      const githubRan = call.body.reason !== BACKUP_REFUSAL_REASON;
+      const backupRan = app.calls.includes("sync-xero-payments");
+      expect([githubRan, backupRan].filter(Boolean)).toHaveLength(1);
+    });
+
+    it("a late GitHub call does not repeat a slot the backup ran", async () => {
+      await stoppedScheduler();
+      await runSchedulerBackup(appFetch().send);
+      clock(7);
+
+      // A quarter-hour job, one with no CronJobRun row, and a daily one.
+      for (const path of [
+        "sync-xero-payments",
+        "storage-mirror",
+        "trial-reminders",
+      ]) {
+        const call = await github(path);
+        expect(call.status, path).toBe(200);
+        expect(call.body, path).toMatchObject({
+          status: "skipped",
+          reason: BACKUP_REFUSAL_REASON,
+        });
+      }
+      expect(await runsSince("sync-xero-payments", 0)).toBe(1);
+      expect(await runsSince("trial-reminders", 0)).toBe(1);
+
+      clock(15);
+      expect((await github("sync-xero-payments")).body.status).toBe(
+        "completed",
+      );
+    });
+
+    it("a refused GitHub call still stands the backup down", async () => {
+      await stoppedScheduler();
+      await runSchedulerBackup(appFetch().send);
+      clock(7);
+      expect((await github("sync-xero-payments")).body.status).toBe("skipped");
+
+      clock(15);
+      const app = appFetch();
+      await expect(runSchedulerBackup(app.send)).resolves.toEqual([]);
+      expect(app.calls).toEqual([]);
+    });
+
+    it("backup runs do not silence the alarm", async () => {
+      // No outside call on record yet: only the runs from before the stop.
+      await tickRunAt(-180);
+      const first = await runSchedulerBackup(appFetch().send);
+      expect(first).toContain("sync-xero-payments");
+      expect(await runsSince("sync-xero-payments", 0)).toBe(1);
+
+      clock(20);
+      await expect(lastOutsideTickCall()).resolves.toEqual(at(-180));
+      await expect(checkProductionScheduler(new Date())).resolves.toBe(
+        "alerted",
+      );
+      await expect(runSchedulerBackup(appFetch().send)).resolves.toContain(
+        "sync-xero-payments",
+      );
+    });
+
+    it("with no backup claim a GitHub call runs as before", async () => {
+      for (const minutes of [0, 1]) {
+        clock(minutes);
+        const call = await github("sync-xero-payments");
+        expect(call.body).toMatchObject({ success: true, status: "completed" });
+      }
+      expect((await github("storage-mirror")).body.success).toBe(true);
+
+      expect(await runsSince("sync-xero-payments", 0)).toBe(2);
+      const sightings = await prisma.cronJobRun.findMany({
+        where: { jobName: externalCallId("sync-xero-payments") },
+        select: { id: true, startedAt: true },
+        take: 5,
+      });
+      expect(sightings).toEqual([
+        { id: externalCallId("sync-xero-payments"), startedAt: at(1) },
+      ]);
+    });
+
+    it("a deploy with no outside call on record is not a stopped scheduler", async () => {
+      await tickRunAt(-10);
+      const app = appFetch();
+
+      await expect(runSchedulerBackup(app.send)).resolves.toEqual([]);
+
+      expect(app.calls).toEqual([]);
+      await expect(checkProductionScheduler(new Date())).resolves.toBe("alive");
+    });
+
+    it("a failed backup run does not block GitHub", async () => {
+      await stoppedScheduler();
+      const app = appFetch({
+        "sync-xero-payments": () =>
+          new Response("response body that is never kept", { status: 503 }),
+        "retry-failed-webhooks": () => {
+          throw new DOMException("gave up", "TimeoutError");
+        },
+      });
+
+      const fired = await runSchedulerBackup(app.send);
+
+      // One failure starves nothing.
+      expect([...fired].sort()).toEqual(ALL_PATHS);
+      const failed = (await claims()).filter((row) => row.status === "failed");
+      expect(
+        failed.map((row) => [row.jobName, row.errorMessage]).sort(),
+      ).toEqual([
+        [backupJobName("retry-failed-webhooks"), "TimeoutError"],
+        [backupJobName("sync-xero-payments"), "HTTP 503"],
+      ]);
+      const logged = JSON.stringify([
+        vi.mocked(console.log).mock.calls,
+        vi.mocked(console.error).mock.calls,
+      ]);
+      expect(logged).not.toContain(SECRET);
+      expect(logged).not.toContain("never kept");
+
+      clock(5);
+      for (const path of ["sync-xero-payments", "retry-failed-webhooks"]) {
+        expect((await github(path)).body.status, path).toBe("completed");
+      }
+    });
+
+    it("a claim left running stops refusing after ten minutes", async () => {
+      const slot = slotStart("daily@22", new Date());
+      const id = backupClaimId("trial-reminders", slot);
+      await prisma.cronJobRun.create({
+        data: {
+          id,
+          jobName: backupJobName("trial-reminders"),
+          status: "running",
+          startedAt: at(0),
+        },
+      });
+
+      clock(9);
+      expect((await github("trial-reminders")).body.status).toBe("skipped");
+      clock(11);
+      expect((await github("trial-reminders")).body.status).toBe("completed");
+    });
+
+    it("a claim header counts only for the job whose claim it names", async () => {
+      const id = backupClaimId("storage-mirror", at(0));
+      await prisma.cronJobRun.create({
+        data: {
+          id,
+          jobName: backupJobName("storage-mirror"),
+          status: "running",
+          startedAt: at(0),
+        },
+      });
+
+      await github("sync-xero-payments", { [BACKUP_CLAIM_HEADER]: id });
+      await github("storage-mirror", { [BACKUP_CLAIM_HEADER]: id });
+
+      const sighted = await prisma.cronJobRun.findMany({
+        where: { jobName: { in: ALL_PATHS.map(externalCallId) } },
+        select: { jobName: true },
+        take: 20,
+      });
+      expect(sighted).toEqual([
+        { jobName: externalCallId("sync-xero-payments") },
+      ]);
+    });
+
+    it("two recovery sweeps at once notify once", async () => {
+      const stamp = `ra8843-${process.pid}-${performance.now()}`;
+      const owner = await prisma.user.create({
+        data: { email: `${stamp}@example.com` },
+        select: { id: true },
+      });
+      const org = await prisma.organization.create({
+        data: { name: stamp, ownerId: owner.id },
+        select: { id: true },
+      });
+      const job = await prisma.storageMirrorJob.create({
+        data: {
+          orgId: org.id,
+          kind: "PHOTO",
+          status: "FAILED",
+          attempts: 5,
+          sourceStoragePath: "test/fake.jpg",
+          filename: "fake.jpg",
+          mimeType: "image/jpeg",
+        },
+        select: { id: true },
+      });
+      const held = holdReads((text) => text.includes('"StorageMirrorJob"'));
+
+      try {
+        await Promise.all([sweepDeadLetters(), sweepDeadLetters()]);
+      } finally {
+        held.restore();
+      }
+
+      try {
+        expect(held.reads).toBe(2);
+        expect(
+          await prisma.notification.count({ where: { userId: owner.id } }),
+        ).toBe(1);
+        expect(
+          await prisma.storageMirrorJob.findUnique({
+            where: { id: job.id },
+            select: { status: true },
+          }),
+        ).toEqual({ status: "DEAD_LETTER" });
+      } finally {
+        await prisma.user.delete({ where: { id: owner.id } });
+      }
+    });
+  },
+);
