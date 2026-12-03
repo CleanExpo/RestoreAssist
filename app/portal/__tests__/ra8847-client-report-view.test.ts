@@ -423,7 +423,7 @@ describe("RA-8847 the share-link view page, which the emailed token also opens",
     expect(markup).not.toMatch(/Access notes/);
     expect(markup).toContain("Lounge");
     expect(markup).toContain("Remove wet carpet");
-    expect(markup).toContain("1,235");
+    expect(markup).toContain("1,234.50");
   });
 });
 
@@ -499,7 +499,7 @@ describe.each([
     const { sent, markup } = await viewPage(t());
     expect(sent).not.toMatch(LEAK);
     expect(markup).not.toMatch(LEAK);
-    expect(markup).toContain("1,235");
+    expect(markup).toContain("1,234.50");
   });
 
   it("in the downloaded PDF", async () => {
@@ -572,6 +572,129 @@ describe("RA-8847 the price block of the link PDF is readable", () => {
     const { text } = await pdf(`?token=${token}`);
     expect(text).toContain("Remove wet carpet, 12 m2");
     expect(text).toContain("Carpet removal, 12 m2: $1,234.50");
+  });
+});
+
+/** The strings drawn on each content stream (one per page) of a PDF. */
+function drawnPages(bytes: Uint8Array): string[] {
+  const buf = Buffer.from(bytes);
+  const pages: string[] = [];
+  let idx = buf.indexOf("stream");
+  while (idx !== -1) {
+    let start = idx + "stream".length;
+    if (buf[start] === 0x0d) start++;
+    if (buf[start] === 0x0a) start++;
+    const end = buf.indexOf("endstream", start);
+    if (end === -1) break;
+    try {
+      const content = inflateSync(buf.subarray(start, end)).toString("latin1");
+      pages.push(
+        [...content.matchAll(/<([0-9A-Fa-f]+)>\s*Tj/g)]
+          .map((m) => Buffer.from(m[1], "hex").toString("latin1"))
+          .join("\n"),
+      );
+    } catch {
+      /* not a Flate stream */
+    }
+    idx = buf.indexOf("stream", end + "endstream".length);
+  }
+  return pages;
+}
+
+describe("RA-8847 the price in the link PDF stays on one page", () => {
+  /** The page that carries the total, for a client copy of this shape. */
+  async function totalPage(items: number, lines: number): Promise<string> {
+    const { generateIICRCReportPDF } =
+      await import("@/lib/generate-iicrc-report-pdf");
+    const pages = drawnPages(
+      await generateIICRCReportPDF({
+        id: "rep_1",
+        clientCopy: true,
+        clientWork: {
+          items: Array.from({ length: items }, (_, i) => ({
+            description: `Work item ${i}`,
+            quantity: null,
+            unit: null,
+          })),
+          costLines: Array.from({ length: lines }, (_, i) => ({
+            description: `Priced line ${i}.`,
+            quantity: 1,
+            unit: "ea",
+            total: 10,
+          })),
+          totalCost: lines * 10 || 10,
+        },
+      }),
+    );
+    const found = pages.filter((page) => page.includes("Estimated Total:"));
+    expect(found).toHaveLength(1);
+    return found[0];
+  }
+
+  it("keeps the heading, every line and the total together, wherever it starts", async () => {
+    const split: number[] = [];
+    for (let items = 0; items <= 45; items++) {
+      const page = await totalPage(items, 3);
+      const whole = ["Price", "Priced line 0.", "Priced line 2."];
+      if (!whole.every((part) => page.includes(part))) split.push(items);
+    }
+    expect(split).toEqual([]);
+  });
+
+  it("keeps the last line with the total when the lines cannot fit one page", async () => {
+    const split: number[] = [];
+    for (let lines = 40; lines <= 110; lines++) {
+      const page = await totalPage(0, lines);
+      if (!page.includes(`Priced line ${lines - 1}.`)) split.push(lines);
+    }
+    expect(split).toEqual([]);
+  });
+});
+
+describe("RA-8847 price lines on the view page are shown to the cent", () => {
+  function priced(each: number, count: number) {
+    const total = each * count;
+    h.report = reportRow({
+      totalCost: total,
+      detailedReport: JSON.stringify({
+        type: "restoration_inspection_report",
+        costEstimates: Array.from({ length: count }, (_, i) => ({
+          description: `Priced line ${i}`,
+          quantity: 1,
+          unit: "ea",
+          total: each,
+        })),
+        summary: { totalCost: total },
+      }),
+    });
+  }
+
+  it.each([
+    [33.5, "$100.50"],
+    [40, "$120.00"],
+  ])(
+    "three lines of %s and their total read the same on page, view and PDF",
+    async (each, total) => {
+      priced(each, 3);
+      const line = `$${each.toFixed(2)}`;
+      for (const out of [
+        await insurerPage(),
+        (await viewPage()).markup,
+        (await pdf(`?token=${token}`)).text,
+      ]) {
+        expect(out.split(line).length - 1).toBeGreaterThanOrEqual(3);
+        expect(out).toContain(total);
+      }
+    },
+  );
+
+  // With no lines beneath it the total prints in whole dollars, as it did before
+  // RA-8847. Changing that is its own card.
+  it("a total on its own prints on the view page as it did", async () => {
+    h.report = reportRow({ totalCost: 100.5, detailedReport: null });
+    const { markup } = await viewPage();
+    expect(markup).toContain("$101");
+    expect(markup).not.toContain("$100.50");
   });
 });
 

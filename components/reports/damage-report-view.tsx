@@ -81,12 +81,16 @@ function formatDate(date: Date | string | null): string {
   });
 }
 
-function formatAUD(amount: number | null): string {
+/**
+ * A total on its own prints in whole dollars. Beside a list of price lines every
+ * figure prints to the cent, or the lines do not add up on screen.
+ */
+function formatAUD(amount: number | null, toTheCent: boolean): string {
   if (amount == null) return "To be confirmed";
   return new Intl.NumberFormat("en-AU", {
     style: "currency",
     currency: "AUD",
-    maximumFractionDigits: 0,
+    ...(toTheCent ? {} : { maximumFractionDigits: 0 }),
   }).format(amount);
 }
 
@@ -406,7 +410,7 @@ export function DamageReportView({
                     {line.quantity != null &&
                       ` — ${line.quantity} ${line.unit ?? ""}`}
                   </span>
-                  <span className="shrink-0">{formatAUD(line.total)}</span>
+                  <span className="shrink-0">{formatAUD(line.total, true)}</span>
                 </li>
               ))}
             </ul>
@@ -417,7 +421,7 @@ export function DamageReportView({
                 Estimated total
               </p>
               <p className="text-2xl font-bold">
-                {formatAUD(report.totalCost)}
+                {formatAUD(report.totalCost, report.costEstimates.length > 0)}
               </p>
             </div>
           )}
