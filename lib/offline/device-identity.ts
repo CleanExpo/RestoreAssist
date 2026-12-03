@@ -14,6 +14,7 @@
  *     confirmDeviceIdentityOnline)
  *   - wiped on sign-out and sign-in as someone else (endOfflineSession) and on a
  *     definite 401 from the server (here, and from a replay in account-boundary).
+ *     With no row stored, next-auth naming no user counts as that 401 (RA-8859).
  *     NOT wiped by a failed or offline refresh: that is exactly when the copy is
  *     needed
  *   - expires after DEVICE_IDENTITY_TTL_MS; an expired copy is refused and
@@ -106,6 +107,25 @@ export async function loadDeviceIdentity(now = Date.now()): Promise<DeviceIdenti
   return usable;
 }
 
+/** True only when the store was read and held no row. A failed read is not an empty one. */
+async function holdsNoRow(): Promise<boolean> {
+  try {
+    return (await inOrder(() => storeOperation(SPEC, "readonly", (s) => s.get(KEY)))) === undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True only when next-auth's session endpoint plainly names no user. It is the
+ * session check /api/auth/offline-context answers 401 on, but it answers 200.
+ */
+async function nobodySignedIn(): Promise<boolean> {
+  const response = await fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" });
+  const body = await response.json().catch(() => null);
+  return response.ok && typeof body === "object" && body !== null && !body.user;
+}
+
 /**
  * Online only: ask the server who is signed in, and make the device copy say
  * exactly that. A 401 is definite (signed out or expired elsewhere): the copy is
@@ -113,19 +133,32 @@ export async function loadDeviceIdentity(now = Date.now()): Promise<DeviceIdenti
  * account can never be shown to this one. Any other outcome, including no
  * network, proves nothing and leaves the copy alone. An answer that arrives after
  * a sign-out (the epoch moved while the request was open) is discarded.
+ *
+ * RA-8859: with nothing stored and nobody signed in there is nothing to remove or
+ * write, so offline-context is not asked: its 401 is a console error on every
+ * public page. A stored row, or a store that cannot be read, is always asked.
  */
 export async function confirmDeviceIdentityOnline(): Promise<void> {
-  if (typeof navigator === "undefined" || !navigator.onLine) return;
+  if (typeof navigator === "undefined" || !navigator.onLine || typeof indexedDB === "undefined") return;
   const askedUnder = epoch;
   try {
+    const nobody = (await holdsNoRow()) && (await nobodySignedIn());
+    if (askedUnder !== epoch) return;
+    if (nobody) {
+      await forgetDeviceIdentity(); // as after a 401: older answers are now stale
+      return;
+    }
     const response = await fetch("/api/auth/offline-context", { credentials: "same-origin", cache: "no-store" });
+    // Read on every exit: an unread reply keeps the request open. Not awaited
+    // here, so a 401 removes the copy without waiting for the body.
+    const reply = response.json().catch(() => null);
     if (askedUnder !== epoch) return;
     if (response.status === 401) {
       await forgetDeviceIdentity();
       return;
     }
     if (!response.ok) return;
-    const owner = parseOfflineOwner((await response.json().catch(() => null))?.owner);
+    const owner = parseOfflineOwner((await reply)?.owner);
     if (owner && askedUnder === epoch) await rememberDeviceIdentity(owner);
   } catch {
     /* offline or unreachable: keep the copy */
