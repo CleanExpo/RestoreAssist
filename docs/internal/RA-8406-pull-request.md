@@ -21,7 +21,7 @@ https://linear.app/unite-group/issue/RA-8406
 
 ## Test plan
 
-- [ ] CI: `.github/workflows/mesh-node-tests.yml`
+- [ ] CI: `.github/workflows/mesh-node-tests.yml` (bundle check + node pytest)
 - [ ] Local: `PYTHONPATH=mesh python3 -m pytest tests/mesh/test_runner_recover_node.py -q`
 - [ ] Pi-Dev-Ops: `tests/test_mesh_runner_recover_ra8406.py` after server deploy
 - [ ] MacBook: `mesh/bootstrap.sh`; runner poll advances; stuck claims requeued with issue ids on Linear

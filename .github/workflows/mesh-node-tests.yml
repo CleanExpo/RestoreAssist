@@ -37,5 +37,8 @@ jobs:
       - name: Install pytest
         run: pip install pytest
 
+      - name: Pi-CEO bundle present
+        run: bash scripts/ci/validate-mesh-pi-ceo-bundle.sh
+
       - name: Node recovery suite
         run: PYTHONPATH=mesh python3 -m pytest tests/mesh/test_runner_recover_node.py -q
