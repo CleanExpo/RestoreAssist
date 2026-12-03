@@ -263,7 +263,8 @@ Append-only record of resolved product and architecture decisions. New decisions
   - The off switch is revert and deploy (about 16 minutes). An environment switch would need an app specification change.
   - It cannot help while the app is down.
   - It starts only after 120 minutes of silence, so a daily job whose hour fell in a shorter stop is still missed.
-  - A claim whose call failed is not retried by the backup for that slot, so a daily job is then missed that day. The log and the claim row say so, and an outside call is not refused.
+  - A claim whose call failed is not retried by the backup for that slot, so a daily job whose call did not get through is then missed that day. The log and the claim row say so.
+  - A failed claim, or one left running for ten minutes, does not prove the job did not run. If the answer was lost, took longer than 330 seconds, reported an error after part of the work was done, or could not be written down, an outside call for the same slot is not refused and can run the job again.
   - A job due in a quarter hour that has ended before its turn comes, because earlier jobs ran long, is skipped for that period.
   - A tick job's slot is the quarter hour. An outside call arriving after that quarter hour has ended runs, even for a half-hourly or hourly job the backup has just run.
   - A call fired by hand, including from the admin cron page, counts as an outside call: it stands the backup down and quiets the alarm for 120 minutes, and it is answered as skipped for a slot the backup ran.
