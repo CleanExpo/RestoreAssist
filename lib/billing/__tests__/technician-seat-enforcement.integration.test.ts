@@ -140,18 +140,24 @@ describe.skipIf(!process.env.DATABASE_URL)("technician seat enforcement (J-09)",
   // D-030 (RA-8728): while the owner's trial runs, seats are unlimited and a
   // technician is never refused; when it ends, the purchased limit is back.
   it("an owner on a current trial has unlimited seats; the limit returns when it ends", async () => {
+    // Start from whatever this run holds, alone or after the tests above: no
+    // seat to spare, so only the trial can let another technician in.
+    const before = await technicianSeatUsage(prisma, orgId);
+    const used = before.used;
+    expect(used).toBeGreaterThanOrEqual(before.purchased + before.free);
+
     await prisma.user.update({
       where: { id: ownerId },
       data: { subscriptionStatus: "TRIAL", trialEndsAt: new Date(Date.now() + 10 * 86_400_000) },
     });
-    expect(await technicianSeatUsage(prisma, orgId)).toMatchObject({ used: 3, unlimited: true });
+    expect(await technicianSeatUsage(prisma, orgId)).toMatchObject({ used, unlimited: true });
     await expect(assertTechnicianSeatAvailable(prisma, orgId)).resolves.toBeUndefined();
 
     await prisma.user.update({
       where: { id: ownerId },
       data: { trialEndsAt: new Date(Date.now() - 86_400_000) },
     });
-    expect(await technicianSeatUsage(prisma, orgId)).toMatchObject({ used: 3, unlimited: false });
+    expect(await technicianSeatUsage(prisma, orgId)).toMatchObject({ used, unlimited: false });
     await expect(assertTechnicianSeatAvailable(prisma, orgId)).rejects.toBeInstanceOf(
       TechnicianSeatLimitReached,
     );

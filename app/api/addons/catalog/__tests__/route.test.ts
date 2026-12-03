@@ -155,7 +155,7 @@ describe("GET /api/addons/catalog", () => {
     // Trial full plan (founder ruling 30/11/2026): while the trial runs every
     // pack is on, with nothing to buy. Once it has ended, packs need a plan
     // again, as before.
-    it("trial owner: every pack is included while the trial runs; once it ends, packs need a plan", async () => {
+    it("trial owner: every working pack is included while the trial runs; once it ends, packs need a plan", async () => {
       mockSession.mockResolvedValue({ user: { id: "owner-1", role: "ADMIN" } });
       mockGetWorkspace.mockResolvedValue({ id: "ws1" });
       mockFindMany.mockResolvedValue([]);
@@ -171,10 +171,22 @@ describe("GET /api/addons/catalog", () => {
       const json = await (await GET(req())).json();
       expect(json).not.toHaveProperty("audience");
       expect(json).not.toHaveProperty("canManageBilling");
-      expect([...json.owned].sort()).toEqual(Object.keys(RECURRING_ADDONS).sort());
-      for (const sku of Object.keys(RECURRING_ADDONS)) {
+      // The URL floor-plan import is switched off here (its flag is unset), so
+      // that pack is coming soon: not on, and not drawn as owned.
+      const off = ["FLOORPLAN_UNDERLAY"];
+      const working = Object.keys(RECURRING_ADDONS).filter((sku) => !off.includes(sku));
+      expect(working).toHaveLength(Object.keys(RECURRING_ADDONS).length - off.length);
+      expect([...json.owned].sort()).toEqual(working.sort());
+      for (const sku of working) {
         expect(json.access[sku]).toMatchObject({
           label: "included",
+          holding: "trial",
+          action: "none",
+        });
+      }
+      for (const sku of off) {
+        expect(json.access[sku]).toMatchObject({
+          label: "unavailable",
           holding: "trial",
           action: "none",
         });

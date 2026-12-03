@@ -19,6 +19,7 @@ import { hasTrialFullPlan } from "../trial-full-plan";
 import { requireAddon, requireAddonForWorkspace } from "@/lib/entitlements/require-addon";
 import { ADDON_SKUS } from "@/lib/entitlements/types";
 import {
+  COMING_SOON_REASON,
   TRIAL_FULL_PLAN_REASON,
   addonAccess,
   offerInContext,
@@ -134,6 +135,12 @@ describe("the add-on card verdict", () => {
   it("shows a pack held through the trial as included, with nothing to buy", () => {
     const v = addonAccess({ perSeat: false, holding: "trial", viewer: owner });
     expect(v).toMatchObject({ label: "included", action: "none", reason: TRIAL_FULL_PLAN_REASON });
+    expect(offerInContext(v)).toBe(false);
+  });
+
+  it("tells a trial holder a switched-off pack is coming soon, not that it is on", () => {
+    const v = addonAccess({ perSeat: false, holding: "trial", viewer: owner, featureLive: false });
+    expect(v).toMatchObject({ label: "unavailable", action: "none", reason: COMING_SOON_REASON });
     expect(offerInContext(v)).toBe(false);
   });
 

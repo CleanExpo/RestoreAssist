@@ -40,9 +40,13 @@ async function canDispatchWebhook(event: { id: string; integrationId: string; pr
   } else {
     errorMessage = row ? "Invalid integration identity or webhook provider" : new IntegrationDeletedError(event.integrationId).message;
   }
-  await prisma.webhookEvent.update({ where: { id: event.id }, data: {
-    status: "SKIPPED", processedAt: new Date(), errorMessage,
-  } });
+  // The pending drain asks before it claims, so another worker may by now hold
+  // this event or have finished it. Close only an unclaimed, unfinished row: a
+  // claimed row turned SKIPPED would never be reclaimed if that worker died.
+  await prisma.webhookEvent.updateMany({
+    where: { id: event.id, status: { notIn: ["PROCESSING", "COMPLETED"] } },
+    data: { status: "SKIPPED", processedAt: new Date(), errorMessage },
+  });
   return false;
 }
 

@@ -187,6 +187,20 @@ const ownerSkipped = (id: string) =>
     }),
   });
 
+const claimWrite = expect.objectContaining({ data: { status: "PROCESSING" } });
+
+/** Refused before any claim: only an unclaimed, unfinished row is closed. */
+const unclaimedOwnerSkipped = (id: string) => {
+  expect(h.webhookEventUpdateMany).toHaveBeenCalledWith({
+    where: { id, status: { notIn: ["PROCESSING", "COMPLETED"] } },
+    data: expect.objectContaining({
+      status: "SKIPPED",
+      errorMessage: expect.stringContaining("no integration access"),
+    }),
+  });
+  expect(h.webhookEventUpdateMany).not.toHaveBeenCalledWith(claimWrite);
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -334,9 +348,8 @@ describe("QuickBooks payment drain (processQboMyobPendingPayments)", () => {
   it("closes an ended-trial owner's event as SKIPPED before claiming it", async () => {
     queueQboEvent("ended-trial");
     const r = await processQboMyobPendingPayments();
-    expect(h.webhookEventUpdateMany).not.toHaveBeenCalled();
     expect(h.createQuickBooksClient).not.toHaveBeenCalled();
-    ownerSkipped("evt-q");
+    unclaimedOwnerSkipped("evt-q");
     expect(r.skipped).toBe(1);
   });
 
@@ -351,7 +364,7 @@ describe("QuickBooks payment drain (processQboMyobPendingPayments)", () => {
   it.each(ALLOWED)("still claims and resolves a %s owner's event", async (owner) => {
     queueQboEvent(owner);
     await processQboMyobPendingPayments();
-    expect(h.webhookEventUpdateMany).toHaveBeenCalled();
+    expect(h.webhookEventUpdateMany).toHaveBeenCalledWith(claimWrite);
     expect(h.createQuickBooksClient).toHaveBeenCalled();
   });
 });
@@ -374,14 +387,41 @@ describe("generic webhook event (processWebhookEvent)", () => {
   it("closes an ended-trial owner's event as SKIPPED before claiming it", async () => {
     queueQboInvoiceEvent("ended-trial");
     await processWebhookEvent("evt-g");
-    expect(h.webhookEventUpdateMany).not.toHaveBeenCalled();
-    ownerSkipped("evt-g");
+    unclaimedOwnerSkipped("evt-g");
+  });
+
+  // The access check runs before the claim, so another worker can claim or
+  // finish the event in between. The refusal must leave such a row alone.
+  it.each([
+    ["PROCESSING", "PROCESSING"],
+    ["COMPLETED", "COMPLETED"],
+    ["PENDING", "SKIPPED"],
+    ["FAILED", "SKIPPED"],
+    ["SKIPPED", "SKIPPED"],
+  ])("never overwrites a claimed or completed event: a refused %s row ends %s", async (before, after) => {
+    queueQboInvoiceEvent("ended-trial");
+    const row = h.events[0];
+    row.status = before;
+    // Both write shapes, applied to the row as the database would apply them.
+    const apply = async (args: unknown) => {
+      const { where, data } = args as {
+        where: { status?: { notIn?: string[] } };
+        data: { status: string };
+      };
+      if (where.status?.notIn?.includes(String(row.status))) return { count: 0 };
+      row.status = data.status;
+      return { count: 1 };
+    };
+    h.webhookEventUpdateMany.mockImplementation(apply);
+    h.webhookEventUpdate.mockImplementation(apply);
+    await processWebhookEvent("evt-g");
+    expect(row.status).toBe(after);
   });
 
   it.each(ALLOWED)("still claims a %s owner's event", async (owner) => {
     queueQboInvoiceEvent(owner);
     await processWebhookEvent("evt-g");
-    expect(h.webhookEventUpdateMany).toHaveBeenCalled();
+    expect(h.webhookEventUpdateMany).toHaveBeenCalledWith(claimWrite);
   });
 });
 

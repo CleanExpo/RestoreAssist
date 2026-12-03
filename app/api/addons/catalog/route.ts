@@ -100,7 +100,11 @@ export async function GET(req: NextRequest) {
         take: 100,
       });
       for (const e of entitlements) rows.set(e.sku, e);
-      owned = trialFullPlan ? addons.map((a) => a.sku) : entitlements.map((e) => e.sku);
+      // The trial adds every pack that works today; a switched-off one is not
+      // drawn as owned unless the business holds a row for it.
+      owned = trialFullPlan
+        ? skus.filter((sku) => rows.has(sku) || addonFeatureLive(sku))
+        : entitlements.map((e) => e.sku);
     }
     const holding = (sku: string): AddonHolding => {
       const row = rows.get(sku);

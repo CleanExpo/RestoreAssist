@@ -296,19 +296,19 @@ export function addonAccess(input: {
   if (holding === "included") {
     return { label: "included", holding, action: "none", reason: INCLUDED_REASON };
   }
-  if (holding === "trial") {
-    return { label: "included", holding, action: "none", reason: TRIAL_FULL_PLAN_REASON };
-  }
-
   // A pack whose only feature is switched off is not offered for sale, even
-  // though checkout would take the money: it would unlock nothing today.
-  if (holding === "none" && input.featureLive === false) {
+  // though checkout would take the money: it would unlock nothing today. The
+  // trial holds no row for it either, so a trial holder is not told it is on.
+  if ((holding === "none" || holding === "trial") && input.featureLive === false) {
     return {
       label: "unavailable",
       holding,
       action: "none",
       reason: COMING_SOON_REASON,
     };
+  }
+  if (holding === "trial") {
+    return { label: "included", holding, action: "none", reason: TRIAL_FULL_PLAN_REASON };
   }
 
   // Rule 1: only the owner acts on billing, and only from pages they may open.

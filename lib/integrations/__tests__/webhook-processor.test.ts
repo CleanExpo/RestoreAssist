@@ -135,9 +135,14 @@ describe("queued webhook provider identity boundary", () => {
   ])("rejects a Xero event bound to $name before dispatch or invoice mutation", async identity => {
     mockFindUniqueEvent.mockResolvedValue({ id: "synthetic-event", integrationId: "synthetic-id", provider: "XERO", eventType: "payment.created", integration: identity });
     await processWebhookEvent("synthetic-event");
-    expect(prisma.webhookEvent.updateMany).not.toHaveBeenCalled();
+    // The one write is the refusal: nothing claimed the event.
+    expect(prisma.webhookEvent.updateMany).toHaveBeenCalledTimes(1);
     expect(mockFindManyEvent).not.toHaveBeenCalled(); expect(mockTransaction).not.toHaveBeenCalled(); expect(mockUpdateInvoice).not.toHaveBeenCalled();
-    expect(mockUpdateEvent).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "SKIPPED" }) }));
+    expect(prisma.webhookEvent.updateMany).toHaveBeenCalledWith({
+      where: { id: "synthetic-event", status: { notIn: ["PROCESSING", "COMPLETED"] } },
+      data: expect.objectContaining({ status: "SKIPPED" }),
+    });
+    expect(mockUpdateEvent).not.toHaveBeenCalled();
   });
 });
 

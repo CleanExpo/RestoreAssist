@@ -129,18 +129,20 @@ describe("a current trial asking for more credits than it holds", () => {
 
   it("re-reads after a concurrent job spends credits, and never over-charges", async () => {
     seed({}, 2);
-    let raced = false;
+    let writes = 0;
     hooks.beforeUpdateMany = (row) => {
-      // The gte fast path misses (2 < 3); the first compare-and-set then finds
-      // another job has spent one credit since this job read the balance.
-      if (!raced && row.creditsRemaining === 2) {
-        raced = true;
+      // Write 1 is the all-or-nothing `gte` guard, which misses (2 < 3).
+      // Write 2 is the first compare-and-set: another job spends one credit
+      // after this job read the balance and before that write lands.
+      writes += 1;
+      if (writes === 2) {
         row.creditsRemaining -= 1;
         row.totalCreditsUsed += 1;
       }
     };
     const r = await deductBulkCredits(OWNER, 3, "bulk-duplicate");
-    expect(raced).toBe(true);
+    // Write 3: the stale compare-and-set missed and was tried again.
+    expect(writes).toBe(3);
     expect(r).toEqual({ success: true, creditsRemaining: 0, charged: 1 });
     expect(store.get(OWNER)).toMatchObject({ creditsRemaining: 0, totalCreditsUsed: 2 });
   });
