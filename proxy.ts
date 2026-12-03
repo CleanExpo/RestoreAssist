@@ -1,6 +1,7 @@
 import { TRIAL_SEAT_ENDED_MESSAGE } from "@/lib/billing/trial-seat-copy";
 import { NextResponse, type NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
+import { sessionCookieName } from "@/lib/auth/session-cookie";
 import { applyRateLimitEdge } from "@/lib/rate-limiter-edge";
 import { isIosShellUserAgent } from "@/lib/capacitor";
 import {
@@ -310,7 +311,7 @@ export async function proxy(req: NextRequest) {
     SETUP_WIZARD_ENABLED &&
     !shouldBypassSetupGate(pathname, req.method.toUpperCase())
   ) {
-    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
     // The wizard belongs to the owner: staff join a business someone else set
     // up, so they skip it. A missing or empty role is still gated.
     const role = (token as { role?: string } | null)?.role;
@@ -347,7 +348,7 @@ export async function proxy(req: NextRequest) {
     hasAddonPreviewCookie(req.headers) &&
     refusedInPreview(req.method, req.nextUrl.pathname)
   ) {
-    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
     if (token?.sub && addonPreviewCookieIsFor(req.headers, token.sub)) {
       return NextResponse.json(
         { error: { code: "FEATURE_UNAVAILABLE", message: ADDON_PREVIEW_REFUSAL } },
@@ -372,7 +373,7 @@ export async function proxy(req: NextRequest) {
     API_MUTATION_METHODS.has(req.method.toUpperCase()) &&
     !pathname.startsWith("/api/auth/");
   if (apiMutation || pathname.startsWith("/dashboard")) {
-    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
     if ((token as { seatLocked?: boolean } | null)?.seatLocked) {
       if (apiMutation) {
         return NextResponse.json(
@@ -400,6 +401,7 @@ export async function proxy(req: NextRequest) {
     const token = await getToken({
       req,
       secret: process.env.NEXTAUTH_SECRET,
+      cookieName: sessionCookieName(),
     });
     if (!token?.sub) {
       const url = req.nextUrl.clone();
@@ -435,7 +437,7 @@ export async function proxy(req: NextRequest) {
     !isPublicTokenedReportView(req) &&
     !isHardPaywallWhitelisted(pathname)
   ) {
-    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+    const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
     if (token && shouldHardPaywall(token as any)) {
       const target = hardPaywallUpgradeRoute(token as { subscriptionStatus?: string | null });
       const url = req.nextUrl.clone();

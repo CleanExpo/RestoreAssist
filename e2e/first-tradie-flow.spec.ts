@@ -222,6 +222,17 @@ test("first tradie tomorrow: signup → setup → inspection → report → invo
       .toBe("READY");
     await finish.click();
     await page.waitForURL(/\/dashboard\/onboarding\?welcome=1/, { timeout: 20_000 });
+    // A new account's first dashboard visit opens the product tour, a modal
+    // that hides the page behind it from role queries (it opened here on the
+    // production build). Dismiss it through the endpoint its "Skip tour"
+    // button calls (components/onboarding/ProductTour.tsx), as technician.spec
+    // does, then reload so this and later seams load without it. The setup
+    // gate refuses the call before activation, so it cannot come earlier.
+    const tour = await page.request.post("/api/user/product-tour", {
+      data: { action: "dismiss" },
+    });
+    expect(tour.ok(), await tour.text()).toBe(true);
+    await page.reload();
     // Activation lands on the onboarding welcome, past the setup gate. The
     // "Sample Water Damage Assessment" it seeds is proven on the reports list
     // in seam 5 (this page does not list reports).

@@ -12,13 +12,8 @@
  * API calls run as fetch() INSIDE the page, so they carry the browser's own
  * session cookie and Origin header and land in the recorder's bad-response log.
  *
- * Local-stack accommodation (test side only, no product change): the stack is a
- * production build (NODE_ENV=production) served over http. lib/auth.ts then names
- * the session cookie "__Secure-next-auth.session-token", but proxy.ts calls
- * getToken() without a cookieName and next-auth derives "next-auth.session-token"
- * from the http NEXTAUTH_URL, so every /dashboard page would bounce to /login even
- * when signed in. adoptSession() mirrors the one session value under both names.
- * On https production the two names are the same cookie.
+ * Sessions: the server picks the session cookie name (lib/auth/session-cookie.ts,
+ * RA-8755); adoptSession() stores the value under the name the server set.
  */
 import { randomUUID } from "node:crypto";
 import {
@@ -29,6 +24,7 @@ import {
   type Response as PwResponse,
 } from "@playwright/test";
 import { TEST_HEADSHOT_JPEG } from "../fixtures/headshot-jpeg";
+import { isSessionCookieName, parseSessionCookie } from "../helpers/session-cookie";
 import {
   localQuery,
   readState,
@@ -42,8 +38,6 @@ import {
 
 test.describe.configure({ mode: "serial" });
 
-const SECURE_COOKIE = "__Secure-next-auth.session-token";
-const PLAIN_COOKIE = "next-auth.session-token";
 const BRISBANE = { lat: -27.4698, lng: 153.0251 };
 const JPEG_B64 = TEST_HEADSHOT_JPEG.toString("base64");
 const WAV_B64 = silentWav().toString("base64");
@@ -191,20 +185,18 @@ const noJob = (): StepResult =>
     "the seed-inspection test helper is disabled (ALLOW_TEST_HELPERS not true)",
   ]);
 
-/** Mirror the session value under both cookie names (see the header comment). */
+/** Store the session value under the cookie name the server set (see the header comment). */
 async function adoptSession(context: BrowserContext, base: string, setCookie = ""): Promise<boolean> {
   const host = new URL(base).hostname;
-  let value = setCookie.match(/(?:__Secure-)?next-auth\.session-token=([^;\s]+)/)?.[1];
-  if (!value) {
-    const jar = await context.cookies();
-    value = jar.find((c) => c.name === SECURE_COOKIE)?.value ?? jar.find((c) => c.name === PLAIN_COOKIE)?.value;
+  const session = parseSessionCookie(setCookie);
+  if (session) {
+    const { name, value } = session;
+    const secure = name.startsWith("__Secure-");
+    await context.addCookies([{ name, value, domain: host, path: "/", httpOnly: true, secure, sameSite: "Lax" }]);
+    return true;
   }
-  if (!value) return false;
-  await context.addCookies([
-    { name: SECURE_COOKIE, value, domain: host, path: "/", httpOnly: true, secure: true, sameSite: "Lax" },
-    { name: PLAIN_COOKIE, value, domain: host, path: "/", httpOnly: true, secure: false, sameSite: "Lax" },
-  ]);
-  return true;
+  // No Set-Cookie to copy: the browser may already hold its own session cookie.
+  return (await context.cookies()).some((c) => isSessionCookieName(c.name));
 }
 
 /** Test-helper sign-in as a role-USER (technician) account; creates it if absent. */

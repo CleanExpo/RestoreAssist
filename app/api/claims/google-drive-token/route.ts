@@ -6,6 +6,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
+import { sessionCookieName } from "@/lib/auth/session-cookie";
 import { apiError, fromException } from "@/lib/api-errors";
 
 export async function GET(request: NextRequest) {
@@ -13,6 +14,7 @@ export async function GET(request: NextRequest) {
     const token = await getToken({
       req: request,
       secret: process.env.NEXTAUTH_SECRET,
+      cookieName: sessionCookieName(),
     });
 
     if (!token?.sub) {

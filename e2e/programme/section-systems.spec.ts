@@ -22,6 +22,7 @@
  */
 import { test, expect, type APIRequestContext, type APIResponse } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { sessionCookieHeaderFromSetCookie } from "../helpers/session-cookie";
 import { SECTIONS, byPriority } from "../../scripts/test-programme/sections.mjs";
 
 const OWNER_A = process.env.E2E_USER_EMAIL ?? "test@restoreassist.app";
@@ -38,10 +39,9 @@ type Section = { id: string; name: string; stress: Endpoint[] };
 async function signIn(request: APIRequestContext, baseURL: string, role: "ADMIN" | "USER", email: string) {
   const res = await request.post("/api/test/sign-in-as", { data: { role, email }, failOnStatusCode: false });
   expect(res.status(), `sign-in-as ${email}: ${await res.text()}`).toBe(200);
-  const token = (res.headers()["set-cookie"] || "").match(/next-auth\.session-token=([^;]+)/)?.[1];
-  expect(token, "session cookie").toBeTruthy();
-  // Both names: see e2e/programme/staff-no-billing.spec.ts mirrorSessionCookie.
-  return { cookie: `__Secure-next-auth.session-token=${token}; next-auth.session-token=${token}`, origin: new URL(baseURL).origin };
+  const cookie = sessionCookieHeaderFromSetCookie(res.headers()["set-cookie"]);
+  expect(cookie, "session cookie").toBeTruthy();
+  return { cookie: cookie as string, origin: new URL(baseURL).origin };
 }
 
 const fill = (p: string) => p.replace("{inspectionId}", JOB_A);

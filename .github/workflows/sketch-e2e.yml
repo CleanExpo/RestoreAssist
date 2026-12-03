@@ -64,6 +64,13 @@ on:
   push:
     branches: [main, codex/field-runtime-policy]
   workflow_dispatch:
+    inputs:
+      server:
+        # RA-8755: `dev` exists only to measure against the old `next dev` runs.
+        description: "App server for the E2E runs (prod = next build + next start)"
+        type: choice
+        options: [prod, dev]
+        default: prod
 
 permissions:
   contents: read
@@ -96,6 +103,13 @@ jobs:
           --health-retries 5
 
     env:
+      # RA-8755: serve a production build, not `next dev`. Since 30/11/2026 this job
+      # runs on the smaller free runner (about 7.9 GB, the [mem] lines), where `next dev`
+      # compiled each route on its first request: the inspection page took about 9 s
+      # to render instead of 2.5 s and the specs' 5 s waits expired. A build compiles
+      # every route once, before any test starts. Pull requests and pushes always
+      # use prod; a manual run may pick dev to measure the difference.
+      E2E_SERVER: ${{ inputs.server || 'prod' }}
       DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
       DIRECT_URL: postgresql://ci:ci@localhost:5432/ci
       NEXTAUTH_SECRET: e2e-nextauth-secret-not-for-prod-deadbeefdeadbeef
@@ -148,7 +162,12 @@ jobs:
       GOOGLE_CLIENT_SECRET: ci-placeholder-google-client-secret
       NEXT_PUBLIC_GOOGLE_ANDROID_WEB_CLIENT_ID: ci-placeholder-android.apps.googleusercontent.com
       STRIPE_WEBHOOK_SECRET: whsec_ci_placeholder
-      # Required as a direct consequence of the line above, and not obvious.
+      # RA-8755: lib/env-check.ts REQUIRED_VARS. `next start` refuses every request
+      # without it ("Cannot start in production without: ..."); `next dev` never
+      # checked. Any non-empty string signs portal tokens; this one is fake.
+      # tests/unit/sketch-e2e-required-env.test.ts fails if a required name is missing or empty.
+      CLIENT_PORTAL_JWT_SECRET: e2e-client-portal-jwt-secret-not-for-prod
+      # Required as a direct consequence of STRIPE_WEBHOOK_SECRET above, and not obvious.
       # lib/stripe.ts exports a Proxy whose every property access runs
       # getInstance(), which throws "STRIPE_SECRET_KEY is not set" on a falsy
       # key. app/api/webhooks/stripe/route.ts reaches the verifier through that
@@ -160,7 +179,14 @@ jobs:
       # worse than the skip it replaces, so the key goes in with the secret.
       # STRIPE_SECRET_KEY is RECOMMENDED, not REQUIRED, in lib/env-check.ts, so
       # .claude/done/check-sketch-env.py does not cover this line.
-      STRIPE_SECRET_KEY: sk_test_ci_placeholder
+      # RA-8755: under `next start` (NODE_ENV=production, no VERCEL_ENV) the same
+      # getInstance() also demands a live-prefixed key, and threw "must be a live
+      # key" into that try/catch, so the signed-webhook test got 400 again. The
+      # value below is fake: it only carries the prefix the guard checks, Stripe
+      # rejects it, and no real key may ever go here. `next dev` accepts it with a
+      # warning. tests/unit/sketch-e2e-required-env.test.ts runs this env through
+      # lib/env-check.ts and a signed round trip through lib/stripe.ts.
+      STRIPE_SECRET_KEY: sk_live_e2e_fake_not_a_real_key
 
     steps:
       # The app server listens on E2E_PORT when set (the release gate's local CI mirror
@@ -243,13 +269,21 @@ jobs:
       - name: Install Playwright (chromium)
         run: npx --no-install playwright install chromium
 
-      # playwright.config boots `npm run dev` (PLAYWRIGHT_BASE_URL unset) and the
+      # One production build serves every Playwright run below: playwright.config
+      # starts `npm run start` for each run when E2E_SERVER is prod (RA-8755).
+      # with-mem-log.sh prints free memory, because `npm run build` asks for an 8 GB
+      # heap on a runner with about 7.9 GB.
+      - name: Build the app (production server for E2E)
+        if: env.E2E_SERVER == 'prod'
+        run: bash scripts/ci/with-mem-log.sh npm run build
+
+      # playwright.config boots the app server (PLAYWRIGHT_BASE_URL unset) and the
       # "setup" project logs in before the specs run. We run the deterministic
       # API-level money-path spec here; the broader UI-interaction suite
       # (v2-sketch-workflow.spec.ts) has stale selectors and is stabilised
       # separately before being added.
       - name: Run Sketch E2E
-        run: npx --no-install playwright test -c config/playwright.config.ts e2e/sketch-api.spec.ts e2e/sketch-chrome-1280.spec.ts e2e/sketch-image-report-1280.spec.ts e2e/sketch-damage-markers-1280.spec.ts e2e/floorplan-upload-ai.spec.ts e2e/third-party-report.spec.ts --project=chromium --reporter=line
+        run: npx --no-install playwright test -c config/playwright.config.ts e2e/sketch-api.spec.ts e2e/sketch-chrome-1280.spec.ts e2e/sketch-image-report-1280.spec.ts e2e/sketch-damage-markers-1280.spec.ts e2e/floorplan-upload-ai.spec.ts e2e/third-party-report.spec.ts --project=chromium --reporter=line --output test-results/sketch
 
       # The billing suite had never been executed by any pipeline, so nothing
       # had established whether it passed. Run locally on 2026-09-07 it was
@@ -281,7 +315,7 @@ jobs:
           e2e/billing/trial-expired-soft-gate.spec.ts
           e2e/billing/voluntary-upgrade.spec.ts
           e2e/billing/webhook-race.spec.ts
-          --project=chromium --reporter=line
+          --project=chromium --reporter=line --output test-results/billing
 
       # Section test programme (docs/testing/SECTION-TEST-MATRIX.md): every section's systems
       # check (signed out, other tenant, security headers), the add-on and plan packages
@@ -293,7 +327,7 @@ jobs:
           e2e/programme/section-systems.spec.ts
           e2e/programme/addon-packages.spec.ts
           e2e/programme/staff-no-billing.spec.ts
-          --project=chromium --reporter=line
+          --project=chromium --reporter=line --output test-results/programme
 
       # The 36 specs below were every remaining spec declared unrun because "no pipeline
       # boots the app with a seeded database and an authenticated session". That statement
@@ -344,7 +378,7 @@ jobs:
           e2e/help/report-honesty.spec.ts
           e2e/help/search-cmd-k.spec.ts
           e2e/invite-tech-already-used.spec.ts
-          --project=chromium --reporter=line
+          --project=chromium --reporter=line --output test-results/remaining-1
 
       - name: Run remaining E2E (2 of 5)
         if: ${{ !cancelled() }}
@@ -360,7 +394,7 @@ jobs:
           e2e/navigation.spec.ts
           e2e/nir-routes-regression.spec.ts
           e2e/procurement.spec.ts
-          --project=chromium --reporter=line
+          --project=chromium --reporter=line --output test-results/remaining-2
 
       - name: Run remaining E2E (3 of 5)
         if: ${{ !cancelled() }}
@@ -374,7 +408,7 @@ jobs:
           e2e/setup-skip-manual.spec.ts
           e2e/setup-technician-gate.spec.ts
           e2e/setup-website-failure.spec.ts
-          --project=chromium --reporter=line
+          --project=chromium --reporter=line --output test-results/remaining-3
 
       - name: Run remaining E2E (4 of 5)
         if: ${{ !cancelled() }}
@@ -394,7 +428,7 @@ jobs:
           e2e/tech-evidence-capture-no-modal.spec.ts
           e2e/tech-second-signoff-prefilled.spec.ts
           e2e/tech-signoff-modal-cancel.spec.ts
-          --project=chromium --reporter=line
+          --project=chromium --reporter=line --output test-results/remaining-4
 
       # Split from the step above on 16/10/2026. Each playwright run boots its
       # own `npm run dev`, and the dev server's memory grows with every route it
@@ -411,7 +445,17 @@ jobs:
           e2e/v1-reference-claim.spec.ts
           e2e/warehouse.spec.ts
           e2e/workshop.spec.ts
-          --project=chromium --reporter=line
+          --project=chromium --reporter=line --output test-results/remaining-5
+
+      # RA-8755: the traces (trace on first retry), screenshots and error context
+      # Playwright writes for a failing test. Each run above has its own folder.
+      - name: Upload Playwright test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: playwright-test-results
+          path: test-results/
+          retention-days: 7
 
       - name: Upload Playwright report
         if: always()

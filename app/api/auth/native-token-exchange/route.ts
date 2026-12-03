@@ -39,6 +39,7 @@ import { logSecurityEvent, extractRequestContext } from "@/lib/security-audit";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { canonicalEmail, lockEmailIdentity } from "@/lib/email-identity";
 import { reservedEmailSignUpMessage } from "@/lib/auth/reserved-email-user-message";
+import { sessionCookieName, sessionCookieSecure } from "@/lib/auth/session-cookie";
 import { applyRateLimit } from "@/lib/rate-limiter";
 
 // Free-trial grant — sourced from PRICING_CONFIG (the SSOT) so the native iOS
@@ -73,10 +74,7 @@ function configuredGoogleAudience(value: string | undefined): string | null {
 
 // Match NextAuth's session config in lib/auth.ts:289-307. These constants
 // MUST stay in sync; if NextAuth's cookie config changes, update here too.
-const SESSION_COOKIE_NAME =
-  process.env.NODE_ENV === "production"
-    ? "__Secure-next-auth.session-token"
-    : "next-auth.session-token";
+const SESSION_COOKIE_NAME = sessionCookieName();
 const SESSION_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
 const TOKEN_VERIFICATION_FAILED_MESSAGE = "Token verification failed";
 const USER_CREATE_FAILED_MESSAGE = "User create failed";
@@ -566,7 +564,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     name: SESSION_COOKIE_NAME,
     value: sessionToken,
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: sessionCookieSecure(),
     sameSite: "lax",
     path: "/",
     maxAge: SESSION_MAX_AGE_SECONDS,
