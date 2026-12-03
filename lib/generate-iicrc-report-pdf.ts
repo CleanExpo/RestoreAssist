@@ -118,12 +118,6 @@ export interface IICRCReportData {
    */
   clientWork?: {
     items: Array<{ description: string; quantity: number | null; unit: string | null }>;
-    costLines: Array<{
-      description: string;
-      quantity: number | null;
-      unit: string | null;
-      total: number | null;
-    }>;
     totalCost: number | null;
   };
   insurerClaimNumber?: string | null;
@@ -1010,7 +1004,7 @@ export async function generateIICRCReportPDF(
 
   // ── SECTION 8, client copy: work to be done and price (RA-8847) ─────────────
   const work = data.clientWork;
-  if (work && (work.items.length || work.costLines.length || work.totalCost != null)) {
+  if (work) {
     w.ensureSpace(40);
     w.sectionHeader("SECTION 8 — WORK TO BE DONE AND PRICE");
     w.gap(4);
@@ -1023,64 +1017,14 @@ export async function generateIICRCReportPDF(
         maxWidth: COL_W,
       });
     }
-    const costLine = (to: PDFWriter, line: (typeof work.costLines)[number]) => {
-      const price = line.total == null ? "To be confirmed" : fmtCurrency(line.total);
-      to.text(`- ${line.description}${amount(line.quantity, line.unit)}: ${price}`, {
-        size: 9,
-        maxWidth: COL_W,
-      });
-    };
-    const heading = (to: PDFWriter) => {
-      if (!work.costLines.length) return;
-      to.gap(4);
-      to.text("Price", { size: 10, bold: true, color: C_NAVY });
-    };
-    const total = (to: PDFWriter) => {
-      to.gap(6);
-      to.rule(C_CYAN);
-      to.gap(6); // a rule leaves too little room for the line of text under it
-      to.kv(
-        "Estimated Total:",
-        work.totalCost == null ? "To be confirmed" : fmtCurrency(work.totalCost),
-      );
-    };
-    const earlier = work.costLines.slice(0, -1);
-    const last = work.costLines.slice(-1);
-    // How tall a part draws is found by drawing it on a spare document that is
-    // never saved, so text() stays the only rule for how a line wraps.
-    const spareDoc = await PDFDocument.create();
-    const spare = new PDFWriter(
-      spareDoc,
-      await spareDoc.embedFont(StandardFonts.HelveticaBold),
-      await spareDoc.embedFont(StandardFonts.Helvetica),
+    w.ensureSpace(40); // the rule and the total stay on one page
+    w.gap(6);
+    w.rule(C_CYAN);
+    w.gap(6); // a rule leaves too little room for the line of text under it
+    w.kv(
+      "Estimated Total:",
+      work.totalCost == null ? "To be confirmed" : fmtCurrency(work.totalCost),
     );
-    spare.newPage();
-    const room = (draw: (to: PDFWriter) => void) => {
-      const top = 100_000; // high enough that nothing breaks while measuring
-      spare.y = top;
-      draw(spare);
-      return top - spare.y + 4;
-    };
-    const whole = (to: PDFWriter) => {
-      heading(to);
-      work.costLines.forEach((line) => costLine(to, line));
-      total(to);
-    };
-    const tail = (to: PDFWriter) => {
-      last.forEach((line) => costLine(to, line));
-      total(to);
-    };
-    // The price stays on one page. When it is too long for any page, the last
-    // line still goes over with the total.
-    if (room(whole) <= A4_H - 112) {
-      w.ensureSpace(room(whole));
-      whole(w);
-    } else {
-      heading(w);
-      earlier.forEach((line) => costLine(w, line));
-      w.ensureSpace(room(tail));
-      tail(w);
-    }
     w.gap(8);
   }
 

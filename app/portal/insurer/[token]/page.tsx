@@ -371,21 +371,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
         {!withholdPrice && (
           <div className="bg-white rounded-xl border border-slate-200 p-5">
             <h2 className="text-sm font-semibold text-slate-700 mb-3">Price</h2>
-            {report.costEstimates.length > 0 && (
-              <ul className="mb-3 space-y-1 text-sm text-slate-700">
-                {report.costEstimates.map((line, i) => (
-                  <li key={i} className="flex justify-between gap-4">
-                    <span>
-                      {line.description}
-                      {line.quantity !== null &&
-                        ` — ${line.quantity} ${line.unit ?? ""}`}
-                    </span>
-                    <span className="shrink-0">{price(line.total)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="flex justify-between gap-4 border-t border-slate-200 pt-2 text-sm font-bold text-slate-900">
+            <p className="flex justify-between gap-4 text-sm font-bold text-slate-900">
               <span>Estimated total</span>
               <span>{price(report.totalCost)}</span>
             </p>

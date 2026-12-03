@@ -51,12 +51,6 @@ interface ReportViewData {
     quantity: number | null;
     unit: string | null;
   }>;
-  costEstimates: Array<{
-    description: string;
-    quantity: number | null;
-    unit: string | null;
-    total: number | null;
-  }>;
   totalCost: number | null;
   user: {
     name: string | null;
@@ -81,16 +75,12 @@ function formatDate(date: Date | string | null): string {
   });
 }
 
-/**
- * A total on its own prints in whole dollars. Beside a list of price lines every
- * figure prints to the cent, or the lines do not add up on screen.
- */
-function formatAUD(amount: number | null, toTheCent: boolean): string {
+/** To the cent, as the insurer page and the link PDF print the same total. */
+function formatAUD(amount: number | null): string {
   if (amount == null) return "To be confirmed";
   return new Intl.NumberFormat("en-AU", {
     style: "currency",
     currency: "AUD",
-    ...(toTheCent ? {} : { maximumFractionDigits: 0 }),
   }).format(amount);
 }
 
@@ -120,9 +110,12 @@ function plainWaterClass(waterClass: string | null): string {
 
 export function DamageReportView({
   report,
+  priceWithheld,
   shareToken,
 }: {
   report: ReportViewData;
+  /** RA-8494: the caller may not see money, so no price block is drawn. */
+  priceWithheld: boolean;
   shareToken?: string;
 }) {
   const [downloading, setDownloading] = useState(false);
@@ -401,27 +394,13 @@ export function DamageReportView({
               detailed task list with prices before work begins.
             </p>
           )}
-          {report.costEstimates.length > 0 && (
-            <ul className="mt-4 space-y-1 text-sm text-brand-navy">
-              {report.costEstimates.map((line, i) => (
-                <li key={i} className="flex justify-between gap-4">
-                  <span>
-                    {line.description}
-                    {line.quantity != null &&
-                      ` — ${line.quantity} ${line.unit ?? ""}`}
-                  </span>
-                  <span className="shrink-0">{formatAUD(line.total, true)}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {report.totalCost != null && (
+          {!priceWithheld && (
             <div className="mt-4 rounded bg-brand-navy p-4 text-white">
               <p className="text-xs uppercase tracking-wide opacity-75">
                 Estimated total
               </p>
               <p className="text-2xl font-bold">
-                {formatAUD(report.totalCost, report.costEstimates.length > 0)}
+                {formatAUD(report.totalCost)}
               </p>
             </div>
           )}

@@ -525,13 +525,8 @@ describe.each([
 
 describe("RA-8847 the price block of the link PDF is readable", () => {
   /** The page content streams of a pdf-lib document, as text. */
-  async function content(): Promise<string> {
-    const { GET } = await import("@/app/api/reports/[id]/pdf/route");
-    const res = await GET(
-      new NextRequest(`http://localhost/api/reports/rep_1/pdf?token=${token}`),
-      { params: Promise.resolve({ id: "rep_1" }) },
-    );
-    const buf = Buffer.from(await res.arrayBuffer());
+  function streams(bytes: Uint8Array): string[] {
+    const buf = Buffer.from(bytes);
     const out: string[] = [];
     let idx = buf.indexOf("stream");
     while (idx !== -1) {
@@ -547,160 +542,216 @@ describe("RA-8847 the price block of the link PDF is readable", () => {
       }
       idx = buf.indexOf("stream", end + "endstream".length);
     }
-    return out.join("\n");
+    return out;
   }
 
-  it("rules no line through the estimated total", async () => {
-    const pdfContent = await content();
-    const label = Buffer.from("Estimated Total:", "latin1")
-      .toString("hex")
-      .toUpperCase();
-    const before = pdfContent.slice(0, pdfContent.indexOf(`<${label}> Tj`));
+  const hex = (s: string) =>
+    Buffer.from(s, "latin1").toString("hex").toUpperCase();
+
+  /** The page that has the total's label, and where the rule above it sits. */
+  function totalBlock(bytes: Uint8Array) {
+    const label = `<${hex("Estimated Total:")}> Tj`;
+    const found = streams(bytes).filter((page) => page.includes(label));
+    expect(found).toHaveLength(1);
+    const before = found[0].slice(0, found[0].indexOf(label));
     const textY = Number(
       [...before.matchAll(/1 0 0 1 [\d.]+ ([\d.]+) Tm/g)].at(-1)?.[1],
     );
     const lineY = Number(
       [...before.matchAll(/[\d.]+ ([\d.]+) m\s+[\d.]+ \1 l/g)].at(-1)?.[1],
     );
-    expect(textY).toBeGreaterThan(0);
-    expect(lineY).toBeGreaterThan(0);
-    // The label is 9 pt: the rule above it must clear the whole line of text.
-    expect(lineY - textY).toBeGreaterThanOrEqual(9);
+    return { page: found[0], textY, lineY };
+  }
+
+  it("keeps the rule, the label and the figure on one page, wherever they start", async () => {
+    const { generateIICRCReportPDF } =
+      await import("@/lib/generate-iicrc-report-pdf");
+    const wrong: number[] = [];
+    for (let items = 0; items <= 90; items++) {
+      const { page, textY, lineY } = totalBlock(
+        await generateIICRCReportPDF({
+          id: "rep_1",
+          clientCopy: true,
+          clientWork: {
+            items: Array.from({ length: items }, (_, i) => ({
+              description: `Work item ${i}`,
+              quantity: null,
+              unit: null,
+            })),
+            totalCost: 1234.5,
+          },
+        }),
+      );
+      // The label is 9 pt: the rule above it must clear the whole line of text.
+      const clear = lineY - textY >= 9 && lineY - textY <= 40;
+      if (!clear || !page.includes(`<${hex("$1,234.50")}> Tj`)) {
+        wrong.push(items);
+      }
+    }
+    expect(wrong).toEqual([]);
   });
 
   it("separates a quantity from its work line", async () => {
     const { text } = await pdf(`?token=${token}`);
     expect(text).toContain("Remove wet carpet, 12 m2");
-    expect(text).toContain("Carpet removal, 12 m2: $1,234.50");
   });
 });
 
-/** The strings drawn on each content stream (one per page) of a PDF. */
-function drawnPages(bytes: Uint8Array): string[] {
-  const buf = Buffer.from(bytes);
-  const pages: string[] = [];
-  let idx = buf.indexOf("stream");
-  while (idx !== -1) {
-    let start = idx + "stream".length;
-    if (buf[start] === 0x0d) start++;
-    if (buf[start] === 0x0a) start++;
-    const end = buf.indexOf("endstream", start);
-    if (end === -1) break;
-    try {
-      const content = inflateSync(buf.subarray(start, end)).toString("latin1");
-      pages.push(
-        [...content.matchAll(/<([0-9A-Fa-f]+)>\s*Tj/g)]
-          .map((m) => Buffer.from(m[1], "hex").toString("latin1"))
-          .join("\n"),
-      );
-    } catch {
-      /* not a Flate stream */
-    }
-    idx = buf.indexOf("stream", end + "endstream".length);
-  }
-  return pages;
+/** The figure each client surface prints as the total, or null when it prints none. */
+async function totalsShown(t = token) {
+  const insurer = await insurerPage(t);
+  const view = (await viewPage(t)).markup;
+  const file = (await pdf(`?token=${t}`)).text;
+  return {
+    insurer:
+      /Estimated total<\/span><span>([^<]*)<\/span>/.exec(insurer)?.[1] ?? null,
+    view: /Estimated total<\/p><p[^>]*>([^<]*)<\/p>/.exec(view)?.[1] ?? null,
+    pdf: /Estimated Total:\n([^\n]*)/.exec(file)?.[1] ?? null,
+  };
 }
 
-describe("RA-8847 the price in the link PDF stays on one page", () => {
-  /** The page that carries the total, for a client copy of this shape. */
-  async function totalPage(items: number, lines: number): Promise<string> {
-    const { generateIICRCReportPDF } =
-      await import("@/lib/generate-iicrc-report-pdf");
-    const pages = drawnPages(
-      await generateIICRCReportPDF({
-        id: "rep_1",
-        clientCopy: true,
-        clientWork: {
-          items: Array.from({ length: items }, (_, i) => ({
-            description: `Work item ${i}`,
-            quantity: null,
-            unit: null,
-          })),
-          costLines: Array.from({ length: lines }, (_, i) => ({
-            description: `Priced line ${i}.`,
-            quantity: 1,
-            unit: "ea",
-            total: 10,
-          })),
-          totalCost: lines * 10 || 10,
-        },
-      }),
-    );
-    const found = pages.filter((page) => page.includes("Estimated Total:"));
-    expect(found).toHaveLength(1);
-    return found[0];
-  }
-
-  it("keeps the heading, every line and the total together, wherever it starts", async () => {
-    const split: number[] = [];
-    for (let items = 0; items <= 45; items++) {
-      const page = await totalPage(items, 3);
-      const whole = ["Price", "Priced line 0.", "Priced line 2."];
-      if (!whole.every((part) => page.includes(part))) split.push(items);
-    }
-    expect(split).toEqual([]);
-  });
-
-  it("keeps the last line with the total when the lines cannot fit one page", async () => {
-    const split: number[] = [];
-    for (let lines = 40; lines <= 110; lines++) {
-      const page = await totalPage(0, lines);
-      if (!page.includes(`Priced line ${lines - 1}.`)) split.push(lines);
-    }
-    expect(split).toEqual([]);
-  });
+const everywhere = (figure: string) => ({
+  insurer: figure,
+  view: figure,
+  pdf: figure,
 });
 
-describe("RA-8847 price lines on the view page are shown to the cent", () => {
-  function priced(each: number, count: number) {
-    const total = each * count;
-    h.report = reportRow({
-      totalCost: total,
-      detailedReport: JSON.stringify({
-        type: "restoration_inspection_report",
-        costEstimates: Array.from({ length: count }, (_, i) => ({
-          description: `Priced line ${i}`,
-          quantity: 1,
-          unit: "ea",
-          total: each,
-        })),
-        summary: { totalCost: total },
-      }),
-    });
+const withSummary = (summary: unknown) => {
+  const block = JSON.parse(structuredReport());
+  block.summary.totalCost = summary;
+  return JSON.stringify(block);
+};
+
+// Pass rule ruled 3 December 2026: one total, no itemised price lines, and that
+// total is the report's own to the cent on the three surfaces.
+describe("RA-8847 a client link shows one total and no itemised price line", () => {
+  const LINES = /Carpet removal|617\.25/;
+
+  /** Lines that add up to the total: the shape that used to be shown. */
+  function itemised() {
+    const block = JSON.parse(structuredReport());
+    block.costEstimates = [1, 2].map((n) => ({
+      description: `Carpet removal ${n}`,
+      quantity: 1,
+      unit: "job",
+      rate: 617.25,
+      total: 617.25,
+    }));
+    h.report = reportRow({ detailedReport: JSON.stringify(block) });
   }
 
+  it("on the insurer page, the view page, what the browser is sent and the PDF", async () => {
+    itemised();
+    expect(await insurerPage()).not.toMatch(LINES);
+    const { sent, markup } = await viewPage();
+    expect(sent).not.toMatch(LINES);
+    expect(markup).not.toMatch(LINES);
+    expect((await pdf(`?token=${token}`)).text).not.toMatch(LINES);
+    expect(await totalsShown()).toEqual(everywhere("$1,234.50"));
+  });
+
+  it("the client view and the PDF data hold no line to show", async () => {
+    itemised();
+    const { toClientReportView, clientReportPdfData } =
+      await import("@/lib/portal/client-report-view");
+    const view = toClientReportView(h.report);
+    expect(view).not.toHaveProperty("costEstimates");
+    expect(Object.keys(clientReportPdfData(view).clientWork ?? {})).toEqual([
+      "items",
+      "totalCost",
+    ]);
+  });
+
   it.each([
-    [33.5, "$100.50"],
-    [40, "$120.00"],
+    [1234.5, "$1,234.50"],
+    [100.5, "$100.50"],
+    [1235, "$1,235.00"],
+    [1.005, "$1.01"],
+    [1234.565, "$1,234.57"],
+    [0.1 + 0.2, "$0.30"],
+    [1.002, "$1.00"],
+  ])("a recorded total of %s reads %s on all three", async (totalCost, figure) => {
+    h.report = reportRow({ totalCost });
+    expect(await totalsShown()).toEqual(everywhere(figure));
+  });
+
+  it.each([
+    [1.005, "$1.01"],
+    [5000, "$5,000.00"],
   ])(
-    "three lines of %s and their total read the same on page, view and PDF",
-    async (each, total) => {
-      priced(each, 3);
-      const line = `$${each.toFixed(2)}`;
-      for (const out of [
-        await insurerPage(),
-        (await viewPage()).markup,
-        (await pdf(`?token=${token}`)).text,
-      ]) {
-        expect(out.split(line).length - 1).toBeGreaterThanOrEqual(3);
-        expect(out).toContain(total);
-      }
+    "with no recorded total, the structured total %s reads %s on all three",
+    async (summary, figure) => {
+      h.report = reportRow({
+        totalCost: null,
+        detailedReport: withSummary(summary),
+      });
+      expect(await totalsShown()).toEqual(everywhere(figure));
     },
   );
 
-  // With no lines beneath it the total prints in whole dollars, as it did before
-  // RA-8847. Changing that is its own card.
-  it("a total on its own prints on the view page as it did", async () => {
-    h.report = reportRow({ totalCost: 100.5, detailedReport: null });
+  it.each([
+    ["zero, which does not bring an older figure back", 0, 1234.5],
+    ["negative", -5, 1234.5],
+    ["under half a cent", 0.004, 1234.5],
+    ["absent everywhere", null, undefined],
+    ["absent with an unusable summary", null, "x"],
+    ["absent with a zero summary", null, 0],
+  ])("a total that is %s reads To be confirmed", async (_n, totalCost, summary) => {
+    h.report = reportRow({ totalCost, detailedReport: withSummary(summary) });
+    expect(await totalsShown()).toEqual(everywhere("To be confirmed"));
+  });
+
+  it("says To be confirmed on all three when there is no work to list either", async () => {
+    const row = reportRow({ totalCost: null, detailedReport: null });
+    (row.inspection as Record<string, unknown>).scopeItems = [];
+    h.report = row;
+    expect(await totalsShown()).toEqual(everywhere("To be confirmed"));
+  });
+
+  it("claims no GST basis, which the stored total does not record", async () => {
     const { markup } = await viewPage();
-    expect(markup).toContain("$101");
-    expect(markup).not.toContain("$100.50");
+    expect(markup).not.toMatch(/inc\. GST|Ex\. GST/i);
+    expect(await insurerPage()).not.toMatch(/inc\. GST|excl?\. GST/i);
+  });
+});
+
+describe("RA-8847 a signed-in technician following a link sees no price", () => {
+  beforeEach(() => {
+    h.session = { user: { id: "u_tech" } };
+    h.user = {
+      role: "USER",
+      organizationId: "org_1",
+      organization: { ownerId: "u_mgr" },
+    };
+  });
+
+  it.each([[1234.5], [null]])(
+    "on the view page, with a recorded total of %s",
+    async (totalCost) => {
+      h.report = reportRow({ totalCost, detailedReport: null });
+      const { sent, markup } = await viewPage();
+      expect(markup).toContain("Remove wet carpet");
+      expect(sent).not.toMatch(/1234\.5/);
+      expect(markup).not.toMatch(/1,234|Estimated total|To be confirmed/);
+    },
+  );
+
+  it("and is refused the link PDF", async () => {
+    expect((await pdf(`?token=${token}`)).status).toBe(403);
   });
 });
 
 describe("RA-8847 a link for another report", () => {
   it("control: is refused", async () => {
     expect((await pdf("?token=stored-other")).status).toBe(401);
+  });
+
+  it("is refused by the view page and the PDF, stored or emailed", async () => {
+    const { generateInsurerToken } = await import("@/lib/portal-token");
+    for (const other of ["stored-other", generateInsurerToken("rep_2")]) {
+      await expect(viewPage(other)).rejects.toThrow("NOT_FOUND");
+      expect((await pdf(`?token=${other}`)).status).toBe(401);
+    }
   });
 });
 
@@ -735,34 +786,6 @@ describe("RA-8847 the raw block as the real builder writes it", () => {
   });
 });
 
-describe("RA-8847 the price and its lines come from one record", () => {
-  it("shows no line that is not part of the report's own total", async () => {
-    h.report = reportRow({ totalCost: 5000 });
-    const html = await insurerPage();
-    expect(html).toContain("$5,000.00");
-    expect(html).not.toContain("1,234.50");
-    expect(html).not.toContain("Carpet removal");
-    const { sent } = await viewPage();
-    expect(sent).not.toContain("1234.5");
-    const { text } = await pdf(`?token=${token}`);
-    expect(text).toContain("$5,000.00");
-    expect(text).not.toContain("1,234.50");
-  });
-
-  it("shows the structured lines with the structured total", async () => {
-    h.report = reportRow({ totalCost: null });
-    const html = await insurerPage();
-    expect(html).toContain("Carpet removal");
-    expect(html).toContain("$1,234.50");
-  });
-
-  it("claims no GST basis, which the stored total does not record", async () => {
-    const { markup } = await viewPage();
-    expect(markup).not.toMatch(/inc\. GST|Ex\. GST/i);
-    expect(await insurerPage()).not.toMatch(/inc\. GST|excl?\. GST/i);
-  });
-});
-
 describe("RA-8847 the page behind a link does bounded work", () => {
   it("fetches no more than six photos and says how many are not shown", async () => {
     const row = reportRow();
@@ -794,89 +817,36 @@ describe("RA-8847 the page behind a link does bounded work", () => {
   });
 });
 
-describe("RA-8847 a price that no longer matches is not shown", () => {
-  it("a recorded total of zero does not bring an older price back", async () => {
-    h.report = reportRow({ totalCost: 0 });
-    const html = await insurerPage();
-    expect(html).toContain("To be confirmed");
-    expect(html).not.toContain("1,234.50");
-    expect((await pdf(`?token=${token}`)).text).not.toContain("1,234.50");
-  });
-
-  it("lines that do not add up to the total are left off", async () => {
-    const block = JSON.parse(structuredReport());
-    block.costEstimates[0].total = 99;
-    h.report = reportRow({ detailedReport: JSON.stringify(block) });
-    const html = await insurerPage();
-    expect(html).toContain("$1,234.50");
-    expect(html).not.toContain("$99.00");
-    expect((await pdf(`?token=${token}`)).text).not.toContain("$99.00");
-  });
-});
-
-describe("RA-8847 a cost line is shown only beside a total it adds up to", () => {
-  const line = (total: unknown) => ({ description: "Carpet removal", total });
+describe("RA-8847 the one total, whatever the stored report holds", () => {
   const BAD = { toString: null, valueOf: null };
-  const recorded = [null, 0, -5, 1234.5, 5000, "abc", BAD];
-  const summaries = [undefined, null, 0, -1, 1234.5, "x", BAD];
-  const lineSets = [
-    [],
-    [line(1234.5)],
-    [line(99)],
-    [line(undefined)],
-    [line(1000), line(234.5)],
-    [line(0)],
-    [line(-5)],
-    [line(1234.5), line(BAD)],
-  ];
+  const recorded = [null, 0, -5, 0.001, 1.005, 1234.5, "abc", BAD];
+  const summaries = [undefined, null, 0, -1, 1234.5, 2.675, "x", BAD];
 
-  it("holds for every combination of total and lines", async () => {
+  it("is nothing, or above zero and a whole number of cents", async () => {
     const { toClientReportView } =
       await import("@/lib/portal/client-report-view");
     let shown = 0;
     for (const totalCost of recorded) {
       for (const summary of summaries) {
-        for (const costEstimates of lineSets) {
-          const view = toClientReportView(
-            reportRow({
-              totalCost,
-              detailedReport: JSON.stringify({
-                type: "restoration_inspection_report",
-                summary: { totalCost: summary },
-                costEstimates,
-              }),
+        const view = toClientReportView(
+          reportRow({
+            totalCost,
+            detailedReport: JSON.stringify({
+              type: "restoration_inspection_report",
+              summary: { totalCost: summary },
+              costEstimates: [{ description: "Carpet removal", total: BAD }],
             }),
-          );
-          const label = JSON.stringify({ totalCost, summary, costEstimates });
-          if (view.totalCost !== null) {
-            expect(view.totalCost, label).toBeGreaterThan(0);
-          }
-          if (view.costEstimates.length === 0) continue;
-          shown++;
-          expect(view.totalCost, label).not.toBeNull();
-          const sum = view.costEstimates.reduce(
-            (s, c) => s + (c.total ?? NaN),
-            0,
-          );
-          expect(sum, label).toBeCloseTo(view.totalCost as number, 2);
-        }
+          }),
+        );
+        const label = JSON.stringify({ totalCost, summary });
+        if (view.totalCost === null) continue;
+        shown++;
+        expect(view.totalCost, label).toBeGreaterThan(0);
+        expect(Number(view.totalCost.toFixed(2)), label).toBe(view.totalCost);
       }
     }
-    // Control: lines do reach a client when they add up.
+    // Control: totals do reach a client.
     expect(shown).toBeGreaterThan(0);
-  });
-
-  it("shows no cost line when the report records no total at all", async () => {
-    const block = JSON.parse(structuredReport());
-    delete block.summary.totalCost;
-    h.report = reportRow({
-      totalCost: null,
-      detailedReport: JSON.stringify(block),
-    });
-    const html = await insurerPage();
-    expect(html).toContain("To be confirmed");
-    expect(html).not.toContain("1,234.50");
-    expect((await pdf(`?token=${token}`)).text).not.toContain("1,234.50");
   });
 });
 

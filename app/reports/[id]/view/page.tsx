@@ -92,14 +92,19 @@ export default async function ReportViewPage({
     buildingAge: view.buildingAge,
     rooms: view.rooms,
     scopeItems: view.scopeItems,
-    costEstimates: view.costEstimates,
     totalCost: view.totalCost,
     user: view.user,
     client: view.client,
   };
 
   // RA-8494: the whole record goes through the owner, never a hand-picked
-  // field: cost lines and the total are money.
+  // field: the total is money.
   const shown = withholdPrice ? redactMoney(report) : report;
-  return <DamageReportView report={shown} shareToken={token} />;
+  return (
+    <DamageReportView
+      report={shown}
+      priceWithheld={withholdPrice}
+      shareToken={token}
+    />
+  );
 }

@@ -13,9 +13,8 @@
  * are not on the list. The structured report is read key by key. The list
  * chooses fields; it does not inspect the text typed into them.
  *
- * Money keeps the names `lib/auth/redact-money.ts` already knows
- * (`costEstimates`, `total`, `totalCost`), so that file stays the only rule
- * about who may see a price.
+ * The one price keeps the name `lib/auth/redact-money.ts` already knows
+ * (`totalCost`), so that file stays the only rule about who may see it.
  */
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -23,6 +22,7 @@ import {
   moistureRowGoal,
   pickReferenceReadings,
 } from "@/lib/iicrc-dry-standards";
+import { lineTotal } from "@/lib/estimate-lines";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { IICRCReportData } from "@/lib/generate-iicrc-report-pdf";
 import {
@@ -221,10 +221,6 @@ export interface ClientWorkItem {
   unit: string | null;
 }
 
-export interface ClientCostLine extends ClientWorkItem {
-  total: number | null;
-}
-
 export interface ClientReportView {
   id: string;
   reportNumber: string | null;
@@ -270,8 +266,10 @@ export interface ClientReportView {
   roomObservationsOmitted: number;
   /** The work to be done. */
   scopeItems: ClientWorkItem[];
-  costEstimates: ClientCostLine[];
-  /** No stored total records whether it includes GST, so no surface says. */
+  /**
+   * The one price, in whole cents above zero. No stored total records whether
+   * it includes GST, so no surface says.
+   */
   totalCost: number | null;
   photos: InspectionPhotoRow[];
   photoCount: number;
@@ -355,29 +353,15 @@ const workItems = (rows: Rec[]): ClientWorkItem[] =>
   rows.map(workItem).filter((item): item is ClientWorkItem => item !== null);
 
 /**
- * The price a link shows. A total is above zero or "To be confirmed", and a
- * cost line is shown only beside a total that the lines add up to. The
+ * The one price a link shows: the report's total, or null, which every surface
+ * prints as "To be confirmed". No itemised price line travels on a link. The
  * report's recorded total wins, zero included, so an older figure never comes
- * back; a zero cannot be told from "not priced".
+ * back; a zero cannot be told from "not priced". The figure is rounded to
+ * cents here, half up, so no surface rounds it its own way.
  */
-function clientPrice(
-  recorded: unknown,
-  structured: Rec,
-): { totalCost: number | null; costEstimates: ClientCostLine[] } {
-  const totalCost = positive(
-    num(recorded) ?? num(rec(structured.summary).totalCost),
-  );
-  if (totalCost === null) return { totalCost, costEstimates: [] };
-  const lines = list(structured.costEstimates).flatMap((c) => {
-    const item = workItem(c);
-    return item ? [{ ...item, total: num(c.total) }] : [];
-  });
-  // A line without a figure makes the sum NaN, which matches no total.
-  const sum = lines.reduce((acc, line) => acc + (line.total ?? NaN), 0);
-  return {
-    totalCost,
-    costEstimates: Math.abs(sum - totalCost) < 0.005 ? lines : [],
-  };
+function clientTotal(recorded: unknown, structured: Rec): number | null {
+  const stored = num(recorded) ?? num(rec(structured.summary).totalCost);
+  return stored === null ? null : positive(lineTotal(1, stored));
 }
 
 function rooms(scopeAreas: unknown, structured: Rec): ClientRoom[] {
@@ -640,7 +624,7 @@ export function toClientReportView(source: unknown): ClientReportView {
       (num(counts.roomObservations) ?? 0) - roomObservations.length,
     ),
     scopeItems,
-    ...clientPrice(r.totalCost, structured),
+    totalCost: clientTotal(r.totalCost, structured),
     photos,
     photoCount: Math.max(num(counts.photos) ?? 0, photos.length),
     photoBinding:
@@ -713,7 +697,6 @@ export function clientReportPdfData(view: ClientReportView): IICRCReportData {
     roomObservationsOmitted: view.roomObservationsOmitted,
     clientWork: {
       items: view.scopeItems,
-      costLines: view.costEstimates,
       totalCost: view.totalCost,
     },
   };
