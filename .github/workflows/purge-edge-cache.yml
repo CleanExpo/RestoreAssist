@@ -35,7 +35,10 @@ on:
 permissions:
   contents: read
 
-# Only the newest build's purge matters: a newer one supersedes an older wait.
+# One purge at a time; a run that arrives later cancels the one in progress. Arrival
+# order is not commit order (an older build can finish last), so this is safe only
+# because every run purges at its deadline whenever production is up, even when
+# production serves another commit. The live build is therefore always purged.
 concurrency:
   group: edge-cache-purge
   cancel-in-progress: true

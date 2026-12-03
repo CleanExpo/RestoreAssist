@@ -95,11 +95,16 @@ export async function waitForDeployedSha({ sha, fetchImpl, sleep, now, timeoutSe
     }
     if (observed === sha) {
       log(`production is serving ${sha}`);
-      return;
+      return observed;
     }
     if (observed !== last) log(`waiting for ${sha}; /api/health deploymentSha is ${observed}`);
     last = observed;
     if (now() >= deadline) {
+      // Runs can finish out of commit order, so this build may have been overtaken by a newer
+      // one. When production is up and names another commit, return it: the caller still purges,
+      // because a purge only refills the edge from whatever is live, so the live build is never
+      // left behind an old cached page. Only an unreadable production purges nothing.
+      if (/^[0-9a-f]{40}$/.test(observed)) return observed;
       throw new Error(`production did not report ${sha} within ${timeoutSeconds}s (last: ${observed}); nothing was purged`);
     }
     await sleep(intervalSeconds * 1000);
@@ -167,10 +172,18 @@ export async function main(argv = process.argv.slice(2), env = process.env, deps
   try {
     const args = parseArgs(argv);
     const { token, zone } = readCloudflareConfig(env);
-    await waitForDeployedSha({ sha: args.sha, fetchImpl, sleep, now, timeoutSeconds: args.timeoutSeconds, intervalSeconds: args.intervalSeconds, log });
+    const served = await waitForDeployedSha({ sha: args.sha, fetchImpl, sleep, now, timeoutSeconds: args.timeoutSeconds, intervalSeconds: args.intervalSeconds, log });
     const id = await purgeEverything({ token, zone, fetchImpl });
     log(`Cloudflare accepted purge_everything${id ? ` (request ${id})` : ""}`);
     await confirmEdgeFresh({ fetchImpl, sleep, log });
+    if (served !== args.sha) {
+      // Still red: this build never reached production within the wait, and that is worth a look.
+      error(
+        `FAIL: production did not report ${args.sha} within ${args.timeoutSeconds}s; it serves ${served}, ` +
+          `so the edge was purged anyway to match the live build`,
+      );
+      return 1;
+    }
     log(`PURGED: ${PRODUCTION_ORIGIN} serves ${args.sha} through a fresh edge copy`);
     return 0;
   } catch (caught) {

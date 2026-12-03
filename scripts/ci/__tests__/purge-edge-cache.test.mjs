@@ -96,11 +96,24 @@ test("a malformed zone id is NOT PURGED", async () => {
   assert.equal(h.calls.length, 0);
 });
 
-test("production never reporting the SHA fails at the deadline and purges nothing", async () => {
+test("overtaken build: production serves another commit at the deadline, so it purges anyway and stays red", async () => {
+  // Out-of-order completion: an older build's run arrives last, cancels the newer run's purge,
+  // and waits for a commit production never serves. The live (newer) build must still be purged.
   const h = harness({ health: [OTHER] });
   assert.equal(await main(["--sha", SHA, "--timeout-seconds", "60"], ENV, h.deps), 1);
-  assert.equal(purgeCalls(h.calls).length, 0);
-  assert.match(h.out.join("\n"), /did not report c771b04.* within 60s \(last: 1cd146f/);
+  assert.equal(purgeCalls(h.calls).length, 1);
+  const out = h.out.join("\n");
+  assert.match(out, /did not report c771b04.* within 60s; it serves 1cd146f.*purged anyway/);
+  assert.doesNotMatch(out, /(^|[^T] )PURGED:/m);
+});
+
+test("production unreadable until the deadline purges nothing", async () => {
+  for (const health of [[new Error("ECONNRESET")], ["absent-not-a-sha"]]) {
+    const h = harness({ health });
+    assert.equal(await main(["--sha", SHA, "--timeout-seconds", "60"], ENV, h.deps), 1);
+    assert.equal(purgeCalls(h.calls).length, 0, JSON.stringify(String(health[0])));
+    assert.match(h.out.join("\n"), /did not report c771b04.* within 60s .*nothing was purged/);
+  }
 });
 
 test("an unreachable health endpoint is waited on, not treated as a match", async () => {
