@@ -89,9 +89,14 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  affectedAreaFormChanged,
+  type AffectedAreaFormValues,
+} from "@/lib/inspection/affected-area-form";
 
 interface NIRTechnicianInputFormProps {
   reportId?: string;
@@ -125,6 +130,25 @@ const SURFACE_TYPES = [
 
 // Water source types (dropdown only)
 const WATER_SOURCES = ["Clean Water", "Grey Water", "Black Water"];
+
+/** The affected-area form as the form itself sets it: on load, after Add and after Cancel. */
+function blankAffectedAreaForm(roomName = ""): AffectedAreaFormValues & { affectedSquareFootage: number } {
+  return {
+    roomType: ROOM_TYPES[0] as string,
+    roomName,
+    length: 0,
+    width: 0,
+    height: 2.7, // Default ceiling height
+    affectedSquareFootage: 0,
+    materials: [],
+    waterSource: WATER_SOURCES[0],
+    timeSinceLoss: 0,
+    originalDescription: null,
+  };
+}
+
+/** The action a typed-but-unadded room stopped (slice 1 PR-A). */
+type UnaddedAreaAction = "save" | "review" | "submit";
 
 // Material types for affected areas
 const MATERIAL_TYPES = [
@@ -577,18 +601,19 @@ export default function NIRTechnicianInputForm({
   const [editingAffectedAreaId, setEditingAffectedAreaId] = useState<string | null>(null);
   const [recalculateAffectedArea, setRecalculateAffectedArea] = useState(false);
 
-  const [newAffectedArea, setNewAffectedArea] = useState({
-    roomType: ROOM_TYPES[0] as string,
-    roomName: "",
-    length: 0,
-    width: 0,
-    height: 2.7, // Default ceiling height
-    affectedSquareFootage: 0,
-    materials: [] as string[],
-    waterSource: WATER_SOURCES[0],
-    timeSinceLoss: 0 as number | null,
-    originalDescription: null as string | null,
-  });
+  const [newAffectedArea, setNewAffectedArea] = useState(() => blankAffectedAreaForm());
+  // Slice 1 PR-A: what the area form last set itself (load, Add, Cancel, Edit).
+  // Set in the same handler as the form, never by an effect, so a save resumed
+  // on the next commit compares against the baseline the reset wrote.
+  const areaFormBaseline = useRef<AffectedAreaFormValues>(newAffectedArea);
+  const resetAreaForm = (values: AffectedAreaFormValues & { affectedSquareFootage: number }) => {
+    areaFormBaseline.current = values;
+    setNewAffectedArea(values);
+  };
+  const [unaddedAreaAction, setUnaddedAreaAction] = useState<UnaddedAreaAction | null>(null);
+  const [resumeAreaAction, setResumeAreaAction] = useState<UnaddedAreaAction | null>(null);
+  const saveDraftInFlight = useRef(false);
+  const submitInFlight = useRef(false);
 
   // Scope Items (checklist)
   const [selectedScopeItems, setSelectedScopeItems] = useState<Set<string>>(
@@ -1367,13 +1392,15 @@ export default function NIRTechnicianInputForm({
     }
   }, [newAffectedArea.length, newAffectedArea.width]);
 
-  const handleAddAffectedArea = () => {
+  // Slice 1 PR-A: true only when the room is now in the list, so the
+  // unadded-room dialog resumes a save only after a real add.
+  const handleAddAffectedArea = (): boolean => {
     const editingArea = editingAffectedAreaId
       ? affectedAreas.find((area) => area.id === editingAffectedAreaId)
       : undefined;
     if (editingAffectedAreaId && !editingArea) {
       toast.error("The area being edited is no longer available");
-      return;
+      return false;
     }
     const roomName = formatRoomZoneLabel(
       newAffectedArea.roomType,
@@ -1382,11 +1409,11 @@ export default function NIRTechnicianInputForm({
 
     if (!roomName) {
       toast.error("Please select or enter a room name");
-      return;
+      return false;
     }
     if (roomName.length > 200) {
       toast.error("Room name must be 200 characters or fewer");
-      return;
+      return false;
     }
 
     if (
@@ -1398,22 +1425,22 @@ export default function NIRTechnicianInputForm({
       )
     ) {
       toast.error("This room name already exists. Enter a distinct name or number.");
-      return;
+      return false;
     }
 
     if (newAffectedArea.length <= 0 || newAffectedArea.width <= 0) {
       toast.error("Please enter valid length and width dimensions");
-      return;
+      return false;
     }
 
     if (newAffectedArea.height <= 0) {
       toast.error("Please enter a valid height dimension");
-      return;
+      return false;
     }
 
     if (newAffectedArea.materials.length === 0) {
       toast.error("Please select at least one affected material");
-      return;
+      return false;
     }
 
     const calculatedArea = calculateArea(
@@ -1441,7 +1468,7 @@ export default function NIRTechnicianInputForm({
     };
     if ((buildAffectedAreaPayload(savedArea).description?.length ?? 0) > 2000) {
       toast.error("Existing area note is too long with dimensions. Shorten it in the note field before updating.");
-      return;
+      return false;
     }
     setAffectedAreas(editingArea
       ? affectedAreas.map((area) => area.id === editingArea.id ? savedArea : area)
@@ -1449,23 +1476,13 @@ export default function NIRTechnicianInputForm({
     setEditingAffectedAreaId(null);
     setRecalculateAffectedArea(false);
 
-    setNewAffectedArea({
-      roomType: ROOM_TYPES[0],
-      roomName: nextRoomName(
-        ROOM_TYPES[0],
-        [...affectedAreas.map((area) => area.roomZoneId), roomName],
-      ),
-      length: 0,
-      width: 0,
-      height: 2.7,
-      affectedSquareFootage: 0,
-      materials: [],
-      waterSource: WATER_SOURCES[0],
-      timeSinceLoss: 0,
-      originalDescription: null,
-    });
+    resetAreaForm(blankAffectedAreaForm(nextRoomName(
+      ROOM_TYPES[0],
+      [...affectedAreas.map((area) => area.roomZoneId), roomName],
+    )));
 
     toast.success(editingArea ? "Affected area updated" : "Affected area added");
+    return true;
   };
 
   const handleEditAffectedArea = (area: (typeof affectedAreas)[number]) => {
@@ -1479,7 +1496,7 @@ export default function NIRTechnicianInputForm({
       area.width > 0 &&
       Math.abs(area.affectedSquareFootage - area.length * area.width) < 0.01,
     );
-    setNewAffectedArea({
+    resetAreaForm({
       roomType: area.roomType,
       roomName: area.customRoomName ?? area.roomZoneId,
       length: area.length,
@@ -1497,18 +1514,9 @@ export default function NIRTechnicianInputForm({
   const handleCancelAffectedAreaEdit = () => {
     setEditingAffectedAreaId(null);
     setRecalculateAffectedArea(false);
-    setNewAffectedArea({
-      roomType: ROOM_TYPES[0],
-      roomName: nextRoomName(ROOM_TYPES[0], affectedAreas.map((area) => area.roomZoneId)),
-      length: 0,
-      width: 0,
-      height: 2.7,
-      affectedSquareFootage: 0,
-      materials: [],
-      waterSource: WATER_SOURCES[0],
-      timeSinceLoss: 0,
-      originalDescription: null,
-    });
+    resetAreaForm(blankAffectedAreaForm(
+      nextRoomName(ROOM_TYPES[0], affectedAreas.map((area) => area.roomZoneId)),
+    ));
   };
 
   const handleRemoveAffectedArea = (id: string) => {
@@ -1729,6 +1737,7 @@ export default function NIRTechnicianInputForm({
   };
 
   const handleReview = async () => {
+    if (stopForUnaddedArea("review")) return;
     const errors = collectValidationErrors({ forSubmit: true });
     setValidationErrors(errors);
     if (Object.keys(errors).length > 0) {
@@ -1994,7 +2003,7 @@ export default function NIRTechnicianInputForm({
     }
   };
 
-  const handleSubmit = async () => {
+  const submitInspection = async () => {
     const errors = collectValidationErrors({ forSubmit: true });
     setValidationErrors(errors);
     if (Object.keys(errors).length > 0) {
@@ -2151,6 +2160,179 @@ export default function NIRTechnicianInputForm({
       dewPoint: Math.round(dewPoint * 10) / 10,
     }));
   }, [environmentalData.ambientTemperature, environmentalData.humidityLevel]);
+
+  // Slice 1 PR-A: a room typed into the area form but not added was left out
+  // of the save without a word. Save Draft, Review and Submit stop here first
+  // and ask: add the room, or discard what was typed.
+  function stopForUnaddedArea(action: UnaddedAreaAction): boolean {
+    if (!affectedAreaFormChanged(newAffectedArea, areaFormBaseline.current)) return false;
+    // Submit is pressed on the review screen; the form (and the dialog) live
+    // on the edit screen.
+    if (action === "submit") setShowReview(false);
+    setUnaddedAreaAction(action);
+    return true;
+  }
+
+  const runSaveDraft = () => trackDraftSave(async () => {
+      // Save draft (auto-create inspection and save data without requiring photos).
+      // RA-8330: trackDraftSave owns the badge outcome; only `return true`
+      // counts as saved, every other exit reports a failed save.
+      // Which side panels the technician could see at the press.
+      const makeSafeWasOnScreen = makeSafeChecklistRef.current != null;
+      const claimPanelWasOnScreen = claimAssessmentRef.current != null;
+      try {
+        setSaving(true);
+        if (!claimType) {
+          toast.error("Please select a claim type first");
+          setSaving(false);
+          return false;
+        }
+        if (!propertyAddress.trim() || !propertyPostcode.trim()) {
+          toast.error("Please enter property address and postcode first");
+          setSaving(false);
+          return false;
+        }
+        if (hasPartialEnvironmentalData) {
+          toast.error(partialEnvironmentalMessage);
+          setSaving(false);
+          return false;
+        }
+
+        let currentInspectionId =
+          inspectionId || (await ensureInspectionExists(false));
+
+        if (!currentInspectionId) {
+          toast.error(
+            draftInspectionId
+              ? (draftLoadError ?? "The saved draft is still loading.")
+              : "Failed to create inspection. Please try again.",
+          );
+          setSaving(false);
+          return false;
+        }
+
+        {
+          // RA-8330: a draft is unfinished work, so the submit-only
+          // make-safe readiness check must not block it. Each part
+          // saves on its own and every failure is named.
+          const parts: DraftSavePart[] = [
+            {
+              label: "inspection details",
+              run: () => saveDraftSnapshot(currentInspectionId),
+            },
+            sidecarPart("make-safe checklist", {
+              panel: () => makeSafeChecklistRef.current,
+              hasPendingData: () => makeSafeSeed !== null,
+              wasOnScreen: makeSafeWasOnScreen,
+            }),
+            sidecarPart("claim assessment", {
+              panel: () => claimAssessmentRef.current,
+              hasPendingData: () =>
+                Boolean(claimAssessmentSeed || complianceAssessmentSeed),
+              wasOnScreen: claimPanelWasOnScreen,
+            }),
+          ];
+          if (floorPlanImageUrl) {
+            parts.push({
+              label: "floor plan",
+              run: async () => {
+                const floorPlanResponse = await fetch(
+                  `/api/inspections/${currentInspectionId}/floor-plan`,
+                  {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ imageUrl: floorPlanImageUrl }),
+                  },
+                );
+                if (!floorPlanResponse.ok) {
+                  throw new Error("Failed to save floor plan");
+                }
+              },
+            });
+          }
+
+          const result = await saveDraftParts(parts);
+          if (!result.ok) {
+            // RA-8388: a refused draft save is shown in the server's
+            // words (which reading, who may save, what to do). "Try
+            // Save Draft again" cannot clear a refusal, so that line
+            // is kept for the other parts only.
+            const refusal = draftRefusalMessage.current;
+            const others = refusal
+              ? result.failures.filter((f) => f.message !== refusal)
+              : result.failures;
+            if (refusal) toast.error(refusal, { duration: 15000 });
+            if (others.length > 0) {
+              toast.error(draftSaveFailureMessage(others));
+            }
+            return false;
+          }
+
+          toast.success("Draft saved.");
+          return true;
+        }
+      } catch (error: any) {
+        toast.error(error.message || "Failed to save draft");
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    }, () => ({
+      // RA-8358: report under the inspection this save was for, read
+      // after the attempt so a save that created it uses the new id.
+      inspectionId: inspectionIdRef.current ?? inspectionId ?? draftInspectionId ?? null,
+      formKey: draftFormKey,
+    }), session?.user?.id ?? null);
+
+  function handleSaveDraft() {
+    if (stopForUnaddedArea("save")) return;
+    if (saveDraftInFlight.current) return;
+    saveDraftInFlight.current = true;
+    void runSaveDraft().finally(() => {
+      saveDraftInFlight.current = false;
+    });
+  }
+
+  async function handleSubmit() {
+    if (stopForUnaddedArea("submit")) return;
+    if (submitInFlight.current) return;
+    submitInFlight.current = true;
+    try {
+      await submitInspection();
+    } finally {
+      submitInFlight.current = false;
+    }
+  }
+
+  // Runs the action the technician pressed once the dialog's Add room or
+  // Discard has committed, so it reads the updated rooms and baseline. The
+  // request is cleared before the action runs: a second effect pass (React
+  // StrictMode) then finds nothing to run.
+  useEffect(() => {
+    if (!resumeAreaAction) return;
+    const action = resumeAreaAction;
+    setResumeAreaAction(null);
+    if (action === "save") handleSaveDraft();
+    else if (action === "review") void handleReview();
+    else void handleSubmit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per resume request
+  }, [resumeAreaAction]);
+
+  const handleUnaddedAreaAdd = () => {
+    const action = unaddedAreaAction;
+    const added = handleAddAffectedArea();
+    setUnaddedAreaAction(null);
+    // A failed Add keeps the typed room and its error toast; nothing is sent.
+    if (added && action) setResumeAreaAction(action);
+  };
+
+  const handleUnaddedAreaDiscard = () => {
+    const action = unaddedAreaAction;
+    if (editingAffectedAreaId) handleCancelAffectedAreaEdit();
+    else resetAreaForm({ ...areaFormBaseline.current, affectedSquareFootage: 0 });
+    setUnaddedAreaAction(null);
+    if (action) setResumeAreaAction(action);
+  };
 
   if (loading) {
     return (
@@ -4714,116 +4896,7 @@ export default function NIRTechnicianInputForm({
         )}
         <button
           type="button"
-          onClick={() => trackDraftSave(async () => {
-            // Save draft (auto-create inspection and save data without requiring photos).
-            // RA-8330: trackDraftSave owns the badge outcome; only `return true`
-            // counts as saved, every other exit reports a failed save.
-            // Which side panels the technician could see at the press.
-            const makeSafeWasOnScreen = makeSafeChecklistRef.current != null;
-            const claimPanelWasOnScreen = claimAssessmentRef.current != null;
-            try {
-              setSaving(true);
-              if (!claimType) {
-                toast.error("Please select a claim type first");
-                setSaving(false);
-                return false;
-              }
-              if (!propertyAddress.trim() || !propertyPostcode.trim()) {
-                toast.error("Please enter property address and postcode first");
-                setSaving(false);
-                return false;
-              }
-              if (hasPartialEnvironmentalData) {
-                toast.error(partialEnvironmentalMessage);
-                setSaving(false);
-                return false;
-              }
-
-              let currentInspectionId =
-                inspectionId || (await ensureInspectionExists(false));
-
-              if (!currentInspectionId) {
-                toast.error(
-                  draftInspectionId
-                    ? (draftLoadError ?? "The saved draft is still loading.")
-                    : "Failed to create inspection. Please try again.",
-                );
-                setSaving(false);
-                return false;
-              }
-
-              {
-                // RA-8330: a draft is unfinished work, so the submit-only
-                // make-safe readiness check must not block it. Each part
-                // saves on its own and every failure is named.
-                const parts: DraftSavePart[] = [
-                  {
-                    label: "inspection details",
-                    run: () => saveDraftSnapshot(currentInspectionId),
-                  },
-                  sidecarPart("make-safe checklist", {
-                    panel: () => makeSafeChecklistRef.current,
-                    hasPendingData: () => makeSafeSeed !== null,
-                    wasOnScreen: makeSafeWasOnScreen,
-                  }),
-                  sidecarPart("claim assessment", {
-                    panel: () => claimAssessmentRef.current,
-                    hasPendingData: () =>
-                      Boolean(claimAssessmentSeed || complianceAssessmentSeed),
-                    wasOnScreen: claimPanelWasOnScreen,
-                  }),
-                ];
-                if (floorPlanImageUrl) {
-                  parts.push({
-                    label: "floor plan",
-                    run: async () => {
-                      const floorPlanResponse = await fetch(
-                        `/api/inspections/${currentInspectionId}/floor-plan`,
-                        {
-                          method: "PUT",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ imageUrl: floorPlanImageUrl }),
-                        },
-                      );
-                      if (!floorPlanResponse.ok) {
-                        throw new Error("Failed to save floor plan");
-                      }
-                    },
-                  });
-                }
-
-                const result = await saveDraftParts(parts);
-                if (!result.ok) {
-                  // RA-8388: a refused draft save is shown in the server's
-                  // words (which reading, who may save, what to do). "Try
-                  // Save Draft again" cannot clear a refusal, so that line
-                  // is kept for the other parts only.
-                  const refusal = draftRefusalMessage.current;
-                  const others = refusal
-                    ? result.failures.filter((f) => f.message !== refusal)
-                    : result.failures;
-                  if (refusal) toast.error(refusal, { duration: 15000 });
-                  if (others.length > 0) {
-                    toast.error(draftSaveFailureMessage(others));
-                  }
-                  return false;
-                }
-
-                toast.success("Draft saved.");
-                return true;
-              }
-            } catch (error: any) {
-              toast.error(error.message || "Failed to save draft");
-              return false;
-            } finally {
-              setSaving(false);
-            }
-          }, () => ({
-            // RA-8358: report under the inspection this save was for, read
-            // after the attempt so a save that created it uses the new id.
-            inspectionId: inspectionIdRef.current ?? inspectionId ?? draftInspectionId ?? null,
-            formKey: draftFormKey,
-          }), session?.user?.id ?? null)}
+          onClick={handleSaveDraft}
           disabled={
             saving || deletingPhotoId !== null || !propertyAddress.trim() || !propertyPostcode.trim()
           }
@@ -4846,6 +4919,51 @@ export default function NIRTechnicianInputForm({
           <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-1" />
         </button>
       </div>
+
+      {/* Slice 1 PR-A: typed room not yet added */}
+      <Dialog
+        open={unaddedAreaAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setUnaddedAreaAction(null);
+        }}
+      >
+        <DialogContent
+          className="max-w-md bg-slate-900 border-slate-700"
+          onCloseAutoFocus={(event) => {
+            // The button that opened this may be gone (Submit is on the review
+            // screen), so focus goes back to the room being typed.
+            event.preventDefault();
+            document.getElementById("affected-area-room-name")?.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="text-xl font-semibold text-white">
+              This room has not been added
+            </DialogTitle>
+            <DialogDescription className="text-slate-300">
+              You typed details for{" "}
+              {formatRoomZoneLabel(newAffectedArea.roomType, newAffectedArea.roomName) || "this room"}{" "}
+              but did not add it to the job. Add it now, or discard what you typed.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <button
+              type="button"
+              onClick={handleUnaddedAreaDiscard}
+              className="px-4 py-2 rounded-lg border border-slate-600 text-white hover:bg-slate-700/50 transition-colors"
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              onClick={handleUnaddedAreaAdd}
+              className="px-4 py-2 rounded-lg bg-brand-navy text-white font-medium hover:shadow-lg transition-all"
+            >
+              {editingAffectedAreaId ? "Update room" : "Add room"}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Quick Fill Modal */}
       <Dialog open={showQuickFillModal} onOpenChange={setShowQuickFillModal}>
