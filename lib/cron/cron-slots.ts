@@ -14,6 +14,7 @@
 
 import type { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
+import { apiErrorMessage } from "@/lib/api-error-message";
 import { prisma } from "@/lib/prisma";
 import { PRODUCTION_MONITORED_CRONS } from "./expected-jobs";
 import {
@@ -129,7 +130,9 @@ export function isSchedulerSilent(lastCall: Date | null, now: Date): boolean {
  */
 export function backupDueCrons(now: Date): ProductionCron[] {
   const tick = dueProductionCrons(PRODUCTION_TICK_SCHEDULE, now);
-  if (!tick.ok) throw new Error(tick.error);
+  if (!tick.ok) {
+    throw new Error(apiErrorMessage(tick.error) ?? "unknown tick schedule");
+  }
   const daily = PRODUCTION_ENABLED.filter(
     (cron) =>
       dailyHour(cron.cadence) !== null &&
