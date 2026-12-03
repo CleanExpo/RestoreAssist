@@ -29,6 +29,7 @@ import {
   writeWithinInspectionScope,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
+import { ensureInspectionWorkflowFromClaimType } from "@/lib/evidence/ensure-inspection-workflow";
 import {
   resolvePackOutPhotos,
   signPackOutItemPhotos,
@@ -170,8 +171,9 @@ export async function POST(
         // gate, so the item is only created while the caller still holds the
         // inspection.
         { claimType: "CONTENTS" },
-        (tx) =>
-          tx.contentsPackOutItem.create({
+        async (tx) => {
+          await ensureInspectionWorkflowFromClaimType(tx, id, "CONTENTS");
+          return tx.contentsPackOutItem.create({
             data: {
               inspectionId: id,
               itemDescription: data.itemDescription,
@@ -189,7 +191,8 @@ export async function POST(
               afterPhotoUrl: photos.data.afterPhotoUrl ?? null,
               claimType: data.claimType ?? null,
             },
-          }),
+          });
+        },
       );
 
       // Null means the caller's scope no longer claims this inspection.

@@ -25,6 +25,7 @@ import {
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
+import { ensureInspectionWorkflowFromClaimType } from "@/lib/evidence/ensure-inspection-workflow";
 import { LAB_FIELDS } from "@/lib/third-party-report/schema";
 
 // ─── Validation ────────────────────────────────────────────────────────────────
@@ -285,6 +286,7 @@ export async function POST(
           where: tenancy.data.inspectionWhere,
           data: { claimType: "MOULD" },
         });
+        await ensureInspectionWorkflowFromClaimType(tx, id, "MOULD");
         return saved;
       });
     } catch (err) {

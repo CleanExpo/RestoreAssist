@@ -28,6 +28,7 @@ import {
   assertInspectionReadable,
 } from "@/lib/auth/assert-tenancy";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
+import { parseFieldCaptureTime } from "@/lib/evidence/field-capture-time";
 
 /**
  * RA-8522 — photos per page of GET. A call with no `cursor` returns the newest
@@ -321,10 +322,7 @@ export async function POST(
       cocoaSha256 = clientSha256;
 
       const capturedAtRaw = formData.get("capturedAtUtc");
-      cocoaCapturedAtUtc =
-        typeof capturedAtRaw === "string" && capturedAtRaw.length > 0
-          ? new Date(capturedAtRaw)
-          : null;
+      cocoaCapturedAtUtc = parseFieldCaptureTime(capturedAtRaw);
 
       // Authoritative — server computes from session, never trusts client
       const userHashInput = `${session.user.id}:${session.user.image ?? ""}`;
@@ -400,6 +398,11 @@ export async function POST(
           });
         }
 
+        const captureTimeRaw =
+          formData.get("capturedAtUtc") ?? formData.get("capturedAt");
+        const photoTimestamp =
+          parseFieldCaptureTime(captureTimeRaw) ?? cocoaCapturedAtUtc ?? new Date();
+
         // Create photo record — store CDN URL for dashboard viewing.
         // affectedMaterial / secondaryDamageIndicators are NOT NULL in Postgres
         // (and some DBs lost the ARRAY[] default) — always seed empty arrays.
@@ -412,7 +415,7 @@ export async function POST(
             location: location || null,
             fileSize: file.size,
             mimeType: file.type || null,
-            timestamp: new Date(),
+            timestamp: photoTimestamp,
             affectedMaterial: [],
             secondaryDamageIndicators: [],
             ...labelData,

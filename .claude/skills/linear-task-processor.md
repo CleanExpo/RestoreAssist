@@ -9,6 +9,8 @@ description: >
   IMPORTANT: invoke this skill before starting any Linear-driven implementation work.
 ---
 
+> **DEPRECATED (2026-11-30).** Use `.cursor/skills/program-linear-delivery/SKILL.md` instead.
+
 # Linear Task Processor — Autonomous Implementation Loop
 
 This skill enables end-to-end autonomous processing of Linear issues for RestoreAssist:

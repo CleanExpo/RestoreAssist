@@ -8,6 +8,12 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
+## Agent skills (domain router — 30 Nov 2026)
+
+Before non-trivial work, open **`.cursor/skills/restoreassist-program/SKILL.md`** and load
+**one domain skill** (evidence, field, integrations, exports, ops, etc.). BMAD skills are
+**archived** — do not use `bmad-*` under `docs/archive/bmad-skills/`.
+
 ## Premium Visual & Motion Standard (HARD RULE — Phill McGurk, 2 Nov 2026)
 
 This applies to every page a customer can see. It is enforced in CI by `check-visuals`; a PR that fails it is not done.

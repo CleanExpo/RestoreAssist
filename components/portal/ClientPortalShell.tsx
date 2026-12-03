@@ -11,6 +11,8 @@ import {
   clientPortalTextLink,
 } from "@/lib/portal/client-portal-theme";
 import { PORTAL_PATHS } from "@/lib/portal/recovery-paths";
+import { PortalConcierge } from "@/components/portal/PortalConcierge";
+import type { ConciergePageContext } from "@/lib/portal/concierge/types";
 
 type Props = {
   children: ReactNode;
@@ -20,6 +22,8 @@ type Props = {
   inspectionDate?: string;
   footer?: ReactNode;
   className?: string;
+  conciergeContext?: ConciergePageContext;
+  conciergeHelpSlug?: string;
 };
 
 export function ClientPortalShell({
@@ -30,6 +34,8 @@ export function ClientPortalShell({
   inspectionDate,
   footer,
   className,
+  conciergeContext = "unknown",
+  conciergeHelpSlug,
 }: Props) {
   const displayBrand = brandName?.trim() || "RestoreAssist";
   const isContractorBranded = Boolean(brandName?.trim());
@@ -123,6 +129,11 @@ export function ClientPortalShell({
           </>
         )}
       </footer>
+      <PortalConcierge
+        pageContext={conciergeContext}
+        helpArticleSlug={conciergeHelpSlug}
+        brandName={brandName}
+      />
     </div>
   );
 }

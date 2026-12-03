@@ -45,8 +45,8 @@ So the bug was always there; your local run just never executed it. Common trigg
 2. **List the gap.** Run the static guard — no DB needed, instant:
 
    ```bash
-   pnpm test:parity            # all env-gated suites + what will skip here
-   pnpm test:parity --changed  # only suites your branch touched
+   npm run test:parity            # all env-gated suites + what will skip here
+   npm run test:parity -- --changed  # only suites your branch touched
    ```
 
    It prints exactly which files will *skip locally but run in CI*.
@@ -54,8 +54,8 @@ So the bug was always there; your local run just never executed it. Common trigg
 3. **Close the gap.** Run the gated suites the CI way (real Postgres, real migrations):
 
    ```bash
-   pnpm test:db                # full suite against an ephemeral pgvector DB
-   pnpm test:db lib/setup      # or scope it to the area you touched
+   npm run test:db                # full suite against an ephemeral pgvector DB
+   npm run test:db lib/setup      # or scope it to the area you touched
    ```
 
    `test:db` mirrors `.github/workflows/pr-checks.yml` exactly (same image, auth-schema
@@ -77,8 +77,8 @@ So the bug was always there; your local run just never executed it. Common trigg
      grep -v "setup-check\|prisma:error"
    ```
 
-2. Reproduce locally with the DB: `pnpm test:db <path-to-suite>`.
-3. Fix, then re-run `pnpm test:db <suite>` to confirm green before pushing.
+2. Reproduce locally with the DB: `npm run test:db <path-to-suite>`.
+3. Fix, then re-run `npm run test:db <suite>` to confirm green before pushing.
 
 ## Guardrails
 
@@ -90,6 +90,6 @@ So the bug was always there; your local run just never executed it. Common trigg
 
 ## Files
 
-- `scripts/ci/check-test-parity.mjs` — static detector (`pnpm test:parity`).
-- `scripts/ci/test-with-db.sh` — CI-parity runner (`pnpm test:db`).
+- `scripts/ci/check-test-parity.mjs` — static detector (`npm run test:parity`).
+- `scripts/ci/test-with-db.sh` — CI-parity runner (`npm run test:db`).
 - `.github/workflows/pr-checks.yml` — the gate this skill mirrors.
