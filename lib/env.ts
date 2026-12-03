@@ -287,3 +287,19 @@ export function readDeclaredEnv(name: string): string | undefined {
 export function isProductionBuild(): boolean {
   return process.env.NODE_ENV === "production";
 }
+
+/**
+ * True in Next's Node.js server runtime. NEXT_RUNTIME is set by Next itself, so
+ * it is not in ENV_SCHEMA.
+ */
+export function isNodeRuntime(): boolean {
+  return process.env.NEXT_RUNTIME === "nodejs";
+}
+
+/**
+ * True on a Vercel deployment, which for this app is the sandbox and never the
+ * live host (D-024). VERCEL is set by the platform, so it is not in ENV_SCHEMA.
+ */
+export function isVercelHost(): boolean {
+  return Boolean(process.env.VERCEL);
+}
