@@ -519,6 +519,32 @@ describe.skipIf(!process.env.DATABASE_URL)(
       ]);
     });
 
+    it("a backup call that arrives without its claim is failed and does not quiet the alarm", async () => {
+      await stoppedScheduler();
+      const app = appFetch();
+      const losingClaim = ((input: URL, init: RequestInit) => {
+        const headers = { ...(init.headers as Record<string, string>) };
+        delete headers[BACKUP_CLAIM_HEADER];
+        return app.send(input, { ...init, headers });
+      }) as unknown as typeof fetch;
+
+      await runSchedulerBackup(losingClaim);
+
+      // Nothing ran, and no claim says it did.
+      expect(await runsSince("sync-xero-payments", 0)).toBe(0);
+      const rows = await claims();
+      expect(rows).toHaveLength(ALL_PATHS.length);
+      expect(rows.filter((row) => row.status !== "failed")).toEqual([]);
+      // The app's own call is not the scheduler coming back.
+      await expect(lastOutsideTickCall()).resolves.toEqual(at(-180));
+      await expect(checkProductionScheduler(new Date())).resolves.toBe(
+        "alerted",
+      );
+      expect((await github("sync-xero-payments")).body.status).toBe(
+        "completed",
+      );
+    });
+
     it("two recovery sweeps at once notify once", async () => {
       const stamp = `ra8843-${process.pid}-${performance.now()}`;
       const owner = await prisma.user.create({

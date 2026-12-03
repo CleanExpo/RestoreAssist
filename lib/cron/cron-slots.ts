@@ -181,7 +181,7 @@ export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
   }, CRON_CLAIM_TRANSACTION_OPTIONS);
 }
 
-/** `failure` is a status code or an error name, never a response body. */
+/** `failure` is a status code, error name or fixed reason, never a body. */
 export async function finishBackupClaim(
   id: string,
   failure: string | null,
@@ -209,11 +209,28 @@ async function isBackupCall(
   return claim?.jobName === backupJobName(path) && claim.status === "running";
 }
 
-/** Record an outside call; true when the backup already has this slot. */
+/**
+ * Record a call made without the backup's claim; true when the backup has run,
+ * or is running, this slot.
+ *
+ * A call refused because the claim is still running is not recorded: the
+ * backup's own call, arriving without its claim header, looks exactly like
+ * that, and must not read as the scheduler having called.
+ */
 function recordOutsideCall(cron: ProductionCron): Promise<boolean> {
   return prisma.$transaction(async (tx) => {
     await lockSlot(tx, cron.path);
     const now = new Date();
+    const claim = await tx.cronJobRun.findUnique({
+      where: { id: backupClaimId(cron.path, slotStart(cron.cadence, now)) },
+      select: { status: true, startedAt: true },
+    });
+    if (
+      claim?.status === "running" &&
+      claim.startedAt > minutesBefore(now, RUNNING_CLAIM_MINUTES)
+    ) {
+      return true;
+    }
     const id = externalCallId(cron.path);
     await tx.cronJobRun.upsert({
       where: { id },
@@ -226,16 +243,7 @@ function recordOutsideCall(cron: ProductionCron): Promise<boolean> {
       },
       update: { startedAt: now, completedAt: now },
     });
-    const claim = await tx.cronJobRun.findUnique({
-      where: { id: backupClaimId(cron.path, slotStart(cron.cadence, now)) },
-      select: { status: true, startedAt: true },
-    });
-    if (!claim) return false;
-    if (claim.status === "completed") return true;
-    return (
-      claim.status === "running" &&
-      claim.startedAt > minutesBefore(now, RUNNING_CLAIM_MINUTES)
-    );
+    return claim?.status === "completed";
   }, CRON_CLAIM_TRANSACTION_OPTIONS);
 }
 
@@ -244,9 +252,10 @@ function recordOutsideCall(cron: ProductionCron): Promise<boolean> {
  * run the job; a response means answer with it and do nothing.
  *
  * The backup's own call, naming a claim it holds, runs and records nothing.
- * Any other call is recorded, which stands the backup down, and is refused only
- * when the backup has run, or is running, this slot. A database error here
- * runs the job: the gate must never be what stops the schedule.
+ * Any other call is refused when the backup has run, or is running, this slot,
+ * and is recorded, which stands the backup down, unless the backup is still
+ * running it. A database error here runs the job: the gate must never be what
+ * stops the schedule.
  */
 export async function gateScheduledCall(
   request: NextRequest,
