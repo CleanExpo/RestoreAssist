@@ -14,21 +14,38 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
         with:
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        id: node
         with:
           node-version-file: ".nvmrc"
           cache: "npm"
       - name: Install locked dependencies
+        id: install
         run: npm ci --ignore-scripts
         env:
           HUSKY: "0"
       - name: Release bootstrap guard
+        id: bootstrap
         run: node scripts/ci/check-release-bootstrap.mjs
+      # Exit code recorded for the issue step: 1 advisories found, 2 could not
+      # check (scripts/lib/audit-prod-cves.ts). The step still fails with it.
       - name: Audit production dependency closure
-        run: npm run audit:prod
+        id: audit
+        run: |
+          set +e
+          npm run audit:prod
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
+      # Runs even when an earlier check failed: it needs only the checkout.
+      # The step records one result: clean, matches, incomplete or
+      # matches-incomplete. Only a finished scan with nothing found is clean.
       - name: Scan complete git history for secrets
+        id: secrets
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           set -euo pipefail
           VERSION=8.30.1
@@ -39,12 +56,102 @@ jobs:
             -o "/tmp/${ARCHIVE}"
           echo "${ARCHIVE_SHA256}  /tmp/${ARCHIVE}" | sha256sum --check --strict
           tar -xzf "/tmp/${ARCHIVE}" -C /tmp gitleaks
-          /tmp/gitleaks git --config .gitleaks.toml --redact --no-banner
-      - name: Open issue on findings
+          # Exit 42 means matches. Any other non-zero code means the scan broke.
+          set +e
+          /tmp/gitleaks git --config .gitleaks.toml --redact --no-banner --no-color --exit-code 42 2>&1 | tee /tmp/gitleaks.log
+          code=${PIPESTATUS[0]}
+          set -e
+          # gitleaks 8.30.1 exits 0 and prints "no leaks found" when git itself
+          # failed part way (measured, RA-8856), so the exit code alone is not
+          # proof that the history was read.
+          if [ "$code" -eq 42 ]; then found=yes; else found=no; fi
+          if grep -Eq ' (ERR|FTL) |partial scan' /tmp/gitleaks.log; then
+            if [ "$found" = yes ]; then result=matches-incomplete; else result=incomplete; fi
+          elif [ "$found" = yes ]; then
+            result=matches
+          elif [ "$code" -eq 0 ] && grep -q ' INF no leaks found' /tmp/gitleaks.log; then
+            result=clean
+          else
+            result=incomplete
+          fi
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+          [ "$result" = clean ]
+      # The title names every check that failed (RA-8856). The body states what
+      # each check did and links the run. It copies no scanner or audit output:
+      # this repository and its issues are public.
+      - name: Open issue naming the failed check
         if: failure()
-        run: |
-          gh issue create \
-            --title "[security] Weekly production dependency findings $(date +%Y-%m-%d)" \
-            --body "The locked production dependency audit failed. See this workflow run for the exact advisory or bootstrap failure."
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          NODE_OUTCOME: ${{ steps.node.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          BOOTSTRAP_OUTCOME: ${{ steps.bootstrap.outcome }}
+          AUDIT_OUTCOME: ${{ steps.audit.outcome }}
+          AUDIT_CODE: ${{ steps.audit.outputs.code }}
+          SECRETS_OUTCOME: ${{ steps.secrets.outcome }}
+          SECRETS_RESULT: ${{ steps.secrets.outputs.result }}
+        run: |
+          set -euo pipefail
+          failed=""
+          add() { failed="${failed:+$failed; }$1"; }
+          # Only "success" reads as passed. Skipped or empty did not run.
+          state() {
+            case "$1" in
+              success) echo "passed" ;;
+              failure) echo "FAILED" ;;
+              *) echo "did not run (not a clean result)" ;;
+            esac
+          }
+
+          if [ "$CHECKOUT_OUTCOME" = failure ]; then add "checkout failed"; fi
+          if [ "$NODE_OUTCOME" = failure ]; then add "Node setup failed"; fi
+          if [ "$INSTALL_OUTCOME" = failure ]; then add "dependency install failed"; fi
+          if [ "$BOOTSTRAP_OUTCOME" = failure ]; then add "release bootstrap guard failed"; fi
+
+          audit=$(state "$AUDIT_OUTCOME")
+          if [ "$AUDIT_OUTCOME" = failure ]; then
+            if [ "$AUDIT_CODE" = 1 ]; then
+              add "dependency audit found advisories"
+              audit="FAILED: found high or critical advisories"
+            else
+              add "dependency audit could not run"
+              audit="FAILED: could not run (exit ${AUDIT_CODE:-unknown}). Not a clean result"
+            fi
+          fi
+
+          secrets=$(state "$SECRETS_OUTCOME")
+          if [ "$SECRETS_OUTCOME" = failure ]; then
+            case "$SECRETS_RESULT" in
+              matches)
+                add "secret scan found matches"
+                secrets="FAILED: reported matches. Treat as unreviewed until each one is triaged" ;;
+              matches-incomplete)
+                add "secret scan found matches and did not finish"
+                secrets="FAILED: reported matches and did not finish. Not a complete result" ;;
+              *)
+                add "secret scan could not complete"
+                secrets="FAILED: could not complete. Not a clean result" ;;
+            esac
+          fi
+
+          failed="${failed:-failed outside the named checks}"
+          {
+            echo "The weekly security run failed: $failed."
+            echo
+            echo "- Dependency install: $(state "$INSTALL_OUTCOME")"
+            echo "- Release bootstrap guard: $(state "$BOOTSTRAP_OUTCOME")"
+            echo "- Dependency audit: $audit"
+            echo "- Secret scan of git history: $secrets"
+            echo
+            echo "Only \"passed\" means a check ran and found nothing."
+            echo
+            echo "Run: $RUN_URL"
+            echo
+            echo "Do not paste any matched value into this issue or a comment on it."
+          } > "$RUNNER_TEMP/issue-body.md"
+          gh issue create \
+            --title "[security] Weekly security run: $failed $(date +%Y-%m-%d)" \
+            --body-file "$RUNNER_TEMP/issue-body.md"
