@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatCreditNoteNumber,
   formatInvoiceNumber,
+  isPrismaUniqueViolation,
   parseBillingDocumentSuffix,
 } from "../invoice-number";
 
@@ -26,5 +27,11 @@ describe("RA-7644 invoice-number helpers", () => {
   it("does not treat variation suffix as part of the numeric sequence", () => {
     expect(parseBillingDocumentSuffix("INV-0005-V")).toBe(5);
     expect(parseBillingDocumentSuffix("INV-0005-V2")).toBe(5);
+  });
+
+  it("detects Prisma P2002 unique violations", () => {
+    expect(isPrismaUniqueViolation({ code: "P2002" })).toBe(true);
+    expect(isPrismaUniqueViolation({ code: "P2025" })).toBe(false);
+    expect(isPrismaUniqueViolation(new Error("boom"))).toBe(false);
   });
 });

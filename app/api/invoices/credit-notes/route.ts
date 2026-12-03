@@ -11,6 +11,7 @@ import {
 import {
   allocateCreditNoteNumber,
   resolveBillingSeriesKey,
+  withBillingNumberCollisionRetry,
 } from "@/lib/billing/invoice-number";
 import {
   getGstTreatmentForCurrency,
@@ -202,15 +203,16 @@ export async function POST(request: NextRequest) {
       const gstAmount = lines.reduce((sum, l) => sum + l.gstAmount, 0);
       const totalIncGST = subtotalExGST + gstAmount;
 
-      const creditNote = await prisma.$transaction(async (tx) => {
-        const seriesKey =
-          invoice.seriesKey ?? (await resolveBillingSeriesKey(tx, userId));
-        const { creditNoteNumber } = await allocateCreditNoteNumber(
-          tx,
-          seriesKey,
-        );
+      const createCreditNote = () =>
+        prisma.$transaction(async (tx) => {
+          const seriesKey =
+            invoice.seriesKey ?? (await resolveBillingSeriesKey(tx, userId));
+          const { creditNoteNumber } = await allocateCreditNoteNumber(
+            tx,
+            seriesKey,
+          );
 
-        return tx.creditNote.create({
+          return tx.creditNote.create({
           data: {
             creditNoteNumber,
             seriesKey,
@@ -256,7 +258,14 @@ export async function POST(request: NextRequest) {
             },
           },
         });
-      });
+        });
+
+      const creditNote = await withBillingNumberCollisionRetry(
+        prisma,
+        async (tx) =>
+          invoice.seriesKey ?? (await resolveBillingSeriesKey(tx, userId)),
+        createCreditNote,
+      );
 
       return NextResponse.json({ creditNote }, { status: 201 });
     } catch (error) {

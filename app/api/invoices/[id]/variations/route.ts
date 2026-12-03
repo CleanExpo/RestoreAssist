@@ -23,6 +23,7 @@ import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   allocateInvoiceNumber,
   resolveBillingSeriesKey,
+  withBillingNumberCollisionRetry,
 } from "@/lib/billing/invoice-number";
 
 // GET /api/invoices/[id]/variations - Get invoice variations
@@ -380,7 +381,8 @@ export async function POST(
         ? dollarsToCents(parseFloat(shippingAmount))
         : 0;
 
-      const variation = await prisma.$transaction(async (tx) => {
+      const createVariation = () =>
+        prisma.$transaction(async (tx) => {
         const seriesKey = await resolveBillingSeriesKey(tx, userId);
         const { invoiceNumber: baseNumber } = await allocateInvoiceNumber(
           tx,
@@ -502,6 +504,12 @@ export async function POST(
 
         return created;
       });
+
+      const variation = await withBillingNumberCollisionRetry(
+        prisma,
+        (tx) => resolveBillingSeriesKey(tx, userId),
+        createVariation,
+      );
 
       return NextResponse.json({ variation }, { status: 201 });    } catch (error) {
       console.error("Error creating invoice variation:", error);

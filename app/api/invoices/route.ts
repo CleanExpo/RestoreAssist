@@ -22,8 +22,8 @@ import {
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   allocateInvoiceNumber,
-  repairBillingSeriesCounters,
   resolveBillingSeriesKey,
+  withBillingNumberCollisionRetry,
 } from "@/lib/billing/invoice-number";
 
 export async function GET(request: NextRequest) {
@@ -482,26 +482,11 @@ export async function POST(request: NextRequest) {
           return newInvoice;
         });
 
-      let invoice;
-      try {
-        invoice = await persistInvoice();
-      } catch (firstError: unknown) {
-        const code =
-          firstError &&
-          typeof firstError === "object" &&
-          "code" in firstError
-            ? String((firstError as { code: string }).code)
-            : "";
-        if (code === "P2002") {
-          const seriesKey = await resolveBillingSeriesKey(prisma, userId);
-          await prisma.$transaction((tx) =>
-            repairBillingSeriesCounters(tx, seriesKey),
-          );
-          invoice = await persistInvoice();
-        } else {
-          throw firstError;
-        }
-      }
+      const invoice = await withBillingNumberCollisionRetry(
+        prisma,
+        (tx) => resolveBillingSeriesKey(tx, userId),
+        persistInvoice,
+      );
 
       return NextResponse.json({ invoice }, { status: 201 });
     } catch (error) {

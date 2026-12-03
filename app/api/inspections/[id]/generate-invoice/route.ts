@@ -20,6 +20,7 @@ import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   allocateInvoiceNumber,
   resolveBillingSeriesKey,
+  withBillingNumberCollisionRetry,
 } from "@/lib/billing/invoice-number";
 
 const toCents = (amount: number | null) => dollarsToCents(amount ?? 0);
@@ -769,7 +770,11 @@ export async function POST(
           return { kind: "created" as const, invoice, billingResult };
         });
 
-      const result = await runCreate();
+      const result = await withBillingNumberCollisionRetry(
+        prisma,
+        (tx) => resolveBillingSeriesKey(tx, userId),
+        runCreate,
+      );
 
       if (result.kind === "estimate-unavailable") {
         return apiError(request, {
