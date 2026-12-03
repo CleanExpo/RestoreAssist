@@ -18,6 +18,7 @@ import {
   fulfillRecurringAddonFromSession,
 } from "@/lib/billing/fulfill-recurring-addon";
 import { apiError } from "@/lib/api-errors";
+import { confirmStripeEvent } from "@/lib/billing/confirm-stripe-event";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { ownerAllows } from "@/lib/billing/live-base-subscription";
 
@@ -111,10 +112,10 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  let event: Stripe.Event;
+  let delivered: Stripe.Event;
 
   try {
-    event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
+    delivered = stripe.webhooks.constructEvent(body, signature, webhookSecret);
   } catch {
     return apiError(request, {
       code: "VALIDATION",
@@ -122,6 +123,14 @@ export async function POST(request: NextRequest) {
       status: 400,
     });
   }
+
+  // RA-8860: nothing is written or acted on until Stripe returns this event,
+  // and everything below reads Stripe's copy, never the posted body.
+  const confirmation = await confirmStripeEvent(request, delivered, {
+    stage: "stripe-webhook:confirm",
+  });
+  if (!confirmation.ok) return confirmation.response;
+  const event = confirmation.event;
 
   // RA-913: Event deduplication — Stripe retries webhooks for up to 72h.
   // Record the event ID before processing; bail out silently if already seen.

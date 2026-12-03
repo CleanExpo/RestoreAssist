@@ -42,7 +42,7 @@ vi.mock("@/lib/lifecycle/subscribers/invoice-paid", () => ({
 
 import Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
-import { STRIPE_API_VERSION } from "@/lib/stripe";
+import { stripe, STRIPE_API_VERSION } from "@/lib/stripe";
 import { POST } from "../route";
 
 const CONNECT_SECRET = "whsec_connect_fixture";
@@ -86,9 +86,14 @@ beforeEach(() => {
   process.env.STRIPE_CONNECT_WEBHOOK_SECRET = CONNECT_SECRET;
   process.env.STRIPE_WEBHOOK_SECRET = PLATFORM_SECRET;
   vi.spyOn(console, "error").mockImplementation(() => {});
+  // RA-8860: no network. Stripe holds exactly the signed event.
+  vi.spyOn(stripe.events, "retrieve").mockResolvedValue(
+    JSON.parse(payload) as never,
+  );
 });
 
 function expectNoWrites() {
+  expect(stripe.events.retrieve).not.toHaveBeenCalled();
   expect(prisma.stripeWebhookEvent.create).not.toHaveBeenCalled();
   expect(prisma.workspace.updateMany).not.toHaveBeenCalled();
 }
