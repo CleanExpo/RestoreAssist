@@ -10,6 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -82,9 +83,9 @@ function expand(value, contexts) {
   });
 }
 
-/** A scratch directory on a path without spaces: the workflow writes to /tmp unquoted. */
+/** A scratch directory under whatever temporary folder the runner assigns. */
 function sandbox(fn) {
-  const box = mkdtempSync("/tmp/deepsec-");
+  const box = mkdtempSync(join(tmpdir(), "deepsec-"));
   try {
     mkdirSync(join(box, "bin"));
     mkdirSync(join(box, "tmp"));
@@ -266,8 +267,10 @@ test("the audit step records its exit code and still fails with it", () => {
 });
 
 /** Run the real scan step with stand-ins for the download, the checksum, the unpack and the scanner. */
-function runScan({ log = "", code = 0, download = 0, checksum = 0 }) {
-  const script = stepNamed(/secrets/).run;
+function runScan({ log = "", code = 0, download = 0, checksum = 0, broken = {} }) {
+  // The step writes under /tmp. Run it against ./tmp inside the sandbox: a
+  // relative path stays valid unquoted whatever the sandbox's own path holds.
+  const script = stepNamed(/secrets/).run.replaceAll("/tmp", "./tmp");
   return sandbox((box) => {
     writeFileSync(join(box, "scanner.log"), log);
     stub(box, "curl", `exit ${download}`);
@@ -277,14 +280,16 @@ function runScan({ log = "", code = 0, download = 0, checksum = 0 }) {
       "tar",
       [
         'while [ "$#" -gt 0 ]; do [ "$1" = -C ] && dest="$2"; shift; done',
-        `case "$dest" in ${box}/*) ;; *) echo "refusing to unpack outside the sandbox" >&2; exit 9 ;; esac`,
-        `printf '%s\\n' '#!/bin/sh' 'echo "$@" > ${box}/args' 'cat ${box}/scanner.log >&2' 'exit ${code}' > "$dest/gitleaks"`,
+        '[ "$dest" = ./tmp ] || { echo "refusing to unpack outside the sandbox" >&2; exit 9; }',
+        `printf '%s\\n' '#!/bin/sh' 'echo "$@" > args' '/bin/cat scanner.log >&2' 'exit ${code}' > "$dest/gitleaks"`,
         'chmod +x "$dest/gitleaks"',
       ].join("\n"),
     );
-    const result = runScript(box, script.replaceAll("/tmp", `${box}/tmp`));
+    for (const [tool, body] of Object.entries(broken)) stub(box, tool, `: > ran-${tool}\n${body}`);
+    const result = runScript(box, script);
     const args = existsSync(join(box, "args")) ? readFileSync(join(box, "args"), "utf8") : "";
-    return { status: result.status, output: readFileSync(join(box, "output"), "utf8"), args };
+    const ran = Object.keys(broken).filter((tool) => existsSync(join(box, `ran-${tool}`)));
+    return { status: result.status, output: readFileSync(join(box, "output"), "utf8"), args, ran };
   });
 }
 
@@ -312,6 +317,30 @@ test("the secret scan reads as clean only when it finished and found nothing", (
     assert.match(run.args, /^git --config \.gitleaks\.toml --redact .*--exit-code 42/, name);
     assert.doesNotMatch(run.args, /(^|\s)(-v|--verbose)(\s|$)/, name);
   }
+});
+
+test("a command that fails while the scan output is copied or read cannot leave a clean result", () => {
+  const faults = {
+    // Copies the whole output, then reports failure.
+    tee: '/usr/bin/tee "$@"\nexit 1',
+    // The search for error lines cannot run; every other search works.
+    grep: 'case "$*" in *"partial scan"*) exit 2 ;; esac\nexec /usr/bin/grep "$@"',
+    cat: "exit 1",
+  };
+  const reached = new Set();
+  for (const [tool, body] of Object.entries(faults)) {
+    const run = runScan({ log: CLEAN, code: 0, broken: { [tool]: body } });
+    if (!run.ran.includes(tool)) continue; // the step does not use this command
+    reached.add(tool);
+    assert.notEqual(run.status, 0, `${tool} failed and the step passed`);
+    assert.doesNotMatch(run.output, /^result=clean$/m, `${tool} failed and the scan read as clean`);
+  }
+  // Positive control: the stand-ins really were in the step's path.
+  assert.ok(reached.has("grep") && reached.has("cat"), `reached only: ${[...reached]}`);
+});
+
+test("scratch files are made under the temporary folder the runner assigns", () => {
+  sandbox((box) => assert.equal(dirname(box), tmpdir()));
 });
 
 test("a scan that never started leaves no result, so it cannot read as clean", () => {

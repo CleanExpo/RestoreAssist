@@ -57,19 +57,22 @@ jobs:
           echo "${ARCHIVE_SHA256}  /tmp/${ARCHIVE}" | sha256sum --check --strict
           tar -xzf "/tmp/${ARCHIVE}" -C /tmp gitleaks
           # Exit 42 means matches. Any other non-zero code means the scan broke.
+          # The output goes straight to a file: a pipe would add a second exit
+          # status that could be lost.
           set +e
-          /tmp/gitleaks git --config .gitleaks.toml --redact --no-banner --no-color --exit-code 42 2>&1 | tee /tmp/gitleaks.log
-          code=${PIPESTATUS[0]}
+          /tmp/gitleaks git --config .gitleaks.toml --redact --no-banner --no-color --exit-code 42 > /tmp/gitleaks.log 2>&1
+          code=$?
           set -e
+          cat /tmp/gitleaks.log
           # gitleaks 8.30.1 exits 0 and prints "no leaks found" when git itself
           # failed part way (measured, RA-8856), so the exit code alone is not
-          # proof that the history was read.
-          if [ "$code" -eq 42 ]; then found=yes; else found=no; fi
-          if grep -Eq ' (ERR|FTL) |partial scan' /tmp/gitleaks.log; then
-            if [ "$found" = yes ]; then result=matches-incomplete; else result=incomplete; fi
-          elif [ "$found" = yes ]; then
-            result=matches
-          elif [ "$code" -eq 0 ] && grep -q ' INF no leaks found' /tmp/gitleaks.log; then
+          # proof that the history was read. grep exits 1 only when it read the
+          # log and found no error line; 2 means it could not look.
+          errors=0
+          grep -Eq ' (ERR|FTL) |partial scan' /tmp/gitleaks.log || errors=$?
+          if [ "$code" -eq 42 ]; then
+            if [ "$errors" -eq 1 ]; then result=matches; else result=matches-incomplete; fi
+          elif [ "$code" -eq 0 ] && [ "$errors" -eq 1 ] && grep -q ' INF no leaks found' /tmp/gitleaks.log; then
             result=clean
           else
             result=incomplete
