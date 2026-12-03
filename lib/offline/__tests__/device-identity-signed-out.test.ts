@@ -191,6 +191,28 @@ describe("RA-8859: a stored copy, or one that may be there, is checked as before
     expect(unread()).toEqual([]);
   });
 
+  it("is kept when a successful reply cannot be understood", async () => {
+    await identity.rememberDeviceIdentity(A);
+    contextReply = () => new Response("<html></html>", { status: 200 });
+    await identity.confirmDeviceIdentityOnline();
+    expect((await storedRow())?.owner).toEqual(A);
+  });
+
+  it("is not restored when a sign-out comes between the reply and its body", async () => {
+    await identity.rememberDeviceIdentity(A);
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    contextReply = () => new Response(new ReadableStream<Uint8Array>({ start(c) { body = c; } }), { status: 200 });
+    const pending = identity.confirmDeviceIdentityOnline();
+    await vi.waitFor(() => expect(calls(CONTEXT)).toBe(1));
+    await settle();
+    boundary.endOfflineSession();
+    body.enqueue(new TextEncoder().encode(JSON.stringify({ owner: A })));
+    body.close();
+    await pending;
+    await settle();
+    expect(await storedRow()).toBeUndefined();
+  });
+
   it("is seen when its write was asked for just before the check", async () => {
     const write = identity.rememberDeviceIdentity(A);
     await identity.confirmDeviceIdentityOnline();
