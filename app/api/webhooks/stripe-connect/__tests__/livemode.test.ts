@@ -2,7 +2,8 @@
  * P1-MNY-01 C9 — a production Connect endpoint receives BOTH live and test
  * events (docs.stripe.com/connect/webhooks). An event whose livemode differs
  * from the platform key's mode (STRIPE_SECRET_KEY starts sk_live_) is ignored:
- * answered 200, recorded SKIPPED with a reason, and never pays an invoice.
+ * answered 200 and never pays an invoice. The platform key cannot retrieve it,
+ * so it is not confirmed and nothing is written for it (RA-8860).
  * A test-mode payment_intent.succeeded under a live key must leave the
  * invoice unpaid. Matching modes still reconcile (positive controls).
  * Sabotage: remove the livemode comparison — the mismatched cases pay the
@@ -71,9 +72,18 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-vi.mock("@/lib/stripe", () => ({
-  stripe: { webhooks: { constructEvent: vi.fn() } },
-}));
+vi.mock("@/lib/stripe", async () => {
+  const { eventsAsDelivered } = await import(
+    "@/lib/billing/__tests__/stripe-events-double"
+  );
+  const constructEvent = vi.fn();
+  return {
+    stripe: {
+      webhooks: { constructEvent },
+      events: eventsAsDelivered(constructEvent),
+    },
+  };
+});
 
 vi.mock("@/lib/lifecycle/subscribers/invoice-paid", () => ({
   onInvoicePaid: vi.fn().mockResolvedValue({ ok: true }),
@@ -178,34 +188,44 @@ describe("Connect webhook livemode guard", () => {
     expect(tx.invoice.updateMany).toHaveBeenCalledTimes(1);
   });
 
-  it("a test-mode payment under a live key leaves the invoice unpaid, SKIPPED, 200", async () => {
+  function expectUnrecorded() {
+    expect(stripe.events.retrieve).not.toHaveBeenCalled();
+    expect(prisma.stripeWebhookEvent.create).not.toHaveBeenCalled();
+    expect(prisma.stripeWebhookEvent.updateMany).not.toHaveBeenCalled();
+    expect(events.size).toBe(0);
+  }
+
+  it("a test-mode payment under a live key leaves the invoice unpaid, nothing written, 200", async () => {
     process.env.STRIPE_SECRET_KEY = LIVE_KEY;
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(piEvent(false) as never);
     const res = await POST(req());
     expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ warning: "livemode_mismatch" });
     expectUnpaid();
-    const row = events.get("evt_pi_false");
-    expect(row?.status).toBe("SKIPPED");
-    expect(row?.errorMessage).toMatch(/livemode/i);
+    expectUnrecorded();
+    expect(console.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/livemode mismatch/),
+      expect.objectContaining({ eventId: "evt_pi_false" }),
+    );
   });
 
-  it("a live-mode payment under a test key leaves the invoice unpaid, SKIPPED, 200", async () => {
+  it("a live-mode payment under a test key leaves the invoice unpaid, nothing written, 200", async () => {
     process.env.STRIPE_SECRET_KEY = TEST_KEY;
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(piEvent(true) as never);
     const res = await POST(req());
     expect(res.status).toBe(200);
     expectUnpaid();
-    expect(events.get("evt_pi_true")?.status).toBe("SKIPPED");
+    expectUnrecorded();
   });
 
-  it("a replay of a skipped mismatched-mode event stays skipped and unpaid", async () => {
+  it("a replayed other-mode event is acknowledged again and writes nothing", async () => {
     process.env.STRIPE_SECRET_KEY = LIVE_KEY;
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(piEvent(false) as never);
     await POST(req());
     const replay = await POST(req());
     expect(replay.status).toBe(200);
     expectUnpaid();
-    expect(events.get("evt_pi_false")?.status).toBe("SKIPPED");
+    expectUnrecorded();
   });
 
   it("a test-mode account.updated under a live key changes no workspace", async () => {
@@ -220,6 +240,6 @@ describe("Connect webhook livemode guard", () => {
     const res = await POST(req());
     expect(res.status).toBe(200);
     expect(prisma.workspace.updateMany).not.toHaveBeenCalled();
-    expect(events.get("evt_acct_test")?.status).toBe("SKIPPED");
+    expectUnrecorded();
   });
 });

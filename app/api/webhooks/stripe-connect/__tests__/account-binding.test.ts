@@ -69,9 +69,18 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
-vi.mock("@/lib/stripe", () => ({
-  stripe: { webhooks: { constructEvent: vi.fn() } },
-}));
+vi.mock("@/lib/stripe", async () => {
+  const { eventsAsDelivered } = await import(
+    "@/lib/billing/__tests__/stripe-events-double"
+  );
+  const constructEvent = vi.fn();
+  return {
+    stripe: {
+      webhooks: { constructEvent },
+      events: eventsAsDelivered(constructEvent),
+    },
+  };
+});
 
 vi.mock("@/lib/lifecycle/subscribers/invoice-paid", () => ({
   onInvoicePaid: vi.fn().mockResolvedValue({ ok: true }),

@@ -34,13 +34,20 @@ vi.mock("@/lib/prisma", () => ({
     },
   },
 }));
-vi.mock("@/lib/stripe", () => ({
-  stripe: {
-    webhooks: { constructEvent: vi.fn() },
-    invoices: { retrieve: vi.fn() },
-    invoicePayments: { list: vi.fn() },
-  },
-}));
+vi.mock("@/lib/stripe", async () => {
+  const { eventsAsDelivered } = await import(
+    "@/lib/billing/__tests__/stripe-events-double"
+  );
+  const constructEvent = vi.fn();
+  return {
+    stripe: {
+      webhooks: { constructEvent },
+      invoices: { retrieve: vi.fn() },
+      invoicePayments: { list: vi.fn() },
+      events: eventsAsDelivered(constructEvent),
+    },
+  };
+});
 vi.mock("next/headers", () => ({
   headers: vi.fn().mockResolvedValue(new Map([["stripe-signature", "sig"]])),
 }));

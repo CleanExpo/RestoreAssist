@@ -30,12 +30,19 @@ vi.mock("@/lib/prisma", () => ({
     },
   },
 }));
-vi.mock("@/lib/stripe", () => ({
-  stripe: {
-    webhooks: { constructEvent: vi.fn() },
-    subscriptions: { retrieve: vi.fn() },
-  },
-}));
+vi.mock("@/lib/stripe", async () => {
+  const { eventsAsDelivered } = await import(
+    "@/lib/billing/__tests__/stripe-events-double"
+  );
+  const constructEvent = vi.fn();
+  return {
+    stripe: {
+      webhooks: { constructEvent },
+      subscriptions: { retrieve: vi.fn() },
+      events: eventsAsDelivered(constructEvent),
+    },
+  };
+});
 vi.mock("@/lib/billing/subscription-event", () => ({
   recordSubscriptionEvent: vi.fn(),
 }));
