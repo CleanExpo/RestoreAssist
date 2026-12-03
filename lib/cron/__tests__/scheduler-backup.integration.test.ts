@@ -493,6 +493,12 @@ describe.skipIf(!process.env.DATABASE_URL)(
       expect((await github("trial-reminders")).body.status).toBe("skipped");
       clock(11);
       expect((await github("trial-reminders")).body.status).toBe("completed");
+      // Once an outside call may run, the stale claim may not.
+      const late = await github("trial-reminders", {
+        [BACKUP_CLAIM_HEADER]: id,
+      });
+      expect(late.body.reason).toBe(BACKUP_REFUSAL_REASON);
+      expect(await runsSince("trial-reminders", 0)).toBe(1);
     });
 
     it("a claim header counts only for the job whose claim it names", async () => {
@@ -539,6 +545,78 @@ describe.skipIf(!process.env.DATABASE_URL)(
       await expect(lastOutsideTickCall()).resolves.toEqual(at(-180));
       await expect(checkProductionScheduler(new Date())).resolves.toBe(
         "alerted",
+      );
+      expect((await github("sync-xero-payments")).body.status).toBe(
+        "completed",
+      );
+    });
+
+    it("a backup call arriving after its quarter hour ended runs nothing", async () => {
+      await stoppedScheduler();
+      clock(14.999);
+      const app = appFetch();
+      const slowToArrive = ((input: URL, init: RequestInit) => {
+        if (String(input).endsWith("/sync-xero-payments")) clock(15.001);
+        return app.send(input, init);
+      }) as unknown as typeof fetch;
+
+      await runSchedulerBackup(slowToArrive);
+
+      // The claim was for the quarter that ended: it ran no job in the next.
+      expect(await runsSince("sync-xero-payments", 0)).toBe(0);
+      expect(
+        await prisma.cronJobRun.findUnique({
+          where: { id: backupClaimId("sync-xero-payments", at(0)) },
+          select: { status: true },
+        }),
+      ).toEqual({ status: "failed" });
+      await expect(lastOutsideTickCall()).resolves.toEqual(at(-180));
+
+      clock(20);
+      await runSchedulerBackup(app.send);
+      expect((await github("sync-xero-payments")).body.status).toBe("skipped");
+      expect(await runsSince("sync-xero-payments", 0)).toBe(1);
+    });
+
+    it("a claim lets one call through", async () => {
+      const id = backupClaimId("sync-xero-payments", at(0));
+      await prisma.cronJobRun.create({
+        data: {
+          id,
+          jobName: backupJobName("sync-xero-payments"),
+          status: "running",
+          startedAt: at(0),
+        },
+      });
+      const claimed = { [BACKUP_CLAIM_HEADER]: id };
+
+      const first = await github("sync-xero-payments", claimed);
+      const second = await github("sync-xero-payments", claimed);
+
+      expect(first.body.status).toBe("completed");
+      expect(second.body.reason).toBe(BACKUP_REFUSAL_REASON);
+      expect(await runsSince("sync-xero-payments", 0)).toBe(1);
+    });
+
+    it("a success answer that never reached the gate is not a run", async () => {
+      await stoppedScheduler();
+      const app = appFetch({
+        "sync-xero-payments": () =>
+          new Response("<html>a page from something in between</html>", {
+            status: 200,
+          }),
+      });
+
+      await runSchedulerBackup(app.send);
+
+      expect((await claims()).filter((row) => row.status === "failed")).toEqual(
+        [
+          {
+            jobName: backupJobName("sync-xero-payments"),
+            status: "failed",
+            errorMessage: "claim not accepted",
+          },
+        ],
       );
       expect((await github("sync-xero-payments")).body.status).toBe(
         "completed",

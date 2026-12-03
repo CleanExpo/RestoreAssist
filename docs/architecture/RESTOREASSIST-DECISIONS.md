@@ -268,6 +268,7 @@ Append-only record of resolved product and architecture decisions. New decisions
   - A tick job's slot is the quarter hour. An outside call arriving after that quarter hour has ended runs, even for a half-hourly or hourly job the backup has just run.
   - A call fired by hand, including from the admin cron page, counts as an outside call: it stands the backup down and quiets the alarm for 120 minutes, and it is answered as skipped for a slot the backup ran.
   - A call that arrives while the backup is still running that slot is refused and not recorded, because the backup's own call arriving without its claim header looks the same. If the header were lost, the backup would run nothing, mark each claim failed, and leave the alarm sounding.
+  - A claim lets one call through, and only in the slot it was taken for. A backup call that arrives after its slot has ended, or whose claim the gate cannot confirm, runs nothing and the claim reads failed. A claim reads completed only if the gate accepted its call and the answer was a success.
   - If the slot gate cannot reach the database on an outside call, the job runs.
 - **Evidence:** RA-8843; `lib/cron/__tests__/scheduler-backup.integration.test.ts`; `lib/cron/__tests__/scheduler-backup.test.ts`; `lib/cron/__tests__/cron-slot-gate.test.ts`. **Date:** 2026-12-03. **Owner:** Phill McGurk.
 

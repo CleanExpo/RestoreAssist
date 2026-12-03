@@ -18,7 +18,6 @@
 import { readEnv } from "@/lib/env";
 import {
   BACKUP_CLAIM_HEADER,
-  BACKUP_REFUSAL_REASON,
   backupDueCrons,
   claimBackupSlot,
   finishBackupClaim,
@@ -55,21 +54,14 @@ async function fire(
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       },
     );
-    if (response.ok) {
-      // The body is read only to spot the slot gate's own refusal, which means
-      // the claim header did not arrive. It is never kept or logged.
-      const answer = await response.json().catch(() => null);
-      failure =
-        answer?.reason === BACKUP_REFUSAL_REASON ? "claim not received" : null;
-    } else {
-      await response.body?.cancel().catch(() => {});
-      failure = `HTTP ${response.status}`;
-    }
+    // Only the status is read; the body is never kept or logged.
+    await response.body?.cancel().catch(() => {});
+    failure = response.ok ? null : `HTTP ${response.status}`;
   } catch (error) {
     failure = error instanceof Error ? error.name : "unknown error";
   }
-  console.log(`[scheduler-backup] ${path}: ${failure ?? "ran"}`);
-  await finishBackupClaim(claimId, failure);
+  const recorded = await finishBackupClaim(claimId, failure);
+  console.log(`[scheduler-backup] ${path}: ${recorded ?? "ran"}`);
 }
 
 /**

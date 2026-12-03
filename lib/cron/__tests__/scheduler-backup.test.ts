@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   findFirst: vi.fn(),
   findUnique: vi.fn(),
   upsert: vi.fn(),
+  updateMany: vi.fn(),
   transaction: vi.fn(),
 }));
 
@@ -20,6 +21,7 @@ vi.mock("@/lib/prisma", () => ({
       findFirst: mocks.findFirst,
       findUnique: mocks.findUnique,
       upsert: mocks.upsert,
+      updateMany: mocks.updateMany,
     },
     $transaction: mocks.transaction,
   },
@@ -27,6 +29,7 @@ vi.mock("@/lib/prisma", () => ({
 
 import {
   BACKUP_CLAIM_HEADER,
+  backupClaimId,
   backupDueCrons,
   gateScheduledCall,
   slotStart,
@@ -108,16 +111,18 @@ describe("the slot gate when the database cannot answer", () => {
     );
   });
 
-  it("runs a backup call without recording it as an outside call", async () => {
-    mocks.findUnique.mockRejectedValue(new Error("db down"));
+  it("refuses a backup call whose claim it cannot confirm, and records no outside call", async () => {
+    vi.useFakeTimers({ now: NOW });
+    mocks.updateMany.mockRejectedValue(new Error("db down"));
+    const claimId = backupClaimId("storage-mirror", slotStart("every15", NOW));
 
-    await expect(
-      gateScheduledCall(
-        request({ [BACKUP_CLAIM_HEADER]: "some-claim" }),
-        "storage-mirror",
-      ),
-    ).resolves.toBeNull();
+    const response = await gateScheduledCall(
+      request({ [BACKUP_CLAIM_HEADER]: claimId }),
+      "storage-mirror",
+    );
 
+    expect(await response?.json()).toMatchObject({ status: "skipped" });
+    expect(mocks.updateMany).toHaveBeenCalledTimes(1);
     expect(mocks.transaction).not.toHaveBeenCalled();
   });
 });

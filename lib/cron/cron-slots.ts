@@ -39,6 +39,8 @@ export const BACKUP_REFUSAL_REASON = "the backup scheduler ran this slot";
 export const SCHEDULER_SILENT_AFTER_MINUTES = 120;
 /** A claim still "running" after this long belongs to a call that was lost. */
 const RUNNING_CLAIM_MINUTES = 10;
+/** metadata of a claim whose call the gate let through. */
+const CLAIM_ACCEPTED = "accepted";
 const QUARTER_HOUR_MS = 15 * 60_000;
 
 const TICK_CRONS = PRODUCTION_ENABLED.filter(
@@ -184,33 +186,68 @@ export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
   }, CRON_CLAIM_TRANSACTION_OPTIONS);
 }
 
-/** `failure` is a status code, error name or fixed reason, never a body. */
+/**
+ * Record how the backup's call ended and return what was recorded: null for
+ * completed. A claim completes only if the gate accepted its call, so a success
+ * answer from anything else is a failure. `failure` is a status code or an
+ * error name, never a response body.
+ */
 export async function finishBackupClaim(
   id: string,
   failure: string | null,
-): Promise<void> {
+): Promise<string | null> {
+  const completedAt = new Date();
+  if (!failure) {
+    const ran = await prisma.cronJobRun.updateMany({
+      where: { id, metadata: CLAIM_ACCEPTED },
+      data: { status: "completed", completedAt },
+    });
+    if (ran.count === 1) return null;
+  }
+  const errorMessage = failure ?? "claim not accepted";
   await prisma.cronJobRun.update({
     where: { id },
-    data: {
-      status: failure ? "failed" : "completed",
-      completedAt: new Date(),
-      errorMessage: failure,
-    },
+    data: { status: "failed", completedAt, errorMessage },
   });
+  return errorMessage;
 }
 
-async function isBackupCall(
-  request: NextRequest,
-  path: string,
+/**
+ * Let the backup's call run: only with the claim for the slot it arrives in, by
+ * this gate's own clock, still young enough to refuse others, and only once.
+ * False on a database error: a claim that cannot be confirmed runs nothing.
+ */
+async function acceptBackupCall(
+  cron: ProductionCron,
+  claimId: string,
 ): Promise<boolean> {
-  const id = request.headers.get(BACKUP_CLAIM_HEADER);
-  if (!id) return false;
-  const claim = await prisma.cronJobRun.findUnique({
-    where: { id },
-    select: { jobName: true, status: true },
-  });
-  return claim?.jobName === backupJobName(path) && claim.status === "running";
+  const now = new Date();
+  if (claimId !== backupClaimId(cron.path, slotStart(cron.cadence, now))) {
+    return false;
+  }
+  try {
+    const accepted = await prisma.cronJobRun.updateMany({
+      where: {
+        id: claimId,
+        status: "running",
+        startedAt: { gt: minutesBefore(now, RUNNING_CLAIM_MINUTES) },
+        metadata: null,
+      },
+      data: { metadata: CLAIM_ACCEPTED },
+    });
+    return accepted.count === 1;
+  } catch (error) {
+    console.error(`[cron-slot] ${cron.path}: claim not confirmed`, error);
+    return false;
+  }
 }
+
+const refused = () =>
+  NextResponse.json({
+    status: "skipped",
+    reason: BACKUP_REFUSAL_REASON,
+    itemsProcessed: 0,
+  });
 
 /**
  * Record a call made without the backup's claim; true when the backup has run,
@@ -254,11 +291,13 @@ function recordOutsideCall(cron: ProductionCron): Promise<boolean> {
  * Every enabled production route calls this after its auth check. Null means
  * run the job; a response means answer with it and do nothing.
  *
- * The backup's own call, naming a claim it holds, runs and records nothing.
+ * A call naming one of this route's backup claims is the backup's: it runs or
+ * is refused, and is never recorded as an outside call.
+ *
  * Any other call is refused when the backup has run, or is running, this slot,
  * and is recorded, which stands the backup down, unless the backup is still
- * running it. A database error here runs the job: the gate must never be what
- * stops the schedule.
+ * running it. A database error on such a call runs the job: the gate must never
+ * be what stops the schedule.
  */
 export async function gateScheduledCall(
   request: NextRequest,
@@ -266,8 +305,12 @@ export async function gateScheduledCall(
 ): Promise<NextResponse | null> {
   const cron = PRODUCTION_ENABLED.find((enabled) => enabled.path === path);
   if (!cron) return null;
+  // Told apart by the id alone, so no database read decides which it is.
+  const claimId = request.headers.get(BACKUP_CLAIM_HEADER);
+  if (claimId?.startsWith(`${backupJobName(path)}:`)) {
+    return (await acceptBackupCall(cron, claimId)) ? null : refused();
+  }
   try {
-    if (await isBackupCall(request, path)) return null;
     if (!(await recordOutsideCall(cron))) return null;
   } catch (error) {
     console.error(
@@ -276,9 +319,5 @@ export async function gateScheduledCall(
     );
     return null;
   }
-  return NextResponse.json({
-    status: "skipped",
-    reason: BACKUP_REFUSAL_REASON,
-    itemsProcessed: 0,
-  });
+  return refused();
 }
