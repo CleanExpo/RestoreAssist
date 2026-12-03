@@ -104,6 +104,22 @@ export interface IICRCReportData {
   detailedReport?: string | null;
   scopeOfWorksDocument?: string | null;
   totalCost?: number | null;
+  /**
+   * RA-8847: set only by lib/portal/client-report-view.ts. A client copy's
+   * moisture rows arrive with their reading text, goal and status already
+   * decided, so the link page and its PDF cannot differ. No office caller sets
+   * it, and the office document prints as before (RA-8855 owns any change).
+   */
+  clientCopy?: boolean;
+  /**
+   * RA-8847: the work and price of a client copy, already picked field by field
+   * by lib/portal/client-report-view.ts. A client copy sends this instead of
+   * the written scope of works document.
+   */
+  clientWork?: {
+    items: Array<{ description: string; quantity: number | null; unit: string | null }>;
+    totalCost: number | null;
+  };
   insurerClaimNumber?: string | null;
   moistureReadings?: any;
   psychrometricReadings?: any;
@@ -679,7 +695,7 @@ export async function generateIICRCReportPDF(
     const mCols = [
       "Location / Room",
       "Material",
-      "Reading (%)",
+      data.clientCopy ? "Reading" : "Reading (%)",
       "Threshold",
       "Status",
       "Date",
@@ -702,13 +718,16 @@ export async function generateIICRCReportPDF(
         rowReferences,
       );
       const status = rowGoal.status;
+      const [reading, threshold, verdict] = data.clientCopy
+        ? [r.readingText, r.goalText, r.status]
+        : [val ? `${val}%` : "—", rowGoal.goalText, status];
       w.tableRow(
         [
           r.location ?? r.room ?? r.roomZoneId ?? "—",
           r.material ?? r.materialType ?? "—",
-          val ? `${val}%` : "—",
-          rowGoal.goalText,
-          status,
+          reading,
+          threshold,
+          verdict,
           r.date
             ? fmtDate(r.date)
             : r.readingDate
@@ -980,6 +999,32 @@ export async function generateIICRCReportPDF(
       w.rule(C_CYAN);
       w.kv("Estimated Total Cost (excl. GST):", fmtCurrency(data.totalCost));
     }
+    w.gap(8);
+  }
+
+  // ── SECTION 8, client copy: work to be done and price (RA-8847) ─────────────
+  const work = data.clientWork;
+  if (work) {
+    w.ensureSpace(40);
+    w.sectionHeader("SECTION 8 — WORK TO BE DONE AND PRICE");
+    w.gap(4);
+    // A comma: the PDF fonts' text clean-up drops a dash used as a separator.
+    const amount = (q: number | null, unit: string | null) =>
+      q == null ? "" : `, ${q} ${unit ?? ""}`.trimEnd();
+    for (const item of work.items) {
+      w.text(`- ${item.description}${amount(item.quantity, item.unit)}`, {
+        size: 9,
+        maxWidth: COL_W,
+      });
+    }
+    w.ensureSpace(40); // the rule and the total stay on one page
+    w.gap(6);
+    w.rule(C_CYAN);
+    w.gap(6); // a rule leaves too little room for the line of text under it
+    w.kv(
+      "Estimated Total:",
+      work.totalCost == null ? "To be confirmed" : fmtCurrency(work.totalCost),
+    );
     w.gap(8);
   }
 
