@@ -32,7 +32,9 @@ type Entry = MetadataRoute.Sitemap[number];
  * agree, and the page wins. `/setup` and `/landing/*` are absent for the same
  * reason. Transactional routes (`/billing/*`, `/forgot-password`,
  * `/onboarding/*`, `/portal/login`) are absent because they are steps in a
- * flow, not destinations.
+ * flow, not destinations. `/faq` (a permanent redirect to `/help` in
+ * next.config.mjs) and `/compliance` (login-gated in proxy.ts) are absent
+ * because a URL that redirects is not indexed.
  */
 const STATIC_ROUTES: {
   path: string;
@@ -46,10 +48,8 @@ const STATIC_ROUTES: {
   { path: "/how-it-works", changeFrequency: "monthly", priority: 0.8 },
   { path: "/about", changeFrequency: "monthly", priority: 0.7 },
   { path: "/contact", changeFrequency: "monthly", priority: 0.7 },
-  { path: "/faq", changeFrequency: "monthly", priority: 0.8 },
   { path: "/blog", changeFrequency: "weekly", priority: 0.8 },
   { path: "/resources", changeFrequency: "weekly", priority: 0.7 },
-  { path: "/compliance", changeFrequency: "monthly", priority: 0.8 },
   { path: "/compliance-library", changeFrequency: "monthly", priority: 0.7 },
   { path: "/help", changeFrequency: "monthly", priority: 0.6 },
   { path: "/contractors", changeFrequency: "weekly", priority: 0.8 },

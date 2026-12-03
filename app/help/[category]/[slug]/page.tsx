@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { loadArticle, resolveRelatedArticles } from "@/lib/help/load-article";
 import { HelpRelatedArticles } from "@/components/help/HelpRelatedArticles";
@@ -5,7 +6,10 @@ import {
   HELP_CATEGORIES,
   HELP_CATEGORY_LABELS,
   type HelpCategory,
+  type HelpFrontmatter,
 } from "@/lib/help/types";
+import { BRAND } from "@/lib/brand";
+import { OG_SHARE_IMAGE } from "@/lib/og/constants";
 import Screenshot from "@/components/help/Screenshot";
 import { isPublishedHelpScreenshot } from "@/lib/help/published-screenshots";
 import { VideoExplainer } from "@/components/setup/VideoExplainer";
@@ -19,11 +23,66 @@ function isCategory(input: string): input is HelpCategory {
   return (HELP_CATEGORIES as readonly string[]).includes(input);
 }
 
-export default async function PublicArticlePage({
-  params,
-}: {
-  params: Promise<{ category: string; slug: string }>;
-}) {
+// Articles with audience excluding "client" + "tradie"/"admin" only show on
+// the authed surface, so this public page 404s them. One rule for the page and
+// its metadata.
+function isPublicArticle(frontmatter: HelpFrontmatter): boolean {
+  return (
+    frontmatter.audience.includes("client") ||
+    frontmatter.audience.some((a) => a === "tradie" || a === "admin")
+  );
+}
+
+/** Search engines cut descriptions at about 160 characters. */
+const DESCRIPTION_MAX = 155;
+
+function trimAtWord(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const room = clean.slice(0, max - 3);
+  const lastSpace = room.lastIndexOf(" ");
+  const cut = (lastSpace > 0 ? room.slice(0, lastSpace) : room).replace(
+    /[\s,;:.+\-]+$/,
+    "",
+  );
+  return `${cut}...`;
+}
+
+type Params = { params: Promise<{ category: string; slug: string }> };
+
+export async function generateMetadata({ params }: Params): Promise<Metadata> {
+  const { category, slug } = await params;
+  if (!isCategory(category)) return {};
+  const article = await loadArticle(category, slug);
+  if (!article || !isPublicArticle(article.frontmatter)) return {};
+
+  const { title, aiSummary } = article.frontmatter;
+  const path = `/help/${category}/${slug}`;
+  const description = trimAtWord(aiSummary, DESCRIPTION_MAX);
+  // The root template appends "| RestoreAssist"; a title that already names
+  // the brand is used as-is so the brand appears once.
+  const pageTitle: Metadata["title"] = title.includes(BRAND.name)
+    ? { absolute: title }
+    : title;
+  const shareTitle = title.includes(BRAND.name)
+    ? title
+    : `${title} | ${BRAND.name}`;
+
+  return {
+    title: pageTitle,
+    description,
+    alternates: { canonical: path },
+    openGraph: {
+      title: shareTitle,
+      description,
+      url: path,
+      type: "article",
+      images: [OG_SHARE_IMAGE],
+    },
+  };
+}
+
+export default async function PublicArticlePage({ params }: Params) {
   const { category, slug } = await params;
   if (!isCategory(category)) notFound();
 
@@ -33,11 +92,7 @@ export default async function PublicArticlePage({
   const { frontmatter, body } = article;
   const related = await resolveRelatedArticles(frontmatter.relatedSlugs);
 
-  // Articles with audience excluding "client" + "tradie"/"admin" only show on authed surface — 404 here
-  if (
-    !frontmatter.audience.includes("client") &&
-    frontmatter.audience.every((a) => a !== "tradie" && a !== "admin")
-  ) {
+  if (!isPublicArticle(frontmatter)) {
     notFound();
   }
 

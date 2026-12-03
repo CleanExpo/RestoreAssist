@@ -136,4 +136,48 @@ describe("sitemap", () => {
       ).toEqual([]);
     }
   });
+
+  it("never lists a route that redirects or needs a login", async () => {
+    // /faq is a permanent redirect in next.config.mjs and /compliance is
+    // login-gated in proxy.ts (307 to /login), yet both were listed. Google
+    // does not index a URL that redirects. Rather than pin the two by name,
+    // read every redirect source and login-gate prefix so any future one is
+    // caught too.
+    const nextConfig = readFileSync(
+      join(process.cwd(), "next.config.mjs"),
+      "utf8",
+    );
+    const redirectSources = [
+      ...nextConfig.matchAll(/source:\s*["'`]([^"'`]+)["'`]/g),
+    ]
+      .map((m) => m[1])
+      .filter((s) => !s.includes(":") && !s.includes("("));
+
+    const proxy = readFileSync(join(process.cwd(), "proxy.ts"), "utf8");
+    const gateBlock =
+      /const LOGIN_GATE_PREFIXES\s*=\s*\[([\s\S]*?)\]/.exec(proxy)?.[1] ?? "";
+    const loginGated = [...gateBlock.matchAll(/["'`]([^"'`]+)["'`]/g)].map(
+      (m) => m[1].replace(/\/$/, ""),
+    );
+
+    // Guard against a broken scanner passing vacuously.
+    expect(redirectSources).toContain("/signin");
+    expect(loginGated).toContain("/dashboard");
+
+    const urls = (await runSitemap()).map((e) => e.url);
+    for (const source of redirectSources) {
+      expect(urls, `${source} redirects but is in the sitemap`).not.toContain(
+        `${BASE}${source}`,
+      );
+    }
+    for (const prefix of loginGated) {
+      const offenders = urls.filter(
+        (u) => u === `${BASE}${prefix}` || u.startsWith(`${BASE}${prefix}/`),
+      );
+      expect(
+        offenders,
+        `${prefix} needs a login but is in the sitemap`,
+      ).toEqual([]);
+    }
+  });
 });
