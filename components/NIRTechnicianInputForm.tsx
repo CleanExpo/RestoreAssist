@@ -4827,7 +4827,11 @@ export default function NIRTechnicianInputForm({
           disabled={
             saving || deletingPhotoId !== null || !propertyAddress.trim() || !propertyPostcode.trim()
           }
-          className="px-6 py-2 border border-slate-600 rounded-lg hover:bg-slate-700/50 hover:border-slate-500 transition-all duration-200 text-white hover:scale-[1.02] active:scale-[0.98] shadow-sm hover:shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
+          className={cn(
+            "px-6 py-2 rounded-lg transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] shadow-sm hover:shadow-md disabled:opacity-50 disabled:cursor-not-allowed",
+            "border border-neutral-300 dark:border-slate-600 hover:bg-neutral-100 dark:hover:bg-slate-700/50 hover:border-neutral-400 dark:hover:border-slate-500",
+            "text-neutral-900 dark:text-white",
+          )}
         >
           {saving ? "Saving..." : "Save Draft"}
         </button>
