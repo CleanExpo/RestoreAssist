@@ -27,6 +27,8 @@ interface ReportWorkflowProps {
     propertyAddress?: string;
     propertyPostcode?: string;
     claimReferenceNumber?: string;
+    /** RA-8878: the insurer's name, prefilled from the job */
+    insurerName?: string;
     incidentDate?: string;
     technicianAttendanceDate?: string;
     technicianName?: string;

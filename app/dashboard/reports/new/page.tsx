@@ -33,6 +33,13 @@ import {
   UPLOAD_PDF_TRIAL_TOAST,
 } from "@/lib/reports/upload-pdf-copy";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import type { ReportPrefillFields } from "@/lib/reports/inspection-prefill";
+
+/** What the job's prefill puts in the form (RA-8878: typed, so a renamed key fails type-check). */
+type InspectionPrefillData = ReportPrefillFields & { lawJurisdiction?: string | null };
+
+/** A prefill that has not answered by then is abandoned and the form shown empty. */
+const PREFILL_TIMEOUT_MS = 8_000;
 
 export default function NewReportPage() {
   const router = useRouter();
@@ -45,6 +52,20 @@ export default function NewReportPage() {
   const [uploading, setUploading] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
   const [uploadedData, setUploadedData] = useState<any>(null);
+  // RA-8878: the form takes its values once, at mount, and replaces typed
+  // values when they change. So with ?inspectionId= the form is not shown
+  // until the job's prefill has settled, or a late prefill (now carrying the
+  // client's name and contact) would overwrite what the technician typed.
+  const [inspectionPrefill, setInspectionPrefill] =
+    useState<InspectionPrefillData | null>(null);
+  const [prefillPending, setPrefillPending] = useState(() => {
+    const params = rawSearchParams ?? new URLSearchParams();
+    return Boolean(
+      params.get("inspectionId") &&
+        !params.get("reportId") &&
+        !params.get("interviewData"),
+    );
+  });
   const [fileName, setFileName] = useState<string>("");
   const [reportId, setReportId] = useState<string | null>(null);
   const [loadingReport, setLoadingReport] = useState(false);
@@ -303,9 +324,12 @@ export default function NewReportPage() {
   }, [searchParams]);
 
   const loadInspectionPrefill = async (inspectionId: string) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PREFILL_TIMEOUT_MS);
     try {
       const response = await fetch(
         `/api/inspections/${encodeURIComponent(inspectionId)}/report-prefill`,
+        { signal: controller.signal },
       );
       if (!response.ok) {
         // Not fatal: the form still works, it just is not pre-filled. Saying so
@@ -321,6 +345,13 @@ export default function NewReportPage() {
       }
       const data = await response.json();
       const filled: string[] = Array.isArray(data?.filled) ? data.filled : [];
+      // RA-8878: the client read failed (a fault, not "no client"), so the
+      // client fields are empty for a reason the technician needs to know.
+      if (Array.isArray(data?.unavailable) && data.unavailable.includes("client")) {
+        toast.error(
+          "Client details could not be loaded; check them before generating.",
+        );
+      }
       if (filled.length === 0) {
         toast(
           `${data?.inspectionNumber ?? "That inspection"} has nothing recorded yet that this form can use.`,
@@ -329,8 +360,8 @@ export default function NewReportPage() {
       }
       // RA-7625: the job's country travels with the prefill so the form's
       // default report instructions name NZ law on a New Zealand job.
-      setUploadedData({
-        ...data.fields,
+      setInspectionPrefill({
+        ...(data.fields as ReportPrefillFields),
         lawJurisdiction: data.lawJurisdiction,
       });
       toast.success(
@@ -342,6 +373,9 @@ export default function NewReportPage() {
       toast.error(
         "Could not pre-fill from the inspection. The form is empty; nothing was lost.",
       );
+    } finally {
+      clearTimeout(timer);
+      setPrefillPending(false);
     }
   };
 
@@ -905,11 +939,21 @@ export default function NewReportPage() {
               </p>
             </div>
           </div>
+        ) : canCreateReport && (onboardingComplete || !hasCheckedOnboarding) && prefillPending ? (
+          <div
+            className="flex min-h-[24rem] items-center justify-center gap-3"
+            role="status"
+          >
+            <Loader2 className="w-6 h-6 animate-spin text-brand-harbour-500" />
+            <span className={cn("text-neutral-600 dark:text-slate-400")}>
+              Loading job details…
+            </span>
+          </div>
         ) : canCreateReport && (onboardingComplete || !hasCheckedOnboarding) ? (
           <ReportWorkflow
             reportId={reportId || undefined}
             onComplete={handleComplete}
-            initialFormData={uploadedData || undefined}
+            initialFormData={uploadedData || inspectionPrefill || undefined}
             subscriptionStatus={subscriptionStatus || undefined}
             inspectionId={searchParams.get("inspectionId") || undefined}
           />

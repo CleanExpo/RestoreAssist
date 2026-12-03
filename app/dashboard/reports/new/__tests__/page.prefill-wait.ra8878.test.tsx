@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+
+// RA-8878: the report form renders its fields from initialFormData once, at
+// mount, and replaces typed values when that data changes. So the page must
+// not show the form while the job's prefill is still on its way, or the
+// prefill (now carrying the client's name and contact) would overwrite what
+// the technician typed. A prefill that hangs is abandoned after 8 seconds.
+
+const notification = vi.hoisted(() => Object.assign(vi.fn(), {
+  error: vi.fn(), success: vi.fn(), loading: vi.fn(), dismiss: vi.fn(),
+}));
+
+// One instance for the whole run, as Next.js gives for an unchanged URL: the
+// page loads the prefill in an effect keyed on it, so a fresh object on every
+// render would make the test re-fetch forever.
+const searchParams = vi.hoisted(() => new URLSearchParams("inspectionId=insp-1"));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useSearchParams: () => searchParams,
+}));
+vi.mock("next-auth/react", () => ({ useSession: () => ({ data: { user: { id: "synthetic-owner" } }, update: vi.fn() }) }));
+vi.mock("react-hot-toast", () => ({ default: notification }));
+vi.mock("@/lib/capacitor", () => ({ isCapacitorIOS: () => false }));
+vi.mock("@/components/AiOwnershipPreGenerateNotice", () => ({ default: () => null }));
+vi.mock("@/components/ReportWorkflow", () => ({
+  // Stands in for the form: one input that takes its value from the prefill
+  // once, at mount, as InitialDataEntryForm does.
+  default: ({ initialFormData }: { initialFormData?: { clientName?: string } }) => (
+    <input aria-label="Client name" defaultValue={initialFormData?.clientName ?? ""} />
+  ),
+}));
+
+import NewReportPage from "@/app/dashboard/reports/new/page";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+  vi.useRealTimers();
+});
+
+const PREFILL = {
+  inspectionNumber: "NIR-2026-12-0001",
+  lawJurisdiction: "AU",
+  fields: { propertyPostcode: "4000", clientName: "Example Client Pty Ltd" },
+  filled: ["propertyPostcode", "clientName"],
+};
+
+function json(body: unknown, status = 200) {
+  return { ok: status < 400, status, json: async () => body };
+}
+
+/** Answers every page check; the prefill request is left to `prefill`. */
+function stubFetch(prefill: (signal?: AbortSignal) => Promise<unknown>) {
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+    if (url.includes("/report-prefill")) return prefill(init?.signal ?? undefined);
+    if (url === "/api/reports/check-credits") return Promise.resolve(json({ allowed: true }));
+    if (url === "/api/onboarding/status") return Promise.resolve(json({ isComplete: true, steps: {} }));
+    if (url === "/api/user/profile") return Promise.resolve(json({ profile: { subscriptionStatus: "ACTIVE" } }));
+    return Promise.resolve(json({}));
+  }));
+}
+
+describe("new report page waits for the job's prefill (RA-8878)", () => {
+  it("shows no form until the prefill arrives, then shows it filled", async () => {
+    let release: (value: unknown) => void = () => {};
+    stubFetch(() => new Promise((resolve) => { release = resolve; }));
+    await act(async () => { render(<NewReportPage />); });
+
+    expect(screen.queryByLabelText("Client name")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading job details…")).toBeInTheDocument();
+
+    await act(async () => { release(json(PREFILL)); });
+    expect(await screen.findByLabelText("Client name")).toHaveValue("Example Client Pty Ltd");
+  });
+
+  it("shows the form after a failed prefill", async () => {
+    stubFetch(() => Promise.resolve(json({ error: "x" }, 500)));
+    await act(async () => { render(<NewReportPage />); });
+    expect(await screen.findByLabelText("Client name")).toHaveValue("");
+  });
+
+  it("gives up on a prefill that hangs after 8 seconds and shows the form", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    let aborted = false;
+    stubFetch((signal) => new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () => {
+        aborted = true;
+        reject(new DOMException("aborted", "AbortError"));
+      });
+    }));
+    await act(async () => { render(<NewReportPage />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(7_900); });
+    expect(screen.queryByLabelText("Client name")).not.toBeInTheDocument();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(aborted).toBe(true);
+    expect(screen.getByLabelText("Client name")).toHaveValue("");
+  });
+
+  it("says when the client could not be loaded", async () => {
+    stubFetch(() => Promise.resolve(json({
+      ...PREFILL,
+      fields: { propertyPostcode: "4000" },
+      filled: ["propertyPostcode"],
+      unavailable: ["client"],
+    })));
+    await act(async () => { render(<NewReportPage />); });
+    await screen.findByLabelText("Client name");
+    expect(notification.error).toHaveBeenCalledWith(
+      "Client details could not be loaded; check them before generating.",
+    );
+  });
+});

@@ -4,6 +4,11 @@ import {
   DELIBERATELY_NOT_PREFILLED,
   type InspectionPrefillSource,
 } from "../inspection-prefill";
+import {
+  INSURER_IDS,
+  INSURER_LABELS,
+  getInsurerProfile,
+} from "@/lib/insurer-profiles";
 
 /**
  * A fully-populated inspection. Individual tests strip one field to prove the
@@ -236,5 +241,109 @@ describe("buildReportPrefill", () => {
       inspection({ inspectionDate: "not a date" }),
     );
     expect("technicianAttendanceDate" in fields).toBe(false);
+  });
+});
+
+describe("buildReportPrefill client, claim and insurer (RA-8878)", () => {
+  // Synthetic names only: the repository is public.
+  const CLIENT = {
+    name: "Example Client Pty Ltd",
+    contactPerson: "Sam Example",
+    phone: "0400 000 000",
+    email: "sam@example.test",
+  };
+
+  it("copies the client name, contact, claim number and insurer", () => {
+    const { fields, filled } = buildReportPrefill(
+      inspection({
+        client: CLIENT,
+        claimNumber: "CLM-0001",
+        insurerTemplateId: "QBE",
+      }),
+    );
+    expect(fields.clientName).toBe("Example Client Pty Ltd");
+    expect(fields.clientContactDetails).toBe("Sam Example, 0400 000 000, sam@example.test");
+    expect(fields.claimReferenceNumber).toBe("CLM-0001");
+    expect(fields.insurerName).toBe("QBE Insurance Australia");
+    for (const key of ["clientName", "clientContactDetails", "claimReferenceNumber", "insurerName"]) {
+      expect(filled).toContain(key);
+    }
+  });
+
+  it.each([
+    ["no client linked", { client: null }, ["clientName", "clientContactDetails"]],
+    ["client with blank name", { client: { ...CLIENT, name: "  " } }, ["clientName"]],
+    ["no claim number", { claimNumber: null }, ["claimReferenceNumber"]],
+    ["blank claim number", { claimNumber: "   " }, ["claimReferenceNumber"]],
+    ["no insurer", { insurerTemplateId: null, insurerProfile: null }, ["insurerName"]],
+  ] as const)("%s leaves the field absent", (_label, over, absent) => {
+    const { fields, filled } = buildReportPrefill(
+      inspection({ client: CLIENT, claimNumber: "CLM-0001", insurerTemplateId: "QBE", ...over }),
+    );
+    for (const key of absent) {
+      expect(key in fields).toBe(false);
+      expect(filled).not.toContain(key);
+    }
+  });
+
+  it("joins only the contact values that are recorded", () => {
+    const { fields } = buildReportPrefill(
+      inspection({ client: { ...CLIENT, contactPerson: null, phone: "  " } }),
+    );
+    expect(fields.clientContactDetails).toBe("sam@example.test");
+  });
+
+  it("leaves the contact absent when the client records none", () => {
+    const { fields } = buildReportPrefill(
+      inspection({ client: { name: "Example Client Pty Ltd", contactPerson: null, phone: null, email: "" } }),
+    );
+    expect(fields.clientName).toBe("Example Client Pty Ltd");
+    expect("clientContactDetails" in fields).toBe(false);
+  });
+
+  it("takes the insurer template's name over the linked profile's", () => {
+    const { fields } = buildReportPrefill(
+      inspection({ insurerTemplateId: "ALLIANZ", insurerProfile: { name: "Synthetic Profile Insurer" } }),
+    );
+    expect(fields.insurerName).toBe("Allianz Australia Insurance");
+  });
+
+  it("uses the linked profile's name when no template is set", () => {
+    const { fields } = buildReportPrefill(
+      inspection({ insurerTemplateId: null, insurerProfile: { name: "Synthetic Profile Insurer" } }),
+    );
+    expect(fields.insurerName).toBe("Synthetic Profile Insurer");
+  });
+
+  it("uses the linked profile's name when the template is not a known one", () => {
+    const { fields } = buildReportPrefill(
+      inspection({ insurerTemplateId: "NOT_A_TEMPLATE", insurerProfile: { name: "Synthetic Profile Insurer" } }),
+    );
+    expect(fields.insurerName).toBe("Synthetic Profile Insurer");
+  });
+
+  it.each(["NOT_A_TEMPLATE", "constructor", "__proto__", "toString"])(
+    "an unknown template id %s alone gives no insurer",
+    (templateId) => {
+      const { fields } = buildReportPrefill(inspection({ insurerTemplateId: templateId, insurerProfile: null }));
+      expect("insurerName" in fields).toBe(false);
+    },
+  );
+
+  it("never returns the insurer group label", () => {
+    for (const id of INSURER_IDS) {
+      const { fields } = buildReportPrefill(inspection({ insurerTemplateId: id }));
+      expect(fields.insurerName).toBe(getInsurerProfile(id)?.name);
+      if (INSURER_LABELS[id] !== getInsurerProfile(id)?.name) {
+        expect(fields.insurerName).not.toBe(INSURER_LABELS[id]);
+      }
+    }
+  });
+
+  it("keeps the insurance type on the do-not-prefill list and takes the four fields off it", () => {
+    expect(DELIBERATELY_NOT_PREFILLED).toContain("insuranceType");
+    for (const key of ["clientName", "clientContactDetails", "claimReferenceNumber"]) {
+      expect(DELIBERATELY_NOT_PREFILLED as readonly string[]).not.toContain(key);
+    }
   });
 });
