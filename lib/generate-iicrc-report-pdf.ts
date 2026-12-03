@@ -46,7 +46,6 @@ import {
   buildVerificationHandoff,
   verificationHandoffRows,
 } from "@/lib/reports/independent-verification-handoff";
-import { moistureReadingText } from "@/lib/moisture/units";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import {
   hexToRgb,
@@ -105,6 +104,13 @@ export interface IICRCReportData {
   detailedReport?: string | null;
   scopeOfWorksDocument?: string | null;
   totalCost?: number | null;
+  /**
+   * RA-8847: set only by lib/portal/client-report-view.ts. A client copy's
+   * moisture rows arrive with their reading text, goal and status already
+   * decided, so the link page and its PDF cannot differ. No office caller sets
+   * it, and the office document prints as before (RA-8855 owns any change).
+   */
+  clientCopy?: boolean;
   /**
    * RA-8847: the work and price of a client copy, already picked field by field
    * by lib/portal/client-report-view.ts. A client copy sends this instead of
@@ -695,7 +701,7 @@ export async function generateIICRCReportPDF(
     const mCols = [
       "Location / Room",
       "Material",
-      "Reading",
+      data.clientCopy ? "Reading" : "Reading (%)",
       "Threshold",
       "Status",
       "Date",
@@ -718,13 +724,16 @@ export async function generateIICRCReportPDF(
         rowReferences,
       );
       const status = rowGoal.status;
+      const [reading, threshold, verdict] = data.clientCopy
+        ? [r.readingText, r.goalText, r.status]
+        : [val ? `${val}%` : "—", rowGoal.goalText, status];
       w.tableRow(
         [
           r.location ?? r.room ?? r.roomZoneId ?? "—",
           r.material ?? r.materialType ?? "—",
-          moistureReadingText(val, r.unit),
-          rowGoal.goalText,
-          status,
+          reading,
+          threshold,
+          verdict,
           r.date
             ? fmtDate(r.date)
             : r.readingDate

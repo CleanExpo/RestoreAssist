@@ -360,10 +360,6 @@ export function moistureRowGoal(
   row: MoistureRowInput,
   references: Record<string, number>,
 ): { goalText: string; status: MoistureRowStatus; basis: DryingGoalBasis } {
-  // A humidity or temperature reading has no moisture-content goal to meet.
-  if (!isMoistureContentUnit(row.unit)) {
-    return { goalText: "—", status: "—", basis: "guide" };
-  }
   const material = row.surfaceType ?? row.material ?? "other";
   const goal = resolveDryingGoal(material, references, undefined, row.unit);
   const goalText = `≤${goal.target}%`;

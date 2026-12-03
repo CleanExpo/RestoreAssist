@@ -23,6 +23,7 @@ import {
   moistureRowGoal,
   pickReferenceReadings,
 } from "@/lib/iicrc-dry-standards";
+import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { IICRCReportData } from "@/lib/generate-iicrc-report-pdf";
 import {
   photoOwnerFolders,
@@ -200,6 +201,7 @@ export interface ClientMoistureReading {
   unit: string | null;
   isBaseline: boolean;
   date: string | null;
+  readingText: string;
   goalText: string;
   status: string;
 }
@@ -431,18 +433,36 @@ function moisture(
     })),
   );
   return picked.map((r) => {
-    const goal = moistureRowGoal(
-      {
-        material: r.material,
-        surfaceType: r.surfaceType,
-        moistureLevel: r.moistureLevel as number,
-        isBaseline: r.isBaseline,
-        unit: r.unit,
-      },
-      references,
-    );
-    return { ...r, goalText: goal.goalText, status: goal.status };
+    // Only what the shared owner (lib/moisture/units.ts) counts as moisture
+    // content is a percentage of it and has a drying goal. Anything else is
+    // printed in its own unit and not judged, so a humidity figure never gets a
+    // moisture verdict on a client copy.
+    const content = isMoistureContentUnit(r.unit);
+    const goal = content
+      ? moistureRowGoal(
+          {
+            material: r.material,
+            surfaceType: r.surfaceType,
+            moistureLevel: r.moistureLevel as number,
+            isBaseline: r.isBaseline,
+            unit: r.unit,
+          },
+          references,
+        )
+      : { goalText: "—", status: "—" };
+    return {
+      ...r,
+      readingText: ownUnit(r.moistureLevel as number, content ? "%" : r.unit),
+      goalText: goal.goalText,
+      status: goal.status,
+    };
   });
+}
+
+/** A figure followed by its unit; a percent sign sits against the number. */
+function ownUnit(level: number, unit: string | null): string {
+  const named = unit?.trim() ?? "";
+  return `${level}${named.startsWith("%") ? "" : " "}${named}`.trimEnd();
 }
 
 function psychrometric(
@@ -669,6 +689,7 @@ export function clientReportPdfData(view: ClientReportView): IICRCReportData {
     claimType: view.claimType,
     user: { ...view.user, ...view.workspace },
     client: view.client,
+    clientCopy: true,
     moistureReadings: view.moistureReadings,
     psychrometricReadings: view.psychrometricReadings,
     // Rows already read by the equipment reader, in the keys it reads back.

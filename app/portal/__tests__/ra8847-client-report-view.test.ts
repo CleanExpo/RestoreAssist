@@ -808,7 +808,7 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     h.report = row;
   }
 
-  it.each([[null], ["%"], ["PERCENT_MC"], ["WME"]])(
+  it.each([[null], ["PERCENT_MC"], ["WME"]])(
     "moisture content (%s) is a percentage judged against a goal",
     async (unit) => {
       withReading(unit);
@@ -822,16 +822,23 @@ describe("RA-8847 a reading is printed in its own unit, the same on page and PDF
     },
   );
 
-  it.each([["RH"], ["CELSIUS"]])(
-    "a %s reading is neither a percentage of moisture nor judged as one",
-    async (unit) => {
+  // A bare percent sign is not counted as moisture content by the shared rule
+  // (lib/moisture/units.ts; RA-8855), so the client copy prints it and makes no
+  // claim about it.
+  it.each([
+    ["%", "31%"],
+    ["RH", "31 RH"],
+    ["CELSIUS", "31 CELSIUS"],
+  ])(
+    "a %s reading prints in its own unit and is not judged",
+    async (unit, printed) => {
       withReading(unit);
       for (const out of [
         await insurerPage(),
         (await pdf(`?token=${token}`)).text,
       ]) {
-        expect(out).toContain(`31 ${unit}`);
-        expect(out).not.toContain("31%");
+        expect(out).toContain(printed);
+        if (unit !== "%") expect(out).not.toContain("31%");
         expect(out).not.toMatch(/ABOVE GOAL|WITHIN GOAL|MONITORING/);
         expect(out).not.toContain("Reading (%)");
       }
