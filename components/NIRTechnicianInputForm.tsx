@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
   Thermometer,
   Droplets,
@@ -597,6 +597,14 @@ export default function NIRTechnicianInputForm({
   const [scopeItemSpecs, setScopeItemSpecs] = useState<Record<string, string>>(
     {},
   );
+  // RA-8756: what is ticked and typed now. A save can wait (for the inspection
+  // to be created, or for another panel) after the press, and the form stays
+  // usable. The save reads this when it sends, never the values captured at the
+  // press, so it cannot send a tick the technician has since changed.
+  const scopeNow = useRef({ selected: selectedScopeItems, specs: scopeItemSpecs });
+  useLayoutEffect(() => {
+    scopeNow.current = { selected: selectedScopeItems, specs: scopeItemSpecs };
+  });
   // RA-8756: the stored lines the technician has agreed to remove, by row id.
   const agreedScopeRemovals = useRef<Set<string>>(new Set());
 
@@ -1901,7 +1909,7 @@ export default function NIRTechnicianInputForm({
     const areaIds = affectedAreas.map((area) => area.id);
     for (const areaId of areaIds) savedAreaIds.current.add(areaId);
     const { scopeItems, namedIds, withheldIds, removedTypes, sentEdits } = scopeLinesForDraftSave(
-      selectedScopeItems, scopeItemSpecs, scopeRowIds.current, editedScopeSpecRows.current,
+      scopeNow.current.selected, scopeNow.current.specs, scopeRowIds.current, editedScopeSpecRows.current,
       savedScopeItemIds.current, agreedScopeRemovals.current,
     );
     for (const item of scopeItems) savedScopeItemIds.current.add(item.id);

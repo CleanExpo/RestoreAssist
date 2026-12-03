@@ -24,6 +24,7 @@ import NIRTechnicianInputForm, { scopeLinesForDraftSave } from "@/components/NIR
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
 });
 
 type Call = { url: string; init?: RequestInit };
@@ -310,6 +311,69 @@ describe("NIRTechnicianInputForm asks before Quick Fill removes saved scope line
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(deleted(await saveDraft(calls, 1))).toEqual([]);
+  });
+});
+
+// On a new job the save waits for the inspection to be created, and the form
+// stays usable. What is sent must be what is ticked and typed when it is sent,
+// or a type unticked in that wait is stored and then held back for good.
+describe("NIRTechnicianInputForm sends the scope as it stands when the save goes out (RA-8756)", () => {
+  const NEW_JOB = { claimType: "WATER", propertyAddress: "1 Test St", propertyPostcode: "4000" };
+
+  async function renderNewJob() {
+    const calls: Call[] = [];
+    let created: () => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url === "/api/inspections" && init?.method === "POST") {
+        await new Promise<void>((resolve) => { created = resolve; });
+        return { ok: true, status: 201, json: async () => ({ inspection: { id: "insp-new" } }) };
+      }
+      return OK;
+    }));
+    await act(async () => { render(<NIRTechnicianInputForm initialData={NEW_JOB} />); });
+    /** Presses Save Draft and stops while the inspection is being created. */
+    const pressSave = async () => {
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save Draft" })); });
+      await waitFor(() => expect(calls.some((c) => c.init?.method === "POST" && c.url === "/api/inspections")).toBe(true));
+      expect(drafts(calls)).toHaveLength(0);
+    };
+    const finishCreation = async () => {
+      await act(async () => { created(); });
+    };
+    return { calls, pressSave, finishCreation };
+  }
+
+  async function idle() {
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save Draft" })).not.toBeDisabled());
+  }
+
+  it("does not store a type unticked while the inspection was being created", async () => {
+    const confirm = answer(false);
+    const { calls, pressSave, finishCreation } = await renderNewJob();
+    tick("Containment Setup");
+    await pressSave();
+    tick("Containment Setup");
+    await finishCreation();
+
+    const first = await bodyOfDraft(calls, 1);
+    expect(sentOfType(first, "containment_setup")).toEqual([]);
+    await idle();
+    const second = await saveDraft(calls, 2);
+    expect(sentOfType(second, "containment_setup")).toEqual([]);
+    expect(box("Containment Setup")).not.toBeChecked();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("sends the specification typed while the inspection was being created", async () => {
+    const { calls, pressSave, finishCreation } = await renderNewJob();
+    tick("Demolish Drywall");
+    await pressSave();
+    fireEvent.change(screen.getByPlaceholderText("Height (e.g., 2ft)"), { target: { value: "2ft" } });
+    await finishCreation();
+
+    const first = await bodyOfDraft(calls, 1);
+    expect(first.scopeItems).toEqual([expect.objectContaining({ itemType: "demolish_drywall", specification: "2ft" })]);
   });
 });
 
