@@ -21,8 +21,9 @@ name: Purge edge cache after production build
 # Without them the run fails red with NOT PURGED: a release whose edge cache was
 # not cleared must never look finished.
 #
-# The script is taken from this workflow's own revision (the head of main), never
-# from the build's ref, and the target origin is fixed inside it.
+# The script is taken from the built commit itself (a push to main that passed the
+# build), never from the moving head of main, so the job that holds the token runs
+# only code that was reviewed and shipped together. The target origin is fixed in it.
 
 on:
   workflow_run:
@@ -54,9 +55,10 @@ jobs:
       name: production
       url: https://restoreassist.app
     steps:
-      - name: Checkout this workflow's revision
+      - name: Checkout the built commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/ci
 

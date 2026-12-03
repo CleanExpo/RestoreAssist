@@ -127,18 +127,30 @@ export async function purgeEverything({ token, zone, fetchImpl }) {
   return body?.result?.id ?? "";
 }
 
+// Allow-list, not deny-list: only these answers prove the edge is not serving the old page.
+// STALE and UPDATING mean Cloudflare is still handing out an old copy; anything unknown fails.
+const FRESH_CACHE_STATUSES = new Set(["MISS", "EXPIRED", "DYNAMIC", "BYPASS", "REVALIDATED"]);
+
+/** Why this answer does not prove a fresh edge copy, or "" when it does. */
+export function staleReason(res) {
+  if (!res.ok) return `the homepage answered HTTP ${res.status}, so a fresh copy cannot be confirmed`;
+  const status = (res.headers.get("cf-cache-status") ?? "").trim().toUpperCase();
+  if (!status) return "no cf-cache-status header, so whether Cloudflare still holds an old copy cannot be told";
+  if (FRESH_CACHE_STATUSES.has(status)) return "";
+  if (status !== "HIT") return `cf-cache-status ${status} does not prove a fresh copy`;
+  const rawAge = (res.headers.get("age") ?? "").trim();
+  if (!/^\d+$/.test(rawAge)) return `HIT with an unreadable age header "${rawAge}"`;
+  const age = Number(rawAge);
+  return age <= FRESH_MAX_AGE_SECONDS ? "" : `Cloudflare still serves a copy ${age}s old (HIT)`;
+}
+
 export async function confirmEdgeFresh({ fetchImpl, sleep, attempts = 3, log }) {
   let reason = "";
   for (let i = 1; i <= attempts; i += 1) {
     const res = await fetchImpl(`${PRODUCTION_ORIGIN}/`, { method: "GET" });
-    const status = res.headers.get("cf-cache-status");
-    const age = Number(res.headers.get("age") ?? "0");
-    if (!status) {
-      reason = "no cf-cache-status header, so whether Cloudflare still holds an old copy cannot be told";
-    } else if (status.toUpperCase() === "HIT" && age > FRESH_MAX_AGE_SECONDS) {
-      reason = `Cloudflare still serves a copy ${age}s old (HIT)`;
-    } else {
-      log(`edge copy is fresh: cf-cache-status ${status}, age ${age}s`);
+    reason = staleReason(res);
+    if (!reason) {
+      log(`edge copy is fresh: HTTP ${res.status}, cf-cache-status ${res.headers.get("cf-cache-status")}, age ${res.headers.get("age") ?? "none"}`);
       return;
     }
     if (i < attempts) await sleep(5000);

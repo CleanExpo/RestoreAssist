@@ -44,7 +44,11 @@ test("actions are pinned to full SHAs and checkout keeps no credential", () => {
   }
   const checkout = steps.find((s) => s.uses?.startsWith("actions/checkout@"));
   assert.equal(checkout.with["persist-credentials"], false);
-  assert.equal(checkout.with.ref, undefined, "the script must come from this workflow's own revision");
+  assert.equal(
+    checkout.with.ref,
+    "${{ github.event.workflow_run.head_sha || github.sha }}",
+    "the script must come from the built commit, never the moving head of main",
+  );
 });
 
 test("the Cloudflare token and zone reach only the purge step, which passes the build SHA", () => {

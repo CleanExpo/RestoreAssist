@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CLOUDFLARE_API, HEALTH_URL, PRODUCTION_ORIGIN, main } from "../lib/purge-edge-cache.mjs";
+import { CLOUDFLARE_API, HEALTH_URL, PRODUCTION_ORIGIN, main, staleReason } from "../lib/purge-edge-cache.mjs";
 
 const SHA = "c771b0404c9a28311ddab072d0ea908022c92605";
 const OTHER = "1cd146f2acc95aabcd6e265575135629aa7cf18c";
@@ -136,6 +136,45 @@ test("a missing cf-cache-status header is a failure, not a pass", async () => {
 test("a fresh HIT refilled after the purge passes", async () => {
   const h = harness({ edge: [{ "cf-cache-status": "HIT", age: "4" }] });
   assert.equal(await main(["--sha", SHA], ENV, h.deps), 0);
+});
+
+test("freshness is an allow-list: an error page, STALE, UPDATING, an unknown state or an unreadable age never pass", () => {
+  const bad = [
+    [503, { "cf-cache-status": "DYNAMIC" }],
+    [404, { "cf-cache-status": "MISS" }],
+    [200, { "cf-cache-status": "STALE", age: "0" }],
+    [200, { "cf-cache-status": "UPDATING" }],
+    [200, { "cf-cache-status": "SOMETHING-NEW" }],
+    [200, { "cf-cache-status": "HIT", age: "abc" }],
+    [200, { "cf-cache-status": "HIT" }],
+    [200, { "cf-cache-status": "HIT", age: "121" }],
+    [200, { "cf-cache-status": "" }],
+  ];
+  for (const [status, headers] of bad) {
+    assert.notEqual(staleReason(json(status, null, headers)), "", `${status} ${JSON.stringify(headers)}`);
+  }
+  const good = [
+    [200, { "cf-cache-status": "MISS", age: "0" }],
+    [200, { "cf-cache-status": "miss" }],
+    [200, { "cf-cache-status": "DYNAMIC" }],
+    [200, { "cf-cache-status": "EXPIRED" }],
+    [200, { "cf-cache-status": "BYPASS" }],
+    [200, { "cf-cache-status": "REVALIDATED" }],
+    [200, { "cf-cache-status": "HIT", age: "120" }],
+  ];
+  for (const [status, headers] of good) {
+    assert.equal(staleReason(json(status, null, headers)), "", `${status} ${JSON.stringify(headers)}`);
+  }
+});
+
+test("a 503 homepage after the purge fails the run instead of printing PURGED", async () => {
+  const h = harness();
+  const inner = h.deps.fetch;
+  h.deps.fetch = async (url, init) =>
+    url === `${PRODUCTION_ORIGIN}/` ? (await inner(url, init), json(503, null, { "cf-cache-status": "DYNAMIC" })) : inner(url, init);
+  assert.equal(await main(["--sha", SHA], ENV, h.deps), 1);
+  assert.match(h.out.join("\n"), /purge not confirmed: the homepage answered HTTP 503/);
+  assert.doesNotMatch(h.out.join("\n"), /PURGED:/);
 });
 
 test("the token never appears in any output line", async () => {
