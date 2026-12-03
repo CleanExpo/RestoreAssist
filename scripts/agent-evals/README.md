@@ -86,5 +86,6 @@ usually accepts the bad one too.
 ## Where CI runs this
 
 `.github/workflows/agent-evals.yml`, on any change to `CLAUDE.md`, `AGENTS.md`,
-`docs/project/REVIEW.md`, `.claude/**`, `scripts/agent-evals/**`, or the workflow itself, and nightly. The fixture mode needs no API key and no network,
+`docs/project/REVIEW.md`, `.claude/**`, `scripts/agent-evals/**`,
+`scripts/test-stop-hook-loop-guard.sh`, or the workflow itself, and nightly. The fixture mode needs no API key and no network,
 so it runs on every such pull request at no cost.

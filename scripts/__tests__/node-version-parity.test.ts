@@ -6,7 +6,7 @@ import { join } from "node:path";
 // - `.nvmrc` is what GitHub Actions installs (`node-version-file: .nvmrc`).
 // - `.node-version` is what the PR release gate reads to choose a local Node
 //   (it reads `.node-version` and `engines.node`, not `.nvmrc`).
-// `engines.node` allows "20.x || 22.x", so without `.node-version` the gate
+// When `engines.node` also allowed Node 20, the gate without `.node-version`
 // kept a host's Node 20, and the PDF tests failed there
 // ("Promise.withResolvers is not a function"; pdfjs-dist needs Node 22).
 // If the two files ever differ, the gate tests on one Node and CI on another.

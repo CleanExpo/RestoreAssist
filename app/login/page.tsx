@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, Suspense } from "react";
+import { useState, useEffect, useRef } from "react";
 import { signIn, getSession, useSession } from "next-auth/react";
 import { endOfflineSession } from "@/lib/offline/account-boundary";
 import { signInWithOAuth } from "@/lib/oauth-native";
@@ -523,18 +523,18 @@ function LoginForm() {
   );
 }
 
+// RA-8794 — no <Suspense> around the form. /login renders per request (its
+// layout reads headers() for the iOS shell verdict), so useSearchParams() has
+// its values on the server and needs no boundary. A boundary here made React
+// stream the form as a hidden segment and reveal it a frame later; when the
+// page hydrated and re-rendered before that reveal, React rendered its own
+// copy of the form and the page briefly held two #email fields (Sketch E2E
+// ios-billing-gates: "locator('#email') resolved to 2 elements"). If this route ever becomes static,
+// `next build` fails on the missing boundary instead of shipping that race.
 export default function LoginPage() {
   return (
     <MarketingShell chrome={false}>
-      <Suspense
-        fallback={
-          <div className="flex min-h-[40vh] items-center justify-center">
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-brand-harbour/25 border-t-brand-harbour" />
-          </div>
-        }
-      >
-        <LoginForm />
-      </Suspense>
+      <LoginForm />
     </MarketingShell>
   );
 }

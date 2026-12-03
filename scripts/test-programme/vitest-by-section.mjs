@@ -4,13 +4,16 @@
 //
 //   node scripts/test-programme/vitest-by-section.mjs <report.json> [<rerun.json> ...] [--source "<label>"] [--json]
 //
+// Exit: 0 only when at least one test passed and nothing failed; 1 otherwise (the rows are
+// still printed); 2 for a wrong command line.
+//
 // Make a report with:
 //   node node_modules/vitest/vitest.mjs run --config config/vitest.config.js \
 //     --reporter=default --reporter=json --outputFile.json=vitest.json
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { countBySection, mergeReports, toMarkdownRows } from "./lib/vitest-by-section.mjs";
+import { countBySection, mergeReports, refusals, toMarkdownRows, totals } from "./lib/vitest-by-section.mjs";
 
 function main(argv) {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -26,12 +29,15 @@ function main(argv) {
     console.error("usage: vitest-by-section.mjs <report.json> [<rerun.json> ...] [--source label] [--json]");
     return 2;
   }
-  const rows = countBySection(mergeReports(files.map((f) => JSON.parse(readFileSync(f, "utf8"))), repoRoot));
+  const reports = files.map((f) => JSON.parse(readFileSync(f, "utf8")));
+  const rows = countBySection(mergeReports(reports, repoRoot));
   if (asJson) console.log(JSON.stringify(Object.fromEntries(rows), null, 2));
   else for (const line of toMarkdownRows(rows, source)) console.log(line);
-  const total = [...rows.values()].reduce((t, r) => ({ run: t.run + r.run, failed: t.failed + r.failed }), { run: 0, failed: 0 });
-  console.error(`vitest-by-section: ${total.run} tests counted, ${total.failed} failed`);
-  return 0;
+  const total = totals(rows);
+  console.error(`vitest-by-section: ${total.run} tests counted, ${total.passed} passed, ${total.failed} failed`);
+  const why = refusals(reports, rows);
+  if (why.length) console.error(`vitest-by-section: NOT A PASS: ${why.join("; ")}`);
+  return why.length ? 1 : 0;
 }
 
 const code = main(process.argv.slice(2));
