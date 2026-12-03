@@ -27,8 +27,8 @@
 
 If `(seriesKey, invoiceNumber)` unique violations occur because the counter row
 fell behind the ledger (import/restore), `repairBillingSeriesCounters` rescans
-max suffixes and is invoked once via `withBillingNumberCollisionRetry` on every
-issuance path before a single retry.
+max suffixes and is invoked once via `withBillingNumberCollisionRetry`
+(`lib/billing/billing-collision-retry.ts`) on every issuance path before a single retry.
 
 ## Tenancy (QA hardening)
 

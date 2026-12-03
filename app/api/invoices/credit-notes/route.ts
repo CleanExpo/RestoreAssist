@@ -11,8 +11,8 @@ import {
 import {
   allocateCreditNoteNumber,
   resolveBillingSeriesKey,
-  withBillingNumberCollisionRetry,
 } from "@/lib/billing/invoice-number";
+import { withBillingNumberCollisionRetry } from "@/lib/billing/billing-collision-retry";
 import {
   getGstTreatmentForCurrency,
   resolveLineGstRatePercent,

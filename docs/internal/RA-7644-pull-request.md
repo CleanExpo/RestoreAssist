@@ -2,7 +2,8 @@
 
 - Per-business invoice and credit-note numbering (`INV-0001` / `CN-0001`) keyed by `seriesKey` (`organization.ownerId ?? user.id`).
 - Migration **M1:** `prisma/migrations/20261202120000_ra_7644_billing_series/`
-- All issuance paths use `lib/billing/invoice-number.ts`; **P2002** counter repair via `withBillingNumberCollisionRetry`.
+- All issuance paths use `lib/billing/invoice-number.ts`; **P2002** counter repair via `lib/billing/billing-collision-retry.ts`.
+- CI: `.github/workflows/ra-7644-billing-gates.yml` (unit + Postgres integration).
 
 ## Linear
 

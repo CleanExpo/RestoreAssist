@@ -23,8 +23,8 @@ import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   allocateInvoiceNumber,
   resolveBillingSeriesKey,
-  withBillingNumberCollisionRetry,
 } from "@/lib/billing/invoice-number";
+import { withBillingNumberCollisionRetry } from "@/lib/billing/billing-collision-retry";
 
 export async function GET(request: NextRequest) {
   try {

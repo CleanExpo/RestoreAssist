@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   formatCreditNoteNumber,
   formatInvoiceNumber,
-  isPrismaUniqueViolation,
   parseBillingDocumentSuffix,
 } from "../invoice-number";
+import { isPrismaUniqueViolation } from "../billing-collision-retry";
 
 describe("RA-7644 invoice-number helpers", () => {
   it("formats INV and CN with four-digit padding", () => {
