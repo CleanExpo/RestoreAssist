@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 
 // RA-8878: the report form renders its fields from initialFormData once, at
@@ -34,6 +34,25 @@ vi.mock("@/components/ReportWorkflow", () => ({
 }));
 
 import NewReportPage from "@/app/dashboard/reports/new/page";
+
+// The page clears its saved report id from localStorage. On Node 25 and later
+// Node's own localStorage global (undefined without --localstorage-file)
+// hides jsdom's, so the test brings its own in-memory store.
+function memoryStorage(): Storage {
+  const items = new Map<string, string>();
+  return {
+    get length() { return items.size; },
+    clear: () => items.clear(),
+    getItem: (key) => items.get(key) ?? null,
+    key: (index) => Array.from(items.keys())[index] ?? null,
+    removeItem: (key) => { items.delete(key); },
+    setItem: (key, value) => { items.set(key, String(value)); },
+  };
+}
+
+beforeEach(() => {
+  vi.stubGlobal("localStorage", memoryStorage());
+});
 
 afterEach(() => {
   cleanup();
