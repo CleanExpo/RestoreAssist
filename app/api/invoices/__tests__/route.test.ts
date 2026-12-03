@@ -19,6 +19,15 @@ vi.mock("@/lib/gst/resolve-user-gst", () => ({
 // withIdempotency just runs the handler with the raw request body when no
 // Idempotency-Key header is present. Stub it to that behaviour so the test
 // exercises the financial-calculation path directly.
+vi.mock("@/lib/billing/invoice-number", () => ({
+  resolveBillingSeriesKey: vi.fn().mockResolvedValue("u_1"),
+  allocateInvoiceNumber: vi.fn().mockResolvedValue({
+    invoiceNumber: "INV-0001",
+    seriesKey: "u_1",
+    sequenceValue: 1,
+  }),
+}));
+
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: (
     request: NextRequest,
@@ -27,7 +36,6 @@ vi.mock("@/lib/idempotency", () => ({
   ) => request.text().then((body) => handler(body)),
 }));
 
-const txSequenceUpsert = vi.fn();
 const txInvoiceCreate = vi.fn();
 const txAuditCreate = vi.fn();
 
@@ -37,7 +45,6 @@ vi.mock("@/lib/prisma", () => ({
     user: { findUnique: vi.fn().mockResolvedValue({ id: "u_1", role: "ADMIN" }) },
     $transaction: vi.fn(async (cb: any) =>
       cb({
-        invoiceSequence: { upsert: txSequenceUpsert },
         invoice: { create: txInvoiceCreate },
         invoiceAuditLog: { create: txAuditCreate },
       }),
@@ -53,7 +60,6 @@ const mockSession = getServerSession as unknown as ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.clearAllMocks();
   mockSession.mockResolvedValue({ user: { id: "u_1" } });
-  txSequenceUpsert.mockResolvedValue({ prefix: "RA", lastNumber: 1 });
   txInvoiceCreate.mockImplementation(async (arg: any) => ({
     id: "inv_1",
     ...arg.data,

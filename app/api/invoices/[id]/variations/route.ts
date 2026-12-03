@@ -15,8 +15,16 @@ import {
 import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { assertFinancialWriter } from "@/lib/auth/assert-tenancy";
+import {
+  assertFinancialWriter,
+  resolveInvoiceReach,
+} from "@/lib/auth/assert-tenancy";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  allocateInvoiceNumber,
+  resolveBillingSeriesKey,
+} from "@/lib/billing/invoice-number";
+import { withBillingNumberCollisionRetry } from "@/lib/billing/billing-collision-retry";
 
 // GET /api/invoices/[id]/variations - Get invoice variations
 export async function GET(
@@ -44,12 +52,17 @@ export async function GET(
 
     const { id } = await params;
 
-    // Get original invoice
-    const invoice = await prisma.invoice.findUnique({
-      where: {
-        id,
-        userId: session.user.id,
-      },
+    const reach = await resolveInvoiceReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: reach.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
+
+    const invoice = await prisma.invoice.findFirst({
+      where: { AND: [{ id }, reach.data] },
     });
 
     if (!invoice) {
@@ -265,14 +278,17 @@ export async function POST(
         }
       }
 
-      // Get original invoice. Only parent scalars are read downstream;
-      // lineItems are minimally selected (id only) — kept in case future
-      // logic decides to clone or diff them.
-      const originalInvoice = await prisma.invoice.findUnique({
-        where: {
-          id,
-          userId: userId,
-        },
+      const reach = await resolveInvoiceReach(session);
+      if (!reach.ok) {
+        return apiError(request, {
+          code: reach.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+          message: reach.reason,
+          status: reach.status,
+        });
+      }
+
+      const originalInvoice = await prisma.invoice.findFirst({
+        where: { AND: [{ id }, reach.data] },
         include: {
           lineItems: {
             orderBy: { sortOrder: "asc" },
@@ -352,7 +368,6 @@ export async function POST(
       // RA-7097 — sequence + create + audit logs in one transaction so a
       // mid-flight failure cannot leave an orphaned sequence number or a
       // variation without custody logs. Mirrors app/api/invoices/route.ts.
-      const year = new Date().getFullYear();
       const dueDate = new Date();
       dueDate.setDate(dueDate.getDate() + 30);
 
@@ -366,20 +381,19 @@ export async function POST(
         ? dollarsToCents(parseFloat(shippingAmount))
         : 0;
 
-      const variation = await prisma.$transaction(async (tx) => {
-        const sequence = await tx.invoiceSequence.upsert({
-          where: { userId_year: { userId, year } },
-          update: { lastNumber: { increment: 1 } },
-          create: { userId, year, prefix: "RA", lastNumber: 1 },
-        });
-
-        const invoiceNumber = `${sequence.prefix}-${year}-${String(
-          sequence.lastNumber,
-        ).padStart(4, "0")}-V`;
+      const createVariation = () =>
+        prisma.$transaction(async (tx) => {
+        const seriesKey = await resolveBillingSeriesKey(tx, userId);
+        const { invoiceNumber: baseNumber } = await allocateInvoiceNumber(
+          tx,
+          seriesKey,
+        );
+        const invoiceNumber = `${baseNumber}-V`;
 
         const created = await tx.invoice.create({
           data: {
             invoiceNumber,
+            seriesKey,
             status: "DRAFT",
             invoiceDate: new Date(),
             dueDate,
@@ -490,6 +504,12 @@ export async function POST(
 
         return created;
       });
+
+      const variation = await withBillingNumberCollisionRetry(
+        prisma,
+        (tx) => resolveBillingSeriesKey(tx, userId),
+        createVariation,
+      );
 
       return NextResponse.json({ variation }, { status: 201 });    } catch (error) {
       console.error("Error creating invoice variation:", error);

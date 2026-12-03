@@ -10,6 +10,22 @@ vi.mock("next-auth", () => ({
   getServerSession: vi.fn().mockResolvedValue({ user: { id: "user_1" } }),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({
+  assertFinancialWriter: vi
+    .fn()
+    .mockResolvedValue({ ok: true, data: { id: "user_1", role: "ADMIN" } }),
+  resolveInvoiceReach: vi.fn().mockResolvedValue({ ok: true, data: {} }),
+}));
+
+vi.mock("@/lib/billing/invoice-number", () => ({
+  resolveBillingSeriesKey: vi.fn().mockResolvedValue("user_1"),
+  allocateInvoiceNumber: vi.fn().mockResolvedValue({
+    invoiceNumber: "INV-0002",
+    seriesKey: "user_1",
+    sequenceValue: 2,
+  }),
+}));
+
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: async (
     req: NextRequest,
@@ -27,9 +43,6 @@ const { invoiceCreate } = vi.hoisted(() => ({
 
 vi.mock("@/lib/prisma", () => {
   const tx = {
-    invoiceSequence: {
-      upsert: vi.fn().mockResolvedValue({ prefix: "RA", lastNumber: 2 }),
-    },
     invoice: { create: invoiceCreate },
     invoiceAuditLog: { create: vi.fn().mockResolvedValue({}) },
   };
@@ -40,9 +53,9 @@ vi.mock("@/lib/prisma", () => {
         findUnique: vi.fn().mockResolvedValue({ id: "user_1", role: "ADMIN" }),
       },
       invoice: {
-        findUnique: vi.fn().mockResolvedValue({
+        findFirst: vi.fn().mockResolvedValue({
           id: "inv_1",
-          invoiceNumber: "RA-2026-0001",
+          invoiceNumber: "INV-0001",
           originalInvoiceId: null,
           currency: "AUD",
           customerName: "Client",

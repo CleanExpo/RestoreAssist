@@ -5017,7 +5017,15 @@ model GateCheck {
 // INVOICING MODULE
 // ============================================
 
-// Invoice Sequence for auto-incrementing invoice numbers
+// RA-7644: one counter row per billing business (organisation owner user id).
+model BillingSeriesSequence {
+  seriesKey            String   @id
+  lastInvoiceNumber    Int      @default(0)
+  lastCreditNoteNumber Int      @default(0)
+  updatedAt            DateTime @updatedAt
+}
+
+// Legacy per-user yearly counter (superseded by BillingSeriesSequence for new issues).
 model InvoiceSequence {
   id         String @id @default(cuid())
   year       Int // Financial year
@@ -5038,7 +5046,9 @@ model Invoice {
   id String @id @default(cuid())
 
   // Invoice identification
-  invoiceNumber String // "RA-2024-0001"; unique per owner, see @@unique below
+  invoiceNumber String // e.g. INV-0001 (RA-7644) or legacy RA-2024-0001
+  // RA-7644: organisation.ownerId ?? userId — shared by all staff in the business
+  seriesKey     String?
   status        InvoiceStatus @default(DRAFT)
 
   // Dates
@@ -5167,11 +5177,10 @@ model Invoice {
   // (NULL values don't collide) are exactly what we want: local-only invoices
   // (no external origin) can still have many rows with both columns NULL.
   @@unique([externalSyncProvider, externalInvoiceId], name: "Invoice_external_sync_uniq")
-  // D-022: numbers come from a per-user sequence (RA-{year}-nnnn), so they are
-  // unique per owner. A platform-wide unique let only the first business each
-  // year create invoices.
-  @@unique([userId, invoiceNumber])
+  // RA-7644: numbers are unique within a billing series (business), not globally.
+  @@unique([seriesKey, invoiceNumber])
   @@index([userId, invoiceNumber])
+  @@index([seriesKey, invoiceNumber])
   @@index([userId, status])
   @@index([userId, invoiceDate])
   @@index([userId, dueDate])
@@ -5307,7 +5316,9 @@ model InvoicePaymentAllocation {
 model CreditNote {
   id String @id @default(cuid())
 
-  creditNoteNumber String           @unique // "CN-2024-0001"
+  creditNoteNumber String // e.g. CN-0001 (RA-7644) or legacy CN-2024-0001
+  // RA-7644: same series key as invoices for this business
+  seriesKey        String?
   status           CreditNoteStatus @default(DRAFT)
 
   // Dates
@@ -5347,7 +5358,9 @@ model CreditNote {
   // Relations
   lineItems CreditNoteLineItem[]
 
+  @@unique([seriesKey, creditNoteNumber])
   @@index([userId, creditNoteNumber])
+  @@index([seriesKey, creditNoteNumber])
   @@index([invoiceId])
   @@index([status])
 }

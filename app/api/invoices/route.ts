@@ -20,6 +20,11 @@ import {
   parseEnumList,
 } from "@/lib/validation/parse-enum-list";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  allocateInvoiceNumber,
+  resolveBillingSeriesKey,
+} from "@/lib/billing/invoice-number";
+import { withBillingNumberCollisionRetry } from "@/lib/billing/billing-collision-retry";
 
 export async function GET(request: NextRequest) {
   try {
@@ -396,32 +401,16 @@ export async function POST(request: NextRequest) {
       }
 
       const totalIncGST = subtotalExGST + gstAmount;
-      const year = new Date().getFullYear();
 
-      const runCreate = async () => {
-        return prisma.$transaction(async (tx) => {
-          const sequence = await tx.invoiceSequence.upsert({
-            where: {
-              userId_year: {
-                userId,
-                year,
-              },
-            },
-            update: {
-              lastNumber: { increment: 1 },
-            },
-            create: {
-              userId,
-              year,
-              prefix: "RA",
-              lastNumber: 1,
-            },
-          });
-          const invoiceNumber = `${sequence.prefix}-${year}-${String(sequence.lastNumber).padStart(4, "0")}`;
+      const persistInvoice = () =>
+        prisma.$transaction(async (tx) => {
+          const seriesKey = await resolveBillingSeriesKey(tx, userId);
+          const { invoiceNumber } = await allocateInvoiceNumber(tx, seriesKey);
 
           const newInvoice = await (tx.invoice as any).create({
             data: {
               invoiceNumber,
+              seriesKey,
               status: "DRAFT",
               userId,
               estimateId,
@@ -481,7 +470,6 @@ export async function POST(request: NextRequest) {
             },
           });
 
-          // Create audit log
           await tx.invoiceAuditLog.create({
             data: {
               invoiceId: newInvoice.id,
@@ -493,53 +481,12 @@ export async function POST(request: NextRequest) {
 
           return newInvoice;
         });
-      };
 
-      let invoice;
-      try {
-        invoice = await runCreate();
-      } catch (firstError: any) {
-        if (firstError?.code === "P2002") {
-          // Sync sequence in case it was behind (e.g. existing invoices from import)
-          const prefix = "RA";
-          const latestInvoice = await prisma.invoice.findFirst({
-            where: {
-              userId,
-              invoiceNumber: { startsWith: `${prefix}-${year}-` },
-            },
-            select: { invoiceNumber: true },
-            orderBy: { invoiceNumber: "desc" },
-          });
-          const latestNumber = latestInvoice
-            ? parseInt(
-                latestInvoice.invoiceNumber.replace(`${prefix}-${year}-`, ""),
-                10,
-              )
-            : 0;
-          const maxNum = Number.isNaN(latestNumber) ? 0 : latestNumber;
-          await prisma.invoiceSequence.upsert({
-            where: {
-              userId_year: { userId, year },
-            },
-            update: { lastNumber: maxNum },
-            create: {
-              userId,
-              year,
-              prefix: "RA",
-              lastNumber: maxNum,
-            },
-          });
-          try {
-            invoice = await runCreate();
-          } catch (secondError) {
-            return fromException(request, secondError, {
-              stage: "create-retry-p2002",
-            });
-          }
-        } else {
-          throw firstError;
-        }
-      }
+      const invoice = await withBillingNumberCollisionRetry(
+        prisma,
+        (tx) => resolveBillingSeriesKey(tx, userId),
+        persistInvoice,
+      );
 
       return NextResponse.json({ invoice }, { status: 201 });
     } catch (error) {
