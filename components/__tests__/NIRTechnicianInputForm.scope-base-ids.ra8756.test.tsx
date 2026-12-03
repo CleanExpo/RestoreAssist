@@ -41,6 +41,9 @@ async function renderLoaded(
 ) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   let draftSaves = 0;
+  // Unticking a type with saved lines asks first; these cases answer OK. The
+  // question itself is pinned in the scope-removal-warning test.
+  vi.stubGlobal("confirm", vi.fn(() => true));
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
     if (url.endsWith("/draft-snapshot") && options.draftReply) {

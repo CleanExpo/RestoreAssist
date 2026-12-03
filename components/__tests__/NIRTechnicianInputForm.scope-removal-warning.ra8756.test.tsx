@@ -290,9 +290,10 @@ describe("NIRTechnicianInputForm asks before Quick Fill removes saved scope line
     const calls = await renderLoaded();
     await quickFill("Mould Remediation");
 
-    expect(box("Install Air Movers")).not.toBeChecked();
-    expect(box("Containment Setup")).toBeChecked();
+    // This template is a mould claim, whose screen has no scope checklist, so
+    // the save body is what shows the new selection.
     const body = await saveDraft(calls, 1);
+    expect(sentOfType(body, "containment_setup")).toHaveLength(1);
     expect(deleted(body)).toEqual([...AIR, "scope-carpet-1"].sort());
     expect(sentOfType(body, "demolish_drywall")).toEqual(["scope-form-1"]);
   });
