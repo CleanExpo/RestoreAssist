@@ -98,9 +98,8 @@ describe("help article metadata", () => {
   });
 
   it("returns no article metadata for an unknown slug or category", async () => {
-    const unknownSlug = await metadataFor("billing", "no-such-article");
-    expect(unknownSlug.alternates?.canonical).toBeUndefined();
-    const unknownCategory = await metadataFor("not-a-category", "x");
-    expect(unknownCategory.alternates?.canonical).toBeUndefined();
+    // A valid category with a missing slug, and an unknown category.
+    expect(await metadataFor("billing", "no-such-article")).toEqual({});
+    expect(await metadataFor("not-a-category", "x")).toEqual({});
   });
 });

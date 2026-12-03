@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { getPathMatch } from "next/dist/shared/lib/router/utils/path-match";
 
 const contractorFindMany = vi.fn();
 
@@ -141,17 +142,21 @@ describe("sitemap", () => {
     // /faq is a permanent redirect in next.config.mjs and /compliance is
     // login-gated in proxy.ts (307 to /login), yet both were listed. Google
     // does not index a URL that redirects. Rather than pin the two by name,
-    // read every redirect source and login-gate prefix so any future one is
-    // caught too.
-    const nextConfig = readFileSync(
-      join(process.cwd(), "next.config.mjs"),
-      "utf8",
-    );
-    const redirectSources = [
-      ...nextConfig.matchAll(/source:\s*["'`]([^"'`]+)["'`]/g),
-    ]
-      .map((m) => m[1])
-      .filter((s) => !s.includes(":") && !s.includes("("));
+    // ask the real config for its redirects and match every sitemap path
+    // with Next's own matcher, so a future redirect (parameterised or not)
+    // is caught too and a rewrite is not mistaken for one.
+    const { default: nextConfig } = await import("../../next.config.mjs");
+    const redirects: Array<{
+      source: string;
+      has?: unknown[];
+      missing?: unknown[];
+    }> = await nextConfig.redirects();
+    // A redirect gated on has/missing only fires for some requests.
+    const matchers = redirects
+      .filter((r) => !r.has?.length && !r.missing?.length)
+      .map((r) => ({ source: r.source, match: getPathMatch(r.source) }));
+    const redirectFor = (pathname: string) =>
+      matchers.find((m) => m.match(pathname))?.source;
 
     const proxy = readFileSync(join(process.cwd(), "proxy.ts"), "utf8");
     const gateBlock =
@@ -160,15 +165,20 @@ describe("sitemap", () => {
       (m) => m[1].replace(/\/$/, ""),
     );
 
-    // Guard against a broken scanner passing vacuously.
-    expect(redirectSources).toContain("/signin");
+    // Guard against a broken scanner passing vacuously: a literal redirect, a
+    // parameterised redirect and a rewrite (which must NOT count) all behave.
+    expect(redirectFor("/signin")).toBe("/signin");
+    expect(redirectFor("/client/some-token")).toBeDefined();
+    expect(redirectFor("/cost-calculator")).toBeUndefined();
     expect(loginGated).toContain("/dashboard");
 
     const urls = (await runSitemap()).map((e) => e.url);
-    for (const source of redirectSources) {
-      expect(urls, `${source} redirects but is in the sitemap`).not.toContain(
-        `${BASE}${source}`,
-      );
+    for (const url of urls) {
+      const pathname = new URL(url).pathname;
+      expect(
+        redirectFor(pathname),
+        `${pathname} redirects but is in the sitemap`,
+      ).toBeUndefined();
     }
     for (const prefix of loginGated) {
       const offenders = urls.filter(
