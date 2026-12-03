@@ -9,12 +9,35 @@
  * see a name assembled at run time, so that is a named limit (repeated-finding
  * rule 4) and review is the control for it.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isSessionCookieName,
   parseSessionCookie,
+  productionSessionCookie,
   sessionCookieHeaderFromSetCookie,
 } from "../../e2e/helpers/session-cookie";
+
+describe("productionSessionCookie", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("carries the name and Secure flag the app's owner picks in a production build", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.resetModules();
+    const owner = await import("@/lib/auth/session-cookie");
+    const cookie = productionSessionCookie("http://127.0.0.1:3100", "token");
+    expect(cookie.name).toBe(owner.sessionCookieName());
+    expect(cookie.secure).toBe(owner.sessionCookieSecure());
+    expect(cookie.secure).toBe(true);
+  });
+
+  it("is scoped by domain and path, never by url", () => {
+    const cookie = productionSessionCookie("http://127.0.0.1:3100", "token");
+    expect(cookie).toMatchObject({ value: "token", domain: "127.0.0.1", path: "/", httpOnly: true });
+    expect(cookie).not.toHaveProperty("url");
+  });
+});
 
 describe("parseSessionCookie", () => {
   it("reads the production cookie", () => {

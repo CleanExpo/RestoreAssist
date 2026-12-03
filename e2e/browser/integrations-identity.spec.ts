@@ -1,6 +1,6 @@
 import { test as baseTest, expect, type Page, type Route } from "@playwright/test";
 import { encode } from "next-auth/jwt";
-import { DEVELOPMENT_SESSION_COOKIE, PRODUCTION_SESSION_COOKIE } from "../helpers/session-cookie";
+import { PRODUCTION_SESSION_COOKIE, productionSessionCookie } from "../helpers/session-cookie";
 
 // Fixed loopback target. Never take a production URL, storage state or secret
 // from the environment. API replies and writes in this file are synthetic.
@@ -85,10 +85,7 @@ const test = baseTest.extend<{ app: Fixture }>({
     const blockedLocal: { method: string; path: string; resourceType: string; navigation: boolean; reason: string }[] = [];
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
-    await context.addCookies([{
-      name: DEVELOPMENT_SESSION_COOKIE, url: BASE, httpOnly: true, sameSite: "Lax",
-      value: await syntheticToken(app.user),
-    }]);
+    await context.addCookies([productionSessionCookie(BASE, await syntheticToken(app.user))]);
 
     const reply = (route: Route, data: Reply) => route.fulfill({ status: data.status ?? 200, json: data.json });
     await context.routeWebSocket("**/*", (socket) => {
@@ -157,11 +154,10 @@ const test = baseTest.extend<{ app: Fixture }>({
       // Allow only this app page and local static assets. In particular, never
       // let a remote image URL escape through the server's image optimiser.
       if (method === "GET" && path === "/dashboard/integrations" && request.isNavigationRequest() && request.resourceType() === "document") {
-        // The production layout's getServerSession reads the __Secure- name;
-        // the proxy chooses the unprefixed name for the loopback HTTP URL.
-        // Supply only this fixture's fixed-secret JWT to both consumers on
-        // this one allowed document. No cookie, API, RSC or auth guard bypass
-        // is added to the application, and other navigation stays blocked.
+        // The production build's proxy and layout both read the __Secure- name.
+        // Supply only this fixture's fixed-secret JWT on this one allowed
+        // document. No cookie, API, RSC or auth guard bypass is added to the
+        // application, and other navigation stays blocked.
         const jwt = await syntheticToken(app.user);
         // Playwright forbids overriding Cookie with route.continue. Fetch
         // this exact local document without following redirects, then serve
@@ -170,7 +166,7 @@ const test = baseTest.extend<{ app: Fixture }>({
           url: `${BASE}/dashboard/integrations`, maxRedirects: 0,
           headers: {
             ...request.headers(),
-            cookie: `${DEVELOPMENT_SESSION_COOKIE}=${jwt}; ${PRODUCTION_SESSION_COOKIE}=${jwt}`,
+            cookie: `${PRODUCTION_SESSION_COOKIE}=${jwt}`,
           },
         });
         return route.fulfill({ response });
@@ -337,10 +333,7 @@ test("a same-document account switch clears old cards and typed keys while new m
   app.user = user("b");
   app.metadata = { ...metadata([], [canonical("GOOGLE")]), workspaceId: "synthetic-workspace-b" };
   app.metadataWait = gate.promise;
-  await context.addCookies([{
-    name: DEVELOPMENT_SESSION_COOKIE, url: BASE, httpOnly: true, sameSite: "Lax",
-    value: await syntheticToken(app.user),
-  }]);
+  await context.addCookies([productionSessionCookie(BASE, await syntheticToken(app.user))]);
   const before = app.sessionReads;
   try {
     await page.evaluate(() => {

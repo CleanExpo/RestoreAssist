@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
-import { DEVELOPMENT_SESSION_COOKIE } from "../helpers/session-cookie";
+import { productionSessionCookie } from "../helpers/session-cookie";
 
+// The parent starts a production build here (config/playwright.integrations-local.config.ts).
 const base = "http://127.0.0.1:3100";
 test.beforeEach(async ({ context }) => {
   // All traffic is local; unmatched APIs never reach a real service or DB.
@@ -92,7 +93,7 @@ test("dashboard preserves authorised legacy records when one resource fails and 
   const { encode } = await import("next-auth/jwt");
   // This value matches only the isolated local test server. It is not a live credential.
   const cookie = await encode({ secret: "synthetic-local-browser-secret", token: { sub: "synthetic-a", role: "ADMIN", needsOnboarding: false, setupCompletedAt: "2026-01-01T00:00:00.000Z", customExp: Math.floor(Date.now() / 1000) + 3600 } });
-  await context.addCookies([{ name: DEVELOPMENT_SESSION_COOKIE, value: cookie, url: base }]);
+  await context.addCookies([productionSessionCookie(base, cookie)]);
   const user = { id: "synthetic-a", email: "real-fixture@example.com", name: "Synthetic owner", role: "ADMIN", needsOnboarding: false };
   await page.route("**/api/**", (route) => {
     const url = new URL(route.request().url());
@@ -114,7 +115,8 @@ test("dashboard preserves authorised legacy records when one resource fails and 
   await page.goto("/dashboard");
   await expect(page.getByText("Preserved synthetic report", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("SYNTHETIC-INVOICE", { exact: true })).toBeVisible();
-  await expect(page.getByText(/Clients: HTTP 500.*synthetic-client-error/)).toBeVisible();
+  // Customer wording since #2722; app/dashboard/__tests__/page.resource-errors.test.tsx pins it.
+  await expect(page.getByText(/Clients: Something went wrong on our side\..*Error ID: synthetic-client-error/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Start the first job" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Upgrade now/i })).toHaveCount(0);
   await page.getByRole("button", { name: "Account and workspace" }).click();
@@ -129,7 +131,7 @@ test("product-tour contract: undismissed tour can be dismissed before using the 
   const { encode } = await import("next-auth/jwt");
   // This value matches only the isolated local test server. It is not a live credential.
   const cookie = await encode({ secret: "synthetic-local-browser-secret", token: { sub: "synthetic-a", role: "ADMIN", needsOnboarding: false, setupCompletedAt: "2026-01-01T00:00:00.000Z", customExp: Math.floor(Date.now() / 1000) + 3600 } });
-  await context.addCookies([{ name: DEVELOPMENT_SESSION_COOKIE, value: cookie, url: base }]);
+  await context.addCookies([productionSessionCookie(base, cookie)]);
   const user = { id: "synthetic-a", email: "real-fixture@example.com", name: "Synthetic owner", role: "ADMIN", needsOnboarding: false };
   await page.route("**/api/**", (route) => {
     const url = new URL(route.request().url());

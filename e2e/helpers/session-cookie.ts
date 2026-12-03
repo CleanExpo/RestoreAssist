@@ -11,6 +11,25 @@ export const PRODUCTION_SESSION_COOKIE = "__Secure-next-auth.session-token";
 export const DEVELOPMENT_SESSION_COOKIE = "next-auth.session-token";
 export const SESSION_COOKIE_NAMES = [PRODUCTION_SESSION_COOKIE, DEVELOPMENT_SESSION_COOKIE] as const;
 
+/**
+ * The cookie for a spec that signs its own token and runs against a production
+ * build (`next build` + `next start`). That server reads only the `__Secure-`
+ * name, over http too. Scoped by domain and path because Chromium refuses a
+ * Secure cookie added with an http url. A spec whose server is `next dev` uses
+ * DEVELOPMENT_SESSION_COOKIE instead.
+ */
+export function productionSessionCookie(baseUrl: string, value: string) {
+  return {
+    name: PRODUCTION_SESSION_COOKIE,
+    value,
+    domain: new URL(baseUrl).hostname,
+    path: "/",
+    httpOnly: true,
+    secure: true,
+    sameSite: "Lax" as const,
+  };
+}
+
 /** True only for an exact session cookie name, never a name that merely ends in one. */
 export function isSessionCookieName(name: string): boolean {
   return (SESSION_COOKIE_NAMES as readonly string[]).includes(name);
