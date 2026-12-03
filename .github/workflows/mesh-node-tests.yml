@@ -1,0 +1,44 @@
+name: Mesh node tests
+
+# RA-8406 — node-side runner recovery unit tests (no Pi-CEO, no MacBook).
+
+on:
+  pull_request:
+    branches: [main, sandbox]
+    types: [opened, synchronize, reopened]
+    paths:
+      - "mesh/**"
+      - "tests/mesh/**"
+      - ".github/workflows/mesh-node-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mesh-node-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mesh-node:
+    name: Mesh runner recover (node)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Python
+        uses: actions/setup-python@0b93614e7e8b2be328d39bdcb3c4c4a9d0596480 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pytest
+        run: pip install pytest
+
+      - name: Pi-CEO bundle present
+        run: bash scripts/ci/validate-mesh-pi-ceo-bundle.sh
+
+      - name: Node recovery suite
+        run: PYTHONPATH=mesh python3 -m pytest tests/mesh/test_runner_recover_node.py -q
