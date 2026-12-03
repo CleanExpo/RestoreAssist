@@ -117,13 +117,16 @@ async function holdsNoRow(): Promise<boolean> {
 }
 
 /**
- * True only when next-auth's session endpoint plainly names no user. It is the
- * session check /api/auth/offline-context answers 401 on, but it answers 200.
+ * True only for the replies next-auth's session endpoint gives when it names no
+ * user: 200 with `{}`, or with `expires` alone once a session is revoked or past
+ * its lifetime. It is the session check /api/auth/offline-context answers 401
+ * on. Any other reply proves nothing, so offline-context is asked.
  */
 async function nobodySignedIn(): Promise<boolean> {
   const response = await fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" });
   const body = await response.json().catch(() => null);
-  return response.ok && typeof body === "object" && body !== null && !body.user;
+  if (response.status !== 200 || typeof body !== "object" || body === null || Array.isArray(body)) return false;
+  return Object.entries(body).every(([key, value]) => key === "expires" && typeof value === "string");
 }
 
 /**

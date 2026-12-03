@@ -107,6 +107,12 @@ describe("RA-8859: nothing stored", () => {
     ["a server error", () => json({}, 503)],
     ["a page that is not JSON", () => new Response("<html></html>", { status: 200 })],
     ["JSON that is not an object", () => json(null)],
+    ["a list", () => json([])],
+    ["a user that is false", () => json({ user: false })],
+    ["a user that is null", () => json({ user: null })],
+    ["an object next-auth does not send", () => json({ error: "unavailable" })],
+    ["an expiry that is not a time", () => json({ expires: false })],
+    ["a success other than 200", () => json({}, 201)],
   ])("asks as before when the session check answers with %s", async (_name, reply) => {
     sessionReply = reply;
     await identity.confirmDeviceIdentityOnline();
