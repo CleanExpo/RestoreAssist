@@ -188,4 +188,39 @@ describe("new report page waits for the job's prefill (RA-8878)", () => {
     await act(async () => { releaseA(clientFor("Client A Pty Ltd")); });
     expect(screen.getByLabelText("Client name")).toHaveValue("Client B Pty Ltd");
   });
+
+  // Codex verdict round 1, RA-8878: the same kind, one level up. Every value
+  // the form starts from belongs to one visit of one URL.
+  it("returning to a job waits for its fresh answer, not the first visit's", async () => {
+    let visitsToA = 0;
+    stubFetch((_signal, url) => {
+      if (url?.includes("insp-1")) {
+        visitsToA += 1;
+        return visitsToA === 1 ? Promise.resolve(clientFor("Client A Pty Ltd")) : new Promise(() => {});
+      }
+      return new Promise(() => {});
+    });
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<NewReportPage />); });
+    expect(await screen.findByLabelText("Client name")).toHaveValue("Client A Pty Ltd");
+    // Leave for job B before it answers, then come back to A.
+    await act(async () => { goTo("insp-2", view.rerender); });
+
+    await act(async () => { goTo("insp-1", view.rerender); });
+    expect(screen.queryByLabelText("Client name")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading job details…")).toBeInTheDocument();
+  });
+
+  it("interview data from an earlier URL never fills the form for a job", async () => {
+    stubFetch(() => Promise.resolve(clientFor("Job Client B Pty Ltd")));
+    url.params = new URLSearchParams();
+    url.params.set("interviewData", encodeURIComponent(JSON.stringify({ clientName: "Interview Client A" })));
+    url.params.set("interviewMetadata", encodeURIComponent(JSON.stringify({ fieldsCount: 1 })));
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<NewReportPage />); });
+    expect(await screen.findByLabelText("Client name")).toHaveValue("Interview Client A");
+
+    await act(async () => { goTo("insp-2", view.rerender); });
+    expect(await screen.findByLabelText("Client name")).toHaveValue("Job Client B Pty Ltd");
+  });
 });

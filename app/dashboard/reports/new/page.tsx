@@ -50,6 +50,29 @@ function prefillTargetOf(params: URLSearchParams): string | null {
   return inspectionId;
 }
 
+// RA-8878: one scope per visit to a job. Next.js hands out a new
+// URLSearchParams on every navigation and the same one while the URL is
+// unchanged, so A -> B -> A gives three scopes and a re-render gives one.
+const jobVisitScopes = new WeakMap<URLSearchParams, string>();
+let jobVisitCount = 0;
+
+/**
+ * The scope the form's starting values must belong to. Every starting value
+ * (job prefill, interview, uploaded PDF, saved report) is stored with the
+ * scope it was produced for, and the form sees only values from the current
+ * scope, so nothing loaded for an earlier URL can reach it.
+ */
+function formScopeOf(params: URLSearchParams): string {
+  if (prefillTargetOf(params) === null) return "no-job";
+  let scope = jobVisitScopes.get(params);
+  if (!scope) {
+    jobVisitCount += 1;
+    scope = `job-visit-${jobVisitCount}`;
+    jobVisitScopes.set(params, scope);
+  }
+  return scope;
+}
+
 export default function NewReportPage() {
   const router = useRouter();
   const rawSearchParams = useSearchParams();
@@ -60,26 +83,34 @@ export default function NewReportPage() {
   const { data: _session, update } = useSession();
   const [uploading, setUploading] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
-  const [uploadedData, setUploadedData] = useState<any>(null);
+  // RA-8878: see formScopeOf. Stored with the scope it was loaded for.
+  const formScope = formScopeOf(searchParams);
+  const [uploaded, setUploaded] = useState<{ scope: string; data: any } | null>(
+    null,
+  );
+  const uploadedData = uploaded?.scope === formScope ? uploaded.data : null;
+  const setUploadedData = (data: any) =>
+    setUploaded(data == null ? null : { scope: formScope, data });
   // RA-8878: the form takes its values once, at mount, and replaces typed
   // values when they change. So with ?inspectionId= the form is not shown
   // until THAT job's prefill has settled, or a late prefill (now carrying the
   // client's name and contact) would overwrite what the technician typed.
-  // Everything is keyed to the job: a prefill is used only for the job it was
-  // loaded for, and "still waiting" is derived from the job in the URL, so
-  // moving to another job waits again and never shows the first job's client.
+  // Everything is keyed to the visit (formScope): a prefill is used only in
+  // the visit it was loaded for, and "still waiting" holds until THIS visit's
+  // request settles, so every visit to a job, including a return to an
+  // earlier one, waits again and shows only that job's client.
   const prefillTarget = prefillTargetOf(searchParams);
   const [inspectionPrefill, setInspectionPrefill] = useState<{
-    inspectionId: string;
+    scope: string;
     data: InspectionPrefillData;
   } | null>(null);
   const [prefillSettledFor, setPrefillSettledFor] = useState<string | null>(
     null,
   );
   const prefillPending =
-    prefillTarget !== null && prefillSettledFor !== prefillTarget;
+    prefillTarget !== null && prefillSettledFor !== formScope;
   const prefillForForm =
-    prefillTarget !== null && inspectionPrefill?.inspectionId === prefillTarget
+    prefillTarget !== null && inspectionPrefill?.scope === formScope
       ? inspectionPrefill.data
       : null;
   const [fileName, setFileName] = useState<string>("");
@@ -391,7 +422,7 @@ export default function NewReportPage() {
       // RA-7625: the job's country travels with the prefill so the form's
       // default report instructions name NZ law on a New Zealand job.
       setInspectionPrefill({
-        inspectionId,
+        scope: formScope,
         data: {
           ...(data.fields as ReportPrefillFields),
           lawJurisdiction: data.lawJurisdiction,
@@ -410,7 +441,7 @@ export default function NewReportPage() {
     } finally {
       clearTimeout(timer);
       jobSignal.removeEventListener("abort", abortRequest);
-      if (!jobSignal.aborted) setPrefillSettledFor(inspectionId);
+      if (!jobSignal.aborted) setPrefillSettledFor(formScope);
     }
   };
 
@@ -988,8 +1019,11 @@ export default function NewReportPage() {
           <ReportWorkflow
             // RA-8878: a new job starts a new form, so nothing typed or
             // prefilled for the previous job carries over.
-            key={prefillTarget ?? "no-job"}
-            reportId={reportId || undefined}
+            key={formScope}
+            // A job visit starts a new report: a report id or uploaded data
+            // from another URL never applies to it (uploadedData is already
+            // limited to this visit by formScope).
+            reportId={(prefillTarget === null && reportId) || undefined}
             onComplete={handleComplete}
             initialFormData={uploadedData || prefillForForm || undefined}
             subscriptionStatus={subscriptionStatus || undefined}
