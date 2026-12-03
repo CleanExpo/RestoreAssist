@@ -25,6 +25,14 @@ export async function register() {
   } catch (error) {
     reportError(error, { stage: "scheduler-watch-start" });
   }
+  // D-032: and runs the due jobs itself once that scheduler has gone silent.
+  try {
+    const { startSchedulerBackup } =
+      await import("@/lib/cron/scheduler-backup");
+    startSchedulerBackup();
+  } catch (error) {
+    reportError(error, { stage: "scheduler-backup-start" });
+  }
 }
 
 export const onRequestError: Instrumentation.onRequestError = async (

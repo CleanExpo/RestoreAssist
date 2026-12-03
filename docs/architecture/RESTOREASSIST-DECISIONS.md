@@ -254,6 +254,25 @@ Append-only record of resolved product and architecture decisions. New decisions
 - **Consequences:** One alert per outage across instances, plus a reminder every six hours, claimed under a database lock and recorded in `CronJobRun` as `scheduler-deadman`. A send that returns no message id is retried, so a provider that accepted it but timed out can produce a second email: a repeated alarm costs less than a missed one. It cannot see the app being down or the email provider refusing mail, and a job fired by hand counts as a run.
 - **Evidence:** RA-8843; `lib/cron/__tests__/scheduler-deadman.test.ts`; `lib/cron/__tests__/scheduler-deadman.integration.test.ts`. **Date:** 2026-12-03. **Owner:** Phill McGurk.
 
+### D-032 — The live app fires the production jobs when GitHub goes silent (RA-8843; amends D-024, D-027, D-031)
+
+- **Decision:** `cron-production.yml` stays the primary scheduler. The web service on `https://restoreassist.app` also checks every five minutes, and once no outside call to a quarter-hour tick job has been recorded for 120 minutes it calls the due routes of the same enabled list itself, one at a time, at the same public address. A daily job is fired only when its hour passed at least 120 minutes ago and nothing has called or run it since. Every enabled route passes one slot gate (`lib/cron/cron-slots.ts`): the backup claims a slot under a database lock before it calls, and an outside call for a slot the backup has run, or is running, is answered as skipped. Claims and outside calls are `CronJobRun` rows with fixed ids, so there is no migration.
+- **Reason:** D-031 reports a stopped scheduler but every timed job stays stopped until someone fixes GitHub. From 1 November to 1 December 2026 GitHub never left more than 81 minutes between two scheduled runs (2,946 runs), so 120 minutes of silence is a stop and not a late start.
+- **Alternatives:** a second scheduler on another host (not decided here: another account and another copy of the secret); running the jobs from the in-app timer all the time (rejected, as in D-024: this timer fires only into silence, and the claim is what stops two instances or a late GitHub call repeating a slot).
+- **Consequences:** The alarm of D-031 now reads the last outside call, so backup runs do not silence it. Real work, including customer email from the daily jobs, continues while GitHub is stopped. Named limits:
+  - The off switch is revert and deploy (about 16 minutes). An environment switch would need an app specification change.
+  - It cannot help while the app is down.
+  - It starts only after 120 minutes of silence, so a daily job whose hour fell in a shorter stop is still missed.
+  - A claim whose call failed is not retried by the backup for that slot, so a daily job whose call did not get through is then missed that day. The log and the claim row say so.
+  - A failed claim, or one left running for ten minutes, does not prove the job did not run. If the answer was lost, took longer than 330 seconds, reported an error after part of the work was done, or could not be written down, an outside call for the same slot is not refused and can run the job again.
+  - A job due in a quarter hour that has ended before its turn comes, because earlier jobs ran long, is skipped for that period.
+  - A tick job's slot is the quarter hour. An outside call arriving after that quarter hour has ended runs, even for a half-hourly or hourly job the backup has just run.
+  - A call fired by hand, including from the admin cron page, counts as an outside call: it stands the backup down and quiets the alarm for 120 minutes, and it is answered as skipped for a slot the backup ran.
+  - A call that arrives while the backup is still running that slot is refused and not recorded, because the backup's own call arriving without its claim header looks the same. If the header were lost, the backup would run nothing, mark each claim failed, and leave the alarm sounding; the exception is a call that also arrives after its slot has ended, which runs and counts as an outside call.
+  - A claim lets one call through, and only in the slot it was taken for. A backup call that arrives after its slot has ended, or whose claim the gate cannot confirm, runs nothing and the claim reads failed. A claim reads completed only if the gate accepted its call and the answer was a success.
+  - If the slot gate cannot reach the database on an outside call, the job runs.
+- **Evidence:** RA-8843; `lib/cron/__tests__/scheduler-backup.integration.test.ts`; `lib/cron/__tests__/scheduler-backup.test.ts`; `lib/cron/__tests__/cron-slot-gate.test.ts`. **Date:** 2026-12-03. **Owner:** Phill McGurk.
+
 ---
 
 _Non-blocking owner inputs still open (do not block V1 start): authorised drying-goal methodology source; the full per-stage water-damage completeness rule list (baseline minimum is specified; engine scaffolds now); per-organisation completeness baseline content; the approved retention matrix (D-017 — legal/privacy review before any automated destruction); pilot-partner selection. Tracked here, not escalated._

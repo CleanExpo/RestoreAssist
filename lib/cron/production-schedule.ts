@@ -2,9 +2,14 @@
  * RA-7645 / D-027 — which cron routes run on the live site, and how often.
  *
  * vercel.json is read only by the Vercel sandbox project (D-024). The live
- * DigitalOcean app has no scheduler, so `.github/workflows/cron-production.yml`
- * calls https://restoreassist.app/api/cron/<path> with CRON_SECRET, driven by
- * this file through `scripts/ci/trigger-production-crons.mjs`.
+ * DigitalOcean app has no platform scheduler, so
+ * `.github/workflows/cron-production.yml` calls
+ * https://restoreassist.app/api/cron/<path> with CRON_SECRET, driven by this
+ * file through `scripts/ci/trigger-production-crons.mjs`.
+ *
+ * GitHub is the primary caller. When it has been silent for two hours the live
+ * app fires the same list itself (D-032, lib/cron/scheduler-backup.ts), and
+ * lib/cron/cron-slots.ts stops the two running one slot twice.
  *
  * Every directory under app/api/cron is in exactly one list below; the
  * coverage test fails otherwise. A route that production does not run says
@@ -14,9 +19,10 @@
  *  - every15 / every30 / hourly run on the workflow's `*\/15` tick. The slot is
  *    the quarter-hour the tick started in (UTC), so a late tick still counts
  *    once and a job never runs more often than its cadence.
- *  - daily@HH runs only from the workflow's own `0 HH * * *` schedule entry
+ *  - daily@HH runs from the workflow's own `0 HH * * *` schedule entry
  *    (GitHub passes it as github.event.schedule), never from the tick. A late
- *    start therefore cannot skip the day or run it twice.
+ *    start therefore cannot skip the day or run it twice. The backup fires a
+ *    daily job only two hours after its hour, and only if nothing has.
  *
  * Idempotency at these cadences (checked for RA-7645):
  *  - sync-xero-payments, retry-failed-webhooks, sync-invoices, cron-watchdog,
@@ -31,7 +37,8 @@
  *  - pricing-setup-reminders: once per owner (pricingReminderSentAt), off
  *    unless PRICING_REMINDER_ENABLED is "true", lapsed trials skipped.
  *  - storage-mirror: jobs are locked by a conditional update before work.
- *  - storage-mirror-recovery: only FAILED jobs at 5+ attempts, once each.
+ *  - storage-mirror-recovery: only FAILED jobs at 5+ attempts, once each (the
+ *    flip to DEAD_LETTER is conditional, so two passes at once notify once).
  *
  * This file is imported by plain Node (the workflow runs the .mjs trigger on
  * the pinned Node 22, which strips types), so keep it erasable TypeScript:
@@ -104,7 +111,8 @@ export const PRODUCTION_EXCLUDED: readonly ExcludedCron[] = [
   { path: "ingest-standards", reason: "operator-invoked with its own STANDARDS_INGEST_TOKEN; not a scheduled job" },
 ];
 
-function dailyHour(cadence: ProductionCadence): number | null {
+/** The UTC hour of a daily cadence; null for a tick cadence. */
+export function dailyHour(cadence: ProductionCadence): number | null {
   const match = /^daily@(\d{2})$/.exec(cadence);
   return match ? Number(match[1]) : null;
 }
