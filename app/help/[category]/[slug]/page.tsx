@@ -42,7 +42,7 @@ function trimAtWord(text: string, max: number): string {
   const room = clean.slice(0, max - 3);
   const lastSpace = room.lastIndexOf(" ");
   const cut = (lastSpace > 0 ? room.slice(0, lastSpace) : room).replace(
-    /[\s,;:.+\-]+$/,
+    /[\s,;:.+-]+$/,
     "",
   );
   return `${cut}...`;
