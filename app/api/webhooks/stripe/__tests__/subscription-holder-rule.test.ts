@@ -89,6 +89,9 @@ vi.mock("@/lib/prisma", () => {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     featureEntitlement: { findMany: vi.fn().mockResolvedValue([]) },
+    // RA-8705: the downgrade records the email it owes. What is recorded and
+    // sent is tested in subscription-notices.test.ts.
+    outboundEmailDelivery: { upsert: vi.fn().mockResolvedValue({ id: "ed_1" }) },
     stripeWebhookEvent: {
       create: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),

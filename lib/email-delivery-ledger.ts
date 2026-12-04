@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "crypto";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { canonicalEmail } from "@/lib/email-identity";
 import { hasProviderReceipt } from "@/lib/email-retry";
@@ -38,6 +39,59 @@ function isUnique(error: unknown): boolean {
 }
 
 /**
+ * The durable identity of one message to one address. It binds the kind and the
+ * address, so callers cannot reuse a receipt for a different message by
+ * supplying the same payloadIdentity string.
+ */
+function identityHash(
+  idempotencyKey: string,
+  kind: string,
+  to: string,
+  payloadIdentity: string,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([idempotencyKey, kind, to, payloadIdentity]))
+    .digest("hex");
+}
+
+/**
+ * RA-8705: records that a message is owed, as a row proven not sent, so that it
+ * is still on file if nothing ever starts the send. Pass the client of the
+ * transaction that makes the change the message is about. deliverEmailOnce then
+ * claims the row as it claims any refused one. An existing row is left alone.
+ */
+export async function queueEmailDelivery(
+  {
+    idempotencyKey,
+    kind,
+    recipient,
+    payloadIdentity,
+  }: {
+    idempotencyKey: string;
+    kind: string;
+    recipient: string;
+    payloadIdentity: string;
+  },
+  db: Pick<Prisma.TransactionClient, "outboundEmailDelivery">,
+): Promise<void> {
+  const to = canonicalEmail(recipient);
+  await db.outboundEmailDelivery.upsert({
+    where: { idempotencyKey },
+    update: {},
+    create: {
+      idempotencyKey,
+      kind,
+      recipient: to,
+      status: "FAILED",
+      payloadHash: identityHash(idempotencyKey, kind, to, payloadIdentity),
+      attemptCount: 0,
+      lastError: "Not attempted yet",
+    },
+    select: { id: true },
+  });
+}
+
+/**
  * Claims one stable message identity before provider I/O. Any exception after
  * the provider call is conservatively AMBIGUOUS, never blindly retried.
  */
@@ -65,14 +119,9 @@ export async function deliverEmailOnce<T>({
 }): Promise<{ messageId: string; replayed: boolean; result?: T }> {
   const ledger = (prisma as any).outboundEmailDelivery;
   const canonicalRecipient = canonicalEmail(recipient);
-  // Bind the durable identity intrinsically. Callers cannot accidentally reuse
-  // a receipt for a different message kind or recipient by supplying the same
-  // payloadIdentity string.
-  const identityHash = (to: string) =>
-    createHash("sha256")
-      .update(JSON.stringify([idempotencyKey, kind, to, payloadIdentity]))
-      .digest("hex");
-  const payloadHash = identityHash(canonicalRecipient);
+  const hashFor = (to: string) =>
+    identityHash(idempotencyKey, kind, to, payloadIdentity);
+  const payloadHash = hashFor(canonicalRecipient);
   const leaseOwner = randomUUID();
   const leaseExpiresAt = new Date(Date.now() + EMAIL_DELIVERY_LEASE_MS);
 
@@ -99,7 +148,7 @@ export async function deliverEmailOnce<T>({
       (existing.payloadHash === payloadHash ||
         (recipientMayChange &&
           typeof existing.recipient === "string" &&
-          existing.payloadHash === identityHash(existing.recipient)));
+          existing.payloadHash === hashFor(existing.recipient)));
     if (!sameMessage) {
       throw new Error(
         "Outbound email idempotency key conflicts with another payload",

@@ -28,7 +28,7 @@ const ROOT = join(__dirname, "..", "..");
 
 const GUARDED = [
   { file: "lib/email.ts", name: /^send/ },
-  { file: "lib/billing/subscription-notice.ts", name: /^tell/ },
+  { file: "lib/billing/subscription-notice.ts", name: /^(tell|queue|resend)/ },
 ];
 
 /**
@@ -36,6 +36,12 @@ const GUARDED = [
  * because you moved or added a call, copy the received list here.
  */
 const CALL_SITES: Record<string, string[]> = {
+  queueEndedNotice: [
+    "app/api/webhooks/stripe/route.ts > handleSubscriptionDeleted.recordAndApply()",
+  ],
+  resendUnsentEndedNotices: [
+    "app/api/cron/retry-failed-webhooks/route.ts > GET.runCronJob()",
+  ],
   sendInviteEmail: [
     "app/api/team/invites/[id]/resend/route.ts > POST.withIdempotency().{send}",
     "app/api/team/invites/route.ts > POST.withIdempotency().{send}",
@@ -60,7 +66,7 @@ const CALL_SITES: Record<string, string[]> = {
     "app/api/webhooks/stripe/route.ts > handleCheckoutCompleted",
   ],
   sendSubscriptionCancelledEmail: [
-    "lib/billing/subscription-notice.ts > tellHolderSubscriptionEnded.deliver().{send}",
+    "lib/billing/subscription-notice.ts > sendEndedNotice.deliver().{send}",
   ],
   sendSupportReplyEmail: ["app/api/support/tickets/[id]/reply/route.ts > POST.{send}"],
   sendTrialExpiringEmail: ["lib/cron/trial-reminders.ts > sendTrialReminders.{send}"],

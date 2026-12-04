@@ -21,11 +21,13 @@ import {
   fulfillRecurringAddonFromSession,
 } from "@/lib/billing/fulfill-recurring-addon";
 import { apiError } from "@/lib/api-errors";
+import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { confirmStripeEvent } from "@/lib/billing/confirm-stripe-event";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { ownerAllows } from "@/lib/billing/live-base-subscription";
 import {
   tellHolderPaymentFailed,
+  queueEndedNotice,
   reportEndedNoticeWithheld,
   tellHolderSubscriptionEnded,
 } from "@/lib/billing/subscription-notice";
@@ -98,6 +100,11 @@ function periodEndOf(subscription: Stripe.Subscription | null): Date | null {
 }
 
 export async function POST(request: NextRequest) {
+  // Only Stripe calls this route, and it never sends the iOS shell's header, so
+  // this never refuses a delivery. It is here for the repository's iOS check.
+  const iosRejection = rejectIfIOSCapacitor(request);
+  if (iosRejection) return iosRejection;
+
   const body = await request.text();
   const hdrs = await headers();
   const signature = hdrs.get("stripe-signature");
@@ -901,7 +908,7 @@ class ChangeRefused extends Error {
 async function recordAndApply(
   entry: RecordSubscriptionEventInput,
   reprocessing: boolean,
-  apply: (db: UserDb) => Promise<DowngradeOutcome>,
+  apply: (db: Prisma.TransactionClient) => Promise<DowngradeOutcome>,
 ): Promise<DowngradeOutcome | null> {
   try {
     return await prisma.$transaction(async (tx) => {
@@ -1063,7 +1070,13 @@ export async function handleSubscriptionDeleted(
       payload: { subscriptionId: sub.id },
     },
     reprocessing,
-    (db) => downgradeUserToCanceled(userId, sub.id, db),
+    async (db) => {
+      const outcome = await downgradeUserToCanceled(userId, sub.id, db);
+      // RA-8705: owed in the same commit as the downgrade, so the retry job
+      // can send it whatever stops the send below.
+      if (outcome.applied) await queueEndedNotice(sub, userId, db);
+      return outcome;
+    },
   );
   if (!downgrade) return;
   // RA-8711 (RA-8705 meets RA-8707): tell the holder only when the account

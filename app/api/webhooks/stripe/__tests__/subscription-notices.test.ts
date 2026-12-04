@@ -17,6 +17,10 @@ const mocks = vi.hoisted(() => ({
   // RA-8711: runs just before the conditional user write, so a test can
   // change the row between the downgrade's read and its write.
   beforeUserUpdate: null as null | (() => void),
+  // Set to make the next holder read OUTSIDE a transaction fail, once.
+  failNextRead: false,
+  webhookRetries: vi.fn(async () => 0),
+  retrieveSubscription: vi.fn(),
   ledger: new Map<string, any>(),
   notifications: new Map<string, any>(),
   webhookEvents: new Map<string, any>(),
@@ -34,26 +38,53 @@ vi.mock("@/lib/prisma", () => {
         : row[k] === v,
     );
   const pick = (where: any) => mocks.users.filter((u) => matches(u, where));
-  const table = (rows: Map<string, any>, key: string) => ({
-    create: async ({ data }: any) => {
+  let open = false;
+  const table = (rows: Map<string, any>, key: string) => {
+    const insert = (data: any) => {
       const id = data[key] ?? `auto-${rows.size}`;
       if (rows.has(id)) throw unique();
-      const row = { id, createdAt: new Date(), ...data };
+      const row = {
+        id,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        resolvedAt: null,
+        ...data,
+      };
       rows.set(id, row);
       return row;
-    },
-    findUnique: async ({ where }: any) => rows.get(where[key]) ?? null,
-    updateMany: async ({ where, data }: any) => {
-      const row = rows.get(where[key]);
-      if (!row || !matches(row, where)) return { count: 0 };
-      Object.assign(row, data);
-      return { count: 1 };
-    },
-  });
+    };
+    return {
+      create: async ({ data }: any) => insert(data),
+      findUnique: async ({ where }: any) => rows.get(where[key]) ?? null,
+      // Oldest touched first, which is the only order anything asks for.
+      findMany: async ({ where, take }: any) =>
+        [...rows.values()]
+          .filter((r) => matches(r, where))
+          .sort((a, b) => a.updatedAt - b.updatedAt)
+          .slice(0, take)
+          .map((r) => ({ ...r })),
+      upsert: async ({ where, create }: any) =>
+        rows.get(where[key]) ?? insert(create),
+      updateMany: async ({ where, data }: any) => {
+        const row = rows.get(where[key]);
+        if (!row || !matches(row, where)) return { count: 0 };
+        const { attemptCount, ...rest } = data;
+        Object.assign(row, rest, { updatedAt: new Date() });
+        if (attemptCount) row.attemptCount += attemptCount.increment;
+        return { count: 1 };
+      },
+    };
+  };
   const client: any = {
       user: {
         findFirst: async ({ where }: any) => pick(where)[0] ?? null,
-        findUnique: async ({ where }: any) => pick(where)[0] ?? null,
+        findUnique: async ({ where }: any) => {
+          if (mocks.failNextRead && !open) {
+            mocks.failNextRead = false;
+            throw new Error("database connection lost");
+          }
+          return pick(where)[0] ?? null;
+        },
         updateMany: async ({ where, data }: any) => {
           const rows = pick(where);
           rows.forEach((r) => Object.assign(r, data));
@@ -72,18 +103,24 @@ vi.mock("@/lib/prisma", () => {
       subscriptionEvent: table(mocks.subscriptionEvents, "stripeEventId"),
       featureEntitlement: { upsert: async () => ({}) },
   };
-  // A throw puts the history rows back, as a real transaction would. While one
-  // is open, the history and user tables answer only through its own client:
-  // work done through the outer client would not be rolled back.
-  let open = false;
+  // A throw puts the history and ledger rows back, as a real transaction would.
+  // While one is open, those tables and the user table answer only through its
+  // own client: work done through the outer client would not be rolled back.
+  const inTransaction = ["user", "subscriptionEvent", "outboundEmailDelivery"];
   client.$transaction = async (work: (tx: unknown) => Promise<unknown>) => {
-    const before = [...mocks.subscriptionEvents];
+    const rolledBack = [mocks.subscriptionEvents, mocks.ledger].map(
+      (rows) => [rows, [...rows]] as const,
+    );
     open = true;
     try {
-      return await work({ user: client.user, subscriptionEvent: client.subscriptionEvent });
+      return await work(
+        Object.fromEntries(inTransaction.map((name) => [name, client[name]])),
+      );
     } catch (err) {
-      mocks.subscriptionEvents.clear();
-      for (const [key, row] of before) mocks.subscriptionEvents.set(key, row);
+      for (const [rows, before] of rolledBack) {
+        rows.clear();
+        for (const [key, row] of before) rows.set(key, row);
+      }
       throw err;
     } finally {
       open = false;
@@ -92,8 +129,8 @@ vi.mock("@/lib/prisma", () => {
   return {
     prisma: new Proxy(client, {
       get(target, table) {
-        if (open && (table === "user" || table === "subscriptionEvent")) {
-          throw new Error(`${table} used outside the open transaction`);
+        if (open && inTransaction.includes(table as string)) {
+          throw new Error(`${String(table)} used outside the open transaction`);
         }
         return target[table];
       },
@@ -111,10 +148,32 @@ vi.mock("@/lib/stripe", async () => {
       customers: {
         retrieve: vi.fn(async () => ({ email: "owner@example.com" })),
       },
+      subscriptions: {
+        retrieve: (...args: unknown[]) => mocks.retrieveSubscription(...args),
+      },
       events: eventsAsDelivered(constructEvent),
     },
   };
 });
+// The scheduled retry job is driven for real; only its caller checks, its run
+// log and the other thing it retries are stand-ins.
+vi.mock("@/lib/cron/auth", () => ({ verifyCronAuth: () => null }));
+vi.mock("@/lib/cron/cron-slots", () => ({
+  gateScheduledCall: async () => null,
+}));
+vi.mock("@/lib/cron/runner", () => ({
+  runCronJob: async (_name: string, handler: () => Promise<unknown>) => {
+    try {
+      return { status: "completed", ...((await handler()) as object) };
+    } catch (error) {
+      return { status: "failed", error: String(error) };
+    }
+  },
+}));
+vi.mock("@/lib/jobs/webhook-queue", async (original) => ({
+  ...(await original<object>()),
+  retryFailedEvents: () => mocks.webhookRetries(),
+}));
 vi.mock("next/headers", () => ({
   headers: vi.fn().mockResolvedValue(new Map([["stripe-signature", "sig"]])),
 }));
@@ -127,6 +186,7 @@ vi.mock("@/lib/observability", () => ({
 }));
 
 import { POST } from "../route";
+import { GET as retryJob } from "@/app/api/cron/retry-failed-webhooks/route";
 import { stripe } from "@/lib/stripe";
 
 const env = { ...process.env };
@@ -144,6 +204,15 @@ beforeEach(() => {
   mocks.send.mockReset();
   mocks.send.mockResolvedValue({ data: { id: "msg_1" }, error: null });
   mocks.reportError.mockReset();
+  mocks.failNextRead = false;
+  mocks.webhookRetries.mockReset();
+  mocks.webhookRetries.mockResolvedValue(0);
+  mocks.retrieveSubscription.mockReset();
+  mocks.retrieveSubscription.mockImplementation(async (id: string) => ({
+    id,
+    status: "canceled",
+    metadata: { userId: "u1" },
+  }));
   for (const rows of [
     mocks.ledger,
     mocks.notifications,
@@ -664,5 +733,248 @@ describe.each([
     for (const text of [mail().subject, mail().html, mail().text, ...logged]) {
       expect(text).not.toMatch(emoji);
     }
+  });
+});
+
+/**
+ * The founder's ruling of 05/12/2026, "Build retry first": a "plan ended" email
+ * that did not go out is sent again by the scheduled retry job, with nothing
+ * from Stripe to prompt it.
+ */
+describe("a plan-ended email that did not go out is sent by the retry job", () => {
+  const KEY = "subscription-ended:sub_1";
+  const MINUTE = 60_000;
+  const refused = () => ({
+    data: null,
+    error: { name: "mailtrap_422", message: "refused" },
+  });
+  const later = (minutes: number) =>
+    vi.setSystemTime(new Date(NOW.getTime() + minutes * MINUTE));
+  const runJob = async () => {
+    const res = await retryJob(
+      new NextRequest("http://localhost/api/cron/retry-failed-webhooks"),
+    );
+    return res.json();
+  };
+  const row = () => mocks.ledger.get(KEY);
+  const end = async () => {
+    expect(await deliver(subscriptionEvent("deleted"))).toEqual(OK);
+  };
+  const endRefused = async () => {
+    mocks.send.mockResolvedValueOnce(refused());
+    await end();
+    expect(row().status).toBe("FAILED");
+    mocks.reportError.mockClear();
+  };
+
+  it("sends a refused email again, once, to the holder", async () => {
+    await endRefused();
+    later(61);
+    expect((await runJob()).status).toBe("completed");
+
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(mail(1).to).toBe("owner@example.com");
+    expect(mail(1).subject).toBe(mail(0).subject);
+    expect(row().status).toBe("SENT");
+    expect(mocks.notifications.size).toBe(1);
+    expect(mocks.reportError).not.toHaveBeenCalled();
+
+    later(600);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends an email that was never started because the read after the downgrade failed", async () => {
+    mocks.beforeUserUpdate = () => {
+      mocks.failNextRead = true;
+    };
+    try {
+      await end();
+    } finally {
+      mocks.beforeUserUpdate = null;
+    }
+    expect(mocks.users[0].subscriptionStatus).toBe("CANCELED");
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(row()).toMatchObject({ status: "FAILED", attemptCount: 0 });
+
+    later(14);
+    await runJob();
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    later(20);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(row().status).toBe("SENT");
+    expect(mocks.notifications.size).toBe(1);
+  });
+
+  it("leaves a fresh row alone, so it never races the webhook's own send", async () => {
+    await endRefused();
+    later(14);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.retrieveSubscription).not.toHaveBeenCalled();
+  });
+
+  it("waits longer after each refusal", async () => {
+    await endRefused();
+    mocks.send.mockResolvedValue(refused());
+    later(61);
+    await runJob();
+    expect(row()).toMatchObject({ status: "FAILED", attemptCount: 2 });
+    later(61 + 119);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    later(61 + 121);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(3);
+    expect(row()).toMatchObject({ status: "FAILED", resolvedAt: null });
+  });
+
+  it("never resends an email that may have gone out", async () => {
+    mocks.send.mockRejectedValueOnce(new Error("socket closed"));
+    await end();
+    expect(row().status).toBe("AMBIGUOUS");
+    later(600);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.retrieveSubscription).not.toHaveBeenCalled();
+  });
+
+  it("goes to the holder's corrected address", async () => {
+    await endRefused();
+    mocks.users[0].email = "corrected@example.com";
+    later(61);
+    await runJob();
+    expect(mail(1).to).toBe("corrected@example.com");
+    expect(row().status).toBe("SENT");
+  });
+
+  it("reaches a holder with no subscription id on file, named by the subscription (RA-6939)", async () => {
+    mocks.users[0].subscriptionId = null;
+    await endRefused();
+    later(61);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(row().status).toBe("SENT");
+  });
+
+  it.each([
+    ["has bought a new plan", { subscriptionId: "sub_new", subscriptionStatus: "ACTIVE" }],
+    ["is active again", { subscriptionStatus: "ACTIVE" }],
+    ["now has lifetime access", { lifetimeAccess: true }],
+    ["has no stored end date", { subscriptionEndsAt: null }],
+  ])("does not tell an account that %s, and closes the row", async (_why, change) => {
+    await endRefused();
+    Object.assign(mocks.users[0], change);
+    later(61);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(row().resolvedAt).toBeInstanceOf(Date);
+    expect(row().resolutionEvidence).toMatch(/^not re-sent: /);
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+
+    later(600);
+    await runJob();
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+  });
+
+  it("never sends one account's email to another", async () => {
+    mocks.users[0].subscriptionId = null;
+    await endRefused();
+    mocks.users[0].subscriptionStatus = "CANCELED";
+    mocks.users.push(
+      holder({
+        id: "u2",
+        email: "other@example.com",
+        subscriptionStatus: "CANCELED",
+        subscriptionId: null,
+      }),
+    );
+    mocks.retrieveSubscription.mockResolvedValue({
+      id: "sub_1",
+      metadata: { userId: "u2" },
+    });
+    later(61);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.reportError).toHaveBeenCalled();
+  });
+
+  it("gives up after three days, closes the row and says so", async () => {
+    await endRefused();
+    later(3 * 24 * 60 + 1);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(row().resolutionEvidence).toMatch(/three days/);
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the row open when Stripe cannot be read, and still sends the others", async () => {
+    await endRefused();
+    mocks.users.push(
+      holder({ id: "u2", email: "second@example.com", subscriptionId: "sub_2" }),
+    );
+    mocks.send.mockResolvedValueOnce(refused());
+    await deliver(
+      subscriptionEvent("deleted", { id: "sub_2", metadata: { userId: "u2" } }),
+    );
+    mocks.reportError.mockClear();
+    mocks.retrieveSubscription.mockImplementation(async (id: string) => {
+      if (id === "sub_1") throw new Error("stripe unavailable");
+      return { id, metadata: { userId: "u2" } };
+    });
+    later(61);
+    expect((await runJob()).status).toBe("completed");
+    expect(row()).toMatchObject({ status: "FAILED", resolvedAt: null });
+    expect(mocks.ledger.get("subscription-ended:sub_2").status).toBe("SENT");
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a failed-renewal row to Stripe's own next attempt", async () => {
+    mocks.send.mockResolvedValueOnce(refused());
+    await deliver(failed());
+    later(600);
+    await runJob();
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.retrieveSubscription).not.toHaveBeenCalled();
+    expect([...mocks.ledger.values()]).toEqual([
+      expect.not.objectContaining({ resolvedAt: expect.any(Date) }),
+    ]);
+  });
+
+  it("writes no waiting row when the downgrade is refused", async () => {
+    mocks.beforeUserUpdate = () => {
+      mocks.users[0].subscriptionId = "sub_new";
+    };
+    try {
+      await end();
+    } finally {
+      mocks.beforeUserUpdate = null;
+    }
+    expect(mocks.ledger.size).toBe(0);
+  });
+
+  it("still sends when the webhook retries in the same job fail, and the job says it failed", async () => {
+    await endRefused();
+    mocks.webhookRetries.mockRejectedValue(new Error("webhook queue unreadable"));
+    later(61);
+    expect((await runJob()).status).toBe("failed");
+    expect(row().status).toBe("SENT");
+  });
+});
+
+describe("the iOS shell guard on the Stripe webhook", () => {
+  it("refuses a request marked as the iOS app before reading it", async () => {
+    vi.mocked(stripe.webhooks.constructEvent).mockClear();
+    const res = await POST(
+      new NextRequest("http://localhost/api/webhooks/stripe", {
+        method: "POST",
+        body: "{}",
+        headers: { "stripe-signature": "sig", "x-capacitor-platform": "ios" },
+      }),
+    );
+    expect(res.status).toBe(403);
+    expect(stripe.webhooks.constructEvent).not.toHaveBeenCalled();
   });
 });
