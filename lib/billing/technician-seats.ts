@@ -19,10 +19,14 @@
  *
  * Founder ruling (30/11/2026, lib/billing/trial-full-plan.ts): a business on a
  * current trial has UNLIMITED technician seats until the trial ends, whatever
- * it has bought. A technician taken beyond the seats bought still stamps the
- * marker, so the business locks once the trial ends until seats are bought.
- * The free window is therefore the longer of the 15 days from signup and the
- * trial itself (a 60-day Founding Trial keeps its technicians to day 60).
+ * it has bought. A business with no seat row that takes a technician gets the
+ * marker, so it locks once the trial ends until seats are bought. The free
+ * window is therefore the longer of the 15 days from signup and the trial
+ * itself (a 60-day Founding Trial keeps its technicians to day 60).
+ *
+ * Known limit (founder ruling 04/12/2026, "Yes, fix it next"; RA-8895): a
+ * business holding a bought seat row gets no marker for technicians added
+ * beyond it during the trial, and is not locked when the trial ends.
  */
 
 import { Prisma, type PrismaClient } from "@prisma/client";
