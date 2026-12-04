@@ -802,14 +802,17 @@ test("semantic workflow inspection covers the current workflow population", () =
     .filter((name) => /\.ya?ml$/i.test(name));
   // A deliberate review tripwire: adding a workflow must force someone to
   // re-confirm the inspection below still holds over the new population.
-  // Reviewed 2026-12-04 at 34 -> 35: purge-edge-cache.yml. Runs on workflow_run
-  // of "Build production image" (push to main, success) and workflow_dispatch,
-  // never on a pull request; contents: read; environment production for one
-  // secret (CLOUDFLARE_API_TOKEN) and one variable (CLOUDFLARE_ZONE_ID), passed
-  // only to the purge step. Checkout (sparse, persist-credentials false, this
-  // workflow's own revision) and setup-node SHA-pinned; no install, no migrate,
-  // no deploy. It waits for /api/health to report the build, then purges the
-  // Cloudflare zone. findReleaseBootstrapViolations returned 0 over all 35.
+  // Reviewed 2026-12-04 at 34 -> 35: ready-guard.yml (RA-8888). Runs on
+  // pull_request (ready_for_review, synchronize, reopened) for same-repo,
+  // non-draft PRs only; contents/checks/statuses: read and pull-requests: write,
+  // no secrets beyond the job token, no environment, no install, no migrate, no
+  // deploy. Checkout of the default branch (SHA-pinned, persist-credentials
+  // false) and setup-node SHA-pinned; runs scripts/ci/ready-guard.mjs, which
+  // reads the head's checks, receipt and review threads and may convert the PR
+  // to draft and write one comment. findReleaseBootstrapViolations returned 0
+  // over all 35, and flagged a planted `actions/checkout@v4` in this file.
+  // (purge-edge-cache.yml was added and then removed again by #2777, so main
+  // stood at 34 before this.)
   // Prior review 2026-12-02 at 33 -> 34: dependency-audit-main.yml (RA-8830). Runs on a
   // daily schedule and workflow_dispatch only, never on a pull request; contents:
   // read and issues: write, no secrets beyond the job token, no environment, no

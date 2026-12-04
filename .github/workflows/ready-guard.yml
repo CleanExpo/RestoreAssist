@@ -1,0 +1,76 @@
+name: Ready guard
+
+# RA-8888. A pull request may stay ready for review only while its exact head
+# commit has every check run green (success, skipped or neutral), the commit
+# status nexus/release-receipt is success, and no review thread is unresolved.
+# #2745 was marked ready three times with five open threads, no receipt and a
+# failing check; #2713 four times with no receipt. main requires only the
+# receipt, so nothing stopped either.
+#
+# When a ready PR falls short, this job converts it back to draft and keeps ONE
+# PR comment (found by a hidden marker, updated in place) listing what is
+# missing. When it is ready and green, it does nothing. The job turns red only
+# when it could not convert the PR (or could not read it): a red check left on
+# a drafted head would block re-readying it with tools that refuse while any
+# check is red, and only a ready_for_review event re-runs this guard.
+#
+# Pending is not green, but the job waits (up to SETTLE_MINUTES) while the only
+# shortfalls are checks or a receipt still running: nexus-release-receipt.yml
+# also runs on ready_for_review and marks the receipt pending, so judging at
+# once would draft every PR the moment it is readied.
+#
+# The script comes from the default branch, not from the PR, so a PR cannot
+# change the rules it is judged by in the guard script. (A same-repo PR can
+# still edit this workflow file; its author already has push access, so that
+# grants nothing new.) Until scripts/ci/ready-guard.mjs is on main, the job is
+# a no-op. Fork PRs are skipped: their token is read-only. Never
+# pull_request_target: nothing here needs a secret.
+
+on:
+  pull_request:
+    types: [ready_for_review, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: read
+  statuses: read
+
+concurrency:
+  group: ready-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ready-guard:
+    # This name is what the guard leaves out when it judges the head's checks
+    # (GUARD_CHECK_NAME in scripts/ci/lib/ready-guard.mjs; the test pins both).
+    name: Ready guard
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Is the guard on the default branch yet?
+        id: present
+        run: |
+          if [ -f scripts/ci/ready-guard.mjs ]; then echo "found=yes" >> "$GITHUB_OUTPUT";
+          else echo "::notice::scripts/ci/ready-guard.mjs is not on the default branch yet; nothing judged."; echo "found=no" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.present.outputs.found == 'yes'
+        with:
+          node-version-file: .nvmrc
+
+      - name: Judge the head commit
+        if: steps.present.outputs.found == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SETTLE_MINUTES: "50"
+          POLL_SECONDS: "60"
+        run: node scripts/ci/ready-guard.mjs

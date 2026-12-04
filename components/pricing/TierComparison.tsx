@@ -91,6 +91,17 @@ const CHEAPEST_ADDON_PRICE =
     ? `$${CHEAPEST_ADDON_AMOUNT}`
     : `$${CHEAPEST_ADDON_AMOUNT.toFixed(2)}`;
 const ADDON_INTERVAL = RECURRING_ADDON_LIST[0]?.interval ?? paid.interval;
+// Packs in the registry that cannot be bought yet. Counted from the same
+// registry so the plan note and the cost disclosure (which lists every pack)
+// can never disagree without saying why (RA-8889).
+const UNAVAILABLE_ADDON_COUNT =
+  Object.values(RECURRING_ADDONS).length - RECURRING_ADDON_LIST.length;
+const UNAVAILABLE_ADDON_CLAUSE =
+  UNAVAILABLE_ADDON_COUNT > 0
+    ? `, which also lists ${UNAVAILABLE_ADDON_COUNT} more that ${
+        UNAVAILABLE_ADDON_COUNT === 1 ? "is" : "are"
+      } not available yet`
+    : "";
 
 type Cell = {
   /** Whether the plan grants this capability at all. */
@@ -234,7 +245,7 @@ const GROUPS: readonly ComparisonGroup[] = [
           included: true,
           label: "Available to switch on, priced separately",
         },
-        note: `Integrations are not bundled into the ${paidPrice}. They are ${RECURRING_ADDON_LIST.length} optional recurring add-ons from ${CHEAPEST_ADDON_PRICE} per ${ADDON_INTERVAL} each, itemised in full in the cost disclosure below.`,
+        note: `Integrations are not bundled into the ${paidPrice}. They are ${RECURRING_ADDON_LIST.length} optional recurring add-ons you can switch on today, from ${CHEAPEST_ADDON_PRICE} per ${ADDON_INTERVAL} each, itemised in full in the cost disclosure below${UNAVAILABLE_ADDON_CLAUSE}.`,
       },
       // The "Premium API integrations" row was removed, not reworded. Report
       // generation runs on the customer's own Anthropic or OpenAI key on EVERY
