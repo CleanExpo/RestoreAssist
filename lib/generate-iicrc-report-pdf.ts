@@ -192,38 +192,35 @@ const ROW_H = LINE + 4;
 const ROW_MAX_LINES = 1 + Math.floor((A4_H - 56 - 56 - ROW_H) / CELL_LINE);
 
 /**
- * Break a cell's text into lines no wider than maxW, between words where it can
- * and inside a word that is wider than the column by itself. Nothing is cut off.
+ * Break a cell's text into lines no wider than maxW. Each line is a slice of the
+ * text as given: it ends on a space, which the line break stands for, or inside
+ * a word that is wider than the column by itself. No other character is removed.
  * Widths are summed a character at a time: widthOfTextAtSize on a whole string
  * applies kerning, drawText does not, so it reads narrower than what is drawn.
  */
 function wrapCell(text: string, maxW: number, font: any): string[] {
-  const width = (s: string) =>
-    Array.from(s).reduce(
-      (sum, ch) => sum + font.widthOfTextAtSize(ch, CELL_SIZE),
-      0,
-    );
-  if (width(text) <= maxW) return [text];
-
   const lines: string[] = [];
-  let line = "";
-  for (const word of text.split(" ").filter(Boolean)) {
-    const joined = line ? `${line} ${word}` : word;
-    if (width(joined) <= maxW) {
-      line = joined;
-      continue;
+  let start = 0;
+  do {
+    let end = start;
+    let width = 0;
+    let word = false;
+    /** The last space on this line that has a word before it. */
+    let space = -1;
+    while (end < text.length) {
+      const ch = text[end];
+      width += font.widthOfTextAtSize(ch, CELL_SIZE);
+      // A line always takes one character, so a very narrow column still ends.
+      if (width > maxW && end > start) break;
+      if (ch !== " ") word = true;
+      else if (word) space = end;
+      end++;
     }
-    if (line) lines.push(line);
-    line = "";
-    for (const ch of word) {
-      if (line && width(line + ch) > maxW) {
-        lines.push(line);
-        line = "";
-      }
-      line += ch;
-    }
-  }
-  if (line) lines.push(line);
+    const full = end < text.length;
+    const cut = full && text[end] !== " " && space >= 0 ? space : end;
+    lines.push(text.slice(start, cut));
+    start = full && text[cut] === " " ? cut + 1 : cut;
+  } while (start < text.length);
   return lines;
 }
 

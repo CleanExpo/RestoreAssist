@@ -179,6 +179,24 @@ function expectNoStackedLines(cells: Cell[]) {
   }
 }
 
+/**
+ * True when the drawn lines add up to the recorded value: a line break may
+ * stand for one space, and no other character may be missing or changed.
+ */
+function addsUpTo(lines: string[], recorded: string): boolean {
+  let ends = new Set([0]);
+  for (const line of lines) {
+    const next = new Set<number>();
+    for (const at of ends) {
+      if (recorded.startsWith(line, at)) next.add(at + line.length);
+      if (at > 0 && recorded[at] === " " && recorded.startsWith(line, at + 1))
+        next.add(at + 1 + line.length);
+    }
+    ends = next;
+  }
+  return ends.has(recorded.length);
+}
+
 /** The lines drawn for the row whose every word carries `tag`. */
 const tagged = (cells: Cell[], tag: string) =>
   cells.filter((c) => c.text.includes(tag));
@@ -280,6 +298,27 @@ describe("RA-8874: report PDF table text stays inside its column", () => {
     expect(columnText(cells, "9", 2)).toContain(
       squash("Starting guide only, not a standard"),
     );
+  });
+
+  it("keeps every recorded space when a value wraps", async () => {
+    for (const recorded of [
+      // Two spaces inside a run that is itself wider than the column.
+      "LONGLOCATIONPREFIXAB  CD",
+      "Rear  wall   behind the    pantry, left of the  sliding door to the deck",
+      `Bay${" ".repeat(90)}end`,
+    ]) {
+      const { cells } = await readPdf({
+        moistureReadings: [reading(recorded)],
+      });
+      expectInsideColumns(cells);
+      expectNoStackedLines(cells);
+      const [heading, ...lines] = cells
+        .filter((c) => c.section === "4" && c.column === 0)
+        .map((c) => c.text);
+      expect(heading).toBe("Location / Room");
+      expect(lines.length, recorded).toBeGreaterThan(1);
+      expect(addsUpTo(lines, recorded), JSON.stringify(lines)).toBe(true);
+    }
   });
 
   it("breaks a single unbroken word that is wider than its column", async () => {
