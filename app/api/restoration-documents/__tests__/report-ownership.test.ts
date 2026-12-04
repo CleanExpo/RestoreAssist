@@ -133,6 +133,15 @@ describe("POST /api/restoration-documents - report ownership (RA-8887)", () => {
     });
   });
 
+  it.each([0, 1, false, ["rep_a"], { id: "rep_a" }])(
+    "400s and stores nothing for a malformed reportId (%j)",
+    async (reportId) => {
+      const res = await post({ ...newDoc, reportId });
+      expect(res.status).toBe(400);
+      expect(store.documents).toHaveLength(1);
+    },
+  );
+
   it("stores a document with no report", async () => {
     const res = await post(newDoc);
     expect(res.status).toBe(200);
@@ -153,6 +162,17 @@ describe("PUT /api/restoration-documents/[id] - report ownership (RA-8887)", () 
     expect(res.status).toBe(200);
     expect(store.documents[0].reportId).toBe("rep_a");
   });
+
+  it.each([0, true, ["rep_a"]])(
+    "400s and changes nothing for a malformed reportId (%j)",
+    async (reportId) => {
+      store.documents[0].reportId = "rep_a";
+      const res = await put({ reportId, title: "Renamed" });
+      expect(res.status).toBe(400);
+      expect(store.documents[0].reportId).toBe("rep_a");
+      expect(store.documents[0].title).toBeUndefined();
+    },
+  );
 
   it("an empty reportId still clears the link", async () => {
     store.documents[0].reportId = "rep_a";

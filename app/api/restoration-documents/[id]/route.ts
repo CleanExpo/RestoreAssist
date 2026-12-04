@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord } from "@/lib/auth/assert-tenancy";
+import { readOptionalBodyId } from "@/lib/auth/body-id";
 
 /** GET: Fetch one restoration document */
 export async function GET(
@@ -73,7 +74,19 @@ export async function PUT(
 
     // RA-8887 (same kind as RA-8886): a new reportId comes from the body and
     // is stored on a real foreign key. Clearing it (empty value) stays allowed.
-    if (reportId && !(await canLinkRecord(session, "report", reportId))) {
+    const reportRef = readOptionalBodyId(reportId, "reportId");
+    if (!reportRef.ok) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: reportRef.message,
+        status: 400,
+      });
+    }
+    const linkedReportId = reportRef.id;
+    if (
+      linkedReportId &&
+      !(await canLinkRecord(session, "report", linkedReportId))
+    ) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Report not found",
@@ -90,7 +103,7 @@ export async function PUT(
     if (documentNumber !== undefined)
       updateData.documentNumber = String(documentNumber);
     if (title !== undefined) updateData.title = title || null;
-    if (reportId !== undefined) updateData.reportId = reportId || null;
+    if (linkedReportId !== undefined) updateData.reportId = linkedReportId;
     if (data !== undefined) updateData.data = data as object;
 
     const doc = await prisma.restorationDocument.update({

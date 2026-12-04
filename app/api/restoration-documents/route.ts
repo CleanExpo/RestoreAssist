@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord } from "@/lib/auth/assert-tenancy";
+import { readOptionalBodyId } from "@/lib/auth/body-id";
 
 const _DOC_TYPE_INVOICE = "RESTORATION_INVOICE";
 
@@ -91,7 +92,19 @@ export async function POST(request: NextRequest) {
       // RA-8887 (same kind as RA-8886): reportId comes from the body and is
       // stored on a real foreign key. The caller must be able to link to that
       // report before anything is written.
-      if (reportId && !(await canLinkRecord(session, "report", reportId))) {
+      const reportRef = readOptionalBodyId(reportId, "reportId");
+      if (!reportRef.ok) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: reportRef.message,
+          status: 400,
+        });
+      }
+      const linkedReportId = reportRef.id;
+      if (
+        linkedReportId &&
+        !(await canLinkRecord(session, "report", linkedReportId))
+      ) {
         return apiError(request, {
           code: "NOT_FOUND",
           message: "Report not found",
@@ -102,7 +115,7 @@ export async function POST(request: NextRequest) {
       const doc = await prisma.restorationDocument.create({
         data: {
           userId,
-          reportId: reportId || null,
+          reportId: linkedReportId ?? null,
           documentType: documentType,
           documentNumber: String(documentNumber),
           title: title || null,

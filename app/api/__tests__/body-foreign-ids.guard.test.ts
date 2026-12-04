@@ -30,6 +30,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import ts from "typescript";
 
 const repoRoot = resolve(__dirname, "..", "..", "..");
 const apiRoot = join(repoRoot, "app", "api");
@@ -43,11 +44,49 @@ interface Allowlist {
   entries: Entry[];
 }
 
-/** Drops comments, so a `body.xId` mentioned in prose is not a read. */
+/**
+ * Drops comments, so a `body.xId` mentioned in prose is not a read.
+ *
+ * Uses the TypeScript parser, not a regex: a regex cannot tell `//` inside a
+ * string ("a // b") from a real comment, and dropped the rest of that line,
+ * hiding any body id read after it. Every comment is leading trivia of some
+ * token, so collecting each token's leading comment ranges finds them all,
+ * while strings, template literals and regex literals stay untouched.
+ */
 export function stripComments(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+  const file = ts.createSourceFile(
+    "route.ts",
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const ranges = new Map<number, number>();
+  const visit = (node: ts.Node): void => {
+    if (
+      node.kind >= ts.SyntaxKind.FirstJSDocNode &&
+      node.kind <= ts.SyntaxKind.LastJSDocNode
+    ) {
+      return;
+    }
+    const children = node.getChildren(file);
+    if (children.length === 0) {
+      for (const range of ts.getLeadingCommentRanges(source, node.pos) ?? []) {
+        ranges.set(range.pos, range.end);
+      }
+      return;
+    }
+    children.forEach(visit);
+  };
+  visit(file);
+  let out = "";
+  let at = 0;
+  for (const [pos, end] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    if (pos < at) continue;
+    out += `${source.slice(at, pos)} `;
+    at = end;
+  }
+  return out + source.slice(at);
 }
 
 export function findBodyIds(source: string): string[] {
@@ -213,6 +252,18 @@ describe("body-supplied foreign ids (RA-8886 / RA-8887 design guard)", () => {
     };
     const result = evaluate(routeFiles, readReal, stale);
     expect(result.violations.some((v) => v.startsWith("stale allow-list entry"))).toBe(true);
+  });
+
+  it("a string containing // or /* does not hide a later read", () => {
+    expect(
+      findBodyIds('const s = "a // b"; const id = body.clientId;'),
+    ).toEqual(["clientId"]);
+    expect(
+      findBodyIds("const u = 'x/*'; const id = body.reportId; const v = '*/';"),
+    ).toEqual(["reportId"]);
+    expect(
+      findBodyIds("const t = `see // ${body.inspectionId}`;"),
+    ).toEqual(["inspectionId"]);
   });
 
   it("an id mentioned only in a comment is not a read", () => {

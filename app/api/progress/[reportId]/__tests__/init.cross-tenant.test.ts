@@ -160,6 +160,15 @@ describe("POST /api/progress/[reportId]/init — inspection ownership (RA-8887)"
     });
   });
 
+  it.each([0, 1, false, ["insp_a"], { id: "insp_a" }])(
+    "400s and stores nothing for a malformed inspectionId (%j)",
+    async (inspectionId) => {
+      const res = await post("rep_a", { inspectionId });
+      expect(res.status).toBe(400);
+      expect(store.claimProgress).toHaveLength(0);
+    },
+  );
+
   it("still starts progress when no inspection is named", async () => {
     const res = await post("rep_a", {});
     expect(res.status).toBe(201);

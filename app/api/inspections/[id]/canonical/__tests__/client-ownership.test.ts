@@ -204,6 +204,20 @@ describe("PATCH /api/inspections/[id]/canonical — client ownership (RA-8886)",
     expect(store.inspection.claimNumber).toBeNull();
   });
 
+  it.each([
+    { clientId: 0 },
+    { clientId: ["client_a"] },
+    { reportId: 0 },
+    { reportId: { id: "rep_a" } },
+  ])("400s and saves nothing for a malformed id (%j)", async (body) => {
+    store.inspection.clientId = "client_a";
+    const res = await PATCH(patch({ ...body, claimNumber: "CLM-9" }), ctx);
+    expect(res.status).toBe(400);
+    expect(store.inspection.clientId).toBe("client_a");
+    expect(store.inspection.reportId).toBeNull();
+    expect(store.inspection.claimNumber).toBeNull();
+  });
+
   it("an empty clientId clears the client", async () => {
     store.inspection.clientId = "client_a";
     const res = await PATCH(patch({ clientId: "" }), ctx);

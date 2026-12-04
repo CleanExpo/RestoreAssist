@@ -104,6 +104,15 @@ describe("POST /api/forms/interview/start - report ownership (RA-8887)", () => {
     expect(store.sessions[0]).toMatchObject({ reportId: "rep_a" });
   });
 
+  it.each([0, 1, false, ["rep_a"], { id: "rep_a" }])(
+    "400s and stores no session for a malformed reportId (%j)",
+    async (reportId) => {
+      const res = await start({ formTemplateId: "tmpl_own", reportId });
+      expect(res.status).toBe(400);
+      expect(store.sessions).toHaveLength(0);
+    },
+  );
+
   it("starts a session with no report", async () => {
     const res = await start({ formTemplateId: "tmpl_own" });
     expect(res.status).toBe(200);

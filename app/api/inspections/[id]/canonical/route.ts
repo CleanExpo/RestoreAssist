@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
+import { readOptionalBodyId } from "@/lib/auth/body-id";
 import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
 import {
   linkInspectionToReport,
@@ -45,10 +46,25 @@ export async function PATCH(
     // once inside one transaction. A client the caller does not own, or an
     // invalid insurer template, must leave nothing saved, the report link
     // included.
-    const reportId =
-      typeof body.reportId === "string" ? body.reportId.trim() : "";
-    const requestedClientId =
-      typeof body.clientId === "string" ? body.clientId.trim() : undefined;
+    // A malformed id (a number, boolean or object) is refused, never read
+    // as "no link". null or "" clears the client; an absent field leaves it.
+    const reportRef = readOptionalBodyId(body.reportId, "reportId");
+    const clientRef = readOptionalBodyId(body.clientId, "clientId");
+    for (const ref of [reportRef, clientRef]) {
+      if (!ref.ok) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: ref.message,
+          status: 400,
+        });
+      }
+    }
+    const reportId = (reportRef.ok && reportRef.id) || "";
+    const requestedClientId = !clientRef.ok
+      ? undefined
+      : clientRef.id === null
+        ? ""
+        : clientRef.id;
 
     const data: Record<string, unknown> = {};
 
