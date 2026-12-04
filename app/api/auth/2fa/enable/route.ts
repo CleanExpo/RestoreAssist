@@ -1,11 +1,15 @@
 /**
  * RA-1260 — POST /api/auth/2fa/enable
  *
- * Verifies a 6-digit TOTP code against the secret stored by /setup.
- * If it matches, flips `twoFactorEnabled` to true and stamps
- * `twoFactorEnabledAt`. The user's next login will prompt for a code.
+ * Opens the sealed `pending` value made by /setup and verifies a 6-digit TOTP
+ * code against the key inside it. If it matches, stores that key, flips
+ * `twoFactorEnabled` to true and stamps `twoFactorEnabledAt`. The user's next
+ * login will prompt for a code.
  *
- * Body: { code: string }
+ * RA-8776 — the only writer of `twoFactorSecret` (bar /disable, which clears
+ * it), and it only ever writes to an account whose 2FA is off.
+ *
+ * Body: { code: string, pending: string }
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -14,12 +18,14 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { validateCsrf } from "@/lib/csrf";
 import { applyRateLimit } from "@/lib/rate-limiter";
-import { readTotpSecret } from "@/lib/auth/totp-secret";
+import { encryptTotpSecret } from "@/lib/auth/totp-secret";
 import {
   verifyToken,
   generateRecoveryCodes,
   serializeRecoveryCodes,
 } from "@/lib/auth/two-factor";
+import { openPendingSecret } from "@/lib/auth/two-factor-pending";
+import { logTwoFactorEvent } from "@/lib/auth/two-factor-proof";
 import { apiError } from "@/lib/api-errors";
 
 export async function POST(req: NextRequest) {
@@ -48,7 +54,7 @@ export async function POST(req: NextRequest) {
   });
   if (rateLimited) return rateLimited;
 
-  let body: { code?: string };
+  let body: { code?: unknown; pending?: unknown } | null;
   try {
     body = await req.json();
   } catch {
@@ -59,7 +65,7 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  const code = typeof body.code === "string" ? body.code.trim() : "";
+  const code = typeof body?.code === "string" ? body.code.trim() : "";
   if (!/^\d{6}$/.test(code)) {
     return apiError(req, {
       code: "VALIDATION",
@@ -68,26 +74,55 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  const user = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: { twoFactorSecret: true, twoFactorEnabled: true } as any,
-  });
-  if (!user || !(user as any).twoFactorSecret) {
+  const userId = session.user.id;
+  const refuse = async (reason: string, message: string, status: 400 | 409) => {
+    await logTwoFactorEvent(req, userId, "TWO_FACTOR_REFUSED", {
+      action: "enable",
+      reason,
+    });
     return apiError(req, {
-      code: "VALIDATION",
-      message: "Run setup first to generate a secret",
-      status: 400,
+      code: status === 409 ? "CONFLICT" : "VALIDATION",
+      message,
+      status,
+    });
+  };
+  const refuseAlreadyOn = () =>
+    refuse(
+      "already_on",
+      "Two-factor authentication is already on. To change device, turn it off first.",
+      409,
+    );
+
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { twoFactorEnabled: true },
+  });
+  if (!user) {
+    return apiError(req, {
+      code: "NOT_FOUND",
+      message: "User not found",
+      status: 404,
     });
   }
+  if (user.twoFactorEnabled) return refuseAlreadyOn();
 
-  const ok = verifyToken(readTotpSecret((user as any).twoFactorSecret), code);
-  if (!ok) {
-    return apiError(req, {
-      code: "VALIDATION",
-      message:
-        "Code didn't match. Make sure your device clock is accurate and try the next code.",
-      status: 400,
-    });
+  const opened = openPendingSecret(userId, body?.pending);
+  if (!opened.ok) {
+    return refuse(
+      opened.reason,
+      opened.reason === "pending_expired"
+        ? "This set up has expired. Start set up again and scan the new QR code."
+        : "Run set up first, then enter the code from your authenticator app.",
+      400,
+    );
+  }
+
+  if (!verifyToken(opened.secretBase32, code)) {
+    return refuse(
+      "code_wrong",
+      "Code didn't match. Make sure your device clock is accurate and try the next code.",
+      400,
+    );
   }
 
   // RA-1588 — mint recovery codes at enrolment so losing the authenticator
@@ -96,20 +131,30 @@ export async function POST(req: NextRequest) {
   // single-use and spliced out on consumption.
   const { plain: recoveryCodes, hashed } = await generateRecoveryCodes();
 
-  await prisma.user.update({
-    where: { id: session.user.id },
+  // Conditional on "off": of two requests at once, only one can win.
+  const enabled = await prisma.user.updateMany({
+    where: { id: userId, twoFactorEnabled: false },
     data: {
       twoFactorEnabled: true,
+      twoFactorSecret: encryptTotpSecret(opened.secretBase32),
       twoFactorEnabledAt: new Date(),
       twoFactorRecoveryCodes: serializeRecoveryCodes(hashed),
-    } as any,
+    },
+  });
+  if (enabled.count !== 1) return refuseAlreadyOn();
+
+  await logTwoFactorEvent(req, userId, "TWO_FACTOR_ENABLED", {
+    action: "enable",
   });
 
-  return NextResponse.json({
-    success: true,
-    message: "Two-factor authentication enabled.",
-    recoveryCodes,
-    recoveryCodesWarning:
-      "Save these recovery codes somewhere safe. Each is single-use and can log you in if you lose your authenticator device. They will not be shown again.",
-  });
+  return NextResponse.json(
+    {
+      success: true,
+      message: "Two-factor authentication enabled.",
+      recoveryCodes,
+      recoveryCodesWarning:
+        "Save these recovery codes somewhere safe. Each is single-use and can log you in if you lose your authenticator device. They will not be shown again.",
+    },
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }

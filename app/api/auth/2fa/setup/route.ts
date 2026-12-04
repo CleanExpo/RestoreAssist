@@ -2,12 +2,12 @@
  * RA-1260 — POST /api/auth/2fa/setup
  *
  * Generates a fresh TOTP secret for the current user and returns the
- * otpauth:// URL + a QR-code data URI. Does NOT enable 2FA — the user
- * must then POST to /enable with a valid 6-digit code proving they can
- * read the secret from their authenticator app.
+ * otpauth:// URL, a QR-code data URI and a sealed `pending` value. Does NOT
+ * enable 2FA — the user must then POST `pending` and a valid 6-digit code to
+ * /enable, proving they can read the secret from their authenticator app.
  *
- * Calling this while 2FA is already enabled rotates the secret and
- * forces the user to re-verify before it takes effect.
+ * RA-8776 — this route writes nothing to the account, and refuses when 2FA is
+ * already on. To move to a new device, turn 2FA off first (which needs proof).
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -16,9 +16,11 @@ import QRCode from "qrcode";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { validateCsrf } from "@/lib/csrf";
+import { applyRateLimit } from "@/lib/rate-limiter";
 import { generateSecret } from "@/lib/auth/two-factor";
-import { encryptTotpSecret } from "@/lib/auth/totp-secret";
-import { apiError } from "@/lib/api-errors";
+import { sealPendingSecret } from "@/lib/auth/two-factor-pending";
+import { logTwoFactorEvent } from "@/lib/auth/two-factor-proof";
+import { apiError, fromException } from "@/lib/api-errors";
 
 export async function POST(req: NextRequest) {
   const csrfError = validateCsrf(req);
@@ -33,6 +35,15 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  const rateLimited = await applyRateLimit(req, {
+    maxRequests: 10,
+    windowMs: 15 * 60 * 1000,
+    prefix: "2fa-setup",
+    key: session.user.id,
+    failClosedOnUpstashError: true, // RA-6940 — fail closed on limiter-store outage
+  });
+  if (rateLimited) return rateLimited;
+
   const user = await prisma.user.findUnique({
     where: { id: session.user.id },
     select: { id: true, email: true, twoFactorEnabled: true },
@@ -44,24 +55,36 @@ export async function POST(req: NextRequest) {
       status: 404,
     });
   }
+  if (user.twoFactorEnabled) {
+    await logTwoFactorEvent(req, user.id, "TWO_FACTOR_REFUSED", {
+      action: "setup",
+      reason: "already_on",
+    });
+    return apiError(req, {
+      code: "CONFLICT",
+      message:
+        "Two-factor authentication is already on. To change device, turn it off first.",
+      status: 409,
+    });
+  }
 
-  const { secretBase32, otpauthUrl } = generateSecret(user.email);
+  try {
+    const { secretBase32, otpauthUrl } = generateSecret(user.email);
+    const pending = sealPendingSecret(user.id, secretBase32);
+    const qrDataUrl = await QRCode.toDataURL(otpauthUrl, { width: 256 });
 
-  // Stash the pending secret. twoFactorEnabled stays as-is until /enable
-  // verifies the first code. If the user abandons setup, this secret
-  // simply hangs around until they start over — next /setup overwrites it.
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { twoFactorSecret: encryptTotpSecret(secretBase32) } as any,
-  });
-
-  const qrDataUrl = await QRCode.toDataURL(otpauthUrl, { width: 256 });
-
-  return NextResponse.json({
-    otpauthUrl,
-    qrDataUrl,
-    // Surface the raw secret once so the user can type it into an app
-    // that doesn't scan QR codes. Never returned on subsequent reads.
-    manualEntryKey: secretBase32,
-  });
+    return NextResponse.json(
+      {
+        otpauthUrl,
+        qrDataUrl,
+        // Surface the raw secret once so the user can type it into an app
+        // that doesn't scan QR codes. Never returned on subsequent reads.
+        manualEntryKey: secretBase32,
+        pending,
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
+  } catch (err) {
+    return fromException(req, err, { stage: "2fa-setup" });
+  }
 }

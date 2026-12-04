@@ -27,7 +27,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: {
       findUnique: (...args: unknown[]) => userFindUnique(...args),
-      update: (...args: unknown[]) => userUpdate(...args),
+      updateMany: (...args: unknown[]) => userUpdate(...args),
     },
   },
 }));
@@ -54,8 +54,14 @@ beforeEach(() => {
 
   getServerSession.mockResolvedValue({ user: { id: "u1" } });
   applyRateLimit.mockResolvedValue(null); // not rate-limited
-  userUpdate.mockResolvedValue({});
+  userUpdate.mockResolvedValue({ count: 1 });
 });
+
+const stored = {
+  password: passwordHash,
+  twoFactorSecret: "stored-value",
+  twoFactorRecoveryCodes: "[]",
+};
 
 describe("POST /api/auth/2fa/disable", () => {
   it("401 when there is no session", async () => {
@@ -67,7 +73,7 @@ describe("POST /api/auth/2fa/disable", () => {
   });
 
   it("rate-limits per user (session.user.id), not per IP", async () => {
-    userFindUnique.mockResolvedValue({ password: passwordHash });
+    userFindUnique.mockResolvedValue(stored);
 
     await POST(makeRequest({ currentPassword: PASSWORD }));
 
@@ -83,7 +89,7 @@ describe("POST /api/auth/2fa/disable", () => {
     expect(userFindUnique).not.toHaveBeenCalled();
   });
 
-  it("400 when the account has no password on file (OAuth-only user)", async () => {
+  it("400 when the account has no password on file and only a password is sent", async () => {
     userFindUnique.mockResolvedValue({ password: null });
 
     const res = await POST(makeRequest({ currentPassword: PASSWORD }));
@@ -93,7 +99,7 @@ describe("POST /api/auth/2fa/disable", () => {
   });
 
   it("400 on a wrong password (real bcrypt.compare rejects it)", async () => {
-    userFindUnique.mockResolvedValue({ password: passwordHash });
+    userFindUnique.mockResolvedValue(stored);
 
     const res = await POST(
       makeRequest({ currentPassword: "totally-wrong-password" }),
@@ -106,7 +112,7 @@ describe("POST /api/auth/2fa/disable", () => {
   });
 
   it("200 on the correct password: disables 2FA and clears the secret", async () => {
-    userFindUnique.mockResolvedValue({ password: passwordHash });
+    userFindUnique.mockResolvedValue(stored);
 
     const res = await POST(makeRequest({ currentPassword: PASSWORD }));
     const json = await res.json();
@@ -115,11 +121,12 @@ describe("POST /api/auth/2fa/disable", () => {
     expect(json.success).toBe(true);
 
     expect(userUpdate).toHaveBeenCalledWith({
-      where: { id: "u1" },
+      where: { id: "u1", ...stored },
       data: {
         twoFactorEnabled: false,
         twoFactorSecret: null,
         twoFactorEnabledAt: null,
+        twoFactorRecoveryCodes: null,
       },
     });
   });
