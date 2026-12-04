@@ -102,6 +102,10 @@ describe.skipIf(!process.env.DATABASE_URL)(
         where: {
           OR: [
             { jobName: SCHEDULER_ALERT_JOB },
+            // A recorded outside call or backup claim, of any date, replaces
+            // the run-based heartbeat these tests seed (D-032).
+            { jobName: { startsWith: "cron-external:" } },
+            { jobName: { startsWith: "cron-backup:" } },
             { startedAt: { gte: at(-24 * 60) } },
           ],
         },

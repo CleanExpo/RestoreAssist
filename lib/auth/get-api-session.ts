@@ -1,5 +1,6 @@
 import { getServerSession } from "next-auth";
 import { getToken } from "next-auth/jwt";
+import { sessionCookieName } from "@/lib/auth/session-cookie";
 import type { NextRequest } from "next/server";
 import { authOptions } from "@/lib/auth";
 
@@ -19,7 +20,7 @@ type ApiSession = {
  * `getServerSession(authOptions)` is the primary path (CLAUDE.md / RULES).
  * In Next.js 16 route handlers the cookie store can come back without a
  * usable `user.id` even when the request still carries
- * `next-auth.session-token`. Fall back to `getToken({ req })` so dashboard
+ * the session cookie. Fall back to the request's JWT (getToken) so dashboard
  * GETs do not 401 a logged-in operator.
  */
 export async function getApiSession(
@@ -32,6 +33,7 @@ export async function getApiSession(
   const token = await getToken({
     req,
     secret: process.env.NEXTAUTH_SECRET,
+    cookieName: sessionCookieName(),
   });
   if (!token?.sub) return session;
 

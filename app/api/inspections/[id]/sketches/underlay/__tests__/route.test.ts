@@ -45,7 +45,12 @@ vi.mock("@/lib/sketch/server-underlay-import", () => ({
   removeStoredUnderlay,
   fetchRemoteUnderlay,
 }));
-vi.mock("@/lib/sketch/underlay-import-flag", () => ({
+// RA-8845: keep the real UNDERLAY_URL_SAVE_BUILT so the coupling test below
+// reads the value production reads, not one this file chose.
+vi.mock("@/lib/sketch/underlay-import-flag", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/sketch/underlay-import-flag")
+  >()),
   isUnderlayUrlImportEnabled,
 }));
 vi.mock("@/lib/entitlements", () => ({ requireAddon }));
@@ -254,6 +259,22 @@ describe("POST floor-plan reference underlay", () => {
     expect(response.status).toBe(409);
     expect(requireAddon).not.toHaveBeenCalled();
     expect(fetchRemoteUnderlay).not.toHaveBeenCalled();
+    expect(storeUnderlay).not.toHaveBeenCalled();
+  });
+
+  // RA-8845 coupling: this route has no fetched-plan save path, so the flag
+  // module must say so. Flipping UNDERLAY_URL_SAVE_BUILT without building the
+  // save path, or building it without flipping the constant, turns this red.
+  it("refuses a fetched listing plan while UNDERLAY_URL_SAVE_BUILT is false (RA-8845)", async () => {
+    const { UNDERLAY_URL_SAVE_BUILT } = await import(
+      "@/lib/sketch/underlay-import-flag"
+    );
+    const response = await POST(urlRequest(), context);
+    const body = await response.json();
+
+    expect(response.status).toBe(409);
+    expect(body.error?.code).toBe("FEATURE_UNAVAILABLE");
+    expect(UNDERLAY_URL_SAVE_BUILT).toBe(false);
     expect(storeUnderlay).not.toHaveBeenCalled();
   });
 

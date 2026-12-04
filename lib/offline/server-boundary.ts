@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
+import { sessionCookieName } from "@/lib/auth/session-cookie";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { OFFLINE_OWNER_HEADER, parseOfflineOwner, sameOfflineOwner, type OfflineOwner } from "./ownership";
 
 /** Fresh database authority, without changing NextAuth's normal session policy. */
 export async function verifiedOfflineOwner(request: NextRequest): Promise<OfflineOwner | null> {
-  const token = await getToken({ req: request, secret: process.env.NEXTAUTH_SECRET });
+  const token = await getToken({ req: request, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
   const mintedAt = token?.mintedAt ?? token?.iat;
   const expiresAt = token?.customExp ?? token?.exp;
   if (!token?.sub || token.revoked || typeof mintedAt !== "number" || !Number.isFinite(mintedAt) ||

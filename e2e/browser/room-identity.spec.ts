@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createRequire } from "node:module";
+import { DEVELOPMENT_SESSION_COOKIE } from "../helpers/session-cookie";
 
 const base = "http://127.0.0.1:3101";
 
@@ -19,7 +20,7 @@ test("iPhone-sized NIR form keeps numbered and named rooms distinct", async ({ p
     },
   });
   await context.addCookies([
-    { name: "next-auth.session-token", value: cookie, url: base },
+    { name: DEVELOPMENT_SESSION_COOKIE, value: cookie, url: base },
   ]);
 
   let mutations = 0;
@@ -117,7 +118,7 @@ test("iPhone-sized NIR photo retains a failed upload and verifies the same-key r
       customExp: Math.floor(Date.now() / 1000) + 3600,
     },
   });
-  await context.addCookies([{ name: "next-auth.session-token", value: cookie, url: base }]);
+  await context.addCookies([{ name: DEVELOPMENT_SESSION_COOKIE, value: cookie, url: base }]);
   const keys: string[] = [];
   let postCount = 0;
   let readCount = 0;

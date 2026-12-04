@@ -8,10 +8,9 @@
  * from API responses or the local database (no email provider on this stack).
  *
  * Stack facts this spec is written around (read from the code, 19/09):
- *  - NODE_ENV=production over http://localhost: lib/auth.ts names the session cookie
- *    `__Secure-next-auth.session-token`, but proxy.ts calls getToken() without a
- *    cookie name, and next-auth derives it from NEXTAUTH_URL (http -> plain name).
- *    The owner context therefore carries BOTH names, holding the same test JWT.
+ *  - The server picks the session cookie name (`__Secure-` in a production build,
+ *    plain under next dev; lib/auth/session-cookie.ts, RA-8755). The owner context
+ *    stores the test JWT under the one name the server set.
  *  - Portal account tokens (ClientPortalAccount) drive the page, updates,
  *    authorities and evidence. The legacy HMAC routes (/api/portal/generate,
  *    /api/portal/[token]/pdf, insurer links) need PORTAL_SECRET on the server.
@@ -28,6 +27,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
+import { parseSessionCookie } from "../helpers/session-cookie";
 import { BASE_URL, localQuery, readState, recordedApi, step, walkthroughEmail, watch, type StepResult } from "./recorder";
 
 test.describe.configure({ mode: "serial" });
@@ -195,13 +195,13 @@ interface Owner {
 
 const OWNER_CAUSES: Causes = [
   "sign-in-as refused (ALLOW_TEST_HELPERS not true, or role mismatch for state.ownerEmail)",
-  "session cookie not read over http: NODE_ENV=production expects __Secure-next-auth.session-token",
+  "session cookie set but not accepted by /api/auth/session (name or Secure flag differs from the server's)",
   "state.ownerEmail missing, so owner actions ran as a seeded test ADMIN who does not own the job",
 ];
 
 async function openOwner(browser: Browser, email: string): Promise<Owner> {
   const { defaultBrowserType: _unused, ...desktop } = devices["Desktop Chrome"];
-  let ctx = await browser.newContext({ ...desktop, baseURL: BASE });
+  const ctx = await browser.newContext({ ...desktop, baseURL: BASE });
   // recordedApi, not c.request: a BrowserContext's request object raises no page events and
   // is not shadowed by watch(), so this sign-in ran before any guard existed. A local 307
   // could have forwarded the POST and its body to a non-local host, unguarded and unrecorded.
@@ -215,37 +215,32 @@ async function openOwner(browser: Browser, email: string): Promise<Owner> {
   }
   const body = await res.json().catch(() => ({}));
   const userId = String(body?.userId ?? "");
-  const jwt = /(?:__Secure-)?next-auth\.session-token=([^;]+)/.exec(res.headers()["set-cookie"] ?? "")?.[1];
+  const session = parseSessionCookie(res.headers()["set-cookie"]);
   let note = `sign-in-as ${res.status()}`;
-  if (!res.ok() || !jwt) {
+  if (!res.ok() || !session) {
     const page = await ctx.newPage();
     await watch(page);
     return { ctx, page, email, userId, ok: false, note: `${note}, no session cookie` };
   }
   const host = new URL(BASE).hostname;
-  // Local-http harness workaround: lib/auth.ts reads __Secure-…, proxy.ts getToken() reads the plain name over http.
-  const cookie = { value: jwt, domain: host, path: "/", httpOnly: true, sameSite: "Lax" as const };
-  await ctx.addCookies([{ name: "next-auth.session-token", ...cookie, secure: false }]).catch(() => undefined);
-  await ctx.addCookies([{ name: "__Secure-next-auth.session-token", ...cookie, secure: true }]).catch(() => undefined);
+  await ctx.addCookies([
+    {
+      name: session.name,
+      value: session.value,
+      domain: host,
+      path: "/",
+      httpOnly: true,
+      sameSite: "Lax",
+      secure: session.name.startsWith("__Secure-"),
+    },
+  ]);
 
   const sessionOk = async (c: BrowserContext) => {
     const s = await hit(c.request, "GET", "/api/auth/session");
     return s.status === 200 && (s.json?.user?.id === userId || s.json?.user?.email?.toLowerCase() === email.toLowerCase());
   };
-  let ok = await sessionOk(ctx);
-  if (!ok) {
-    // Fallback: send both cookie names as an explicit header on every owner request.
-    await ctx.close();
-    ctx = await browser.newContext({
-      ...desktop,
-      baseURL: BASE,
-      extraHTTPHeaders: { cookie: `__Secure-next-auth.session-token=${jwt}; next-auth.session-token=${jwt}` },
-    });
-    ok = await sessionOk(ctx);
-    note += ok ? ", session via explicit Cookie header" : ", /api/auth/session has no user";
-  } else {
-    note += ", session ok";
-  }
+  const ok = await sessionOk(ctx);
+  note += ok ? ", session ok" : ", /api/auth/session has no user";
   const page = await ctx.newPage();
   await watch(page);
   return { ctx, page, email, userId, ok, note };

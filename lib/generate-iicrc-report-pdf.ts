@@ -104,6 +104,22 @@ export interface IICRCReportData {
   detailedReport?: string | null;
   scopeOfWorksDocument?: string | null;
   totalCost?: number | null;
+  /**
+   * RA-8847: set only by lib/portal/client-report-view.ts. A client copy's
+   * moisture rows arrive with their reading text, goal and status already
+   * decided, so the link page and its PDF cannot differ. No office caller sets
+   * it, and the office document prints as before (RA-8855 owns any change).
+   */
+  clientCopy?: boolean;
+  /**
+   * RA-8847: the work and price of a client copy, already picked field by field
+   * by lib/portal/client-report-view.ts. A client copy sends this instead of
+   * the written scope of works document.
+   */
+  clientWork?: {
+    items: Array<{ description: string; quantity: number | null; unit: string | null }>;
+    totalCost: number | null;
+  };
   insurerClaimNumber?: string | null;
   moistureReadings?: any;
   psychrometricReadings?: any;
@@ -162,6 +178,51 @@ const DAMAGE_CLASSES: Record<string, string> = {
   "3": "Class 3 — Greatest Amount of Absorption (S500:2021 §10.4.3)",
   "4": "Class 4 — Specialty Drying Situations (S500:2021 §10.4.3)",
 };
+
+// ─── Table cells ──────────────────────────────────────────────────────────────
+
+const CELL_SIZE = 8;
+/** Clear space on each side of a cell's text, inside its column. */
+const CELL_INSET = 4;
+/** Distance between the lines of a wrapped cell. */
+const CELL_LINE = 10;
+/** The height of a one-line row. */
+const ROW_H = LINE + 4;
+/** The most lines one row can hold on an otherwise empty page. */
+const ROW_MAX_LINES = 1 + Math.floor((A4_H - 56 - 56 - ROW_H) / CELL_LINE);
+
+/**
+ * Break a cell's text into lines no wider than maxW. Each line is a slice of the
+ * text as given: it ends on a space, which the line break stands for, or inside
+ * a word that is wider than the column by itself. No other character is removed.
+ * Widths are summed a character at a time: widthOfTextAtSize on a whole string
+ * applies kerning, drawText does not, so it reads narrower than what is drawn.
+ */
+function wrapCell(text: string, maxW: number, font: any): string[] {
+  const lines: string[] = [];
+  let start = 0;
+  do {
+    let end = start;
+    let width = 0;
+    let word = false;
+    /** The last space on this line that has a word before it. */
+    let space = -1;
+    while (end < text.length) {
+      const ch = text[end];
+      width += font.widthOfTextAtSize(ch, CELL_SIZE);
+      // A line always takes one character, so a very narrow column still ends.
+      if (width > maxW && end > start) break;
+      if (ch !== " ") word = true;
+      else if (word) space = end;
+      end++;
+    }
+    const full = end < text.length;
+    const cut = full && text[end] !== " " && space >= 0 ? space : end;
+    lines.push(text.slice(start, cut));
+    start = full && text[cut] === " " ? cut + 1 : cut;
+  } while (start < text.length);
+  return lines;
+}
 
 // ─── PDF Helper Class ─────────────────────────────────────────────────────────
 
@@ -282,41 +343,51 @@ class PDFWriter {
     this.y -= LINE;
   }
 
+  /**
+   * Every table row. Text wraps inside its own column and the row grows to hold
+   * it; the last column runs to the right edge of the row's band. A row moves
+   * whole to the next page, and is split only if it is taller than a page.
+   */
   tableRow(cells: string[], widths: number[], isHeader = false, shade = false) {
-    this.ensureSpace(LINE + 4);
     const font = isHeader ? this.bold : this.regular;
     const color = isHeader ? C_WHITE : C_TEXT;
-    const rowH = LINE + 4;
-    if (isHeader) {
-      this.page.drawRectangle({
-        x: MARGIN,
-        y: this.y - 3,
-        width: COL_W,
-        height: rowH,
-        color: C_NAVY,
-      });
-    } else if (shade) {
-      this.page.drawRectangle({
-        x: MARGIN,
-        y: this.y - 3,
-        width: COL_W,
-        height: rowH,
-        color: C_LIGHT,
-      });
+    let left = MARGIN;
+    const columns = cells.map((cell, i) => {
+      const x = left + CELL_INSET;
+      const right = i === widths.length - 1 ? MARGIN + COL_W : left + widths[i];
+      left += widths[i];
+      const maxW = right - x - CELL_INSET;
+      return { x, lines: wrapCell(sanitise(cell ?? "—"), maxW, font) };
+    });
+    const total = Math.max(...columns.map((c) => c.lines.length));
+
+    for (let from = 0; from < total; from += ROW_MAX_LINES) {
+      const count = Math.min(total - from, ROW_MAX_LINES);
+      const below = (count - 1) * CELL_LINE;
+      const rowH = ROW_H + below;
+      this.ensureSpace(rowH);
+      if (isHeader || shade) {
+        this.page.drawRectangle({
+          x: MARGIN,
+          y: this.y - 3 - below,
+          width: COL_W,
+          height: rowH,
+          color: isHeader ? C_NAVY : C_LIGHT,
+        });
+      }
+      for (const { x, lines } of columns) {
+        lines.slice(from, from + count).forEach((line, k) => {
+          this.page.drawText(line, {
+            x,
+            y: this.y - k * CELL_LINE,
+            size: CELL_SIZE,
+            font,
+            color,
+          });
+        });
+      }
+      this.y -= rowH;
     }
-    let cx = MARGIN + 4;
-    for (let i = 0; i < cells.length; i++) {
-      const cellText = sanitise(cells[i] ?? "—");
-      this.page.drawText(cellText.slice(0, 40), {
-        x: cx,
-        y: this.y,
-        size: 8,
-        font,
-        color,
-      });
-      cx += widths[i];
-    }
-    this.y -= rowH;
   }
 }
 
@@ -679,7 +750,7 @@ export async function generateIICRCReportPDF(
     const mCols = [
       "Location / Room",
       "Material",
-      "Reading (%)",
+      data.clientCopy ? "Reading" : "Reading (%)",
       "Threshold",
       "Status",
       "Date",
@@ -702,13 +773,16 @@ export async function generateIICRCReportPDF(
         rowReferences,
       );
       const status = rowGoal.status;
+      const [reading, threshold, verdict] = data.clientCopy
+        ? [r.readingText, r.goalText, r.status]
+        : [val ? `${val}%` : "—", rowGoal.goalText, status];
       w.tableRow(
         [
           r.location ?? r.room ?? r.roomZoneId ?? "—",
           r.material ?? r.materialType ?? "—",
-          val ? `${val}%` : "—",
-          rowGoal.goalText,
-          status,
+          reading,
+          threshold,
+          verdict,
           r.date
             ? fmtDate(r.date)
             : r.readingDate
@@ -980,6 +1054,32 @@ export async function generateIICRCReportPDF(
       w.rule(C_CYAN);
       w.kv("Estimated Total Cost (excl. GST):", fmtCurrency(data.totalCost));
     }
+    w.gap(8);
+  }
+
+  // ── SECTION 8, client copy: work to be done and price (RA-8847) ─────────────
+  const work = data.clientWork;
+  if (work) {
+    w.ensureSpace(40);
+    w.sectionHeader("SECTION 8 — WORK TO BE DONE AND PRICE");
+    w.gap(4);
+    // A comma: the PDF fonts' text clean-up drops a dash used as a separator.
+    const amount = (q: number | null, unit: string | null) =>
+      q == null ? "" : `, ${q} ${unit ?? ""}`.trimEnd();
+    for (const item of work.items) {
+      w.text(`- ${item.description}${amount(item.quantity, item.unit)}`, {
+        size: 9,
+        maxWidth: COL_W,
+      });
+    }
+    w.ensureSpace(40); // the rule and the total stay on one page
+    w.gap(6);
+    w.rule(C_CYAN);
+    w.gap(6); // a rule leaves too little room for the line of text under it
+    w.kv(
+      "Estimated Total:",
+      work.totalCost == null ? "To be confirmed" : fmtCurrency(work.totalCost),
+    );
     w.gap(8);
   }
 

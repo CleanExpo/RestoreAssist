@@ -24,12 +24,26 @@ function stripComments(code: string): string {
   return code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 }
 
+// Slice 1 PR-A moved the save body out of the button into runSaveDraft, so
+// handleSaveDraft can first stop for a typed room that was not added. The
+// button must still reach that body, and only through handleSaveDraft.
 function saveDraftHandler(): string {
   const label = formSource.indexOf('"Save Draft"}');
   expect(label).toBeGreaterThan(-1);
-  const start = formSource.lastIndexOf("onClick={", label);
+  const onClick = formSource.lastIndexOf("onClick={", label);
+  expect(formSource.slice(onClick, label)).toMatch(/^onClick=\{handleSaveDraft\}/);
+  const guard = stripComments(
+    formSource.slice(
+      formSource.indexOf("function handleSaveDraft()"),
+      formSource.indexOf("async function handleSubmit()"),
+    ),
+  );
+  expect(guard).toContain("void runSaveDraft()");
+  const start = formSource.indexOf("const runSaveDraft = () => ");
+  const end = formSource.indexOf("function handleSaveDraft()");
   expect(start).toBeGreaterThan(-1);
-  return stripComments(formSource.slice(start, label));
+  expect(end).toBeGreaterThan(start);
+  return stripComments(formSource.slice(start, end));
 }
 
 describe("saveDraftParts", () => {
@@ -144,7 +158,7 @@ describe("Save Draft button (review round 1)", () => {
 describe("Save Draft badge outcome has one owner (review round 2)", () => {
   it("the whole handler runs inside trackDraftSave", () => {
     const handler = saveDraftHandler();
-    expect(handler).toMatch(/^onClick=\{\(\) => trackDraftSave\(async \(\) => \{/);
+    expect(handler).toMatch(/^const runSaveDraft = \(\) => trackDraftSave\(async \(\) => \{/);
   });
 
   it("the handler never reports the badge itself and has no exit without a value", () => {

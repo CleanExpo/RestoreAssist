@@ -61,9 +61,12 @@ export default defineConfig({
   webServer: process.env.PLAYWRIGHT_BASE_URL
     ? undefined
     : {
-        command: "npm run dev",
+        // RA-8755: E2E_SERVER=prod serves the production build the workflow made
+        // (`next build` once, then `next start` per run), so no first request
+        // pays for on-demand compilation. Unset, it keeps `next dev` for local work.
+        command: process.env.E2E_SERVER === "prod" ? "npm run start" : "npm run dev",
         url: LOCAL_ORIGIN,
-        // `next dev` listens on PORT (UNI-3468: E2E_PORT, default 3000).
+        // `next dev` and `next start` listen on PORT (UNI-3468: E2E_PORT, default 3000).
         env: { PORT: LOCAL_PORT },
         reuseExistingServer: !process.env.CI,
         timeout: 180_000,

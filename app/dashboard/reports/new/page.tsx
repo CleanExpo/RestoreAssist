@@ -33,6 +33,45 @@ import {
   UPLOAD_PDF_TRIAL_TOAST,
 } from "@/lib/reports/upload-pdf-copy";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import type { ReportPrefillFields } from "@/lib/reports/inspection-prefill";
+
+/** What the job's prefill puts in the form (RA-8878: typed, so a renamed key fails type-check). */
+type InspectionPrefillData = ReportPrefillFields & { lawJurisdiction?: string | null };
+
+/** A prefill that has not answered by then is abandoned and the form shown empty. */
+const PREFILL_TIMEOUT_MS = 8_000;
+
+/** The job this URL asks the form to be prefilled from, or null when it asks for none. */
+function prefillTargetOf(params: URLSearchParams): string | null {
+  const inspectionId = params.get("inspectionId");
+  if (!inspectionId || params.get("reportId") || params.get("interviewData")) {
+    return null;
+  }
+  return inspectionId;
+}
+
+// RA-8878: one scope per visit to a job. Next.js hands out a new
+// URLSearchParams on every navigation and the same one while the URL is
+// unchanged, so A -> B -> A gives three scopes and a re-render gives one.
+const jobVisitScopes = new WeakMap<URLSearchParams, string>();
+let jobVisitCount = 0;
+
+/**
+ * The scope the form's starting values must belong to. Every starting value
+ * (job prefill, interview, uploaded PDF, saved report) is stored with the
+ * scope it was produced for, and the form sees only values from the current
+ * scope, so nothing loaded for an earlier URL can reach it.
+ */
+function formScopeOf(params: URLSearchParams): string {
+  if (prefillTargetOf(params) === null) return "no-job";
+  let scope = jobVisitScopes.get(params);
+  if (!scope) {
+    jobVisitCount += 1;
+    scope = `job-visit-${jobVisitCount}`;
+    jobVisitScopes.set(params, scope);
+  }
+  return scope;
+}
 
 export default function NewReportPage() {
   const router = useRouter();
@@ -44,7 +83,36 @@ export default function NewReportPage() {
   const { data: _session, update } = useSession();
   const [uploading, setUploading] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
-  const [uploadedData, setUploadedData] = useState<any>(null);
+  // RA-8878: see formScopeOf. Stored with the scope it was loaded for.
+  const formScope = formScopeOf(searchParams);
+  const [uploaded, setUploaded] = useState<{ scope: string; data: any } | null>(
+    null,
+  );
+  const uploadedData = uploaded?.scope === formScope ? uploaded.data : null;
+  const setUploadedData = (data: any) =>
+    setUploaded(data == null ? null : { scope: formScope, data });
+  // RA-8878: the form takes its values once, at mount, and replaces typed
+  // values when they change. So with ?inspectionId= the form is not shown
+  // until THAT job's prefill has settled, or a late prefill (now carrying the
+  // client's name and contact) would overwrite what the technician typed.
+  // Everything is keyed to the visit (formScope): a prefill is used only in
+  // the visit it was loaded for, and "still waiting" holds until THIS visit's
+  // request settles, so every visit to a job, including a return to an
+  // earlier one, waits again and shows only that job's client.
+  const prefillTarget = prefillTargetOf(searchParams);
+  const [inspectionPrefill, setInspectionPrefill] = useState<{
+    scope: string;
+    data: InspectionPrefillData;
+  } | null>(null);
+  const [prefillSettledFor, setPrefillSettledFor] = useState<string | null>(
+    null,
+  );
+  const prefillPending =
+    prefillTarget !== null && prefillSettledFor !== formScope;
+  const prefillForForm =
+    prefillTarget !== null && inspectionPrefill?.scope === formScope
+      ? inspectionPrefill.data
+      : null;
   const [fileName, setFileName] = useState<string>("");
   const [reportId, setReportId] = useState<string | null>(null);
   const [loadingReport, setLoadingReport] = useState(false);
@@ -192,8 +260,12 @@ export default function NewReportPage() {
     // (lib/reports/inspection-prefill.ts) rather than inline here, because this
     // file already carries one hand-rolled mapping and a second one would be the
     // same fact computed two ways.
-    if (inspectionIdParam && !urlReportId && !interviewDataParam) {
-      loadInspectionPrefill(inspectionIdParam);
+    // RA-8878: one request per job. Leaving the job (another inspectionId,
+    // or unmounting) cancels it, and a cancelled request changes nothing.
+    const prefillRequest = new AbortController();
+    const target = prefillTargetOf(searchParams);
+    if (target) {
+      loadInspectionPrefill(target, prefillRequest.signal);
     }
 
     // Handle interview data from guided interview
@@ -300,13 +372,25 @@ export default function NewReportPage() {
         setFileName("");
       }
     }
+    return () => prefillRequest.abort();
   }, [searchParams]);
 
-  const loadInspectionPrefill = async (inspectionId: string) => {
+  const loadInspectionPrefill = async (
+    inspectionId: string,
+    jobSignal: AbortSignal,
+  ) => {
+    // Aborted by the 8-second limit or by leaving the job. Only leaving the
+    // job (jobSignal) makes the answer irrelevant; a timeout still settles.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PREFILL_TIMEOUT_MS);
+    const abortRequest = () => controller.abort();
+    jobSignal.addEventListener("abort", abortRequest);
     try {
       const response = await fetch(
         `/api/inspections/${encodeURIComponent(inspectionId)}/report-prefill`,
+        { signal: controller.signal },
       );
+      if (jobSignal.aborted) return;
       if (!response.ok) {
         // Not fatal: the form still works, it just is not pre-filled. Saying so
         // matters -- a silent failure looks identical to an inspection that
@@ -320,7 +404,15 @@ export default function NewReportPage() {
         return;
       }
       const data = await response.json();
+      if (jobSignal.aborted) return;
       const filled: string[] = Array.isArray(data?.filled) ? data.filled : [];
+      // RA-8878: the client read failed (a fault, not "no client"), so the
+      // client fields are empty for a reason the technician needs to know.
+      if (Array.isArray(data?.unavailable) && data.unavailable.includes("client")) {
+        toast.error(
+          "Client details could not be loaded; check them before generating.",
+        );
+      }
       if (filled.length === 0) {
         toast(
           `${data?.inspectionNumber ?? "That inspection"} has nothing recorded yet that this form can use.`,
@@ -329,19 +421,27 @@ export default function NewReportPage() {
       }
       // RA-7625: the job's country travels with the prefill so the form's
       // default report instructions name NZ law on a New Zealand job.
-      setUploadedData({
-        ...data.fields,
-        lawJurisdiction: data.lawJurisdiction,
+      setInspectionPrefill({
+        scope: formScope,
+        data: {
+          ...(data.fields as ReportPrefillFields),
+          lawJurisdiction: data.lawJurisdiction,
+        },
       });
       toast.success(
         `${filled.length} field${filled.length === 1 ? "" : "s"} pre-filled from ${data?.inspectionNumber ?? "the inspection"}. Check them before generating.`,
         { duration: 5000 },
       );
     } catch (error) {
+      if (jobSignal.aborted) return;
       console.error("Error loading inspection prefill:", error);
       toast.error(
         "Could not pre-fill from the inspection. The form is empty; nothing was lost.",
       );
+    } finally {
+      clearTimeout(timer);
+      jobSignal.removeEventListener("abort", abortRequest);
+      if (!jobSignal.aborted) setPrefillSettledFor(formScope);
     }
   };
 
@@ -905,11 +1005,27 @@ export default function NewReportPage() {
               </p>
             </div>
           </div>
+        ) : canCreateReport && (onboardingComplete || !hasCheckedOnboarding) && prefillPending ? (
+          <div
+            className="flex min-h-[24rem] items-center justify-center gap-3"
+            role="status"
+          >
+            <Loader2 className="w-6 h-6 animate-spin text-brand-harbour-500" />
+            <span className={cn("text-neutral-600 dark:text-slate-400")}>
+              Loading job details…
+            </span>
+          </div>
         ) : canCreateReport && (onboardingComplete || !hasCheckedOnboarding) ? (
           <ReportWorkflow
-            reportId={reportId || undefined}
+            // RA-8878: a new job starts a new form, so nothing typed or
+            // prefilled for the previous job carries over.
+            key={formScope}
+            // A job visit starts a new report: a report id or uploaded data
+            // from another URL never applies to it (uploadedData is already
+            // limited to this visit by formScope).
+            reportId={(prefillTarget === null && reportId) || undefined}
             onComplete={handleComplete}
-            initialFormData={uploadedData || undefined}
+            initialFormData={uploadedData || prefillForForm || undefined}
             subscriptionStatus={subscriptionStatus || undefined}
             inspectionId={searchParams.get("inspectionId") || undefined}
           />

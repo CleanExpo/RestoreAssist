@@ -15,6 +15,7 @@
  */
 
 import { test, expect } from "@playwright/test";
+import { parseSessionCookie } from "./helpers/session-cookie";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -30,8 +31,8 @@ import { test, expect } from "@playwright/test";
  * against a booted app, both endpoints, same credentials:
  *
  *   POST /api/auth/signin/credentials    200, sets csrf-token + callback-url
- *                                        and NO session-token
- *   POST /api/auth/callback/credentials  200, sets next-auth.session-token
+ *                                        and NO session cookie
+ *   POST /api/auth/callback/credentials  200, sets the session cookie
  *
  * 1. NextAuth's credentials provider mints a session only on the CALLBACK
  *    endpoint. `signin` renders the sign-in page. The doc comment on this
@@ -82,20 +83,14 @@ async function getSessionCookie(
 
   for (const header of res.headersArray()) {
     if (header.name.toLowerCase() !== "set-cookie") continue;
-    // ANCHORED. A Set-Cookie value always begins with the cookie name, so
-    // without `^` this matched any cookie whose name merely ENDS in
-    // `next-auth.session-token` -- `fake-next-auth.session-token=...` would
-    // have been accepted as a real session. Found by independent review
-    // (gemini, 07/09/2026). `__Secure-` is NextAuth's prefix wherever the
-    // app runs with NODE_ENV=production.
-    const match = header.value.match(
-      /^((?:__Secure-)?next-auth\.session-token=[^;]+)/,
-    );
-    if (match) return match[1];
+    // The shared parser matches the exact cookie name, never a name that merely
+    // ends in the session cookie name (gemini, 07/09/2026; Codex, RA-8755).
+    const session = parseSessionCookie(header.value);
+    if (session) return `${session.name}=${session.value}`;
   }
   throw new Error(
     `getSessionCookie(${email}): POST /api/auth/callback/credentials returned ` +
-      `${res.status()} with no next-auth.session-token cookie. Wrong ` +
+      `${res.status()} with no session cookie. Wrong ` +
       `credentials, or the user is not seeded in this database.`,
   );
 }

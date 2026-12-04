@@ -23,6 +23,10 @@ import {
 } from "@/lib/reports/workspace-business";
 import { relationalMoistureToPdfRows } from "@/lib/reports/pdf-moisture-readings";
 import { assertMoneyViewer, canSeeMoney } from "@/lib/auth/redact-money";
+import {
+  clientReportPdfData,
+  toClientReportView,
+} from "@/lib/portal/client-report-view";
 
 /**
  * GET /api/reports/[id]/pdf
@@ -30,7 +34,8 @@ import { assertMoneyViewer, canSeeMoney } from "@/lib/auth/redact-money";
  *
  * Auth modes:
  *   1. Authenticated user (contractor) — standard session auth
- *   2. Insurer share link — ?token=<insurerToken> query param (no login required)
+ *   2. Insurer share link — ?token=<insurerToken> query param (no login required).
+ *      A link gets the client copy only (RA-8847), signed in or not.
  */
 export async function GET(
   request: NextRequest,
@@ -42,6 +47,7 @@ export async function GET(
     const shareToken = searchParams.get("token");
 
     let authorised = false;
+    let viaShareLink = false;
 
     // Fetch session once; reused for both auth and rate-limit key
     const session = await getServerSession(authOptions);
@@ -51,6 +57,7 @@ export async function GET(
       const verified = await verifyReportReaderToken(shareToken);
       if (verified?.reportId === id) {
         authorised = true;
+        viaShareLink = true;
       }
     }
 
@@ -195,6 +202,13 @@ export async function GET(
             workspaceId: true,
             user: { select: { organizationId: true } },
             _count: { select: { photos: true, roomObservations: true } },
+            // RA-8847: the client copy lists the captured work to be done.
+            scopeItems: {
+              where: { isSelected: true },
+              orderBy: { createdAt: "asc" },
+              take: 200,
+              select: { description: true, quantity: true, unit: true },
+            },
             moistureReadings: {
               where: { invalidatedAt: null },
               orderBy: { recordedAt: "asc" },
@@ -281,53 +295,61 @@ export async function GET(
       });
     }
 
+    // RA-8847: a client link gets the allow-listed client view and nothing else
+    // from the record. Floor plan pages are not on the list: their pins and
+    // drawing carry the technician's captions.
+    const client = viaShareLink ? toClientReportView(report) : null;
+
     // Parse JSON fields before passing to PDF generator
-    const reportData = {
-      ...report,
-      // RA-7727: header business details are the workspace owner's, whoever
-      // wrote the report; the author stays the named technician.
-      user: report.user && {
-        ...report.user,
-        ...workspaceBusiness(report.user),
-      },
-      // Structured Basic/Enhanced reports store JSON in detailedReport —
-      // Section 7 renders a text narrative, so raw JSON must not leak into
-      // the client PDF (RA-7003).
-      detailedReport: report.detailedReport?.trimStart().startsWith("{")
-        ? null
-        : report.detailedReport,
-      moistureReadings: (() => {
-        const relational = report.inspection?.moistureReadings?.length
-          ? relationalMoistureToPdfRows(report.inspection.moistureReadings)
-          : null;
-        if (relational && relational.length > 0) return relational;
-        return report.moistureReadings
-          ? JSON.parse(report.moistureReadings as string)
-          : null;
-      })(),
-      psychrometricReadings: report.psychrometricReadings
-        ? JSON.parse(report.psychrometricReadings as string)
-        : null,
-      psychrometricAssessment: report.psychrometricAssessment
-        ? JSON.parse(report.psychrometricAssessment as string)
-        : null,
-      // RA-8281 B1 round 13: passed on as stored; the PDF reads it through
-      // readEquipmentDeploymentLog.
-      equipmentSelection: report.equipmentSelection,
-      scopeAreas: report.scopeAreas
-        ? JSON.parse(report.scopeAreas as string)
-        : null,
-      claimType: report.inspection?.claimType ?? null,
-      mouldAssessment: report.inspection?.mouldRemediationAssessment ?? null,
-      stormAssessment: report.inspection?.stormDamageAssessment ?? null,
-      roomObservations: report.inspection?.roomObservations ?? [],
-      // Said in the PDF, never silent: how many were beyond the bounded read.
-      roomObservationsOmitted: Math.max(
-        0,
-        (report.inspection?._count?.roomObservations ?? 0) -
-          (report.inspection?.roomObservations?.length ?? 0),
-      ),
-    };
+    const reportData = client
+      ? clientReportPdfData(client)
+      : {
+          ...report,
+          // RA-7727: header business details are the workspace owner's, whoever
+          // wrote the report; the author stays the named technician.
+          user: report.user && {
+            ...report.user,
+            ...workspaceBusiness(report.user),
+          },
+          // Structured Basic/Enhanced reports store JSON in detailedReport —
+          // Section 7 renders a text narrative, so raw JSON must not leak into
+          // the client PDF (RA-7003).
+          detailedReport: report.detailedReport?.trimStart().startsWith("{")
+            ? null
+            : report.detailedReport,
+          moistureReadings: (() => {
+            const relational = report.inspection?.moistureReadings?.length
+              ? relationalMoistureToPdfRows(report.inspection.moistureReadings)
+              : null;
+            if (relational && relational.length > 0) return relational;
+            return report.moistureReadings
+              ? JSON.parse(report.moistureReadings as string)
+              : null;
+          })(),
+          psychrometricReadings: report.psychrometricReadings
+            ? JSON.parse(report.psychrometricReadings as string)
+            : null,
+          psychrometricAssessment: report.psychrometricAssessment
+            ? JSON.parse(report.psychrometricAssessment as string)
+            : null,
+          // RA-8281 B1 round 13: passed on as stored; the PDF reads it through
+          // readEquipmentDeploymentLog.
+          equipmentSelection: report.equipmentSelection,
+          scopeAreas: report.scopeAreas
+            ? JSON.parse(report.scopeAreas as string)
+            : null,
+          claimType: report.inspection?.claimType ?? null,
+          mouldAssessment:
+            report.inspection?.mouldRemediationAssessment ?? null,
+          stormAssessment: report.inspection?.stormDamageAssessment ?? null,
+          roomObservations: report.inspection?.roomObservations ?? [],
+          // Said in the PDF, never silent: how many were beyond the bounded read.
+          roomObservationsOmitted: Math.max(
+            0,
+            (report.inspection?._count?.roomObservations ?? 0) -
+              (report.inspection?.roomObservations?.length ?? 0),
+          ),
+        };
 
     // Brand the report with the contractor's own firm identity (logo + accent
     // colour). Falls back to RestoreAssist defaults when the org has no branding.
@@ -341,7 +363,7 @@ export async function GET(
     // own page so the floor plan lives inside the canonical report. A failed
     // image fetch skips that floor — it must never block the download.
     const parsedFloors = await claimSketchesToFloors(
-      report.inspection?.claimSketches ?? [],
+      client ? [] : (report.inspection?.claimSketches ?? []),
     );
     const { floors, labelsByPhotoId } =
       crossReferenceEvidencePhotos(parsedFloors);
@@ -354,7 +376,7 @@ export async function GET(
     // grid. A broken image never blocks the download, and the PDF states how
     // many photos it could not include.
     const { photos, missing } = await prepareReportPhotos(
-      report.inspection?.photos ?? [],
+      client ? client.photos : (report.inspection?.photos ?? []),
       {
         evidenceLabelsByPhotoId: labelsByPhotoId,
         inspectionId: report.inspection?.id,

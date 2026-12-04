@@ -5,15 +5,19 @@ vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 
 const mockAssertTenancy = vi.fn();
+const mockClientReach = vi.fn();
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertInspectionTenancy: (...a: unknown[]) => mockAssertTenancy(...a),
+  resolveClientReach: (...a: unknown[]) => mockClientReach(...a),
 }));
 
 const mockFindUnique = vi.fn();
 const mockUserFindUnique = vi.fn();
+const mockClientFindFirst = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findUnique: (...a: unknown[]) => mockFindUnique(...a) },
+    client: { findFirst: (...a: unknown[]) => mockClientFindFirst(...a) },
     user: { findUnique: (...a: unknown[]) => mockUserFindUnique(...a) },
   },
 }));
@@ -167,10 +171,16 @@ describe("GET /api/inspections/[id]/report-prefill", () => {
     const { GET } = await import("../report-prefill/route");
     await GET(req(), ctx);
     expect(Object.keys(mockFindUnique.mock.calls[0][0].select).sort()).toEqual([
+      // RA-8878: the claim number, the client id (read through the caller's
+      // client reach, never returned) and the insurer, for the report form.
+      "claimNumber",
       "claimType",
       "classifications",
+      "clientId",
       "inspectionDate",
       "inspectionNumber",
+      "insurerProfile",
+      "insurerTemplateId",
       // RA-8495: the mapping reads the office job number first.
       "jobNumber",
       "lossDescription",
@@ -183,5 +193,122 @@ describe("GET /api/inspections/[id]/report-prefill", () => {
       "technicianName",
       "waterDamageClassification",
     ]);
+  });
+});
+
+describe("GET /api/inspections/[id]/report-prefill client, claim and insurer (RA-8878)", () => {
+  // Synthetic values only: the repository is public.
+  const CLIENT = {
+    name: "Example Client Pty Ltd",
+    contactPerson: "Sam Example",
+    phone: "0400 000 000",
+    email: "sam@example.test",
+  };
+  const LINKED = {
+    ...INSPECTION,
+    clientId: "client-1",
+    claimNumber: "CLM-0001",
+    insurerTemplateId: "QBE",
+    insurerProfile: { name: "Synthetic Profile Insurer" },
+  };
+  const REACH = { userId: "reach-sentinel" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockUserFindUnique.mockResolvedValue({ organization: { country: "AU" } });
+    mockSession.mockResolvedValue({ user: { id: "u1" } } as never);
+    mockAssertTenancy.mockResolvedValue({ ok: true, data: { id: "i1" } });
+    mockFindUnique.mockResolvedValue(LINKED);
+    mockClientReach.mockResolvedValue({ ok: true, data: REACH });
+    mockClientFindFirst.mockResolvedValue(CLIENT);
+  });
+
+  async function body() {
+    const { GET } = await import("../report-prefill/route");
+    const res = await GET(req(), ctx);
+    return { status: res.status, json: await res.json() };
+  }
+
+  it("returns the client, claim number and insurer for a reachable client", async () => {
+    const { status, json } = await body();
+    expect(status).toBe(200);
+    expect(json.fields).toMatchObject({
+      clientName: "Example Client Pty Ltd",
+      clientContactDetails: "Sam Example, 0400 000 000, sam@example.test",
+      claimReferenceNumber: "CLM-0001",
+      insurerName: "QBE Insurance Australia",
+    });
+    expect(json.unavailable).toBeUndefined();
+    expect(JSON.stringify(json)).not.toContain("client-1");
+  });
+
+  it("reads the client only through the caller's client reach", async () => {
+    await body();
+    expect(mockClientFindFirst).toHaveBeenCalledTimes(1);
+    const query = mockClientFindFirst.mock.calls[0][0];
+    expect(query.where).toEqual({ AND: [{ id: "client-1" }, REACH] });
+    expect(query.select).toEqual({ name: true, contactPerson: true, phone: true, email: true });
+  });
+
+  it("a client outside the caller's reach gives no client fields; job fields stay", async () => {
+    mockClientFindFirst.mockResolvedValue(null);
+    const { status, json } = await body();
+    expect(status).toBe(200);
+    expect(json.fields).not.toHaveProperty("clientName");
+    expect(json.fields).not.toHaveProperty("clientContactDetails");
+    expect(json.fields.claimReferenceNumber).toBe("CLM-0001");
+    expect(json.fields.insurerName).toBe("QBE Insurance Australia");
+    expect(json.unavailable).toBeUndefined();
+  });
+
+  it("a refused client reach gives no client fields and reads no client", async () => {
+    mockClientReach.mockResolvedValue({ ok: false, status: 403, reason: "Forbidden" });
+    const { status, json } = await body();
+    expect(status).toBe(200);
+    expect(json.fields).not.toHaveProperty("clientName");
+    expect(mockClientFindFirst).not.toHaveBeenCalled();
+    expect(json.unavailable).toBeUndefined();
+  });
+
+  it("no linked client reads no client", async () => {
+    mockFindUnique.mockResolvedValue({ ...LINKED, clientId: null });
+    const { json } = await body();
+    expect(json.fields).not.toHaveProperty("clientName");
+    expect(mockClientFindFirst).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the client read throws", () => mockClientFindFirst.mockRejectedValue(new Error("db down"))],
+    ["the client reach throws", () => mockClientReach.mockRejectedValue(new Error("db down"))],
+  ])("%s: 200, job fields present, client marked unavailable", async (_label, arrange) => {
+    arrange();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { status, json } = await body();
+    expect(status).toBe(200);
+    expect(json.unavailable).toEqual(["client"]);
+    expect(json.fields).not.toHaveProperty("clientName");
+    expect(json.fields.propertyPostcode).toBe("4350");
+    expect(json.fields.claimReferenceNumber).toBe("CLM-0001");
+    expect(errors.mock.calls.some((call) => String(call[1]).includes("inspection:report-prefill:client"))).toBe(true);
+    errors.mockRestore();
+  });
+
+  it("an unknown insurer template logs a warning naming the job and the template", async () => {
+    mockFindUnique.mockResolvedValue({ ...LINKED, insurerTemplateId: "NOT_A_TEMPLATE", insurerProfile: null });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { json } = await body();
+    expect(json.fields).not.toHaveProperty("insurerName");
+    const logged = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(logged).toContain("i1");
+    expect(logged).toContain("NOT_A_TEMPLATE");
+    warn.mockRestore();
+  });
+
+  it("the inspection select carries the client id, never the client relation", async () => {
+    await body();
+    const select = mockFindUnique.mock.calls[0][0].select;
+    expect(select.clientId).toBe(true);
+    expect(select).not.toHaveProperty("client");
+    expect(select.insurerProfile).toEqual({ select: { name: true } });
   });
 });

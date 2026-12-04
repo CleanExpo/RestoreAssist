@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { encode } from "next-auth/jwt";
 import { Client } from "pg";
 import { generateValidAbn } from "../helpers/abn";
+import { DEVELOPMENT_SESSION_COOKIE } from "../helpers/session-cookie";
 
 test.describe.configure({ mode: "serial" });
 
@@ -101,7 +102,7 @@ test("a Google or Apple owner goes terms, then setup, through the real gate, wit
     secret: process.env.ONE_SETUP_NEXTAUTH_SECRET as string,
   });
   await context.addCookies([
-    { name: "next-auth.session-token", value: token, url: "http://localhost:3117", httpOnly: true, sameSite: "Lax" },
+    { name: DEVELOPMENT_SESSION_COOKIE, value: token, url: "http://localhost:3117", httpOnly: true, sameSite: "Lax" },
   ]);
 
   await page.goto("/dashboard");

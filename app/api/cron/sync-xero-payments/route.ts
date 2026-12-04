@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { isReadyOAuthCandidate, OAUTH_CANDIDATE_WHERE, OAUTH_READY_PREFILTER_WHERE } from "@/lib/services/integrations/select-oauth";
 import { verifyCronAuth } from "@/lib/cron/auth";
+import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
@@ -41,6 +42,8 @@ function xeroDollarsToCents(value: unknown): number | null {
 export async function GET(request: NextRequest) {
   const authError = verifyCronAuth(request);
   if (authError) return authError;
+  const refused = await gateScheduledCall(request, "sync-xero-payments");
+  if (refused) return refused;
 
   // RA-1315: wrap in runCronJob as a guard against overlapping 15-minute cron
   // invocations (e.g. during a slow Xero poll). RA-7774: it checks for a

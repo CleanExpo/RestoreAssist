@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
   Thermometer,
   Droplets,
@@ -89,9 +89,14 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  affectedAreaFormChanged,
+  type AffectedAreaFormValues,
+} from "@/lib/inspection/affected-area-form";
 
 interface NIRTechnicianInputFormProps {
   reportId?: string;
@@ -126,6 +131,25 @@ const SURFACE_TYPES = [
 // Water source types (dropdown only)
 const WATER_SOURCES = ["Clean Water", "Grey Water", "Black Water"];
 
+/** The affected-area form as the form itself sets it: on load, after Add and after Cancel. */
+function blankAffectedAreaForm(roomName = ""): AffectedAreaFormValues & { affectedSquareFootage: number } {
+  return {
+    roomType: ROOM_TYPES[0] as string,
+    roomName,
+    length: 0,
+    width: 0,
+    height: 2.7, // Default ceiling height
+    affectedSquareFootage: 0,
+    materials: [],
+    waterSource: WATER_SOURCES[0],
+    timeSinceLoss: 0,
+    originalDescription: null,
+  };
+}
+
+/** The action a typed-but-unadded room stopped (slice 1 PR-A). */
+type UnaddedAreaAction = "save" | "review" | "submit";
+
 // Material types for affected areas
 const MATERIAL_TYPES = [
   "Drywall",
@@ -156,6 +180,77 @@ const SCOPE_ITEM_TYPES = [
   { id: "containment_setup", label: "Containment Setup" },
   { id: "ppe_required", label: "PPE Required" },
 ];
+
+/**
+ * RA-8756: the scope lines a draft save sends. Each ticked type is sent as the
+ * stored lines the form holds for it, by id. A newly ticked type gets a client
+ * id here, recorded in `rowIds` before the request, so a lost reply cannot
+ * make the next save add a second line. A specification is sent only for a
+ * line whose specification the technician typed in this form and no
+ * confirmed save has yet carried (`editedRows`: row id, the unit the server
+ * writes, to an edit count). Every other line keeps its stored specification,
+ * including a value changed on another screen after the edit was saved. The
+ * edit is recorded, never inferred from the displayed value: unticking and
+ * ticking a type again, a type with no field, or another line of the same type
+ * is not an edit. `sentEdits` are the edit counts this save carries; a
+ * confirmed save consumes each one not typed over while the request was out.
+ *
+ * A stored line (`storedIds`: loaded, or sent by an earlier save) is left out
+ * for removal only when the technician agreed to remove that line
+ * (`agreedIds`), whatever unticked its type. An unticked type holding a stored
+ * line nobody agreed to remove is held back whole: its lines (`withheldIds`)
+ * are neither sent nor named, so the server leaves them alone. `namedIds` are
+ * the lines this save claims. `removedTypes` are the types held before this
+ * save that it removes; a type first held while the request is out is not
+ * removed by its reply.
+ */
+export function scopeLinesForDraftSave(
+  selected: ReadonlySet<string>,
+  specs: Record<string, string>,
+  rowIds: Record<string, string[]>,
+  editedRows: Readonly<Record<string, number>>,
+  storedIds: ReadonlySet<string>,
+  agreedIds: ReadonlySet<string>,
+) {
+  const withheldIds: string[] = [];
+  const removedTypes: string[] = [];
+  for (const [typeId, ids] of Object.entries(rowIds)) {
+    if (selected.has(typeId)) continue;
+    const stored = ids.filter((rowId) => storedIds.has(rowId));
+    if (stored.every((rowId) => agreedIds.has(rowId))) removedTypes.push(typeId);
+    else withheldIds.push(...stored);
+  }
+  const sentEdits: Record<string, number> = {};
+  const scopeItems = SCOPE_ITEM_TYPES.filter((type) => selected.has(type.id)).flatMap((type) => {
+    if (!rowIds[type.id]?.length) rowIds[type.id] = [crypto.randomUUID()];
+    return rowIds[type.id].map((rowId) => {
+      const editCount = editedRows[rowId];
+      if (editCount !== undefined) sentEdits[rowId] = editCount;
+      return {
+        id: rowId,
+        itemType: type.id,
+        description: type.label,
+        ...(editCount !== undefined && { specification: specs[type.id] || null }),
+      };
+    });
+  });
+  // The save claims only what it sends and what it was agreed to remove.
+  const namedIds = [
+    ...scopeItems.map((item) => item.id),
+    ...removedTypes.flatMap((typeId) => rowIds[typeId].filter((rowId) => storedIds.has(rowId))),
+  ];
+  return { scopeItems, namedIds, withheldIds, removedTypes, sentEdits };
+}
+
+/** RA-8756: asked before saved scope lines are unticked. */
+function scopeRemovalQuestion(types: ReadonlyArray<{ label: string; count: number }>) {
+  return [
+    "Remove saved scope lines?",
+    types.map(({ label, count }) => `${label}: ${count} saved line${count === 1 ? "" : "s"}`).join("\n"),
+    "This form does not show every saved line or its details, such as lines added on the Scope screen, quantities, rates and notes. Saving the draft or submitting will delete them.",
+    "Press OK to remove them, or Cancel to keep them.",
+  ].join("\n\n");
+}
 
 // Equipment types for scope items
 const EQUIPMENT_TYPES = [
@@ -437,6 +532,21 @@ export default function NIRTechnicianInputForm({
   // after the form opened is never erased.
   const savedReadingIds = useRef<Set<string>>(new Set());
   const savedEnvironmentalId = useRef<string | null>(null);
+  // RA-8756: the same rule for affected areas and scope lines. A scope line
+  // added on the Scope screen, by the equipment calculator or by AI scope,
+  // and an area added on another screen, are never named, so never deleted.
+  const savedAreaIds = useRef<Set<string>>(new Set());
+  const savedScopeItemIds = useRef<Set<string>>(new Set());
+  // The stored scope lines this form holds, by checkbox type. One type can
+  // hold more than one line; a newly ticked type gets a client id on save.
+  const scopeRowIds = useRef<Record<string, string[]>>({});
+  // The one line per type whose specification the field shows and edits: the
+  // first loaded line with a specification, else the type's first line.
+  const scopeSpecRowIds = useRef<Record<string, string>>({});
+  // The lines whose specification the technician typed in and no confirmed
+  // save has carried yet: row id to edit count. Only these send a
+  // specification; every other line keeps its stored one.
+  const editedScopeSpecRows = useRef<Record<string, number>>({});
   // RA-8388: the server's own words when the last draft save was REFUSED (a
   // 4xx: for example it would change a signed reading, or this person may not
   // save the whole draft); null otherwise.
@@ -491,18 +601,23 @@ export default function NIRTechnicianInputForm({
   const [editingAffectedAreaId, setEditingAffectedAreaId] = useState<string | null>(null);
   const [recalculateAffectedArea, setRecalculateAffectedArea] = useState(false);
 
-  const [newAffectedArea, setNewAffectedArea] = useState({
-    roomType: ROOM_TYPES[0] as string,
-    roomName: "",
-    length: 0,
-    width: 0,
-    height: 2.7, // Default ceiling height
-    affectedSquareFootage: 0,
-    materials: [] as string[],
-    waterSource: WATER_SOURCES[0],
-    timeSinceLoss: 0 as number | null,
-    originalDescription: null as string | null,
-  });
+  const [newAffectedArea, setNewAffectedArea] = useState(() => blankAffectedAreaForm());
+  // Slice 1 PR-A: what the area form last set itself (load, Add, Cancel, Edit).
+  // Set in the same handler as the form, never by an effect, so a save resumed
+  // on the next commit compares against the baseline the reset wrote.
+  const areaFormBaseline = useRef<AffectedAreaFormValues>(newAffectedArea);
+  const resetAreaForm = (
+    values: AffectedAreaFormValues & { affectedSquareFootage: number },
+    recalculateArea = false,
+  ) => {
+    areaFormBaseline.current = { ...values, recalculateArea };
+    setNewAffectedArea(values);
+    setRecalculateAffectedArea(recalculateArea);
+  };
+  const [unaddedAreaAction, setUnaddedAreaAction] = useState<UnaddedAreaAction | null>(null);
+  const [resumeAreaAction, setResumeAreaAction] = useState<UnaddedAreaAction | null>(null);
+  const saveDraftInFlight = useRef(false);
+  const submitInFlight = useRef(false);
 
   // Scope Items (checklist)
   const [selectedScopeItems, setSelectedScopeItems] = useState<Set<string>>(
@@ -511,6 +626,51 @@ export default function NIRTechnicianInputForm({
   const [scopeItemSpecs, setScopeItemSpecs] = useState<Record<string, string>>(
     {},
   );
+  // RA-8756: what is ticked and typed now. A save can wait (for the inspection
+  // to be created, or for another panel) after the press, and the form stays
+  // usable. The save reads this when it sends, never the values captured at the
+  // press, so it cannot send a tick the technician has since changed.
+  const scopeNow = useRef({ selected: selectedScopeItems, specs: scopeItemSpecs });
+  useLayoutEffect(() => {
+    scopeNow.current = { selected: selectedScopeItems, specs: scopeItemSpecs };
+  });
+  // RA-8756: the stored lines the technician has agreed to remove, by row id.
+  const agreedScopeRemovals = useRef<Set<string>>(new Set());
+
+  // RA-8756: the one way a technician's action changes the ticked types. A type
+  // that holds stored lines is unticked only after asking, because removing it
+  // removes every one of them, shown here or not. Returns false on Cancel,
+  // having changed nothing. Ticking a type again withdraws the agreement.
+  const chooseScopeTypes = (next: ReadonlySet<string>): boolean => {
+    const losing = SCOPE_ITEM_TYPES.filter(
+      (type) => selectedScopeItems.has(type.id) && !next.has(type.id),
+    )
+      .map((type) => ({
+        label: type.label,
+        ids: (scopeRowIds.current[type.id] ?? []).filter((rowId) =>
+          savedScopeItemIds.current.has(rowId),
+        ),
+      }))
+      .filter((type) => type.ids.length > 0);
+    if (
+      losing.length > 0 &&
+      !window.confirm(
+        scopeRemovalQuestion(losing.map(({ label, ids }) => ({ label, count: ids.length }))),
+      )
+    ) {
+      return false;
+    }
+    for (const { ids } of losing) {
+      for (const rowId of ids) agreedScopeRemovals.current.add(rowId);
+    }
+    for (const typeId of next) {
+      for (const rowId of scopeRowIds.current[typeId] ?? []) {
+        agreedScopeRemovals.current.delete(rowId);
+      }
+    }
+    setSelectedScopeItems(new Set(next));
+    return true;
+  };
 
   // Manual Classification (optional override)
   const [manualClassification, setManualClassification] = useState<{
@@ -657,6 +817,9 @@ export default function NIRTechnicianInputForm({
       toast.error("Unknown Quick Fill template");
       return;
     }
+    // RA-8756: a template unticks the types it does not list. Ask before
+    // anything on screen changes; Cancel leaves the whole form as it was.
+    if (!chooseScopeTypes(new Set(template.selectedScopeItems))) return;
 
     setPropertyAddress(template.propertyAddress);
     setPropertyPostcode(template.propertyPostcode);
@@ -685,7 +848,6 @@ export default function NIRTechnicianInputForm({
     savedReadingIds.current = new Set(readings.map((reading) => reading.id));
 
     setAffectedAreas(template.affectedAreas);
-    setSelectedScopeItems(new Set(template.selectedScopeItems));
     setEquipmentSelection(
       template.equipmentSelection.map((item, index) => ({
         ...item,
@@ -923,14 +1085,38 @@ export default function NIRTechnicianInputForm({
             setAffectedAreas(
               data.inspection.affectedAreas.map(hydrateAffectedAreaDraft),
             );
+            savedAreaIds.current = new Set(
+              data.inspection.affectedAreas.map((area: { id: string }) => area.id),
+            );
           }
           if (data.inspection.scopeItems) {
-            const selected = new Set<string>(
-              data.inspection.scopeItems.map(
-                (item: any) => item.itemType as string,
-              ),
-            );
-            setSelectedScopeItems(selected);
+            // RA-8756: the form shows only its checkbox types, so it holds
+            // only lines of those types. Any other line is never sent or
+            // named, and the server keeps it. Stored specifications are
+            // loaded, so reopening and saving does not blank them.
+            const rowIds: Record<string, string[]> = {};
+            const specs: Record<string, string> = {};
+            const specRowIds: Record<string, string> = {};
+            for (const item of data.inspection.scopeItems as Array<{
+              id: string;
+              itemType: string;
+              specification?: string | null;
+            }>) {
+              if (!SCOPE_ITEM_TYPES.some((type) => type.id === item.itemType)) continue;
+              rowIds[item.itemType] = [...(rowIds[item.itemType] ?? []), item.id];
+              if (item.specification && specs[item.itemType] === undefined) {
+                specs[item.itemType] = item.specification;
+                specRowIds[item.itemType] = item.id;
+              }
+            }
+            for (const [typeId, ids] of Object.entries(rowIds)) specRowIds[typeId] ??= ids[0];
+            scopeRowIds.current = rowIds;
+            scopeSpecRowIds.current = specRowIds;
+            savedScopeItemIds.current = new Set(Object.values(rowIds).flat());
+            editedScopeSpecRows.current = {};
+            agreedScopeRemovals.current = new Set();
+            setSelectedScopeItems(new Set(Object.keys(rowIds)));
+            setScopeItemSpecs(specs);
           }
           if (data.inspection.propertyAddress) {
             setPropertyAddress(data.inspection.propertyAddress);
@@ -1210,13 +1396,15 @@ export default function NIRTechnicianInputForm({
     }
   }, [newAffectedArea.length, newAffectedArea.width]);
 
-  const handleAddAffectedArea = () => {
+  // Slice 1 PR-A: true only when the room is now in the list, so the
+  // unadded-room dialog resumes a save only after a real add.
+  const handleAddAffectedArea = (): boolean => {
     const editingArea = editingAffectedAreaId
       ? affectedAreas.find((area) => area.id === editingAffectedAreaId)
       : undefined;
     if (editingAffectedAreaId && !editingArea) {
       toast.error("The area being edited is no longer available");
-      return;
+      return false;
     }
     const roomName = formatRoomZoneLabel(
       newAffectedArea.roomType,
@@ -1225,11 +1413,11 @@ export default function NIRTechnicianInputForm({
 
     if (!roomName) {
       toast.error("Please select or enter a room name");
-      return;
+      return false;
     }
     if (roomName.length > 200) {
       toast.error("Room name must be 200 characters or fewer");
-      return;
+      return false;
     }
 
     if (
@@ -1241,22 +1429,22 @@ export default function NIRTechnicianInputForm({
       )
     ) {
       toast.error("This room name already exists. Enter a distinct name or number.");
-      return;
+      return false;
     }
 
     if (newAffectedArea.length <= 0 || newAffectedArea.width <= 0) {
       toast.error("Please enter valid length and width dimensions");
-      return;
+      return false;
     }
 
     if (newAffectedArea.height <= 0) {
       toast.error("Please enter a valid height dimension");
-      return;
+      return false;
     }
 
     if (newAffectedArea.materials.length === 0) {
       toast.error("Please select at least one affected material");
-      return;
+      return false;
     }
 
     const calculatedArea = calculateArea(
@@ -1284,7 +1472,7 @@ export default function NIRTechnicianInputForm({
     };
     if ((buildAffectedAreaPayload(savedArea).description?.length ?? 0) > 2000) {
       toast.error("Existing area note is too long with dimensions. Shorten it in the note field before updating.");
-      return;
+      return false;
     }
     setAffectedAreas(editingArea
       ? affectedAreas.map((area) => area.id === editingArea.id ? savedArea : area)
@@ -1292,23 +1480,13 @@ export default function NIRTechnicianInputForm({
     setEditingAffectedAreaId(null);
     setRecalculateAffectedArea(false);
 
-    setNewAffectedArea({
-      roomType: ROOM_TYPES[0],
-      roomName: nextRoomName(
-        ROOM_TYPES[0],
-        [...affectedAreas.map((area) => area.roomZoneId), roomName],
-      ),
-      length: 0,
-      width: 0,
-      height: 2.7,
-      affectedSquareFootage: 0,
-      materials: [],
-      waterSource: WATER_SOURCES[0],
-      timeSinceLoss: 0,
-      originalDescription: null,
-    });
+    resetAreaForm(blankAffectedAreaForm(nextRoomName(
+      ROOM_TYPES[0],
+      [...affectedAreas.map((area) => area.roomZoneId), roomName],
+    )));
 
     toast.success(editingArea ? "Affected area updated" : "Affected area added");
+    return true;
   };
 
   const handleEditAffectedArea = (area: (typeof affectedAreas)[number]) => {
@@ -1316,13 +1494,12 @@ export default function NIRTechnicianInputForm({
     // A form-authored room whose recorded size already equals L×W should keep
     // recalculating when dimensions change. Historical or smaller affected
     // footprints stay unchanged until the technician explicitly opts in.
-    setRecalculateAffectedArea(
+    const recalculate =
       area.detailsKnown !== false &&
       area.length > 0 &&
       area.width > 0 &&
-      Math.abs(area.affectedSquareFootage - area.length * area.width) < 0.01,
-    );
-    setNewAffectedArea({
+      Math.abs(area.affectedSquareFootage - area.length * area.width) < 0.01;
+    resetAreaForm({
       roomType: area.roomType,
       roomName: area.customRoomName ?? area.roomZoneId,
       length: area.length,
@@ -1333,25 +1510,16 @@ export default function NIRTechnicianInputForm({
       waterSource: area.waterSource,
       timeSinceLoss: area.timeSinceLoss,
       originalDescription: area.originalDescription ?? null,
-    });
+    }, recalculate);
     document.getElementById("affected-area-room-name")?.focus();
   };
 
   const handleCancelAffectedAreaEdit = () => {
     setEditingAffectedAreaId(null);
     setRecalculateAffectedArea(false);
-    setNewAffectedArea({
-      roomType: ROOM_TYPES[0],
-      roomName: nextRoomName(ROOM_TYPES[0], affectedAreas.map((area) => area.roomZoneId)),
-      length: 0,
-      width: 0,
-      height: 2.7,
-      affectedSquareFootage: 0,
-      materials: [],
-      waterSource: WATER_SOURCES[0],
-      timeSinceLoss: 0,
-      originalDescription: null,
-    });
+    resetAreaForm(blankAffectedAreaForm(
+      nextRoomName(ROOM_TYPES[0], affectedAreas.map((area) => area.roomZoneId)),
+    ));
   };
 
   const handleRemoveAffectedArea = (id: string) => {
@@ -1363,15 +1531,14 @@ export default function NIRTechnicianInputForm({
   const handleScopeItemToggle = (itemId: string) => {
     const newSelected = new Set(selectedScopeItems);
     if (newSelected.has(itemId)) {
+      // RA-8756: the specification is kept, so ticking the type again before
+      // a save shows its stored value. A save that removes the type's lines
+      // clears it (saveDraftSnapshot).
       newSelected.delete(itemId);
-      // Remove spec if deselecting
-      const newSpecs = { ...scopeItemSpecs };
-      delete newSpecs[itemId];
-      setScopeItemSpecs(newSpecs);
     } else {
       newSelected.add(itemId);
     }
-    setSelectedScopeItems(newSelected);
+    chooseScopeTypes(newSelected);
   };
 
   const uploadSelectedPhoto = async (
@@ -1573,6 +1740,7 @@ export default function NIRTechnicianInputForm({
   };
 
   const handleReview = async () => {
+    if (stopForUnaddedArea("review")) return;
     const errors = collectValidationErrors({ forSubmit: true });
     setValidationErrors(errors);
     if (Object.keys(errors).length > 0) {
@@ -1749,6 +1917,14 @@ export default function NIRTechnicianInputForm({
     const environmentalId = measuredEnvironmentalData
       ? (savedEnvironmentalId.current ??= crypto.randomUUID())
       : null;
+    // RA-8756: areas and scope lines too.
+    const areaIds = affectedAreas.map((area) => area.id);
+    for (const areaId of areaIds) savedAreaIds.current.add(areaId);
+    const { scopeItems, namedIds, withheldIds, removedTypes, sentEdits } = scopeLinesForDraftSave(
+      scopeNow.current.selected, scopeNow.current.specs, scopeRowIds.current, editedScopeSpecRows.current,
+      savedScopeItemIds.current, agreedScopeRemovals.current,
+    );
+    for (const item of scopeItems) savedScopeItemIds.current.add(item.id);
     const response = await fetch(
       `/api/inspections/${currentInspectionId}/draft-snapshot`,
       {
@@ -1767,6 +1943,8 @@ export default function NIRTechnicianInputForm({
             environmentalData: savedEnvironmentalId.current
               ? [savedEnvironmentalId.current]
               : [],
+            affectedAreas: [...savedAreaIds.current],
+            scopeItems: namedIds,
           },
           moistureReadings: moistureReadings.map((reading) => {
             const mapPoint = moistureMapPoints.find(
@@ -1778,18 +1956,7 @@ export default function NIRTechnicianInputForm({
             return buildMoistureReadingDraftPayload(reading, normalizedPoint);
           }),
           affectedAreas: affectedAreas.map(buildAffectedAreaPayload),
-          scopeItems: Array.from(selectedScopeItems).flatMap((itemId) => {
-            const item = SCOPE_ITEM_TYPES.find((candidate) => candidate.id === itemId);
-            return item
-              ? [
-                  {
-                    itemType: itemId,
-                    description: item.label,
-                    specification: scopeItemSpecs[itemId] || null,
-                  },
-                ]
-              : [];
-          }),
+          scopeItems,
           manualClassification: manualClassificationPayload(
             manualClassification,
             hadManualChoice.current,
@@ -1813,9 +1980,33 @@ export default function NIRTechnicianInputForm({
     // Confirmed: rows the form removed are gone, so stop naming them.
     savedReadingIds.current = new Set(readingIds);
     savedEnvironmentalId.current = environmentalId;
+    savedAreaIds.current = new Set(areaIds);
+    savedScopeItemIds.current = new Set([...scopeItems.map((item) => item.id), ...withheldIds]);
+    // Stored now, so later saves leave the line's specification alone, unless
+    // the technician typed again while the request was out.
+    for (const [rowId, editCount] of Object.entries(sentEdits)) {
+      if (editedScopeSpecRows.current[rowId] === editCount) delete editedScopeSpecRows.current[rowId];
+    }
+    // A removed type's lines are gone, with their specifications; ticking
+    // it again starts a new line with an empty field.
+    for (const typeId of removedTypes) {
+      for (const rowId of scopeRowIds.current[typeId] ?? []) {
+        delete editedScopeSpecRows.current[rowId];
+        agreedScopeRemovals.current.delete(rowId);
+      }
+      delete scopeRowIds.current[typeId];
+      delete scopeSpecRowIds.current[typeId];
+    }
+    if (removedTypes.length > 0) {
+      setScopeItemSpecs((prev) => {
+        const next = { ...prev };
+        for (const typeId of removedTypes) delete next[typeId];
+        return next;
+      });
+    }
   };
 
-  const handleSubmit = async () => {
+  const submitInspection = async () => {
     const errors = collectValidationErrors({ forSubmit: true });
     setValidationErrors(errors);
     if (Object.keys(errors).length > 0) {
@@ -1972,6 +2163,183 @@ export default function NIRTechnicianInputForm({
       dewPoint: Math.round(dewPoint * 10) / 10,
     }));
   }, [environmentalData.ambientTemperature, environmentalData.humidityLevel]);
+
+  // Slice 1 PR-A: a room typed into the area form but not added was left out
+  // of the save without a word. Save Draft, Review and Submit stop here first
+  // and ask: add the room, or discard what was typed.
+  function stopForUnaddedArea(action: UnaddedAreaAction): boolean {
+    const current = { ...newAffectedArea, recalculateArea: recalculateAffectedArea };
+    if (!affectedAreaFormChanged(current, areaFormBaseline.current)) return false;
+    // Submit is pressed on the review screen; the form (and the dialog) live
+    // on the edit screen.
+    if (action === "submit") setShowReview(false);
+    setUnaddedAreaAction(action);
+    return true;
+  }
+
+  const runSaveDraft = () => trackDraftSave(async () => {
+      // Save draft (auto-create inspection and save data without requiring photos).
+      // RA-8330: trackDraftSave owns the badge outcome; only `return true`
+      // counts as saved, every other exit reports a failed save.
+      // Which side panels the technician could see at the press.
+      const makeSafeWasOnScreen = makeSafeChecklistRef.current != null;
+      const claimPanelWasOnScreen = claimAssessmentRef.current != null;
+      try {
+        setSaving(true);
+        if (!claimType) {
+          toast.error("Please select a claim type first");
+          setSaving(false);
+          return false;
+        }
+        if (!propertyAddress.trim() || !propertyPostcode.trim()) {
+          toast.error("Please enter property address and postcode first");
+          setSaving(false);
+          return false;
+        }
+        if (hasPartialEnvironmentalData) {
+          toast.error(partialEnvironmentalMessage);
+          setSaving(false);
+          return false;
+        }
+
+        let currentInspectionId =
+          inspectionId || (await ensureInspectionExists(false));
+
+        if (!currentInspectionId) {
+          toast.error(
+            draftInspectionId
+              ? (draftLoadError ?? "The saved draft is still loading.")
+              : "Failed to create inspection. Please try again.",
+          );
+          setSaving(false);
+          return false;
+        }
+
+        {
+          // RA-8330: a draft is unfinished work, so the submit-only
+          // make-safe readiness check must not block it. Each part
+          // saves on its own and every failure is named.
+          const parts: DraftSavePart[] = [
+            {
+              label: "inspection details",
+              run: () => saveDraftSnapshot(currentInspectionId),
+            },
+            sidecarPart("make-safe checklist", {
+              panel: () => makeSafeChecklistRef.current,
+              hasPendingData: () => makeSafeSeed !== null,
+              wasOnScreen: makeSafeWasOnScreen,
+            }),
+            sidecarPart("claim assessment", {
+              panel: () => claimAssessmentRef.current,
+              hasPendingData: () =>
+                Boolean(claimAssessmentSeed || complianceAssessmentSeed),
+              wasOnScreen: claimPanelWasOnScreen,
+            }),
+          ];
+          if (floorPlanImageUrl) {
+            parts.push({
+              label: "floor plan",
+              run: async () => {
+                const floorPlanResponse = await fetch(
+                  `/api/inspections/${currentInspectionId}/floor-plan`,
+                  {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ imageUrl: floorPlanImageUrl }),
+                  },
+                );
+                if (!floorPlanResponse.ok) {
+                  throw new Error("Failed to save floor plan");
+                }
+              },
+            });
+          }
+
+          const result = await saveDraftParts(parts);
+          if (!result.ok) {
+            // RA-8388: a refused draft save is shown in the server's
+            // words (which reading, who may save, what to do). "Try
+            // Save Draft again" cannot clear a refusal, so that line
+            // is kept for the other parts only.
+            const refusal = draftRefusalMessage.current;
+            const others = refusal
+              ? result.failures.filter((f) => f.message !== refusal)
+              : result.failures;
+            if (refusal) toast.error(refusal, { duration: 15000 });
+            if (others.length > 0) {
+              toast.error(draftSaveFailureMessage(others));
+            }
+            return false;
+          }
+
+          toast.success("Draft saved.");
+          return true;
+        }
+      } catch (error: any) {
+        toast.error(error.message || "Failed to save draft");
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    }, () => ({
+      // RA-8358: report under the inspection this save was for, read
+      // after the attempt so a save that created it uses the new id.
+      inspectionId: inspectionIdRef.current ?? inspectionId ?? draftInspectionId ?? null,
+      formKey: draftFormKey,
+    }), session?.user?.id ?? null);
+
+  function handleSaveDraft() {
+    if (stopForUnaddedArea("save")) return;
+    if (saveDraftInFlight.current) return;
+    saveDraftInFlight.current = true;
+    void runSaveDraft().finally(() => {
+      saveDraftInFlight.current = false;
+    });
+  }
+
+  async function handleSubmit() {
+    if (stopForUnaddedArea("submit")) return;
+    if (submitInFlight.current) return;
+    submitInFlight.current = true;
+    try {
+      await submitInspection();
+    } finally {
+      submitInFlight.current = false;
+    }
+  }
+
+  // Runs the action the technician pressed once the dialog's Add room or
+  // Discard has committed, so it reads the updated rooms and baseline. The
+  // request is cleared before the action runs: a second effect pass (React
+  // StrictMode) then finds nothing to run.
+  useEffect(() => {
+    if (!resumeAreaAction) return;
+    const action = resumeAreaAction;
+    setResumeAreaAction(null);
+    if (action === "save") handleSaveDraft();
+    else if (action === "review") void handleReview();
+    else void handleSubmit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per resume request
+  }, [resumeAreaAction]);
+
+  const handleUnaddedAreaAdd = () => {
+    const action = unaddedAreaAction;
+    const added = handleAddAffectedArea();
+    setUnaddedAreaAction(null);
+    // A failed Add keeps the typed room and its error toast; nothing is sent.
+    if (added && action) setResumeAreaAction(action);
+  };
+
+  const handleUnaddedAreaDiscard = () => {
+    const action = unaddedAreaAction;
+    if (editingAffectedAreaId) handleCancelAffectedAreaEdit();
+    else {
+      const { recalculateArea, ...baseline } = areaFormBaseline.current;
+      resetAreaForm({ ...baseline, affectedSquareFootage: 0 }, recalculateArea ?? false);
+    }
+    setUnaddedAreaAction(null);
+    if (action) setResumeAreaAction(action);
+  };
 
   if (loading) {
     return (
@@ -4172,12 +4540,21 @@ export default function NIRTechnicianInputForm({
                     type="text"
                     placeholder="Height (e.g., 2ft)"
                     value={scopeItemSpecs[item.id] || ""}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      // RA-8756: the edit belongs to the one line this field
+                      // shows; a type with no line yet gets its client id now.
+                      if (!scopeRowIds.current[item.id]?.length) {
+                        scopeRowIds.current[item.id] = [crypto.randomUUID()];
+                      }
+                      const rowId = (scopeSpecRowIds.current[item.id] ??=
+                        scopeRowIds.current[item.id][0]);
+                      editedScopeSpecRows.current[rowId] =
+                        (editedScopeSpecRows.current[rowId] ?? 0) + 1;
                       setScopeItemSpecs((prev) => ({
                         ...prev,
                         [item.id]: e.target.value,
-                      }))
-                    }
+                      }));
+                    }}
                     className="w-24 px-2 py-1 bg-slate-700/50 border border-slate-600 rounded text-white text-xs"
                   />
                 )}
@@ -4526,120 +4903,15 @@ export default function NIRTechnicianInputForm({
         )}
         <button
           type="button"
-          onClick={() => trackDraftSave(async () => {
-            // Save draft (auto-create inspection and save data without requiring photos).
-            // RA-8330: trackDraftSave owns the badge outcome; only `return true`
-            // counts as saved, every other exit reports a failed save.
-            // Which side panels the technician could see at the press.
-            const makeSafeWasOnScreen = makeSafeChecklistRef.current != null;
-            const claimPanelWasOnScreen = claimAssessmentRef.current != null;
-            try {
-              setSaving(true);
-              if (!claimType) {
-                toast.error("Please select a claim type first");
-                setSaving(false);
-                return false;
-              }
-              if (!propertyAddress.trim() || !propertyPostcode.trim()) {
-                toast.error("Please enter property address and postcode first");
-                setSaving(false);
-                return false;
-              }
-              if (hasPartialEnvironmentalData) {
-                toast.error(partialEnvironmentalMessage);
-                setSaving(false);
-                return false;
-              }
-
-              let currentInspectionId =
-                inspectionId || (await ensureInspectionExists(false));
-
-              if (!currentInspectionId) {
-                toast.error(
-                  draftInspectionId
-                    ? (draftLoadError ?? "The saved draft is still loading.")
-                    : "Failed to create inspection. Please try again.",
-                );
-                setSaving(false);
-                return false;
-              }
-
-              {
-                // RA-8330: a draft is unfinished work, so the submit-only
-                // make-safe readiness check must not block it. Each part
-                // saves on its own and every failure is named.
-                const parts: DraftSavePart[] = [
-                  {
-                    label: "inspection details",
-                    run: () => saveDraftSnapshot(currentInspectionId),
-                  },
-                  sidecarPart("make-safe checklist", {
-                    panel: () => makeSafeChecklistRef.current,
-                    hasPendingData: () => makeSafeSeed !== null,
-                    wasOnScreen: makeSafeWasOnScreen,
-                  }),
-                  sidecarPart("claim assessment", {
-                    panel: () => claimAssessmentRef.current,
-                    hasPendingData: () =>
-                      Boolean(claimAssessmentSeed || complianceAssessmentSeed),
-                    wasOnScreen: claimPanelWasOnScreen,
-                  }),
-                ];
-                if (floorPlanImageUrl) {
-                  parts.push({
-                    label: "floor plan",
-                    run: async () => {
-                      const floorPlanResponse = await fetch(
-                        `/api/inspections/${currentInspectionId}/floor-plan`,
-                        {
-                          method: "PUT",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ imageUrl: floorPlanImageUrl }),
-                        },
-                      );
-                      if (!floorPlanResponse.ok) {
-                        throw new Error("Failed to save floor plan");
-                      }
-                    },
-                  });
-                }
-
-                const result = await saveDraftParts(parts);
-                if (!result.ok) {
-                  // RA-8388: a refused draft save is shown in the server's
-                  // words (which reading, who may save, what to do). "Try
-                  // Save Draft again" cannot clear a refusal, so that line
-                  // is kept for the other parts only.
-                  const refusal = draftRefusalMessage.current;
-                  const others = refusal
-                    ? result.failures.filter((f) => f.message !== refusal)
-                    : result.failures;
-                  if (refusal) toast.error(refusal, { duration: 15000 });
-                  if (others.length > 0) {
-                    toast.error(draftSaveFailureMessage(others));
-                  }
-                  return false;
-                }
-
-                toast.success("Draft saved.");
-                return true;
-              }
-            } catch (error: any) {
-              toast.error(error.message || "Failed to save draft");
-              return false;
-            } finally {
-              setSaving(false);
-            }
-          }, () => ({
-            // RA-8358: report under the inspection this save was for, read
-            // after the attempt so a save that created it uses the new id.
-            inspectionId: inspectionIdRef.current ?? inspectionId ?? draftInspectionId ?? null,
-            formKey: draftFormKey,
-          }), session?.user?.id ?? null)}
+          onClick={handleSaveDraft}
           disabled={
             saving || deletingPhotoId !== null || !propertyAddress.trim() || !propertyPostcode.trim()
           }
-          className="px-6 py-2 border border-slate-600 rounded-lg hover:bg-slate-700/50 hover:border-slate-500 transition-all duration-200 text-white hover:scale-[1.02] active:scale-[0.98] shadow-sm hover:shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
+          className={cn(
+            "px-6 py-2 rounded-lg transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] shadow-sm hover:shadow-md disabled:opacity-50 disabled:cursor-not-allowed",
+            "border border-neutral-300 dark:border-slate-600 hover:bg-neutral-100 dark:hover:bg-slate-700/50 hover:border-neutral-400 dark:hover:border-slate-500",
+            "text-neutral-900 dark:text-white",
+          )}
         >
           {saving ? "Saving..." : "Save Draft"}
         </button>
@@ -4654,6 +4926,51 @@ export default function NIRTechnicianInputForm({
           <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-1" />
         </button>
       </div>
+
+      {/* Slice 1 PR-A: typed room not yet added */}
+      <Dialog
+        open={unaddedAreaAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setUnaddedAreaAction(null);
+        }}
+      >
+        <DialogContent
+          className="max-w-md bg-slate-900 border-slate-700"
+          onCloseAutoFocus={(event) => {
+            // The button that opened this may be gone (Submit is on the review
+            // screen), so focus goes back to the room being typed.
+            event.preventDefault();
+            document.getElementById("affected-area-room-name")?.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="text-xl font-semibold text-white">
+              This room has not been added
+            </DialogTitle>
+            <DialogDescription className="text-slate-300">
+              You typed details for{" "}
+              {formatRoomZoneLabel(newAffectedArea.roomType, newAffectedArea.roomName) || "this room"}{" "}
+              but did not add it to the job. Add it now, or discard what you typed.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <button
+              type="button"
+              onClick={handleUnaddedAreaDiscard}
+              className="px-4 py-2 rounded-lg border border-slate-600 text-white hover:bg-slate-700/50 transition-colors"
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              onClick={handleUnaddedAreaAdd}
+              className="px-4 py-2 rounded-lg bg-brand-navy text-white font-medium hover:shadow-lg transition-all"
+            >
+              {editingAffectedAreaId ? "Update room" : "Add room"}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Quick Fill Modal */}
       <Dialog open={showQuickFillModal} onOpenChange={setShowQuickFillModal}>
