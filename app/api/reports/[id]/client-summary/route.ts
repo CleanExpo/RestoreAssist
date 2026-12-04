@@ -11,9 +11,10 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney } from "@/lib/auth/redact-money";
 import {
-  resolveWorkspaceAiKey,
-  NoWorkspaceKeyError,
-} from "@/lib/ai/resolve-workspace-ai-key";
+  reportAiKeyRefusal,
+  takeReportAiKey,
+  type ReportAiKey,
+} from "@/lib/ai/report-ai-key";
 import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import {
   getEffectiveSubscriptionForResource,
@@ -42,6 +43,10 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  // RA-8908: a platform-key grant takes a report credit up front. Anything
+  // that ends without a delivered summary gives it back in the finally below.
+  let aiKey: ReportAiKey | null = null;
+  let delivered = false;
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
@@ -152,27 +157,23 @@ export async function POST(
       });
     }
 
-    // RA-6932 (P0) — resolve the workspace's own BYOK Anthropic key BEFORE any
-    // credit deduction, so a keyless workspace gets a hard 402 without ever
-    // being charged a credit. Never falls through to the platform key.
-    let apiKey: string;
+    // RA-6932 (P0) / RA-8908 — get the key BEFORE any credit is deducted, so a
+    // refused workspace is never charged. The business's own key comes first; a
+    // funded trial without one gets the platform key, and that grant has
+    // already taken the credit.
     try {
-      apiKey = (await resolveWorkspaceAiKey(userId, "ANTHROPIC")).apiKey;
+      aiKey = await takeReportAiKey(request, userId, "report-client-summary");
     } catch (error) {
-      if (error instanceof NoWorkspaceKeyError) {
-        return apiError(request, {
-          code: "PAYMENT_REQUIRED",
-          message: error.message,
-          status: 402,
-        });
-      }
+      const refusal = reportAiKeyRefusal(request, error);
+      if (refusal) return refusal;
       throw error;
     }
+    const apiKey = aiKey.apiKey;
 
     // Rule 9 — atomic credit deduction for TRIAL users.
     // ACTIVE/LIFETIME users are not charged per-summary (same pattern as
     // the rest of the AI endpoints in this repo).
-    if (effectiveSub?.subscriptionStatus === "TRIAL") {
+    if (!aiKey.charged && effectiveSub?.subscriptionStatus === "TRIAL") {
       const result = await prisma.user.updateMany({
         where: { id: effectiveSub.id, creditsRemaining: { gte: 1 } },
         data: {
@@ -246,6 +247,8 @@ export async function POST(
       });
     }
 
+    delivered = true;
+
     return NextResponse.json({
       data: {
         summary: summary.summary,
@@ -258,5 +261,7 @@ export async function POST(
   } catch (error) {
     // Rule 7 — never expose error.message in 500 responses.
     return fromException(request, error, { stage: "client-summary" });
+  } finally {
+    if (aiKey && !delivered) await aiKey.refund();
   }
 }

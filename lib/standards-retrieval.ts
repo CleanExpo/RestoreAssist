@@ -69,8 +69,8 @@ function degradedStandards(
  * Resolve the Anthropic API key for the composer's downstream service calls.
  */
 function resolveAnthropicApiKey(apiKey?: string): string | null {
-  const key = apiKey || process.env.ANTHROPIC_API_KEY;
-  return key || null;
+  // RA-8908: only the key the caller was given. No environment fallback.
+  return apiKey || null;
 }
 
 /**

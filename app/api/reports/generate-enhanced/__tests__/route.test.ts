@@ -14,6 +14,8 @@ const reportFindUnique = vi.fn();
 const canCreateReport = vi.fn();
 const deductCreditsAndTrackUsage = vi.fn();
 const refundCreditsAndTrackUsage = vi.fn();
+const takePlatformReportGrant = vi.fn();
+const describePlatformTrialCoverage = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -36,6 +38,19 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", async () => {
   return {
     ...actual,
     resolveWorkspaceAiKey: (...args: unknown[]) => resolveWorkspaceAiKey(...args),
+  };
+});
+// RA-8908: the grant itself is covered by ra8908-report-ai-charge.test.ts.
+vi.mock("@/lib/ai/platform-trial-credential", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/lib/ai/platform-trial-credential")
+  >("@/lib/ai/platform-trial-credential");
+  return {
+    ...actual,
+    takePlatformReportGrant: (...args: unknown[]) =>
+      takePlatformReportGrant(...args),
+    describePlatformTrialCoverage: (...args: unknown[]) =>
+      describePlatformTrialCoverage(...args),
   };
 });
 vi.mock("@/lib/services/ai/generate-enhanced-report", async () => {
@@ -102,13 +117,19 @@ beforeEach(() => {
   deductCreditsAndTrackUsage.mockReset();
   refundCreditsAndTrackUsage.mockReset();
 
-  // RA-8899: a supplied reportId must name a stored report, or the route
-  // returns 404 before the model. Default to an owned water report.
+  // A report the caller owns, and a water one. A supplied id that is not found
+  // is a 404 before any AI call (RA-8899, RA-8908).
   reportFindUnique.mockResolvedValue({
     propertyPostcode: null,
     propertyAddress: null,
     hazardType: "Water",
     inspection: null,
+  });
+  takePlatformReportGrant.mockReset().mockResolvedValue(null);
+  describePlatformTrialCoverage.mockReset().mockResolvedValue({
+    fundedTrial: false,
+    platformKeyPresent: true,
+    canUsePlatformTrial: false,
   });
   canCreateReport.mockResolvedValue({ allowed: true });
   deductCreditsAndTrackUsage.mockResolvedValue(undefined);
@@ -304,8 +325,13 @@ describe("POST /api/reports/generate-enhanced — RA-6982 charge-before-create",
 
   it("RA-7600: funded-trial platform miss 402 does not say add-your-key", async () => {
     resolveWorkspaceAiKey.mockRejectedValueOnce(
-      new NoWorkspaceKeyError("ANTHROPIC", "PLATFORM_NOT_READY"),
+      new NoWorkspaceKeyError("ANTHROPIC"),
     );
+    describePlatformTrialCoverage.mockResolvedValue({
+      fundedTrial: true,
+      platformKeyPresent: false,
+      canUsePlatformTrial: false,
+    });
 
     const res = await POST(
       makeRequest({

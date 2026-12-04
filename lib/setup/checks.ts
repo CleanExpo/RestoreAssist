@@ -2,7 +2,6 @@ import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import { decrypt } from "@/lib/credential-vault";
-import { routeBasic } from "@/lib/ai/model-router";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { getValidQuickBooksAccessToken } from "@/lib/services/quickbooks/credentials";
 import { getValidMYOBAccessToken } from "@/lib/services/myob/credentials";
@@ -46,12 +45,11 @@ import { PLATFORM_KEY_MISSING_BODY } from "@/lib/signup-pricing-honesty";
  *   - cloud_storage, accounting, welcome_email
  *   - branding               (the wizard labels the step OPTIONAL; PDFs fall
  *                            back to the default brand)
- *   - ai_generation          (a platform service the tenant cannot fix; a
- *                            report can still be written by hand)
  *
- * Prelaunch audit J-02: branding, welcome_email and ai_generation used to be
- * red, so a blank optional step, or platform email/AI settings the tenant
- * cannot see, refused "Generate your first report" for every new business.
+ * Prelaunch audit J-02: branding, welcome_email and a platform AI probe (since
+ * removed, RA-8908) used to be red, so a blank optional step, or platform
+ * settings the tenant cannot see, refused "Generate your first report" for
+ * every new business.
  */
 export type CheckStatus = "green" | "yellow" | "red";
 
@@ -149,27 +147,6 @@ export const pricingCheck: Check = async (orgId) => {
     status: ready ? "green" : "red",
     note: ready ? undefined : "Set labour rates and admin fee",
   };
-};
-
-const aiGenerationCheck: Check = async () => {
-  try {
-    const result = await routeBasic('Reply with the word "ok".', {
-      bypassCreditGate: true,
-    });
-    return {
-      capability: "ai_generation",
-      label: "System AI service (Gemma)",
-      status: result ? "green" : "yellow",
-      note: result ? undefined : "AI assistance unavailable right now",
-    };
-  } catch {
-    return {
-      capability: "ai_generation",
-      label: "System AI service (Gemma)",
-      status: "yellow",
-      note: "AI assistance unavailable right now",
-    };
-  }
 };
 
 // Renders a minimal IICRC PDF in-memory using the hydrated organization profile.
@@ -482,7 +459,8 @@ export const accountingCheck: Check = async (orgId) => {
 //          only GOOGLE/GEMMA present, or all operating keys fail validation)
 //
 // GOOGLE and GEMMA connections are ignored here — Google is for Drive storage,
-// Gemma is the platform's own inference service checked by ai_generation.
+// Gemma is the platform's own inference service. Setup no longer probes it
+// (RA-8908): the probe was a model call on our account for every new business.
 const TRIAL_CREDITS_NOTE =
   "Platform trial credits will power report generation. Add your own key anytime as an optional upgrade.";
 
@@ -639,7 +617,6 @@ export const CHECKS: Check[] = [
   businessProfileCheck,
   brandingCheck,
   pricingCheck,
-  aiGenerationCheck,
   sampleReportRenderCheck,
   chainOfCustodyCheck,
   cloudStorageCheck,

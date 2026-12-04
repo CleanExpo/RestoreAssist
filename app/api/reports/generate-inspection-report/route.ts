@@ -7,11 +7,13 @@ import { resolveStateInfo } from "@/lib/state-detection";
 import { getLatestAIIntegration, callAIProvider } from "@/lib/ai-provider";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { resolveReportProvider } from "./provider";
+import { reportGenUnexpectedKeyFailureCopy } from "@/lib/ai/resolve-workspace-ai-key";
 import {
-  resolveWorkspaceAiKey,
-  NoWorkspaceKeyError,
-  reportGenUnexpectedKeyFailureCopy,
-} from "@/lib/ai/resolve-workspace-ai-key";
+  reportAiKeyRefusal,
+  resolveOwnEmbeddingKey,
+  takeReportAiKey,
+  type ReportAiKey,
+} from "@/lib/ai/report-ai-key";
 import {
   extractMaterialsFromReport,
 } from "@/lib/reports/extract-report-data";
@@ -54,6 +56,10 @@ import { moneySafe } from "@/lib/auth/redact-money";
 
 // POST - Generate complete professional inspection report with all 13 sections
 export async function POST(request: NextRequest) {
+  // RA-8908: a platform-key grant takes a report credit up front. Anything
+  // that ends without a saved report gives it back in the finally below.
+  let aiKey: ReportAiKey | null = null;
+  let delivered = false;
   try {
     const session = await getServerSession(authOptions);
 
@@ -272,175 +278,6 @@ export async function POST(request: NextRequest) {
       country: report.inspection?.propertyCountry,
     });
 
-    // Resolve AI provider — new ProviderConnection store (BYOK) takes priority
-    // over the legacy Integration store, so clients who installed a key via
-    // Settings → AI Providers are always routed to the provider they chose.
-
-    // Step 1: check the new BYOK store (ProviderConnection) — same store the
-    //         setup gate (byokKeysCheck) validates, so a client who passes the
-    //         gate will also pass here.
-    let aiIntegration = await resolveReportProvider(user.id);
-
-    // Step 2: fall back to the legacy Integration store (old BYOK path)
-    if (!aiIntegration) {
-      aiIntegration = await getLatestAIIntegration(user.id);
-    }
-
-    // Step 3 (RA-6932 P0): NO platform-key fallback. If neither BYOK store
-    //         yields a key, resolve the workspace's own key — which itself
-    //         never falls through to the platform ANTHROPIC_API_KEY. A
-    //         workspace without a configured key gets a hard 402.
-    let anthropicApiKey: string;
-    if (!aiIntegration) {
-      try {
-        anthropicApiKey = (await resolveWorkspaceAiKey(user.id, "ANTHROPIC"))
-          .apiKey;
-        aiIntegration = {
-          id: "workspace-anthropic",
-          name: "Anthropic Claude (Workspace Key)",
-          apiKey: anthropicApiKey,
-          provider: "anthropic" as const,
-        };
-      } catch (error: unknown) {
-        if (error instanceof NoWorkspaceKeyError) {
-          return apiError(request, {
-            code: "PAYMENT_REQUIRED",
-            message: error.message,
-            status: 402,
-          });
-        }
-        // RA-786: do not leak error.message to clients
-        // RA-7601: unexpected miss still uses the RA-7600 copy split —
-        // funded trial / platform-should-cover is never "add a key".
-        console.error(
-          "Generate-inspection-report: no working AI provider key:",
-          error,
-        );
-        return apiError(request, {
-          code: "VALIDATION",
-          message: await reportGenUnexpectedKeyFailureCopy(
-            user.id,
-            "ANTHROPIC",
-          ),
-          status: 400,
-        });
-      }
-    } else {
-      anthropicApiKey = aiIntegration.apiKey;
-    }
-
-    // Use the API key for standards retrieval
-    const standardsApiKey = anthropicApiKey;
-
-    // STAGE 1: Retrieve relevant standards from Google Drive (IICRC Standards folder)
-    let standardsContext = "";
-    // RA-7000: source passages the output-side copyright guard checks the
-    // generated report against (Drive-extracted sections + RAG chunk contents).
-    const standardsSourceTexts: string[] = [];
-    try {
-      const { retrieveRelevantStandards, buildStandardsContextPrompt } =
-        await import("@/lib/standards-retrieval");
-
-      // Determine report type
-      const retrievalReportType:
-        | "mould"
-        | "fire"
-        | "commercial"
-        | "water"
-        | "general" =
-        reportType === "mould"
-          ? "mould"
-          : reportType === "fire"
-            ? "fire"
-            : reportType === "commercial"
-              ? "commercial"
-              : "water";
-
-      const retrievalQuery = {
-        reportType: retrievalReportType,
-        waterCategory: report.waterCategory as "1" | "2" | "3" | undefined,
-        keywords: [
-          report.waterCategory ? `Category ${report.waterCategory}` : "",
-          report.waterClass ? `Class ${report.waterClass}` : "",
-        ].filter(Boolean),
-        materials: extractMaterialsFromReport(report),
-        technicianNotes: report.technicianFieldReport?.substring(0, 1000) || "",
-      };
-
-      const retrievedStandards = await retrieveRelevantStandards(
-        retrievalQuery,
-        standardsApiKey,
-      );
-
-      // RA-6934: never degrade silently. If standards could not be grounded from
-      // the IICRC Standards Drive folder, the report free-generates standards
-      // content from general knowledge — surface that loudly for ops instead of
-      // proceeding quietly. (The composer also fires its own alert; this records
-      // it against this report/route so the ungrounded report is traceable.)
-      if (retrievedStandards.degraded) {
-        const { reportError } = await import("@/lib/observability");
-        reportError(
-          new Error(
-            `Report generated WITHOUT grounded IICRC standards (${retrievedStandards.degradedReason})`,
-          ),
-          {
-            route: "/api/reports/generate-inspection-report",
-            stage: "standards-ungrounded-report",
-            reportId: report.id,
-            reportType,
-            degradedReason: retrievedStandards.degradedReason,
-          },
-        );
-      }
-
-      standardsContext = buildStandardsContextPrompt(retrievedStandards);
-      for (const doc of retrievedStandards.documents) {
-        if (doc.extractedContent)
-          standardsSourceTexts.push(doc.extractedContent);
-        standardsSourceTexts.push(...doc.relevantSections);
-      }
-    } catch (error: any) {
-      // Retrieval threw before returning a degraded context (e.g. dynamic import
-      // failure) — still never swallow silently. RA-6934.
-      const { reportError } = await import("@/lib/observability");
-      reportError(error, {
-        route: "/api/reports/generate-inspection-report",
-        stage: "standards-retrieval-threw",
-        reportId: report.id,
-        reportType,
-      });
-    }
-
-    // STAGE 1b (RA-7000): retrieve citable chunks from the provenance-tagged
-    // RAG. retrieveForCitation returns ONLY AUTHORITATIVE_STANDARD chunks — the
-    // single tier a report §-citation may ground on. Best-effort: the corpus is
-    // empty until the RA-6934 ingest runs, and an unreachable embedder must
-    // never block report generation.
-    let citationChunks: ChunkResult[] = [];
-    try {
-      const { retrieveForCitation, formatChunksAsContext } =
-        await import("@/lib/rag/retrieve");
-      const citationQuery = [
-        `${reportType} damage restoration standards compliance`,
-        report.waterCategory ? `Category ${report.waterCategory}` : "",
-        report.waterClass ? `Class ${report.waterClass}` : "",
-        ...extractMaterialsFromReport(report),
-      ]
-        .filter(Boolean)
-        .join(" ");
-      citationChunks = await retrieveForCitation(citationQuery, { k: 6 });
-      if (citationChunks.length > 0) {
-        standardsContext += [
-          "\n\n--- CITABLE STANDARD PASSAGES (authoritative tier — cite as edition + section, e.g. S500:2021 §12.5; paraphrase, never reproduce) ---\n",
-          formatChunksAsContext(citationChunks),
-        ].join("");
-        standardsSourceTexts.push(...citationChunks.map((c) => c.content));
-      }
-    } catch {
-      // Best-effort enrichment on top of the Drive retriever, which already
-      // alerts loudly when the report is ungrounded (RA-6934).
-    }
-
     // Get NIR data from Report model (stored in moistureReadings field as JSON)
     let inspectionData = null;
     try {
@@ -581,6 +418,185 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    // Everything from here spends an AI key. Basic and Enhanced have returned.
+
+    // Resolve AI provider — new ProviderConnection store (BYOK) takes priority
+    // over the legacy Integration store, so clients who installed a key via
+    // Settings → AI Providers are always routed to the provider they chose.
+
+    // Step 1: check the new BYOK store (ProviderConnection) — same store the
+    //         setup gate (byokKeysCheck) validates, so a client who passes the
+    //         gate will also pass here.
+    let aiIntegration = await resolveReportProvider(user.id);
+
+    // Step 2: fall back to the legacy Integration store (old BYOK path)
+    if (!aiIntegration) {
+      aiIntegration = await getLatestAIIntegration(user.id);
+    }
+
+    // Step 3 (RA-6932 P0 / RA-8908): neither BYOK store yields a key. The
+    //         workspace's own key is tried again, then a funded trial may take
+    //         the platform key, which charges a report credit first. Anyone
+    //         else gets a hard 402.
+    let anthropicApiKey: string;
+    if (!aiIntegration) {
+      try {
+        aiKey = await takeReportAiKey(
+          request,
+          user.id,
+          "inspection-report-optimised",
+        );
+        anthropicApiKey = aiKey.apiKey;
+        aiIntegration = {
+          id: "workspace-anthropic",
+          name: "Anthropic Claude (Workspace Key)",
+          apiKey: anthropicApiKey,
+          provider: "anthropic" as const,
+        };
+      } catch (error: unknown) {
+        const refusal = reportAiKeyRefusal(request, error);
+        if (refusal) return refusal;
+        // RA-786: do not leak error.message to clients
+        // RA-7601: unexpected miss still uses the RA-7600 copy split —
+        // funded trial / platform-should-cover is never "add a key".
+        console.error(
+          "Generate-inspection-report: no working AI provider key:",
+          error,
+        );
+        return apiError(request, {
+          code: "VALIDATION",
+          message: await reportGenUnexpectedKeyFailureCopy(
+            user.id,
+            "ANTHROPIC",
+          ),
+          status: 400,
+        });
+      }
+    } else {
+      anthropicApiKey = aiIntegration.apiKey;
+    }
+
+    // Standards embeddings are paid by whoever pays for this report: the key
+    // that came with a grant, else the business's own OpenAI key, else none.
+    const embeddingApiKey =
+      aiKey?.embeddingApiKey ??
+      (await resolveOwnEmbeddingKey(user.id).catch(() => null));
+
+    // Use the API key for standards retrieval
+    const standardsApiKey = anthropicApiKey;
+
+    // STAGE 1: Retrieve relevant standards from Google Drive (IICRC Standards folder)
+    let standardsContext = "";
+    // RA-7000: source passages the output-side copyright guard checks the
+    // generated report against (Drive-extracted sections + RAG chunk contents).
+    const standardsSourceTexts: string[] = [];
+    try {
+      const { retrieveRelevantStandards, buildStandardsContextPrompt } =
+        await import("@/lib/standards-retrieval");
+
+      // Determine report type
+      const retrievalReportType:
+        | "mould"
+        | "fire"
+        | "commercial"
+        | "water"
+        | "general" =
+        reportType === "mould"
+          ? "mould"
+          : reportType === "fire"
+            ? "fire"
+            : reportType === "commercial"
+              ? "commercial"
+              : "water";
+
+      const retrievalQuery = {
+        reportType: retrievalReportType,
+        waterCategory: report.waterCategory as "1" | "2" | "3" | undefined,
+        keywords: [
+          report.waterCategory ? `Category ${report.waterCategory}` : "",
+          report.waterClass ? `Class ${report.waterClass}` : "",
+        ].filter(Boolean),
+        materials: extractMaterialsFromReport(report),
+        technicianNotes: report.technicianFieldReport?.substring(0, 1000) || "",
+      };
+
+      const retrievedStandards = await retrieveRelevantStandards(
+        retrievalQuery,
+        standardsApiKey,
+      );
+
+      // RA-6934: never degrade silently. If standards could not be grounded from
+      // the IICRC Standards Drive folder, the report free-generates standards
+      // content from general knowledge — surface that loudly for ops instead of
+      // proceeding quietly. (The composer also fires its own alert; this records
+      // it against this report/route so the ungrounded report is traceable.)
+      if (retrievedStandards.degraded) {
+        const { reportError } = await import("@/lib/observability");
+        reportError(
+          new Error(
+            `Report generated WITHOUT grounded IICRC standards (${retrievedStandards.degradedReason})`,
+          ),
+          {
+            route: "/api/reports/generate-inspection-report",
+            stage: "standards-ungrounded-report",
+            reportId: report.id,
+            reportType,
+            degradedReason: retrievedStandards.degradedReason,
+          },
+        );
+      }
+
+      standardsContext = buildStandardsContextPrompt(retrievedStandards);
+      for (const doc of retrievedStandards.documents) {
+        if (doc.extractedContent)
+          standardsSourceTexts.push(doc.extractedContent);
+        standardsSourceTexts.push(...doc.relevantSections);
+      }
+    } catch (error: any) {
+      // Retrieval threw before returning a degraded context (e.g. dynamic import
+      // failure) — still never swallow silently. RA-6934.
+      const { reportError } = await import("@/lib/observability");
+      reportError(error, {
+        route: "/api/reports/generate-inspection-report",
+        stage: "standards-retrieval-threw",
+        reportId: report.id,
+        reportType,
+      });
+    }
+
+    // STAGE 1b (RA-7000): retrieve citable chunks from the provenance-tagged
+    // RAG. retrieveForCitation returns ONLY AUTHORITATIVE_STANDARD chunks — the
+    // single tier a report §-citation may ground on. Best-effort: the corpus is
+    // empty until the RA-6934 ingest runs, and an unreachable embedder must
+    // never block report generation.
+    let citationChunks: ChunkResult[] = [];
+    try {
+      const { retrieveForCitation, formatChunksAsContext } =
+        await import("@/lib/rag/retrieve");
+      const citationQuery = [
+        `${reportType} damage restoration standards compliance`,
+        report.waterCategory ? `Category ${report.waterCategory}` : "",
+        report.waterClass ? `Class ${report.waterClass}` : "",
+        ...extractMaterialsFromReport(report),
+      ]
+        .filter(Boolean)
+        .join(" ");
+      citationChunks = await retrieveForCitation(citationQuery, {
+        apiKey: embeddingApiKey,
+        k: 6,
+      });
+      if (citationChunks.length > 0) {
+        standardsContext += [
+          "\n\n--- CITABLE STANDARD PASSAGES (authoritative tier — cite as edition + section, e.g. S500:2021 §12.5; paraphrase, never reproduce) ---\n",
+          formatChunksAsContext(citationChunks),
+        ].join("");
+        standardsSourceTexts.push(...citationChunks.map((c) => c.content));
+      }
+    } catch {
+      // Best-effort enrichment on top of the Drive retriever, which already
+      // alerts loudly when the report is ungrounded (RA-6934).
+    }
+
     // For optimised reports, use AI generation
     // Expand knowledge-graph context from linked Inspection (RA-624)
     let knowledgeContext = "";
@@ -713,6 +729,7 @@ export async function POST(request: NextRequest) {
             .filter(Boolean)
             .join(" ");
           const groundingChunks = await retrieveForReasoning(groundingQuery, {
+            apiKey: embeddingApiKey,
             k: 4,
           });
           if (groundingChunks.length > 0) {
@@ -873,6 +890,7 @@ BUSINESS INFORMATION: If business information is provided in the REPORT DATA sec
         ...aiDraftResetOnGenerate(),
       },
     });
+    delivered = true;
 
     return NextResponse.json({
       // RA-8494: the narrative is written from priced equipment lines.
@@ -886,5 +904,7 @@ BUSINESS INFORMATION: If business information is provided in the REPORT DATA sec
     return fromException(request, error, {
       stage: "generate-inspection-report",
     });
+  } finally {
+    if (aiKey && !delivered) await aiKey.refund();
   }
 }

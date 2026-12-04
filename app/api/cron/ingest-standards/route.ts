@@ -20,6 +20,7 @@
  * extraction, and upsert semantics are identical — a remote ingest and a
  * local ingest of the same text are idempotent with each other.
  */
+import { platformStaffEmbeddingKey } from "@/lib/ai/platform-trial-credential";
 import { timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -99,9 +100,7 @@ export async function POST(request: NextRequest) {
   const { standard, edition, jurisdiction, files } = body;
   const provenance = parseProvenance(body.provenance);
 
-  // Dynamic import — lib/rag/embed constructs its OpenAI client at module
-  // load, which would break the CI build (no OPENAI_API_KEY there). Same
-  // reason scripts/ingest-iicrc.ts imports it dynamically.
+  // Dynamic import, as scripts/ingest-iicrc.ts does.
   const { embedBatch } = await import("@/lib/rag/embed");
 
   const summary = {
@@ -118,7 +117,10 @@ export async function POST(request: NextRequest) {
       const chunks = chunkText(file.text);
       for (let i = 0; i < chunks.length; i += BATCH) {
         const batch = chunks.slice(i, i + BATCH);
-        const embeddings = await embedBatch(batch);
+        const embeddings = await embedBatch(
+          batch,
+          platformStaffEmbeddingKey() ?? "",
+        );
         assertEmbeddingShape(embeddings, batch.length);
 
         for (let j = 0; j < batch.length; j++) {
@@ -205,13 +207,13 @@ export async function GET(request: NextRequest) {
 
     if (!query) return NextResponse.json({ total, byTier });
 
-    // Dynamic import — lib/rag/retrieve builds an OpenAI client at module load.
     const { retrieveForCitation, retrieveForReasoning } = await import(
       "@/lib/rag/retrieve"
     );
+    const apiKey = platformStaffEmbeddingKey();
     const [citation, reasoning] = await Promise.all([
-      retrieveForCitation(query, { k: 3 }),
-      retrieveForReasoning(query, { k: 3 }),
+      retrieveForCitation(query, { apiKey, k: 3 }),
+      retrieveForReasoning(query, { apiKey, k: 3 }),
     ]);
 
     return NextResponse.json({

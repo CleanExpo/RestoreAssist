@@ -55,7 +55,9 @@ describe("retrieveForCitation", () => {
     // the filter is actually applied so a KNOWLEDGE row can never be returned.
     queryRawUnsafe.mockResolvedValue([AUTHORITATIVE_ROW]);
 
-    const results = await retrieveForCitation("cat 2 water");
+    const results = await retrieveForCitation("cat 2 water", {
+      apiKey: "sk-fake-placeholder",
+    });
 
     const [sql, ...values] = queryRawUnsafe.mock.calls[0];
     expect(sql).toContain('provenance = $2::"ChunkProvenance"');
@@ -77,7 +79,9 @@ describe("retrieveForReasoning", () => {
   it("does NOT filter by provenance (includes KNOWLEDGE + authoritative)", async () => {
     queryRawUnsafe.mockResolvedValue([AUTHORITATIVE_ROW, KNOWLEDGE_ROW]);
 
-    const results = await retrieveForReasoning("cat 2 water");
+    const results = await retrieveForReasoning("cat 2 water", {
+      apiKey: "sk-fake-placeholder",
+    });
 
     const [sql] = queryRawUnsafe.mock.calls[0];
     expect(sql).not.toContain("ChunkProvenance");
@@ -90,6 +94,7 @@ describe("retrieveForReasoning", () => {
     queryRawUnsafe.mockResolvedValue([]);
 
     await retrieveForReasoning("q", {
+      apiKey: "sk-fake-placeholder",
       standard: "S520",
       jurisdiction: "NZ",
       k: 3,
@@ -104,11 +109,21 @@ describe("retrieveForReasoning", () => {
   });
 });
 
+// RA-8908: no paying key means no embedding and no query.
+describe("without a key", () => {
+  it("returns nothing and does not query", async () => {
+    expect(await retrieveForCitation("q", { apiKey: null })).toEqual([]);
+    expect(await retrieveForReasoning("q", { apiKey: null })).toEqual([]);
+    expect(await retrieveChunks("q", null)).toEqual([]);
+    expect(queryRawUnsafe).not.toHaveBeenCalled();
+  });
+});
+
 describe("retrieveChunks (legacy, all tiers)", () => {
   it("does not apply a provenance filter", async () => {
     queryRawUnsafe.mockResolvedValue([AUTHORITATIVE_ROW, KNOWLEDGE_ROW]);
 
-    const results = await retrieveChunks("q", 5);
+    const results = await retrieveChunks("q", "sk-fake-placeholder", 5);
 
     const [sql] = queryRawUnsafe.mock.calls[0];
     expect(sql).not.toContain("ChunkProvenance");

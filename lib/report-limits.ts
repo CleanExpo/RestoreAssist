@@ -530,6 +530,16 @@ export async function deductCreditsAndTrackUsage(
     }
   }
 
+  await trackTeamCreditUse(db, creator, creatorUserId, adminId);
+}
+
+/** Usage counters beside the owner's own: the manager's and the creator's. */
+async function trackTeamCreditUse(
+  db: Prisma.TransactionClient | typeof prisma,
+  creator: { role: string; managedById: string | null },
+  creatorUserId: string,
+  adminId: string,
+): Promise<void> {
   // Track usage for manager (if technician is creating and has a manager)
   if (creator.role === "USER" && creator.managedById) {
     await db.user.update({
@@ -554,6 +564,50 @@ export async function deductCreditsAndTrackUsage(
       },
     });
   }
+}
+
+/**
+ * RA-8908: take one trial report credit before a call on the platform AI key.
+ *
+ * Unlike {@link deductCreditsAndTrackUsage} this never succeeds without moving
+ * a credit: the balance, the trial status and the end date are all WHERE
+ * guards on the one write, so two requests on the last credit cannot both win.
+ * Throws INSUFFICIENT_CREDITS otherwise. The inverse is
+ * {@link refundCreditsAndTrackUsage}.
+ */
+export async function reserveTrialReportCredit(
+  creatorUserId: string,
+  now: Date = new Date(),
+): Promise<void> {
+  const adminId = (await getOrganizationOwner(creatorUserId)) || creatorUserId;
+
+  await prisma.$transaction(async (tx) => {
+    const creator = await tx.user.findUnique({
+      where: { id: creatorUserId },
+      select: { role: true, managedById: true },
+    });
+    if (!creator) {
+      throw new Error("Creator user not found");
+    }
+
+    const taken = await tx.user.updateMany({
+      where: {
+        id: adminId,
+        subscriptionStatus: "TRIAL",
+        trialEndsAt: { gt: now },
+        creditsRemaining: { gte: 1 },
+      },
+      data: {
+        creditsRemaining: { decrement: 1 },
+        totalCreditsUsed: { increment: 1 },
+      },
+    });
+    if (taken.count === 0) {
+      throw new Error("INSUFFICIENT_CREDITS");
+    }
+
+    await trackTeamCreditUse(tx, creator, creatorUserId, adminId);
+  });
 }
 
 /**

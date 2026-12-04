@@ -470,6 +470,24 @@ export default function Chatbot() {
         return;
       }
 
+      if (response.status === 402) {
+        // RA-8908: trying again will not help, so the reply itself says what to do.
+        const refusal =
+          apiErrorMessage(await response.json().catch(() => null)) ??
+          "Failed to get response";
+        toast.error(refusal);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: (Date.now() + 1).toString(),
+            role: "assistant",
+            content: refusal,
+            timestamp: new Date(),
+          },
+        ]);
+        return;
+      }
+
       if (!response.ok) {
         const error = await response.json();
         throw new Error(error?.error?.message || error?.message || "Failed to get response");

@@ -11,17 +11,16 @@ import {
   resolveWorkspaceAiKey,
   type ResolvedWorkspaceAiKey,
 } from "@/lib/ai/resolve-workspace-ai-key";
-import { readPlatformTrialApiKey } from "@/lib/ai/platform-trial-credential";
+import { isPlatformTrialKey } from "@/lib/ai/platform-trial-credential";
 import { tryClaudeModels, getClaudeModels } from "@/lib/anthropic-models";
 import { createCachedSystemPrompt } from "@/lib/anthropic/features/prompt-cache";
 import type { AgentSlug, AIProviderType } from "./types";
 
 /**
- * RA-8001: whose key a call may spend. "byok-only" (every agent) refuses
- * anything but the workspace's own key; "platform-allowed" (field-assist
- * only) may use the D-022 funded-trial platform key.
+ * RA-8001 / RA-8908: whose key a call may spend. Every agent, field assist
+ * included, runs on the workspace's own key; there is no other policy.
  */
-export type AgentKeyPolicy = "byok-only" | "platform-allowed";
+export type AgentKeyPolicy = "byok-only";
 
 /**
  * Agents whose task calls the provider under "byok-only". Workflow create and
@@ -54,24 +53,21 @@ export class PlatformKeyRefusedError extends Error {
 
 /**
  * The one refusal predicate, shared by callAI and the route preflight so the
- * two cannot drift. Written `!== "platform-allowed"` and `!== "byok"` so a
- * missing policy or a missing source refuses. A key labelled BYOK that is the
+ * two cannot drift. It applies whatever policy is passed, or none. Written
+ * `!== "byok"` so a missing source refuses. A key labelled BYOK that is the
  * platform key is still the platform key.
  */
 export function isPlatformKeyRefused(
-  keyPolicy: AgentKeyPolicy | undefined,
+  _keyPolicy: AgentKeyPolicy | undefined,
   resolved: Pick<ResolvedWorkspaceAiKey, "apiKey"> & { source?: string },
 ): boolean {
-  if (keyPolicy === "platform-allowed") return false;
-  return (
-    resolved.source !== "byok" || resolved.apiKey === readPlatformTrialApiKey()
-  );
+  return resolved.source !== "byok" || isPlatformTrialKey(resolved.apiKey);
 }
 
 /**
- * Resolve the workspace's Anthropic key and apply the predicate. Under any
- * policy but "platform-allowed", a NoWorkspaceKeyError of either reason
- * becomes PlatformKeyRefusedError. Other errors (a failed DB read) propagate.
+ * Resolve the workspace's Anthropic key and apply the predicate. A
+ * NoWorkspaceKeyError of either reason becomes PlatformKeyRefusedError. Other
+ * errors (a failed DB read) propagate.
  */
 export async function resolveAgentAiKey(
   userId: string,
@@ -81,7 +77,7 @@ export async function resolveAgentAiKey(
   try {
     resolved = await resolveWorkspaceAiKey(userId, "ANTHROPIC");
   } catch (err) {
-    if (keyPolicy !== "platform-allowed" && err instanceof NoWorkspaceKeyError) {
+    if (err instanceof NoWorkspaceKeyError) {
       throw new PlatformKeyRefusedError(userId);
     }
     throw err;
@@ -142,11 +138,9 @@ export async function callAI(params: AIBridgeParams): Promise<AIBridgeResult> {
     throw new Error("Local agents do not use the AI bridge");
   }
 
-  // RA-8001: resolveWorkspaceAiKey hands a funded trial the PLATFORM key, so
-  // resolving is not enough. Agents run "byok-only": the shared predicate
+  // RA-8001: agents run on the workspace's own key. The shared predicate
   // refuses any key whose source is not "byok" (or that equals the platform
   // key) before a client exists, so a refusal makes zero provider requests.
-  // Field-assist alone passes "platform-allowed" (funded trial, until 1d-ii).
   const { apiKey } = await resolveAgentAiKey(userId, params.keyPolicy);
   // RA-7999: exactly one retry layer. The executor owns retries (one request
   // per attempt, gated by the lease), so the SDK must not retry on its own.

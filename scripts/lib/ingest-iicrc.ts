@@ -33,9 +33,7 @@ export const MIN_CHUNK_LENGTH = 20;
 
 // Must match lib/rag/embed.ts EMBEDDING_DIMENSIONS and the IicrcChunk.embedding
 // `vector(1536)` column (prisma/schema.prisma). Duplicated here (not imported)
-// because lib/rag/embed.ts constructs its OpenAI client at module load — a
-// static import would do that before validateIngestEnv() gets a chance to
-// fail with a clear message.
+// so this script's pure functions load without the embedding module.
 export const EXPECTED_EMBEDDING_DIMENSIONS = 1536;
 
 // RA-7000: mirrors the ChunkProvenance Prisma enum. Kept as a local literal
@@ -215,11 +213,10 @@ export async function upsertChunk(
 }
 
 async function embedBatchDynamic(texts: string[]): Promise<number[][]> {
-  // Dynamic import to avoid requiring OPENAI_API_KEY at module load time —
-  // validateIngestEnv() must be the thing that fails first, with a clear
-  // message, not an OpenAI SDK construction error.
+  // Dynamic import so validateIngestEnv() is the thing that fails first.
   const { embedBatch } = await import("../../lib/rag/embed");
-  return embedBatch(texts);
+  // A developer script: the person running it supplies the key.
+  return embedBatch(texts, process.env.OPENAI_API_KEY ?? "");
 }
 
 export interface IngestSummary {

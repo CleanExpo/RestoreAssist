@@ -331,13 +331,22 @@ const PLATFORM_KEY_HELPER_MARKERS = [
 ];
 
 /**
- * RA-8001: the workspace key resolver, which returns the platform key for a
- * funded trial. A route that calls it without BYOK-only evidence is a
- * platform surface and must be named in the baseline's
- * `platformAllowedSurfaces` register, with its reason. Matched in the route's
- * own text only; it does not seed the import-graph closures.
+ * RA-8001: the workspace key resolver. A route that calls it without BYOK-only
+ * evidence must be named in the baseline's `platformAllowedSurfaces` register,
+ * with its reason. (RA-8908: the resolver itself now returns only the
+ * business's own key.) Matched in the route's own text only; it does not seed
+ * the import-graph closures.
  */
 const PLATFORM_KEY_RESOLVER_MARKERS = ["resolveWorkspaceAiKey("];
+
+/**
+ * RA-8908: the calls that can hand a customer route the platform key. A route
+ * holding one is a platform surface whatever other marker it also holds.
+ */
+const PLATFORM_KEY_GRANT_MARKERS = [
+  "takeReportAiKey(",
+  "takePlatformReportGrant(",
+];
 
 /**
  * RA-6921 (P0) / RA-6932 / RA-6965 — detect a `app/**` route handler that
@@ -359,6 +368,9 @@ function hasPlatformKeyFallback(
 ): boolean {
   const normalized = normalisePath(file);
   if (!normalized.startsWith("app/")) return false; // lib/ platform-ops call sites are out of scope
+  if (PLATFORM_KEY_GRANT_MARKERS.some((marker) => content.includes(marker))) {
+    return true;
+  }
   const readsEnvKey =
     PLATFORM_KEY_ENV_PATTERN.test(content) ||
     PLATFORM_KEY_HELPER_MARKERS.some((marker) => content.includes(marker)) ||
@@ -1104,9 +1116,11 @@ export function auditAiCallSite(
     // helper is likewise an AI surface — the helper falls back to the platform
     // ANTHROPIC_API_KEY, so the leak is invisible in the route's own text.
     content.includes("getAnthropicApiKey(") ||
-    // RA-8001: so is a route that calls the workspace key resolver, which can
-    // hand back the platform key.
-    PLATFORM_KEY_RESOLVER_MARKERS.some((marker) => content.includes(marker)) ||
+    // RA-8001: so is a route that calls the workspace key resolver, and
+    // (RA-8908) one that takes the report grant.
+    [...PLATFORM_KEY_RESOLVER_MARKERS, ...PLATFORM_KEY_GRANT_MARKERS].some(
+      (marker) => content.includes(marker),
+    ) ||
     // RA-6965 — a route that delegates key resolution to a lib helper which
     // (transitively) falls back to the platform key is an AI surface even when
     // NOTHING in its own text names a provider/key. Without this, removing the

@@ -6,7 +6,6 @@ import {
 
 const getWorkspaceForUser = vi.fn();
 const getProviderApiKey = vi.fn();
-const tryPlatformTrialApiKey = vi.fn();
 const describePlatformTrialCoverage = vi.fn();
 const listConfiguredAiConnections = vi.fn();
 
@@ -23,7 +22,6 @@ vi.mock("../../workspace/provider-connections", () => ({
 }));
 
 vi.mock("../platform-trial-credential", () => ({
-  tryPlatformTrialApiKey: (...args: unknown[]) => tryPlatformTrialApiKey(...args),
   describePlatformTrialCoverage: (...args: unknown[]) =>
     describePlatformTrialCoverage(...args),
 }));
@@ -31,6 +29,7 @@ vi.mock("../platform-trial-credential", () => ({
 import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
+  noWorkspaceKeyErrorForUser,
   reportGenUnexpectedKeyFailureCopy,
 } from "../resolve-workspace-ai-key";
 
@@ -49,14 +48,12 @@ const FUNDED_MISSING_PLATFORM = {
 beforeEach(() => {
   getWorkspaceForUser.mockReset();
   getProviderApiKey.mockReset();
-  tryPlatformTrialApiKey.mockReset();
   describePlatformTrialCoverage.mockReset();
   listConfiguredAiConnections.mockReset();
   listConfiguredAiConnections.mockImplementation(async (userId: string) => {
     const workspace = await getWorkspaceForUser(userId);
     return { workspaceId: workspace?.id ?? null, connections: [] };
   });
-  tryPlatformTrialApiKey.mockResolvedValue(null);
   describePlatformTrialCoverage.mockResolvedValue(PAID_COVERAGE);
 });
 
@@ -105,30 +102,22 @@ describe("resolveWorkspaceAiKey (RA-6921 P0)", () => {
     delete process.env.OPENAI_API_KEY;
   });
 
-  it("RA-6801: funded trial without BYOK receives the platform Anthropic key", async () => {
+  it("RA-8908: a funded trial without its own key is refused even with a platform env key", async () => {
     getWorkspaceForUser.mockResolvedValue({ id: "ws_1", name: "Trial Co" });
     getProviderApiKey.mockResolvedValue(null);
-    tryPlatformTrialApiKey.mockResolvedValue("sk-ant-platform-trial");
-
-    const result = await resolveWorkspaceAiKey("trial_user", "ANTHROPIC");
-
-    expect(result).toEqual({
-      workspaceId: "ws_1",
-      apiKey: "sk-ant-platform-trial",
-      source: "platform",
+    describePlatformTrialCoverage.mockResolvedValue({
+      fundedTrial: true,
+      platformKeyPresent: true,
+      canUsePlatformTrial: true,
     });
-    expect(tryPlatformTrialApiKey).toHaveBeenCalledWith("trial_user", "ANTHROPIC");
-  });
-
-  it("RA-6801: non-trial without BYOK still throws even if a platform env key exists", async () => {
-    getWorkspaceForUser.mockResolvedValue({ id: "ws_1", name: "Paid Co" });
-    getProviderApiKey.mockResolvedValue(null);
-    tryPlatformTrialApiKey.mockResolvedValue(null);
     process.env.ANTHROPIC_API_KEY = "sk-ant-must-not-leak";
 
     await expect(
-      resolveWorkspaceAiKey("paid_user", "ANTHROPIC"),
-    ).rejects.toBeInstanceOf(NoWorkspaceKeyError);
+      resolveWorkspaceAiKey("trial_user", "ANTHROPIC"),
+    ).rejects.toMatchObject({
+      name: "NoWorkspaceKeyError",
+      reason: "BYOK_REQUIRED",
+    });
 
     delete process.env.ANTHROPIC_API_KEY;
   });
@@ -144,32 +133,15 @@ describe("resolveWorkspaceAiKey (RA-6921 P0)", () => {
     });
   });
 
-  it("RA-7600: funded trial with a missing platform key is platform-not-ready, not add-your-key", async () => {
-    getWorkspaceForUser.mockResolvedValue({ id: "ws_1", name: "Trial Co" });
-    getProviderApiKey.mockResolvedValue(null);
+  it("RA-7600: on a report action, a funded trial with a missing platform key is platform-not-ready, not add-your-key", async () => {
     describePlatformTrialCoverage.mockResolvedValue(FUNDED_MISSING_PLATFORM);
 
-    try {
-      await resolveWorkspaceAiKey("trial_user", "ANTHROPIC");
-      throw new Error("expected NoWorkspaceKeyError");
-    } catch (err) {
-      expect(err).toBeInstanceOf(NoWorkspaceKeyError);
-      const miss = err as NoWorkspaceKeyError;
-      expect(miss.reason).toBe("PLATFORM_NOT_READY");
-      expect(miss.message).toBe(REPORT_GEN_PLATFORM_NOT_READY_BODY);
-      expect(miss.message).not.toMatch(/add your/i);
-    }
-  });
+    const miss = await noWorkspaceKeyErrorForUser("trial_user", "ANTHROPIC");
 
-  it("RA-7600: same platform-not-ready copy when the funded trial has no workspace yet", async () => {
-    getWorkspaceForUser.mockResolvedValue(null);
-    describePlatformTrialCoverage.mockResolvedValue(FUNDED_MISSING_PLATFORM);
-
-    await expect(resolveWorkspaceAiKey("trial_user", "ANTHROPIC")).rejects.toMatchObject({
-      reason: "PLATFORM_NOT_READY",
-      message: REPORT_GEN_PLATFORM_NOT_READY_BODY,
-    });
-    expect(getProviderApiKey).not.toHaveBeenCalled();
+    expect(miss).toBeInstanceOf(NoWorkspaceKeyError);
+    expect(miss.reason).toBe("PLATFORM_NOT_READY");
+    expect(miss.message).toBe(REPORT_GEN_PLATFORM_NOT_READY_BODY);
+    expect(miss.message).not.toMatch(/add your/i);
   });
 });
 

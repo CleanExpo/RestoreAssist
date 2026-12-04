@@ -14,7 +14,7 @@ const resolveReportProvider = vi.fn();
 const getLatestAIIntegration = vi.fn();
 const resolveWorkspaceAiKey = vi.fn();
 const describePlatformTrialCoverage = vi.fn();
-const tryPlatformTrialApiKey = vi.fn();
+const takePlatformReportGrant = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -42,12 +42,19 @@ vi.mock("@/lib/ai-provider", () => ({
     getLatestAIIntegration(...args),
   callAIProvider: vi.fn(),
 }));
-vi.mock("@/lib/ai/platform-trial-credential", () => ({
-  describePlatformTrialCoverage: (...args: unknown[]) =>
-    describePlatformTrialCoverage(...args),
-  tryPlatformTrialApiKey: (...args: unknown[]) =>
-    tryPlatformTrialApiKey(...args),
-}));
+// RA-8908: the grant itself is covered by ra8908-report-ai-charge.test.ts.
+vi.mock("@/lib/ai/platform-trial-credential", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/lib/ai/platform-trial-credential")
+  >("@/lib/ai/platform-trial-credential");
+  return {
+    ...actual,
+    describePlatformTrialCoverage: (...args: unknown[]) =>
+      describePlatformTrialCoverage(...args),
+    takePlatformReportGrant: (...args: unknown[]) =>
+      takePlatformReportGrant(...args),
+  };
+});
 vi.mock("@/lib/ai/resolve-workspace-ai-key", async () => {
   const actual = await vi.importActual<
     typeof import("@/lib/ai/resolve-workspace-ai-key")
@@ -133,7 +140,7 @@ beforeEach(() => {
   getLatestAIIntegration.mockReset();
   resolveWorkspaceAiKey.mockReset();
   describePlatformTrialCoverage.mockReset();
-  tryPlatformTrialApiKey.mockReset();
+  takePlatformReportGrant.mockReset();
 
   getServerSession.mockResolvedValue({ user: { id: "user-1" } });
   applyRateLimit.mockResolvedValue(null);
@@ -142,17 +149,24 @@ beforeEach(() => {
   resolveReportProvider.mockResolvedValue(null);
   getLatestAIIntegration.mockResolvedValue(null);
   describePlatformTrialCoverage.mockResolvedValue(PAID_COVERAGE);
-  tryPlatformTrialApiKey.mockResolvedValue(null);
+  takePlatformReportGrant.mockResolvedValue(null);
 });
 
 describe("POST /api/reports/generate-inspection-report — RA-7601 400 copy", () => {
+  const OPTIMISED = { reportId: "report-1", reportType: "optimised" };
+  // Basic spends no AI key (RA-8908), so the key copy is reached by Optimised,
+  // which a trial passes only with the Founding Trial grant.
+  beforeEach(() => {
+    featureEntitlementFindFirst.mockResolvedValue({ id: "founding-grant" });
+  });
+
   it("paid workspace 400 still says add-your-key", async () => {
     userFindUnique.mockResolvedValue(sessionUser("ACTIVE"));
     resolveWorkspaceAiKey.mockRejectedValueOnce(
       new Error("decrypt failed — do not leak"),
     );
 
-    const res = await POST(makeRequest({ reportId: "report-1" }));
+    const res = await POST(makeRequest(OPTIMISED));
     const body = await res.json();
 
     expect(res.status).toBe(400);
@@ -167,7 +181,7 @@ describe("POST /api/reports/generate-inspection-report — RA-7601 400 copy", ()
       new Error("store unavailable — do not leak"),
     );
 
-    const res = await POST(makeRequest({ reportId: "report-1" }));
+    const res = await POST(makeRequest(OPTIMISED));
     const body = await res.json();
 
     expect(res.status).toBe(400);
@@ -186,7 +200,7 @@ describe("POST /api/reports/generate-inspection-report — RA-7601 400 copy", ()
     });
     resolveWorkspaceAiKey.mockRejectedValueOnce(new Error("unexpected miss"));
 
-    const res = await POST(makeRequest({ reportId: "report-1" }));
+    const res = await POST(makeRequest(OPTIMISED));
     const body = await res.json();
 
     expect(res.status).toBe(400);
@@ -195,11 +209,12 @@ describe("POST /api/reports/generate-inspection-report — RA-7601 400 copy", ()
   });
 
   it("NoWorkspaceKeyError still returns 402 with the classified message", async () => {
+    describePlatformTrialCoverage.mockResolvedValue(FUNDED_MISSING_PLATFORM);
     resolveWorkspaceAiKey.mockRejectedValueOnce(
-      new NoWorkspaceKeyError("ANTHROPIC", "PLATFORM_NOT_READY"),
+      new NoWorkspaceKeyError("ANTHROPIC"),
     );
 
-    const res = await POST(makeRequest({ reportId: "report-1" }));
+    const res = await POST(makeRequest(OPTIMISED));
     const body = await res.json();
 
     expect(res.status).toBe(402);
@@ -209,6 +224,7 @@ describe("POST /api/reports/generate-inspection-report — RA-7601 400 copy", ()
   });
 
   it("explicit enhanced on trial is the paid-plan 402, not the platform-key 402", async () => {
+    featureEntitlementFindFirst.mockResolvedValue(null);
     resolveWorkspaceAiKey.mockRejectedValueOnce(
       new NoWorkspaceKeyError("ANTHROPIC", "PLATFORM_NOT_READY"),
     );

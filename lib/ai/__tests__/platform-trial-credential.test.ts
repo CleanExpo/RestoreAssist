@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
 
 const getEffectiveSubscription = vi.fn();
 const hasActiveOperatingProviderConnection = vi.fn();
 const getOrganizationOwner = vi.fn();
 const listConfiguredAiConnections = vi.fn();
+const reserveTrialReportCredit = vi.fn();
+
+vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
+vi.mock("@/lib/report-limits", () => ({
+  reserveTrialReportCredit: (...args: unknown[]) =>
+    reserveTrialReportCredit(...args),
+  refundCreditsAndTrackUsage: async () => ({ refunded: true }),
+}));
 
 vi.mock("@/lib/organization-credits", () => ({
   getOrganizationOwner: (...args: unknown[]) => getOrganizationOwner(...args),
@@ -26,12 +35,26 @@ import {
   hasReportGenerationCredential,
   isFundedTrialAccount,
   isPlatformTrialEligible,
-  tryPlatformTrialApiKey,
+  takePlatformReportGrant,
+  type PlatformKeySurface,
 } from "../platform-trial-credential";
 
 const future = new Date("2026-12-01T00:00:00.000Z");
 const past = new Date("2026-01-01T00:00:00.000Z");
 const now = new Date("2026-09-13T00:00:00.000Z");
+
+// RA-8908: the report grant is the only way to the platform key.
+const grantKey = async (
+  userId: string,
+  surface: PlatformKeySurface = "report-create",
+) =>
+  (
+    await takePlatformReportGrant(
+      new NextRequest("http://localhost/api/reports"),
+      userId,
+      surface,
+    )
+  )?.apiKey ?? null;
 
 describe("isFundedTrialAccount (RA-7569)", () => {
   it("passes for an in-date TRIAL with remaining credits, even with no platform key", () => {
@@ -170,6 +193,7 @@ describe("canUsePlatformTrialCredential / hasReportGenerationCredential", () => 
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(now);
     getEffectiveSubscription.mockReset();
+    reserveTrialReportCredit.mockReset();
     hasActiveOperatingProviderConnection.mockReset();
     getOrganizationOwner.mockReset().mockImplementation(async (userId: string) => userId);
     listConfiguredAiConnections.mockReset().mockResolvedValue({ workspaceId: "fixture-workspace", connections: [] });
@@ -192,9 +216,8 @@ describe("canUsePlatformTrialCredential / hasReportGenerationCredential", () => 
 
     expect(await canUsePlatformTrialCredential("trial-user")).toBe(true);
     expect(await hasReportGenerationCredential("trial-user")).toBe(true);
-    expect(await tryPlatformTrialApiKey("trial-user", "ANTHROPIC")).toBe(
-      "sk-ant-platform-test",
-    );
+    expect(await grantKey("trial-user")).toBe("sk-ant-platform-test");
+    expect(reserveTrialReportCredit).toHaveBeenCalledTimes(1);
   });
 
   it.each(["DISABLED", "FAILED"])("configured Anthropic %s blocks advertised trial availability without changing funded eligibility", async (status) => {
@@ -204,7 +227,7 @@ describe("canUsePlatformTrialCredential / hasReportGenerationCredential", () => 
     const coverage = await describePlatformTrialCoverage("trial-user");
     expect(coverage).toMatchObject({ fundedTrial: true, platformKeyPresent: true, canUsePlatformTrial: false, platformProviderStatus: status });
     expect(await hasReportGenerationCredential("trial-user")).toBe(false);
-    expect(await tryPlatformTrialApiKey("trial-user", "ANTHROPIC")).toBeNull();
+    expect(await grantKey("trial-user")).toBeNull();
   });
 
   it("configured ACTIVE Anthropic uses BYOK availability without advertising platform fallback", async () => {
@@ -237,14 +260,17 @@ describe("canUsePlatformTrialCredential / hasReportGenerationCredential", () => 
     await expect(canUsePlatformTrialCredential("trial-user")).rejects.toThrow("synthetic metadata failure");
   });
 
-  it("does not hand the platform Anthropic key to an OPENAI resolve", async () => {
+  it("hands nothing to an action that is not on the list", async () => {
     getEffectiveSubscription.mockResolvedValue({
       subscriptionStatus: "TRIAL",
       creditsRemaining: 50,
       trialEndsAt: future,
     });
 
-    expect(await tryPlatformTrialApiKey("trial-user", "OPENAI")).toBeNull();
+    expect(
+      await grantKey("trial-user", "chatbot" as PlatformKeySurface),
+    ).toBeNull();
+    expect(reserveTrialReportCredit).not.toHaveBeenCalled();
   });
 
   it("non-trial without BYOK cannot silently burn the platform key", async () => {
@@ -257,7 +283,7 @@ describe("canUsePlatformTrialCredential / hasReportGenerationCredential", () => 
 
     expect(await canUsePlatformTrialCredential("paid-user")).toBe(false);
     expect(await hasReportGenerationCredential("paid-user")).toBe(false);
-    expect(await tryPlatformTrialApiKey("paid-user", "ANTHROPIC")).toBeNull();
+    expect(await grantKey("paid-user")).toBeNull();
   });
 
   it("BYOK still wins for a paid workspace", async () => {
@@ -300,7 +326,7 @@ describe("canUsePlatformTrialCredential / hasReportGenerationCredential", () => 
 
       expect(await canUsePlatformTrialCredential("trial-user")).toBe(false);
       expect(await hasReportGenerationCredential("trial-user")).toBe(false);
-      expect(await tryPlatformTrialApiKey("trial-user", "ANTHROPIC")).toBeNull();
+      expect(await grantKey("trial-user")).toBeNull();
     }
   });
 
@@ -315,6 +341,6 @@ describe("canUsePlatformTrialCredential / hasReportGenerationCredential", () => 
 
     expect(await canUsePlatformTrialCredential("trial-user")).toBe(false);
     expect(await hasReportGenerationCredential("trial-user")).toBe(false);
-    expect(await tryPlatformTrialApiKey("trial-user", "ANTHROPIC")).toBeNull();
+    expect(await grantKey("trial-user")).toBeNull();
   });
 });
