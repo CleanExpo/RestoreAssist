@@ -33,12 +33,13 @@ import {
 } from "@/lib/third-party-report/schema";
 import { readIfCurrent } from "@/lib/nir-draft-save";
 import {
+  DISPOSITION_OPTIONS,
+  dispositionLabel,
+} from "@/lib/contents/disposition";
+import {
   CONDITION_GRADES,
   CONDITION_GRADE_LABELS,
-  PACK_OUT_DECISIONS,
-  PACK_OUT_DECISION_LABELS,
   type ConditionGrade,
-  type PackOutDecision,
   type PackOutItemInput,
 } from "@/lib/contents/pack-out-item-schema";
 import {
@@ -968,10 +969,7 @@ const CONDITION_GRADE_OPTIONS = CONDITION_GRADES.map((g) => ({
   value: g,
   label: CONDITION_GRADE_LABELS[g],
 }));
-const PACK_OUT_DECISION_OPTIONS = PACK_OUT_DECISIONS.map((d) => ({
-  value: d,
-  label: PACK_OUT_DECISION_LABELS[d],
-}));
+const PACK_OUT_DECISION_OPTIONS = [...DISPOSITION_OPTIONS];
 
 type ContentsItemDraft = {
   itemDescription: string;
@@ -2424,9 +2422,7 @@ const NIRClaimAssessmentPanel = forwardRef<
                                           : "bg-success-subtle text-success-subtle-foreground",
                                     )}
                                   >
-                                    {PACK_OUT_DECISION_LABELS[
-                                      item.packOutDecision as PackOutDecision
-                                    ] ?? String(item.packOutDecision)}
+                                    {dispositionLabel(item.packOutDecision)}
                                   </span>
                                 )}
                                 {item.replacementValueAud != null && (
