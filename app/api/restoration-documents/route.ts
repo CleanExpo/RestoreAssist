@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { canLinkRecord } from "@/lib/auth/assert-tenancy";
 
 const _DOC_TYPE_INVOICE = "RESTORATION_INVOICE";
 
@@ -84,6 +85,17 @@ export async function POST(request: NextRequest) {
           code: "VALIDATION",
           message: "documentType, documentNumber, and data are required",
           status: 400,
+        });
+      }
+
+      // RA-8887 (same kind as RA-8886): reportId comes from the body and is
+      // stored on a real foreign key. The caller must be able to link to that
+      // report before anything is written.
+      if (reportId && !(await canLinkRecord(session, "report", reportId))) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Report not found",
+          status: 404,
         });
       }
 

@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
+import { canLinkRecord } from "@/lib/auth/assert-tenancy";
 
 /** GET: Fetch one restoration document */
 export async function GET(
@@ -66,6 +67,16 @@ export async function PUT(
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Document not found",
+        status: 404,
+      });
+    }
+
+    // RA-8887 (same kind as RA-8886): a new reportId comes from the body and
+    // is stored on a real foreign key. Clearing it (empty value) stays allowed.
+    if (reportId && !(await canLinkRecord(session, "report", reportId))) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Report not found",
         status: 404,
       });
     }

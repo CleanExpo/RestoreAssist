@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { validateCsrf } from "@/lib/csrf";
 import { invalidateAuthorisationCache } from "@/lib/authorisations/most-recent";
 import { apiError, fromException } from "@/lib/api-errors";
+import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 
 // P1 #19 step 1 of 2 (CLAUDE.md rule #16 — two-step column rename).
 // Mirrors prisma/schema.prisma `enum AuthorisationLicenceClass`.
@@ -87,6 +88,30 @@ export async function POST(req: NextRequest) {
       message: "subjectLicenceClassEnum is not a valid licence class",
       status: 400,
     });
+  }
+
+  // RA-8887 (same kind as RA-8886): inspectionId comes from the body and is
+  // stored on a real foreign key. The caller must be able to reach that job
+  // before anything is written; a refusal looks the same as an unknown id.
+  if (body.inspectionId !== undefined && body.inspectionId !== null) {
+    if (typeof body.inspectionId !== "string" || !body.inspectionId) {
+      return apiError(req, {
+        code: "VALIDATION",
+        message: "inspectionId must be a non-empty string",
+        status: 400,
+      });
+    }
+    const inspectionAccess = await assertInspectionTenancy(
+      session,
+      body.inspectionId,
+    );
+    if (!inspectionAccess.ok) {
+      return apiError(req, {
+        code: "NOT_FOUND",
+        message: "Inspection not found",
+        status: 404,
+      });
+    }
   }
 
   try {

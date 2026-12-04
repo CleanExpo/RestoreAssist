@@ -16,6 +16,7 @@ import {
 import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { canLinkRecord } from "@/lib/auth/assert-tenancy";
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -63,6 +64,17 @@ export async function POST(request: NextRequest) {
           code: "VALIDATION",
           message: "formTemplateId is required",
           status: 400,
+        });
+      }
+
+      // RA-8887 (same kind as RA-8886): reportId comes from the body and is
+      // stored on a real foreign key. The caller must be able to link to that
+      // report before a session row is written.
+      if (reportId && !(await canLinkRecord(session, "report", reportId))) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Report not found",
+          status: 404,
         });
       }
 
