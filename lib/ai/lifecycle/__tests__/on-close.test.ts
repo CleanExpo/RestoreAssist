@@ -74,6 +74,7 @@ const invoiceFixture = {
   invoiceNumber: "RA-2026-0001",
   totalIncGST: 121000, // cents
   gstAmount: 11000,
+  currency: "AUD",
 };
 
 beforeEach(() => {

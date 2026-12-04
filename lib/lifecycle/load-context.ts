@@ -28,6 +28,7 @@ export async function loadTransitionContext(
     where: { id: inspectionId },
     select: {
       handoverCompletedAt: true,
+      userId: true,
       reportId: true,
       report: { select: { status: true } },
     },
@@ -42,7 +43,7 @@ export async function loadTransitionContext(
   if (inspection?.reportId) {
     const [invoice, delivery] = await Promise.all([
       db.invoice.findFirst({
-        ...inspectionInvoiceQuery(inspectionId, inspection.reportId),
+        ...inspectionInvoiceQuery(inspectionId, inspection.reportId, inspection.userId),
         select: { id: true, status: true },
       }),
       db.auditLog.findFirst({
