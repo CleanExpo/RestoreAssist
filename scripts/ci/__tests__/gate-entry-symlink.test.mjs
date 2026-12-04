@@ -237,6 +237,13 @@ const RECIPES = {
       match: /Playwright report carries no suites array/,
     },
   ],
+  "scripts/ci/ready-guard.mjs": [
+    {
+      name: "usage: no repository, PR number or head SHA is refused before any API call",
+      code: 2,
+      match: /\[ready-guard\] usage: set GITHUB_REPOSITORY=owner\/name, PR_NUMBER/,
+    },
+  ],
   "scripts/ci/render-production-app-spec.mjs": [
     { name: "usage: wrong argument count is exit 2", code: 2, match: /usage: render-production-app-spec\.mjs/ },
     {
