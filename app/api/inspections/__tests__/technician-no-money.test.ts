@@ -625,7 +625,7 @@ describe("RA-8683 job list: no GET /api/inspections reply carries money to a tec
     });
   }
 
-  const savedCreation = async (who: string) => {
+  const creationStatus = async (who: string) => {
     signIn(who);
     const key = "nir-list-money-key";
     prismaMock.idempotencyRecord.findUnique.mockResolvedValue({
@@ -636,7 +636,11 @@ describe("RA-8683 job list: no GET /api/inspections reply carries money to a tec
     const request = new NextRequest("http://localhost/api/inspections?creationStatus=1", {
       headers: { "idempotency-key": key },
     });
-    const res = await (await getList())(request);
+    return (await getList())(request);
+  };
+
+  const savedCreation = async (who: string) => {
+    const res = await creationStatus(who);
     expect(res.status, await res.clone().text()).toBe(200);
     return res.text();
   };
@@ -650,6 +654,50 @@ describe("RA-8683 job list: no GET /api/inspections reply carries money to a tec
 
   it("positive control: the creation-status reply as manager is not redacted", async () => {
     expect(await savedCreation("manager")).toContain(SENTINEL);
+  });
+
+  // The exit reads the caller's money role. If that read fails, the route's own
+  // catch must answer (logged, no job), not the framework.
+  const JOB_REPLIES: [string, string][] = [
+    ...WHOLE_ROW_REPLIES,
+    ...SELECTING_REPLIES,
+    ["the report-linked job", "/api/inspections?reportId=rep_1"],
+  ];
+
+  // Fails only the user read made by the exit's own money rule: reach checks
+  // earlier in the route read the same columns, and failing those proves nothing.
+  const failMoneyRead = () => {
+    const read = prismaMock.user.findUnique.getMockImplementation();
+    const failed = { count: 0 };
+    prismaMock.user.findUnique.mockImplementation(async (a: any) => {
+      if (new Error().stack?.includes("moneySafe")) {
+        failed.count += 1;
+        throw new Error("money role read failed");
+      }
+      return read(a);
+    });
+    return failed;
+  };
+
+  for (const [name, path] of JOB_REPLIES) {
+    it(`${name}: a failed money-role read is answered by the route, with no job`, async () => {
+      signIn(OWNER);
+      const failed = failMoneyRead();
+      const res = await (await getList())(req(path));
+      expect(failed.count).toBe(1);
+      expect(res.status).toBe(500);
+      const text = await res.text();
+      expect(text).not.toContain("insp_1");
+      expect(text).not.toContain(SENTINEL);
+    });
+  }
+
+  it("the creation-status reply: a failed money-role read is answered by the route, with no job", async () => {
+    const failed = failMoneyRead();
+    const res = await creationStatus(OWNER);
+    expect(failed.count).toBe(1);
+    expect(res.status).toBe(500);
+    expect(await res.text()).not.toContain("insp_1");
   });
 });
 
