@@ -31,11 +31,7 @@ export const CONDITION_GRADE_LABELS: Record<ConditionGrade, string> = {
   POOR: "Poor",
 };
 
-export const PACK_OUT_DECISION_LABELS: Record<PackOutDecision, string> = {
-  CLEAN_ONSITE: "Clean on-site",
-  PACK_OUT: "Pack out",
-  TOTAL_LOSS: "Total loss",
-};
+// Disposition wording lives only in lib/contents/disposition.ts (RA-8501).
 
 export const packOutItemSchema = z.object({
   itemDescription: z.string().min(1),
