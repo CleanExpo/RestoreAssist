@@ -38,7 +38,10 @@ import {
   recordTransitionSuccess,
 } from "@/lib/telemetry/progress";
 import { classifyGaps } from "./gate-policy";
-import { assertReportTenancy } from "@/lib/auth/assert-tenancy";
+import {
+  assertInspectionTenancy,
+  assertReportTenancy,
+} from "@/lib/auth/assert-tenancy";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -147,11 +150,38 @@ export async function init(
   );
   if (!access.ok) return access;
 
+  // RA-8887: `args.inspectionId` comes from a request body. ClaimProgress is
+  // looked up by it with no owner filter (audit lifecycle events, lifecycle
+  // mirror), so an inspection the caller cannot reach, or one that belongs to
+  // a different report, must never be stored. Refuse before any write, with
+  // the same NOT_FOUND an unknown inspection gets (no existence leak).
+  let inspectionId: string | null = null;
+  if (args.inspectionId) {
+    const inspectionAccess = await assertInspectionTenancy(
+      { user: { id: args.actorUserId } },
+      args.inspectionId,
+    );
+    const belongsToReport = inspectionAccess.ok
+      ? await prisma.inspection.findFirst({
+          where: { id: args.inspectionId, reportId: args.reportId },
+          select: { id: true },
+        })
+      : null;
+    if (!inspectionAccess.ok || !belongsToReport) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        message: "Inspection not found",
+      };
+    }
+    inspectionId = belongsToReport.id;
+  }
+
   try {
     const cp = await prisma.claimProgress.create({
       data: {
         reportId: args.reportId,
-        inspectionId: args.inspectionId ?? null,
+        inspectionId,
         currentState: "INTAKE",
         version: 0,
         primaryTechnicianId:

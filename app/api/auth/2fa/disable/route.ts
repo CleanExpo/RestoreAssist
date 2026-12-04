@@ -1,19 +1,24 @@
 /**
  * RA-1260 — POST /api/auth/2fa/disable
  *
- * Turns 2FA off. Requires the current password so a momentarily-unattended
- * logged-in session can't be used to remove the second factor silently.
+ * Turns 2FA off and clears the key and the recovery codes. Requires proof (see
+ * lib/auth/two-factor-proof.ts) so a momentarily-unattended logged-in session
+ * can't be used to remove the second factor silently.
  *
- * Body: { currentPassword: string }
+ * Body: { currentPassword: string } or, with no password set, { code: string }
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import bcrypt from "bcryptjs";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { validateCsrf } from "@/lib/csrf";
 import { applyRateLimit } from "@/lib/rate-limiter";
+import {
+  logTwoFactorEvent,
+  proveAccountHolder,
+  readProofBody,
+} from "@/lib/auth/two-factor-proof";
 import { apiError } from "@/lib/api-errors";
 
 export async function POST(req: NextRequest) {
@@ -41,55 +46,82 @@ export async function POST(req: NextRequest) {
   });
   if (rateLimited) return rateLimited;
 
-  let body: { currentPassword?: string };
-  try {
-    body = await req.json();
-  } catch {
+  const submitted = await readProofBody(req);
+  if (!submitted) {
     return apiError(req, {
       code: "VALIDATION",
       message: "Invalid JSON body",
       status: 400,
     });
   }
-
-  const currentPassword =
-    typeof body.currentPassword === "string" ? body.currentPassword : "";
-  if (!currentPassword) {
+  if (!submitted.currentPassword && !submitted.code) {
     return apiError(req, {
       code: "VALIDATION",
-      message: "Current password is required to disable 2FA",
+      message:
+        "Enter your current password. If this account has no password, enter a code.",
       status: 400,
     });
   }
 
+  const userId = session.user.id;
   const user = await prisma.user.findUnique({
-    where: { id: session.user.id },
-    select: { password: true },
+    where: { id: userId },
+    select: {
+      password: true,
+      twoFactorSecret: true,
+      twoFactorRecoveryCodes: true,
+    },
   });
-  if (!user || !user.password) {
+  if (!user) {
     return apiError(req, {
-      code: "VALIDATION",
-      message: "Password not set on this account",
-      status: 400,
+      code: "NOT_FOUND",
+      message: "User not found",
+      status: 404,
     });
   }
 
-  const passwordOk = await bcrypt.compare(currentPassword, user.password);
-  if (!passwordOk) {
-    return apiError(req, {
-      code: "VALIDATION",
-      message: "Current password is incorrect",
-      status: 400,
+  const refuse = async (reason: string, message: string, status: 400 | 409) => {
+    await logTwoFactorEvent(req, userId, "TWO_FACTOR_REFUSED", {
+      action: "disable",
+      reason,
     });
-  }
+    return apiError(req, {
+      code: status === 409 ? "CONFLICT" : "VALIDATION",
+      message,
+      status,
+    });
+  };
 
-  await prisma.user.update({
-    where: { id: session.user.id },
+  const proof = await proveAccountHolder(user, submitted);
+  if (!proof.ok) return refuse(proof.reason, proof.message, 400);
+
+  // Conditional on the row the proof was checked against, so a recovery code
+  // used by a sign-in meanwhile cannot also turn two-factor off.
+  const disabled = await prisma.user.updateMany({
+    where: {
+      id: userId,
+      password: user.password,
+      twoFactorSecret: user.twoFactorSecret,
+      twoFactorRecoveryCodes: user.twoFactorRecoveryCodes,
+    },
     data: {
       twoFactorEnabled: false,
       twoFactorSecret: null,
       twoFactorEnabledAt: null,
-    } as any,
+      twoFactorRecoveryCodes: null,
+    },
+  });
+  if (disabled.count !== 1) {
+    return refuse(
+      "changed_meanwhile",
+      "Your two-factor settings just changed. Please try again.",
+      409,
+    );
+  }
+
+  await logTwoFactorEvent(req, userId, "TWO_FACTOR_DISABLED", {
+    action: "disable",
+    method: proof.method,
   });
 
   return NextResponse.json({

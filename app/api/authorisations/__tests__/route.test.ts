@@ -6,6 +6,7 @@ const getServerSession = vi.fn();
 const userFindUnique = vi.fn();
 const authCreate = vi.fn();
 const invalidateAuthorisationCache = vi.fn();
+const assertInspectionTenancy = vi.fn();
 
 vi.mock("next-auth", () => ({ getServerSession: (...a: unknown[]) => getServerSession(...a) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
@@ -19,12 +20,20 @@ vi.mock("@/lib/authorisations/most-recent", () => ({
   invalidateAuthorisationCache: (...a: unknown[]) => invalidateAuthorisationCache(...a),
 }));
 vi.mock("@/lib/csrf", () => ({ validateCsrf: () => null }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({
+  assertInspectionTenancy: (...a: unknown[]) => assertInspectionTenancy(...a),
+}));
 
 beforeEach(() => {
   getServerSession.mockReset();
   userFindUnique.mockReset();
   authCreate.mockReset();
   invalidateAuthorisationCache.mockReset();
+  assertInspectionTenancy.mockReset();
+  assertInspectionTenancy.mockResolvedValue({
+    ok: true,
+    data: { id: "insp_1", userId: "u_1", workspaceId: null },
+  });
 });
 
 function makeReq(body: unknown): NextRequest {
@@ -214,5 +223,52 @@ describe("POST /api/authorisations", () => {
     expect(body.error.message).toBe("Internal server error");
     // rule 7: the raw exception detail must never leak to the client
     expect(JSON.stringify(body)).not.toContain("DB exploded");
+  });
+});
+
+// RA-8887 (same kind as RA-8886): inspectionId comes from the body and is
+// stored on a real foreign key, so the caller must be able to reach that job.
+describe("POST /api/authorisations - inspection ownership (RA-8887)", () => {
+  it("404s and writes nothing for an inspection the caller cannot reach", async () => {
+    getServerSession.mockResolvedValueOnce({ user: { id: "u_1" } });
+    assertInspectionTenancy.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      reason: "Inspection not found",
+    });
+    const res = await POST(
+      makeReq({ ...validBody, inspectionId: "insp_of_business_b" }),
+    );
+    expect(res.status).toBe(404);
+    expect(assertInspectionTenancy).toHaveBeenCalledWith(
+      expect.objectContaining({ user: { id: "u_1" } }),
+      "insp_of_business_b",
+    );
+    expect(authCreate).not.toHaveBeenCalled();
+    expect(invalidateAuthorisationCache).not.toHaveBeenCalled();
+  });
+
+  it("400s and writes nothing when inspectionId is not a string", async () => {
+    getServerSession.mockResolvedValueOnce({ user: { id: "u_1" } });
+    const res = await POST(makeReq({ ...validBody, inspectionId: { $ne: "" } }));
+    expect(res.status).toBe(400);
+    expect(authCreate).not.toHaveBeenCalled();
+  });
+
+  it("still creates the row when no inspection is named", async () => {
+    getServerSession.mockResolvedValueOnce({ user: { id: "u_1" } });
+    userFindUnique.mockResolvedValueOnce({
+      id: "u_1",
+      organization: { name: "Acme", legalName: null, tradingName: null },
+    });
+    authCreate.mockResolvedValueOnce({ id: "auth_2" });
+    const res = await POST(makeReq({ ...validBody, inspectionId: undefined }));
+    expect(res.status).toBe(200);
+    expect(assertInspectionTenancy).not.toHaveBeenCalled();
+    expect(authCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ inspectionId: null }),
+      }),
+    );
   });
 });

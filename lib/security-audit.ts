@@ -25,7 +25,13 @@ export type SecurityEventType =
   // RA-2073 (1.0.3) — native iOS Sign in with Apple via
   // ASAuthorizationController. Logged on each call to
   // /api/auth/native-token-exchange (success and failure paths).
-  | "OAUTH_NATIVE_TOKEN_EXCHANGE";
+  | "OAUTH_NATIVE_TOKEN_EXCHANGE"
+  // RA-8776 - changes to two-factor, and refused tries. Never LOGIN_FAILED:
+  // these must not count towards the sign-in lockout.
+  | "TWO_FACTOR_ENABLED"
+  | "TWO_FACTOR_DISABLED"
+  | "TWO_FACTOR_RECOVERY_CODES_REPLACED"
+  | "TWO_FACTOR_REFUSED";
 
 export type SecuritySeverity = "INFO" | "WARNING" | "CRITICAL";
 
