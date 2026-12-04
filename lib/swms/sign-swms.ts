@@ -145,6 +145,40 @@ export function parseSwmsContent(contentJson: string): SwmsDraft | null {
   return parsed as SwmsDraft;
 }
 
+/** Every entry of `needed` appears, whole and unchanged, in `have`. */
+function containsAll(have: unknown[], needed: unknown[]): boolean {
+  const held = new Set(have.map((entry) => JSON.stringify(entry)));
+  return needed.every((entry) => held.has(JSON.stringify(entry)));
+}
+
+/**
+ * The one answer to "have the job's hazards moved past the saved SWMS".
+ *
+ * An unsigned SWMS is out of date on any difference: update it, read it, sign
+ * it. A signed one is out of date only when the job now gives something the
+ * signed text does not hold (a hazard, a changed control or clause, a law
+ * reference). The generator drops the electrical and gas hazards once they are
+ * made safe; that is working to the signed SWMS, not a reason to sign again.
+ * Signed text that cannot be read counts as out of date.
+ */
+export function isSwmsOutOfDate(
+  row: { contentJson: string; signedAt: Date | null },
+  currentContentJson: string,
+): boolean {
+  if (row.contentJson === currentContentJson) return false;
+  if (!isSwmsSigned(row)) return true;
+  const saved = parseSwmsContent(row.contentJson);
+  const current = parseSwmsContent(currentContentJson);
+  if (!saved || !current) return true;
+  return !(
+    saved.inspectionId === current.inspectionId &&
+    containsAll(saved.hazards, current.hazards) &&
+    containsAll(saved.clauseRefs, current.clauseRefs) &&
+    containsAll(saved.stateWhsRefs, current.stateWhsRefs) &&
+    containsAll(saved.signatoriesRequired, current.signatoriesRequired)
+  );
+}
+
 export type SaveSwmsOutcome =
   /** No SWMS existed; one was saved. */
   | "created"
@@ -281,7 +315,7 @@ export async function signSwms(
   if (isSwmsSigned(existing)) return "already_signed";
   if (existing.revision !== args.revision) return "stale";
   // A signature must not land on a SWMS the job has moved on from.
-  if (existing.contentJson !== args.currentContentJson) return "out_of_date";
+  if (isSwmsOutOfDate(existing, args.currentContentJson)) return "out_of_date";
 
   const written = await tx.swmsDraft.updateMany({
     where: {

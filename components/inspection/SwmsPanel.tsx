@@ -64,7 +64,10 @@ export function SwmsPanel({ inspectionId }: { inspectionId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [haveRead, setHaveRead] = useState(false);
+  // The revision the person ticked "I have read" on, never a bare yes/no: a
+  // reload that brings different text (after a refusal, or another job) must
+  // not arrive already ticked.
+  const [readRevision, setReadRevision] = useState<string | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const scrolled = useRef(false);
 
@@ -94,7 +97,6 @@ export function SwmsPanel({ inspectionId }: { inspectionId: string }) {
     const result = await action();
     if (result.ok) {
       setView(result.view);
-      setHaveRead(false);
     } else {
       setActionError(result.message);
       // A refusal usually means the SWMS changed: show what is saved now.
@@ -138,6 +140,7 @@ export function SwmsPanel({ inspectionId }: { inspectionId: string }) {
   const revision = view.revision;
   const canSignNow =
     view.exists && !signed && !view.unreadable && !view.outOfDate && revision;
+  const haveRead = revision !== null && readRevision === revision;
 
   return (
     <section
@@ -277,7 +280,9 @@ export function SwmsPanel({ inspectionId }: { inspectionId: string }) {
               <Checkbox
                 id={`swms-read-${inspectionId}`}
                 checked={haveRead}
-                onCheckedChange={(checked) => setHaveRead(checked === true)}
+                onCheckedChange={(checked) =>
+                  setReadRevision(checked === true ? revision : null)
+                }
               />
               <Label htmlFor={`swms-read-${inspectionId}`} className="text-sm leading-snug">
                 I have read every hazard and control above, and I will work to

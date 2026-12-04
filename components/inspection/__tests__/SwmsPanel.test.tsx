@@ -208,6 +208,79 @@ describe("a SWMS that is not signed", () => {
   });
 });
 
+// The tick says "I have read every hazard and control above". It belongs to the
+// text that was on screen when it was made, never to text that replaced it.
+describe("the read tick belongs to the text it was made on", () => {
+  const NEW_TEXT = {
+    ...UNSIGNED,
+    revision: "rev-9",
+    draft: {
+      ...DRAFT,
+      hazards: [{ ...DRAFT.hazards[0], description: "Gas hazard: new on this job" }],
+    },
+  };
+  const REFUSED = {
+    status: 409,
+    body: { error: { code: "CONFLICT", message: "The SWMS changed after you opened it." } },
+  };
+  const checkbox = () => screen.getByRole("checkbox");
+  const signButton = () =>
+    screen.getByRole("button", { name: "Sign SWMS" }) as HTMLButtonElement;
+
+  beforeEach(() => {
+    getReplies = [
+      { status: 200, body: { data: UNSIGNED } },
+      { status: 200, body: { data: NEW_TEXT } },
+    ];
+  });
+
+  it("a refused signing that reloads new text clears the tick, so it cannot be signed unread", async () => {
+    signReply = REFUSED;
+    await renderPanel();
+    fireEvent.click(checkbox());
+    await act(async () => {
+      fireEvent.click(signButton());
+    });
+    expect(screen.getByText("Gas hazard: new on this job")).toBeTruthy();
+    expect(checkbox().getAttribute("aria-checked")).toBe("false");
+    expect(signButton().disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(signButton());
+    });
+    expect(posts()).toHaveLength(1);
+
+    // Ticking again signs the text now on screen.
+    fireEvent.click(checkbox());
+    await act(async () => {
+      fireEvent.click(signButton());
+    });
+    expect(posts()[1].body).toEqual({ revision: "rev-9" });
+  });
+
+  it("a different job shown in the same panel starts unticked", async () => {
+    const shown = render(<SwmsPanel inspectionId="job-1" />);
+    await waitFor(() => expect(screen.getByRole("checkbox")).toBeTruthy());
+    fireEvent.click(checkbox());
+    await act(async () => {
+      shown.rerender(<SwmsPanel inspectionId="job-2" />);
+    });
+    await waitFor(() => expect(screen.getByText("Gas hazard: new on this job")).toBeTruthy());
+    expect(checkbox().getAttribute("aria-checked")).toBe("false");
+    expect(signButton().disabled).toBe(true);
+  });
+
+  it("a reload that shows the same text keeps the tick", async () => {
+    signReply = REFUSED;
+    getReplies = [{ status: 200, body: { data: UNSIGNED } }];
+    await renderPanel();
+    fireEvent.click(checkbox());
+    await act(async () => {
+      fireEvent.click(signButton());
+    });
+    expect(checkbox().getAttribute("aria-checked")).toBe("true");
+  });
+});
+
 describe("a signed SWMS", () => {
   it("shows who signed and when, and offers no way to change it", async () => {
     getReplies = [{ status: 200, body: { data: SIGNED } }];

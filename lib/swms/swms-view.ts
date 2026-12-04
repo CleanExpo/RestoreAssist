@@ -11,6 +11,7 @@ import {
 import { loadActorProgressRole } from "@/lib/progress/actor-role";
 import { generateSwmsDraft, type SwmsDraft } from "./auto-generator";
 import {
+  isSwmsOutOfDate,
   isSwmsSigned,
   parseSwmsContent,
   readSwmsRecord,
@@ -28,7 +29,7 @@ export interface SwmsView {
   unreadable: boolean;
   signedAt: string | null;
   signedByName: string | null;
-  /** The job's hazards now give a different SWMS from the saved one. */
+  /** The job's hazards have moved past the saved SWMS (isSwmsOutOfDate). */
   outOfDate: boolean;
   /** This person may create or update the SWMS. */
   canEdit: boolean;
@@ -89,7 +90,7 @@ export async function buildSwmsView(
     unreadable: draft === null,
     signedAt: signed ? record.signedAt.toISOString() : null,
     signedByName,
-    outOfDate: JSON.stringify(current) !== record.contentJson,
+    outOfDate: isSwmsOutOfDate(record, JSON.stringify(current)),
     canEdit,
     canSign,
   };

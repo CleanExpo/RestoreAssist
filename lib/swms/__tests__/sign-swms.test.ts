@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  isSwmsOutOfDate,
   isSwmsSigned,
   loadSwmsSignature,
   parseSwmsContent,
@@ -275,5 +276,57 @@ describe("parseSwmsContent", () => {
       ),
     ).toBeNull();
     expect(parseSwmsContent(JSON.stringify({ ...good, signatoriesRequired: [1] }))).toBeNull();
+  });
+});
+
+describe("isSwmsOutOfDate", () => {
+  const hazard = (category: string, controls = ["Isolate"]) => ({
+    category,
+    description: category,
+    riskLevel: "HIGH",
+    controls,
+    clauseRefs: [`ref ${category}`],
+  });
+  const text = (over: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      inspectionId: "insp_1",
+      hazards: [hazard("slip"), hazard("electrical")],
+      clauseRefs: ["ref slip", "ref electrical"],
+      stateWhsRefs: ["QLD Act"],
+      signatoriesRequired: ["Site Supervisor"],
+      ...over,
+    });
+  const madeSafe = text({ hazards: [hazard("slip")], clauseRefs: ["ref slip"] });
+  const signed = (contentJson = text()) => ({ contentJson, signedAt: new Date() });
+  const unsigned = { contentJson: text(), signedAt: null };
+
+  it("the same text is current, signed or not", () => {
+    expect(isSwmsOutOfDate(signed(), text())).toBe(false);
+    expect(isSwmsOutOfDate(unsigned, text())).toBe(false);
+  });
+
+  it("an unsigned SWMS is out of date on any difference", () => {
+    expect(isSwmsOutOfDate(unsigned, madeSafe)).toBe(true);
+  });
+
+  it("a signed SWMS stays current when the job only has fewer of its hazards", () => {
+    expect(isSwmsOutOfDate(signed(), madeSafe)).toBe(false);
+    expect(isSwmsOutOfDate(signed(), text({ stateWhsRefs: [] }))).toBe(false);
+  });
+
+  it.each([
+    ["a new hazard", { hazards: [hazard("slip"), hazard("gas")] }],
+    ["a changed control", { hazards: [hazard("slip", ["Something else"])] }],
+    ["a new clause", { clauseRefs: ["ref new"] }],
+    ["a new law reference", { stateWhsRefs: ["NSW Act"] }],
+    ["a new signatory", { signatoriesRequired: ["Safety Officer"] }],
+    ["another job", { inspectionId: "insp_2" }],
+  ])("a signed SWMS is out of date with %s", (_name, over) => {
+    expect(isSwmsOutOfDate(signed(), text(over))).toBe(true);
+  });
+
+  it("signed text that cannot be read is out of date", () => {
+    expect(isSwmsOutOfDate(signed(JSON.stringify({ title: "old" })), text())).toBe(true);
+    expect(isSwmsOutOfDate(signed(), "not json")).toBe(true);
   });
 });
