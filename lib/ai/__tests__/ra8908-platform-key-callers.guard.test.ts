@@ -1,6 +1,6 @@
 /**
- * RA-8908: a new caller cannot reach an AI key that RestoreAssist pays for
- * without being written down here.
+ * RA-8908: a new direct way to an AI key that RestoreAssist pays for has to be
+ * written down here.
  *
  * Every source file under app/, lib/, components/ and hooks/, plus proxy.ts and
  * instrumentation.ts, is parsed (comments are not code) for the ways a
@@ -21,18 +21,31 @@
  * A failure here means: use the business's own key (resolveWorkspaceAiKey), or
  * if the platform really should pay, change the line below and give its reason.
  *
- * Named limits, none of them seen here: a value that is empty only when the
- * program runs although the text that hands it over is unchanged; a name
- * assembled at run time; a second local name given to an SDK class inside a
- * file already listed; a model named by a string to the "ai" package; and code
- * outside the files above.
+ * Named limits, none of them seen here:
+ *   - it reads the text where a client is built and does not follow a name back
+ *     to its value, so a key left empty by a line elsewhere is not seen;
+ *   - it does not follow calls, so a new caller of some other function in a
+ *     file already listed is seen only for the names and modules watched below;
+ *   - a name assembled at run time;
+ *   - a second local name given to an SDK class inside a file already listed;
+ *   - a model named by a string to the "ai" package;
+ *   - code outside the files above.
  */
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const ROOT = process.cwd();
+
+const sdkBuilt = vi.hoisted(() => vi.fn());
+vi.mock("openai", () => ({
+  default: class {
+    constructor(options: unknown) {
+      sdkBuilt(options);
+    }
+  },
+}));
 
 const ENV_NAMES = new Set([
   "ANTHROPIC_API_KEY",
@@ -90,7 +103,7 @@ const AUTH_MEMBERS = new Set([
 ]);
 /** Modules that reach a model on a key or host of ours without being given one. */
 const OUR_KEY_MODULES =
-  /(?:^|\/)(gemma-client|model-router|restoreassist-ai-client|sketch-reader-fallback|openrouter|margot-image-gen|harness\/gate-check|evaluation-harness|prompt-optimizer|testimonial\/transcribe|pilot-tester\/judge|heygen\/client|cron\/board-meeting|cron\/brand-ambassador|cron\/scout-agent)$/;
+  /(?:^|\/)(gemma-client|model-router|restoreassist-ai-client|sketch-reader-fallback|openrouter|margot-image-gen|harness\/gate-check|evaluation-harness|prompt-optimizer|testimonial\/transcribe|pilot-tester\/judge|heygen\/client|cron\/board-meeting|cron\/brand-ambassador|cron\/scout-agent|rag\/run-standards-ingest)$/;
 const PLATFORM_KEY_FUNCTIONS = new Set([
   "takeReportAiKey",
   "takePlatformReportGrant",
@@ -238,11 +251,18 @@ function scan(fileName: string, source: string): Findings {
         node.expression.getText() === "require")
     ) {
       specifier = node.arguments[0];
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference)
+    ) {
+      specifier = node.moduleReference.expression;
     }
     if (specifier && ts.isStringLiteralLike(specifier)) {
       const match = OUR_KEY_MODULES.exec(modulePath(specifier.text));
       if (match) ours.add(match[1]);
-      if (ts.isCallExpression(node) && SDK_PACKAGES.test(specifier.text)) {
+      const loaded =
+        ts.isCallExpression(node) || ts.isImportEqualsDeclaration(node);
+      if (loaded && SDK_PACKAGES.test(specifier.text)) {
         found.sdkImports.push(`${specifier.text}: loaded at run time`);
       }
     }
@@ -362,13 +382,15 @@ describe("the scanner sees each way in", () => {
         import { openai } from "@ai-sdk/openai";
         export * from "@google/genai";
         const m = await import("openai");
-        const r = require("@google/generative-ai");`).sdkImports,
+        const r = require("@google/generative-ai");
+        import X = require("@anthropic-ai/vertex-sdk");`).sdkImports,
     ).toEqual([
       "@anthropic-ai/sdk: default",
       "@ai-sdk/openai: openai",
       "@google/genai: re-export",
       "openai: loaded at run time",
       "@google/generative-ai: loaded at run time",
+      "@anthropic-ai/vertex-sdk: loaded at run time",
     ]);
   });
 
@@ -378,11 +400,13 @@ describe("the scanner sees each way in", () => {
         const gemma = await import("./gemma-client");
         export * from "@/lib/ai/restoreassist-ai-client";
         import { runGateCheck } from "./harness/gate-check";
+        import { runStandardsIngest } from "@/lib/rag/run-standards-ingest";
         import type { Task } from "@/lib/ai/openrouter";`).ourKeyImports,
     ).toEqual([
       "gemma-client",
       "harness/gate-check",
       "model-router",
+      "rag/run-standards-ingest",
       "restoreassist-ai-client",
     ]);
   });
@@ -554,6 +578,7 @@ describe("who can reach a key that RestoreAssist pays for", () => {
       // Platform support only.
       "app/api/admin/evaluation/route.ts": ["evaluation-harness"],
       "app/api/admin/optimize-prompts/route.ts": ["prompt-optimizer"],
+      "app/api/admin/rag/ingest/route.ts": ["rag/run-standards-ingest"],
       "app/api/harness/gate-check/route.ts": ["harness/gate-check"],
       "app/api/margot/chat/route.ts": ["margot-image-gen", "openrouter"],
       "app/api/margot/hermes-proxy/route.ts": ["openrouter"],
@@ -619,9 +644,51 @@ describe("who can reach a key that RestoreAssist pays for", () => {
     });
   });
 
-  it("does not export the raw platform key reader", async () => {
+  // A new export here could hand the key to a caller under a name that is not
+  // watched above, so each module's exports are written out in full.
+  it("exports only this from the owner of the platform key", async () => {
     const owner = await import("@/lib/ai/platform-trial-credential");
-    expect(Object.keys(owner)).not.toContain("readPlatformTrialApiKey");
-    expect(Object.keys(owner)).not.toContain("tryPlatformTrialApiKey");
+    expect(Object.keys(owner).sort()).toEqual([
+      "PLATFORM_GRANTS_PER_DAY",
+      "PLATFORM_KEY_SURFACES",
+      "ReportAiGrantRefusedError",
+      "canUsePlatformTrialCredential",
+      "describePlatformTrialCoverage",
+      "hasReportGenerationCredential",
+      "isFundedTrialAccount",
+      "isPlatformTrialApiKeyConfigured",
+      "isPlatformTrialEligible",
+      "isPlatformTrialKey",
+      "platformStaffEmbeddingKey",
+      "takePlatformReportGrant",
+    ]);
+  });
+
+  it("exports only this from the report key helper", async () => {
+    const helper = await import("@/lib/ai/report-ai-key");
+    expect(Object.keys(helper).sort()).toEqual([
+      "reportAiKeyRefusal",
+      "resolveOwnEmbeddingKey",
+      "takeReportAiKey",
+    ]);
+  });
+});
+
+// The SDK reads the environment when it is handed no key, so the one client
+// that takes its key as an argument refuses an empty one before building.
+describe("the embedding client", () => {
+  it.each([
+    ["an empty key", ""],
+    ["no key at all", undefined],
+  ])("is never built with %s", async (_case, key) => {
+    const { embedText, embedBatch } = await import("@/lib/rag/embed");
+
+    await expect(embedText("text", key as string)).rejects.toThrow(
+      "explicit API key",
+    );
+    await expect(embedBatch(["text"], key as string)).rejects.toThrow(
+      "explicit API key",
+    );
+    expect(sdkBuilt).not.toHaveBeenCalled();
   });
 });
