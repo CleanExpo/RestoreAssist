@@ -288,8 +288,8 @@ function SimpleWalkthroughContent({ mode, onClose }: SimpleWalkthroughProps) {
               <li>
                 Free trial: {plan.trialDays} days. Plan:{" "}
                 {formatMoney(plan.planAmount, plan.planCurrency)} a month. During
-                the free trial only technician seats can be added; other packs
-                start once your plan is active.
+                the free trial, available packs and technician seats are
+                included at no extra charge until the trial ends.
               </li>
               <li>
                 Packs are billed monthly in AUD, GST inclusive, for Australian

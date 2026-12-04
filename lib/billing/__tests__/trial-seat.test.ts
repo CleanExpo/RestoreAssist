@@ -102,8 +102,11 @@ describe("the 15-day free trial seat", () => {
     );
   });
 
+  // The trial is ended on purpose: a running trial keeps the window open
+  // whatever the day, so only an ended one shows the seat rests on the 15 days.
   it("day 14 still works and is not locked", async () => {
-    const db = fakeDb({ owner: onTrial(14), row: marker, members: 1 });
+    const ended14 = { ...onTrial(14), trialEndsAt: daysAgo(1) };
+    const db = fakeDb({ owner: ended14, row: marker, members: 1 });
     expect((await technicianSeatUsage(db, "org")).free).toBe(1);
     expect(await isTrialSeatLocked(db, "org")).toBe(false);
   });

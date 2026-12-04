@@ -227,7 +227,7 @@ export const COMPLIMENTARY_REASON =
   "Free in your Founding Trial pilot. There is nothing to buy.";
 /** Trial full plan (lib/billing/trial-full-plan.ts): a pack on for the trial. */
 export const TRIAL_FULL_PLAN_REASON =
-  "Free during your trial, with everything switched on. It stays on until your trial ends.";
+  "Free during your trial. It stays on until your trial ends.";
 export const INCLUDED_REASON =
   "Already switched on for your business at no extra charge.";
 export const PAID_REASON =
