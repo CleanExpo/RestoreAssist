@@ -15,6 +15,10 @@ import {
   formSignatureRefusal,
   unsignedSlotWhere,
 } from "@/lib/authority-forms/signed-record-guard";
+import {
+  validateSignatureData,
+  validateSignatoryName,
+} from "@/lib/signatures/signature-format";
 
 const SIGNATURE_TOKEN_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -171,7 +175,7 @@ export async function POST(
 
     const { token } = await params;
     const body = await request.json();
-    const { signatureData, signatoryName } = body;
+    const { signatureData, signatoryName } = body ?? {};
 
     if (!token || !isValidSignatureToken(token)) {
       return apiError(request, {
@@ -181,10 +185,21 @@ export async function POST(
       });
     }
 
-    if (!signatureData) {
+    // RA-8604: one owner decides what a stored signature may look like, so a
+    // value the PDF maker cannot draw is refused here rather than stored.
+    const signatureCheck = validateSignatureData(signatureData);
+    if (!signatureCheck.ok) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "Signature data is required",
+        message: signatureCheck.error,
+        status: 400,
+      });
+    }
+    const nameCheck = validateSignatoryName(signatoryName);
+    if (!nameCheck.ok) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: nameCheck.error,
         status: 400,
       });
     }
@@ -245,8 +260,8 @@ export async function POST(
         instance: formAcceptsSignatureWhere(),
       },
       data: {
-        signatureData,
-        signatoryName: signatoryName || signature.signatoryName,
+        signatureData: signatureData as string,
+        signatoryName: nameCheck.name ?? signature.signatoryName,
         signedAt: new Date(),
         ipAddress,
         userAgent,
@@ -313,7 +328,7 @@ export async function POST(
       await notifySignatoryOfSignedCopy({
         instanceId: signature.instanceId,
         signatoryEmail: signature.signatoryEmail,
-        signatoryName: signatoryName || signature.signatoryName,
+        signatoryName: nameCheck.name ?? signature.signatoryName,
       });
     } catch (emailError) {
       console.error(

@@ -50,7 +50,7 @@ const postReq = () =>
   new NextRequest(`http://localhost/api/authority-forms/sign/${TOKEN}`, {
     method: "POST",
     headers: { origin: "http://localhost" },
-    body: JSON.stringify({ signatureData: "data:image/png;base64,AA" }),
+    body: JSON.stringify({ signatureData: "data:image/png;base64,iVBORw0KGgo=" }),
   });
 
 function row(sentDaysAgo: number | null) {
