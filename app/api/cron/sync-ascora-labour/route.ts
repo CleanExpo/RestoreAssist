@@ -59,7 +59,9 @@ export async function GET(request: NextRequest) {
     // an integration whose owner may still use Service CRM. A refused
     // integration is skipped (its jobs stay unsynced, so they resume if the
     // business takes the add-on) and the run continues with the rest. A
-    // failed check throws, failing the run, never a skip.
+    // failed check throws, failing the run, never a skip. A stored key that
+    // cannot be read skips that integration alone; if that leaves nothing to
+    // sync, the run fails rather than reading as a completed empty run.
     const integrations = await (prisma as any).ascoraIntegration.findMany({
       where: { isActive: true },
       orderBy: { createdAt: "asc" },
@@ -74,20 +76,37 @@ export async function GET(request: NextRequest) {
 
     const credentials = new Map<string, { apiKey: string; baseUrl: string }>();
     let skippedIntegrations = 0;
+    let unreadableKeyIntegrations = 0;
     for (const integration of integrations) {
       if (!(await ascoraOwnerMayDispatch(integration, "sync-ascora-labour"))) {
         skippedIntegrations++;
         continue;
       }
-      credentials.set(integration.id, {
-        apiKey: isEncryptedToken(integration.apiKey)
+      let apiKey: string;
+      try {
+        apiKey = isEncryptedToken(integration.apiKey)
           ? decrypt(integration.apiKey)
-          : integration.apiKey,
+          : integration.apiKey;
+      } catch {
+        // Only the id is logged: nothing from the key or the error.
+        unreadableKeyIntegrations++;
+        console.error(
+          `[sync-ascora-labour] Skipped Ascora integration ${integration.id}: its stored API key could not be read`,
+        );
+        continue;
+      }
+      credentials.set(integration.id, {
+        apiKey,
         baseUrl: (integration.baseUrl ?? "https://api.ascora.com.au").replace(
           /\/$/,
           "",
         ),
       });
+    }
+    if (credentials.size === 0 && unreadableKeyIntegrations > 0) {
+      throw new Error(
+        `No permitted Ascora integration has a readable API key (${unreadableKeyIntegrations} unreadable)`,
+      );
     }
     if (credentials.size === 0) {
       return {
@@ -249,6 +268,7 @@ export async function GET(request: NextRequest) {
         fetchErrors,
         remaining,
         skippedIntegrations,
+        unreadableKeyIntegrations,
         // Empty when parsing works; if the shape is still wrong these are the
         // real Ascora response keys to map (RA-7026 self-diagnosis).
         emptyShapes: emptyShapes.slice(0, 3),

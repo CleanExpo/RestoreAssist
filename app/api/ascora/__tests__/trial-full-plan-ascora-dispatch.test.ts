@@ -23,6 +23,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const h = vi.hoisted(() => ({
   users: {} as Record<string, Record<string, unknown>>,
   userReadFails: false,
+  userReadFailsFor: "",
   workspaces: {} as Record<string, { id: string; name: string }>,
   entitlements: {} as Record<string, { id: string; active: boolean }>,
   integrations: [] as Record<string, unknown>[],
@@ -41,7 +42,10 @@ vi.mock("@/lib/cron/auth", () => ({ verifyCronAuth: () => null }));
 vi.mock("@/lib/webhook-audit", () => ({ recordWebhookFailure: async () => undefined }));
 vi.mock("@/lib/credential-vault", () => ({
   encrypt: (v: string) => `enc:${v}`,
-  decrypt: (v: string) => v.replace(/^enc:/, ""),
+  decrypt: (v: string) => {
+    if (v === "enc:unreadable") throw new Error("auth tag mismatch ERROR-PAYLOAD");
+    return v.replace(/^enc:/, "");
+  },
 }));
 vi.mock("@/lib/auth/account-tokens", () => ({
   isEncryptedToken: (v: string) => v.startsWith("enc:"),
@@ -53,7 +57,9 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: {
       findUnique: async ({ where }: { where: { id?: string; email?: string } }) => {
-        if (h.userReadFails) throw new Error("database unavailable");
+        if (h.userReadFails || (h.userReadFailsFor && where.id === h.userReadFailsFor)) {
+          throw new Error("database unavailable");
+        }
         if (where.email) {
           return Object.values(h.users).find((u) => u.email === where.email) ?? null;
         }
@@ -170,6 +176,7 @@ beforeEach(() => {
     ]),
   );
   h.userReadFails = false;
+  h.userReadFailsFor = "";
   h.workspaces = Object.fromEntries(Object.keys(OWNERS).map((id) => [id, { id: `ws-${id}`, name: id }]));
   h.entitlements = { "ws-ended-trial-with-addon": { id: "ent-1", active: true } };
   h.integrations = [];
@@ -244,6 +251,48 @@ describe("GET /api/cron/sync-ascora-labour", () => {
     h.integrations = [integration("past-due-paid")];
     h.userReadFails = true;
     await expect(labourCron(cronGet())).rejects.toThrow();
+    expect(h.fetch).not.toHaveBeenCalled();
+  });
+
+  it("fails the run when one owner read fails beside a readable connection", async () => {
+    h.integrations = [integration("past-due-paid"), integration("current-trial")];
+    h.userReadFailsFor = "current-trial";
+    await expect(labourCron(cronGet())).rejects.toThrow();
+    expect(h.fetch).not.toHaveBeenCalled();
+  });
+
+  it("skips only the connection whose stored key cannot be read, and logs its id alone", async () => {
+    h.integrations = [
+      { ...integration("current-trial"), apiKey: "enc:unreadable" },
+      integration("past-due-paid"),
+    ];
+    h.jobs = [{ id: "db-1", ascoraJobId: "aj-1", ascoraJobNumber: "J1", claimType: null, integrationId: "asc-past-due-paid" }];
+    const res = await labourCron(cronGet());
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.metadata.unreadableKeyIntegrations).toBe(1);
+    expect(body.metadata.skippedIntegrations).toBe(0);
+    expect(h.jobFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { labourSyncedAt: null, integrationId: { in: ["asc-past-due-paid"] } },
+      }),
+    );
+    expect(h.fetch).toHaveBeenCalledTimes(1);
+    expect(h.fetch.mock.calls[0][1]).toMatchObject({ headers: { Auth: "key-past-due-paid" } });
+    const logged = [console.error, console.warn, console.log]
+      .flatMap((spy) => vi.mocked(spy).mock.calls)
+      .map((call) => call.map(String).join(" "));
+    expect(logged.filter((line) => line.includes("asc-current-trial"))).toHaveLength(1);
+    expect(logged.join(" ")).not.toMatch(/enc:unreadable|ERROR-PAYLOAD/);
+  });
+
+  it("fails the run when no permitted connection has a readable key", async () => {
+    h.integrations = [
+      { ...integration("current-trial"), apiKey: "enc:unreadable" },
+      integration("ended-trial"),
+    ];
+    await expect(labourCron(cronGet())).rejects.toThrow();
+    expect(h.jobFindMany).not.toHaveBeenCalled();
     expect(h.fetch).not.toHaveBeenCalled();
   });
 });
