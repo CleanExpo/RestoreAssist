@@ -173,9 +173,22 @@ describe("GET contents-pack-out/export", () => {
     expect(select).not.toHaveProperty("restorationCostEstimate");
   });
 
-  /** A job holding `n` items, served page by page the way Prisma honours take / cursor / skip. */
-  function serveJobOf(n: number) {
+  type KeysetWhere = {
+    OR?: Array<{
+      createdAt?: Date | { gt: Date };
+      id?: { gt: string };
+    }>;
+  };
+  /**
+   * A job holding `n` items, served page by page the way Prisma honours
+   * take / cursor / skip and a keyset `where` on (createdAt, id). A cursor
+   * naming a row that no longer exists returns an empty page, as Prisma does.
+   * `afterCall` runs after each read, so a test can delete a row mid-export.
+   */
+  function serveJobOf(n: number, afterCall?: (call: number, rows: Array<{ id: string }>) => void) {
+    const base = Date.UTC(2026, 0, 1);
     const rows = Array.from({ length: n }, (_, i) => ({
+      createdAt: new Date(base + i * 1000),
       id: `item_${String(i + 1).padStart(5, "0")}`,
       itemDescription: `Item ${i + 1}`,
       make: null,
@@ -189,14 +202,62 @@ describe("GET contents-pack-out/export", () => {
       afterPhotoUrl: null,
       sketchRoom: null,
     }));
+    let call = 0;
     itemFindMany.mockImplementation(
-      async (args: { take?: number; skip?: number; cursor?: { id: string } }) => {
+      async (args: {
+        take?: number;
+        skip?: number;
+        cursor?: { id: string };
+        where?: KeysetWhere;
+      }) => {
+        let pool = rows;
+        const or = args.where?.OR;
+        if (or) {
+          pool = rows.filter((r) =>
+            or.some((c) => {
+              if (c.createdAt instanceof Date) {
+                return r.createdAt.getTime() === c.createdAt.getTime() && !!c.id && r.id > c.id.gt;
+              }
+              return !!c.createdAt && r.createdAt.getTime() > c.createdAt.gt.getTime();
+            }),
+          );
+        }
         let start = 0;
-        if (args.cursor) start = rows.findIndex((r) => r.id === args.cursor!.id) + (args.skip ?? 0);
-        return rows.slice(start, args.take === undefined ? undefined : start + args.take);
+        if (args.cursor) {
+          const at = pool.findIndex((r) => r.id === args.cursor!.id);
+          if (at === -1) {
+            call += 1;
+            afterCall?.(call, rows);
+            return [];
+          }
+          start = at + (args.skip ?? 0);
+        }
+        const page = pool.slice(start, args.take === undefined ? undefined : start + args.take);
+        call += 1;
+        afterCall?.(call, rows);
+        return page;
       },
     );
   }
+
+  // RA-8501 CodeRabbit (Major): paging from the last row's id stopped early when
+  // that row was deleted between pages, and the partial file went out as 200.
+  it("exports every remaining item when the page-boundary item is deleted mid-export", async () => {
+    serveJobOf(1201, (call, rows) => {
+      if (call === 1) {
+        const boundary = rows.findIndex((r) => r.id === "item_00500");
+        rows.splice(boundary, 1);
+      }
+    });
+    const res = await exportGET(exportReq(), params);
+    expect(res.status).toBe(200);
+    const { wb, values } = await cellsOf(res);
+    // Item 500 was read on page 1 before it was deleted, so all 1201 items plus
+    // the header row reach the file.
+    expect(wb.getWorksheet("Inventory")!.rowCount).toBe(1202);
+    expect(values).toContain("Item 501");
+    expect(values).toContain("Item 1201");
+  });
 
   // RA-8501 review round 1 (P1): a single `take: 500` dropped item 501 onward
   // without a word. Every item must reach the file.

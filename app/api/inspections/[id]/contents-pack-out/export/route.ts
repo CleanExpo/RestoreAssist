@@ -128,18 +128,31 @@ export async function GET(
         }
       : ITEM_SELECT_BASE;
 
-    // Every item, page by page (keyset on id, in creation order). Reading one
-    // page past the maximum is enough to know the job is too large for one file.
+    // Every item, page by page, in creation order. Each page starts after the
+    // (createdAt, id) values of the last row read, not at that row itself: a
+    // Prisma cursor on a row deleted between pages returns an empty page, which
+    // used to end the loop and send a partial file as 200. Reading one page
+    // past the maximum is enough to know the job is too large for one file.
     const items: ExportItem[] = [];
-    let cursor: string | null = null;
+    let after: { createdAt: Date; id: string } | null = null;
     for (;;) {
-      const page: ExportItem[] = await prisma.contentsPackOutItem.findMany({
-        where: { inspectionId: id },
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        take: PAGE_SIZE,
-        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-        select,
-      });
+      const page: Array<ExportItem & { createdAt: Date }> =
+        await prisma.contentsPackOutItem.findMany({
+          where: {
+            inspectionId: id,
+            ...(after
+              ? {
+                  OR: [
+                    { createdAt: { gt: after.createdAt } },
+                    { createdAt: after.createdAt, id: { gt: after.id } },
+                  ],
+                }
+              : {}),
+          },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          take: PAGE_SIZE,
+          select: { ...select, createdAt: true },
+        });
       items.push(...page);
       if (items.length > EXPORT_ITEM_MAX) {
         return apiError(request, {
@@ -149,7 +162,8 @@ export async function GET(
         });
       }
       if (page.length < PAGE_SIZE) break;
-      cursor = page[page.length - 1].id;
+      const last = page[page.length - 1];
+      after = { createdAt: last.createdAt, id: last.id };
     }
 
     const buffer = await buildContentsInventoryWorkbook({

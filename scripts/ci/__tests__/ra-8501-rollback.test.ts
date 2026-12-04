@@ -54,10 +54,17 @@ function droppedObjects(sql: string): Obj[] {
   for (const raw of stripComments(sql).split(";")) {
     const stmt = raw.trim();
     if (!stmt) continue;
-    const alter = /^ALTER TABLE "([^"]+)"/.exec(stmt);
+    const alter = /^ALTER TABLE "([^"]+)"\s+([\s\S]+)$/.exec(stmt);
     if (alter) {
-      for (const m of stmt.matchAll(/DROP COLUMN IF EXISTS "([^"]+)"/g)) out.push({ kind: "column", table: alter[1], name: m[1] });
-      for (const m of stmt.matchAll(/DROP CONSTRAINT IF EXISTS "([^"]+)"/g)) out.push({ kind: "constraint", table: alter[1], name: m[1] });
+      // Every action must be one the reader knows; an unmatched one throws, so
+      // an extra drop can never pass the "nothing else" comparison unseen.
+      for (const action of alter[2].split(",").map((a) => a.trim())) {
+        const col = /^DROP COLUMN IF EXISTS "([^"]+)"$/.exec(action);
+        const con = /^DROP CONSTRAINT IF EXISTS "([^"]+)"$/.exec(action);
+        if (col) out.push({ kind: "column", table: alter[1], name: col[1] });
+        else if (con) out.push({ kind: "constraint", table: alter[1], name: con[1] });
+        else throw new Error(`down.sql statement this test does not recognise: ${stmt}`);
+      }
       continue;
     }
     let m = /^DROP INDEX IF EXISTS "([^"]+)"$/.exec(stmt);
@@ -85,6 +92,18 @@ function droppedObjects(sql: string): Obj[] {
 function normalise(objs: Obj[]): string[] {
   return objs.map((o) => key(o.kind === "index" ? { ...o, table: "*" } : o)).sort();
 }
+
+describe("RA-8501 down.sql reader", () => {
+  // CodeRabbit on PR 2713: an ALTER TABLE action the reader did not match was
+  // skipped, so an extra drop passed the "nothing else" comparison.
+  it.each([
+    `ALTER TABLE "SketchRoom" DROP COLUMN "name"`,
+    `ALTER TABLE "ContentsPackOutItem" DROP CONSTRAINT IF EXISTS "ContentsPackOutItem_sketchRoomId_fkey", DROP COLUMN "itemDescription"`,
+    `ALTER TABLE "ContentsPackOutItem" ALTER COLUMN "make" DROP NOT NULL`,
+  ])("refuses an ALTER TABLE action it does not recognise: %s", (stmt) => {
+    expect(() => droppedObjects(`${down}\n${stmt};`)).toThrow(/does not recognise/);
+  });
+});
 
 describe("RA-8501 down.sql (static)", () => {
   it("drops every object the migration adds, and nothing else", () => {
