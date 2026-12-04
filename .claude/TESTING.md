@@ -6,8 +6,11 @@
 # Type check (fastest verification — run after every change)
 npm run type-check
 
-# Lint
+# Lint (runs the static guard tests first)
 npm run lint
+
+# Static guard tests only
+npm run check:static-guards
 
 # E2E tests (all)
 npx --no-install playwright test
@@ -27,6 +30,12 @@ npx --no-install vitest run --config config/vitest.config.js lib/interview/__tes
 # Build check (full production build)
 npm run build
 ```
+
+Static guard tests (`*.guard.test.ts(x)` and the tests under
+`app/api/__tests__/`) read source files from disk, so choosing tests by imports
+misses them. `npm run lint` runs them first, which puts them in front of every
+review: the release gate runs `lint` before it calls a reviewer (RA-8910). Name
+a new test of this kind `*.guard.test.ts` so it is picked up.
 
 `npm run test:unit` is `vitest run --config config/vitest.config.js`. Files run
 one at a time (`maxWorkers: 1`) so DB-touching fixtures cannot race. Expect
