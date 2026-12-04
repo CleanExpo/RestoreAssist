@@ -10,7 +10,9 @@
  *   2. bringing in a provider SDK,
  *   3. building a provider client,
  *   4. importing a module that spends a key of ours by itself,
- *   5. naming one of the functions that hand out or spend the platform key.
+ *   5. naming one of the functions that hand out or spend the platform key,
+ *   6. taking anything from repository code outside the files parsed here, which
+ *      is written out with the names taken.
  *
  * The SDKs read a key from the environment when they are handed none, and no
  * reading of one expression can tell whether a key will be in it. So the guard
@@ -29,7 +31,9 @@
  *   - a name assembled at run time;
  *   - a second local name given to an SDK class inside a file already listed;
  *   - a model named by a string to the "ai" package;
- *   - code outside the files above.
+ *   - code outside the files above is not parsed: what the files above take from
+ *     it is written out, but what it does is not seen, and a module loaded whole
+ *     shows only as "*".
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -37,6 +41,30 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 const ROOT = process.cwd();
+const PARSED_FOLDERS = ["app", "lib", "components", "hooks"];
+const PARSED_FILES = ["proxy.ts", "instrumentation.ts"];
+
+/** The path aliases the application is compiled with, longest first. */
+const ALIASES = Object.entries(
+  ts.readConfigFile(path.join(ROOT, "tsconfig.json"), ts.sys.readFile).config
+    .compilerOptions.paths as Record<string, string[]>,
+)
+  .map(([name, [target]]) => ({
+    prefix: name.replace(/\*$/, ""),
+    target: target.replace(/^\.\//, "").replace(/\*$/, ""),
+  }))
+  .sort((a, b) => b.prefix.length - a.prefix.length);
+/** Packages whose source is in this repository. */
+const OWN_PACKAGES = fs
+  .readdirSync(path.join(ROOT, "packages"))
+  .flatMap((folder) => {
+    const manifest = path.join(ROOT, "packages", folder, "package.json");
+    if (!fs.existsSync(manifest)) return [];
+    const { name } = JSON.parse(fs.readFileSync(manifest, "utf8"));
+    return [{ name: name as string, target: `packages/${folder}` }];
+  });
+/** Files that hold no code to run. */
+const NOT_CODE = /\.(json|css|scss|svg|png|jpe?g|webp|gif|md|txt|woff2?)$/;
 
 const sdkBuilt = vi.hoisted(() => vi.fn());
 vi.mock("openai", () => ({
@@ -117,6 +145,68 @@ interface Findings {
   clients: string[];
   ourKeyImports: string[];
   platformKeyCalls: string[];
+  fromOutside: string[];
+}
+
+/** Where in the repository an import points, or null for an installed package. */
+function repoPath(fileName: string, specifier: string): string | null {
+  if (specifier.startsWith(".")) {
+    return path.posix.join(path.posix.dirname(fileName), specifier);
+  }
+  if (specifier.startsWith("/")) return specifier;
+  const alias = ALIASES.find(({ prefix }) => specifier.startsWith(prefix));
+  if (alias) {
+    return path.posix.join(alias.target, specifier.slice(alias.prefix.length));
+  }
+  const own = OWN_PACKAGES.find(
+    ({ name }) => specifier === name || specifier.startsWith(`${name}/`),
+  );
+  return own ? own.target : null;
+}
+
+/** True for repository code that this guard does not parse. */
+function isUnparsedCode(target: string | null): boolean {
+  if (target === null || NOT_CODE.test(target)) return false;
+  if (target.includes("/__tests__/")) return true;
+  if (PARSED_FILES.some((file) => file.replace(/\.ts$/, "") === target)) {
+    return false;
+  }
+  return !PARSED_FOLDERS.includes(target.split("/")[0]);
+}
+
+/** The names a re-export passes on at run time, or nothing. */
+function passedOn(node: ts.ExportDeclaration): string | null {
+  if (node.isTypeOnly) return null;
+  const clause = node.exportClause;
+  if (!clause || ts.isNamespaceExport(clause)) return "re-export *";
+  const names = clause.elements
+    .filter((element) => !element.isTypeOnly)
+    .map((element) => (element.propertyName ?? element.name).text);
+  return names.length ? `re-export ${names.join(", ")}` : null;
+}
+
+/** The names a load made while running takes: "*" unless it destructures. */
+function loaded(node: ts.Node): string {
+  let holder = node.parent;
+  while (
+    holder &&
+    (ts.isAwaitExpression(holder) || ts.isParenthesizedExpression(holder))
+  ) {
+    holder = holder.parent;
+  }
+  const names =
+    holder &&
+    ts.isVariableDeclaration(holder) &&
+    ts.isObjectBindingPattern(holder.name)
+      ? holder.name.elements
+          .map((element) =>
+            element.dotDotDotToken
+              ? `...${element.name.getText()}`
+              : (element.propertyName ?? element.name).getText(),
+          )
+          .join(", ")
+      : "*";
+  return `${names} (loaded at run time)`;
 }
 
 const written = (node: ts.Node) => node.getText().replace(/\s+/g, " ");
@@ -141,7 +231,7 @@ function handedOver(argument: ts.Expression | undefined): string {
     : "{ no key }";
 }
 
-/** What an import of a provider SDK brings in at run time, or nothing. */
+/** What an import brings in at run time, or nothing. */
 function broughtIn(node: ts.ImportDeclaration): string | null {
   const clause = node.importClause;
   if (!clause) return "side effect";
@@ -197,6 +287,7 @@ function scan(fileName: string, source: string): Findings {
     clients: [],
     ourKeyImports: [],
     platformKeyCalls: [],
+    fromOutside: [],
   };
   const aliases = sdkAliases(tree);
   const ours = new Set<string>();
@@ -260,10 +351,18 @@ function scan(fileName: string, source: string): Findings {
     if (specifier && ts.isStringLiteralLike(specifier)) {
       const match = OUR_KEY_MODULES.exec(modulePath(specifier.text));
       if (match) ours.add(match[1]);
-      const loaded =
+      const whileRunning =
         ts.isCallExpression(node) || ts.isImportEqualsDeclaration(node);
-      if (loaded && SDK_PACKAGES.test(specifier.text)) {
+      if (whileRunning && SDK_PACKAGES.test(specifier.text)) {
         found.sdkImports.push(`${specifier.text}: loaded at run time`);
+      }
+      if (isUnparsedCode(repoPath(fileName, specifier.text))) {
+        const names = ts.isImportDeclaration(node)
+          ? broughtIn(node)
+          : ts.isExportDeclaration(node)
+            ? passedOn(node)
+            : loaded(node);
+        if (names) found.fromOutside.push(`${specifier.text}: ${names}`);
       }
     }
     if (
@@ -296,11 +395,8 @@ function sourceFiles(dir: string): string[] {
 }
 
 const SCANNED = [
-  ...["app", "lib", "components", "hooks"].flatMap((root) =>
-    sourceFiles(path.join(ROOT, root)),
-  ),
-  path.join(ROOT, "proxy.ts"),
-  path.join(ROOT, "instrumentation.ts"),
+  ...PARSED_FOLDERS.flatMap((root) => sourceFiles(path.join(ROOT, root))),
+  ...PARSED_FILES.map((file) => path.join(ROOT, file)),
 ].map((file) => {
   const relative = path.relative(ROOT, file).split(path.sep).join("/");
   return [relative, scan(relative, fs.readFileSync(file, "utf8"))] as const;
@@ -411,6 +507,38 @@ describe("the scanner sees each way in", () => {
     ]);
   });
 
+  it("what is taken from repository code outside the parsed files", () => {
+    expect(
+      scan(
+        "lib/rag/sample.ts",
+        `import { chunkText, main } from "@/scripts/lib/ingest-iicrc";
+        import tool from "../../scripts/tool";
+        import * as pilot from "@restoreassist/pilot-tester";
+        export { run as go } from "../../scripts/runner";
+        export * from "@/scripts/all";
+        const { lazy, other: o } = await import("@/scripts/lazy");
+        const whole = require("../../tools/thing");
+        import content from "@/content/page";
+        import type { T } from "@/scripts/types";
+        import { type U } from "@/scripts/more-types";
+        import list from "../../data/list.json";
+        import near from "./near";
+        import there from "@/lib/there";
+        import up from "../ai/up";
+        import installed from "zod";`,
+      ).fromOutside,
+    ).toEqual([
+      "@/scripts/lib/ingest-iicrc: chunkText, main",
+      "../../scripts/tool: default",
+      "@restoreassist/pilot-tester: *",
+      "../../scripts/runner: re-export run",
+      "@/scripts/all: re-export *",
+      "@/scripts/lazy: lazy, other (loaded at run time)",
+      "../../tools/thing: * (loaded at run time)",
+      "@/content/page: default",
+    ]);
+  });
+
   it("a caller of the platform key", () => {
     expect(
       sample(`await takeReportAiKey(request, userId, "report-create");
@@ -458,6 +586,28 @@ describe("who can reach a key that RestoreAssist pays for", () => {
       "lib/connections/status.ts": 1,
       "lib/env.ts": 13,
       "lib/workspace/provider-connections.ts": 1,
+    });
+  });
+
+  it("takes only this from repository code outside the parsed files", () => {
+    // Chunking and storage helpers of the ingest script. Its main() is not
+    // taken: that one embeds with whatever OPENAI_API_KEY its process has.
+    const ingest =
+      "@/scripts/lib/ingest-iicrc: chunkText, extractSection, buildContentHash, upsertChunk, assertEmbeddingShape, parseProvenance";
+    // Photo label lists and their checks.
+    const labels =
+      "@/types/inspection-photo-labels: DamageCategory, DamageClass, RoomType, MoistureSource, AffectedMaterial, SurfaceOrientation, DamageExtentEstimate, SecondaryDamageIndicator, PhotoStage, CaptureAngle, LabelledBy";
+    expect(
+      ledgerOf((f) => (f.fromOutside.length ? f.fromOutside : null)),
+    ).toEqual({
+      "app/api/cron/ingest-standards/route.ts": [ingest],
+      "app/api/inspections/[id]/photos/[photoId]/labels/route.ts": [
+        `${labels}, hasStopWorkIndicator, validateCrossFieldRules`,
+      ],
+      "app/dashboard/inspections/[id]/photos/page.tsx": [
+        `${labels}, InspectionPhotoLabelPatch`,
+      ],
+      "lib/rag/run-standards-ingest.ts": [ingest],
     });
   });
 
