@@ -65,6 +65,9 @@ export type ApiErrorCode =
   | "GOVERNOR_UNAVAILABLE"
   | "CLAIMS_ANALYSIS_PAUSED"
   | "FEATURE_UNAVAILABLE"
+  // RA-8899: a 422 from a water-frame writer asked to write a claim type it
+  // cannot write yet (Trauma / Biohazard). The job itself is saved.
+  | "CLAIM_TYPE_WRITER_UNAVAILABLE"
   | "RATE_LIMITED"
   | "UPSTREAM_FAILED"
   | "INTERNAL";

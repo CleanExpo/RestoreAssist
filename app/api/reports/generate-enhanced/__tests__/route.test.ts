@@ -102,7 +102,14 @@ beforeEach(() => {
   deductCreditsAndTrackUsage.mockReset();
   refundCreditsAndTrackUsage.mockReset();
 
-  reportFindUnique.mockResolvedValue(null);
+  // RA-8899: a supplied reportId must name a stored report, or the route
+  // returns 404 before the model. Default to an owned water report.
+  reportFindUnique.mockResolvedValue({
+    propertyPostcode: null,
+    propertyAddress: null,
+    hazardType: "Water",
+    inspection: null,
+  });
   canCreateReport.mockResolvedValue({ allowed: true });
   deductCreditsAndTrackUsage.mockResolvedValue(undefined);
   refundCreditsAndTrackUsage.mockResolvedValue({ refunded: true });

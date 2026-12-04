@@ -1,3 +1,4 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -139,6 +140,7 @@ export async function POST(request: NextRequest) {
         include: {
           inspection: {
             select: {
+              claimType: true,
               propertyCountry: true,
               powerCircuits: true,
               powerCircuitRatingA: true,
@@ -155,6 +157,14 @@ export async function POST(request: NextRequest) {
           status: 404,
         });
       }
+
+      // RA-8899: the cost estimate wording is water-only.
+      const claimWriterRefusal = refuseUnavailableClaimWriter(
+        request,
+        "reports/generate-cost-estimation",
+        { hazardType: report.hazardType, claimType: report.inspection?.claimType },
+      );
+      if (claimWriterRefusal) return claimWriterRefusal;
 
       // Get scope of works data if available
       const scopeData = report.scopeOfWorksData

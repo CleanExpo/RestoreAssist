@@ -1,3 +1,4 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -150,6 +151,7 @@ export async function POST(request: NextRequest) {
         },
         inspection: {
           select: {
+            claimType: true,
             propertyCountry: true,
             contentsManifestDraft: true,
             powerCircuits: true,
@@ -214,6 +216,17 @@ export async function POST(request: NextRequest) {
         status: 404,
       });
     }
+
+    // RA-8899: the inspection report prompt is water-only.
+    const claimWriterRefusal = refuseUnavailableClaimWriter(
+      request,
+      "reports/generate-inspection-report",
+      {
+        hazardType: report.hazardType,
+        claimType: report.inspection?.claimType,
+      },
+    );
+    if (claimWriterRefusal) return claimWriterRefusal;
 
     // Parse all stored data
     const analysis = report.technicianReportAnalysis

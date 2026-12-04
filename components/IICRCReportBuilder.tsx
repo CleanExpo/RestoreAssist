@@ -1,4 +1,5 @@
 "use client";
+import { claimProfileById, generateReportNumber } from "@/lib/claims/claim-profiles";
 
 import { useState, useEffect } from "react";
 import { motion } from "framer-motion";
@@ -77,15 +78,10 @@ export default function IICRCReportBuilder({
 
   // Auto-generate report number on component mount
   useEffect(() => {
-    const generateReportNumber = () => {
-      const year = new Date().getFullYear();
-      const timestamp = Date.now().toString().slice(-6);
-      return `WD-${year}-${timestamp}`;
-    };
-
     setReportData((prev) => ({
       ...prev,
-      reportNumber: generateReportNumber(),
+      // A new blank report is water until a hazard type is chosen (RA-8899).
+      reportNumber: generateReportNumber(claimProfileById("WATER").reportPrefix),
       inspectionDate: new Date().toISOString().slice(0, 16),
     }));
   }, []);
@@ -267,7 +263,8 @@ export default function IICRCReportBuilder({
         propertyAddress: "789 Industrial Road, Brisbane QLD 4000",
         safetyHazards:
           "Biohazard contamination, structural integrity compromised, electrical hazards present, requires full PPE",
-        hazardType: "Biohazard",
+        // A Category 3 water job is a Water claim, not Trauma / Biohazard (RA-8899 §24.5b).
+        hazardType: "Water Damage",
         insuranceType: "Building & Contents",
       },
     },

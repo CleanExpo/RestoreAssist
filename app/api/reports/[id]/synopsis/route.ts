@@ -1,3 +1,4 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -85,6 +86,7 @@ export async function POST(
           orderBy: { createdAt: "desc" },
           select: { totalIncGST: true },
         },
+        inspection: { select: { claimType: true } },
       },
     });
 
@@ -95,6 +97,14 @@ export async function POST(
         status: 404,
       });
     }
+
+    // RA-8899: the synopsis prompt is water-only.
+    const claimWriterRefusal = refuseUnavailableClaimWriter(
+      request,
+      "reports/[id]/synopsis",
+      { hazardType: report.hazardType, claimType: report.inspection?.claimType },
+    );
+    if (claimWriterRefusal) return claimWriterRefusal;
 
     // Idempotent cache: return the existing synopsis if it's < 24h old.
     if (

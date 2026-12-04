@@ -1,3 +1,4 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -83,6 +84,7 @@ export async function POST(request: NextRequest) {
       // Get the report
       const report = await prisma.report.findUnique({
         where: { id: reportId, userId: user.id },
+        include: { inspection: { select: { claimType: true } } },
       });
 
       if (!report) {
@@ -92,6 +94,14 @@ export async function POST(request: NextRequest) {
           status: 404,
         });
       }
+
+      // RA-8899: the technician report analysis prompt is water-only.
+      const claimWriterRefusal = refuseUnavailableClaimWriter(
+        request,
+        "reports/analyze-technician-report",
+        { hazardType: report.hazardType, claimType: report.inspection?.claimType },
+      );
+      if (claimWriterRefusal) return claimWriterRefusal;
 
       if (!report.technicianFieldReport) {
         return apiError(request, {

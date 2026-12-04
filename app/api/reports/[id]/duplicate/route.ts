@@ -1,3 +1,4 @@
+import { generateReportNumber, reportNumberPrefix } from "@/lib/claims/claim-profiles";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -58,7 +59,9 @@ export async function POST(
       }
 
       // Generate new report number
-      const newReportNumber = `WD-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+      const newReportNumber = generateReportNumber(
+        reportNumberPrefix(originalReport.hazardType),
+      );
 
       // RA-6982 — charge BEFORE creating the report. The canCreateReport gate
       // above is advisory (check-then-act); the authoritative atomic charge is
