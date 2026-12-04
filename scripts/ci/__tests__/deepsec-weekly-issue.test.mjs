@@ -267,14 +267,22 @@ test("the audit step records its exit code and still fails with it", () => {
 });
 
 /** Run the real scan step with stand-ins for the download, the checksum, the unpack and the scanner. */
-function runScan({ log = "", code = 0, download = 0, checksum = 0, broken = {} }) {
+function runScan({ log = "", code = 0, download = 0, checksum = 0, broken = {}, slowChecksumInput = false }) {
   // The step writes under /tmp. Run it against ./tmp inside the sandbox: a
   // relative path stays valid unquoted whatever the sandbox's own path holds.
-  const script = stepNamed(/secrets/).run.replaceAll("/tmp", "./tmp");
+  let script = stepNamed(/secrets/).run.replaceAll("/tmp", "./tmp");
+  if (slowChecksumInput) {
+    const piped = /^(echo .*?) \| sha256sum /m;
+    assert.match(script, piped, "the checksum line is no longer a pipe from echo");
+    script = script.replace(piped, "{ sleep 0.3; $1; } | sha256sum ");
+  }
   return sandbox((box) => {
     writeFileSync(join(box, "scanner.log"), log);
     stub(box, "curl", `exit ${download}`);
-    stub(box, "sha256sum", `exit ${checksum}`);
+    // Like the real tool, read the piped checksum line before exiting. A
+    // stand-in that exits first can kill the writer, and `pipefail` then stops
+    // the step with no result (seen once on a GitHub runner).
+    stub(box, "sha256sum", `/bin/cat >/dev/null\nexit ${checksum}`);
     stub(
       box,
       "tar",
@@ -289,7 +297,8 @@ function runScan({ log = "", code = 0, download = 0, checksum = 0, broken = {} }
     const result = runScript(box, script);
     const args = existsSync(join(box, "args")) ? readFileSync(join(box, "args"), "utf8") : "";
     const ran = Object.keys(broken).filter((tool) => existsSync(join(box, `ran-${tool}`)));
-    return { status: result.status, output: readFileSync(join(box, "output"), "utf8"), args, ran };
+    const why = `exit ${result.status}\n${result.stderr}`;
+    return { status: result.status, output: readFileSync(join(box, "output"), "utf8"), args, ran, why };
   });
 }
 
@@ -312,11 +321,17 @@ test("the secret scan reads as clean only when it finished and found nothing", (
   ];
   for (const [name, input, expected] of cases) {
     const run = runScan(input);
-    assert.equal(run.output, `result=${expected}\n`, name);
-    assert.equal(run.status === 0, expected === "clean", `${name}: exit ${run.status}`);
+    assert.equal(run.output, `result=${expected}\n`, `${name}: ${run.why}`);
+    assert.equal(run.status === 0, expected === "clean", `${name}: ${run.why}`);
     assert.match(run.args, /^git --config \.gitleaks\.toml --redact .*--exit-code 42/, name);
     assert.doesNotMatch(run.args, /(^|\s)(-v|--verbose)(\s|$)/, name);
   }
+});
+
+test("the scan result does not depend on how fast the checksum line is written", () => {
+  const run = runScan({ log: CLEAN, code: 0, slowChecksumInput: true });
+  assert.equal(run.output, "result=clean\n", run.why);
+  assert.equal(run.status, 0, run.why);
 });
 
 test("a command that fails while the scan output is copied or read cannot leave a clean result", () => {
