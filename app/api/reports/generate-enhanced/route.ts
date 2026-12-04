@@ -91,7 +91,7 @@ export async function POST(request: NextRequest) {
         });
       }
       const {
-        reportId,
+        reportId: rawReportId,
         technicianNotes,
         dateOfAttendance,
         clientContacted,
@@ -102,6 +102,21 @@ export async function POST(request: NextRequest) {
         photos,
         conversationHistory,
       } = body;
+
+      // RA-8899 spec §27.2: validate reportId once, here, and use this one
+      // value for the lookup, the claim writer guard, the credit decision,
+      // the model call and the save. Absent, null or "" means a new report.
+      let reportId: string | undefined;
+      if (rawReportId !== undefined && rawReportId !== null && rawReportId !== "") {
+        if (typeof rawReportId !== "string" || !rawReportId.trim()) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: "reportId must be a report id",
+            status: 400,
+          });
+        }
+        reportId = rawReportId.trim();
+      }
 
       if (!technicianNotes || !technicianNotes.trim()) {
         return apiError(request, {
@@ -189,7 +204,7 @@ export async function POST(request: NextRequest) {
       let storedAddress: string | null = null;
       let inspectionCountry: string | null = null;
       let inspectionPostcode: string | null = null;
-      if (typeof reportId === "string" && reportId.trim()) {
+      if (reportId) {
         const existingReport = await prisma.report.findUnique({
           where: { id: reportId, userId },
           select: {

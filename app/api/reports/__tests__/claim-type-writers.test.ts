@@ -711,6 +711,47 @@ describe("generate-enhanced refuses only an existing Biohazard report", () => {
     expect(h.deductCredits).not.toHaveBeenCalled();
   });
 
+  // Amendment 5 (Codex round 3): reportId is validated once at parse, so a
+  // malformed id can never reach the model without the lookup and the guard.
+  it.each([[" "], ["   "], [42], [{ id: "report-1" }], [true]])(
+    "returns 400 for a malformed reportId %j, before the model and credit",
+    async (reportId) => {
+      setReport("Biohazard", "BIOHAZARD");
+
+      const res = await postEnhanced(
+        json("/api/reports/generate-enhanced", {
+          reportId,
+          technicianNotes: "Burst pipe in the laundry.",
+        }),
+      );
+
+      expect(res.status).toBe(400);
+      expect(h.generateEnhanced).not.toHaveBeenCalled();
+      expect(h.deductCredits).not.toHaveBeenCalled();
+      expect(h.reportUpdate).not.toHaveBeenCalled();
+      expect(h.reportCreate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([[null], [""]])(
+    "treats reportId %j as absent and creates a new report (positive control)",
+    async (reportId) => {
+      setReport("Water");
+
+      const res = await postEnhanced(
+        json("/api/reports/generate-enhanced", {
+          reportId,
+          technicianNotes: "Burst pipe in the laundry.",
+        }),
+      );
+
+      expect(res.status).toBe(200);
+      expect(h.reportFind).not.toHaveBeenCalled();
+      expect(h.generateEnhanced).toHaveBeenCalledTimes(1);
+      expect(h.reportCreate).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("does not look up or refuse anything when no reportId is supplied", async () => {
     // The stored report would be Biohazard, but a new report is always water
     // and nothing is read for it.
