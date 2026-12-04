@@ -2,18 +2,30 @@
  * RA-8908: a new caller cannot reach an AI key that RestoreAssist pays for
  * without being written down here.
  *
- * Every file under app/ and lib/ is parsed (comments are not code, and no
- * folder is exempt) for the four ways a platform-paid call can start:
+ * Every source file under app/, lib/, components/ and hooks/, plus proxy.ts and
+ * instrumentation.ts, is parsed (comments are not code) for the ways a
+ * platform-paid call can start:
  *
  *   1. naming an AI key or hosted-model variable,
- *   2. building a provider SDK client without passing it a key,
- *   3. importing a module that spends a key of ours by itself,
- *   4. calling one of the functions that hand out or spend the platform key.
+ *   2. bringing in a provider SDK,
+ *   3. building a provider client,
+ *   4. importing a module that spends a key of ours by itself,
+ *   5. naming one of the functions that hand out or spend the platform key.
+ *
+ * The SDKs read a key from the environment when they are handed none, and no
+ * reading of one expression can tell whether a key will be in it. So the guard
+ * does not judge what a client is handed: it compares it, as written, with the
+ * list below. A new client, or a change to what a client is handed, turns this
+ * red until a person writes it down.
  *
  * A failure here means: use the business's own key (resolveWorkspaceAiKey), or
- * if the platform really should pay, add the line below with its reason.
+ * if the platform really should pay, change the line below and give its reason.
  *
- * Named limit: a variable name assembled at run time is not seen.
+ * Named limits, none of them seen here: a value that is empty only when the
+ * program runs although the text that hands it over is unchanged; a name
+ * assembled at run time; a second local name given to an SDK class inside a
+ * file already listed; a model named by a string to the "ai" package; and code
+ * outside the files above.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -37,12 +49,44 @@ const ENV_NAMES = new Set([
   "PILOT_TESTER_JUDGE_API_KEY",
   "ELEVENLABS_API_KEY",
   "HEYGEN_API_KEY",
+  // Read by the installed SDKs themselves.
+  "ANTHROPIC_AUTH_TOKEN",
+  "OPENAI_ADMIN_KEY",
+  "GOOGLE_API_KEY",
+  "AI_GATEWAY_API_KEY",
 ]);
-const SDK_CLASSES = new Set([
+/** Packages that can build a client able to read a key from the environment. */
+const SDK_PACKAGES =
+  /^(?:@anthropic-ai\/[^/]*sdk|openai|@google\/genai|@google\/generative-ai|@ai-sdk\/(?!react$|provider$|provider-utils$)[^/]+)(?:\/|$)/;
+/** The name each package's default export is known by here. */
+const DEFAULT_EXPORTS: Record<string, string> = {
+  "@anthropic-ai/sdk": "Anthropic",
+  openai: "OpenAI",
+};
+const CLIENT_CLASSES = new Set([
   "Anthropic",
   "OpenAI",
+  "AzureOpenAI",
   "GoogleGenAI",
   "GoogleGenerativeAI",
+]);
+const CLIENT_FACTORIES = new Set([
+  "createAnthropic",
+  "createOpenAI",
+  "createGoogleGenerativeAI",
+]);
+/** Object members that decide which account a client is billed to. */
+const AUTH_MEMBERS = new Set([
+  "apiKey",
+  "authToken",
+  "adminAPIKey",
+  "credentials",
+  "profile",
+  "config",
+  "workloadIdentity",
+  "provider",
+  "vertexai",
+  "googleAuthOptions",
 ]);
 /** Modules that reach a model on a key or host of ours without being given one. */
 const OUR_KEY_MODULES =
@@ -56,36 +100,74 @@ const PLATFORM_KEY_FUNCTIONS = new Set([
 
 interface Findings {
   envNames: number;
-  keylessClients: number;
+  sdkImports: string[];
+  clients: string[];
   ourKeyImports: string[];
   platformKeyCalls: string[];
 }
 
-/** True when the constructor argument hands the SDK a key on every path. */
-function passesAKey(
-  className: string,
-  argument: ts.Expression | undefined,
-): boolean {
-  if (!argument) return false;
-  // This SDK takes the key itself, not an options object.
-  if (className === "GoogleGenerativeAI") return true;
+const written = (node: ts.Node) => node.getText().replace(/\s+/g, " ");
+
+/** The part of a client's argument that decides who pays, exactly as written. */
+function handedOver(argument: ts.Expression | undefined): string {
+  if (!argument) return "nothing";
   if (ts.isParenthesizedExpression(argument)) {
-    return passesAKey(className, argument.expression);
+    return handedOver(argument.expression);
   }
   if (ts.isConditionalExpression(argument)) {
-    return (
-      passesAKey(className, argument.whenTrue) &&
-      passesAKey(className, argument.whenFalse)
-    );
+    return `${handedOver(argument.whenTrue)} | ${handedOver(argument.whenFalse)}`;
   }
-  return (
-    ts.isObjectLiteralExpression(argument) &&
-    argument.properties.some(
-      (p) =>
-        (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) &&
-        p.name.getText() === "apiKey",
-    )
-  );
+  if (!ts.isObjectLiteralExpression(argument)) return written(argument);
+  const members = argument.properties.filter((member) => {
+    // A spread or a computed name could carry anything, so it is always shown.
+    if (!member.name || ts.isComputedPropertyName(member.name)) return true;
+    return AUTH_MEMBERS.has(member.name.getText().replace(/["']/g, ""));
+  });
+  return members.length
+    ? `{ ${members.map(written).join(", ")} }`
+    : "{ no key }";
+}
+
+/** What an import of a provider SDK brings in at run time, or nothing. */
+function broughtIn(node: ts.ImportDeclaration): string | null {
+  const clause = node.importClause;
+  if (!clause) return "side effect";
+  if (clause.isTypeOnly) return null;
+  const named = clause.namedBindings;
+  const bound = [
+    ...(clause.name ? ["default"] : []),
+    ...(named && ts.isNamespaceImport(named) ? ["*"] : []),
+    ...(named && ts.isNamedImports(named)
+      ? named.elements
+          .filter((element) => !element.isTypeOnly)
+          .map((element) => (element.propertyName ?? element.name).text)
+      : []),
+  ];
+  return bound.length ? bound.join(", ") : null;
+}
+
+/** Local names that stand for an SDK export in this file. */
+function sdkAliases(tree: ts.SourceFile): Map<string, string> {
+  const aliases = new Map<string, string>();
+  for (const node of tree.statements) {
+    if (!ts.isImportDeclaration(node)) continue;
+    const from = (node.moduleSpecifier as ts.StringLiteral).text;
+    if (!SDK_PACKAGES.test(from)) continue;
+    const clause = node.importClause;
+    if (clause?.name && DEFAULT_EXPORTS[from]) {
+      aliases.set(clause.name.text, DEFAULT_EXPORTS[from]);
+    }
+    const named = clause?.namedBindings;
+    if (named && ts.isNamedImports(named)) {
+      for (const element of named.elements) {
+        aliases.set(
+          element.name.text,
+          (element.propertyName ?? element.name).text,
+        );
+      }
+    }
+  }
+  return aliases;
 }
 
 function scan(fileName: string, source: string): Findings {
@@ -98,10 +180,12 @@ function scan(fileName: string, source: string): Findings {
   );
   const found: Findings = {
     envNames: 0,
-    keylessClients: 0,
+    sdkImports: [],
+    clients: [],
     ourKeyImports: [],
     platformKeyCalls: [],
   };
+  const aliases = sdkAliases(tree);
   const ours = new Set<string>();
   // "./gate-check" inside lib/harness is the same module as its alias.
   const modulePath = (specifier: string) =>
@@ -117,12 +201,30 @@ function scan(fileName: string, source: string): Findings {
     ) {
       found.envNames += 1;
     }
+    if (ts.isNewExpression(node) || ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const name = ts.isPropertyAccessExpression(callee)
+        ? callee.name.text
+        : (aliases.get(callee.getText()) ?? callee.getText());
+      const builders = ts.isNewExpression(node)
+        ? CLIENT_CLASSES
+        : CLIENT_FACTORIES;
+      if (builders.has(name)) {
+        found.clients.push(`${name} ${handedOver(node.arguments?.[0])}`);
+      }
+    }
+    if (ts.isImportDeclaration(node)) {
+      const from = (node.moduleSpecifier as ts.StringLiteral).text;
+      const bound = SDK_PACKAGES.test(from) ? broughtIn(node) : null;
+      if (bound) found.sdkImports.push(`${from}: ${bound}`);
+    }
     if (
-      ts.isNewExpression(node) &&
-      SDK_CLASSES.has(node.expression.getText()) &&
-      !passesAKey(node.expression.getText(), node.arguments?.[0])
+      ts.isExportDeclaration(node) &&
+      !node.isTypeOnly &&
+      node.moduleSpecifier
     ) {
-      found.keylessClients += 1;
+      const from = (node.moduleSpecifier as ts.StringLiteral).text;
+      if (SDK_PACKAGES.test(from)) found.sdkImports.push(`${from}: re-export`);
     }
     let specifier: ts.Expression | undefined;
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
@@ -140,8 +242,14 @@ function scan(fileName: string, source: string): Findings {
     if (specifier && ts.isStringLiteralLike(specifier)) {
       const match = OUR_KEY_MODULES.exec(modulePath(specifier.text));
       if (match) ours.add(match[1]);
+      if (ts.isCallExpression(node) && SDK_PACKAGES.test(specifier.text)) {
+        found.sdkImports.push(`${specifier.text}: loaded at run time`);
+      }
     }
-    if (ts.isIdentifier(node) && PLATFORM_KEY_FUNCTIONS.has(node.text)) {
+    if (
+      (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
+      PLATFORM_KEY_FUNCTIONS.has(node.text)
+    ) {
       calls.add(node.text);
     }
     ts.forEachChild(node, visit);
@@ -167,12 +275,16 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-const SCANNED = ["app", "lib"].flatMap((root) =>
-  sourceFiles(path.join(ROOT, root)).map((file) => {
-    const relative = path.relative(ROOT, file).split(path.sep).join("/");
-    return [relative, scan(relative, fs.readFileSync(file, "utf8"))] as const;
-  }),
-);
+const SCANNED = [
+  ...["app", "lib", "components", "hooks"].flatMap((root) =>
+    sourceFiles(path.join(ROOT, root)),
+  ),
+  path.join(ROOT, "proxy.ts"),
+  path.join(ROOT, "instrumentation.ts"),
+].map((file) => {
+  const relative = path.relative(ROOT, file).split(path.sep).join("/");
+  return [relative, scan(relative, fs.readFileSync(file, "utf8"))] as const;
+});
 
 function ledgerOf<T>(pick: (f: Findings) => T | null): Record<string, T> {
   return Object.fromEntries(
@@ -203,18 +315,61 @@ describe("the scanner sees each way in", () => {
     ).toBe(0);
   });
 
-  it("a client that would read the environment itself", () => {
+  it("what a client is handed, whether or not it looks like a key", () => {
     expect(
       sample(`new Anthropic();
         new OpenAI({ timeout: 1 });
+        new OpenAI({ apiKey: undefined });
+        new OpenAI({ apiKey: process.env.NOT_SET, baseURL });
+        new OpenAI({ apiKey, ...rest });
         new GoogleGenAI(options);
-        new Anthropic(x ? { apiKey } : {});`).keylessClients,
-    ).toBe(4);
+        new GoogleGenerativeAI(undefined as never);
+        new Anthropic(x ? { apiKey, baseURL } : {});`).clients,
+    ).toEqual([
+      "Anthropic nothing",
+      "OpenAI { no key }",
+      "OpenAI { apiKey: undefined }",
+      "OpenAI { apiKey: process.env.NOT_SET }",
+      "OpenAI { apiKey, ...rest }",
+      "GoogleGenAI options",
+      "GoogleGenerativeAI undefined as never",
+      "Anthropic { apiKey } | { no key }",
+    ]);
+  });
+
+  it("a client under another name, and a provider factory", () => {
     expect(
-      sample(`new Anthropic({ apiKey });
-        new OpenAI({ apiKey: key, baseURL });
-        new Anthropic(x ? { apiKey, baseURL } : { apiKey });`).keylessClients,
-    ).toBe(0);
+      sample(`import O from "openai";
+        import { createOpenAI as make } from "@ai-sdk/openai";
+        import * as google from "@google/genai";
+        new O();
+        make({ apiKey });
+        new google.GoogleGenAI({ apiKey: k });
+        new Anthropic.APIConnectionTimeoutError();`).clients,
+    ).toEqual([
+      "OpenAI nothing",
+      "createOpenAI { apiKey }",
+      "GoogleGenAI { apiKey: k }",
+    ]);
+  });
+
+  it("every way a provider SDK is brought in, types aside", () => {
+    expect(
+      sample(`import type { A } from "openai";
+        import { type B } from "openai";
+        import { useChat } from "@ai-sdk/react";
+        import Anthropic from "@anthropic-ai/sdk";
+        import { openai } from "@ai-sdk/openai";
+        export * from "@google/genai";
+        const m = await import("openai");
+        const r = require("@google/generative-ai");`).sdkImports,
+    ).toEqual([
+      "@anthropic-ai/sdk: default",
+      "@ai-sdk/openai: openai",
+      "@google/genai: re-export",
+      "openai: loaded at run time",
+      "@google/generative-ai: loaded at run time",
+    ]);
   });
 
   it("a module that spends our key, however it is imported", () => {
@@ -234,9 +389,9 @@ describe("the scanner sees each way in", () => {
 
   it("a caller of the platform key", () => {
     expect(
-      sample(`await takeReportAiKey(request, userId, "report-create");`)
-        .platformKeyCalls,
-    ).toEqual(["takeReportAiKey"]);
+      sample(`await takeReportAiKey(request, userId, "report-create");
+        owner["platformStaffEmbeddingKey"]();`).platformKeyCalls,
+    ).toEqual(["platformStaffEmbeddingKey", "takeReportAiKey"]);
   });
 });
 
@@ -282,10 +437,113 @@ describe("who can reach a key that RestoreAssist pays for", () => {
     });
   });
 
-  it("never builds a provider client without handing it a key", () => {
-    expect(ledgerOf((f) => f.keylessClients || null)).toEqual({
-      // Platform support only (reached from the admin evaluation route).
-      "lib/ai/evaluation-harness.ts": 1,
+  it("brings in a provider SDK only here", () => {
+    const anthropic = "@anthropic-ai/sdk: default";
+    const openai = "openai: default";
+    expect(
+      ledgerOf((f) => (f.sdkImports.length ? f.sdkImports : null)),
+    ).toEqual({
+      "app/api/ai/voice-note-transcribe/route.ts": [openai],
+      "app/api/chatbot/route.ts": [anthropic],
+      "app/api/margot/chat/route.ts": ["@google/genai: GoogleGenAI"],
+      "app/api/webhooks/github/route.ts": [anthropic],
+      "lib/agents/ai-bridge.ts": [anthropic],
+      "lib/ai-provider.ts": [
+        anthropic,
+        openai,
+        "@google/generative-ai: GoogleGenerativeAI",
+      ],
+      "lib/ai/auto-classify.ts": [anthropic],
+      "lib/ai/byok-client.ts": [anthropic],
+      "lib/ai/byok-vision-client.ts": [
+        anthropic,
+        openai,
+        "@google/generative-ai: GoogleGenerativeAI, Part",
+      ],
+      "lib/ai/client-summary.ts": [anthropic],
+      "lib/ai/evaluation-harness.ts": ["@anthropic-ai/sdk: loaded at run time"],
+      "lib/ai/gemma-client.ts": [openai],
+      "lib/ai/openrouter.ts": ["@ai-sdk/openai: createOpenAI"],
+      "lib/ai/prompt-optimizer.ts": [anthropic],
+      "lib/anthropic-models.ts": [anthropic],
+      "lib/anthropic.ts": [anthropic],
+      "lib/anthropic/features/prompt-cache.ts": [anthropic],
+      "lib/assessments/ai-prose.ts": [anthropic],
+      "lib/claim-analysis-engine.ts": [anthropic],
+      "lib/cron/board-meeting.ts": [anthropic],
+      "lib/cron/brand-ambassador.ts": [anthropic],
+      "lib/cron/scout-agent.ts": [anthropic],
+      "lib/gap-analysis.ts": [anthropic],
+      "lib/harness/gate-check.ts": [anthropic],
+      "lib/live-teacher/claude-cloud.ts": [anthropic],
+      "lib/margot-image-gen.ts": ["@google/genai: GoogleGenAI"],
+      "lib/pilot-tester/judge.ts": [anthropic],
+      "lib/rag/embed.ts": [openai],
+      "lib/revolutionary-gap-analysis.ts": [anthropic],
+      "lib/services/ai/anthropic-gateway.ts": [anthropic],
+      "lib/testimonial/transcribe.ts": ["openai: default, toFile"],
+      "lib/third-party-report/extract.ts": [anthropic],
+    });
+  });
+
+  it("hands every provider client exactly what is written here", () => {
+    const ourAnthropic = "Anthropic { apiKey: process.env.ANTHROPIC_API_KEY }";
+    const given = "Anthropic { apiKey }";
+    expect(ledgerOf((f) => (f.clients.length ? f.clients : null))).toEqual({
+      // A key the caller was given: the business's own, or on the listed
+      // report actions the credited grant.
+      "app/api/ai/voice-note-transcribe/route.ts": [
+        "OpenAI { apiKey: workspaceKey.apiKey }",
+      ],
+      "lib/agents/ai-bridge.ts": [given],
+      "lib/ai-provider.ts": [
+        "Anthropic { apiKey: integration.apiKey }",
+        "OpenAI { apiKey: integration.apiKey }",
+        "OpenAI { apiKey: integration.apiKey }",
+        "OpenAI { apiKey: integration.apiKey }",
+        "GoogleGenerativeAI integration.apiKey",
+      ],
+      "lib/ai/byok-client.ts": ["Anthropic { apiKey: req.apiKey }"],
+      "lib/ai/byok-vision-client.ts": [
+        given,
+        "OpenAI { apiKey }",
+        "GoogleGenerativeAI apiKey",
+        "OpenAI { apiKey }",
+      ],
+      "lib/ai/openrouter.ts": ["createOpenAI { apiKey }"],
+      "lib/anthropic.ts": [given],
+      "lib/assessments/ai-prose.ts": [given],
+      "lib/claim-analysis-engine.ts": [given, given],
+      "lib/gap-analysis.ts": ["Anthropic { apiKey: anthropicApiKey }"],
+      "lib/live-teacher/claude-cloud.ts": [
+        "Anthropic { apiKey: input.apiKey }",
+      ],
+      "lib/rag/embed.ts": ["OpenAI { apiKey }"],
+      "lib/revolutionary-gap-analysis.ts": [
+        "Anthropic { apiKey: anthropicApiKey }",
+      ],
+      "lib/services/ai/anthropic-gateway.ts": [
+        "Anthropic { apiKey } | { apiKey }",
+        given,
+        given,
+      ],
+      // A key or host of ours: platform support, signed webhook, scheduled
+      // jobs, pilot harness, or not called from app/ or lib/.
+      "app/api/margot/chat/route.ts": ["GoogleGenAI { apiKey }"],
+      "app/api/webhooks/github/route.ts": [ourAnthropic],
+      "lib/ai/auto-classify.ts": [ourAnthropic],
+      "lib/ai/evaluation-harness.ts": ["Anthropic nothing"],
+      "lib/ai/gemma-client.ts": ["OpenAI { apiKey }"],
+      "lib/ai/prompt-optimizer.ts": [ourAnthropic],
+      "lib/cron/board-meeting.ts": [ourAnthropic],
+      "lib/cron/brand-ambassador.ts": [ourAnthropic],
+      "lib/cron/scout-agent.ts": [ourAnthropic],
+      "lib/harness/gate-check.ts": [given],
+      "lib/margot-image-gen.ts": ["GoogleGenAI { apiKey }"],
+      "lib/pilot-tester/judge.ts": [given],
+      "lib/testimonial/transcribe.ts": [
+        "OpenAI { apiKey: process.env.OPENAI_API_KEY }",
+      ],
     });
   });
 
@@ -337,9 +595,7 @@ describe("who can reach a key that RestoreAssist pays for", () => {
 
   it("hands out the platform key only to these callers", () => {
     expect(
-      ledgerOf((f) =>
-        f.platformKeyCalls.length ? f.platformKeyCalls : null,
-      ),
+      ledgerOf((f) => (f.platformKeyCalls.length ? f.platformKeyCalls : null)),
     ).toEqual({
       // Defined here and not called from app/ or lib/.
       "lib/ai/auto-classify.ts": ["llmClassify"],
