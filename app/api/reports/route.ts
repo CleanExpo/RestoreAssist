@@ -1,3 +1,4 @@
+import { generateReportNumber, reportNumberPrefix } from "@/lib/claims/claim-profiles";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -317,7 +318,7 @@ export async function POST(request: NextRequest) {
       // Generate report number if not provided
       const reportNumber =
         body.reportNumber ||
-        `WD-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+        generateReportNumber(reportNumberPrefix(body.hazardType));
 
       // Calculate equipment needs based on IICRC S500 guidelines
       const equipmentNeeds = calculateEquipmentNeeds(

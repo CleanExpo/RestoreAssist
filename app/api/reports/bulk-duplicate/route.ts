@@ -1,3 +1,4 @@
+import { reportNumberPrefix } from "@/lib/claims/claim-profiles";
 import { NextRequest, NextResponse } from "next/server";
 import { ReportStatus } from "@prisma/client";
 import { getServerSession } from "next-auth";
@@ -291,7 +292,7 @@ export async function POST(request: NextRequest) {
                 ? (newStatus.toUpperCase() as ReportStatus)
                 : report.status,
               inspectionDate: newInspectionDate || report.inspectionDate,
-              reportNumber: `${report.reportNumber || "WD"} ${appendText}`,
+              reportNumber: `${report.reportNumber || reportNumberPrefix(report.hazardType)} ${appendText}`,
               userId: session.user.id,
               clientId: report.clientId,
             },

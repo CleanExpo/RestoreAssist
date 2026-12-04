@@ -1,3 +1,4 @@
+import { claimProfileById, generateReportNumber } from "@/lib/claims/claim-profiles";
 import { matchClientForReport } from "@/lib/clients/match-client-for-report";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -223,9 +224,10 @@ export async function POST(request: NextRequest) {
       }
 
       // Generate report title/number
-      const year = new Date().getFullYear();
-      const timestamp = Date.now().toString().slice(-6);
-      const reportTitle = `WD-${year}-${timestamp}`;
+      // PR1: initial-entry still saves every report as Water. PR2 (RA-8899)
+      // takes the profile from the wizard's job type.
+      const claimProfile = claimProfileById("WATER");
+      const reportTitle = generateReportNumber(claimProfile.reportPrefix);
 
       // Helper to sanitize string values (empty strings -> null)
       const sanitizeString = (value: any): string | null => {
@@ -422,7 +424,7 @@ export async function POST(request: NextRequest) {
         clientName: data.clientName.trim(),
         clientId: null, // Resolved with the client write in the report transaction.
         propertyAddress: data.propertyAddress.trim(),
-        hazardType: "Water", // Default for water damage restoration
+        hazardType: claimProfile.hazardType,
         insuranceType: "", // Insurance cover has not been recorded at intake.
         userId: user.id,
 

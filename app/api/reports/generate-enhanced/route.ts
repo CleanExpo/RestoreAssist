@@ -1,3 +1,4 @@
+import { claimProfileById, generateReportNumber } from "@/lib/claims/claim-profiles";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -359,10 +360,10 @@ export async function POST(request: NextRequest) {
         try {
           savedReport = await prisma.report.create({
             data: {
-              title: `WD-${new Date().getFullYear()}-${Date.now().toString().slice(-6)}`,
+              title: generateReportNumber(claimProfileById("WATER").reportPrefix),
               clientName: clientName || "To be completed",
               propertyAddress: propertyAddress || "To be completed",
-              hazardType: "Water",
+              hazardType: claimProfileById("WATER").hazardType,
               insuranceType: "Building and Contents Insurance",
               status: "DRAFT",
               userId: userId,
