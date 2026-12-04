@@ -320,23 +320,25 @@ test("the secret scan reads as clean only when it finished and found nothing", (
 });
 
 test("a command that fails while the scan output is copied or read cannot leave a clean result", () => {
-  const faults = {
+  /** A search that cannot run for lines holding `text`; every other search works. */
+  const unsearchable = (text) => `case "$*" in *"${text}"*) exit 2 ;; esac\nexec /usr/bin/grep "$@"`;
+  const faults = [
     // Copies the whole output, then reports failure.
-    tee: '/usr/bin/tee "$@"\nexit 1',
-    // The search for error lines cannot run; every other search works.
-    grep: 'case "$*" in *"partial scan"*) exit 2 ;; esac\nexec /usr/bin/grep "$@"',
-    cat: "exit 1",
-  };
-  const reached = new Set();
-  for (const [tool, body] of Object.entries(faults)) {
+    ["copy", "tee", '/usr/bin/tee "$@"\nexit 1'],
+    ["error-line search", "grep", unsearchable("partial scan")],
+    ["summary-line search", "grep", unsearchable("no leaks found")],
+    ["log read", "cat", "exit 1"],
+  ];
+  const reached = [];
+  for (const [name, tool, body] of faults) {
     const run = runScan({ log: CLEAN, code: 0, broken: { [tool]: body } });
     if (!run.ran.includes(tool)) continue; // the step does not use this command
-    reached.add(tool);
-    assert.notEqual(run.status, 0, `${tool} failed and the step passed`);
-    assert.doesNotMatch(run.output, /^result=clean$/m, `${tool} failed and the scan read as clean`);
+    reached.push(name);
+    assert.notEqual(run.status, 0, `${name} failed and the step passed`);
+    assert.doesNotMatch(run.output, /^result=clean$/m, `${name} failed and the scan read as clean`);
   }
   // Positive control: the stand-ins really were in the step's path.
-  assert.ok(reached.has("grep") && reached.has("cat"), `reached only: ${[...reached]}`);
+  assert.deepEqual(reached, ["error-line search", "summary-line search", "log read"]);
 });
 
 test("scratch files are made under the temporary folder the runner assigns", () => {
