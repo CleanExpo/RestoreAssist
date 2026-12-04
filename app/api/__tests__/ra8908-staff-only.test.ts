@@ -6,7 +6,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const { runGateCheck, embedText, queryRaw } = vi.hoisted(() => ({
+const { runGateCheck, embedText, queryRaw, retrieve } = vi.hoisted(() => ({
+  retrieve: vi.fn(async () => []),
   runGateCheck: vi.fn(async () => ({ decision: "FLAG" })),
   embedText: vi.fn(async () => [0]),
   queryRaw: vi.fn(async () => [{ count: BigInt(0) }]),
@@ -29,6 +30,10 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 vi.mock("@/lib/harness/gate-check", () => ({ runGateCheck }));
+vi.mock("@/lib/rag/retrieve", () => ({
+  retrieveForCitation: retrieve,
+  retrieveForReasoning: retrieve,
+}));
 vi.mock("@/lib/ai/embeddings", () => ({
   embedText,
   buildJobEmbeddingText: () => "",
@@ -44,6 +49,7 @@ vi.mock("@/lib/idempotency", () => ({
   ) => handler(await request.text()),
 }));
 
+import { GET as probe } from "@/app/api/admin/rag/probe/route";
 import { POST as gateCheck } from "@/app/api/harness/gate-check/route";
 import { POST as vectorise } from "@/app/api/admin/vectorise/route";
 
@@ -63,6 +69,8 @@ const runGate = () =>
     }),
   );
 const runVectorise = () => vectorise(post("/api/admin/vectorise", {}));
+const runProbe = () =>
+  probe(new NextRequest("http://localhost/api/admin/rag/probe?q=mould"));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -100,5 +108,16 @@ describe("platform support", () => {
   it("can run batch vectorise", async () => {
     expect((await runVectorise()).status).toBe(200);
     expect(queryRaw).toHaveBeenCalled();
+  });
+
+  it("can probe the standards search", async () => {
+    expect((await runProbe()).status).toBe(200);
+    expect(retrieve).toHaveBeenCalledTimes(2);
+  });
+
+  it("is told when the standards search has no key, not shown no results", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "");
+    expect((await runProbe()).status).toBe(503);
+    expect(retrieve).not.toHaveBeenCalled();
   });
 });

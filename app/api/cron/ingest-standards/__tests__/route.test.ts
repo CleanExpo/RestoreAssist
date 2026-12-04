@@ -204,4 +204,16 @@ describe("GET /api/cron/ingest-standards (health probe)", () => {
     // Snippets are truncated, never full verbatim text.
     expect(json.probe.citation[0].snippet.length).toBeLessThanOrEqual(120);
   });
+
+  it("with ?q= and no search key, says so instead of showing no results", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "");
+    queryRawMock.mockResolvedValue([]);
+    const res = await GET(
+      buildGetRequest("Bearer test-ingest-token", "?q=category+3+water"),
+    );
+    expect(res.status).toBe(503);
+    expect(retrieveForCitationMock).not.toHaveBeenCalled();
+    expect(retrieveForReasoningMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
 });

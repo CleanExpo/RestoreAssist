@@ -46,6 +46,13 @@ export async function GET(request: NextRequest) {
       "@/lib/rag/retrieve"
     );
     const apiKey = platformStaffEmbeddingKey();
+    if (!apiKey) {
+      // A lookup that cannot run must not read as one that found nothing.
+      return NextResponse.json(
+        { error: "Standards search is not configured" },
+        { status: 503 },
+      );
+    }
     const [citation, reasoning] = await Promise.all([
       retrieveForCitation(query, { apiKey, k: 3 }),
       retrieveForReasoning(query, { apiKey, k: 3 }),
