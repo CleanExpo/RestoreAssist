@@ -117,6 +117,9 @@ export const MONEY_KEYS: ReadonlySet<string> = new Set([
   // Assessment estimate lines and totals (lib/assessments/types.ts, RA-8675).
   "lineTotalIncGst",
   "gstTotal",
+  // An estimate line's explanation sentence. lib/scope-fire writes the
+  // contractor's own rate into it when the figure is out of range.
+  "pricingNote",
 ]);
 
 /**

@@ -284,6 +284,27 @@ describe("RA-8675: a technician gets no price from the generate route", () => {
     expect(body.estimateLines.totals.currency).toBe("AUD");
   });
 
+  it("GET: a rate written into a stored line's pricing note does not reach a technician", async () => {
+    // lib/scope-fire writes the contractor's own figure into this sentence
+    // when the rate is out of range, so the text is money as much as `rate` is.
+    const pricingNote = `Your fireTechnicianRate of $${M} is outside the national price range. Update it in your price list.`;
+    h.generationFindFirst.mockResolvedValue(
+      storedRow([
+        { ...estimateLine(), pricingStatus: "rate_out_of_range", pricingNote },
+      ]),
+    );
+
+    as("tech");
+    const body = await (await get()).json();
+    expect(JSON.stringify(body)).not.toContain(SENTINEL);
+    expect(body.estimateLines[0].pricingStatus).toBe("rate_out_of_range");
+    expect(body.estimateLines[0].description).toBe("Dehumidifier hire");
+
+    as("manager");
+    const read = await (await get()).json();
+    expect(read.estimateLines[0].pricingNote).toBe(pricingNote);
+  });
+
   it("pilot replay: the stored earlier answer is stripped on the way out", async () => {
     as("tech");
     h.claimPilotGeneration.mockResolvedValue({
