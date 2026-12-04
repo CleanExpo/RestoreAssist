@@ -18,9 +18,11 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { resolveClientRecipient } from "@/lib/client-recipient";
-import { resolveClaimProfile } from "@/lib/claims/claim-profiles";
 import {
-  reportAlignedStandard,
+  reportStandard,
+  resolveClaimProfile,
+} from "@/lib/claims/claim-profiles";
+import {
   standardCite,
   type StandardKey,
 } from "@/lib/nir-standards-mapping";
@@ -323,10 +325,10 @@ export default function ReportDetailPage({
         <button
           onClick={() => requestExport(handleDownloadPDF)}
           title={pdfButtonTitle(
-            reportAlignedStandard(
-              report?.inspection?.claimType,
-              report?.hazardType,
-            ),
+            reportStandard({
+              hazardType: report?.hazardType,
+              claimType: report?.inspection?.claimType,
+            }),
           )}
           className="flex items-center gap-2 px-3 py-2 bg-brand-cream dark:bg-slate-700 text-brand-navy dark:text-slate-200 rounded-lg font-medium hover:bg-slate-600 transition-colors text-sm"
         >

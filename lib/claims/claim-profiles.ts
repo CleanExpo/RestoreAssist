@@ -13,6 +13,7 @@
 import { deriveIicrcClaimTypeFromHazardType } from "@/lib/iicrc-inclusion-check";
 import {
   CLAIM_TYPE_PICKER_OPTIONS,
+  reportAlignedStandard,
   type IicrcClaimType,
   type StandardKey,
 } from "@/lib/nir-standards-mapping";
@@ -181,6 +182,31 @@ export function resolveClaimProfile(
     resolved: "WATER",
   });
   return { profile: claimProfileById("WATER"), source: "fallback" };
+}
+
+/**
+ * The IICRC standard a report names: the one owner for the PDF header and
+ * footer, the report page's PDF button and the insurer portal (spec §26.2).
+ *
+ * 1. A profile that prints its own claim classification (Biohazard) names
+ *    its own standard, whatever the stamp.
+ * 2. Otherwise today's reportAlignedStandard() is kept (RA-7665 / RA-8282),
+ *    except that an Inspection.claimType stamp may never make the report name
+ *    the standard of a claim-classified profile it does not resolve to. An
+ *    assessment save stamps BIOHAZARD on a Category 3 sewage water job.
+ */
+export function reportStandard(input: ClaimProfileInput): StandardKey | null {
+  const profile = resolveClaimProfile(input).profile;
+  if (profile.pdfClassification === "claim") return profile.standard;
+
+  const aligned = reportAlignedStandard(input.claimType, input.hazardType);
+  const claimedBy = CLAIM_PROFILES.find(
+    (p) => p.pdfClassification === "claim" && p.standard === aligned,
+  );
+  if (claimedBy && claimedBy.id !== profile.id) {
+    return reportAlignedStandard(null, input.hazardType);
+  }
+  return aligned;
 }
 
 /** The report number prefix for a report's claim type (WD for legacy water). */

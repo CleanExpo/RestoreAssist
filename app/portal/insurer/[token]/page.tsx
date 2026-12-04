@@ -7,10 +7,8 @@ import {
   loadClientReportView,
 } from "@/lib/portal/client-report-view";
 import { verifyReportReaderToken } from "@/lib/report-share/access";
-import {
-  reportAlignedStandard,
-  standardCite,
-} from "@/lib/nir-standards-mapping";
+import { reportStandard } from "@/lib/claims/claim-profiles";
+import { standardCite } from "@/lib/nir-standards-mapping";
 
 interface PageProps {
   params: Promise<{ token: string }>;
@@ -63,10 +61,10 @@ export default async function InsurerPortalPage({ params }: PageProps) {
 
   // RA-7665 / RA-8282: name the standard the report is aligned to for its
   // claim type, as a reference. Never "compliant".
-  const alignedStd = reportAlignedStandard(
-    report.claimType,
-    report.hazardType,
-  );
+  const alignedStd = reportStandard({
+    hazardType: report.hazardType,
+    claimType: report.claimType,
+  });
   const alignedCite = alignedStd ? `IICRC ${standardCite(alignedStd)}` : null;
 
   return (

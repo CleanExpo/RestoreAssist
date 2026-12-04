@@ -96,6 +96,21 @@ describe("Start Interview follows the claim profile", () => {
     ).toBeInTheDocument();
   });
 
+  // Amendment 4 (Codex round 2): the PDF button names the same standard as
+  // the PDF, so a stamp cannot make a water report cite S540.
+  it("names S500 on the PDF button for a Water report with a BIOHAZARD stamp", async () => {
+    setReport({
+      hazardType: "Water",
+      inspection: { id: "inspection-1", claimType: "BIOHAZARD" },
+    });
+    await renderPage();
+    const title =
+      screen.getByRole("button", { name: /PDF Report/ }).getAttribute("title") ??
+      "";
+    expect(title).toContain("S500");
+    expect(title).not.toContain("S540");
+  });
+
   it("is shown for a legacy report with no claim type (water)", async () => {
     setReport({ hazardType: null });
     await renderPage();

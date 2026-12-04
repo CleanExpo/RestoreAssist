@@ -54,9 +54,11 @@ import {
 } from "@/lib/clients/brand";
 import { isSafePublicHttpsUrl } from "@/lib/security/safe-external-url";
 import { drawAiOwnershipWatermark } from "@/lib/reports/ai-ownership-watermark";
-import { resolveClaimProfile } from "@/lib/claims/claim-profiles";
 import {
-  reportAlignedStandard,
+  reportStandard,
+  resolveClaimProfile,
+} from "@/lib/claims/claim-profiles";
+import {
   standardCite,
   standardDesignation,
   type StandardKey,
@@ -583,10 +585,12 @@ export async function generateIICRCReportPDF(
   }).profile;
   const waterClassification = claimProfile.pdfClassification === "water";
   // RA-7665 / RA-8282: a mould report references S520, a fire report S700.
-  const pdfStandard =
-    claimProfile.aiWriters === "unavailable"
-      ? claimProfile.standard
-      : reportAlignedStandard(data.claimType, data.hazardType);
+  // RA-8899 spec §26.2: one owner, so a stamp never makes a water report
+  // cite the Biohazard standard.
+  const pdfStandard = reportStandard({
+    hazardType: data.hazardType,
+    claimType: data.claimType,
+  });
   let pageNum = 1;
 
   // ── SECTION 1: Property & Claim Details ─────────────────────────────────────

@@ -68,6 +68,26 @@ describe("main PDF follows the claim profile", () => {
     );
     expect(text).toMatch(WATER_TITLE);
     expect(text).not.toContain("Trauma / Biohazard");
+    // Amendment 4 (Codex round 2): the header and footer follow the same
+    // profile as the body, so the stamp cannot make them cite S540.
+    expect(text).toContain(`Aligned to IICRC ${standardCite("S500")}`);
+    expect(text).toContain(`References ${standardDesignation("S500")}`);
+    expect(text).not.toContain("S540");
+  });
+
+  it("a Water report with a BIOHAZARD stamp names S500, never S540 (Codex round 2)", async () => {
+    const text = await pdfText(
+      await generateIICRCReportPDF({
+        id: "ra8899-water-stamp",
+        hazardType: "Water",
+        claimType: "BIOHAZARD",
+      }),
+    );
+    expect(text).toMatch(WATER_TITLE);
+    expect(text).toContain(WATER_SECTION);
+    expect(text).toContain(`Aligned to IICRC ${standardCite("S500")}`);
+    expect(text).toContain(`References ${standardDesignation("S500")}`);
+    expect(text).not.toContain("S540");
   });
 
   it("a populated Biohazard report prints no water sections (Codex round 1)", async () => {
