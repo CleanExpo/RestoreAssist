@@ -733,18 +733,28 @@ export async function generateIICRCReportPDF(
   if (scopeAreas.length > 0) {
     w.sectionHeader("SECTION 3 — AFFECTED AREAS");
     w.gap(4);
-    const cols = ["Room / Area", "Material", "Category", "Class", "Area (m²)"];
-    const widths = [120, 110, 70, 60, 70];
+    // RA-8899: water category and class columns are for water claims only.
+    const cols = waterClassification
+      ? ["Room / Area", "Material", "Category", "Class", "Area (m²)"]
+      : ["Room / Area", "Material", "Area (m²)"];
+    const widths = waterClassification
+      ? [120, 110, 70, 60, 70]
+      : [180, 170, 80];
     w.tableRow(cols, widths, true);
     scopeAreas.forEach((area: any, i: number) => {
+      const room = area.roomName ?? area.roomZoneId ?? area.name ?? "—";
+      const material = area.material ?? area.primaryMaterial ?? "—";
+      const size = area.area ?? area.affectedSquareFootage ?? "—";
       w.tableRow(
-        [
-          area.roomName ?? area.roomZoneId ?? area.name ?? "—",
-          area.material ?? area.primaryMaterial ?? "—",
-          area.category ? `Cat ${area.category}` : "—",
-          area.class ?? area.damageClass ?? "—",
-          area.area ?? area.affectedSquareFootage ?? "—",
-        ],
+        waterClassification
+          ? [
+              room,
+              material,
+              area.category ? `Cat ${area.category}` : "—",
+              area.class ?? area.damageClass ?? "—",
+              size,
+            ]
+          : [room, material, size],
         widths,
         false,
         i % 2 === 1,
@@ -760,7 +770,9 @@ export async function generateIICRCReportPDF(
       ? Object.values(data.moistureReadings as Record<string, any>)
       : [];
 
-  if (moistureArr.length > 0) {
+  // RA-8899: Sections 4 to 6 are S500 water sections; a non-water claim
+  // profile does not print them, whatever is stored.
+  if (waterClassification && moistureArr.length > 0) {
     w.sectionHeader("SECTION 4 — MOISTURE READINGS (S500:2021 §10)");
     w.gap(2);
     w.text(
@@ -835,7 +847,7 @@ export async function generateIICRCReportPDF(
   // RA-8281 B1 round 13: read by the one reader of the stored value.
   const eqArr = readEquipmentDeploymentLog(data.equipmentSelection);
 
-  if (eqArr.length > 0) {
+  if (waterClassification && eqArr.length > 0) {
     w.sectionHeader("SECTION 5 — EQUIPMENT DEPLOYMENT LOG (S500:2021 §6)");
     w.gap(4);
     const eCols = [
@@ -869,7 +881,7 @@ export async function generateIICRCReportPDF(
     ? data.psychrometricReadings
     : (data.psychrometricAssessment?.readings ?? []);
 
-  if (psychArr.length > 0) {
+  if (waterClassification && psychArr.length > 0) {
     w.sectionHeader("SECTION 6 — PSYCHROMETRIC CONDITIONS (S500:2021 §5)");
     w.gap(4);
     const pCols = [

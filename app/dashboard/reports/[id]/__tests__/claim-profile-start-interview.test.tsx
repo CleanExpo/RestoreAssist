@@ -83,15 +83,17 @@ describe("Start Interview follows the claim profile", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("is hidden when hazardType is empty and the inspection is BIOHAZARD", async () => {
+  // Amendment 3: an inspection stamp never decides the claim type, so a
+  // legacy report with no hazardType keeps today's water interview.
+  it("is shown when hazardType is empty even with a BIOHAZARD inspection stamp", async () => {
     setReport({
       hazardType: null,
       inspection: { id: "inspection-1", claimType: "BIOHAZARD" },
     });
     await renderPage();
     expect(
-      screen.queryByRole("button", { name: /Start Interview/ }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", { name: /Start Interview/ }),
+    ).toBeInTheDocument();
   });
 
   it("is shown for a legacy report with no claim type (water)", async () => {

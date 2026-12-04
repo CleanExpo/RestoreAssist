@@ -208,12 +208,22 @@ export async function POST(request: NextRequest) {
         // RA-8899: the enhanced report prompt is water-only. Checked before
         // the model call; credit is deducted only for a new report, which is
         // always water.
-        const claimWriterRefusal = existingReport
-          ? refuseUnavailableClaimWriter(request, "reports/generate-enhanced", {
-              hazardType: existingReport.hazardType,
-              claimType: existingReport.inspection?.claimType,
-            })
-          : null;
+        // A supplied reportId that does not exist is a 404 before the model.
+        if (!existingReport) {
+          return apiError(request, {
+            code: "NOT_FOUND",
+            message: "Report not found",
+            status: 404,
+          });
+        }
+        const claimWriterRefusal = refuseUnavailableClaimWriter(
+          request,
+          "reports/generate-enhanced",
+          {
+            hazardType: existingReport.hazardType,
+            claimType: existingReport.inspection?.claimType,
+          },
+        );
         if (claimWriterRefusal) return claimWriterRefusal;
         storedPostcode = existingReport?.propertyPostcode ?? null;
         storedAddress = existingReport?.propertyAddress ?? null;

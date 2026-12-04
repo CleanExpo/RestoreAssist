@@ -127,14 +127,17 @@ export function claimProfileById(id: ClaimProfileId): ClaimProfile {
 export interface ClaimProfileInput {
   /** Report.hazardType: the claim type picked when the report was created. */
   hazardType?: string | null;
-  /** A linked Inspection.claimType: the last assessment form saved. */
+  /**
+   * A linked Inspection.claimType. Logged on conflict, never decisive: an
+   * assessment save stamps it (spec Amendment 3).
+   */
   claimType?: string | null;
 }
 
 export interface ResolvedClaimProfile {
   profile: ClaimProfile;
   /** Which resolver step produced the profile. */
-  source: "hazardType" | "claimType" | "fallback";
+  source: "hazardType" | "fallback";
 }
 
 function logEvent(event: string, detail: Record<string, unknown>): void {
@@ -142,12 +145,13 @@ function logEvent(event: string, detail: Record<string, unknown>): void {
 }
 
 /**
- * Resolve a report's claim profile (spec §24.1):
+ * Resolve a report's claim profile (spec §24.1 as changed by Amendment 3):
  * 1. hazardType, when it maps to a profile (the creation-time pick);
- * 2. otherwise a linked Inspection.claimType, only when it is a profile id;
- * 3. otherwise Water, logging `claim_profile_unrecognised`.
- * A profiled Inspection.claimType that disagrees with step 1 is logged as
- * `claim_profile_conflict`; step 1 still wins.
+ * 2. otherwise Water, logging `claim_profile_unrecognised`.
+ * A linked Inspection.claimType never decides the profile. Assessment saves
+ * stamp it (app/api/inspections/[id]/biohazard-assessment/route.ts), so a
+ * Category 3 sewage water job can read BIOHAZARD there. A profiled stamp that
+ * disagrees with step 1 is logged as `claim_profile_conflict`.
  */
 export function resolveClaimProfile(
   input: ClaimProfileInput,
@@ -169,10 +173,6 @@ export function resolveClaimProfile(
       });
     }
     return { profile: claimProfileById(fromHazard), source: "hazardType" };
-  }
-
-  if (stampedId) {
-    return { profile: claimProfileById(stampedId), source: "claimType" };
   }
 
   logEvent("claim_profile_unrecognised", {

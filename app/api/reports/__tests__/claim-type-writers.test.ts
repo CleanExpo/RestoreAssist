@@ -589,23 +589,17 @@ describe.each(WRITER_ROUTES.map((route) => [route] as const))(
         ["null", null],
         ["empty string", ""],
       ])(
-        "reads the claim type from the linked inspection when hazardType is %s",
+        // Amendment 3 (Codex review round 1): an Inspection.claimType stamp
+        // never decides the claim type. An assessment save stamps BIOHAZARD
+        // on a sewage water job, so a report with no hazardType stays Water.
+        "does not refuse on an inspection stamp alone when hazardType is %s",
         async (_label, hazardType) => {
           setReport(hazardType, "BIOHAZARD");
 
           const res = await row.call();
 
-          if (refusesWith422) {
-            await expectRefused(res);
-          } else {
-            expect(res.status).toBe(200);
-          }
-          expectNothingSpent(row);
-          expect(refusalLogs()).toHaveLength(1);
-          expect(refusalLogs()[0]).toMatchObject({
-            route: row.logRoute,
-            profile: "BIOHAZARD",
-          });
+          expect(res.status).not.toBe(422);
+          expect(refusalLogs()).toHaveLength(0);
         },
       );
     }
@@ -705,6 +699,16 @@ describe("generate-enhanced refuses only an existing Biohazard report", () => {
     expect(h.generateEnhanced).not.toHaveBeenCalled();
     expect(h.deductCredits).not.toHaveBeenCalled();
     expect(h.reportUpdate).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 for a reportId that does not exist, before the model (Codex round 1)", async () => {
+    h.reportFind.mockResolvedValue(null);
+
+    const res = await withReportId();
+
+    expect(res.status).toBe(404);
+    expect(h.generateEnhanced).not.toHaveBeenCalled();
+    expect(h.deductCredits).not.toHaveBeenCalled();
   });
 
   it("does not look up or refuse anything when no reportId is supplied", async () => {

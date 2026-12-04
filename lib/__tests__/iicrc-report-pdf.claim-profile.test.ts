@@ -58,7 +58,7 @@ describe("main PDF follows the claim profile", () => {
     expect(text).not.toContain("S500");
   });
 
-  it("a report with no hazardType and a BIOHAZARD inspection is Biohazard", async () => {
+  it("a report with no hazardType stays water even with a BIOHAZARD stamp", async () => {
     const text = await pdfText(
       await generateIICRCReportPDF({
         id: "ra8899-stamp",
@@ -66,8 +66,33 @@ describe("main PDF follows the claim profile", () => {
         claimType: "BIOHAZARD",
       }),
     );
+    expect(text).toMatch(WATER_TITLE);
+    expect(text).not.toContain("Trauma / Biohazard");
+  });
+
+  it("a populated Biohazard report prints no water sections (Codex round 1)", async () => {
+    const text = await pdfText(
+      await generateIICRCReportPDF({
+        id: "ra8899-bio-populated",
+        hazardType: "Biohazard",
+        waterCategory: "3",
+        waterClass: "2",
+        scopeAreas: [
+          { roomName: "Bedroom", material: "Carpet", category: "3", class: "2", area: 12 },
+        ],
+        moistureReadings: [
+          { location: "Bedroom", surfaceType: "Carpet", moistureLevel: 40, depth: "Surface" },
+        ],
+        psychrometricReadings: [
+          { location: "Bedroom", temperature: 22, humidity: 60 },
+        ],
+      } as Parameters<typeof generateIICRCReportPDF>[0]),
+    );
     expect(text).toContain("Trauma / Biohazard");
-    expect(text).not.toContain(WATER_SECTION);
+    expect(text).not.toContain("MOISTURE READINGS");
+    expect(text).not.toContain("PSYCHROMETRIC");
+    expect(text).not.toContain("S500");
+    expect(text).not.toMatch(/Cat 3/);
   });
 
   it("a Water report keeps the water title, classification and S500 (positive control)", async () => {

@@ -139,24 +139,24 @@ describe("resolveClaimProfile — hazardType first (spec §24.1)", () => {
     expect(loggedEvents()).toEqual([]);
   });
 
-  it("falls back to a profiled Inspection.claimType when hazardType is empty", () => {
-    const result = resolveClaimProfile({
-      hazardType: "",
-      claimType: "BIOHAZARD",
-    });
-    expect(result.profile.id).toBe("BIOHAZARD");
-    expect(result.source).toBe("claimType");
-    expect(loggedEvents()).toEqual([]);
-  });
+  // Amendment 3 (Codex review round 1): an Inspection.claimType stamp never
+  // decides the claim type. An assessment save stamps it (biohazard-assessment
+  // route), so a legacy water job with no hazardType must stay Water.
+  it.each(["BIOHAZARD", "MOULD", "FIRE", "CONTENTS"])(
+    "a %s stamp with an empty hazardType stays Water and logs",
+    (claimType) => {
+      const result = resolveClaimProfile({ hazardType: "", claimType });
+      expect(result.profile.id).toBe("WATER");
+      expect(result.source).toBe("fallback");
+      expect(loggedEvents()).toContain("claim_profile_unrecognised");
+    },
+  );
 
-  it("ignores a non-profile Inspection.claimType and logs", () => {
-    const result = resolveClaimProfile({
-      hazardType: "",
-      claimType: "CONTENTS",
-    });
-    expect(result.profile.id).toBe("WATER");
-    expect(result.source).toBe("fallback");
-    expect(loggedEvents()).toContain("claim_profile_unrecognised");
+  it("a BIOHAZARD stamp with a null hazardType stays Water (legacy sewage job)", () => {
+    expect(
+      resolveClaimProfile({ hazardType: null, claimType: "BIOHAZARD" }).profile
+        .id,
+    ).toBe("WATER");
   });
 
   it.each([null, undefined, "", "   ", "Storm", "Asbestos"])(
@@ -185,8 +185,8 @@ describe("reportNumberPrefix (spec §23.2)", () => {
     expect(reportNumberPrefix("BIOHAZARD")).toBe("BH");
   });
 
-  it("follows the resolver for a stamped inspection with no hazardType", () => {
-    expect(reportNumberPrefix(null, "BIOHAZARD")).toBe("BH");
+  it("ignores an inspection stamp when there is no hazardType", () => {
+    expect(reportNumberPrefix(null, "BIOHAZARD")).toBe("WD");
   });
 
   it("formats a report number as PREFIX-YEAR-last six digits of the time", () => {
