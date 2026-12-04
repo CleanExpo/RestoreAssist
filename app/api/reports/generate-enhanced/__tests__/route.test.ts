@@ -61,6 +61,12 @@ vi.mock("@/lib/prisma", () => ({
     },
   },
 }));
+// The AU path runs the Google Drive standards lookup. Unmocked, the Google
+// auth client waits on the network and the test takes 20-45 s (RA-8899).
+vi.mock("@/lib/standards-retrieval", () => ({
+  retrieveRelevantStandards: vi.fn(async () => ({ documents: [] })),
+  buildStandardsContextPrompt: vi.fn(() => ""),
+}));
 vi.mock("@/lib/report-limits", () => ({
   canCreateReport: (...args: unknown[]) => canCreateReport(...args),
   deductCreditsAndTrackUsage: (...args: unknown[]) =>
