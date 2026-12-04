@@ -8,6 +8,8 @@ import {
   waitFor,
   cleanup,
 } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import CloseJobPrompt from "../CloseJobPrompt";
 
 const fetchMock = vi.fn();
@@ -16,9 +18,11 @@ global.fetch = fetchMock as unknown as typeof fetch;
 const baseProps = {
   inspectionId: "ins_1",
   inspectionNumber: "NIR-2026-05-0001",
-  invoiceId: "inv_1",
   completedAt: null,
   closeSummary: null,
+  // RA-8711: RA-8683 made the page pass this prop; the RA-8680 rule below
+  // wants every prop the page passes to be one this test passes.
+  summaryWithheld: false,
   onClosed: vi.fn(),
 };
 
@@ -44,6 +48,42 @@ describe("CloseJobPrompt — locked terminal state", () => {
     expect(
       screen.getByText(/Job complete\. Total \$1,210\./i),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Only an owner or manager can see the close summary/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("RA-8683: a viewer whose summary was withheld still gets the card, with a plain line in its place", () => {
+    render(
+      <CloseJobPrompt
+        {...baseProps}
+        completedAt="2026-05-14T10:00:00.000Z"
+        closeSummary={null}
+        summaryWithheld
+      />,
+    );
+    expect(screen.getByText(/Job Closed/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Inspection NIR-2026-05-0001 was closed/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Only an owner or manager can see the close summary."),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("$");
+  });
+
+  it("RA-8683: a closed job with no saved summary and nothing withheld shows no such line", () => {
+    render(
+      <CloseJobPrompt
+        {...baseProps}
+        completedAt="2026-05-14T10:00:00.000Z"
+        closeSummary={null}
+      />,
+    );
+    expect(screen.getByText(/Job Closed/i)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Only an owner or manager can see the close summary/i),
+    ).not.toBeInTheDocument();
   });
 });
 
@@ -70,6 +110,30 @@ describe("CloseJobPrompt — active state", () => {
       "/api/inspections/ins_1/close-summary",
       expect.objectContaining({ method: "POST" }),
     );
+    // RA-8680: the card sends no invoice ID. The server finds the job's own.
+    const sent = fetchMock.mock.calls[0][1] as { body: string };
+    expect(JSON.parse(sent.body)).toEqual({});
+  });
+
+  it("RA-8680: the card has no invoice prop, and the page passes none (test and wiring agree)", () => {
+    const root = path.resolve(__dirname, "../../..");
+    const card = readFileSync(
+      path.join(root, "components/inspection/CloseJobPrompt.tsx"),
+      "utf8",
+    );
+    const page = readFileSync(
+      path.join(root, "app/dashboard/inspections/[id]/page.tsx"),
+      "utf8",
+    );
+    expect(card).not.toMatch(/invoiceId/);
+    const usage = page.match(/<CloseJobPrompt\b[\s\S]*?\/>/);
+    // Positive control: the page really renders the card.
+    expect(usage).not.toBeNull();
+    expect(usage![0]).not.toMatch(/invoiceId/);
+    // Every prop the page passes is one this test's base props also pass.
+    const passed = [...usage![0].matchAll(/^\s*(\w+)=/gm)].map((m) => m[1]);
+    expect(passed.length).toBeGreaterThan(0);
+    for (const prop of passed) expect(Object.keys(baseProps)).toContain(prop);
   });
 
   it("Not yet dismiss hides the card without firing close", async () => {

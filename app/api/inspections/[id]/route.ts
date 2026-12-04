@@ -495,10 +495,15 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     // RA-8494: a technician opens the job, never its money (cost lines,
     // scope-item rates, the job's cost total).
+    // RA-8683: `moneyWithheld` tells the job page that values were withheld,
+    // so the Job Closed card can say the close summary is hidden instead of
+    // looking like a job that never had one.
+    if (await canSeeMoney(session)) {
+      return NextResponse.json({ inspection });
+    }
     return NextResponse.json({
-      inspection: (await canSeeMoney(session))
-        ? inspection
-        : redactMoney(inspection),
+      inspection: redactMoney(inspection),
+      moneyWithheld: true,
     });
   } catch (error) {
     return fromException(request, error, { stage: "inspection:get" });

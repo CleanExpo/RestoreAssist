@@ -10,12 +10,19 @@
  */
 import { prisma } from "@/lib/prisma";
 import { routeAiRequest } from "@/lib/ai/model-router";
+import { canSeeMoney } from "@/lib/auth/redact-money";
+import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
+import { inspectionInvoiceQuery } from "@/lib/lifecycle/inspection-invoice";
+import { formatMoney } from "@/lib/locale/format";
+import { standardCite } from "@/lib/nir-standards-mapping";
 import { runLifecycleHook, type LifecycleHookResult } from "./_shared";
 
 export interface BuildCloseSummaryArgs {
   inspectionId: string;
-  /** Optional — close still works for inspections without an attached invoice (e.g. no-charge jobs). */
-  invoiceId?: string | null;
+  /**
+   * The caller. RA-8680: there is no invoice argument. The server finds the
+   * job's own invoice, and reads it only when this user may see prices.
+   */
   userId: string;
   orgId: string | null;
 }
@@ -35,7 +42,16 @@ interface BuildInput {
     signedAt: Date | null;
     claimType: string | null;
   };
-  invoiceCents: { totalIncGST: number; gstAmount: number } | null;
+  /**
+   * The job's invoice total, or null when the job has no invoice or the caller
+   * may not see prices. Null means the draft is the fixed template, with no
+   * total: no model writes it, so no figure can be invented into it.
+   */
+  invoiceCents: {
+    totalIncGST: number;
+    gstAmount: number;
+    currency: string;
+  } | null;
 }
 
 export async function buildCloseSummary(
@@ -53,6 +69,7 @@ export async function buildCloseSummary(
       claimType: true,
       userId: true,
       createdAt: true,
+      reportId: true,
     },
   });
   if (!inspection) {
@@ -63,18 +80,34 @@ export async function buildCloseSummary(
     };
   }
 
+  // RA-8680: the price is gated here, where it is read, so no caller of this
+  // helper can forget the money rule. The invoice is the job's own (the same
+  // lookup the close gate uses); a caller who may not see prices triggers no
+  // invoice read at all.
+  const mayPrice = () => canSeeMoney({ user: { id: args.userId } });
   let invoiceCents: BuildInput["invoiceCents"] = null;
-  if (args.invoiceId) {
-    const inv = await prisma.invoice.findUnique({
-      where: { id: args.invoiceId },
-      select: { totalIncGST: true, gstAmount: true },
+  if (inspection.reportId && (await mayPrice())) {
+    const inv = await prisma.invoice.findFirst({
+      ...inspectionInvoiceQuery(
+        inspection.id,
+        inspection.reportId,
+        inspection.userId,
+      ),
+      select: { totalIncGST: true, gstAmount: true, currency: true },
     });
-    if (inv) invoiceCents = inv;
+    // A currency this product does not bill in is left out, never relabelled.
+    if (inv && (inv.currency === "AUD" || inv.currency === "NZD")) {
+      invoiceCents = inv;
+    }
   }
 
   const input: BuildInput = { inspection, invoiceCents };
+  const template = (i: BuildInput): CloseSummaryDraft => ({
+    text: fallbackTemplate(i),
+    inspectionNumber: i.inspection.inspectionNumber,
+  });
 
-  return runLifecycleHook<BuildInput, CloseSummaryDraft>({
+  const result = await runLifecycleHook<BuildInput, CloseSummaryDraft>({
     feature: "close_summary",
     userId: args.userId,
     orgId: args.orgId,
@@ -98,17 +131,22 @@ export async function buildCloseSummary(
           byokApiKey: "",
         },
       );
-      const guarded = applyCitationGuard(ai.text, i.inspection.claimType);
+      const text = applyCitationGuard(ai.text, i.inspection.claimType).trim();
       return {
-        text: guarded.trim(),
+        text,
         inspectionNumber: i.inspection.inspectionNumber,
       };
     },
-    fallback: (i) => ({
-      text: fallbackTemplate(i),
-      inspectionNumber: i.inspection.inspectionNumber,
-    }),
+    fallback: template,
+    templateOnly: invoiceCents === null,
   });
+
+  // Drafting can outlive the caller's role: ask the money rule again on the
+  // way out, whichever path wrote the draft.
+  if (result.ok && invoiceCents && !(await mayPrice())) {
+    return { ...result, draft: template({ inspection, invoiceCents: null }) };
+  }
+  return result;
 }
 
 // ─── Prompt + fallback template ───────────────────────────────────────────
@@ -116,23 +154,25 @@ export async function buildCloseSummary(
 const SYSTEM_PROMPT = `You are RestoreAssist's close-summary assistant.
 Draft a concise, client-facing summary (max 200 words) for a completed water
 damage / restoration inspection in Australia. Be warm but professional.
-Cite IICRC S500:2021 §X.Y where relevant. Include: scope completed, total
-billed (including GST), warranty period. No internal jargon.`;
+Cite IICRC S500:2021 §X.Y where relevant. Include: scope completed, the total
+billed (including GST) when one is given, warranty period. Never state a
+dollar amount that is not given to you. No internal jargon.`;
 
 function buildPrompt(i: BuildInput): string {
   const signedAt = i.inspection.signedAt
     ? i.inspection.signedAt.toISOString().slice(0, 10)
     : "the inspection date";
+  // Only a draft with a total is written by a model (see templateOnly).
   const total = i.invoiceCents
-    ? formatAud(i.invoiceCents.totalIncGST)
-    : "the agreed amount";
+    ? [`Total billed (inc GST): ${formatTotal(i.invoiceCents)}`]
+    : [];
   const claim = (i.inspection.claimType ?? "restoration").toLowerCase();
   return [
     `Inspection number: ${i.inspection.inspectionNumber}`,
     `Property: ${i.inspection.propertyAddress}`,
     `Completed: ${signedAt}`,
     `Claim type: ${claim}`,
-    `Total billed (inc GST): ${total}`,
+    ...total,
     `Warranty: 90 days workmanship`,
     "",
     `Draft the close summary the customer will receive.`,
@@ -143,38 +183,41 @@ function fallbackTemplate(i: BuildInput): string {
   const signedAt = i.inspection.signedAt
     ? i.inspection.signedAt.toISOString().slice(0, 10)
     : "[completion date pending]";
-  const total = i.invoiceCents
-    ? formatAud(i.invoiceCents.totalIncGST)
-    : "[total pending]";
+  // No invoice total (or a caller who may not see it): leave the line out. A
+  // placeholder such as "[total pending]" could reach the customer unedited.
+  const totalLine = i.invoiceCents
+    ? [`Total billed (inc GST): ${formatTotal(i.invoiceCents)}.`]
+    : [];
   return [
     `Inspection ${i.inspection.inspectionNumber} at ${i.inspection.propertyAddress} was completed on ${signedAt}.`,
-    `Total billed (inc GST): ${total}.`,
+    ...totalLine,
     `Workmanship is covered by a 90-day warranty from the completion date.`,
-    `This water damage restoration was carried out with reference to IICRC S500:2021 (Standard for Professional Water Damage Restoration).`,
+    ...waterStandardLine(i.inspection.claimType),
     `Please review and edit this summary before sending to the customer.`,
   ].join("\n\n");
 }
 
-function applyCitationGuard(text: string, claimType: string | null): string {
-  // Rule 14: every IICRC reference cites edition + year. If the draft is for a
-  // water claim and doesn't mention S500:, append a neutral citation of the
-  // governing standard. Do NOT assert that work was "completed in accordance
-  // with" the standard — that is an unverified compliance claim and must come
-  // from recorded evidence, not an auto-injected stock line.
-  if (text.includes("S500:")) return text;
-  if (!claimType) return text;
-  const ct = claimType.toUpperCase();
-  if (ct !== "WATER") return text;
-  return (
-    text.trimEnd() +
-    "\n\nApplicable standard: IICRC S500:2021 (Standard for Professional Water Damage Restoration)."
-  );
+/**
+ * The standard line a draft carries: water jobs only, worded as a reference.
+ * It never says the work was completed in accordance with the standard, which
+ * is a compliance claim that must come from recorded evidence (rule 14). The
+ * model's draft and the fixed template both ask here.
+ */
+function waterStandardLine(claimType: string | null): string[] {
+  if (claimType?.toUpperCase() !== "WATER") return [];
+  return [
+    `Applicable standard: IICRC ${standardCite("S500")} (Standard for Professional Water Damage Restoration).`,
+  ];
 }
 
-function formatAud(cents: number): string {
-  const dollars = cents / 100;
-  return new Intl.NumberFormat("en-AU", {
-    style: "currency",
-    currency: "AUD",
-  }).format(dollars);
+function applyCitationGuard(text: string, claimType: string | null): string {
+  // A water draft the model wrote without the standard gets the neutral line.
+  if (text.includes("S500:")) return text;
+  return [text.trimEnd(), ...waterStandardLine(claimType)].join("\n\n");
+}
+
+/** The amount as the invoice's own country writes it, with the currency named. */
+function formatTotal(inv: { totalIncGST: number; currency: string }): string {
+  const { country } = getGstTreatmentForCurrency(inv.currency);
+  return `${formatMoney(inv.totalIncGST, country)} ${inv.currency}`;
 }

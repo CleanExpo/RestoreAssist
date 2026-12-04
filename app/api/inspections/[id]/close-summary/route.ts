@@ -6,7 +6,7 @@
  * as a separate credit-charged event (§5.2 — admins can compare draft
  * vs final).
  *
- * Body: { invoiceId?: string }
+ * Body: none (ignored). The job's invoice is found on the server (RA-8680).
  * Returns: { draft: { text: string, inspectionNumber: string }, source }
  *
  * Plan ref: docs/superpowers/plans/2026-05-14-sp-a-job-close.md Task 6.
@@ -43,17 +43,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     );
   }
 
-  let body: { invoiceId?: string } = {};
-  try {
-    body = await request.json();
-  } catch {
-    // Empty body is acceptable — invoiceId is optional.
-  }
-
+  // RA-8680: the request body is not read. The helper finds the job's own
+  // invoice on the server and applies the money rule itself (canSeeMoney), so
+  // a technician's draft carries no price and no ID from the browser is used.
   try {
     const result = await buildCloseSummary({
       inspectionId,
-      invoiceId: body.invoiceId ?? null,
       userId: session.user.id,
       orgId: tenancy.data.workspaceId,
     });
