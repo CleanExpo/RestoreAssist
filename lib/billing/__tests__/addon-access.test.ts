@@ -396,13 +396,17 @@ describe("RA-8665: a card never sends anyone to a billing page that turns them a
 });
 
 describe("addonFeatureLive", () => {
-  it("Floor Plan Underlay follows the listing-import switch, which defaults off", () => {
+  // RA-8845: the save route refuses every fetched listing plan, so the pack
+  // stays off with the switch on until that save path is built.
+  it("Floor Plan Underlay stays off with the listing-import switch on, while a fetched plan cannot be saved", () => {
     const saved = process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT;
     delete process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT;
     try {
       expect(addonFeatureLive("FLOORPLAN_UNDERLAY")).toBe(false);
-      process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT = "true";
-      expect(addonFeatureLive("FLOORPLAN_UNDERLAY")).toBe(true);
+      for (const on of ["1", "true", "on"]) {
+        process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT = on;
+        expect(addonFeatureLive("FLOORPLAN_UNDERLAY")).toBe(false);
+      }
     } finally {
       if (saved === undefined) delete process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT;
       else process.env.NEXT_PUBLIC_UNDERLAY_URL_IMPORT = saved;

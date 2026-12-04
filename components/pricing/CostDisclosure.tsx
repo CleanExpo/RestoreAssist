@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { RECURRING_ADDONS } from "@/lib/billing/addon-registry";
+import { addonFeatureLive } from "@/lib/billing/addon-access";
 import { RAIcon } from "@/components/brand/RAIcon";
 import {
   fadeUp,
@@ -316,10 +317,13 @@ export function CostDisclosure({ className }: CostDisclosureProps) {
                 </h3>
                 <p className="mt-2 text-sm leading-relaxed text-slate-600">
                   None of these is required to run the product, and none is
-                  included in the plan above. Each is a separate recurring
-                  subscription you switch on yourself, and each can be
-                  cancelled on its own. All {ADDON_ROWS.length} are listed
+                  included in the plan above. Each pack on sale is a separate
+                  recurring subscription you switch on yourself, and each can
+                  be cancelled on its own. All {ADDON_ROWS.length} are listed
                   here.
+                  {ADDON_ROWS.some((addon) => !addonFeatureLive(addon.sku))
+                    ? " A pack marked Not available yet cannot be bought or switched on, and shows no price."
+                    : null}
                 </p>
               </div>
             </div>
@@ -368,13 +372,29 @@ export function CostDisclosure({ className }: CostDisclosureProps) {
                         {addon.description}
                       </td>
                       <td className="py-4 text-right text-slate-600">
-                        <span className="font-semibold text-brand-navy">
-                          {formatAud(addon.amount)}
-                        </span>
-                        <span className="block text-xs text-slate-600">
-                          per {addon.interval}
-                          {addon.perSeat ? ", per seat" : ""}
-                        </span>
+                        {/* RA-8845: a pack whose feature cannot work yet is
+                            listed but not priced; addonFeatureLive is the one
+                            rule the add-ons card and checkout also use. */}
+                        {addonFeatureLive(addon.sku) ? (
+                          <>
+                            <span className="font-semibold text-brand-navy">
+                              {formatAud(addon.amount)}
+                            </span>
+                            <span className="block text-xs text-slate-600">
+                              per {addon.interval}
+                              {addon.perSeat ? ", per seat" : ""}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="font-semibold text-brand-navy">
+                              Not available yet
+                            </span>
+                            <span className="block text-xs text-slate-600">
+                              Cannot be bought until it works
+                            </span>
+                          </>
+                        )}
                       </td>
                     </tr>
                   ))}
