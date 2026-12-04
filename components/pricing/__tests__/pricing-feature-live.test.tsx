@@ -96,6 +96,14 @@ describe("public pricing while a fetched plan cannot be saved (real flag module)
     expect(text).toContain(`They are ${ALL - 1} optional recurring add-ons`);
     expect(text).not.toContain(`They are ${ALL} optional recurring add-ons`);
   });
+
+  it("explains the gap between the count and the full list (RA-8889)", async () => {
+    const { tiers } = await renderPricing();
+    const text = tiers.textContent ?? "";
+    expect(text).toContain(
+      `They are ${ALL - 1} optional recurring add-ons you can switch on today, from $11 per month each, itemised in full in the cost disclosure below, which also lists 1 more that is not available yet.`,
+    );
+  });
 });
 
 describe("control: once a fetched plan can be saved", () => {
@@ -117,8 +125,10 @@ describe("control: once a fetched plan can be saved", () => {
     expect(row).toHaveTextContent("$11");
     expect(row).not.toHaveTextContent("Not available yet");
     expect(cost.textContent ?? "").not.toContain("A pack marked Not available yet");
-    expect(tiers.textContent ?? "").toContain(
-      `They are ${ALL} optional recurring add-ons`,
+    const tierText = tiers.textContent ?? "";
+    expect(tierText).toContain(
+      `They are ${ALL} optional recurring add-ons you can switch on today, from $11 per month each, itemised in full in the cost disclosure below.`,
     );
+    expect(tierText).not.toContain("not available yet");
   });
 });
