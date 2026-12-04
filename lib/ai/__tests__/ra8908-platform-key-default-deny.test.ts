@@ -1,12 +1,10 @@
 /**
- * RA-8908: the platform AI key is default deny.
+ * RA-8908: no customer caller is given a platform AI key.
  *
- * The audience below is the most permissive one there is: an in-date trial with
- * credits, no key of its own, and a platform key configured. Everything that is
- * not an explicitly listed report action must still be refused.
+ * The audience below is the most favoured one there was: an in-date trial with
+ * credits, no key of its own, and platform keys configured. It is refused.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { NextRequest, NextResponse } from "next/server";
 
 const PLATFORM = "sk-ant-fake-placeholder-not-a-key";
 
@@ -14,9 +12,6 @@ const getEffectiveSubscription = vi.fn();
 const listConfiguredAiConnections = vi.fn();
 const getProviderApiKey = vi.fn();
 const getProviderCredentials = vi.fn();
-const reserveTrialReportCredit = vi.fn();
-const returnTrialReportCredit = vi.fn();
-const applyRateLimit = vi.fn();
 const anthropicConstructed = vi.fn();
 
 vi.mock("@anthropic-ai/sdk", () => ({
@@ -42,13 +37,6 @@ vi.mock("@/lib/workspace/provider-connections", () => ({
   META_API_BASE_URL: "http://localhost/unused",
   META_DEFAULT_CHAT_MODEL: "unused",
 }));
-vi.mock("@/lib/report-limits", () => ({
-  reserveTrialReportCredit: (...a: unknown[]) => reserveTrialReportCredit(...a),
-  returnTrialReportCredit: (...a: unknown[]) => returnTrialReportCredit(...a),
-}));
-vi.mock("@/lib/rate-limiter", () => ({
-  applyRateLimit: (...a: unknown[]) => applyRateLimit(...a),
-}));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: {
@@ -66,20 +54,14 @@ import {
   NoWorkspaceKeyError,
   resolveWorkspaceAiKey,
 } from "@/lib/ai/resolve-workspace-ai-key";
-import { takeReportAiKey } from "@/lib/ai/report-ai-key";
-import {
-  PLATFORM_KEY_SURFACES,
-  ReportAiGrantRefusedError,
-  type PlatformKeySurface,
-} from "@/lib/ai/platform-trial-credential";
+import { resolveOwnEmbeddingKey } from "@/lib/ai/own-embedding-key";
+import * as platformTrialCredential from "@/lib/ai/platform-trial-credential";
 import {
   PlatformKeyRefusedError,
   resolveAgentAiKey,
 } from "@/lib/agents/ai-bridge";
 import { getAnthropicApiKey } from "@/lib/ai-provider";
 import { callAnthropic } from "@/lib/services/ai/anthropic-gateway";
-
-const request = () => new NextRequest("http://localhost/api/x", { method: "POST" });
 
 const FUNDED_TRIAL = {
   id: "owner-1",
@@ -91,30 +73,25 @@ const FUNDED_TRIAL = {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("ANTHROPIC_API_KEY", PLATFORM);
+  vi.stubEnv("OPENAI_API_KEY", "platform-embedding-placeholder");
   getEffectiveSubscription.mockResolvedValue(FUNDED_TRIAL);
   listConfiguredAiConnections.mockResolvedValue({
     workspaceId: "ws-1",
     connections: [],
   });
-  reserveTrialReportCredit.mockResolvedValue({
-    adminId: "owner-1",
-    usageAccounts: [],
-  });
-  returnTrialReportCredit.mockResolvedValue("returned");
-  applyRateLimit.mockResolvedValue(null);
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("a caller that is not on the list", () => {
-  it("gets no key from the resolver, even for a funded trial", async () => {
+describe("a funded trial with no key of its own", () => {
+  it("gets no key from the resolver", async () => {
     await expect(
       resolveWorkspaceAiKey("owner-1", "ANTHROPIC"),
     ).rejects.toMatchObject({
       name: "NoWorkspaceKeyError",
-      reason: "BYOK_REQUIRED",
+      provider: "ANTHROPIC",
     });
   });
 
@@ -124,61 +101,18 @@ describe("a caller that is not on the list", () => {
     ).rejects.toBeInstanceOf(PlatformKeyRefusedError);
   });
 
-  it.each(["something-new", "toString", "__proto__", "constructor", ""])(
-    "is refused the grant for the unlisted surface %j and no credit moves",
-    async (surface) => {
-      await expect(
-        takeReportAiKey(request(), "owner-1", surface as PlatformKeySurface),
-      ).rejects.toBeInstanceOf(NoWorkspaceKeyError);
-      expect(reserveTrialReportCredit).not.toHaveBeenCalled();
-    },
-  );
+  it("gets no embedding key", async () => {
+    await expect(resolveOwnEmbeddingKey("owner-1")).resolves.toBeNull();
+  });
 
-  it("cannot widen the list at runtime", () => {
-    expect(Object.isFrozen(PLATFORM_KEY_SURFACES)).toBe(true);
-    expect(Object.keys(PLATFORM_KEY_SURFACES).sort()).toEqual([
-      "inspection-report-optimised",
-      "report-client-summary",
-      "report-create",
-      "report-generate-enhanced",
+  it("has nothing in the trial module that hands out a platform Anthropic key", () => {
+    expect(Object.keys(platformTrialCredential).sort()).toEqual([
+      "describeFundedTrial",
+      "hasReportGenerationCredential",
+      "isFundedTrialAccount",
+      "isPlatformTrialKey",
+      "platformStaffEmbeddingKey",
     ]);
-  });
-});
-
-describe("a listed report surface", () => {
-  it("receives the platform key only after the credit is taken", async () => {
-    const order: string[] = [];
-    reserveTrialReportCredit.mockImplementation(async () => {
-      order.push("reserved");
-    });
-    const key = await takeReportAiKey(request(), "owner-1", "report-create");
-    order.push("key");
-    expect(order).toEqual(["reserved", "key"]);
-    expect(key).toMatchObject({ apiKey: PLATFORM, charged: true });
-  });
-
-  it("returns the credit once however often refund is called", async () => {
-    const key = await takeReportAiKey(request(), "owner-1", "report-create");
-    await key.refund();
-    await key.refund();
-    expect(returnTrialReportCredit).toHaveBeenCalledTimes(1);
-    expect(returnTrialReportCredit).toHaveBeenCalledWith({
-      adminId: "owner-1",
-      usageAccounts: [],
-    });
-  });
-
-  it("uses the business's own key first and takes no credit", async () => {
-    listConfiguredAiConnections.mockResolvedValue({
-      workspaceId: "ws-1",
-      connections: [{ id: "c1", provider: "ANTHROPIC", status: "ACTIVE" }],
-    });
-    getProviderApiKey.mockResolvedValue("sk-ant-fake-own-placeholder");
-    const key = await takeReportAiKey(request(), "owner-1", "report-create");
-    expect(key).toMatchObject({ source: "byok", charged: false });
-    await key.refund();
-    expect(reserveTrialReportCredit).not.toHaveBeenCalled();
-    expect(returnTrialReportCredit).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -214,56 +148,30 @@ describe("a listed report surface", () => {
           trialEndsAt: new Date("2000-01-01"),
         }),
     ],
-  ])("refuses %s without moving a credit", async (_label, arrange) => {
+  ])("is refused the same way as %s", async (_label, arrange) => {
     arrange();
     await expect(
-      takeReportAiKey(request(), "owner-1", "report-create"),
+      resolveWorkspaceAiKey("owner-1", "ANTHROPIC"),
     ).rejects.toBeInstanceOf(NoWorkspaceKeyError);
-    expect(reserveTrialReportCredit).not.toHaveBeenCalled();
   });
 
-  it("passes on a failed key lookup without taking a credit", async () => {
-    // Once only: a swallowed failure would let the grant read succeed.
+  it("passes on a failed key lookup", async () => {
     listConfiguredAiConnections.mockRejectedValueOnce(new Error("lookup failed"));
     await expect(
-      takeReportAiKey(request(), "owner-1", "report-create"),
+      resolveWorkspaceAiKey("owner-1", "ANTHROPIC"),
     ).rejects.toThrow("lookup failed");
-    expect(reserveTrialReportCredit).not.toHaveBeenCalled();
   });
 
-  it("says the platform is not ready when a funded trial has no platform key", async () => {
-    vi.stubEnv("ANTHROPIC_API_KEY", "");
-    await expect(
-      takeReportAiKey(request(), "owner-1", "report-create"),
-    ).rejects.toMatchObject({ reason: "PLATFORM_NOT_READY" });
-    expect(reserveTrialReportCredit).not.toHaveBeenCalled();
-  });
-
-  it("gives no key when the credit cannot be taken", async () => {
-    reserveTrialReportCredit.mockRejectedValue(new Error("INSUFFICIENT_CREDITS"));
-    await expect(
-      takeReportAiKey(request(), "owner-1", "report-create"),
-    ).rejects.toMatchObject({
-      name: "ReportAiGrantRefusedError",
-      reason: "NO_CREDITS",
+  it("is given its own key once it has one", async () => {
+    listConfiguredAiConnections.mockResolvedValue({
+      workspaceId: "ws-1",
+      connections: [{ id: "c1", provider: "ANTHROPIC", status: "ACTIVE" }],
     });
-  });
-
-  it("gives no key past the daily limit, which fails closed", async () => {
-    applyRateLimit.mockResolvedValue(
-      NextResponse.json({ error: "Too many requests" }, { status: 429 }),
-    );
-    await expect(
-      takeReportAiKey(request(), "owner-1", "report-create"),
-    ).rejects.toBeInstanceOf(ReportAiGrantRefusedError);
-    expect(reserveTrialReportCredit).not.toHaveBeenCalled();
-    expect(applyRateLimit).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        key: "owner-1",
-        failClosedOnUpstashError: true,
-      }),
-    );
+    getProviderApiKey.mockResolvedValue("sk-ant-fake-own-placeholder");
+    await expect(resolveWorkspaceAiKey("owner-1", "ANTHROPIC")).resolves.toMatchObject({
+      apiKey: "sk-ant-fake-own-placeholder",
+      source: "byok",
+    });
   });
 });
 

@@ -13,7 +13,7 @@
  * (rate-limit by userId).
  */
 
-import { resolveOwnEmbeddingKey } from "@/lib/ai/report-ai-key";
+import { resolveOwnEmbeddingKey } from "@/lib/ai/own-embedding-key";
 import { convertToModelMessages, streamText, type UIMessage } from "ai";
 import { getServerSession } from "next-auth";
 import type { NextRequest } from "next/server";

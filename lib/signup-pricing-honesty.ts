@@ -1,10 +1,10 @@
 /**
  * RA-7549 — signup / pricing / post-signup honesty.
  *
- * D-022 (RA-6801) already lets a funded trial generate a Basic report
- * without a workspace BYOK key. This module is the copy SSOT so the
- * public signup page, the public pricing page, and the post-signup CTA
- * cannot drift back to "an API key is required to operate".
+ * A Basic report uses no AI and needs no workspace key (D-022); AI reports
+ * need the business's own key, trials included (RA-8908). This module is the
+ * copy SSOT so the public signup page, the public pricing page, and the
+ * post-signup CTA cannot drift back to "an API key is required to operate".
  *
  * Functional key wiring stays in lib/ai/platform-trial-credential.ts.
  * Do not re-derive eligibility here.
@@ -42,28 +42,26 @@ export const SIGNUP_KEY_NOTE_BODY = BASIC_WITHOUT_KEY_BODY;
 export const SETUP_AI_KEY_OPTIONAL_TITLE = "Your own AI key (optional)";
 
 export const SETUP_AI_KEY_OPTIONAL_HINT =
-  "Basic reports on the trial work without a key. Add Anthropic, OpenAI or OpenRouter anytime as an optional upgrade — you pay that provider directly.";
+  "AI reports need your own AI key: add your Anthropic API key here or later in Settings → AI Providers, and you pay that provider directly. Basic reports use no AI and need no key.";
 
 /** Paid / expired — BYOK is the required action. */
 export const SETUP_AI_KEY_REQUIRED_TITLE = "Add your AI key";
 
 /**
  * Paid / expired workspace copy. Do not say the product cannot operate —
- * Basic on a funded trial still works without BYOK.
+ * Basic reports still work without BYOK.
  */
 export const PAID_AI_KEY_REQUIRED_BODY =
-  "After the trial, AI report generation uses your own Anthropic or OpenAI key. You pay the provider directly, at cost. Add it in Settings → AI Providers.";
+  "AI report generation uses your own Anthropic or OpenAI key. You pay the provider directly, at cost. Add it in Settings → AI Providers.";
 
 /**
- * RA-7569 — funded trial whose platform key is missing. Do not ask the
- * owner to add a key: the platform should supply it. Say that plainly,
- * and let setup continue (Skip is not the escape hatch).
+ * RA-8908 — a funded trial with no key of its own. Setup may finish without
+ * one, but AI reports will not run until it is added.
  */
-export const PLATFORM_KEY_MISSING_TITLE =
-  "Trial report generation is not ready";
+export const TRIAL_AI_KEY_TITLE = "Add your own AI key for AI reports";
 
-export const PLATFORM_KEY_MISSING_BODY =
-  "Basic reports do not need your own key. The platform AI key that powers AI report generation on the trial is not configured, so AI report generation will fail until that is fixed. You can continue setup. After the trial, AI report generation uses your own Anthropic or OpenAI key.";
+export const TRIAL_AI_KEY_BODY =
+  "AI reports need your own AI key: add your Anthropic API key in Settings → AI Providers. Some standards passages are looked up only when an OpenAI key is also connected. Basic reports use no AI and need no key.";
 
 /**
  * RA-8908 — the dashboard banner for a business with no working key. It shows
@@ -79,15 +77,15 @@ export const AI_KEY_BANNER_BODY =
 export const REJECTED_AI_KEY_BODY =
   "The stored key failed validation. Replace it to use AI report generation. Basic reports do not need a key.";
 
-/**
- * RA-7600 / RA-7601 — report-gen 402, and inspection-report 400 when the
- * miss is not a NoWorkspaceKeyError. Do not say "add your key": that
- * rewrite is the residual #2229 / #2232 called out. Shared copy path.
- */
-export const REPORT_GEN_PLATFORM_NOT_READY_BODY =
-  "Trial report generation is not ready. Basic reports on the trial should work without your own key. The platform AI key that should power them is not configured. This is a platform issue. Report generation cannot run until that is fixed.";
+/** RA-8908 — refusal for a report action that runs on an Anthropic key. */
+export const REPORT_AI_KEY_REQUIRED_BODY =
+  "AI report generation needs your own active AI key. Add your Anthropic API key in Settings → AI Providers. Basic reports use no AI and need no key.";
 
-/** RA-7600 — report-gen 402 when paid / expired / zero-credit must bring BYOK. */
+/** RA-8908 — refusal for the optimised report, which accepts more providers. */
+export const OPTIMISED_AI_KEY_REQUIRED_BODY =
+  "AI report generation needs your own active AI key. Add an Anthropic, OpenAI, OpenRouter, Google or Meta key in Settings → AI Providers. Some standards passages are looked up only when an OpenAI key is connected. Basic reports use no AI and need no key.";
+
+/** The message carried by NoWorkspaceKeyError, for any AI feature. */
 export function reportGenByokRequiredBody(provider: string): string {
   return `No active ${provider} API key configured for this workspace. Add your own key in Workspace Settings -> AI Providers.`;
 }

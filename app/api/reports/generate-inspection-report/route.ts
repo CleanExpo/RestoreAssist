@@ -7,13 +7,12 @@ import { resolveStateInfo } from "@/lib/state-detection";
 import { getLatestAIIntegration, callAIProvider } from "@/lib/ai-provider";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { resolveReportProvider } from "./provider";
-import { reportGenUnexpectedKeyFailureCopy } from "@/lib/ai/resolve-workspace-ai-key";
 import {
-  reportAiKeyRefusal,
-  resolveOwnEmbeddingKey,
-  takeReportAiKey,
-  type ReportAiKey,
-} from "@/lib/ai/report-ai-key";
+  resolveWorkspaceAiKey,
+  NoWorkspaceKeyError,
+} from "@/lib/ai/resolve-workspace-ai-key";
+import { resolveOwnEmbeddingKey } from "@/lib/ai/own-embedding-key";
+import { OPTIMISED_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 import {
   extractMaterialsFromReport,
 } from "@/lib/reports/extract-report-data";
@@ -56,10 +55,6 @@ import { moneySafe } from "@/lib/auth/redact-money";
 
 // POST - Generate complete professional inspection report with all 13 sections
 export async function POST(request: NextRequest) {
-  // RA-8908: a platform-key grant takes a report credit up front. Anything
-  // that ends without a saved report gives it back in the finally below.
-  let aiKey: ReportAiKey | null = null;
-  let delivered = false;
   try {
     const session = await getServerSession(authOptions);
 
@@ -435,18 +430,13 @@ export async function POST(request: NextRequest) {
     }
 
     // Step 3 (RA-6932 P0 / RA-8908): neither BYOK store yields a key. The
-    //         workspace's own key is tried again, then a funded trial may take
-    //         the platform key, which charges a report credit first. Anyone
-    //         else gets a hard 402.
+    //         workspace's own Anthropic key is tried once more. There is no
+    //         platform fallback, trials included: anyone else gets a hard 402.
     let anthropicApiKey: string;
     if (!aiIntegration) {
       try {
-        aiKey = await takeReportAiKey(
-          request,
-          user.id,
-          "inspection-report-optimised",
-        );
-        anthropicApiKey = aiKey.apiKey;
+        anthropicApiKey = (await resolveWorkspaceAiKey(user.id, "ANTHROPIC"))
+          .apiKey;
         aiIntegration = {
           id: "workspace-anthropic",
           name: "Anthropic Claude (Workspace Key)",
@@ -454,21 +444,21 @@ export async function POST(request: NextRequest) {
           provider: "anthropic" as const,
         };
       } catch (error: unknown) {
-        const refusal = reportAiKeyRefusal(request, error);
-        if (refusal) return refusal;
+        if (error instanceof NoWorkspaceKeyError) {
+          return apiError(request, {
+            code: "PAYMENT_REQUIRED",
+            message: OPTIMISED_AI_KEY_REQUIRED_BODY,
+            status: 402,
+          });
+        }
         // RA-786: do not leak error.message to clients
-        // RA-7601: unexpected miss still uses the RA-7600 copy split —
-        // funded trial / platform-should-cover is never "add a key".
         console.error(
           "Generate-inspection-report: no working AI provider key:",
           error,
         );
         return apiError(request, {
           code: "VALIDATION",
-          message: await reportGenUnexpectedKeyFailureCopy(
-            user.id,
-            "ANTHROPIC",
-          ),
+          message: OPTIMISED_AI_KEY_REQUIRED_BODY,
           status: 400,
         });
       }
@@ -476,11 +466,11 @@ export async function POST(request: NextRequest) {
       anthropicApiKey = aiIntegration.apiKey;
     }
 
-    // Standards embeddings are paid by whoever pays for this report: the key
-    // that came with a grant, else the business's own OpenAI key, else none.
-    const embeddingApiKey =
-      aiKey?.embeddingApiKey ??
-      (await resolveOwnEmbeddingKey(user.id).catch(() => null));
+    // Standards embeddings run on the business's own OpenAI key, else not at
+    // all.
+    const embeddingApiKey = await resolveOwnEmbeddingKey(user.id).catch(
+      () => null,
+    );
 
     // Use the API key for standards retrieval
     const standardsApiKey = anthropicApiKey;
@@ -890,7 +880,6 @@ BUSINESS INFORMATION: If business information is provided in the REPORT DATA sec
         ...aiDraftResetOnGenerate(),
       },
     });
-    delivered = true;
 
     return NextResponse.json({
       // RA-8494: the narrative is written from priced equipment lines.
@@ -904,7 +893,5 @@ BUSINESS INFORMATION: If business information is provided in the REPORT DATA sec
     return fromException(request, error, {
       stage: "generate-inspection-report",
     });
-  } finally {
-    if (aiKey && !delivered) await aiKey.refund();
   }
 }

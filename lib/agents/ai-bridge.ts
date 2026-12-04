@@ -66,7 +66,7 @@ export function isPlatformKeyRefused(
 
 /**
  * Resolve the workspace's Anthropic key and apply the predicate. A
- * NoWorkspaceKeyError of either reason becomes PlatformKeyRefusedError. Other
+ * NoWorkspaceKeyError becomes PlatformKeyRefusedError. Other
  * errors (a failed DB read) propagate.
  */
 export async function resolveAgentAiKey(

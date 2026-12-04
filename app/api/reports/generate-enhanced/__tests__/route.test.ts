@@ -14,8 +14,6 @@ const reportFindUnique = vi.fn();
 const canCreateReport = vi.fn();
 const deductCreditsAndTrackUsage = vi.fn();
 const refundCreditsAndTrackUsage = vi.fn();
-const takePlatformReportGrant = vi.fn();
-const describePlatformTrialCoverage = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -38,19 +36,6 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", async () => {
   return {
     ...actual,
     resolveWorkspaceAiKey: (...args: unknown[]) => resolveWorkspaceAiKey(...args),
-  };
-});
-// RA-8908: the grant itself is covered by ra8908-report-ai-charge.test.ts.
-vi.mock("@/lib/ai/platform-trial-credential", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/lib/ai/platform-trial-credential")
-  >("@/lib/ai/platform-trial-credential");
-  return {
-    ...actual,
-    takePlatformReportGrant: (...args: unknown[]) =>
-      takePlatformReportGrant(...args),
-    describePlatformTrialCoverage: (...args: unknown[]) =>
-      describePlatformTrialCoverage(...args),
   };
 });
 vi.mock("@/lib/services/ai/generate-enhanced-report", async () => {
@@ -88,10 +73,7 @@ import { POST } from "../route";
 import { NoWorkspaceKeyError } from "@/lib/ai/resolve-workspace-ai-key";
 import { PAID_BASE_PLAN_MESSAGE } from "@/lib/billing/paid-base-plan-copy";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
-import {
-  REPORT_GEN_PLATFORM_NOT_READY_BODY,
-  reportGenByokRequiredBody,
-} from "@/lib/signup-pricing-honesty";
+import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 
 function makeRequest(body: Record<string, unknown>) {
   return new NextRequest("http://localhost/api/reports/generate-enhanced", {
@@ -117,19 +99,13 @@ beforeEach(() => {
   deductCreditsAndTrackUsage.mockReset();
   refundCreditsAndTrackUsage.mockReset();
 
-  // A report the caller owns, and a water one. A supplied id that is not found
-  // is a 404 before any AI call (RA-8899, RA-8908).
+  // RA-8899: a supplied reportId must name a stored report, or the route
+  // returns 404 before the model. Default to an owned water report.
   reportFindUnique.mockResolvedValue({
     propertyPostcode: null,
     propertyAddress: null,
     hazardType: "Water",
     inspection: null,
-  });
-  takePlatformReportGrant.mockReset().mockResolvedValue(null);
-  describePlatformTrialCoverage.mockReset().mockResolvedValue({
-    fundedTrial: false,
-    platformKeyPresent: true,
-    canUsePlatformTrial: false,
   });
   canCreateReport.mockResolvedValue({ allowed: true });
   deductCreditsAndTrackUsage.mockResolvedValue(undefined);
@@ -304,34 +280,10 @@ describe("POST /api/reports/generate-enhanced — RA-6982 charge-before-create",
     expect(reportCreate).not.toHaveBeenCalled();
   });
 
-  it("RA-7600: paid workspace 402 still says add-your-key", async () => {
-    resolveWorkspaceAiKey.mockRejectedValueOnce(
-      new NoWorkspaceKeyError("ANTHROPIC", "BYOK_REQUIRED"),
-    );
-
-    const res = await POST(
-      makeRequest({
-        reportId: "report-1",
-        technicianNotes: "Water damage to bedroom wall.",
-      }),
-    );
-    const body = await res.json();
-
-    expect(res.status).toBe(402);
-    expect(body.error.code).toBe("PAYMENT_REQUIRED");
-    expect(body.error.message).toBe(reportGenByokRequiredBody("ANTHROPIC"));
-    expect(generateEnhancedReport).not.toHaveBeenCalled();
-  });
-
-  it("RA-7600: funded-trial platform miss 402 does not say add-your-key", async () => {
+  it("RA-8908: no workspace key is a 402 that asks for the business's own key and says where", async () => {
     resolveWorkspaceAiKey.mockRejectedValueOnce(
       new NoWorkspaceKeyError("ANTHROPIC"),
     );
-    describePlatformTrialCoverage.mockResolvedValue({
-      fundedTrial: true,
-      platformKeyPresent: false,
-      canUsePlatformTrial: false,
-    });
 
     const res = await POST(
       makeRequest({
@@ -343,8 +295,8 @@ describe("POST /api/reports/generate-enhanced — RA-6982 charge-before-create",
 
     expect(res.status).toBe(402);
     expect(body.error.code).toBe("PAYMENT_REQUIRED");
-    expect(body.error.message).toBe(REPORT_GEN_PLATFORM_NOT_READY_BODY);
-    expect(body.error.message).not.toMatch(/add your/i);
+    expect(body.error.message).toBe(REPORT_AI_KEY_REQUIRED_BODY);
+    expect(body.error.message).toContain("Settings → AI Providers");
     expect(generateEnhancedReport).not.toHaveBeenCalled();
   });
 

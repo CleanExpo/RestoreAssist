@@ -133,8 +133,6 @@ const AUTH_MEMBERS = new Set([
 const OUR_KEY_MODULES =
   /(?:^|\/)(gemma-client|model-router|restoreassist-ai-client|sketch-reader-fallback|openrouter|margot-image-gen|harness\/gate-check|evaluation-harness|prompt-optimizer|testimonial\/transcribe|pilot-tester\/judge|heygen\/client|cron\/board-meeting|cron\/brand-ambassador|cron\/scout-agent|rag\/run-standards-ingest)$/;
 const PLATFORM_KEY_FUNCTIONS = new Set([
-  "takeReportAiKey",
-  "takePlatformReportGrant",
   "platformStaffEmbeddingKey",
   "llmClassify",
 ]);
@@ -541,9 +539,9 @@ describe("the scanner sees each way in", () => {
 
   it("a caller of the platform key", () => {
     expect(
-      sample(`await takeReportAiKey(request, userId, "report-create");
+      sample(`await llmClassify(photo);
         owner["platformStaffEmbeddingKey"]();`).platformKeyCalls,
-    ).toEqual(["platformStaffEmbeddingKey", "takeReportAiKey"]);
+    ).toEqual(["llmClassify", "platformStaffEmbeddingKey"]);
   });
 });
 
@@ -554,7 +552,7 @@ describe("who can reach a key that RestoreAssist pays for", () => {
 
   it("names an AI key or hosted-model variable only here", () => {
     expect(ledgerOf((f) => f.envNames || null)).toEqual({
-      // THE OWNER of the platform key a customer action may spend.
+      // Recognises the platform key, and reads the embedding key for staff work.
       "lib/ai/platform-trial-credential.ts": 2,
       // Platform support only.
       "app/api/admin/evaluation/route.ts": 1,
@@ -664,8 +662,7 @@ describe("who can reach a key that RestoreAssist pays for", () => {
     const ourAnthropic = "Anthropic { apiKey: process.env.ANTHROPIC_API_KEY }";
     const given = "Anthropic { apiKey }";
     expect(ledgerOf((f) => (f.clients.length ? f.clients : null))).toEqual({
-      // A key the caller was given: the business's own, or on the listed
-      // report actions the credited grant.
+      // A key the caller was given.
       "app/api/ai/voice-note-transcribe/route.ts": [
         "OpenAI { apiKey: workspaceKey.apiKey }",
       ],
@@ -774,18 +771,7 @@ describe("who can reach a key that RestoreAssist pays for", () => {
     ).toEqual({
       // Defined here and not called from app/ or lib/.
       "lib/ai/auto-classify.ts": ["llmClassify"],
-      "lib/ai/platform-trial-credential.ts": [
-        "platformStaffEmbeddingKey",
-        "takePlatformReportGrant",
-      ],
-      "lib/ai/report-ai-key.ts": ["takePlatformReportGrant", "takeReportAiKey"],
-      // Report actions: one credit is taken first.
-      "app/api/reports/route.ts": ["takeReportAiKey"],
-      "app/api/reports/[id]/client-summary/route.ts": ["takeReportAiKey"],
-      "app/api/reports/generate-enhanced/route.ts": ["takeReportAiKey"],
-      "app/api/reports/generate-inspection-report/route.ts": [
-        "takeReportAiKey",
-      ],
+      "lib/ai/platform-trial-credential.ts": ["platformStaffEmbeddingKey"],
       // Platform support or scheduled work on our own standards corpus.
       "app/api/admin/rag/probe/route.ts": ["platformStaffEmbeddingKey"],
       "app/api/cron/ingest-standards/route.ts": ["platformStaffEmbeddingKey"],
@@ -794,33 +780,39 @@ describe("who can reach a key that RestoreAssist pays for", () => {
     });
   });
 
+  // The four report actions run on the business's own key only.
+  it.each([
+    "app/api/reports/route.ts",
+    "app/api/reports/generate-enhanced/route.ts",
+    "app/api/reports/generate-inspection-report/route.ts",
+    "app/api/reports/generate-inspection-report/provider.ts",
+    "app/api/reports/[id]/client-summary/route.ts",
+  ])("the report action file %s reaches for no key of ours", (file) => {
+    const found = SCANNED.find(([name]) => name === file)?.[1];
+    expect(found).toMatchObject({
+      envNames: 0,
+      clients: [],
+      ourKeyImports: [],
+      platformKeyCalls: [],
+    });
+  });
+
   // A new export here could hand the key to a caller under a name that is not
   // watched above, so each module's exports are written out in full.
   it("exports only this from the owner of the platform key", async () => {
     const owner = await import("@/lib/ai/platform-trial-credential");
     expect(Object.keys(owner).sort()).toEqual([
-      "PLATFORM_GRANTS_PER_DAY",
-      "PLATFORM_KEY_SURFACES",
-      "ReportAiGrantRefusedError",
-      "canUsePlatformTrialCredential",
-      "describePlatformTrialCoverage",
+      "describeFundedTrial",
       "hasReportGenerationCredential",
       "isFundedTrialAccount",
-      "isPlatformTrialApiKeyConfigured",
-      "isPlatformTrialEligible",
       "isPlatformTrialKey",
       "platformStaffEmbeddingKey",
-      "takePlatformReportGrant",
     ]);
   });
 
-  it("exports only this from the report key helper", async () => {
-    const helper = await import("@/lib/ai/report-ai-key");
-    expect(Object.keys(helper).sort()).toEqual([
-      "reportAiKeyRefusal",
-      "resolveOwnEmbeddingKey",
-      "takeReportAiKey",
-    ]);
+  it("exports only this from the own embedding key helper", async () => {
+    const helper = await import("@/lib/ai/own-embedding-key");
+    expect(Object.keys(helper).sort()).toEqual(["resolveOwnEmbeddingKey"]);
   });
 });
 

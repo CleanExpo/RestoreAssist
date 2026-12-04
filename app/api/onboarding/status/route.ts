@@ -8,7 +8,7 @@ import {
 } from "@/lib/organization-credits";
 import { getFailedOperatingProviderConnection } from "@/lib/workspace/provider-connections";
 import { hasConfiguredAi } from "@/lib/services/integrations/ai-readiness";
-import { describePlatformTrialCoverage } from "@/lib/ai/platform-trial-credential";
+import { describeFundedTrial } from "@/lib/ai/platform-trial-credential";
 import {
   buildAiProviderOnboardingStep,
 } from "@/lib/onboarding/ai-provider-step";
@@ -147,17 +147,15 @@ export async function GET(request: NextRequest) {
     // generating a report, so we mark them clearly optional ("when you're
     // ready") and never count them as blocking incomplete steps for trials.
     // Paid users still see them as required.
-    // RA-6801: funded trials generate on the platform key — BYOK is optional.
-    // Paid / expired / zero-credit accounts still hard-require a workspace key.
-    // RA-7569: a funded trial whose platform key is missing is still not a
-    // BYOK hard gate — that is a platform-key fail, not "add your key".
-    const trialCoverage = await describePlatformTrialCoverage(session.user.id);
+    // RA-8908: a funded trial may finish setup without a key, but makes AI
+    // reports on its own key only. Paid / expired / zero-credit accounts
+    // hard-require a workspace key.
+    const trial = await describeFundedTrial(session.user.id);
     const steps = {
       ai_provider: buildAiProviderOnboardingStep({
         hasByokKey: hasApiKey,
-        canUsePlatformTrial: trialCoverage.canUsePlatformTrial,
-        fundedTrial: trialCoverage.fundedTrial,
-        platformProviderStatus: trialCoverage.platformProviderStatus,
+        fundedTrial: trial.fundedTrial,
+        anthropicStatus: trial.anthropicStatus,
         rejectedKey,
       }),
       first_inspection: {

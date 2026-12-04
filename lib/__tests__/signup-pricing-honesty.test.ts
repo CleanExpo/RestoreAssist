@@ -20,9 +20,10 @@ import {
   SETUP_AI_KEY_OPTIONAL_HINT,
   SETUP_AI_KEY_OPTIONAL_TITLE,
   SETUP_AI_KEY_REQUIRED_TITLE,
-  PLATFORM_KEY_MISSING_BODY,
-  PLATFORM_KEY_MISSING_TITLE,
-  REPORT_GEN_PLATFORM_NOT_READY_BODY,
+  OPTIMISED_AI_KEY_REQUIRED_BODY,
+  REPORT_AI_KEY_REQUIRED_BODY,
+  TRIAL_AI_KEY_BODY,
+  TRIAL_AI_KEY_TITLE,
   reportGenByokRequiredBody,
   SELLABLE_CHECKOUT_PLANS,
   afterTrialPlanNote,
@@ -54,21 +55,24 @@ describe("RA-7549 signup/pricing honesty SSOT", () => {
     expect(SETUP_AI_KEY_OPTIONAL_TITLE).toMatch(/optional/i);
     expect(SETUP_AI_KEY_OPTIONAL_TITLE).not.toMatch(/add your/i);
     expect(SETUP_AI_KEY_REQUIRED_TITLE).toMatch(/add your/i);
-    expect(SETUP_AI_KEY_OPTIONAL_HINT).toMatch(/optional upgrade/i);
+    expect(SETUP_AI_KEY_OPTIONAL_HINT).toMatch(/AI reports need your own AI key/i);
     expect(SETUP_AI_KEY_OPTIONAL_HINT).not.toMatch(/required to operate/i);
-    expect(PAID_AI_KEY_REQUIRED_BODY).toMatch(/after the trial/i);
+    expect(PAID_AI_KEY_REQUIRED_BODY).toMatch(/uses your own Anthropic or OpenAI key/i);
     expect(PAID_AI_KEY_REQUIRED_BODY).not.toMatch(/required to operate/i);
-    expect(PLATFORM_KEY_MISSING_TITLE).toMatch(/not ready/i);
-    expect(PLATFORM_KEY_MISSING_TITLE).not.toMatch(/add your/i);
-    expect(PLATFORM_KEY_MISSING_BODY).toMatch(/platform AI key/i);
-    expect(PLATFORM_KEY_MISSING_BODY).toMatch(/continue setup/i);
-    // RA-8908: a missing platform key stops AI generation only.
-    expect(PLATFORM_KEY_MISSING_BODY).toMatch(/Basic reports do not need your own key/);
-    expect(PLATFORM_KEY_MISSING_BODY).toMatch(/so AI report generation will fail/);
-    expect(PLATFORM_KEY_MISSING_BODY).not.toMatch(/add your/i);
-    expect(REPORT_GEN_PLATFORM_NOT_READY_BODY).toMatch(/not ready/i);
-    expect(REPORT_GEN_PLATFORM_NOT_READY_BODY).toMatch(/platform AI key/i);
-    expect(REPORT_GEN_PLATFORM_NOT_READY_BODY).not.toMatch(/add your/i);
+    // RA-8908: every no-key message names the key and where to add it, says
+    // Basic needs none, and never offers a platform or trial-credit key.
+    expect(TRIAL_AI_KEY_TITLE).toMatch(/add your own AI key/i);
+    for (const body of [
+      TRIAL_AI_KEY_BODY,
+      SETUP_AI_KEY_OPTIONAL_HINT,
+      REPORT_AI_KEY_REQUIRED_BODY,
+      OPTIMISED_AI_KEY_REQUIRED_BODY,
+    ]) {
+      expect(body).toMatch(/Anthropic/);
+      expect(body).toContain("Settings → AI Providers");
+      expect(body).toMatch(/Basic reports use no AI and need no key/);
+      expect(body).not.toMatch(/platform|trial credit|optional upgrade/i);
+    }
     expect(reportGenByokRequiredBody("ANTHROPIC")).toMatch(/add your own key/i);
     expect(reportGenByokRequiredBody("ANTHROPIC")).toMatch(/ANTHROPIC/);
   });
@@ -95,19 +99,23 @@ describe("RA-7549 signup/pricing honesty SSOT", () => {
 
     const onboardingStep = readSrc("lib/onboarding/ai-provider-step.ts");
     expect(onboardingStep).toContain("PAID_AI_KEY_REQUIRED_BODY");
-    expect(onboardingStep).toContain("PLATFORM_KEY_MISSING_TITLE");
-    expect(onboardingStep).toContain("PLATFORM_KEY_MISSING_BODY");
+    expect(onboardingStep).toContain("TRIAL_AI_KEY_TITLE");
+    expect(onboardingStep).toContain("TRIAL_AI_KEY_BODY");
 
     const resolver = readSrc("lib/ai/resolve-workspace-ai-key.ts");
-    expect(resolver).toContain("REPORT_GEN_PLATFORM_NOT_READY_BODY");
     expect(resolver).toContain("reportGenByokRequiredBody");
-    expect(resolver).toContain("describePlatformTrialCoverage");
-    expect(resolver).toContain("reportGenUnexpectedKeyFailureCopy");
 
+    for (const route of [
+      "app/api/reports/route.ts",
+      "app/api/reports/generate-enhanced/route.ts",
+      "app/api/reports/[id]/client-summary/route.ts",
+    ]) {
+      expect(readSrc(route), route).toContain("REPORT_AI_KEY_REQUIRED_BODY");
+    }
     const inspectionRoute = readSrc(
       "app/api/reports/generate-inspection-report/route.ts",
     );
-    expect(inspectionRoute).toContain("reportGenUnexpectedKeyFailureCopy");
+    expect(inspectionRoute).toContain("OPTIMISED_AI_KEY_REQUIRED_BODY");
     expect(inspectionRoute).not.toMatch(
       /Add an Anthropic or OpenAI key in Settings/,
     );

@@ -2,14 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   owner: vi.fn(), workspace: vi.fn(), member: vi.fn(), metadata: vi.fn(), credential: vi.fn(),
-  coverage: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
   workspace: { findFirst: mocks.workspace }, workspaceMember: { findFirst: mocks.member },
   providerConnection: { findMany: mocks.metadata, findUnique: mocks.credential },
 } }));
 vi.mock("@/lib/organization-credits", () => ({ getOrganizationOwner: mocks.owner }));
-vi.mock("../platform-trial-credential", () => ({ describePlatformTrialCoverage: mocks.coverage }));
 
 import { NoWorkspaceKeyError, resolveWorkspaceAiKey } from "../resolve-workspace-ai-key";
 import { encrypt } from "@/lib/credential-vault";
@@ -24,7 +22,6 @@ beforeEach(() => {
   mocks.member.mockResolvedValue(null);
   mocks.metadata.mockResolvedValue([]);
   mocks.credential.mockResolvedValue(null);
-  mocks.coverage.mockResolvedValue({ fundedTrial: true, platformKeyPresent: true, canUsePlatformTrial: true });
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -76,7 +73,7 @@ describe("workspace provider authority over platform fallback", () => {
     expect(mocks.credential).toHaveBeenCalledWith(expect.objectContaining({ where: { workspaceId_provider: { workspaceId: "owner-workspace", provider: "ANTHROPIC" } } }));
   });
 
-  it("gives a funded trial with an untouched empty DISABLED placeholder no platform key", async () => {
+  it("gives no platform key beside an untouched empty DISABLED placeholder", async () => {
     row("DISABLED", null);
     await expect(resolveWorkspaceAiKey("team-member", "ANTHROPIC")).rejects.toBeInstanceOf(NoWorkspaceKeyError);
   });

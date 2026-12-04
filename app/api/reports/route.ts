@@ -14,10 +14,10 @@ import { parseDate } from "@/lib/parse-date";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canLinkRecord, resolveReportReach } from "@/lib/auth/assert-tenancy";
 import {
-  reportAiKeyRefusal,
-  takeReportAiKey,
-  type ReportAiKey,
-} from "@/lib/ai/report-ai-key";
+  resolveWorkspaceAiKey,
+  NoWorkspaceKeyError,
+} from "@/lib/ai/resolve-workspace-ai-key";
+import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 import { moneySafe } from "@/lib/auth/redact-money";
 
 export async function GET(request: NextRequest) {
@@ -287,16 +287,22 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // RA-6932 (P0) / RA-8908 — get the key BEFORE any credit is deducted, so a
-      // refused workspace is never charged. The business's own key comes first.
-      // A funded trial without one gets the platform key, and that grant has
-      // already taken the report credit.
-      let aiKey: ReportAiKey;
+      // RA-6932 (P0) — resolve the workspace's own BYOK Anthropic key BEFORE the
+      // credit deduction, so a keyless workspace gets a hard 402 without ever
+      // being charged a credit. Never falls through to the platform
+      // ANTHROPIC_API_KEY; the resolved key is passed into generateDetailedReport.
+      let anthropicApiKey: string;
       try {
-        aiKey = await takeReportAiKey(request, userId, "report-create");
+        anthropicApiKey = (await resolveWorkspaceAiKey(userId, "ANTHROPIC"))
+          .apiKey;
       } catch (error) {
-        const refusal = reportAiKeyRefusal(request, error);
-        if (refusal) return refusal;
+        if (error instanceof NoWorkspaceKeyError) {
+          return apiError(request, {
+            code: "PAYMENT_REQUIRED",
+            message: REPORT_AI_KEY_REQUIRED_BODY,
+            status: 402,
+          });
+        }
         throw error;
       }
 
@@ -304,32 +310,23 @@ export async function POST(request: NextRequest) {
       // before the report row is persisted, and is deliberately NOT in a
       // transaction. Mark `charged` so a post-deduct, pre-create failure can be
       // compensated with a refund in the create-stage catch.
-      if (aiKey.charged) {
+      try {
+        await deductCreditsAndTrackUsage(userId);
         charged = true;
-        // The grant refunds once and logs its own incomplete refund.
-        refundCharge = async () => {
-          await aiKey.refund();
-          return { refunded: true };
-        };
-      } else {
-        try {
-          await deductCreditsAndTrackUsage(userId);
-          charged = true;
-        } catch (creditError) {
-          if (
-            creditError instanceof Error &&
-            creditError.message === "INSUFFICIENT_CREDITS"
-          ) {
-            return NextResponse.json(
-              {
-                error: "No credits remaining. Please subscribe to continue.",
-                upgradeRequired: true,
-              },
-              { status: 402 },
-            );
-          }
-          throw creditError;
+      } catch (creditError) {
+        if (
+          creditError instanceof Error &&
+          creditError.message === "INSUFFICIENT_CREDITS"
+        ) {
+          return NextResponse.json(
+            {
+              error: "No credits remaining. Please subscribe to continue.",
+              upgradeRequired: true,
+            },
+            { status: 402 },
+          );
         }
+        throw creditError;
       }
 
       // Generate report number if not provided
@@ -367,7 +364,7 @@ export async function POST(request: NextRequest) {
             monitoringData: body.monitoringData,
             insuranceData: body.insuranceData,
           },
-          aiKey.apiKey,
+          anthropicApiKey,
         );
       } catch (aiError) {
         console.error("Error generating detailed report:", aiError);

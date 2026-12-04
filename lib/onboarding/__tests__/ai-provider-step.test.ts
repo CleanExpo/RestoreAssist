@@ -11,67 +11,44 @@ describe("buildAiProviderOnboardingStep (RA-6801)", () => {
   it.each(["DISABLED", "FAILED"] as const)("funded trial with %s Anthropic explains the connection state without advertising readiness", (status) => {
     const step = buildAiProviderOnboardingStep({
       hasByokKey: false,
-      canUsePlatformTrial: false,
       fundedTrial: true,
-      platformProviderStatus: status,
+      anthropicStatus: status,
     });
     expect(step.completed).toBe(false);
     expect(step.required).toBe(false);
     expect(step.route).toContain("provider=ANTHROPIC");
     expect(step.description).toMatch(status === "DISABLED" ? /disabled/i : /failed/i);
-    expect(step.description).not.toMatch(/platform.*(missing|not configured)/i);
+    expect(step.description).not.toMatch(/platform|trial credit|eligibility/i);
   });
-  it("does not require BYOK when a funded trial can use the platform key", () => {
+
+  it("RA-8908: a funded trial with no key may finish setup but is asked for its own key", () => {
     const step = buildAiProviderOnboardingStep({
       hasByokKey: false,
-      canUsePlatformTrial: true,
+      fundedTrial: true,
     });
+    expect(step.completed).toBe(false);
     expect(step.required).toBe(false);
-    expect(step.completed).toBe(true);
-    expect(step.title).toMatch(/trial credits/i);
+    expect(step.title).toMatch(/add your own AI key/i);
+    expect(step.description).toMatch(/AI reports need your own AI key/i);
+    expect(step.description).toMatch(/Anthropic/);
+    expect(step.description).toContain("Settings → AI Providers");
+    expect(step.description).toMatch(/Basic reports use no AI and need no key/);
+    expect(step.description).not.toMatch(/platform|trial credit/i);
     expect(step.route).toBe(AI_PROVIDER_ROUTE);
   });
 
-  it("keeps the Settings → AI Providers upgrade path when trial credits cover generation", () => {
-    const step = buildAiProviderOnboardingStep({
-      hasByokKey: false,
-      canUsePlatformTrial: true,
-    });
-    expect(step.route).toBe(AI_PROVIDER_ROUTE);
-    expect(step.description).toMatch(/add your own/i);
-  });
-
-  it("still hard-requires BYOK when there is no trial credential", () => {
-    const step = buildAiProviderOnboardingStep({
-      hasByokKey: false,
-      canUsePlatformTrial: false,
-    });
+  it("still hard-requires BYOK when there is no funded trial", () => {
+    const step = buildAiProviderOnboardingStep({ hasByokKey: false });
     expect(step.required).toBe(true);
     expect(step.completed).toBe(false);
     expect(step.title).toMatch(/add your anthropic or openai/i);
-    expect(step.description).toMatch(/after the trial/i);
+    expect(step.description).toMatch(/your own Anthropic or OpenAI key/i);
     expect(step.description).not.toMatch(/required to operate/i);
-  });
-
-  it("RA-7569: funded trial without a platform key is optional and names the platform fail", () => {
-    const step = buildAiProviderOnboardingStep({
-      hasByokKey: false,
-      canUsePlatformTrial: false,
-      fundedTrial: true,
-    });
-    expect(step.required).toBe(false);
-    expect(step.completed).toBe(false);
-    expect(step.title).toMatch(/not ready/i);
-    expect(step.title).not.toMatch(/add your/i);
-    expect(step.description).toMatch(/platform AI key/i);
-    expect(step.description).toMatch(/continue setup/i);
-    expect(step.description).not.toMatch(/add your/i);
   });
 
   it("marks a personal key as complete and not required", () => {
     const step = buildAiProviderOnboardingStep({
       hasByokKey: true,
-      canUsePlatformTrial: false,
     });
     expect(step.required).toBe(false);
     expect(step.completed).toBe(true);
@@ -83,7 +60,6 @@ describe("buildAiProviderOnboardingStep (RA-6801)", () => {
   it("says the stored key was rejected, with the date, instead of asking to add a key (RA-7428)", () => {
     const step = buildAiProviderOnboardingStep({
       hasByokKey: false,
-      canUsePlatformTrial: false,
       rejectedKey: {
         provider: "ANTHROPIC",
         rejectedAt: new Date("2026-08-25T00:00:00Z"),
@@ -111,7 +87,6 @@ describe("buildAiProviderOnboardingStep (RA-6801)", () => {
   it("does not treat a rejected key as missing when an active key exists", () => {
     const step = buildAiProviderOnboardingStep({
       hasByokKey: true,
-      canUsePlatformTrial: false,
       rejectedKey: {
         provider: "ANTHROPIC",
         rejectedAt: new Date("2026-08-25T00:00:00Z"),
@@ -122,34 +97,21 @@ describe("buildAiProviderOnboardingStep (RA-6801)", () => {
     expect(step.title).toMatch(/configured/i);
   });
 
-  it("RA-7569: funded trial without a platform key is not a rejected-key hard gate", () => {
+  it("RA-8908: a funded trial is told its stored key was rejected, without a setup block", () => {
     const step = buildAiProviderOnboardingStep({
       hasByokKey: false,
-      canUsePlatformTrial: false,
       fundedTrial: true,
       rejectedKey: {
-        provider: "ANTHROPIC",
+        provider: "OPENROUTER",
         rejectedAt: new Date("2026-08-25T00:00:00Z"),
       },
     });
     expect(step.required).toBe(false);
-    expect(step.title).toMatch(/not ready/i);
-    expect(step.title).not.toMatch(/add your/i);
-    expect(step.rejectedKey).toBeUndefined();
-  });
-
-  it("keeps trial-credits copy when platform credits cover generation", () => {
-    const step = buildAiProviderOnboardingStep({
-      hasByokKey: false,
-      canUsePlatformTrial: true,
-      rejectedKey: {
-        provider: "ANTHROPIC",
-        rejectedAt: new Date("2026-08-25T00:00:00Z"),
-      },
-    });
-    expect(step.completed).toBe(true);
-    expect(step.rejectedKey).toBeUndefined();
-    expect(step.title).toMatch(/trial credits/i);
+    expect(step.completed).toBe(false);
+    expect(step.title).toMatch(/Your OpenRouter key was rejected on/);
+    expect(step.route).toBe(
+      "/dashboard/settings/ai-providers?provider=OPENROUTER",
+    );
   });
 });
 

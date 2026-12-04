@@ -37,16 +37,6 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/lib/ai/report-ai-key", async (importOriginal) => {
-  const real = await importOriginal<typeof import("@/lib/ai/report-ai-key")>();
-  return {
-    ...real,
-    takeReportAiKey: async () => {
-      touched("grant");
-      throw new Error("no key may be taken for this depth");
-    },
-  };
-});
 vi.mock("@/app/api/reports/generate-inspection-report/provider", () => ({
   resolveReportProvider: async () => {
     touched("provider store");

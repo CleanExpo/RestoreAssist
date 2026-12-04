@@ -1,12 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import {
-  REPORT_GEN_PLATFORM_NOT_READY_BODY,
-  reportGenByokRequiredBody,
-} from "@/lib/signup-pricing-honesty";
+import { reportGenByokRequiredBody } from "@/lib/signup-pricing-honesty";
 
 const getWorkspaceForUser = vi.fn();
 const getProviderApiKey = vi.fn();
-const describePlatformTrialCoverage = vi.fn();
 const listConfiguredAiConnections = vi.fn();
 
 vi.mock("@/lib/organization-credits", () => ({
@@ -21,40 +17,19 @@ vi.mock("../../workspace/provider-connections", () => ({
   getProviderApiKey: (...args: unknown[]) => getProviderApiKey(...args),
 }));
 
-vi.mock("../platform-trial-credential", () => ({
-  describePlatformTrialCoverage: (...args: unknown[]) =>
-    describePlatformTrialCoverage(...args),
-}));
-
 import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
-  noWorkspaceKeyErrorForUser,
-  reportGenUnexpectedKeyFailureCopy,
 } from "../resolve-workspace-ai-key";
-
-const PAID_COVERAGE = {
-  fundedTrial: false,
-  platformKeyPresent: true,
-  canUsePlatformTrial: false,
-};
-
-const FUNDED_MISSING_PLATFORM = {
-  fundedTrial: true,
-  platformKeyPresent: false,
-  canUsePlatformTrial: false,
-};
 
 beforeEach(() => {
   getWorkspaceForUser.mockReset();
   getProviderApiKey.mockReset();
-  describePlatformTrialCoverage.mockReset();
   listConfiguredAiConnections.mockReset();
   listConfiguredAiConnections.mockImplementation(async (userId: string) => {
     const workspace = await getWorkspaceForUser(userId);
     return { workspaceId: workspace?.id ?? null, connections: [] };
   });
-  describePlatformTrialCoverage.mockResolvedValue(PAID_COVERAGE);
 });
 
 describe("resolveWorkspaceAiKey (RA-6921 P0)", () => {
@@ -105,18 +80,13 @@ describe("resolveWorkspaceAiKey (RA-6921 P0)", () => {
   it("RA-8908: a funded trial without its own key is refused even with a platform env key", async () => {
     getWorkspaceForUser.mockResolvedValue({ id: "ws_1", name: "Trial Co" });
     getProviderApiKey.mockResolvedValue(null);
-    describePlatformTrialCoverage.mockResolvedValue({
-      fundedTrial: true,
-      platformKeyPresent: true,
-      canUsePlatformTrial: true,
-    });
     process.env.ANTHROPIC_API_KEY = "sk-ant-must-not-leak";
 
     await expect(
       resolveWorkspaceAiKey("trial_user", "ANTHROPIC"),
     ).rejects.toMatchObject({
       name: "NoWorkspaceKeyError",
-      reason: "BYOK_REQUIRED",
+      provider: "ANTHROPIC",
     });
 
     delete process.env.ANTHROPIC_API_KEY;
@@ -128,52 +98,7 @@ describe("resolveWorkspaceAiKey (RA-6921 P0)", () => {
 
     await expect(resolveWorkspaceAiKey("paid_user", "ANTHROPIC")).rejects.toMatchObject({
       name: "NoWorkspaceKeyError",
-      reason: "BYOK_REQUIRED",
       message: reportGenByokRequiredBody("ANTHROPIC"),
     });
-  });
-
-  it("RA-7600: on a report action, a funded trial with a missing platform key is platform-not-ready, not add-your-key", async () => {
-    describePlatformTrialCoverage.mockResolvedValue(FUNDED_MISSING_PLATFORM);
-
-    const miss = await noWorkspaceKeyErrorForUser("trial_user", "ANTHROPIC");
-
-    expect(miss).toBeInstanceOf(NoWorkspaceKeyError);
-    expect(miss.reason).toBe("PLATFORM_NOT_READY");
-    expect(miss.message).toBe(REPORT_GEN_PLATFORM_NOT_READY_BODY);
-    expect(miss.message).not.toMatch(/add your/i);
-  });
-});
-
-describe("reportGenUnexpectedKeyFailureCopy (RA-7601)", () => {
-  it("paid / expired / zero-credit still tells the owner to add their key", async () => {
-    const copy = await reportGenUnexpectedKeyFailureCopy("paid_user", "ANTHROPIC");
-    expect(copy).toBe(reportGenByokRequiredBody("ANTHROPIC"));
-    expect(copy).toMatch(/add your own key/i);
-  });
-
-  it("funded trial with a missing platform key is platform-not-ready, not add-a-key", async () => {
-    describePlatformTrialCoverage.mockResolvedValue(FUNDED_MISSING_PLATFORM);
-    const copy = await reportGenUnexpectedKeyFailureCopy(
-      "trial_user",
-      "ANTHROPIC",
-    );
-    expect(copy).toBe(REPORT_GEN_PLATFORM_NOT_READY_BODY);
-    expect(copy).not.toMatch(/add your/i);
-    expect(copy).not.toMatch(/add an anthropic or openai key/i);
-  });
-
-  it("funded trial still is not told to add a key when the platform key is present", async () => {
-    describePlatformTrialCoverage.mockResolvedValue({
-      fundedTrial: true,
-      platformKeyPresent: true,
-      canUsePlatformTrial: true,
-    });
-    const copy = await reportGenUnexpectedKeyFailureCopy(
-      "trial_user",
-      "ANTHROPIC",
-    );
-    expect(copy).toBe(REPORT_GEN_PLATFORM_NOT_READY_BODY);
-    expect(copy).not.toMatch(/add your/i);
   });
 });

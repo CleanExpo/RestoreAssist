@@ -13,10 +13,10 @@ import {
 } from "@/lib/services/ai/generate-enhanced-report";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
-  reportAiKeyRefusal,
-  takeReportAiKey,
-  type ReportAiKey,
-} from "@/lib/ai/report-ai-key";
+  resolveWorkspaceAiKey,
+  NoWorkspaceKeyError,
+} from "@/lib/ai/resolve-workspace-ai-key";
+import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 import { aiDraftResetOnGenerate } from "@/lib/reports/ai-ownership";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
@@ -80,10 +80,6 @@ export async function POST(request: NextRequest) {
   // RA-1266: enhanced AI report generation — credits-deducting and
   // expensive Anthropic call. Retry without idempotency double-bills.
   return withIdempotency(request, userId, async (rawBody) => {
-    // RA-8908: a platform-key grant takes a report credit up front. Anything
-    // that ends without a saved report gives it back in the finally below.
-    let aiKey: ReportAiKey | null = null;
-    let delivered = false;
     try {
       let body: any;
       try {
@@ -167,51 +163,6 @@ export async function POST(request: NextRequest) {
       const paidGate = await requirePaidBasePlan(request, userId);
       if (paidGate) return paidGate;
 
-      // RA-8908: a supplied report must exist and belong to the caller before
-      // any key is taken or AI call made.
-      const updatesReport = reportId !== undefined;
-      // RA-7599: a New Zealand job must not inherit the Australia-locked
-      // prompt. Load recorded country/postcode when we have a report id.
-      const existingReport = updatesReport
-        ? await prisma.report.findUnique({
-            where: { id: reportId, userId },
-            select: {
-              propertyPostcode: true,
-              propertyAddress: true,
-              hazardType: true,
-              inspection: {
-                select: {
-                  propertyCountry: true,
-                  propertyPostcode: true,
-                  claimType: true,
-                },
-              },
-            },
-          })
-        : null;
-      if (updatesReport && !existingReport) {
-        return apiError(request, {
-          code: "NOT_FOUND",
-          message: "Report not found",
-          status: 404,
-        });
-      }
-
-      // RA-8899: the enhanced report prompt is water-only. RA-8908: asked
-      // before the credit check and before any key is taken, so a refused claim
-      // type costs the business nothing. A new report is always water.
-      if (existingReport) {
-        const claimWriterRefusal = refuseUnavailableClaimWriter(
-          request,
-          "reports/generate-enhanced",
-          {
-            hazardType: existingReport.hazardType,
-            claimType: existingReport.inspection?.claimType,
-          },
-        );
-        if (claimWriterRefusal) return claimWriterRefusal;
-      }
-
       // RA-1298: pre-check credits BEFORE the Anthropic call so a zero-credit
       // user does not burn tokens we have to eat. Actual atomic deduct happens
       // AFTER prisma.report.create succeeds, so a post-AI DB failure does not
@@ -230,28 +181,73 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      // RA-6932 (P0) / RA-8908 — the business's own key comes first. A funded
-      // trial without one gets the platform key, and that grant has already
-      // taken a report credit. Anyone else gets a hard 402.
+      // RA-6932 (P0) — resolve the calling workspace's own BYOK Anthropic key.
+      // Never falls through to the platform ANTHROPIC_API_KEY — a workspace
+      // without a configured key gets a hard 402 PAYMENT_REQUIRED.
+      let anthropicApiKey: string;
       try {
-        aiKey = await takeReportAiKey(
-          request,
-          userId,
-          "report-generate-enhanced",
-        );
+        anthropicApiKey = (await resolveWorkspaceAiKey(userId, "ANTHROPIC"))
+          .apiKey;
       } catch (error) {
-        const refusal = reportAiKeyRefusal(request, error);
-        if (refusal) return refusal;
+        if (error instanceof NoWorkspaceKeyError) {
+          return apiError(request, {
+            code: "PAYMENT_REQUIRED",
+            message: REPORT_AI_KEY_REQUIRED_BODY,
+            status: 402,
+          });
+        }
         throw error;
       }
-      const anthropicApiKey = aiKey.apiKey;
 
-      const storedPostcode = existingReport?.propertyPostcode ?? null;
-      const storedAddress = existingReport?.propertyAddress ?? null;
-      const inspectionCountry =
-        existingReport?.inspection?.propertyCountry ?? null;
-      const inspectionPostcode =
-        existingReport?.inspection?.propertyPostcode ?? null;
+      // RA-7599: a New Zealand job must not inherit the Australia-locked
+      // prompt. Load recorded country/postcode when we have a report id.
+      let storedPostcode: string | null = null;
+      let storedAddress: string | null = null;
+      let inspectionCountry: string | null = null;
+      let inspectionPostcode: string | null = null;
+      if (reportId) {
+        const existingReport = await prisma.report.findUnique({
+          where: { id: reportId, userId },
+          select: {
+            propertyPostcode: true,
+            propertyAddress: true,
+            hazardType: true,
+            inspection: {
+              select: {
+                propertyCountry: true,
+                propertyPostcode: true,
+                claimType: true,
+              },
+            },
+          },
+        });
+        // RA-8899: the enhanced report prompt is water-only. Checked before
+        // the model call; credit is deducted only for a new report, which is
+        // always water.
+        // A supplied reportId that does not exist is a 404 before the model.
+        if (!existingReport) {
+          return apiError(request, {
+            code: "NOT_FOUND",
+            message: "Report not found",
+            status: 404,
+          });
+        }
+        const claimWriterRefusal = refuseUnavailableClaimWriter(
+          request,
+          "reports/generate-enhanced",
+          {
+            hazardType: existingReport.hazardType,
+            claimType: existingReport.inspection?.claimType,
+          },
+        );
+        if (claimWriterRefusal) return claimWriterRefusal;
+        storedPostcode = existingReport?.propertyPostcode ?? null;
+        storedAddress = existingReport?.propertyAddress ?? null;
+        inspectionCountry =
+          existingReport?.inspection?.propertyCountry ?? null;
+        inspectionPostcode =
+          existingReport?.inspection?.propertyPostcode ?? null;
+      }
 
       const stateInfo = resolveEnhancedReportStateInfo({
         propertyAddress: propertyAddress || storedAddress,
@@ -351,9 +347,8 @@ export async function POST(request: NextRequest) {
 
       // Save or update report
       let savedReport;
-      if (updatesReport) {
-        // Update existing report - no charge here. (A platform-key grant has
-        // already taken its one credit.)
+      if (reportId) {
+        // Update existing report - don't deduct credits
         // RA-6961: scope by userId — an unscoped `where: { id: reportId }`
         // let any authenticated caller overwrite another tenant's report.
         // A foreign/missing id now throws P2025, mapped to 404 by the
@@ -376,7 +371,6 @@ export async function POST(request: NextRequest) {
             ...aiDraftResetOnGenerate(),
           },
         });
-        delivered = true;
       } else {
         // RA-6982 — charge BEFORE creating the report. The canCreateReport
         // pre-check above is advisory (and avoids burning AI tokens for an
@@ -388,7 +382,7 @@ export async function POST(request: NextRequest) {
         const { deductCreditsAndTrackUsage, refundCreditsAndTrackUsage } =
           await import("@/lib/report-limits");
         try {
-          if (!aiKey.charged) await deductCreditsAndTrackUsage(userId);
+          await deductCreditsAndTrackUsage(userId);
         } catch (creditError) {
           if (
             creditError instanceof Error &&
@@ -431,10 +425,9 @@ export async function POST(request: NextRequest) {
         } catch (createError) {
           // Charged but the report never persisted — refund the slot
           // (best-effort, never throws) before re-raising.
-          if (!aiKey.charged) await refundCreditsAndTrackUsage(userId);
+          await refundCreditsAndTrackUsage(userId);
           throw createError;
         }
-        delivered = true;
 
         // RA-7622 — first_report_saved (first-time only, AFTER persist). Only
         // on create: regenerating an existing report is not a new report.
@@ -449,8 +442,6 @@ export async function POST(request: NextRequest) {
       });
     } catch (error: any) {
       return fromException(request, error, { stage: "generate-enhanced" });
-    } finally {
-      if (aiKey && !delivered) await aiKey.refund();
     }
   });
 }

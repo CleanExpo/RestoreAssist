@@ -61,11 +61,7 @@ vi.mock("@/lib/workspace/provider-connections", () => ({
   OPERATING_PROVIDERS: ["ANTHROPIC", "OPENAI", "OPENROUTER", "META"],
 }));
 vi.mock("@/lib/ai/platform-trial-credential", () => ({
-  describePlatformTrialCoverage: async () => ({
-    fundedTrial: true,
-    platformKeyPresent: true,
-    canUsePlatformTrial: true,
-  }),
+  describeFundedTrial: async () => ({ fundedTrial: true }),
 }));
 vi.mock("@/lib/branding/scrape", () => ({
   scrapeWebsite: async () => ({
@@ -84,7 +80,9 @@ describe("a new trial in the setup wizard", () => {
   it("has no red check and makes no hosted model call", async () => {
     const results = await runAllChecks("org-1");
     expect(results.filter((r) => r.status === "red")).toEqual([]);
-    expect(results.map((r) => r.capability)).toContain("byok_keys");
+    const keys = results.find((r) => r.capability === "byok_keys");
+    expect(keys?.status).toBe("yellow");
+    expect(keys?.note).toMatch(/AI reports need your own AI key/);
     expect(results.map((r) => r.capability)).not.toContain("ai_generation");
     expect(hosted).not.toHaveBeenCalled();
   });

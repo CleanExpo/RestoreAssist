@@ -38,7 +38,7 @@ vi.mock("@/lib/workspace/provider-connections", () => ({
   getFailedOperatingProviderConnection: mocks.failed,
 }));
 vi.mock("@/lib/pricing/effective-pricing", () => ({ isPricingConfigured: mocks.pricing }));
-vi.mock("@/lib/ai/platform-trial-credential", () => ({ describePlatformTrialCoverage: mocks.trial }));
+vi.mock("@/lib/ai/platform-trial-credential", () => ({ describeFundedTrial: mocks.trial }));
 vi.mock("@/lib/observability", () => ({ reportError: vi.fn() }));
 
 import { GET } from "../status/route";
@@ -64,7 +64,7 @@ beforeEach(() => {
   mocks.configured.mockResolvedValue(true);
   mocks.failed.mockResolvedValue(null);
   mocks.pricing.mockResolvedValue(true);
-  mocks.trial.mockResolvedValue({ canUsePlatformTrial: false, fundedTrial: false });
+  mocks.trial.mockResolvedValue({ fundedTrial: false });
 });
 
 describe("onboarding status: property lookup step (RA-8459)", () => {

@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import {
-  REPORT_GEN_PLATFORM_NOT_READY_BODY,
-  reportGenByokRequiredBody,
-} from "@/lib/signup-pricing-honesty";
+import { OPTIMISED_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 
 const getServerSession = vi.fn();
 const applyRateLimit = vi.fn();
@@ -13,8 +10,6 @@ const featureEntitlementFindFirst = vi.fn();
 const resolveReportProvider = vi.fn();
 const getLatestAIIntegration = vi.fn();
 const resolveWorkspaceAiKey = vi.fn();
-const describePlatformTrialCoverage = vi.fn();
-const takePlatformReportGrant = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -42,19 +37,6 @@ vi.mock("@/lib/ai-provider", () => ({
     getLatestAIIntegration(...args),
   callAIProvider: vi.fn(),
 }));
-// RA-8908: the grant itself is covered by ra8908-report-ai-charge.test.ts.
-vi.mock("@/lib/ai/platform-trial-credential", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/lib/ai/platform-trial-credential")
-  >("@/lib/ai/platform-trial-credential");
-  return {
-    ...actual,
-    describePlatformTrialCoverage: (...args: unknown[]) =>
-      describePlatformTrialCoverage(...args),
-    takePlatformReportGrant: (...args: unknown[]) =>
-      takePlatformReportGrant(...args),
-  };
-});
 vi.mock("@/lib/ai/resolve-workspace-ai-key", async () => {
   const actual = await vi.importActual<
     typeof import("@/lib/ai/resolve-workspace-ai-key")
@@ -69,18 +51,6 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", async () => {
 import { POST } from "../route";
 import { NoWorkspaceKeyError } from "@/lib/ai/resolve-workspace-ai-key";
 import { PAID_BASE_PLAN_MESSAGE } from "@/lib/billing/paid-base-plan-copy";
-
-const PAID_COVERAGE = {
-  fundedTrial: false,
-  platformKeyPresent: true,
-  canUsePlatformTrial: false,
-};
-
-const FUNDED_MISSING_PLATFORM = {
-  fundedTrial: true,
-  platformKeyPresent: false,
-  canUsePlatformTrial: false,
-};
 
 function makeRequest(body: Record<string, unknown>) {
   return new NextRequest(
@@ -139,8 +109,6 @@ beforeEach(() => {
   resolveReportProvider.mockReset();
   getLatestAIIntegration.mockReset();
   resolveWorkspaceAiKey.mockReset();
-  describePlatformTrialCoverage.mockReset();
-  takePlatformReportGrant.mockReset();
 
   getServerSession.mockResolvedValue({ user: { id: "user-1" } });
   applyRateLimit.mockResolvedValue(null);
@@ -148,8 +116,6 @@ beforeEach(() => {
   reportFindUnique.mockResolvedValue(minimalReport());
   resolveReportProvider.mockResolvedValue(null);
   getLatestAIIntegration.mockResolvedValue(null);
-  describePlatformTrialCoverage.mockResolvedValue(PAID_COVERAGE);
-  takePlatformReportGrant.mockResolvedValue(null);
 });
 
 describe("POST /api/reports/generate-inspection-report — RA-7601 400 copy", () => {
@@ -160,56 +126,25 @@ describe("POST /api/reports/generate-inspection-report — RA-7601 400 copy", ()
     featureEntitlementFindFirst.mockResolvedValue({ id: "founding-grant" });
   });
 
-  it("paid workspace 400 still says add-your-key", async () => {
-    userFindUnique.mockResolvedValue(sessionUser("ACTIVE"));
-    resolveWorkspaceAiKey.mockRejectedValueOnce(
-      new Error("decrypt failed — do not leak"),
-    );
+  it.each(["ACTIVE", "TRIAL"] as const)(
+    "%s account: an unreadable key is a 400 that asks for its own key and leaks nothing",
+    async (status) => {
+      userFindUnique.mockResolvedValue(sessionUser(status));
+      resolveWorkspaceAiKey.mockRejectedValueOnce(
+        new Error("decrypt failed — do not leak"),
+      );
 
-    const res = await POST(makeRequest(OPTIMISED));
-    const body = await res.json();
+      const res = await POST(makeRequest(OPTIMISED));
+      const body = await res.json();
 
-    expect(res.status).toBe(400);
-    expect(body.error.code).toBe("VALIDATION");
-    expect(body.error.message).toBe(reportGenByokRequiredBody("ANTHROPIC"));
-    expect(body.error.message).not.toMatch(/decrypt failed/i);
-  });
+      expect(res.status).toBe(400);
+      expect(body.error.code).toBe("VALIDATION");
+      expect(body.error.message).toBe(OPTIMISED_AI_KEY_REQUIRED_BODY);
+      expect(body.error.message).not.toMatch(/decrypt failed/i);
+    },
+  );
 
-  it("funded-trial platform miss 400 does not say add-a-key", async () => {
-    describePlatformTrialCoverage.mockResolvedValue(FUNDED_MISSING_PLATFORM);
-    resolveWorkspaceAiKey.mockRejectedValueOnce(
-      new Error("store unavailable — do not leak"),
-    );
-
-    const res = await POST(makeRequest(OPTIMISED));
-    const body = await res.json();
-
-    expect(res.status).toBe(400);
-    expect(body.error.code).toBe("VALIDATION");
-    expect(body.error.message).toBe(REPORT_GEN_PLATFORM_NOT_READY_BODY);
-    expect(body.error.message).not.toMatch(/add your/i);
-    expect(body.error.message).not.toMatch(/add an anthropic or openai key/i);
-    expect(body.error.message).not.toMatch(/store unavailable/i);
-  });
-
-  it("funded trial with a present platform key still is not told to add a key", async () => {
-    describePlatformTrialCoverage.mockResolvedValue({
-      fundedTrial: true,
-      platformKeyPresent: true,
-      canUsePlatformTrial: true,
-    });
-    resolveWorkspaceAiKey.mockRejectedValueOnce(new Error("unexpected miss"));
-
-    const res = await POST(makeRequest(OPTIMISED));
-    const body = await res.json();
-
-    expect(res.status).toBe(400);
-    expect(body.error.message).toBe(REPORT_GEN_PLATFORM_NOT_READY_BODY);
-    expect(body.error.message).not.toMatch(/add your/i);
-  });
-
-  it("NoWorkspaceKeyError still returns 402 with the classified message", async () => {
-    describePlatformTrialCoverage.mockResolvedValue(FUNDED_MISSING_PLATFORM);
+  it("NoWorkspaceKeyError is a 402 that names the keys and where to add one", async () => {
     resolveWorkspaceAiKey.mockRejectedValueOnce(
       new NoWorkspaceKeyError("ANTHROPIC"),
     );
@@ -219,15 +154,12 @@ describe("POST /api/reports/generate-inspection-report — RA-7601 400 copy", ()
 
     expect(res.status).toBe(402);
     expect(body.error.code).toBe("PAYMENT_REQUIRED");
-    expect(body.error.message).toBe(REPORT_GEN_PLATFORM_NOT_READY_BODY);
-    expect(body.error.message).not.toMatch(/add your/i);
+    expect(body.error.message).toBe(OPTIMISED_AI_KEY_REQUIRED_BODY);
+    expect(body.error.message).toContain("Settings → AI Providers");
   });
 
-  it("explicit enhanced on trial is the paid-plan 402, not the platform-key 402", async () => {
+  it("explicit enhanced on trial is the paid-plan 402, before any key is looked up", async () => {
     featureEntitlementFindFirst.mockResolvedValue(null);
-    resolveWorkspaceAiKey.mockRejectedValueOnce(
-      new NoWorkspaceKeyError("ANTHROPIC", "PLATFORM_NOT_READY"),
-    );
 
     const res = await POST(
       makeRequest({ reportId: "report-1", reportType: "enhanced" }),

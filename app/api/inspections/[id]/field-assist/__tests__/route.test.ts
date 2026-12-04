@@ -120,7 +120,7 @@ describe("RA-8908 field-assist runs on the workspace's own key only", () => {
 
   it("refuses a workspace with no key of its own", async () => {
     resolveWorkspaceAiKey.mockRejectedValue(
-      new NoWorkspaceKeyError("ANTHROPIC", "BYOK_REQUIRED"),
+      new NoWorkspaceKeyError("ANTHROPIC"),
     );
     await refused();
   });

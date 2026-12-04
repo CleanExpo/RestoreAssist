@@ -112,7 +112,6 @@ describe("AiProviderBanner", () => {
             // The step the status route really builds for this state.
             ...buildAiProviderOnboardingStep({
               hasByokKey: false,
-              canUsePlatformTrial: false,
               rejectedKey: {
                 provider: "ANTHROPIC",
                 rejectedAt: new Date("2026-08-25T00:00:00Z"),

@@ -1118,32 +1118,15 @@ describe("RA-8001 [AC8] the key resolver is a platform surface, not BYOK evidenc
     expect(finding?.platformKeyFallback).toBe(true);
   });
 
-  it("[RA-8908] a route that takes the report grant is a platform surface beside any BYOK marker", () => {
-    const finding = auditAiCallSite(
-      "app/api/example/route.ts",
-      `
-        import { resolveReportProvider } from "./provider";
-        const own = await resolveReportProvider(userId);
-        const key = own ?? (await takeReportAiKey(request, userId, "report-create"));
-        const client = new Anthropic({ apiKey: key.apiKey });
-      `,
-    );
-    expect(finding?.platformKeyFallback).toBe(true);
-  });
-
-  it("[AC8] every platformAllowedSurfaces entry carries a reason, and the grant routes are listed", () => {
+  it("[AC8] every platformAllowedSurfaces entry carries a reason, and none says a customer route spends the platform key", () => {
     const raw = JSON.parse(
       readFileSync(join(__dirname, "..", "ai-platform-key-fallback-baseline.json"), "utf8"),
     ) as { platformAllowedSurfaces?: Record<string, string> };
     const register = raw.platformAllowedSurfaces ?? {};
-    for (const file of [
-      "app/api/reports/route.ts",
-      "app/api/reports/generate-enhanced/route.ts",
-      "app/api/reports/generate-inspection-report/route.ts",
-      "app/api/reports/[id]/client-summary/route.ts",
-    ]) {
-      expect(register[file], file).toMatch(/one report credit taken first/);
-    }
+    expect(register["app/api/inspections/[id]/field-assist/route.ts"]).toBeUndefined();
+    expect(Object.values(register).join("\n")).not.toMatch(
+      /funded-trial platform key|may spend the platform key/,
+    );
     for (const [file, reason] of Object.entries(register)) {
       expect(reason.trim().length, file).toBeGreaterThan(0);
     }
