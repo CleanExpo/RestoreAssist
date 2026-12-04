@@ -35,7 +35,9 @@ Static guard tests (`*.guard.test.ts(x)` and the tests under
 `app/api/__tests__/`) read source files from disk, so choosing tests by imports
 misses them. `npm run lint` runs them first, which puts them in front of every
 review: the release gate runs `lint` before it calls a reviewer (RA-8910). Name
-a new test of this kind `*.guard.test.ts` so it is picked up.
+a new test of this kind `*.guard.test.ts` so it is picked up. This run allows each
+test 120 s, because these tests read many files and a loaded machine can push one
+that takes 3 s past the 20 s default.
 
 `npm run test:unit` is `vitest run --config config/vitest.config.js`. Files run
 one at a time (`maxWorkers: 1`) so DB-touching fixtures cannot race. Expect

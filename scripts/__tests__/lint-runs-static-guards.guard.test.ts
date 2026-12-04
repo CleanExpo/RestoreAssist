@@ -35,9 +35,11 @@ describe("npm run lint runs the static guard tests (RA-8910)", () => {
     expect(scripts.lint).toMatch(/^npm run check:static-guards && eslint /);
   });
 
+  // The longer time limit is deliberate: these tests read many source files, and
+  // on a loaded machine one that takes 3 s ran past the 20 s default.
   it("the guard script selects both kinds of static guard", () => {
     expect(scripts["check:static-guards"]).toBe(
-      "vitest run --config config/vitest.config.js .guard.test. app/api/__tests__/",
+      "vitest run --config config/vitest.config.js --testTimeout=120000 .guard.test. app/api/__tests__/",
     );
   });
 
