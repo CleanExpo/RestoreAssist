@@ -802,15 +802,7 @@ test("semantic workflow inspection covers the current workflow population", () =
     .filter((name) => /\.ya?ml$/i.test(name));
   // A deliberate review tripwire: adding a workflow must force someone to
   // re-confirm the inspection below still holds over the new population.
-  // Reviewed 2026-12-04 at 34 -> 35: purge-edge-cache.yml. Runs on workflow_run
-  // of "Build production image" (push to main, success) and workflow_dispatch,
-  // never on a pull request; contents: read; environment production for one
-  // secret (CLOUDFLARE_API_TOKEN) and one variable (CLOUDFLARE_ZONE_ID), passed
-  // only to the purge step. Checkout (sparse, persist-credentials false, this
-  // workflow's own revision) and setup-node SHA-pinned; no install, no migrate,
-  // no deploy. It waits for /api/health to report the build, then purges the
-  // Cloudflare zone. findReleaseBootstrapViolations returned 0 over all 35.
-  // Prior review 2026-12-02 at 33 -> 34: dependency-audit-main.yml (RA-8830). Runs on a
+  // Reviewed 2026-12-02 at 33 -> 34: dependency-audit-main.yml (RA-8830). Runs on a
   // daily schedule and workflow_dispatch only, never on a pull request; contents:
   // read and issues: write, no secrets beyond the job token, no environment, no
   // migrate, no deploy. Checkout and setup-node SHA-pinned; installs with
@@ -852,7 +844,7 @@ test("semantic workflow inspection covers the current workflow population", () =
   // Prior review 2026-11-02 at 26 -> 27: check-visuals.yml (PR 2483).
   // Prior reviews 2026-09-21 at 25 -> 26 (RA-7466) and 24 -> 25 (RA-7597);
   // 2026-09-06 at 20 -> 24.
-  assert.equal(workflowPopulation.length, 35);
+  assert.equal(workflowPopulation.length, 34);
   assert.deepEqual(findReleaseBootstrapViolations(process.cwd()), []);
 });
 
