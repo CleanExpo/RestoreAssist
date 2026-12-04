@@ -237,13 +237,11 @@ const RECIPES = {
       match: /Playwright report carries no suites array/,
     },
   ],
-  "scripts/ci/purge-edge-cache.mjs": [
-    { name: "usage: no --sha is refused before any network call", code: 1, match: /usage: purge-edge-cache\.mjs --sha/ },
+  "scripts/ci/ready-guard.mjs": [
     {
-      name: "hit: no Cloudflare token or zone is NOT PURGED, never a pass",
-      args: ["--sha", "c771b0404c9a28311ddab072d0ea908022c92605"],
+      name: "usage: no repository, PR number or head SHA is refused before any API call",
       code: 2,
-      match: /NOT PURGED: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ZONE_ID not set/,
+      match: /\[ready-guard\] usage: set GITHUB_REPOSITORY=owner\/name, PR_NUMBER/,
     },
   ],
   "scripts/ci/render-production-app-spec.mjs": [
