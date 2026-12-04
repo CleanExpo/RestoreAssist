@@ -27,7 +27,7 @@ const rejectedStatus = {
       required: true,
       title: "Your Anthropic key was rejected on 25 Aug 2026",
       description:
-        "The stored key failed validation. Replace it to generate reports.",
+        "The stored key failed validation. Replace it to use AI report generation. Basic reports do not need a key.",
       route: "/dashboard/settings/ai-providers?provider=ANTHROPIC",
       rejectedKey: {
         provider: "ANTHROPIC",
@@ -70,7 +70,7 @@ describe("rejected stored AI key — dashboard banners (RA-7428)", () => {
     expect(screen.queryByRole("link", { name: "Add AI key" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Add your key" })).not.toBeInTheDocument();
     expect(
-      screen.queryByText(/Reports will not generate without an AI key/),
+      screen.queryByText(/needs your own AI key/),
     ).not.toBeInTheDocument();
     expect(screen.queryByText(/add your AI key/i)).not.toBeInTheDocument();
   });

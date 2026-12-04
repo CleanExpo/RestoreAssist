@@ -10,6 +10,7 @@ import {
   PAID_AI_KEY_REQUIRED_BODY,
   PLATFORM_KEY_MISSING_BODY,
   PLATFORM_KEY_MISSING_TITLE,
+  REJECTED_AI_KEY_BODY,
 } from "@/lib/signup-pricing-honesty";
 
 export const AI_PROVIDER_ROUTE = "/dashboard/settings/ai-providers";
@@ -120,8 +121,7 @@ export function buildAiProviderOnboardingStep(input: {
       completed: false,
       required: true,
       title: `Your ${label} key was rejected on ${rejectedOn}`,
-      description:
-        "The stored key failed validation. Replace it to generate reports.",
+      description: REJECTED_AI_KEY_BODY,
       route: aiProviderSettingsHref(rejectedKey.provider),
       rejectedKey: {
         provider: rejectedKey.provider,

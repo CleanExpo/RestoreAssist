@@ -3,6 +3,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { AiProviderBanner } from "../AiProviderBanner";
+import { buildAiProviderOnboardingStep } from "@/lib/onboarding/ai-provider-step";
 
 const fetchMock = vi.fn();
 global.fetch = fetchMock as unknown as typeof fetch;
@@ -37,7 +38,7 @@ describe("AiProviderBanner", () => {
     fetchMock.mockReturnValueOnce(new Promise(() => {}));
     const { container } = render(<AiProviderBanner />);
     expect(container.firstChild).toBeNull();
-    expect(screen.queryByText(/Reports will not generate/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/needs your own AI key/)).not.toBeInTheDocument();
   });
 
   it("renders nothing when the status call fails", async () => {
@@ -74,7 +75,9 @@ describe("AiProviderBanner", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("names the report-generation consequence when the key is missing", async () => {
+  // RA-8908: Basic reports use no AI, so no state this banner shows in may say
+  // that reports, as a whole, fail without a key.
+  it("says what the key adds, and that Basic reports need none, when the key is missing", async () => {
     fetchMock.mockResolvedValueOnce({
       ok: true,
       json: async () => missingKey,
@@ -82,8 +85,14 @@ describe("AiProviderBanner", () => {
     render(<AiProviderBanner />);
     await waitFor(() =>
       expect(
-        screen.getByText(/Reports will not generate without an AI key/),
+        screen.getByText("AI report generation needs your own AI key"),
       ).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByText(/Basic reports do not use AI and do not need a key/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("status").textContent).not.toMatch(
+      /reports will not generate|generating a report fails/i,
     );
     expect(screen.getByRole("link", { name: "Add AI key" })).toHaveAttribute(
       "href",
@@ -100,14 +109,15 @@ describe("AiProviderBanner", () => {
         steps: {
           ai_provider: {
             ...missingKey.steps.ai_provider,
-            title: "Your Anthropic key was rejected on 25 Aug 2026",
-            description:
-              "The stored key failed validation. Replace it to generate reports.",
-            route: "/dashboard/settings/ai-providers?provider=ANTHROPIC",
-            rejectedKey: {
-              provider: "ANTHROPIC",
-              rejectedAt: "2026-08-25T00:00:00.000Z",
-            },
+            // The step the status route really builds for this state.
+            ...buildAiProviderOnboardingStep({
+              hasByokKey: false,
+              canUsePlatformTrial: false,
+              rejectedKey: {
+                provider: "ANTHROPIC",
+                rejectedAt: new Date("2026-08-25T00:00:00Z"),
+              },
+            }),
           },
         },
       }),
@@ -122,7 +132,13 @@ describe("AiProviderBanner", () => {
       "href",
       "/dashboard/settings/ai-providers?provider=ANTHROPIC",
     );
-    expect(screen.queryByText(/Reports will not generate without an AI key/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Basic reports do not need a key/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("status").textContent).not.toMatch(
+      /to generate reports/i,
+    );
+    expect(screen.queryByText(/needs your own AI key/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Add AI key" })).not.toBeInTheDocument();
     expect(screen.queryByText(/add your AI key/i)).not.toBeInTheDocument();
   });

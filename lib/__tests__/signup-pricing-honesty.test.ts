@@ -62,6 +62,9 @@ describe("RA-7549 signup/pricing honesty SSOT", () => {
     expect(PLATFORM_KEY_MISSING_TITLE).not.toMatch(/add your/i);
     expect(PLATFORM_KEY_MISSING_BODY).toMatch(/platform AI key/i);
     expect(PLATFORM_KEY_MISSING_BODY).toMatch(/continue setup/i);
+    // RA-8908: a missing platform key stops AI generation only.
+    expect(PLATFORM_KEY_MISSING_BODY).toMatch(/Basic reports do not need your own key/);
+    expect(PLATFORM_KEY_MISSING_BODY).toMatch(/so AI report generation will fail/);
     expect(PLATFORM_KEY_MISSING_BODY).not.toMatch(/add your/i);
     expect(REPORT_GEN_PLATFORM_NOT_READY_BODY).toMatch(/not ready/i);
     expect(REPORT_GEN_PLATFORM_NOT_READY_BODY).toMatch(/platform AI key/i);

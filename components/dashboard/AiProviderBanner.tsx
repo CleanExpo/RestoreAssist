@@ -4,9 +4,10 @@
  * Persistent guidance when the workspace has no operating AI key — or a
  * stored key that failed validation (RA-7428).
  *
- * Report generation hard-402s without a workspace BYOK key. The onboarding
- * status API already marks `ai_provider` required; this banner is the
- * returning-user surface so that is not only visible behind `?welcome=1`.
+ * AI report generation is refused without a workspace BYOK key; Basic reports
+ * use no AI (RA-8908). The onboarding status API already marks `ai_provider`
+ * required; this banner is the returning-user surface so that is not only
+ * visible behind `?welcome=1`.
  *
  * When `rejectedKey` is set, this is the only warning: AiKeySetupBanner
  * hides so the user is not told to "add a key" they already have.
@@ -20,6 +21,10 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { RAIcon } from "@/components/brand/RAIcon";
 import type { OnboardingStatusResponse } from "@/lib/onboarding/steps";
+import {
+  AI_KEY_BANNER_BODY,
+  AI_KEY_BANNER_TITLE,
+} from "@/lib/signup-pricing-honesty";
 
 const DEFAULT_AI_PROVIDER_ROUTE = "/dashboard/settings/ai-providers";
 
@@ -85,14 +90,10 @@ export function AiProviderBanner() {
           <RAIcon name="report" size={18} decorative className="mt-0.5" />
           <div className="min-w-0">
             <p className="text-sm font-medium">
-              {rejected
-                ? step.title
-                : "Reports will not generate without an AI key"}
+              {rejected ? step.title : AI_KEY_BANNER_TITLE}
             </p>
             <p className="text-xs text-amber-800 dark:text-amber-200/80">
-              {rejected
-                ? step.description
-                : "RestoreAssist runs report generation on your Anthropic or OpenAI key. Until you add one, generating a report fails instead of producing a document."}
+              {rejected ? step.description : AI_KEY_BANNER_BODY}
             </p>
           </div>
         </div>

@@ -29,6 +29,30 @@ interface AINarrativeCardProps {
   period?: NarrativePeriod;
 }
 
+/**
+ * The summary is written only on the business's own active Anthropic
+ * connection, and this card loads by itself, so it asks what is connected
+ * before asking for the summary. Only a clear "none" counts: when the list
+ * cannot be read, the summary is requested and the route decides.
+ */
+async function hasNoAnthropicConnection(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/workspace/provider-connections");
+    if (!res.ok) return false;
+    const body = await res.json();
+    if (!Array.isArray(body?.connections)) return false;
+    return !(
+      body.workspaceId &&
+      body.connections.some(
+        (c: { provider?: string; status?: string }) =>
+          c.provider === "ANTHROPIC" && c.status === "ACTIVE",
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 export default function AINarrativeCard({
   period = "month",
 }: AINarrativeCardProps) {
@@ -45,6 +69,10 @@ export default function AINarrativeCard({
     setError(null);
     setNeedsKey(false);
     try {
+      if (await hasNoAnthropicConnection()) {
+        setNeedsKey(true);
+        return;
+      }
       const url = new URL("/api/analytics/narrative", window.location.origin);
       url.searchParams.set("period", period);
       url.searchParams.set("compareTo", "previous");

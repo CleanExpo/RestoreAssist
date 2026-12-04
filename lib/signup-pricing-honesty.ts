@@ -63,7 +63,21 @@ export const PLATFORM_KEY_MISSING_TITLE =
   "Trial report generation is not ready";
 
 export const PLATFORM_KEY_MISSING_BODY =
-  "Basic reports on the trial should work without your own key. The platform AI key that should power them is not configured, so report generation will fail until that is fixed. You can continue setup. After the trial, AI report generation uses your own Anthropic or OpenAI key.";
+  "Basic reports do not need your own key. The platform AI key that powers AI report generation on the trial is not configured, so AI report generation will fail until that is fixed. You can continue setup. After the trial, AI report generation uses your own Anthropic or OpenAI key.";
+
+/**
+ * RA-8908 — the dashboard banner for a business with no working key. It shows
+ * to paid, expired, zero-credit and rejected-key accounts, so it states only
+ * what the key adds: Basic reports use no AI, and plan and credit limits are
+ * enforced elsewhere.
+ */
+export const AI_KEY_BANNER_TITLE = "AI report generation needs your own AI key";
+
+export const AI_KEY_BANNER_BODY =
+  "Basic reports do not use AI and do not need a key. AI report generation runs on your own AI key, and you pay that provider directly. Your plan and report limits still apply.";
+
+export const REJECTED_AI_KEY_BODY =
+  "The stored key failed validation. Replace it to use AI report generation. Basic reports do not need a key.";
 
 /**
  * RA-7600 / RA-7601 — report-gen 402, and inspection-report 400 when the

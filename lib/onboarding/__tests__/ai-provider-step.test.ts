@@ -97,6 +97,8 @@ describe("buildAiProviderOnboardingStep (RA-6801)", () => {
     expect(step.title).not.toMatch(/add/i);
     expect(step.description).toMatch(/failed validation/i);
     expect(step.description).not.toMatch(/add your/i);
+    expect(step.description).toMatch(/Basic reports do not need a key/);
+    expect(step.description).not.toMatch(/to generate reports/i);
     expect(step.route).toBe(
       "/dashboard/settings/ai-providers?provider=ANTHROPIC",
     );
