@@ -19,7 +19,11 @@ export function inspectionInvoiceQuery(
   jobOwnerId: string,
 ) {
   return {
-    where: { reportId, source: `inspection:${inspectionId}`, userId: jobOwnerId },
+    where: {
+      reportId,
+      source: `inspection:${inspectionId}`,
+      userId: jobOwnerId,
+    },
     orderBy: { invoiceDate: "desc" },
   } satisfies Pick<Prisma.InvoiceFindFirstArgs, "where" | "orderBy">;
 }

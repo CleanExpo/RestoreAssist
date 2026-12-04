@@ -14,6 +14,7 @@ import { canSeeMoney } from "@/lib/auth/redact-money";
 import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
 import { inspectionInvoiceQuery } from "@/lib/lifecycle/inspection-invoice";
 import { formatMoney } from "@/lib/locale/format";
+import { standardCite } from "@/lib/nir-standards-mapping";
 import { runLifecycleHook, type LifecycleHookResult } from "./_shared";
 
 export interface BuildCloseSummaryArgs {
@@ -46,7 +47,11 @@ interface BuildInput {
    * may not see prices. Null means the draft is the fixed template, with no
    * total: no model writes it, so no figure can be invented into it.
    */
-  invoiceCents: { totalIncGST: number; gstAmount: number; currency: string } | null;
+  invoiceCents: {
+    totalIncGST: number;
+    gstAmount: number;
+    currency: string;
+  } | null;
 }
 
 export async function buildCloseSummary(
@@ -83,7 +88,11 @@ export async function buildCloseSummary(
   let invoiceCents: BuildInput["invoiceCents"] = null;
   if (inspection.reportId && (await mayPrice())) {
     const inv = await prisma.invoice.findFirst({
-      ...inspectionInvoiceQuery(inspection.id, inspection.reportId, inspection.userId),
+      ...inspectionInvoiceQuery(
+        inspection.id,
+        inspection.reportId,
+        inspection.userId,
+      ),
       select: { totalIncGST: true, gstAmount: true, currency: true },
     });
     // A currency this product does not bill in is left out, never relabelled.
@@ -183,25 +192,28 @@ function fallbackTemplate(i: BuildInput): string {
     `Inspection ${i.inspection.inspectionNumber} at ${i.inspection.propertyAddress} was completed on ${signedAt}.`,
     ...totalLine,
     `Workmanship is covered by a 90-day warranty from the completion date.`,
-    `This water damage restoration was carried out with reference to IICRC S500:2021 (Standard for Professional Water Damage Restoration).`,
+    ...waterStandardLine(i.inspection.claimType),
     `Please review and edit this summary before sending to the customer.`,
   ].join("\n\n");
 }
 
+/**
+ * The standard line a draft carries: water jobs only, worded as a reference.
+ * It never says the work was completed in accordance with the standard, which
+ * is a compliance claim that must come from recorded evidence (rule 14). The
+ * model's draft and the fixed template both ask here.
+ */
+function waterStandardLine(claimType: string | null): string[] {
+  if (claimType?.toUpperCase() !== "WATER") return [];
+  return [
+    `Applicable standard: IICRC ${standardCite("S500")} (Standard for Professional Water Damage Restoration).`,
+  ];
+}
+
 function applyCitationGuard(text: string, claimType: string | null): string {
-  // Rule 14: every IICRC reference cites edition + year. If the draft is for a
-  // water claim and doesn't mention S500:, append a neutral citation of the
-  // governing standard. Do NOT assert that work was "completed in accordance
-  // with" the standard — that is an unverified compliance claim and must come
-  // from recorded evidence, not an auto-injected stock line.
+  // A water draft the model wrote without the standard gets the neutral line.
   if (text.includes("S500:")) return text;
-  if (!claimType) return text;
-  const ct = claimType.toUpperCase();
-  if (ct !== "WATER") return text;
-  return (
-    text.trimEnd() +
-    "\n\nApplicable standard: IICRC S500:2021 (Standard for Professional Water Damage Restoration)."
-  );
+  return [text.trimEnd(), ...waterStandardLine(claimType)].join("\n\n");
 }
 
 /** The amount as the invoice's own country writes it, with the currency named. */

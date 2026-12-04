@@ -143,18 +143,32 @@ describe("loadTransitionContext — report delivery evidence", () => {
   it.each([
     ["another account's", "someone-else", null],
     ["the job owner's", "owner-1", "PAID"],
-  ])("a paid invoice tagged for this job counts only when it is the job owner's: %s", async (_who, userId, status) => {
-    const db = dbFixture({});
-    const row = { id: "invoice-1", status: "PAID", reportId: "report-1", source: "inspection:inspection-1", userId };
-    // A read that honours the filter it is given.
-    db.invoice.findFirst.mockImplementation(async ({ where }: { where: Record<string, string> }) =>
-      Object.entries(where).every(([k, v]) => (row as Record<string, string>)[k] === v) ? row : null,
-    );
+  ])(
+    "a paid invoice tagged for this job counts only when it is the job owner's: %s",
+    async (_who, userId, status) => {
+      const db = dbFixture({});
+      const row = {
+        id: "invoice-1",
+        status: "PAID",
+        reportId: "report-1",
+        source: "inspection:inspection-1",
+        userId,
+      };
+      // A read that honours the filter it is given.
+      db.invoice.findFirst.mockImplementation(
+        async ({ where }: { where: Record<string, string> }) =>
+          Object.entries(where).every(
+            ([k, v]) => (row as Record<string, string>)[k] === v,
+          )
+            ? row
+            : null,
+      );
 
-    const context = await loadTransitionContext(db as never, "inspection-1");
+      const context = await loadTransitionContext(db as never, "inspection-1");
 
-    expect(context.invoiceStatus).toBe(status);
-  });
+      expect(context.invoiceStatus).toBe(status);
+    },
+  );
 
   it("does not accept a non-canonical report invoice as payment evidence", async () => {
     const db = dbFixture({ invoice: null });
