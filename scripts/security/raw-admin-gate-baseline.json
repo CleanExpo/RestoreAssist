@@ -14,7 +14,6 @@
     "app/api/admin/usage/route.ts",
     "app/api/admin/users/[id]/route.ts",
     "app/api/admin/users/route.ts",
-    "app/api/admin/vectorise/route.ts",
     "app/api/auth/revoke-sessions/route.ts",
     "app/api/inspections/[id]/reopen/route.ts",
     "app/api/inspections/[id]/scope-variations/route.ts",
