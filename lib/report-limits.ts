@@ -530,40 +530,45 @@ export async function deductCreditsAndTrackUsage(
     }
   }
 
-  await trackTeamCreditUse(db, creator, creatorUserId, adminId);
+  await trackTeamCreditUse(
+    db,
+    teamUsageAccounts(creator, creatorUserId, adminId),
+  );
 }
 
-/** Usage counters beside the owner's own: the manager's and the creator's. */
-async function trackTeamCreditUse(
-  db: Prisma.TransactionClient | typeof prisma,
+/** Accounts, besides the owner's balance row, whose usage a charge counts on. */
+function teamUsageAccounts(
   creator: { role: string; managedById: string | null },
   creatorUserId: string,
   adminId: string,
-): Promise<void> {
-  // Track usage for manager (if technician is creating and has a manager)
+): string[] {
+  const accounts: string[] = [];
+  // The manager, when a technician who has one is creating.
   if (creator.role === "USER" && creator.managedById) {
-    await db.user.update({
-      where: { id: creator.managedById },
-      data: {
-        totalCreditsUsed: {
-          increment: 1,
-        },
-      },
-    });
+    accounts.push(creator.managedById);
   }
+  // The creator. When the creator is the admin, their totalCreditsUsed already
+  // moved with the balance.
+  if (creatorUserId !== adminId) accounts.push(creatorUserId);
+  return accounts;
+}
 
-  // Track usage for the creator (only if creator is not the admin)
-  // If creator is admin, their totalCreditsUsed was already incremented when deducting credits
-  if (creatorUserId !== adminId) {
+async function trackTeamCreditUse(
+  db: Prisma.TransactionClient | typeof prisma,
+  accounts: string[],
+): Promise<void> {
+  for (const id of accounts) {
     await db.user.update({
-      where: { id: creatorUserId },
-      data: {
-        totalCreditsUsed: {
-          increment: 1,
-        },
-      },
+      where: { id },
+      data: { totalCreditsUsed: { increment: 1 } },
     });
   }
+}
+
+/** The rows one reserved trial credit moved, so that exactly those move back. */
+export interface TrialCreditReservation {
+  adminId: string;
+  usageAccounts: string[];
 }
 
 /**
@@ -573,15 +578,15 @@ async function trackTeamCreditUse(
  * a credit: the balance, the trial status and the end date are all WHERE
  * guards on the one write, so two requests on the last credit cannot both win.
  * Throws INSUFFICIENT_CREDITS otherwise. The inverse is
- * {@link refundCreditsAndTrackUsage}.
+ * {@link returnTrialReportCredit}.
  */
 export async function reserveTrialReportCredit(
   creatorUserId: string,
   now: Date = new Date(),
-): Promise<void> {
+): Promise<TrialCreditReservation> {
   const adminId = (await getOrganizationOwner(creatorUserId)) || creatorUserId;
 
-  await prisma.$transaction(async (tx) => {
+  return prisma.$transaction(async (tx) => {
     const creator = await tx.user.findUnique({
       where: { id: creatorUserId },
       select: { role: true, managedById: true },
@@ -606,8 +611,57 @@ export async function reserveTrialReportCredit(
       throw new Error("INSUFFICIENT_CREDITS");
     }
 
-    await trackTeamCreditUse(tx, creator, creatorUserId, adminId);
+    const usageAccounts = teamUsageAccounts(creator, creatorUserId, adminId);
+    await trackTeamCreditUse(tx, usageAccounts);
+    return { adminId, usageAccounts };
   });
+}
+
+/**
+ * "returned": the credit is back. "not-returned": every attempt was rolled
+ * back, so asking again is safe. "unknown": the answer to a commit was lost, so
+ * asking again could return the credit twice.
+ */
+export type TrialCreditReturn = "returned" | "not-returned" | "unknown";
+
+const CREDIT_RETURN_ATTEMPTS = 3;
+
+/**
+ * RA-8908: the inverse of {@link reserveTrialReportCredit}, in one transaction
+ * so it returns everything or nothing. A failure before the commit is tried
+ * again; a failure at the commit is not. Never throws.
+ */
+export async function returnTrialReportCredit(
+  reservation: TrialCreditReservation,
+): Promise<TrialCreditReturn> {
+  const { adminId, usageAccounts } = reservation;
+  for (let attempt = 1; ; attempt += 1) {
+    let reachedCommit = false;
+    try {
+      await prisma.$transaction(async (tx) => {
+        await tx.user.updateMany({
+          where: { id: adminId },
+          data: { creditsRemaining: { increment: 1 } },
+        });
+        for (const id of [adminId, ...usageAccounts]) {
+          await tx.user.updateMany({
+            where: { id, totalCreditsUsed: { gte: 1 } },
+            data: { totalCreditsUsed: { decrement: 1 } },
+          });
+        }
+        reachedCommit = true;
+      });
+      return "returned";
+    } catch (error) {
+      console.error(
+        `[returnTrialReportCredit] attempt ${attempt} failed for ${adminId}:`,
+        error instanceof Error ? error.message : error,
+      );
+      if (reachedCommit) return "unknown";
+      if (attempt === CREDIT_RETURN_ATTEMPTS) return "not-returned";
+      await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+    }
+  }
 }
 
 /**

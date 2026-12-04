@@ -15,7 +15,7 @@ const listConfiguredAiConnections = vi.fn();
 const getProviderApiKey = vi.fn();
 const getProviderCredentials = vi.fn();
 const reserveTrialReportCredit = vi.fn();
-const refundCreditsAndTrackUsage = vi.fn();
+const returnTrialReportCredit = vi.fn();
 const applyRateLimit = vi.fn();
 const anthropicConstructed = vi.fn();
 
@@ -44,8 +44,7 @@ vi.mock("@/lib/workspace/provider-connections", () => ({
 }));
 vi.mock("@/lib/report-limits", () => ({
   reserveTrialReportCredit: (...a: unknown[]) => reserveTrialReportCredit(...a),
-  refundCreditsAndTrackUsage: (...a: unknown[]) =>
-    refundCreditsAndTrackUsage(...a),
+  returnTrialReportCredit: (...a: unknown[]) => returnTrialReportCredit(...a),
 }));
 vi.mock("@/lib/rate-limiter", () => ({
   applyRateLimit: (...a: unknown[]) => applyRateLimit(...a),
@@ -97,8 +96,11 @@ beforeEach(() => {
     workspaceId: "ws-1",
     connections: [],
   });
-  reserveTrialReportCredit.mockResolvedValue(undefined);
-  refundCreditsAndTrackUsage.mockResolvedValue({ refunded: true });
+  reserveTrialReportCredit.mockResolvedValue({
+    adminId: "owner-1",
+    usageAccounts: [],
+  });
+  returnTrialReportCredit.mockResolvedValue("returned");
   applyRateLimit.mockResolvedValue(null);
 });
 
@@ -159,8 +161,11 @@ describe("a listed report surface", () => {
     const key = await takeReportAiKey(request(), "owner-1", "report-create");
     await key.refund();
     await key.refund();
-    expect(refundCreditsAndTrackUsage).toHaveBeenCalledTimes(1);
-    expect(refundCreditsAndTrackUsage).toHaveBeenCalledWith("owner-1");
+    expect(returnTrialReportCredit).toHaveBeenCalledTimes(1);
+    expect(returnTrialReportCredit).toHaveBeenCalledWith({
+      adminId: "owner-1",
+      usageAccounts: [],
+    });
   });
 
   it("uses the business's own key first and takes no credit", async () => {
@@ -173,7 +178,7 @@ describe("a listed report surface", () => {
     expect(key).toMatchObject({ source: "byok", charged: false });
     await key.refund();
     expect(reserveTrialReportCredit).not.toHaveBeenCalled();
-    expect(refundCreditsAndTrackUsage).not.toHaveBeenCalled();
+    expect(returnTrialReportCredit).not.toHaveBeenCalled();
   });
 
   it.each([

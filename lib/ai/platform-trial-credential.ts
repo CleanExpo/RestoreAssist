@@ -23,8 +23,10 @@ import type { ProviderConnectionStatus } from "@/lib/workspace/provider-connecti
 import { listConfiguredAiConnections } from "@/lib/services/integrations/ai-connections";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import {
-  refundCreditsAndTrackUsage,
   reserveTrialReportCredit,
+  returnTrialReportCredit,
+  type TrialCreditReservation,
+  type TrialCreditReturn,
 } from "@/lib/report-limits";
 
 export interface FundedTrialAccountInput {
@@ -221,7 +223,7 @@ export interface PlatformReportGrant {
   apiKey: string;
   /** Platform OpenAI key for standards embeddings, if one is configured. */
   embeddingApiKey: string | null;
-  /** Hand the credit back. Only the first call does anything. */
+  /** Hand the credit back, once. Never throws. */
   refund(): Promise<void>;
 }
 
@@ -259,8 +261,9 @@ export async function takePlatformReportGrant(
   if (limited) throw new ReportAiGrantRefusedError("DAILY_LIMIT", limited);
 
   // Eligibility above is advisory; this write is what decides.
+  let reservation: TrialCreditReservation;
   try {
-    await reserveTrialReportCredit(userId);
+    reservation = await reserveTrialReportCredit(userId);
   } catch (error) {
     if (error instanceof Error && error.message === "INSUFFICIENT_CREDITS") {
       throw new ReportAiGrantRefusedError("NO_CREDITS");
@@ -268,20 +271,21 @@ export async function takePlatformReportGrant(
     throw error;
   }
 
-  let refunded = false;
+  let returning: Promise<TrialCreditReturn> | null = null;
   return {
     apiKey,
     embeddingApiKey: platformStaffEmbeddingKey(),
     async refund() {
-      if (refunded) return;
-      refunded = true;
-      const result = await refundCreditsAndTrackUsage(userId);
-      if (!result.refunded) {
-        console.error("[platform-ai-grant] credit refund incomplete", {
-          userId,
-          surface,
-        });
-      }
+      const current = (returning ??= returnTrialReportCredit(reservation));
+      const outcome = await current;
+      if (outcome === "returned") return;
+      console.error("[platform-ai-grant] credit not confirmed returned", {
+        userId,
+        surface,
+        outcome,
+      });
+      // Nothing was written, so a later call may try again.
+      if (outcome === "not-returned" && returning === current) returning = null;
     },
   };
 }

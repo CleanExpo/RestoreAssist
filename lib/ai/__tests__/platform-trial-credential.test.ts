@@ -11,7 +11,7 @@ vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
 vi.mock("@/lib/report-limits", () => ({
   reserveTrialReportCredit: (...args: unknown[]) =>
     reserveTrialReportCredit(...args),
-  refundCreditsAndTrackUsage: async () => ({ refunded: true }),
+  returnTrialReportCredit: async () => "returned",
 }));
 
 vi.mock("@/lib/organization-credits", () => ({
