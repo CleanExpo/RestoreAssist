@@ -17,6 +17,11 @@
  *     or redactMoney), or be listed below with the reason no money from it
  *     reaches a technician.
  *
+ * Rule 3 is satisfied by one owner call anywhere in a handler, which let
+ * GET /api/inspections redact one reply and send the rest whole (RA-8683). So a
+ * fourth rule follows each row to each reply (money-reply-flow.ts, which names
+ * its own limits).
+ *
  * NAMED LIMIT (RA-8675): the detector reads a handler's own text. A price
  * built in a lib/ helper is not in that text. The helpers known to return
  * prices are listed in MONEY_HELPERS, so a call to one is a money source. A
@@ -36,6 +41,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
 import path from "node:path";
+import { unredactedReplies, type RowRules } from "./money-reply-flow";
 import {
   MONEY_JSON_OR_PROSE_KEYS,
   MONEY_JSON_TEXT_KEYS,
@@ -272,6 +278,224 @@ export function unclassified(files: Record<string, string>): string[] {
   }
   return out.sort();
 }
+
+/** Every relation field in the schema that leads to a job row, read, not typed. */
+const JOB_RELATIONS = [
+  ...readFileSync(path.resolve(APP_ROOT, "../prisma/schema.prisma"), "utf8").matchAll(
+    /^[ \t]+(\w+)[ \t]+(?:Inspection|Report|ScopeItem)(?:\?|\[\])?(?=\s|$)/gm,
+  ),
+].map((m) => m[1]);
+
+/**
+ * RA-8683: the rows and columns the reply rule follows. `inspection` and
+ * `report` rows carry money columns, so their whole rows count as money. The
+ * column names are the redactor's own, less the everyday words; the Inspection
+ * relation `moistureReadings` is left out for the reason GENERIC_NAMES gives.
+ */
+const ROW_RULES: RowRules = {
+  models: new Set(["inspection", ...MONEY_MODELS]),
+  relations: new Set([...JOB_RELATIONS, ...MONEY_RELATIONS]),
+  columns: new Set(
+    [...MONEY_KEYS, ...MONEY_JSON_TEXT_KEYS, ...MONEY_JSON_OR_PROSE_KEYS].filter(
+      (k) => k === "detailedReport" || !GENERIC_NAMES.has(k),
+    ),
+  ),
+};
+
+export function leakingReplies(files: Record<string, string>): string[] {
+  const out: string[] = [];
+  for (const [rel, src] of Object.entries(files)) {
+    if (!rel.endsWith("route.ts") || rel in NO_MONEY_TO_TECHNICIAN) continue;
+    for (const reply of unredactedReplies(rel, src, ROW_RULES)) {
+      const handler = reply.slice(0, reply.lastIndexOf(":"));
+      if (handler in NO_MONEY_TO_TECHNICIAN || handler in KNOWN_OPEN_LEAKS) continue;
+      out.splice(out.length, 0, reply);
+    }
+  }
+  return out.sort();
+}
+
+describe("RA-8683 static guard: no reply carries a money row around the owner", () => {
+  const route = (...lines: string[]) => ({
+    "api/planted/route.ts": [
+      `import { NextResponse } from "next/server";`,
+      `import { canSeeMoney, moneySafe, redactMoney } from "@/lib/auth/redact-money";`,
+      ...lines,
+    ].join("\n"),
+  });
+  const oneJob = `    const inspection = await prisma.inspection.findFirst({ where: { id }, include: { scopeItems: true } });`;
+  const redactedReply = `    return NextResponse.json({ inspection: (await canSeeMoney(s)) ? inspection : redactMoney(inspection) });`;
+
+  it("reads the job relations out of the schema (positive control)", () => {
+    expect(JOB_RELATIONS).toEqual(
+      expect.arrayContaining(["inspection", "report", "nirInspection", "scopeItems"]),
+    );
+    // A scalar column is not a relation, even on the line above one.
+    expect(JOB_RELATIONS).not.toContain("output");
+    expect(JOB_RELATIONS).not.toContain("id");
+  });
+
+  it("every reply in app/ goes through the money owner", () => {
+    const files = Object.fromEntries(
+      serverFiles().map((rel) => [rel, readFileSync(path.join(APP_ROOT, rel), "utf8")]),
+    );
+    expect(leakingReplies(files)).toEqual([]);
+  });
+
+  it("planted: one redacted reply does not cover a second reply of the same model", () => {
+    const planted = route(
+      `export async function GET() {`,
+      `  if (id) {`,
+      oneJob,
+      redactedReply,
+      `  }`,
+      `  const [total, inspections] = await Promise.all([`,
+      `    prisma.inspection.count({ where }),`,
+      `    prisma.inspection.findMany({ where, include: { scopeItems: true } }),`,
+      `  ]);`,
+      `  return NextResponse.json({ inspections, pagination: { total } });`,
+      `}`,
+    );
+    // The old rule passes this file: it has an owner call.
+    expect(unclassified(planted)).toEqual([]);
+    expect(leakingReplies(planted)).toEqual(["api/planted/route.ts#GET:12"]);
+  });
+
+  it("planted: the same two replies, both through the owner, pass", () => {
+    const planted = route(
+      `export async function GET() {`,
+      `  const send = async (body: object, page?: object) =>`,
+      `    NextResponse.json({ ...(await moneySafe(s, body)), ...page });`,
+      `  if (id) {`,
+      oneJob,
+      `    return send({ inspection });`,
+      `  }`,
+      `  const [total, inspections] = await Promise.all([`,
+      `    prisma.inspection.count({ where }),`,
+      `    prisma.inspection.findMany({ where }),`,
+      `  ]);`,
+      `  const last = inspections[0].id;`,
+      `  return send({ inspections, last }, { pagination: { total } });`,
+      `}`,
+    );
+    expect(leakingReplies(planted)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "rows slipped round the exit helper's owner call",
+      [
+        `export async function GET() {`,
+        `  const send = async (body: object, page?: object) =>`,
+        `    NextResponse.json({ ...(await moneySafe(s, body)), ...page });`,
+        `  const inspections = await prisma.inspection.findMany({ where });`,
+        `  return send({}, { inspections });`,
+        `}`,
+      ],
+      [7],
+    ],
+    [
+      "a reply built by a local helper that does not redact",
+      [
+        `const reply = (body: object) => NextResponse.json(body);`,
+        `export async function GET() {`,
+        `  const mine = await moneySafe(s, other);`,
+        `  const inspections = await prisma.inspection.findMany({ where });`,
+        `  return reply({ inspections });`,
+        `}`,
+      ],
+      [7],
+    ],
+    [
+      "the branch a caller WITHOUT money enters",
+      [
+        `export async function GET() {`,
+        `  const may = await canSeeMoney(s);`,
+        `  const inspection = await prisma.inspection.findUnique({ where });`,
+        `  if (!may) {`,
+        `    return NextResponse.json({ inspection });`,
+        `  }`,
+        `  return NextResponse.json({ inspection: redactMoney(inspection) });`,
+        `}`,
+      ],
+      [7],
+    ],
+    [
+      "a money check widened with ||",
+      [
+        `export async function GET() {`,
+        `  const may = (await canSeeMoney(s)) || preview;`,
+        `  const job = await prisma.inspection.findUnique({ where });`,
+        `  return NextResponse.json({ job: may ? job : redactMoney(job) });`,
+        `}`,
+      ],
+      [6],
+    ],
+    [
+      "a copy of the rows, mapped without redaction",
+      [
+        `export async function GET() {`,
+        `  const rows = await prisma.inspection.findMany({ where });`,
+        `  const out = rows.map((r) => ({ ...r, label: r.id }));`,
+        `  return NextResponse.json({ out, first: redactMoney(rows[0]) });`,
+        `}`,
+      ],
+      [6],
+    ],
+    [
+      "a named money column, selected and answered whole",
+      [
+        `export async function GET() {`,
+        `  const job = await prisma.user.findUnique({ select: { jobs: { select: { closeSummary: true } } } });`,
+        `  return NextResponse.json({ job: redactMoney(other), raw: job });`,
+        `}`,
+      ],
+      [5],
+    ],
+    [
+      "a whole report nested under another model",
+      [
+        `export async function GET() {`,
+        `  const claim = await prisma.claim.findUnique({ include: { report: true } });`,
+        `  return NextResponse.json({ claim: redactMoney(other), report: claim.report });`,
+        `}`,
+      ],
+      [5],
+    ],
+  ])("planted: %s is caught", (_name, lines, at) => {
+    expect(leakingReplies(route(...lines))).toEqual(
+      at.map((line) => `api/planted/route.ts#GET:${line}`),
+    );
+  });
+
+  it.each([
+    [
+      "scalar fields taken from a row",
+      `  return NextResponse.json({ id: job.id, status: job.status });`,
+    ],
+    ["a count of the relation", `  return NextResponse.json({ n: job.scopeItems.length });`],
+    [
+      "the redacted row",
+      `  return NextResponse.json({ job: (await canSeeMoney(s)) ? job : redactMoney(job) });`,
+    ],
+    [
+      "a money check narrowed by a second condition",
+      `  const show = (await canSeeMoney(s)) && reach.ok;\n  if (show && fresh) {\n    return NextResponse.json({ job });\n  }\n  return NextResponse.json({ job: show ? job : redactMoney(job) });`,
+    ],
+    [
+      "the money viewer's own branch",
+      `  if (await canSeeMoney(s)) {\n    return NextResponse.json({ job });\n  }\n  return NextResponse.json({ job: redactMoney(job) });`,
+    ],
+  ])("planted: %s passes", (_name, reply) => {
+    const planted = route(
+      `export async function GET() {`,
+      `  const job = await prisma.inspection.findUnique({ where });`,
+      reply,
+      `}`,
+    );
+    expect(leakingReplies(planted)).toEqual([]);
+  });
+});
 
 describe("RA-8494 static guard: every money handler is classified", () => {
   const files = Object.fromEntries(
