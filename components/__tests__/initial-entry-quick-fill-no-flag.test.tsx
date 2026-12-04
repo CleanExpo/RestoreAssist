@@ -26,6 +26,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/capacitor", () => ({ isCapacitorIOS: () => false }));
 
 import InitialDataEntryForm from "@/components/InitialDataEntryForm";
+import { chooseWaterAndContinue } from "@/components/__tests__/helpers/choose-job-type";
 import toast from "react-hot-toast";
 
 let entryBodies: Array<Record<string, unknown>> = [];
@@ -82,6 +83,7 @@ afterEach(() => {
 
 async function quickFillThenSubmit(edit?: () => Promise<void>, inspectionId?: string, onReportCreated?: (id: string) => void) {
   const { container } = render(<InitialDataEntryForm inspectionId={inspectionId} onReportCreated={onReportCreated} />);
+  await chooseWaterAndContinue();
   const button = await screen.findByRole("button", { name: /Quick Fill Test Data/ });
   // Disabled until the credits check resolves.
   await waitFor(() => expect(button).toBeEnabled());
@@ -162,6 +164,7 @@ describe("Initial Data Entry Quick Fill sends no sample flag (RA-7711)", () => {
     const recovered = vi.fn();
     await act(async () => render(<InitialDataEntryForm onReportCreated={recovered} initialData={{
       clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000",
+      jobType: "WATER",
       technicianFieldReport: "Synthetic attendance notes.",
     }} />));
     expect(recoveryKeys).toEqual([entryKeys[0]]);
@@ -209,6 +212,7 @@ describe("Initial Data Entry Quick Fill sends no sample flag (RA-7711)", () => {
     cleanup();
     const { container } = render(<InitialDataEntryForm />);
     expect(await screen.findByText(/No saved request was found/)).toBeInTheDocument();
+    await chooseWaterAndContinue();
     const button = await screen.findByRole("button", { name: /Quick Fill Test Data/ });
     await waitFor(() => expect(button).toBeEnabled());
     await act(async () => fireEvent.click(button));

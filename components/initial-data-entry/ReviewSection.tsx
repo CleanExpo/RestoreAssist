@@ -42,6 +42,10 @@ interface Props {
   equipmentSelections: EquipmentSelection[];
   onBack: () => void;
   onContinue: () => void;
+  /** RA-8899 PR2: a line shown above the buttons, e.g. why report types are skipped. */
+  notice?: string;
+  /** RA-8899 PR2: the Continue button's text, when it does not lead to report types. */
+  continueLabel?: string;
 }
 
 export function ReviewSection({
@@ -51,6 +55,8 @@ export function ReviewSection({
   equipmentSelections,
   onBack,
   onContinue,
+  notice,
+  continueLabel = "Continue to Report Type Selection",
 }: Props) {
   return (
     <div
@@ -471,6 +477,12 @@ export function ReviewSection({
         </div>
       )}
 
+      {notice && (
+        <p role="status" className="text-sm text-neutral-700 dark:text-neutral-300">
+          {notice}
+        </p>
+      )}
+
       {/* Action Buttons */}
       <div className="flex justify-end gap-4 pt-4 border-t border-neutral-200 dark:border-neutral-700">
         <button
@@ -496,7 +508,7 @@ export function ReviewSection({
             "text-white shadow-lg hover:shadow-xl",
           )}
         >
-          <span>Continue to Report Type Selection</span>
+          <span>{continueLabel}</span>
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>

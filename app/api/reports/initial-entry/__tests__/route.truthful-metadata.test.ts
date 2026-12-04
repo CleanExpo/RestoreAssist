@@ -306,7 +306,9 @@ describe("truthful initial-entry metadata", () => {
     const get = new NextRequest("http://localhost/api/reports/initial-entry", {
       headers: { "Idempotency-Key": "report-initial-synthetic-key" },
     });
-    expect(await (await GET(get)).json()).toEqual({ state: "complete", reportId: "synthetic-report" });
+    // RA-8899 PR2: the answer carries the saved job type; this row has none
+    // recorded, which resolves to Water as every report did before PR2.
+    expect(await (await GET(get)).json()).toEqual({ state: "complete", reportId: "synthetic-report", jobType: "WATER" });
   });
   it("does not confuse a same-key result from another route with initial entry", async () => {
     mocks.idemFind.mockResolvedValue({

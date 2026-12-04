@@ -125,6 +125,17 @@ export function claimProfileById(id: ClaimProfileId): ClaimProfile {
   return found;
 }
 
+/**
+ * The New Report job type a value names, or null (spec §28.2). Only an exact
+ * id of a profile offered in New Report counts: no trimming, no case folding,
+ * no legacy spellings. The wizard, the prefill and the save route all call
+ * this, so they cannot disagree about which values are a job type.
+ */
+export function offeredJobType(value: unknown): ClaimProfile | null {
+  if (typeof value !== "string") return null;
+  return CLAIM_PROFILES.find((p) => p.offeredInNewReport && p.id === value) ?? null;
+}
+
 export interface ClaimProfileInput {
   /** Report.hazardType: the claim type picked when the report was created. */
   hazardType?: string | null;

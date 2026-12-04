@@ -62,6 +62,8 @@ describe("buildReportPrefill", () => {
       technicianAttendanceDate: "2026-09-01",
       technicianFieldReport: "Supply line to the dishwasher failed overnight.",
       hazardType: "WATER_DAMAGE",
+      // RA-8899 PR2: a WATER inspection preselects the Water job type.
+      jobType: "WATER",
       buildingAge: 1974,
       structureType: "Cavity",
       waterCategory: "2",
@@ -123,6 +125,30 @@ describe("buildReportPrefill", () => {
 
     it("leaves hazardType absent when no claim type is stamped", () => {
       const { fields } = buildReportPrefill(inspection({ claimType: null }));
+      expect("hazardType" in fields).toBe(false);
+    });
+  });
+
+  describe("job type preselect (RA-8899 PR2, spec §28.2)", () => {
+    it.each([
+      ["BIOHAZARD", "BIOHAZARD"],
+      ["WATER", "WATER"],
+    ])("claimType %s preselects the offered job type %s", (claimType, jobType) => {
+      const { fields, filled } = buildReportPrefill(inspection({ claimType }));
+      expect(fields.jobType).toBe(jobType);
+      expect(filled).toContain("jobType");
+    });
+
+    it.each(["MOULD", "FIRE", "CONTENTS", "ASBESTOS", "water", "", null])(
+      "claimType %s preselects nothing (not an offered job type)",
+      (claimType) => {
+        const { fields } = buildReportPrefill(inspection({ claimType }));
+        expect("jobType" in fields).toBe(false);
+      },
+    );
+
+    it("leaves the existing hazardType mapping unchanged for a BIOHAZARD stamp", () => {
+      const { fields } = buildReportPrefill(inspection({ claimType: "BIOHAZARD" }));
       expect("hazardType" in fields).toBe(false);
     });
   });

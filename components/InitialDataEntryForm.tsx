@@ -29,7 +29,13 @@ import {
 } from "@/lib/psychrometric-calculations";
 import { cn } from "@/lib/utils";
 import {
+  CLAIM_PROFILES,
+  offeredJobType,
+  type ClaimProfileId,
+} from "@/lib/claims/claim-profiles";
+import {
   AlertTriangle,
+  Briefcase,
   Calendar,
   CheckCircle,
   Clock,
@@ -170,6 +176,14 @@ export default function InitialDataEntryForm({
     phase3StartDate: normalizeDate(initialData?.phase3StartDate || ""),
     phase3EndDate: normalizeDate(initialData?.phase3EndDate || ""),
   });
+  // RA-8899 PR2 (spec §28.2): the job type, chosen first, with no default.
+  // Kept apart from formData: Quick Fill and the sample use cases replace
+  // formData wholesale, and must never pick a job type. A prefilled type
+  // (from the inspection's claim type) only preselects.
+  const [jobType, setJobType] = useState<ClaimProfileId | "">(
+    () => offeredJobType(initialData?.jobType)?.id ?? "",
+  );
+  const jobProfile = offeredJobType(jobType);
 
   // Analysis State
   const [reportId, setReportId] = useState<string | null>(
@@ -212,6 +226,9 @@ export default function InitialDataEntryForm({
         const result = await response.json();
         if (cancelled) return;
         if (result.state === "complete" && typeof result.reportId === "string") {
+          // RA-8899 PR2: the recovered report's own job type wins.
+          const recoveredJob = offeredJobType(result.jobType);
+          if (recoveredJob) setJobType(recoveredJob.id);
           setReportId(result.reportId);
           onReportCreated?.(result.reportId);
           try { sessionStorage.removeItem(attemptStorageKey); } catch { /* already verified */ }
@@ -249,6 +266,8 @@ export default function InitialDataEntryForm({
 
   // Wizard Step Management
   const [currentStep, setCurrentStep] = useState(0);
+  // Keyed by step id, not position: a job type change hides or shows steps,
+  // and a tick must never move onto a step the user did not complete.
   const [completedSteps, setCompletedSteps] = useState<Set<number>>(
     () => new Set<number>(),
   );
@@ -257,6 +276,14 @@ export default function InitialDataEntryForm({
 
   // Define all steps
   const steps = [
+    {
+      // RA-8899 PR2: first in order; id 12 because ids 0 to 11 are taken.
+      id: 12,
+      title: "Job type",
+      icon: Briefcase,
+      description: "The kind of job this report is for",
+      requiredFields: [],
+    },
     {
       id: 0,
       title: "Client Information",
@@ -320,6 +347,7 @@ export default function InitialDataEntryForm({
       icon: CheckCircle,
       description: "Moisture readings, affected areas, and scope items",
       requiredFields: [],
+      waterOnly: true,
     },
     {
       id: 9,
@@ -342,12 +370,17 @@ export default function InitialDataEntryForm({
       icon: Wrench,
       description: "Psychrometric assessment and equipment selection",
       requiredFields: [],
+      waterOnly: true,
     },
   ];
 
   // Filter steps based on conditions
+  // A water-only step is hidden when the chosen job type has no water steps
+  // (spec §28.2). With no type chosen yet every step shows, as before.
   const visibleSteps = steps.filter(
-    (step) => !step.conditional || step.conditional === true,
+    (step) =>
+      (!step.conditional || step.conditional === true) &&
+      !("waterOnly" in step && step.waterOnly && jobProfile && !jobProfile.waterSteps),
   );
 
   // Keep current step in bounds when visible steps change
@@ -368,6 +401,9 @@ export default function InitialDataEntryForm({
   const validateStep = (stepIndex: number): boolean => {
     const step = visibleSteps[stepIndex];
     if (!step) return false;
+
+    // The job type step: valid only once an offered job type is chosen.
+    if (step.id === 12) return jobProfile !== null;
 
     // Special validation for assignee step
     if (step.id === 1) {
@@ -401,7 +437,10 @@ export default function InitialDataEntryForm({
     }
 
     // Mark current step as completed
-    setCompletedSteps((prev) => new Set([...prev, currentStep]));
+    const completedId = visibleSteps[currentStep]?.id;
+    if (completedId !== undefined) {
+      setCompletedSteps((prev) => new Set([...prev, completedId]));
+    }
 
     // Move to next step
     if (currentStep < visibleSteps.length - 1) {
@@ -424,7 +463,7 @@ export default function InitialDataEntryForm({
   const isStepAccessible = (stepIndex: number): boolean => {
     if (stepIndex === 0) return true;
     for (let i = 0; i < stepIndex; i++) {
-      if (!completedSteps.has(i) && !validateStep(i)) {
+      if (!completedSteps.has(visibleSteps[i]?.id ?? -1) && !validateStep(i)) {
         return false;
       }
     }
@@ -895,6 +934,8 @@ export default function InitialDataEntryForm({
         phase3StartDate: normalizeDate(initialData.phase3StartDate || ""),
         phase3EndDate: normalizeDate(initialData.phase3EndDate || ""),
       });
+      const prefilledJob = offeredJobType(initialData.jobType);
+      if (prefilledJob) setJobType(prefilledJob.id);
 
       // Update Equipment & Tools Selection data - MUST be set before auto-selection
       if (initialData.psychrometricWaterClass) {
@@ -1525,6 +1566,14 @@ export default function InitialDataEntryForm({
         setLoading(false);
         return;
       }
+      // RA-8899 PR2: a new report is never created without a chosen job
+      // type (spec §28.2). An existing report keeps the type it was saved with.
+      if (!jobProfile) {
+        toast.error("Choose the job type first");
+        setCurrentStep(0);
+        setLoading(false);
+        return;
+      }
       creatingReportRef.current = true;
       let storedAttempt: string | null = null;
       let storageUnavailable = false;
@@ -1556,15 +1605,18 @@ export default function InitialDataEntryForm({
           lastInspectionDate: formData.lastInspectionDate
             ? new Date(formData.lastInspectionDate).toISOString()
             : null,
-          // Include NIR data if provided
+          jobType: jobProfile.id,
+          // Include NIR data if provided. A job type with no water steps
+          // sends none, whatever was typed before the type changed.
           nirData:
-            nirData.moistureReadings.length > 0 ||
+            jobProfile.waterSteps &&
+            (nirData.moistureReadings.length > 0 ||
             nirData.affectedAreas.length > 0 ||
-            nirData.scopeItems.length > 0
+            nirData.scopeItems.length > 0)
               ? nirData
               : null,
           // Include equipment data if provided
-          equipmentData: equipmentData,
+          equipmentData: jobProfile.waterSteps ? equipmentData : null,
       });
       // A lost response may follow a committed charge/report. Keep the exact
       // request and key for retries; a changed body must wait for a definite
@@ -2759,10 +2811,10 @@ export default function InitialDataEntryForm({
         </div>
 
         <div className="px-6 pb-4">
-          <div className="mt-4 flex items-center gap-2 overflow-x-auto pb-2">
+          <nav aria-label="Report steps" className="mt-4 flex items-center gap-2 overflow-x-auto pb-2">
             {visibleSteps.map((step, index) => {
               const isCompleted =
-                completedSteps.has(index) || index < currentStep;
+                completedSteps.has(step.id) || index < currentStep;
               const isCurrent = index === currentStep;
               const isAccessible = isStepAccessible(index);
 
@@ -2777,6 +2829,9 @@ export default function InitialDataEntryForm({
                     }
                   }}
                   disabled={!isAccessible && !isCompleted}
+                  data-step-state={
+                    isCurrent ? "current" : isCompleted ? "completed" : isAccessible ? "available" : "locked"
+                  }
                   className={cn(
                     "flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-all",
                     isCurrent
@@ -2804,11 +2859,62 @@ export default function InitialDataEntryForm({
                 </button>
               );
             })}
-          </div>
+          </nav>
         </div>
       </div>
 
       <form method="post" onSubmit={handleSubmit} className="space-y-4">
+        {/* RA-8899 PR2: Job type, first (spec §28.2) */}
+        {visibleSteps[currentStep]?.id === 12 && (
+          <div
+            className={cn(
+              "p-6 rounded-xl border-2 animate-in fade-in slide-in-from-right-4 duration-300",
+              "border-blue-200 dark:border-blue-800",
+              "bg-white dark:bg-neutral-900/50",
+              "shadow-lg shadow-blue-500/10",
+            )}
+          >
+            <h3
+              className={cn(
+                "text-lg font-semibold mb-3 flex items-center gap-2",
+                "text-neutral-900 dark:text-neutral-50",
+              )}
+            >
+              <Briefcase className="w-4 h-4" />
+              Job type
+            </h3>
+            <fieldset disabled={Boolean(reportId)} className="space-y-2">
+              <legend className="text-sm mb-2 text-neutral-700 dark:text-neutral-300">
+                Choose the kind of job. Trauma / Biohazard jobs skip the
+                moisture and drying equipment steps.
+              </legend>
+              {CLAIM_PROFILES.filter((profile) => profile.offeredInNewReport).map(
+                (profile) => (
+                  <label
+                    key={profile.id}
+                    className={cn(
+                      "flex items-center gap-3 px-3 py-2 rounded-lg border text-sm cursor-pointer",
+                      "border-neutral-300 dark:border-neutral-700",
+                      "text-neutral-900 dark:text-neutral-50",
+                      jobType === profile.id &&
+                        "border-blue-500 bg-blue-500/10 dark:border-brand-harbour-500",
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="jobType"
+                      value={profile.id}
+                      checked={jobType === profile.id}
+                      onChange={() => setJobType(profile.id)}
+                    />
+                    {profile.label}
+                  </label>
+                ),
+              )}
+            </fieldset>
+          </div>
+        )}
+
         {/* Step 0: Client Information Section */}
         {visibleSteps[currentStep]?.id === 0 && (
           <div
@@ -5096,14 +5202,27 @@ export default function InitialDataEntryForm({
       {showReview && (
         <ReviewSection
           formData={formData}
-          nirMoistureReadings={nirMoistureReadings}
-          nirAffectedAreas={nirAffectedAreas}
-          equipmentSelections={includeEquipmentEstimate ? equipmentSelections : []}
+          nirMoistureReadings={jobProfile?.waterSteps === false ? [] : nirMoistureReadings}
+          nirAffectedAreas={jobProfile?.waterSteps === false ? [] : nirAffectedAreas}
+          equipmentSelections={
+            jobProfile?.waterSteps === false || !includeEquipmentEstimate ? [] : equipmentSelections
+          }
           onBack={() => setShowReview(false)}
-          onContinue={() => {
-            setShowReview(false);
-            setShowReportTypeSelection(true);
-          }}
+          // RA-8899 PR2 (spec §28.2 item 7): every report type and AI
+          // writer after this point is water-only, so a job type whose
+          // writers are unavailable opens the saved report instead.
+          {...(jobProfile?.aiWriters === "unavailable" && reportId
+            ? {
+                notice: `Report types and AI writers are not available for ${jobProfile.shortLabel} jobs yet. The job is saved.`,
+                continueLabel: "Open the saved job",
+                onContinue: () => router.push(`/dashboard/reports/${reportId}`),
+              }
+            : {
+                onContinue: () => {
+                  setShowReview(false);
+                  setShowReportTypeSelection(true);
+                },
+              })}
         />
       )}
 
