@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { RECURRING_ADDONS } from "@/lib/billing/addon-registry";
+import { addonFeatureLive } from "@/lib/billing/addon-access";
 import { RAIcon } from "@/components/brand/RAIcon";
 import type { RAIconName } from "@/lib/brand/icon-registry";
 import {
@@ -76,7 +77,12 @@ const paidPrice =
  * add-on is registered or repriced; the full itemised list with every price
  * lives in CostDisclosure.
  */
-const RECURRING_ADDON_LIST = Object.values(RECURRING_ADDONS);
+// RA-8845: count and price only packs that can be bought now. A pack whose
+// feature cannot work yet (addonFeatureLive false) is listed, unpriced, in the
+// cost disclosure below, but is not counted as an add-on on offer here.
+const RECURRING_ADDON_LIST = Object.values(RECURRING_ADDONS).filter((addon) =>
+  addonFeatureLive(addon.sku),
+);
 const CHEAPEST_ADDON_AMOUNT = Math.min(
   ...RECURRING_ADDON_LIST.map((addon) => addon.amount),
 );

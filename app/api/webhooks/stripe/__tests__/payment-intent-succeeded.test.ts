@@ -43,13 +43,18 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 // Mock stripe so constructEvent returns our crafted event without signature verification
-vi.mock("@/lib/stripe", () => ({
-  stripe: {
-    webhooks: {
-      constructEvent: vi.fn(),
+vi.mock("@/lib/stripe", async () => {
+  const { eventsAsDelivered } = await import(
+    "@/lib/billing/__tests__/stripe-events-double"
+  );
+  const constructEvent = vi.fn();
+  return {
+    stripe: {
+      webhooks: { constructEvent },
+      events: eventsAsDelivered(constructEvent),
     },
-  },
-}));
+  };
+});
 
 // Mock next/headers — the handler calls `await headers()` to get stripe-signature
 vi.mock("next/headers", () => ({

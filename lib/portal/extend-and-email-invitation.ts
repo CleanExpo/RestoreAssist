@@ -1,7 +1,7 @@
 import { getAppUrl } from "@/lib/app-url";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
 import { escapeHtml } from "@/lib/email";
-import { prisma } from "@/lib/prisma";
+import { reopenInvitation } from "@/lib/portal/invitation-transitions";
 import { fail, ok, type ServiceResult } from "@/lib/services/_shared/result";
 
 export type InvitationEmailKind = "invite" | "reminder";
@@ -17,6 +17,7 @@ export type ExtendAndEmailInput = {
 };
 
 export type ExtendAndEmailFailure =
+  | "invitation_not_open"
   | "email_not_configured"
   | "email_failed";
 
@@ -72,13 +73,15 @@ export async function extendAndEmailPortalInvitation(
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + INVITE_TTL_DAYS);
 
-  await prisma.portalInvitation.update({
-    where: { id: input.invitationId },
-    data: {
-      expiresAt,
-      status: "PENDING",
-    },
-  });
+  // Compare-and-set: only an invitation that is still open is extended. The
+  // caller read the row earlier, so it may since have been revoked or accepted;
+  // that row is left as it is, and no link is emailed.
+  const reopened = await reopenInvitation(input.invitationId, expiresAt);
+  if (!reopened) {
+    return fail("invitation_not_open", {
+      detail: "This invitation is no longer open, so no email was sent",
+    });
+  }
 
   const inviteUrl = `${getAppUrl()}/portal/signup?token=${input.token}`;
   const subject =

@@ -15,6 +15,7 @@ import { notFound } from "next/navigation";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { loadClientReportView } from "@/lib/portal/client-report-view";
 import { verifyReportReaderToken } from "@/lib/report-share/access";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
 import { DamageReportView } from "@/components/reports/damage-report-view";
@@ -66,56 +67,44 @@ export default async function ReportViewPage({
     notFound();
   }
 
-  const report = await prisma.report.findUnique({
-    where: { id },
-    select: {
-      id: true,
-      reportNumber: true,
-      title: true,
-      status: true,
-      clientName: true,
-      propertyAddress: true,
-      propertyPostcode: true,
-      hazardType: true,
-      incidentDate: true,
-      inspectionDate: true,
-      completionDate: true,
-      waterCategory: true,
-      waterClass: true,
-      sourceOfWater: true,
-      affectedArea: true,
-      technicianName: true,
-      technicianFieldReport: true,
-      accessNotes: true,
-      structureType: true,
-      buildingAge: true,
-      scopeOfWorksDocument: true,
-      scopeAreas: true,
-      detailedReport: true,
-      totalCost: true,
-      createdAt: true,
-      user: {
-        select: {
-          name: true,
-          email: true,
-          businessName: true,
-          businessAddress: true,
-          businessABN: true,
-          businessPhone: true,
-          businessEmail: true,
-        },
-      },
-      client: {
-        select: { name: true, email: true, phone: true },
-      },
-    },
-  });
+  // RA-8847: this is a client page, so only the client view reaches it. What a
+  // component receives is sent to the browser whether or not it is drawn.
+  const view = await loadClientReportView(id);
 
-  if (!report) notFound();
+  if (!view) notFound();
+
+  const report = {
+    id: view.id,
+    reportNumber: view.reportNumber,
+    title: view.title,
+    clientName: view.clientName,
+    propertyAddress: view.propertyAddress,
+    propertyPostcode: view.propertyPostcode,
+    hazardType: view.hazardType,
+    inspectionDate: view.inspectionDate,
+    createdAt: view.createdAt,
+    waterCategory: view.waterCategory,
+    waterClass: view.waterClass,
+    sourceOfWater: view.sourceOfWater,
+    affectedArea: view.affectedArea,
+    technicianName: view.technicianName,
+    structureType: view.structureType,
+    buildingAge: view.buildingAge,
+    rooms: view.rooms,
+    scopeItems: view.scopeItems,
+    totalCost: view.totalCost,
+    user: view.user,
+    client: view.client,
+  };
 
   // RA-8494: the whole record goes through the owner, never a hand-picked
-  // field: the scope of works document and the structured report carry
-  // prices too.
+  // field: the total is money.
   const shown = withholdPrice ? redactMoney(report) : report;
-  return <DamageReportView report={shown} shareToken={token} />;
+  return (
+    <DamageReportView
+      report={shown}
+      priceWithheld={withholdPrice}
+      shareToken={token}
+    />
+  );
 }

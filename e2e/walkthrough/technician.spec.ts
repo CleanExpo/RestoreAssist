@@ -12,13 +12,8 @@
  * API calls run as fetch() INSIDE the page, so they carry the browser's own
  * session cookie and Origin header and land in the recorder's bad-response log.
  *
- * Local-stack accommodation (test side only, no product change): the stack is a
- * production build (NODE_ENV=production) served over http. lib/auth.ts then names
- * the session cookie "__Secure-next-auth.session-token", but proxy.ts calls
- * getToken() without a cookieName and next-auth derives "next-auth.session-token"
- * from the http NEXTAUTH_URL, so every /dashboard page would bounce to /login even
- * when signed in. adoptSession() mirrors the one session value under both names.
- * On https production the two names are the same cookie.
+ * Sessions: the server picks the session cookie name (lib/auth/session-cookie.ts,
+ * RA-8755); adoptSession() stores the value under the name the server set.
  */
 import { randomUUID } from "node:crypto";
 import {
@@ -29,11 +24,13 @@ import {
   type Response as PwResponse,
 } from "@playwright/test";
 import { TEST_HEADSHOT_JPEG } from "../fixtures/headshot-jpeg";
+import { isSessionCookieName, parseSessionCookie } from "../helpers/session-cookie";
 import {
   localQuery,
   readState,
   setOffline,
   step,
+  walkthroughEmail,
   watch,
   writeState,
   type StepResult,
@@ -41,8 +38,6 @@ import {
 
 test.describe.configure({ mode: "serial" });
 
-const SECURE_COOKIE = "__Secure-next-auth.session-token";
-const PLAIN_COOKIE = "next-auth.session-token";
 const BRISBANE = { lat: -27.4698, lng: 153.0251 };
 const JPEG_B64 = TEST_HEADSHOT_JPEG.toString("base64");
 const WAV_B64 = silentWav().toString("base64");
@@ -190,20 +185,18 @@ const noJob = (): StepResult =>
     "the seed-inspection test helper is disabled (ALLOW_TEST_HELPERS not true)",
   ]);
 
-/** Mirror the session value under both cookie names (see the header comment). */
+/** Store the session value under the cookie name the server set (see the header comment). */
 async function adoptSession(context: BrowserContext, base: string, setCookie = ""): Promise<boolean> {
   const host = new URL(base).hostname;
-  let value = setCookie.match(/(?:__Secure-)?next-auth\.session-token=([^;\s]+)/)?.[1];
-  if (!value) {
-    const jar = await context.cookies();
-    value = jar.find((c) => c.name === SECURE_COOKIE)?.value ?? jar.find((c) => c.name === PLAIN_COOKIE)?.value;
+  const session = parseSessionCookie(setCookie);
+  if (session) {
+    const { name, value } = session;
+    const secure = name.startsWith("__Secure-");
+    await context.addCookies([{ name, value, domain: host, path: "/", httpOnly: true, secure, sameSite: "Lax" }]);
+    return true;
   }
-  if (!value) return false;
-  await context.addCookies([
-    { name: SECURE_COOKIE, value, domain: host, path: "/", httpOnly: true, secure: true, sameSite: "Lax" },
-    { name: PLAIN_COOKIE, value, domain: host, path: "/", httpOnly: true, secure: false, sameSite: "Lax" },
-  ]);
-  return true;
+  // No Set-Cookie to copy: the browser may already hold its own session cookie.
+  return (await context.cookies()).some((c) => isSessionCookieName(c.name));
 }
 
 /** Test-helper sign-in as a role-USER (technician) account; creates it if absent. */
@@ -298,7 +291,7 @@ test("technician journey: invite to report on a phone (T1-T14)", async ({ page, 
       }
     } else {
       tech.fallback = true;
-      const email = `wt-tech-${run}@test.local`;
+      const email = walkthroughEmail(`wt-tech-${run}`);
       const h = await helperSignIn(page, context, base, email);
       notes.push(`FALLBACK: technician seeded via /api/test/sign-in-as {role:USER} as ${email} (${h.status}${h.note ? ` ${h.note}` : ""}); it has its own stub organisation, NOT the owner's`);
       await open(page, "/dashboard/field");
@@ -327,6 +320,12 @@ test("technician journey: invite to report on a phone (T1-T14)", async ({ page, 
       note: `${note}. Likely causes: (1) no Cloudinary credentials in the local stack (acceptance uploads the headshot first, app/api/invites/[token]/route.ts); (2) the invite was already used or expired; (3) the session cookie was not accepted by the browser`,
     };
   });
+
+  // The first-visit product tour is a modal dialog. While it is open the page behind it is hidden
+  // from role queries, so T3, T5 and T12 failed on it, not on the app. Tom dismisses it once, as a
+  // user would, through the endpoint its "Skip tour" button calls (components/onboarding/ProductTour.tsx).
+  const tourDismissed = await api(page, "POST", "/api/user/product-tour", { action: "dismiss" });
+  if (!tourDismissed.ok) console.warn(`product tour not dismissed: ${brief(tourDismissed)}; tour-covered steps may fail`);
 
   await step(page, "T2", "Sees the field menu", async () => {
     const status = await open(page, "/dashboard");
@@ -365,7 +364,7 @@ test("technician journey: invite to report on a phone (T1-T14)", async ({ page, 
       open(page, "/dashboard/field"),
     ]);
     const heading = await page
-      .getByRole("heading", { name: "Field Dashboard" })
+      .getByRole("heading", { name: "Field Mode" })
       .waitFor({ timeout: 15_000 })
       .then(() => true)
       .catch(() => false);
@@ -536,7 +535,8 @@ test("technician journey: invite to report on a phone (T1-T14)", async ({ page, 
       { "x-client-updated-at": String(Date.now()) },
     );
     const estimate = await api(page, "GET", jobApi("/sketches/estimate"));
-    const areas = ((estimate.body as { lineItems?: Array<{ areaM2?: number }> } | null)?.lineItems ?? []).filter((li) => typeof li.areaM2 === "number");
+    const estBody = estimate.body as { estimate?: { lineItems?: Array<{ areaM2?: number }> } } | null;
+    const areas = (estBody?.estimate?.lineItems ?? []).filter((li) => typeof li.areaM2 === "number");
     const affected = await api(page, "POST", jobApi("/affected-areas"), {
       roomZoneId: "Bathroom",
       affectedAreaSqm: 9,

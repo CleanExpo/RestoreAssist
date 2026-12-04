@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { apiError } from "@/lib/api-errors";
+import { confirmStripeEvent } from "@/lib/billing/confirm-stripe-event";
 import { reconcileInvoicePaymentIntent } from "@/lib/invoices/reconcile-stripe-payment-intent";
 import { syncConnectAccountStatus } from "@/lib/billing/stripe-connect";
 
@@ -19,13 +20,18 @@ import { syncConnectAccountStatus } from "@/lib/billing/stripe-connect";
  *                                account is the invoice workspace's own
  *                                (otherwise one audit row, invoice unpaid,
  *                                event SKIPPED, 200 so Stripe stops retrying)
- *
- * Events whose livemode differs from the platform key's mode are ignored
- * (SKIPPED, 200): a production Connect endpoint also receives test events.
  *   charge.refunded,
  *   charge.dispute.*          -> logged only in v1 (the firm manages refunds
  *                                and disputes in its own Stripe Dashboard)
  *   anything else             -> acknowledged
+ *
+ * Every event is retrieved from Stripe as the connected account before
+ * anything is written, and only that copy is acted on (RA-8860,
+ * lib/billing/confirm-stripe-event.ts).
+ *
+ * Events whose livemode differs from the platform key's mode are ignored
+ * (200, logged, nothing written): a production Connect endpoint also receives
+ * test events.
  *
  * Deduplicated on the Stripe event id through StripeWebhookEvent, with the
  * same FAILED / stale-PENDING reprocess rule as the platform webhook.
@@ -53,9 +59,9 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  let event: Stripe.Event;
+  let delivered: Stripe.Event;
   try {
-    event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
+    delivered = stripe.webhooks.constructEvent(body, signature, webhookSecret);
   } catch {
     return apiError(request, {
       code: "VALIDATION",
@@ -64,45 +70,39 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  const connectedAccountId = event.account;
-  if (!connectedAccountId) {
+  if (!delivered.account) {
     return apiError(request, {
       code: "VALIDATION",
       message: "Not a connected-account event",
       status: 400,
     });
   }
+  const connectedAccountId = delivered.account;
 
-  // A production Connect endpoint receives both live and test events. An
-  // event from the other mode is never acted on: recorded SKIPPED with the
-  // reason, answered 200 so Stripe stops sending it.
+  // A production Connect endpoint receives both live and test events. The
+  // platform key cannot retrieve an event from the other mode, so it is never
+  // confirmed and never acted on: logged, nothing written, answered 200 so
+  // Stripe stops sending it.
   const keyIsLive = (process.env.STRIPE_SECRET_KEY ?? "").startsWith("sk_live_");
-  const eventIsLive = event.livemode === true;
+  const eventIsLive = delivered.livemode === true;
   if (eventIsLive !== keyIsLive) {
     const reason = `livemode mismatch: event livemode=${eventIsLive}, platform key is ${keyIsLive ? "live" : "test"}; ignored`;
     console.warn("[stripe-connect-webhook] " + reason, {
-      eventId: event.id,
-      type: event.type,
+      eventId: delivered.id,
+      type: delivered.type,
       account: connectedAccountId,
     });
-    try {
-      await prisma.stripeWebhookEvent.create({
-        data: {
-          stripeEventId: event.id,
-          eventType: event.type,
-          eventData: JSON.stringify(event.data.object),
-          status: "SKIPPED",
-          processedAt: new Date(),
-          errorMessage: reason,
-        },
-      });
-    } catch (err: unknown) {
-      if ((err as { code?: string })?.code !== "P2002") {
-        console.error("[stripe-connect-webhook] failed to record skipped event:", event.id);
-      }
-    }
     return NextResponse.json({ received: true, warning: "livemode_mismatch" });
   }
+
+  // RA-8860: nothing is written or acted on until Stripe returns this event for
+  // this connected account, and everything below reads Stripe's copy.
+  const confirmation = await confirmStripeEvent(request, delivered, {
+    stage: "stripe-connect-webhook:confirm",
+    connectedAccountId,
+  });
+  if (!confirmation.ok) return confirmation.response;
+  const event = confirmation.event;
 
   // Dedupe (RA-913 / RA-6962 rule, as the platform webhook). A SKIPPED row is
   // acknowledged without reprocessing, so a refused event is audited once.

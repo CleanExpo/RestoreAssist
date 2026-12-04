@@ -5,7 +5,7 @@
  * introduced / fixed in PR #188 (RA-893).
  *
  * Three cases:
- *   1. Valid signature + valid payload  → 200 { received: true }
+ *   1. Valid signature, event not held by Stripe → not processed (RA-8860)
  *   2. Invalid signature                → 400 { error: "Invalid signature" }
  *   3. Missing stripe-signature header  → 400 { error: "No signature" }
  *
@@ -66,11 +66,6 @@ const FIXTURE_EVENT = {
       currency: "aud",
       status: "succeeded",
       // invoiceId ties this PaymentIntent to a RestoreAssist Invoice record.
-      // The handler skips silently when this is absent; here we include it so
-      // the handler reaches the prisma.invoice.update path (which will return
-      // a Prisma not-found error in a test environment without a matching row —
-      // still resulting in a 500 rather than 200 in that case, which is
-      // acceptable: the signature-level gate is what this spec validates).
       metadata: {
         invoiceId: "inv_test_ra1103_placeholder",
         userId: "usr_test_ra1103_placeholder",
@@ -127,21 +122,16 @@ test.skip(
 
 test.describe("Stripe Webhook — payment_intent.succeeded (RA-1103)", () => {
   /**
-   * Case 1: Valid HMAC signature + well-formed payload.
+   * Case 1: Valid HMAC signature + well-formed payload, for an event that
+   * exists only in this file.
    *
-   * Expected: 200 { received: true }
-   *
-   * Note: The handler will attempt prisma.stripeWebhookEvent.create and
-   * prisma.invoice.update. In a local dev environment with the DB seeded these
-   * pass fully. Without a matching invoice row the handler returns 500 (the
-   * Prisma not-found error propagates through the catch block). This is a
-   * known env gap — the signature gate itself is proven by cases 2 and 3.
-   * We assert 200 OR 500 here to keep the test meaningful in both environments.
-   *
-   * TODO(RA-1103): Once test DB seeding is available, narrow this assertion to
-   * `toBe(200)` only by pre-seeding an Invoice row with id "inv_test_ra1103_placeholder".
+   * The signature is accepted and the handler then retrieves the event from
+   * Stripe before processing it (RA-8860), so this one is never processed:
+   * 400 where the server's key reaches Stripe (no such event), 503 where the
+   * event cannot be confirmed at all (CI's placeholder key). The processed
+   * path is covered by the route tests under app/api/webhooks/stripe.
    */
-  test("valid signature + payload → handler accepts and returns 200", async ({
+  test("valid signature, event not held by Stripe → not processed", async ({
     request,
   }) => {
     // TODO: Remove skip once STRIPE_WEBHOOK_SECRET is available in this env.
@@ -164,15 +154,14 @@ test.describe("Stripe Webhook — payment_intent.succeeded (RA-1103)", () => {
       },
     });
 
-    // 200 = full success (DB seeded), 500 = signature accepted but DB row absent.
-    // Both prove the signature was accepted — 400 would indicate rejection.
-    expect([200, 500]).toContain(response.status());
-
-    // On 200 the body must be { received: true }
-    if (response.status() === 200) {
-      const body = await response.json();
-      expect(body).toMatchObject({ received: true });
-    }
+    // The message tells a confirmation answer apart from a signature rejection.
+    expect([400, 503]).toContain(response.status());
+    const body = await response.json();
+    expect(body.error.message).toBe(
+      response.status() === 400
+        ? "Event not found at Stripe"
+        : "Event could not be confirmed with Stripe",
+    );
   });
 
   /**

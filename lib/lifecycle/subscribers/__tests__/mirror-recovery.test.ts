@@ -18,7 +18,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     storageMirrorJob: {
       findMany: vi.fn(),
-      update: vi.fn(),
+      updateMany: vi.fn(),
     },
     organization: {
       findUnique: vi.fn(),
@@ -32,13 +32,13 @@ vi.mock("@/lib/prisma", () => ({
 import { prisma } from "@/lib/prisma";
 
 const mockJobFindMany = vi.mocked(prisma.storageMirrorJob.findMany);
-const mockJobUpdate = vi.mocked(prisma.storageMirrorJob.update);
+const mockJobUpdate = vi.mocked(prisma.storageMirrorJob.updateMany);
 const mockOrgFindUnique = vi.mocked(prisma.organization.findUnique);
 const mockNotificationCreateMany = vi.mocked(prisma.notification.createMany);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockJobUpdate.mockResolvedValue({} as never);
+  mockJobUpdate.mockResolvedValue({ count: 1 });
   // Default: notification.createMany echoes back the number of rows it was
   // asked to insert. Individual tests override when they care about counts.
   mockNotificationCreateMany.mockImplementation(
@@ -73,7 +73,8 @@ describe("sweepDeadLetters", () => {
 
     expect(mockJobUpdate).toHaveBeenCalledTimes(1);
     const updateArg = mockJobUpdate.mock.calls[0]![0];
-    expect(updateArg.where).toEqual({ id: "job-1" });
+    // Conditional: a row another pass already flipped does not match.
+    expect(updateArg.where).toEqual({ id: "job-1", status: "FAILED" });
     expect(updateArg.data.status).toBe("DEAD_LETTER");
 
     expect(mockNotificationCreateMany).toHaveBeenCalledTimes(1);
@@ -144,6 +145,29 @@ describe("sweepDeadLetters", () => {
     expect(notifArg.data).toHaveLength(3);
     const userIds = (notifArg.data as Array<{ userId: string }>).map((d) => d.userId).sort();
     expect(userIds).toEqual(["u-admin-1", "u-admin-2", "u-owner"]);
+  });
+
+  it("notifies nobody for a job another sweep has already flipped (RA-8843)", async () => {
+    mockJobFindMany.mockResolvedValue([
+      {
+        id: "job-taken",
+        orgId: "org-1",
+        kind: "PHOTO",
+        filename: "p.jpg",
+        attempts: 5,
+        lastError: "x",
+      },
+    ] as never);
+    mockOrgFindUnique.mockResolvedValue({
+      ownerId: "user-owner",
+      members: [],
+    } as never);
+    mockJobUpdate.mockResolvedValue({ count: 0 });
+
+    const result = await sweepDeadLetters();
+
+    expect(result).toEqual({ deadLettered: 0, notified: 0 });
+    expect(mockNotificationCreateMany).not.toHaveBeenCalled();
   });
 
   it("skips a job whose owning org is missing — flips status anyway so we don't reselect", async () => {

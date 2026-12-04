@@ -1,6 +1,8 @@
 import { getServerSession } from "next-auth";
 import { headers } from "next/headers";
 
+import { AccountScope } from "@/components/addons/account-scope";
+import { AddonPreviewControl } from "@/components/addons/AddonPreviewControl";
 import { ShellPlatformProvider } from "@/components/capacitor/ShellPlatformProvider";
 import { authOptions } from "@/lib/auth";
 import { isAllowlistedPlatformSupportOperator } from "@/lib/auth/assert-tenancy";
@@ -28,6 +30,15 @@ import DashboardShell from "./DashboardShell";
  * owner is ADMIN, so the shell needs the server-only PLATFORM_SUPPORT_USER_IDS
  * verdict (strict membership, no development fallback). Only the boolean is
  * passed down; the allowlist stays on the server.
+ *
+ * RA-8667: every page sits in AccountScope, so a different signed-in account
+ * gets every dashboard page fresh. A page's own state (the Team page's payment
+ * due and seat limit flags, the floor plan panel's "not switched on" reply,
+ * an offer's portal link) belongs to one account and is never carried to the
+ * next one (components/addons/account-scope.tsx).
+ *
+ * RA-8667 item 2: the "Preview as customer" control is rendered for a platform
+ * operator only, so nothing of it reaches any other account's page.
  */
 export default async function DashboardLayout({
   children,
@@ -44,8 +55,17 @@ export default async function DashboardLayout({
 
   return (
     <ShellPlatformProvider isIosShell={isIosShell}>
-      <DashboardShell isPlatformOperator={isPlatformOperator}>
-        {children}
+      <DashboardShell
+        isPlatformOperator={isPlatformOperator}
+        accountBar={
+          isPlatformOperator && !isIosShell ? (
+            <AccountScope>
+              <AddonPreviewControl operatorId={userId} />
+            </AccountScope>
+          ) : null
+        }
+      >
+        <AccountScope>{children}</AccountScope>
       </DashboardShell>
     </ShellPlatformProvider>
   );

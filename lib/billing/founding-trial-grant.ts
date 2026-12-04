@@ -87,6 +87,115 @@ export class FoundingTrialGrantError extends Error {
 }
 
 /**
+ * RA-8664 (discovery sweep): the second Stripe check, after the grant
+ * committed, could not finish. The grant cannot prove the business is not
+ * also paying, so it was put back as it was before this error was thrown.
+ * `settleError` is what the Stripe read threw.
+ */
+export class FoundingTrialSettleCheckError extends Error {
+  readonly settleError: unknown;
+  constructor(settleError: unknown) {
+    super(
+      "The second billing check could not finish, so the Founding Trial grant was put back as it was.",
+    );
+    this.name = "FoundingTrialSettleCheckError";
+    this.settleError = settleError;
+  }
+}
+
+/** RA-8664b: Stripe refused the API key itself (expired, revoked, or lacking permission). */
+export function isStripeKeyRefused(err: unknown): boolean {
+  const type = (err as { type?: unknown } | null)?.type;
+  return type === "StripeAuthenticationError" || type === "StripePermissionError";
+}
+
+/** RA-8664b: what RestoreAssist's own records hold of Stripe for a business. */
+export type StripeHistory =
+  | "linked_customer"
+  | "workspace_customer"
+  | "linked_subscription"
+  | "recent_account_deletion";
+
+/**
+ * An unfinished Checkout expires within 24 hours of being created. A payer
+ * deleted in that window can leave one open with no record left in the
+ * database, so any deletion this recent keeps the grant waiting on Stripe.
+ * The extra hour is margin.
+ */
+export const ACCOUNT_DELETION_WINDOW_MS = 25 * 60 * 60 * 1000;
+
+/**
+ * RA-8664b: Stripe refused the API key, and the database shows Stripe billing
+ * for this business, so its add-on billing could not be checked at all.
+ */
+export class FoundingTrialBillingUncheckedError extends Error {
+  readonly stripeError: unknown;
+  readonly history: StripeHistory[];
+  constructor(stripeError: unknown, history: StripeHistory[]) {
+    super(
+      "Stripe refused the API key and this business has Stripe billing on record, so its add-on billing could not be checked.",
+    );
+    this.name = "FoundingTrialBillingUncheckedError";
+    this.stripeError = stripeError;
+    this.history = history;
+  }
+}
+
+/**
+ * RA-8664b: the Stripe billing RestoreAssist's own records hold for this
+ * business; empty when there is none. Read only when Stripe refuses the key.
+ *
+ * Why the records can stand in for Stripe then: add-on Checkout saves the
+ * buyer's Stripe customer id on their user before it creates a session
+ * (/api/addons/checkout), and fulfilment saves the subscription id on the
+ * add-on row (fulfill-recurring-addon). With the key refused, the app cannot
+ * create a session at all. So every add-on payment the app started leaves a
+ * customer id on someone who could pay for this workspace (its owner, any
+ * member in any status, any user of the organisation, the workspace itself),
+ * or a subscription id on one of its rows, unless the payer has since been
+ * deleted: an account deleted inside ACCOUNT_DELETION_WINDOW_MS counts too.
+ * Named limit: a payer deleted longer ago whose subscription completed but
+ * whose webhook never landed leaves no record here.
+ */
+export async function stripeHistoryOnRecord(
+  db: GrantDb,
+  scope: { organizationId: string; workspaceId: string; ownerId: string },
+  now: Date,
+): Promise<StripeHistory[]> {
+  const notNull = { not: null };
+  const [customers, workspaceCustomer, linked, deletions] = await Promise.all([
+    db.user.count({
+      where: {
+        stripeCustomerId: notNull,
+        OR: [
+          { id: scope.ownerId },
+          { organizationId: scope.organizationId },
+          { workspaceMemberships: { some: { workspaceId: scope.workspaceId } } },
+        ],
+      },
+    }),
+    db.workspace.count({
+      where: { id: scope.workspaceId, stripeCustomerId: notNull },
+    }),
+    db.featureEntitlement.count({
+      where: { workspaceId: scope.workspaceId, stripeSubscriptionId: notNull },
+    }),
+    db.securityEvent.count({
+      where: {
+        eventType: "ACCOUNT_DELETED",
+        createdAt: { gte: new Date(now.getTime() - ACCOUNT_DELETION_WINDOW_MS) },
+      },
+    }),
+  ]);
+  const history: StripeHistory[] = [];
+  if (customers > 0) history.push("linked_customer");
+  if (workspaceCustomer > 0) history.push("workspace_customer");
+  if (linked > 0) history.push("linked_subscription");
+  if (deletions > 0) history.push("recent_account_deletion");
+  return history;
+}
+
+/**
  * Stripe billing for this business that the grant would collide with: an
  * add-on Checkout not yet finished, or a live add-on subscription that no
  * entitlement row records yet (its checkout completed but the webhook has not
@@ -180,7 +289,37 @@ export async function addonBillingConflicts(
   return conflicts;
 }
 
+type BillingScope = { organizationId: string; workspaceId: string; ownerId: string };
+
+/** Who answered the billing check: Stripe, or (RA-8664b) the database. */
+export type BillingCheckedBy = "stripe" | "database";
+
+/**
+ * Stripe first, always. Only when Stripe refuses the API key itself does the
+ * database answer, and only when it holds no Stripe billing for the business;
+ * otherwise the check fails (FoundingTrialBillingUncheckedError). Any other
+ * Stripe error propagates unchanged.
+ */
 async function currentConflicts(
+  db: GrantDb,
+  stripe: BillingReader,
+  scope: BillingScope,
+  now: Date | undefined,
+): Promise<{ conflicts: BillingConflict[]; checkedBy: BillingCheckedBy }> {
+  try {
+    return {
+      conflicts: await stripeConflicts(db, stripe, scope.workspaceId),
+      checkedBy: "stripe",
+    };
+  } catch (err) {
+    if (!isStripeKeyRefused(err)) throw err;
+    const history = await stripeHistoryOnRecord(db, scope, now ?? new Date());
+    if (history.length) throw new FoundingTrialBillingUncheckedError(err, history);
+    return { conflicts: [], checkedBy: "database" };
+  }
+}
+
+async function stripeConflicts(
   db: GrantDb,
   stripe: BillingReader,
   workspaceId: string,
@@ -208,7 +347,13 @@ async function currentConflicts(
 export const GRANT_SETTLE_MS = 5 * 60 * 1000;
 
 export type FoundingTrialRunOutcome =
-  | { status: "unverified_abn"; organizationId: string; reason: string }
+  | {
+      status: "unverified_abn";
+      organizationId: string;
+      reason: string;
+      /** True when a founder override with a recorded reason may grant it. */
+      overridable: boolean;
+    }
   | { status: "identity_changed"; organizationId: string; reason: string }
   | { status: "refused"; workspaceId: string; conflicts: BillingConflict[] }
   | { status: "reverted"; workspaceId: string; conflicts: BillingConflict[] }
@@ -217,6 +362,8 @@ export type FoundingTrialRunOutcome =
       entity: VerifiedAbrEntity;
       result: FoundingTrialGrantResult;
       basePlan: FoundingTrialBasePlanResult;
+      /** RA-8664b: "database" when Stripe refused the key for either check. */
+      billingCheckedBy: BillingCheckedBy;
     };
 
 /**
@@ -233,12 +380,34 @@ export interface ConfirmedBusiness {
 const IDENTITY_CHANGED =
   "The business's details changed after Preview. Preview again before applying.";
 
-/** The business as the Australian Business Register named it at signup. */
+/**
+ * The business the grant is for. `source` says who vouched for it: the
+ * Australian Business Register at signup, or the founder on an override
+ * (RA-8664), in which case the name is the one the business entered.
+ */
 export interface VerifiedAbrEntity {
   abn: string;
   legalName: string;
   tradingNames: string[];
+  source: "abr" | "founder_override";
 }
+
+/**
+ * Why there is no ABR-confirmed identity. Only `not_confirmed` (the lookup
+ * never finished: no job, still running, or it errored) may be overridden.
+ * A register answer that names a different ABN, or a cancelled one, never is.
+ */
+export type AbrRefusal =
+  | "no_organisation"
+  | "no_abn"
+  | "not_confirmed"
+  | "different_abn"
+  | "cancelled"
+  | "no_entity_name";
+
+type IdentityCheck =
+  | { ok: true; entity: VerifiedAbrEntity }
+  | { ok: false; reason: string; code: AbrRefusal };
 
 const digitsOnly = (v: unknown) =>
   typeof v === "string" ? v.replace(/\D/g, "") : "";
@@ -252,15 +421,17 @@ const digitsOnly = (v: unknown) =>
 export async function verifiedAbrEntity(
   db: GrantDb,
   organizationId: string,
-): Promise<{ ok: true; entity: VerifiedAbrEntity } | { ok: false; reason: string }> {
+): Promise<IdentityCheck> {
   const org = await db.organization.findUnique({
     where: { id: organizationId },
     select: { abn: true },
   });
-  if (!org) return { ok: false, reason: `No organisation with id ${organizationId}` };
+  if (!org) {
+    return { ok: false, code: "no_organisation", reason: `No organisation with id ${organizationId}` };
+  }
   const abn = digitsOnly(org.abn);
   if (abn.length !== 11) {
-    return { ok: false, reason: "This business has no ABN on record." };
+    return { ok: false, code: "no_abn", reason: "This business has no ABN on record." };
   }
   const job = await db.hydrationJob.findUnique({
     where: { organizationId_kind: { organizationId, kind: "ABR" } },
@@ -269,6 +440,7 @@ export async function verifiedAbrEntity(
   if (!job || job.status !== "READY" || !job.payload) {
     return {
       ok: false,
+      code: "not_confirmed",
       reason: "The Australian Business Register has not confirmed this business's ABN.",
     };
   }
@@ -276,19 +448,83 @@ export async function verifiedAbrEntity(
   if (digitsOnly(p.abn) !== abn) {
     return {
       ok: false,
+      code: "different_abn",
       reason: "The ABN on this business is not the one the Australian Business Register confirmed.",
     };
   }
   if (p.status !== "ACTIVE") {
-    return { ok: false, reason: "The Australian Business Register lists this ABN as cancelled." };
+    return {
+      ok: false,
+      code: "cancelled",
+      reason: "The Australian Business Register lists this ABN as cancelled.",
+    };
   }
   if (typeof p.legalName !== "string" || !p.legalName) {
-    return { ok: false, reason: "The Australian Business Register record has no entity name." };
+    return {
+      ok: false,
+      code: "no_entity_name",
+      reason: "The Australian Business Register record has no entity name.",
+    };
   }
   const tradingNames = Array.isArray(p.tradingNames)
     ? p.tradingNames.filter((n): n is string => typeof n === "string")
     : [];
-  return { ok: true, entity: { abn, legalName: p.legalName, tradingNames } };
+  return {
+    ok: true,
+    entity: { abn, legalName: p.legalName, tradingNames, source: "abr" },
+  };
+}
+
+/**
+ * RA-8664 founder ruling (28/11/2026): a named business whose ABN check did
+ * not complete may get the grant on a founder override, with the reason
+ * recorded. The reason is written as a SubscriptionEvent on the owner in the
+ * same transaction as the grant, so it exists exactly when the grant does.
+ */
+export interface FoundingTrialAbnOverride {
+  reason: string;
+  operatorUserId: string;
+}
+
+export const ABN_OVERRIDE_MIN_REASON = 20;
+export const ABN_OVERRIDE_EVENT = "FOUNDING_TRIAL_ABN_OVERRIDE";
+export const ABN_OVERRIDE_REVERTED_EVENT = "FOUNDING_TRIAL_ABN_OVERRIDE_REVERTED";
+
+/**
+ * The identity the grant is bound to: the ABR-confirmed one, or, with an
+ * override and only for a lookup that never finished, the ABN and name the
+ * business holds on its own record. A different or cancelled ABN still
+ * refuses, override or not.
+ */
+async function grantIdentity(
+  db: GrantDb,
+  organizationId: string,
+  override: FoundingTrialAbnOverride | undefined,
+): Promise<IdentityCheck> {
+  const verified = await verifiedAbrEntity(db, organizationId);
+  if (verified.ok || verified.code !== "not_confirmed" || !override) return verified;
+  if (override.reason.trim().length < ABN_OVERRIDE_MIN_REASON) {
+    return {
+      ok: false,
+      code: "not_confirmed",
+      reason: `A founder override needs a reason of at least ${ABN_OVERRIDE_MIN_REASON} characters.`,
+    };
+  }
+  const org = await db.organization.findUnique({
+    where: { id: organizationId },
+    select: { abn: true, legalName: true, name: true },
+  });
+  const legalName = org?.legalName?.trim() || org?.name?.trim() || "";
+  if (!org || !legalName) return verified;
+  return {
+    ok: true,
+    entity: {
+      abn: digitsOnly(org.abn),
+      legalName,
+      tradingNames: [],
+      source: "founder_override",
+    },
+  };
 }
 
 /** Length of the free base plan for a Founding Trial business. */
@@ -472,22 +708,30 @@ export async function runFoundingTrialGrant(deps: {
   now?: Date;
   /** What the operator saw on Preview; when absent, the check below. */
   confirmed?: ConfirmedBusiness;
+  /** RA-8664: founder override for an ABN check that never completed. */
+  abnOverride?: FoundingTrialAbnOverride;
 }): Promise<FoundingTrialRunOutcome> {
-  const { db, stripe, organizationId, apply, confirmed } = deps;
+  const { db, stripe, organizationId, apply, confirmed, abnOverride } = deps;
   if (confirmed && confirmed.organizationId !== organizationId) {
     return { status: "identity_changed", organizationId, reason: IDENTITY_CHANGED };
   }
-  const verified = await verifiedAbrEntity(db, organizationId);
+  const verified = await grantIdentity(db, organizationId, abnOverride);
   if (!verified.ok) {
-    return { status: "unverified_abn", organizationId, reason: verified.reason };
+    return {
+      status: "unverified_abn",
+      organizationId,
+      reason: verified.reason,
+      overridable: verified.code === "not_confirmed",
+    };
   }
   const { entity } = verified;
   const workspaceId = await grantWorkspaceId(db, organizationId);
   const ownerId = await organisationOwnerId(db, organizationId);
 
-  const before = await currentConflicts(db, stripe, workspaceId);
-  if (before.length) {
-    return { status: "refused", workspaceId, conflicts: before };
+  const scope = { organizationId, workspaceId, ownerId };
+  const before = await currentConflicts(db, stripe, scope, deps.now);
+  if (before.conflicts.length) {
+    return { status: "refused", workspaceId, conflicts: before.conflicts };
   }
   // The grant is pinned to the workspace both checks cover, so it cannot land
   // on a different one if another of the owner's workspaces turns READY.
@@ -500,7 +744,13 @@ export async function runFoundingTrialGrant(deps: {
       apply: false,
       now: deps.now,
     });
-    return { status: "dry_run", entity, result, basePlan };
+    return {
+      status: "dry_run",
+      entity,
+      result,
+      basePlan,
+      billingCheckedBy: before.checkedBy,
+    };
   }
 
   const written = await db.$transaction(async (tx) => {
@@ -514,9 +764,14 @@ export async function runFoundingTrialGrant(deps: {
     await tx.$queryRaw(
       Prisma.sql`SELECT "id" FROM "HydrationJob" WHERE "organizationId" = ${organizationId} AND "kind" = 'ABR' FOR UPDATE`,
     );
-    const still = await verifiedAbrEntity(tx, organizationId);
+    const still = await grantIdentity(tx, organizationId, abnOverride);
     if (!still.ok) {
-      return { ok: false as const, status: "unverified_abn" as const, reason: still.reason };
+      return {
+        ok: false as const,
+        status: "unverified_abn" as const,
+        reason: still.reason,
+        overridable: still.code === "not_confirmed",
+      };
     }
     // Bound to what the operator confirmed on Preview, or, with no preview,
     // to what this run checked before the Stripe reads.
@@ -527,33 +782,86 @@ export async function runFoundingTrialGrant(deps: {
     ) {
       return { ok: false as const, status: "identity_changed" as const, reason: IDENTITY_CHANGED };
     }
-    return {
-      ok: true as const,
-      result: await grantFoundingTrial(tx, organizationId, {
-        apply: true,
-        expectWorkspaceId: workspaceId,
-      }),
-      basePlan: await grantFoundingTrialBasePlan(tx, ownerId, {
-        apply: true,
-        now: deps.now,
-      }),
-    };
+    const result = await grantFoundingTrial(tx, organizationId, {
+      apply: true,
+      expectWorkspaceId: workspaceId,
+    });
+    const basePlan = await grantFoundingTrialBasePlan(tx, ownerId, {
+      apply: true,
+      now: deps.now,
+    });
+    if (still.entity.source === "founder_override" && abnOverride) {
+      await tx.subscriptionEvent.create({
+        data: {
+          userId: ownerId,
+          eventType: ABN_OVERRIDE_EVENT,
+          payload: {
+            organizationId,
+            workspaceId,
+            abn: still.entity.abn,
+            legalName: still.entity.legalName,
+            reason: abnOverride.reason.trim(),
+            operatorUserId: abnOverride.operatorUserId,
+            grantedAt: (deps.now ?? new Date()).toISOString(),
+          },
+        },
+      });
+    }
+    return { ok: true as const, result, basePlan };
   });
   if (!written.ok) {
-    return { status: written.status, organizationId, reason: written.reason };
+    return written.status === "unverified_abn"
+      ? {
+          status: written.status,
+          organizationId,
+          reason: written.reason,
+          overridable: written.overridable,
+        }
+      : { status: written.status, organizationId, reason: written.reason };
   }
   const { result, basePlan } = written;
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   await sleep(deps.settleMs ?? GRANT_SETTLE_MS);
 
-  const after = await currentConflicts(db, stripe, workspaceId);
-  if (!after.length) return { status: "granted", entity, result, basePlan };
-  await db.$transaction(async (tx) => {
-    await revertFoundingTrial(tx, result);
-    await revertFoundingTrialBasePlan(tx, basePlan);
-  });
-  return { status: "reverted", workspaceId, conflicts: after };
+  // One way back for both reasons the grant cannot stand: Stripe shows a
+  // payable conflict, or Stripe could not be read to prove there is none.
+  const putBack = (payload: Record<string, unknown>) =>
+    db.$transaction(async (tx) => {
+      await revertFoundingTrial(tx, result);
+      await revertFoundingTrialBasePlan(tx, basePlan);
+      if (entity.source === "founder_override") {
+        await tx.subscriptionEvent.create({
+          data: {
+            userId: ownerId,
+            eventType: ABN_OVERRIDE_REVERTED_EVENT,
+            payload: { organizationId, workspaceId, ...payload },
+          },
+        });
+      }
+    });
+
+  let after: { conflicts: BillingConflict[]; checkedBy: BillingCheckedBy };
+  try {
+    after = await currentConflicts(db, stripe, scope, deps.now);
+  } catch (err) {
+    // If the put-back itself fails, that error propagates instead, so no
+    // caller is ever told the grant was put back when it was not.
+    await putBack({ conflicts: [], settleCheckFailed: true });
+    throw new FoundingTrialSettleCheckError(err);
+  }
+  if (!after.conflicts.length) {
+    return {
+      status: "granted",
+      entity,
+      result,
+      basePlan,
+      billingCheckedBy:
+        before.checkedBy === "stripe" && after.checkedBy === "stripe" ? "stripe" : "database",
+    };
+  }
+  await putBack({ conflicts: after.conflicts.map((c) => c.id) });
+  return { status: "reverted", workspaceId, conflicts: after.conflicts };
 }
 
 /**
@@ -597,6 +905,18 @@ async function organisationOwnerId(
   return org.ownerId;
 }
 
+/** The owner's oldest READY workspace: the one the grant writes to. */
+async function ownerGrantWorkspace(
+  db: GrantDb,
+  ownerId: string,
+): Promise<{ id: string } | null> {
+  return db.workspace.findFirst({
+    where: { ownerId, status: "READY" },
+    orderBy: { createdAt: "asc" },
+    select: { id: true },
+  });
+}
+
 async function grantWorkspaceId(
   db: GrantDb,
   organizationId: string,
@@ -611,11 +931,7 @@ async function grantWorkspaceId(
     );
   }
 
-  const workspace = await db.workspace.findFirst({
-    where: { ownerId: org.ownerId, status: "READY" },
-    orderBy: { createdAt: "asc" },
-    select: { id: true },
-  });
+  const workspace = await ownerGrantWorkspace(db, org.ownerId);
   if (!workspace) {
     throw new FoundingTrialGrantError(
       `Organisation ${organizationId} has no READY workspace`,
@@ -705,4 +1021,114 @@ export async function grantFoundingTrial(
   }
 
   return { workspaceId, granted, skippedPaid, prior, applied: true };
+}
+
+/**
+ * What a business holds now, read before any check that could stop a Preview,
+ * so the page can tell "never granted" from "already granted" (29/11/2026: a
+ * business granted on a founder override previewed as "Not granted" because
+ * the ABR check stopped the dry run before it read anything). Read-only.
+ */
+export interface FoundingTrialCurrentState {
+  /** The workspace the grant writes to; null when the owner has no READY one. */
+  workspaceId: string | null;
+  /** Add-ons switched on for that workspace. */
+  activeAddons: AddonSku[];
+  /** Of those, the ones a Founding Trial grant holds free (no Stripe subscription). */
+  foundingTrialAddons: AddonSku[];
+  /** Of those, the ones a Stripe subscription pays for. */
+  paidAddons: AddonSku[];
+  /** The organisation owner's base plan, as the User row holds it. */
+  owner: {
+    subscriptionStatus: SubscriptionStatus | null;
+    trialEndsAt: Date | null;
+    /** Lifetime access also reads ACTIVE; the page must not call it paying. */
+    lifetimeAccess: boolean;
+  } | null;
+  /**
+   * The newest founder override for this business that no put-back undid.
+   * Each put-back (ABN_OVERRIDE_REVERTED_EVENT) undoes the newest override
+   * before it not already undone: one grant run writes its override and, if
+   * it cannot stand, its put-back. So an earlier override that still stands
+   * survives the put-back of a later repeat attempt.
+   */
+  founderOverride: { recordedAt: Date } | null;
+}
+
+/**
+ * The override that still stands after pairing each put-back with the newest
+ * override before it that is not yet undone; null when none stands. `events`
+ * must be one business's events, oldest first.
+ */
+export function standingFounderOverride(
+  events: ReadonlyArray<{ eventType: string; createdAt: Date }>,
+): { recordedAt: Date } | null {
+  const standing: Date[] = [];
+  for (const e of events) {
+    if (e.eventType === ABN_OVERRIDE_EVENT) standing.push(e.createdAt);
+    else if (e.eventType === ABN_OVERRIDE_REVERTED_EVENT) standing.pop();
+  }
+  const last = standing.at(-1);
+  return last ? { recordedAt: last } : null;
+}
+
+export async function foundingTrialCurrentState(
+  db: GrantDb,
+  organizationId: string,
+): Promise<FoundingTrialCurrentState> {
+  const org = await db.organization.findUnique({
+    where: { id: organizationId },
+    select: { ownerId: true },
+  });
+  if (!org) {
+    throw new FoundingTrialGrantError(`No organisation with id ${organizationId}`);
+  }
+  const [workspace, owner, events] = await Promise.all([
+    ownerGrantWorkspace(db, org.ownerId),
+    db.user.findUnique({
+      where: { id: org.ownerId },
+      select: { subscriptionStatus: true, trialEndsAt: true, lifetimeAccess: true },
+    }),
+    // Filtered to this business in the database, so the owner's other
+    // businesses cannot crowd it out. One business has one event per grant
+    // attempt, so the list is short and read whole.
+    db.subscriptionEvent.findMany({
+      where: {
+        userId: org.ownerId,
+        eventType: { in: [ABN_OVERRIDE_EVENT, ABN_OVERRIDE_REVERTED_EVENT] },
+        payload: { path: ["organizationId"], equals: organizationId },
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { eventType: true, createdAt: true },
+    }),
+  ]);
+
+  const rows = workspace
+    ? await db.featureEntitlement.findMany({
+        where: { workspaceId: workspace.id, active: true },
+        select: { sku: true, stripePriceId: true, stripeSubscriptionId: true },
+      })
+    : [];
+  const activeAddons = rows.map((r) => r.sku);
+  const foundingTrialAddons = rows
+    .filter((r) => isComplimentaryEntitlement(r) && !r.stripeSubscriptionId)
+    .map((r) => r.sku);
+  const paidAddons = rows.filter((r) => r.stripeSubscriptionId).map((r) => r.sku);
+
+  const founderOverride = standingFounderOverride(events);
+
+  return {
+    workspaceId: workspace?.id ?? null,
+    activeAddons,
+    foundingTrialAddons,
+    paidAddons,
+    owner: owner
+      ? {
+          subscriptionStatus: owner.subscriptionStatus,
+          trialEndsAt: owner.trialEndsAt,
+          lifetimeAccess: owner.lifetimeAccess === true,
+        }
+      : null,
+    founderOverride,
+  };
 }

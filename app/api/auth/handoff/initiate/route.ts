@@ -35,14 +35,12 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import { authOptions } from "@/lib/auth";
+import { sessionCookieName } from "@/lib/auth/session-cookie";
 import { getServerSession } from "next-auth";
 import { fromException } from "@/lib/api-errors";
 
 const TOKEN_TTL_SECONDS = 60;
-const SESSION_COOKIE_NAME =
-  process.env.NODE_ENV === "production"
-    ? "__Secure-next-auth.session-token"
-    : "next-auth.session-token";
+const SESSION_COOKIE_NAME = sessionCookieName();
 
 function isSafeNextPath(next: string | null): string {
   // Only accept absolute same-origin paths. Falls back to /dashboard on

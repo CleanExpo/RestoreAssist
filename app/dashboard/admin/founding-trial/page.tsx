@@ -7,7 +7,12 @@
  * Australian Business Register recorded it at signup), then Apply once the
  * operator has confirmed it is the right business. The API refuses anyone not
  * on the platform-support allowlist, and any business without an ABR-confirmed
- * ABN.
+ * ABN, unless (RA-8664) the ABR lookup never finished and the founder gives a
+ * reason for an override, which is recorded with the grant.
+ *
+ * Every Preview also shows what the business holds now (add-ons held free,
+ * the base plan, any founder override), even when the ABN check stops the
+ * dry run, so an already-granted business never reads as never granted.
  */
 
 import { useState } from "react";
@@ -26,10 +31,30 @@ import { apiErrorMessage } from "@/lib/api-error-message";
 interface Outcome {
   status: string;
   reason?: string;
-  entity?: { abn: string; legalName: string; tradingNames: string[] };
+  overridable?: boolean;
+  entity?: {
+    abn: string;
+    legalName: string;
+    tradingNames: string[];
+    source?: "abr" | "founder_override";
+  };
   result?: { granted: string[]; skippedPaid: string[]; applied: boolean };
   basePlan?: { outcome: string; trialEndsAt: string | null };
   conflicts?: Array<{ kind: string; id: string }>;
+  /** RA-8664b: "database" when Stripe refused the key and the records answered. */
+  billingCheckedBy?: "stripe" | "database";
+}
+
+/** What the business holds now, as a Preview read it (route `current`). */
+interface CurrentState {
+  foundingTrialAddons: string[];
+  paidAddons: string[];
+  owner: {
+    subscriptionStatus: string | null;
+    trialEndsAt: string | null;
+    lifetimeAccess?: boolean;
+  } | null;
+  founderOverride: { recordedAt: string } | null;
 }
 
 const BASE_PLAN_TEXT: Record<string, string> = {
@@ -49,12 +74,60 @@ function formatDate(value: string | null | undefined): string {
   });
 }
 
+function addonCount(n: number): string {
+  return `${n} add-on${n === 1 ? "" : "s"}`;
+}
+
+function currentBasePlanText(owner: CurrentState["owner"]): string {
+  if (!owner) return "no owner account found for the base plan";
+  // Lifetime access is stored as ACTIVE too; it is not a recurring payment.
+  if (owner.lifetimeAccess) return "lifetime access to the base plan";
+  const ends = owner.trialEndsAt;
+  switch (owner.subscriptionStatus) {
+    case "TRIAL":
+      if (!ends) return "base plan on trial, no end date on record";
+      return new Date(ends).getTime() > Date.now()
+        ? `base plan free until ${formatDate(ends)}`
+        : `base plan trial ended ${formatDate(ends)}`;
+    case "EXPIRED":
+      return ends ? `base plan trial ended ${formatDate(ends)}` : "base plan trial ended";
+    case "ACTIVE":
+      return "paying for the base plan";
+    case "PAST_DUE":
+      return "base plan payment overdue";
+    case "CANCELED":
+      return "base plan cancelled";
+    case null:
+      return "no base plan on record";
+    default:
+      return `base plan status ${owner.subscriptionStatus}`;
+  }
+}
+
+/** One plain sentence: is this business on the Founding Trial now, and how. */
+function currentStateText(current: CurrentState): string {
+  const free = current.foundingTrialAddons.length;
+  const override = current.founderOverride ? " (founder override recorded)" : "";
+  const lead =
+    free > 0
+      ? `Already on the Founding Trial: ${addonCount(free)} free`
+      : "Not on the Founding Trial now: no add-ons held free";
+  const paid =
+    current.paidAddons.length > 0
+      ? ` ${addonCount(current.paidAddons.length)} paid through Stripe.`
+      : "";
+  return `${lead}, ${currentBasePlanText(current.owner)}${override}.${paid}`;
+}
+
 /** The business a Preview showed: what the operator ticks and Apply sends. */
 interface PreviewedBusiness {
   organizationId: string;
   abn: string;
   legalName: string;
 }
+
+/** Must match ABN_OVERRIDE_MIN_REASON in lib/billing/founding-trial-grant.ts. */
+const OVERRIDE_MIN_REASON = 20;
 
 const sameBusiness = (a: PreviewedBusiness | null, b: PreviewedBusiness | null) =>
   !!a &&
@@ -76,16 +149,27 @@ export default function FoundingTrialPage() {
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // What the business holds now, from the latest Preview; cleared by Apply.
+  const [current, setCurrent] = useState<CurrentState | null>(null);
+  const [currentError, setCurrentError] = useState<string | null>(null);
+  // RA-8664: the override reason being typed, and the one the latest Preview
+  // used. Apply sends the reason Preview used, never a later edit.
+  const [overrideReason, setOverrideReason] = useState("");
+  const [previewOverride, setPreviewOverride] = useState<string | null>(null);
 
   const trimmed = lookup.trim();
   const isAbn = /^[\d\s]+$/.test(trimmed);
 
-  async function send(apply: boolean) {
+  async function send(apply: boolean, overrideForPreview?: string) {
     const confirmedAtClick = confirmed;
+    const override = apply ? previewOverride : (overrideForPreview ?? null);
     if (!apply) {
       setConfirmed(null);
       setPreviewed(null);
+      setPreviewOverride(null);
     }
+    setCurrent(null);
+    setCurrentError(null);
     setBusy(true);
     setError(null);
     try {
@@ -100,8 +184,13 @@ export default function FoundingTrialPage() {
                 organizationId: confirmedAtClick.organizationId,
                 apply: true,
                 confirmed: confirmedAtClick,
+                ...(override ? { override: { reason: override } } : {}),
               }
-            : { ...(isAbn ? { abn: trimmed } : { organizationId: trimmed }), apply: false },
+            : {
+                ...(isAbn ? { abn: trimmed } : { organizationId: trimmed }),
+                apply: false,
+                ...(override ? { override: { reason: override } } : {}),
+              },
         ),
       });
       const data = await response.json().catch(() => ({}));
@@ -110,6 +199,10 @@ export default function FoundingTrialPage() {
         setOutcome(null);
       } else if (data.outcome) {
         setOutcome(data.outcome as Outcome);
+        if (!apply) {
+          setCurrent((data.current as CurrentState | null | undefined) ?? null);
+          setCurrentError(typeof data.currentError === "string" ? data.currentError : null);
+        }
         setConfirmed(null);
         const entity = (data.outcome as Outcome).entity;
         if (
@@ -124,6 +217,7 @@ export default function FoundingTrialPage() {
             abn: entity.abn,
             legalName: entity.legalName,
           });
+          setPreviewOverride(entity.source === "founder_override" ? override : null);
         } else {
           setPreviewFor(null);
           setPreviewed(null);
@@ -210,6 +304,22 @@ export default function FoundingTrialPage() {
             </div>
           )}
 
+          {current && (
+            <div
+              role="status"
+              aria-label="Current Founding Trial state"
+              className="rounded-lg border border-neutral-200 px-4 py-3 text-sm font-medium text-neutral-900 dark:border-neutral-800 dark:text-white"
+            >
+              {currentStateText(current)}
+            </div>
+          )}
+
+          {currentError && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
+              {currentError}
+            </div>
+          )}
+
           {outcome && outcome.status === "identity_changed" && (
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
               Not granted. The business&apos;s details changed after Preview.
@@ -219,7 +329,37 @@ export default function FoundingTrialPage() {
 
           {outcome && outcome.status === "unverified_abn" && (
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
-              Not granted. {outcome.reason}
+              {/* "Not granted" only when the read shows nothing held free: a
+                  failed read, or a grant already in place, must not read as
+                  the business holding nothing. */}
+              {current && current.foundingTrialAddons.length === 0
+                ? "Not granted."
+                : "A new grant cannot run from this Preview."}{" "}
+              {outcome.reason}
+            </div>
+          )}
+
+          {outcome?.status === "unverified_abn" && outcome.overridable && (
+            <div className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-neutral-900 dark:text-white">
+              <p>
+                The register lookup for this business never finished. The founder
+                can grant it anyway. Write why; the reason is recorded with the
+                grant.
+              </p>
+              <textarea
+                aria-label="Founder override reason"
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                rows={3}
+                className="w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 dark:border-neutral-700 dark:bg-neutral-950 dark:text-white"
+              />
+              <Button
+                variant="outline"
+                disabled={busy || overrideReason.trim().length < OVERRIDE_MIN_REASON}
+                onClick={() => void send(false, overrideReason.trim())}
+              >
+                Preview with founder override
+              </Button>
             </div>
           )}
 
@@ -236,6 +376,12 @@ export default function FoundingTrialPage() {
               <p className="font-medium text-neutral-900 dark:text-white">
                 {outcome.entity.legalName}
               </p>
+              {outcome.entity.source === "founder_override" && (
+                <p className="text-amber-700 dark:text-amber-400">
+                  Not confirmed by the Australian Business Register. Founder
+                  override; the reason is recorded with the grant.
+                </p>
+              )}
               <p className="text-neutral-600 dark:text-neutral-400">
                 ABN {outcome.entity.abn}
                 {outcome.entity.tradingNames.length > 0 &&
@@ -250,6 +396,13 @@ export default function FoundingTrialPage() {
                 <p className="text-neutral-600 dark:text-neutral-400">
                   {BASE_PLAN_TEXT[outcome.basePlan.outcome] ?? outcome.basePlan.outcome}{" "}
                   {formatDate(outcome.basePlan.trialEndsAt)}
+                </p>
+              )}
+              {outcome.billingCheckedBy === "database" && (
+                <p className="text-amber-700 dark:text-amber-400">
+                  Stripe refused the current API key, so add-on billing was checked
+                  against RestoreAssist&apos;s own records: no Stripe billing on record
+                  for this business.
                 </p>
               )}
               {outcome.status === "granted" ? (

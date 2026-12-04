@@ -23,7 +23,14 @@ import {
   seatWorkspaceFor,
   seatsNeededToBuy,
 } from "@/lib/billing/technician-seats";
-import { planAllowsAddonPurchase } from "@/lib/billing/addon-access";
+import {
+  addonFeatureLive,
+  planAllowsAddonPurchase,
+} from "@/lib/billing/addon-access";
+import {
+  CHECKOUT_NO_WORKSPACE_MESSAGE,
+  addonCheckoutHasWorkspace,
+} from "@/lib/billing/addon-checkout-workspace";
 import { syncRecurringAddonsFromStripe } from "@/lib/billing/fulfill-recurring-addon";
 import { ensureWorkspaceForUser } from "@/lib/workspace/provision";
 import { reportError } from "@/lib/observability";
@@ -139,6 +146,17 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      // RA-8845: never take money for a pack whose feature cannot work. The
+      // Add-ons card asks the same function, so a stale tab or a direct
+      // request cannot buy what the card no longer offers.
+      if (recurringAddon && !addonFeatureLive(recurringAddon.sku)) {
+        return apiError(request, {
+          code: "FEATURE_UNAVAILABLE",
+          message: "This pack is not available yet.",
+          status: 409,
+        });
+      }
+
       // Check if user has active subscription
       const user = await prisma.user.findUnique({
         where: { id: userId },
@@ -192,6 +210,20 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      // RA-8665: refuse before a Stripe customer is created when checkout
+      // would find no workspace to file this purchase on. The catalogue asks
+      // the same function, so a card never offers what this refuses.
+      if (
+        recurringAddon &&
+        !(await addonCheckoutHasWorkspace(userId, !!recurringAddon.perSeat))
+      ) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: CHECKOUT_NO_WORKSPACE_MESSAGE,
+          status: 404,
+        });
+      }
+
       let customerId = user.stripeCustomerId;
 
       // If no Stripe customer ID exists, create one
@@ -234,9 +266,10 @@ export async function POST(request: NextRequest) {
           workspace = await getWorkspaceForUser(userId);
         }
         if (!workspace) {
+          // Backstop: the pre-check above should already have refused.
           return apiError(request, {
             code: "NOT_FOUND",
-            message: "No workspace found for this account",
+            message: CHECKOUT_NO_WORKSPACE_MESSAGE,
             status: 404,
           });
         }

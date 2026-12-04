@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyCronAuth, runCronJob } from "@/lib/cron";
+import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { sendTrialReminders } from "@/lib/cron/trial-reminders";
 
 export const maxDuration = 60;
@@ -26,6 +27,10 @@ export async function GET(request: NextRequest) {
     const result = await sendTrialReminders({ dryRun: true });
     return NextResponse.json({ ...result, status: "dry-run" });
   }
+
+  // After the dry run: it writes nothing, so it is not a scheduled call.
+  const refused = await gateScheduledCall(request, "trial-reminders");
+  if (refused) return refused;
 
   const result = await runCronJob("trial-reminders", sendTrialReminders);
   return NextResponse.json(result);

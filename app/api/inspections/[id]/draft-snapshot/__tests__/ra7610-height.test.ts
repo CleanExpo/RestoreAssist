@@ -31,6 +31,8 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveInspectionWrite }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findUnique: inspectionFindUnique },
+    // The area is new: its id is held by no stored row.
+    affectedArea: { findMany: vi.fn().mockResolvedValue([]) },
     $transaction: transaction,
   },
 }));
@@ -52,6 +54,8 @@ const payload = {
   moistureReadings: [],
   affectedAreas: [
     {
+      // RA-8756: a row without an id is refused as an out-of-date form.
+      id: "9e8d7c6b-5a49-4382-a716-152433445566",
       roomZoneId: "Living room",
       affectedAreaSqm: 22,
       waterSource: "Clean Water",

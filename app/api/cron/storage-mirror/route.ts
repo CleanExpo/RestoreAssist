@@ -9,11 +9,14 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { verifyCronAuth } from "@/lib/cron/auth";
+import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { processNextBatch } from "@/lib/queue/storage-mirror";
 
 export async function GET(request: NextRequest) {
   const authError = verifyCronAuth(request);
   if (authError) return authError;
+  const refused = await gateScheduledCall(request, "storage-mirror");
+  if (refused) return refused;
 
   try {
     const stats = await processNextBatch({ maxJobs: 50 });

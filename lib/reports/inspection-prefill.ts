@@ -32,6 +32,7 @@
  */
 
 import { normalizeClaimType } from "@/lib/evidence/claim-type";
+import { getInsurerProfile, isValidInsurerId } from "@/lib/insurer-profiles";
 
 /**
  * The subset of an Inspection this mapping reads. Declared structurally rather
@@ -62,6 +63,23 @@ export interface InspectionPrefillSource {
     class?: string | null;
     isFinal?: boolean | null;
   }> | null;
+  /** RA-8495: the insurer's claim number, as the job records it. */
+  claimNumber?: string | null;
+  /** The insurer template (lib/insurer-profiles.ts) the job's insurer panel shows. */
+  insurerTemplateId?: string | null;
+  /** The linked InsurerProfile row; only its name is read. */
+  insurerProfile?: { name?: string | null } | null;
+  /**
+   * RA-8878: the job's client, ONLY as the caller may see it. The route reads
+   * it through the caller's client reach and passes null when the caller
+   * cannot reach it, so this module never decides who may see a client.
+   */
+  client?: {
+    name?: string | null;
+    contactPerson?: string | null;
+    phone?: string | null;
+    email?: string | null;
+  } | null;
 }
 
 /** Report form field names, as `ReportWorkflow` and the Report model use them. */
@@ -78,6 +96,10 @@ export type ReportPrefillFields = Partial<{
   waterCategory: string;
   waterClass: string;
   sourceOfWater: string;
+  clientName: string;
+  clientContactDetails: string;
+  claimReferenceNumber: string;
+  insurerName: string;
 }>;
 
 export interface ReportPrefill {
@@ -143,20 +165,45 @@ function text(value: string | null | undefined): string | undefined {
  *   which prints the number with no unit and no conversion. Summing m² into a
  *   field that may mean sq ft is a silent 10.76x error in a document that prices
  *   work. Leave it for a human until the column's unit is decided.
- * - `clientName`, `clientContactDetails`, `claimReferenceNumber`,
- *   `insuranceType`. Not columns on Inspection. There is nothing to copy.
+ * - `insuranceType`. The TYPE of insurance (building, contents, landlord),
+ *   which the job does not record. The insurer's name is a different field,
+ *   `insurerName`, and is prefilled. (This list once also named the client
+ *   name, client contact and claim number as "not columns on Inspection";
+ *   RA-8495 added clientId and claimNumber, and RA-8878 prefills them.)
  * - `incidentDate`. Derivable only as inspectionDate minus
  *   AffectedArea.timeSinceLoss, which is an inference, not a record. A date on a
  *   report reads as observed; this one would not be.
  */
 export const DELIBERATELY_NOT_PREFILLED = [
   "affectedArea",
-  "clientName",
-  "clientContactDetails",
-  "claimReferenceNumber",
   "insuranceType",
   "incidentDate",
 ] as const;
+
+/**
+ * The insurer recorded on the job, by name. The template comes first because
+ * it is what the job's insurer panel shows and both writers derive the
+ * profile link from it; the linked profile's name is the fallback. Never the
+ * INSURER_LABELS group label ("IAG (NRMA, CGU, SGIO, SGIC)"), which names a
+ * group rather than the insurer. `isValidInsurerId` is an own-key check, so a
+ * stored "constructor" cannot reach a prototype property.
+ */
+export function insurerNameFor(source: Pick<InspectionPrefillSource, "insurerTemplateId" | "insurerProfile">): string | undefined {
+  const templateId = source.insurerTemplateId?.trim();
+  if (templateId && isValidInsurerId(templateId)) {
+    const name = text(getInsurerProfile(templateId)?.name);
+    if (name) return name;
+  }
+  return text(source.insurerProfile?.name);
+}
+
+/** The client's contact person, phone and email that are recorded, joined by ", ". */
+function contactDetails(client: NonNullable<InspectionPrefillSource["client"]>): string | undefined {
+  const parts = [client.contactPerson, client.phone, client.email]
+    .map((value) => text(value))
+    .filter((value): value is string => value !== undefined);
+  return parts.length > 0 ? parts.join(", ") : undefined;
+}
 
 /**
  * Map an inspection onto the report form's fields.
@@ -245,6 +292,14 @@ export function buildReportPrefill(
   if (lossSource && LOSS_SOURCE_PROSE[lossSource]) {
     fields.sourceOfWater = LOSS_SOURCE_PROSE[lossSource];
   }
+
+  // RA-8878: the client as the caller may see it (see InspectionPrefillSource).
+  if (inspection.client) {
+    set("clientName", text(inspection.client.name));
+    set("clientContactDetails", contactDetails(inspection.client));
+  }
+  set("claimReferenceNumber", text(inspection.claimNumber));
+  set("insurerName", insurerNameFor(inspection));
 
   return { fields, filled: Object.keys(fields) };
 }

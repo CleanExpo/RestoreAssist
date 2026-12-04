@@ -802,7 +802,45 @@ test("semantic workflow inspection covers the current workflow population", () =
     .filter((name) => /\.ya?ml$/i.test(name));
   // A deliberate review tripwire: adding a workflow must force someone to
   // re-confirm the inspection below still holds over the new population.
-  // Reviewed 2026-11-23 at 29 -> 30: report-theme-canary.yml (RA-8110). Runs the synthetic
+  // Reviewed 2026-12-04 at 34 -> 35: purge-edge-cache.yml. Runs on workflow_run
+  // of "Build production image" (push to main, success) and workflow_dispatch,
+  // never on a pull request; contents: read; environment production for one
+  // secret (CLOUDFLARE_API_TOKEN) and one variable (CLOUDFLARE_ZONE_ID), passed
+  // only to the purge step. Checkout (sparse, persist-credentials false, this
+  // workflow's own revision) and setup-node SHA-pinned; no install, no migrate,
+  // no deploy. It waits for /api/health to report the build, then purges the
+  // Cloudflare zone. findReleaseBootstrapViolations returned 0 over all 35.
+  // Prior review 2026-12-02 at 33 -> 34: dependency-audit-main.yml (RA-8830). Runs on a
+  // daily schedule and workflow_dispatch only, never on a pull request; contents:
+  // read and issues: write, no secrets beyond the job token, no environment, no
+  // migrate, no deploy. Checkout and setup-node SHA-pinned; installs with
+  // `npm ci --ignore-scripts`, then runs the production dependency audit and files
+  // or updates one `dependency-audit` issue. findReleaseBootstrapViolations
+  // returned 0 over all 34.
+  // Prior review 2026-12-01 at 32 -> 33: migration-additive-check.yml (RA-8757).
+  // pull_request_target, so the base branch's copy runs; contents: read, no
+  // secrets, no environment, no install, no migrate, no deploy. Checkout of the
+  // base branch only (SHA-pinned, persist-credentials false); the PR head is
+  // fetched with the job token as a one-command header and only its migration
+  // SQL is read, by the base branch's scripts/ci. findReleaseBootstrapViolations
+  // returned 0 over all 33, and on an exported copy flagged a planted
+  // `actions/checkout@v4` in this file, so the inspection covers it.
+  // Prior review 2026-11-29 at 31 -> 32: nexus-sandbox-proof.yml (RA-8676). Runs on
+  // pull_request, push to main, a weekly schedule and workflow_dispatch with
+  // contents: read only, no secrets and no environment; checkout
+  // (persist-credentials false) and setup-node SHA-pinned; it installs the pinned
+  // Codex CLI and may relax one AppArmor sysctl on the ephemeral runner; no migrate,
+  // no deploy. The same change routes the nexus-release-receipt.yml review through
+  // scripts/ci/nexus-receipt/sandbox.mjs. findReleaseBootstrapViolations returned 0
+  // over all 32, and on an exported copy flagged a planted `actions/checkout@v4`
+  // in each of the two nexus workflows, so the inspection covers both.
+  // Prior review 2026-11-27 at 30 -> 31: nexus-release-receipt.yml (UNI-3575, PR 2728).
+  // pull_request_target with checkout and setup-node SHA-pinned; the PR head is
+  // checked out to ./pr and only read by Codex, never installed or run; the Codex
+  // credential is on the nexus-release-receipt environment; no migrate, no deploy.
+  // findReleaseBootstrapViolations returned 0 over all 31, and flagged a planted
+  // `actions/checkout@v4` in this file, so the inspection covers it.
+  // Prior review 2026-11-23 at 29 -> 30: report-theme-canary.yml (RA-8110). Runs the synthetic
   // report canary on `next dev` only: checkout and setup-node SHA-pinned, no secrets, no
   // migrate, no deploy. findReleaseBootstrapViolations returned 0 over all 30.
   // Prior review 2026-11-22 at 28 -> 29: migration-merge-gate.yml (RA-8529).
@@ -814,7 +852,7 @@ test("semantic workflow inspection covers the current workflow population", () =
   // Prior review 2026-11-02 at 26 -> 27: check-visuals.yml (PR 2483).
   // Prior reviews 2026-09-21 at 25 -> 26 (RA-7466) and 24 -> 25 (RA-7597);
   // 2026-09-06 at 20 -> 24.
-  assert.equal(workflowPopulation.length, 30);
+  assert.equal(workflowPopulation.length, 35);
   assert.deepEqual(findReleaseBootstrapViolations(process.cwd()), []);
 });
 

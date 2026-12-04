@@ -104,9 +104,16 @@ const ADMIN_NAV_ICONS: Record<
 
 export default function DashboardShell({
   children,
+  accountBar,
   isPlatformOperator = false,
 }: {
   children: React.ReactNode;
+  /**
+   * Drawn directly under the top bar, before every other banner. It takes its
+   * own space and stays under the top bar while the page scrolls, so it never
+   * covers page content and the mobile menus never cover it.
+   */
+  accountBar?: React.ReactNode;
   /**
    * Resolved on the server by the dashboard layout from the
    * PLATFORM_SUPPORT_USER_IDS allowlist. Only the boolean crosses to the
@@ -919,6 +926,7 @@ export default function DashboardShell({
               </div>
             </div>
           </header>
+          {accountBar}
 
           {/* Trial / demo sit under the search bar so a cream banner cannot
               open a white gap above the header (RA-7465 still keeps them

@@ -34,7 +34,28 @@ updates:
     labels:
       - "dependencies"
     groups:
+      # RA-8727: the iOS Swift package files pin the same release as
+      # @capacitor/core, and Dependabot does not edit them. These four get a
+      # pull request of their own so they cannot fail the whole rollup. To
+      # finish that pull request, edit capacitor-swift-pm in
+      # ios/App/CapApp-SPM/Package.swift (version) and in the Package.resolved
+      # under ios/App/App.xcodeproj (version, and the tag's commit from
+      # `git ls-remote --tags https://github.com/ionic-team/capacitor-swift-pm.git`).
+      capacitor:
+        patterns:
+          - "@capacitor/android"
+          - "@capacitor/cli"
+          - "@capacitor/core"
+          - "@capacitor/ios"
+        update-types:
+          - "minor"
+          - "patch"
       minor-and-patch:
+        exclude-patterns:
+          - "@capacitor/android"
+          - "@capacitor/cli"
+          - "@capacitor/core"
+          - "@capacitor/ios"
         update-types:
           - "minor"
           - "patch"

@@ -12,6 +12,10 @@ const { processNextBatchMock } = vi.hoisted(() => ({
 vi.mock("@/lib/queue/storage-mirror", () => ({
   processNextBatch: processNextBatchMock,
 }));
+// D-032: the slot gate writes to the database; its rules are tested in lib/cron.
+vi.mock("@/lib/cron/cron-slots", () => ({
+  gateScheduledCall: async () => null,
+}));
 
 import { GET } from "@/app/api/cron/storage-mirror/route";
 

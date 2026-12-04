@@ -13,6 +13,13 @@
  * the route is what lets it be tested without a database, and keeps one owner for
  * "inspection -> report fields" rather than one per calling surface.
  *
+ * RA-8878: it also returns the job's client name and contact, claim number and
+ * insurer. The client is read ONLY through the caller's client reach
+ * (resolveClientReach), never through the job's relation: being able to open
+ * a job does not make its client visible. A client the caller cannot reach is
+ * absent, exactly as if none were linked; a failed client read is reported
+ * as `unavailable: ["client"]` so it is never mistaken for "no client".
+ *
  * Read-only. It creates nothing and writes nothing — a technician who opens the
  * form and walks away has not started a report.
  */
@@ -22,8 +29,13 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
-import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import {
+  assertInspectionTenancy,
+  resolveClientReach,
+} from "@/lib/auth/assert-tenancy";
 import { buildReportPrefill } from "@/lib/reports/inspection-prefill";
+import { isValidInsurerId } from "@/lib/insurer-profiles";
+import { reportError } from "@/lib/observability";
 import {
   enhancedReportJurisdiction,
   resolveEnhancedReportStateInfo,
@@ -82,6 +94,12 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
           take: 20,
           select: { category: true, class: true, isFinal: true },
         },
+        // RA-8878. The client id only: client fields are read below through
+        // the caller's client reach, never through this relation.
+        clientId: true,
+        claimNumber: true,
+        insurerTemplateId: true,
+        insurerProfile: { select: { name: true } },
       },
     });
 
@@ -95,7 +113,33 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       });
     }
 
-    const prefill = buildReportPrefill(inspection);
+    const { clientId, ...job } = inspection;
+    const unavailable: string[] = [];
+    let client: Awaited<ReturnType<typeof readReachableClient>> = null;
+    if (clientId) {
+      try {
+        client = await readReachableClient(session, clientId);
+      } catch (error) {
+        // A fault, not a refusal: say so, and still return the job's fields.
+        reportError(error, { stage: "inspection:report-prefill:client", inspectionId: id });
+        unavailable.push("client");
+      }
+    }
+
+    const templateId = inspection.insurerTemplateId?.trim();
+    if (templateId && !isValidInsurerId(templateId)) {
+      console.warn(
+        "[warn]",
+        JSON.stringify({
+          stage: "inspection:report-prefill:insurer",
+          message: "insurerTemplateId is not a known insurer template",
+          inspectionId: id,
+          insurerTemplateId: templateId,
+        }),
+      );
+    }
+
+    const prefill = buildReportPrefill({ ...job, client });
 
     // RA-7625: the law the form's default report instructions name. Same
     // function and inputs report generation uses. The organisation is the
@@ -122,8 +166,26 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       lawJurisdiction,
       fields: prefill.fields,
       filled: prefill.filled,
+      ...(unavailable.length > 0 ? { unavailable } : {}),
     });
   } catch (error) {
     return fromException(request, error, { stage: "inspection:report-prefill" });
   }
+}
+
+/**
+ * The job's client, if the caller may see it; null when the caller's client
+ * reach does not include it (or the reach is refused). Throws on a fault so
+ * the caller can tell "not yours" from "could not read".
+ */
+async function readReachableClient(
+  session: Awaited<ReturnType<typeof getServerSession>>,
+  clientId: string,
+) {
+  const reach = await resolveClientReach(session as Parameters<typeof resolveClientReach>[0]);
+  if (!reach.ok) return null;
+  return prisma.client.findFirst({
+    where: { AND: [{ id: clientId }, reach.data] },
+    select: { name: true, contactPerson: true, phone: true, email: true },
+  });
 }

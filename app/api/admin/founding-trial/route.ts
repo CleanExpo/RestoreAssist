@@ -9,6 +9,24 @@
  *     confirmed at signup (422 otherwise), and the response names the ABR
  *     entity so the operator confirms the right business before applying;
  *   - calls the same runFoundingTrialGrant as scripts/grant-founding-trial.ts.
+ *   - RA-8664: `override: { reason }` lets the operator grant a business whose
+ *     ABR lookup never finished; the reason is recorded with the grant. A
+ *     different or cancelled ABN still refuses.
+ *   - RA-8664: when Stripe cannot be read (an expired key answered every
+ *     Preview with a bare 500), the operator gets a 424 that says so. A 503
+ *     body is replaced by the host's own error page, so 424 is used for
+ *     every Stripe failure.
+ *   - RA-8664b: when Stripe refuses the key itself, the grant checks
+ *     RestoreAssist's own records instead. With no Stripe billing on record
+ *     the preview and the apply both go ahead (apply writes the grant), and
+ *     the outcome carries billingCheckedBy "database" so the page says so.
+ *     With any Stripe billing on record it answers 424, names what is on
+ *     record, and writes nothing (or, in the second check, puts the grant
+ *     back).
+ *   - A Preview also returns `current`: what the business holds now (add-ons
+ *     held free, the owner's base plan, any founder override), read before
+ *     the ABN check, so an already-granted business is not shown as never
+ *     granted. Read-only; a failed read returns `currentError` instead.
  *
  * Platform staff only. `role: "ADMIN"` is every self-registered firm owner, so
  * verifyAdminFromDb is followed by verifyPlatformSupportOperator, which fails
@@ -22,15 +40,26 @@ import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
 import { validateCsrf } from "@/lib/csrf";
 import { normaliseAbn } from "@/lib/abn/checksum";
-import { fromException } from "@/lib/api-errors";
+import { apiError, fromException } from "@/lib/api-errors";
 import {
   verifyAdminFromDb,
   verifyPlatformSupportOperator,
 } from "@/lib/admin-auth";
 import {
+  ABN_OVERRIDE_MIN_REASON,
+  FoundingTrialBillingUncheckedError,
   FoundingTrialGrantError,
+  FoundingTrialSettleCheckError,
+  foundingTrialCurrentState,
   runFoundingTrialGrant,
+  type FoundingTrialCurrentState,
+  type StripeHistory,
 } from "@/lib/billing/founding-trial-grant";
+import { reportError } from "@/lib/observability";
+
+const CURRENT_STATE_UNREADABLE =
+  "What this business holds now could not be read, so this Preview cannot " +
+  "say whether it is already on the Founding Trial.";
 
 // The script waits five minutes (GRANT_SETTLE_MS) before its second Stripe
 // check. That wait is margin, not correctness (see GRANT_SETTLE_MS): checkout
@@ -46,6 +75,71 @@ const STATUS_CODE: Record<string, number> = {
   refused: 409,
   reverted: 409,
 };
+
+/** Stripe SDK errors carry `type: "Stripe..."` (stripe/esm/Error.js). */
+function stripeErrorType(err: unknown): string | null {
+  const type = (err as { type?: unknown } | null)?.type;
+  return typeof type === "string" && type.startsWith("Stripe") ? type : null;
+}
+
+const STRIPE_KEY_REFUSED =
+  "Stripe refused RestoreAssist's API key, so add-on billing could not be " +
+  "checked. Nothing was written. The Stripe secret key in production needs " +
+  "replacing.";
+const STRIPE_UNAVAILABLE =
+  "Stripe could not be read, so add-on billing could not be checked. Nothing " +
+  "was written. Try again in a few minutes.";
+// The second check runs after the grant committed. The grant was put back,
+// so these never say nothing was written.
+const SETTLE_KEY_REFUSED =
+  "Stripe refused RestoreAssist's API key during the second billing check, so " +
+  "the grant was put back as it was. The Stripe secret key in production needs " +
+  "replacing.";
+const SETTLE_UNAVAILABLE =
+  "Stripe could not be read for the second billing check, so the grant was put " +
+  "back as it was. Try again in a few minutes.";
+
+/**
+ * RA-8664b: every Stripe failure here answers 424 (Failed Dependency), not
+ * 503. On production DigitalOcean App Platform replaced the body of this
+ * route's 503 with its own error page (28/11/2026, eventId eo4wgvsb), so the
+ * operator saw none of the message. A 4xx reaches the page as sent.
+ */
+const STRIPE_FAILED_STATUS = 424;
+
+const HISTORY_TEXT: Record<StripeHistory, string> = {
+  linked_customer: "a person linked to this business has a Stripe customer record",
+  workspace_customer: "its workspace has a Stripe customer record",
+  linked_subscription: "one of its add-ons is linked to a Stripe subscription",
+  recent_account_deletion: "an account was deleted in the last 25 hours",
+};
+
+function historyText(history: StripeHistory[]): string {
+  return history.map((h) => HISTORY_TEXT[h]).join("; ");
+}
+
+function uncheckedMessage(e: FoundingTrialBillingUncheckedError): string {
+  return (
+    `Stripe refused RestoreAssist's API key, and ${historyText(e.history)}, so ` +
+    "add-on billing could not be checked. Nothing was written. The Stripe " +
+    "secret key in production needs replacing."
+  );
+}
+
+function settleUncheckedMessage(e: FoundingTrialBillingUncheckedError): string {
+  return (
+    "Stripe refused RestoreAssist's API key during the second billing check, " +
+    `and ${historyText(e.history)}, so the grant was put back as it was. The ` +
+    "Stripe secret key in production needs replacing."
+  );
+}
+
+function isKeyRefused(stripeType: string | null): boolean {
+  return (
+    stripeType === "StripeAuthenticationError" ||
+    stripeType === "StripePermissionError"
+  );
+}
 
 export async function POST(request: NextRequest) {
   const csrfErr = validateCsrf(request);
@@ -63,6 +157,7 @@ export async function POST(request: NextRequest) {
       organizationId?: unknown;
       apply?: unknown;
       confirmed?: unknown;
+      override?: unknown;
     } | null;
     const apply = body?.apply === true;
     // Apply must name the business the operator previewed: organisation id,
@@ -75,6 +170,19 @@ export async function POST(request: NextRequest) {
       typeof c.legalName === "string"
         ? { organizationId: c.organizationId, abn: c.abn, legalName: c.legalName }
         : null;
+    let abnOverride: { reason: string; operatorUserId: string } | undefined;
+    if (body?.override !== undefined && body?.override !== null) {
+      const reason = (body.override as { reason?: unknown }).reason;
+      if (typeof reason !== "string" || reason.trim().length < ABN_OVERRIDE_MIN_REASON) {
+        return NextResponse.json(
+          {
+            error: `A founder override needs a reason of at least ${ABN_OVERRIDE_MIN_REASON} characters.`,
+          },
+          { status: 400 },
+        );
+      }
+      abnOverride = { reason: reason.trim(), operatorUserId: operator.user!.id };
+    }
     const hasAbn = typeof body?.abn === "string" && body.abn.trim() !== "";
     const hasOrg =
       typeof body?.organizationId === "string" && body.organizationId !== "";
@@ -117,6 +225,25 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Preview reads what the business holds now before the ABN check can stop
+    // the dry run, so a business already granted (on an override, say) is not
+    // shown as never granted. Read-only. A failed read is said, never shown
+    // as an empty state.
+    let current: FoundingTrialCurrentState | null = null;
+    let currentError: string | undefined;
+    if (!apply) {
+      try {
+        current = await foundingTrialCurrentState(prisma, org.id);
+      } catch (err) {
+        reportError(err, {
+          route: "/api/admin/founding-trial",
+          stage: "admin.founding-trial.current-state",
+          organizationId: org.id,
+        });
+        currentError = CURRENT_STATE_UNREADABLE;
+      }
+    }
+
     const outcome = await runFoundingTrialGrant({
       db: prisma,
       stripe,
@@ -124,14 +251,54 @@ export async function POST(request: NextRequest) {
       apply,
       settleMs: ROUTE_SETTLE_MS,
       ...(apply && confirmed ? { confirmed } : {}),
+      ...(abnOverride ? { abnOverride } : {}),
     });
     return NextResponse.json(
-      { outcome, organizationId: org.id },
+      {
+        outcome,
+        organizationId: org.id,
+        ...(apply ? {} : { current }),
+        ...(currentError ? { currentError } : {}),
+      },
       { status: STATUS_CODE[outcome.status] ?? 500 },
     );
   } catch (err) {
     if (err instanceof FoundingTrialGrantError) {
       return NextResponse.json({ error: err.message }, { status: 409 });
+    }
+    if (err instanceof FoundingTrialSettleCheckError) {
+      const inner = err.settleError;
+      return apiError(request, {
+        code: "UPSTREAM_FAILED",
+        status: STRIPE_FAILED_STATUS,
+        message:
+          inner instanceof FoundingTrialBillingUncheckedError
+            ? settleUncheckedMessage(inner)
+            : isKeyRefused(stripeErrorType(inner))
+              ? SETTLE_KEY_REFUSED
+              : SETTLE_UNAVAILABLE,
+        err: inner instanceof FoundingTrialBillingUncheckedError ? inner.stripeError : inner,
+        stage: "admin.founding-trial.settle",
+      });
+    }
+    if (err instanceof FoundingTrialBillingUncheckedError) {
+      return apiError(request, {
+        code: "UPSTREAM_FAILED",
+        status: STRIPE_FAILED_STATUS,
+        message: uncheckedMessage(err),
+        err: err.stripeError,
+        stage: "admin.founding-trial.stripe",
+      });
+    }
+    const stripeType = stripeErrorType(err);
+    if (stripeType) {
+      return apiError(request, {
+        code: "UPSTREAM_FAILED",
+        status: STRIPE_FAILED_STATUS,
+        message: isKeyRefused(stripeType) ? STRIPE_KEY_REFUSED : STRIPE_UNAVAILABLE,
+        err,
+        stage: "admin.founding-trial.stripe",
+      });
     }
     return fromException(request, err, { stage: "admin.founding-trial" });
   }

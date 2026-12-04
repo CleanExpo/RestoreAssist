@@ -2,11 +2,20 @@
 # stop-handoff-nudge.sh — nudge toward /session-handoff on Stop.
 #
 # Runs ALONGSIDE (not instead of) stop-verifier.sh — Claude Code fires every
-# registered Stop hook. This hook never blocks Stop and never runs
+# registered Stop hook. This hook never returns decision:block and never runs
 # session-handoff itself: a hook can only inject text via additionalContext, it
 # cannot force a skill/slash-command to run (Claude Code hooks have no such
 # mechanism). The running session reads the nudge and decides whether to run
 # /session-handoff before actually stopping. This is a NUDGE, not a guarantee.
+#
+# Once per session (RA-8717): Claude Code 2.1.330 turns a Stop hook's
+# additionalContext into a NEW TURN and counts it toward its 9-block cap, so
+# every reminder ends in another Stop. On 2026-11-29 that gave 9 reminders in a
+# row. So this hook bounds itself and does not rely on stop_hook_active alone: it
+# reminds at most once per session_id, and only if this run made the marker for it
+# (an empty directory, named by the id, in the worktree's git directory). No usable
+# session_id, or no marker made, means silence: a missed reminder is cheap, an
+# unbounded loop is not.
 #
 # Dedup: stays SILENT when the latest handoff is already newer than every
 # un-handed-off change in the working tree — so an idle, already-handed-off
@@ -16,7 +25,7 @@
 # Escape hatch: set CLAUDE_HANDOFF_NUDGE_SKIP=1 to silence this hook (e.g. for
 # rapid iteration loops where a handoff on every Stop is noise).
 #
-# Stdin:  Stop-hook payload JSON (read only for stop_hook_active)
+# Stdin:  Stop-hook payload JSON (read for session_id and stop_hook_active)
 # Stdout: additionalContext JSON, or nothing
 # Exit:   ALWAYS 0 (never blocks Stop)
 
@@ -26,14 +35,33 @@ if [[ "${CLAUDE_HANDOFF_NUDGE_SKIP:-}" == "1" ]]; then
   exit 0
 fi
 
-# Drain stdin so the writing hook never sees EPIPE, and stay silent when a Stop
-# hook already blocked this turn: the nudge was injected on the first Stop and
-# repeating it on every re-stop is pure noise.
-PAYLOAD=$(cat 2>/dev/null || true)
-if [[ "$(echo "$PAYLOAD" | jq -r '.stop_hook_active // false' 2>/dev/null || echo false)" == "true" ]]; then
+# The session this Stop belongs to, or nothing. jq is the one reader of the payload
+# and prints an id only when the payload is exactly one object, no Stop hook is
+# already driving the turn, and the id is a string of 1 to 128 characters from
+# a-z 0-9 _ - (Claude Code ids are lower-case UUIDs). Such an id is used unchanged as
+# a file name on every platform, so two ids can never become one name. Anything else
+# stays silent. The cat drains what jq left unread, so the writer never sees EPIPE.
+SESSION_ID=$(
+  jq -rs '
+    if length == 1 and (.[0] | type) == "object" then .[0] else empty end
+    | select((.stop_hook_active // false) == false)
+    | .session_id
+    | select(type == "string")
+    | select(length >= 1 and length <= 128)
+    | select(explode | all(
+        (. >= 97 and . <= 122) or (. >= 48 and . <= 57) or . == 45 or . == 95))
+  ' 2>/dev/null
+  cat >/dev/null 2>&1
+)
+# A Windows jq ends its line with CR. No accepted id contains one.
+SESSION_ID="${SESSION_ID%$'\r'}"
+if [[ -z "$SESSION_ID" ]]; then
   exit 0
 fi
 
+# Only this file's own path decides the repo: an inherited CDPATH or git variable
+# must not move the marker from one Stop to the next.
+unset CDPATH GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # --- Dedup guard: skip if we already handed off and nothing changed since ---
@@ -50,6 +78,16 @@ if [[ -n "$LATEST_HANDOFF" ]]; then
       done)
   [[ -z "$NEWER_WORK" ]] && exit 0
 fi
+
+# --- Once per session: the marker is what bounds the reminder (RA-8717) ---
+# It lives in the worktree's own git directory, so it is never committed and each
+# worktree keeps its own. Plain mkdir (no -p) is the whole check: in one step it
+# makes exactly this name or fails. It fails if ANYTHING is already there (a file, a
+# directory, a FIFO, a symlink to anything), never opens or follows it, and lets one
+# of two Stops at the same moment through. Save BEFORE reminding; if this run did not
+# make the marker, stay silent rather than remind with nothing to stop the next one.
+WORKTREE_GIT_DIR=$(git -C "$REPO_DIR" rev-parse --absolute-git-dir 2>/dev/null) || exit 0
+mkdir "$WORKTREE_GIT_DIR/claude-handoff-nudge-$SESSION_ID" 2>/dev/null || exit 0
 
 # The Phase 0 gate (scripts/handoff-loop.sh) now ships in this repo. If it is
 # ever removed or loses its exec bit, say so in the nudge so the session doesn't

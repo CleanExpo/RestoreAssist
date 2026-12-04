@@ -11,7 +11,12 @@ import { NextRequest } from "next/server";
 const sendTrialReminders = vi.fn();
 const runCronJob = vi.fn();
 const verifyCronAuth = vi.fn();
+const gateScheduledCall = vi.fn();
 
+// D-032: the slot gate writes to the database; its rules are tested in lib/cron.
+vi.mock("@/lib/cron/cron-slots", () => ({
+  gateScheduledCall: (...args: unknown[]) => gateScheduledCall(...args),
+}));
 vi.mock("@/lib/cron/trial-reminders", () => ({
   sendTrialReminders: (...args: unknown[]) => sendTrialReminders(...args),
 }));
@@ -36,6 +41,8 @@ beforeEach(() => {
   runCronJob.mockReset();
   verifyCronAuth.mockReset();
   verifyCronAuth.mockReturnValue(null);
+  gateScheduledCall.mockReset();
+  gateScheduledCall.mockResolvedValue(null);
   sendTrialReminders.mockResolvedValue({
     itemsProcessed: 0,
     metadata: { dryRun: true, windows: { "3-day": 2, "1-day": 1 } },
@@ -80,6 +87,8 @@ describe("GET /api/cron/trial-reminders", () => {
     expect(response.status).toBe(200);
     expect(sendTrialReminders).toHaveBeenCalledWith({ dryRun: true });
     expect(runCronJob).not.toHaveBeenCalled();
+    // A dry run is not a scheduled call: it must not stand the backup down.
+    expect(gateScheduledCall).not.toHaveBeenCalled();
     expect(body.status).toBe("dry-run");
     expect(body.metadata.dryRun).toBe(true);
   });

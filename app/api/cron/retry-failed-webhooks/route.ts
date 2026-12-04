@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyCronAuth } from "@/lib/cron/auth";
+import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
 import { retryFailedEvents } from "@/lib/jobs/webhook-queue";
 
@@ -24,6 +25,8 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   const authError = verifyCronAuth(request);
   if (authError) return authError;
+  const refused = await gateScheduledCall(request, "retry-failed-webhooks");
+  if (refused) return refused;
 
   const result = await runCronJob("retry-failed-webhooks", async () => {
     // RA-8481 — retryFailedEvents defaults to WEBHOOK_MAX_RETRIES, the one

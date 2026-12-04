@@ -9,6 +9,7 @@ import { prisma } from "./prisma";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { readTotpSecret } from "@/lib/auth/totp-secret";
+import { sessionCookieName, sessionCookieSecure } from "@/lib/auth/session-cookie";
 import {
   verifyToken as verifyTotp,
   parseRecoveryCodes,
@@ -412,15 +413,13 @@ export const authOptions: NextAuthOptions = {
   },
   cookies: {
     sessionToken: {
-      name:
-        process.env.NODE_ENV === "production"
-          ? "__Secure-next-auth.session-token"
-          : "next-auth.session-token",
+      // RA-8755: one owner for the name and flag; proxy.ts reads the same name.
+      name: sessionCookieName(),
       options: {
         httpOnly: true,
         sameSite: "lax",
         path: "/",
-        secure: process.env.NODE_ENV === "production",
+        secure: sessionCookieSecure(),
         maxAge: 90 * 24 * 60 * 60,
       },
     },

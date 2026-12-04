@@ -40,6 +40,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findUnique: inspectionFindUnique },
     affectedArea: { findMany: areaFindMany },
+    scopeItem: { findMany: vi.fn().mockResolvedValue([]) },
     sketchRoom: { findMany: sketchRoomFindMany },
     // RA-8388: a save that drops a reading asks whether it was a signed one.
     // None of the readings in this file are.
@@ -73,8 +74,11 @@ const payload = {
       mapY: 0.5,
     },
   ],
+  // RA-8756: every area and scope line carries an id (a stored id or a fresh
+  // client UUID); a row without one is refused as an out-of-date form.
   affectedAreas: [
     {
+      id: "0b3a8a3e-6f0e-4f8e-9a51-6a2b7c1d9e01",
       roomZoneId: "Master Bedroom",
       affectedAreaSqm: 22,
       waterSource: "Clean Water",
@@ -84,6 +88,7 @@ const payload = {
   ],
   scopeItems: [
     {
+      id: "4c9d2b1a-7e3f-4a6b-8c5d-1e2f3a4b5c6d",
       itemType: "extract_standing_water",
       description: "Extract Standing Water",
       specification: "Mock scope",
@@ -245,11 +250,14 @@ describe("PUT inspection draft snapshot", () => {
     const context = { params: Promise.resolve({ id: "insp_1" }) };
     expect((await PUT(request({ ...payload, affectedAreas: areas }), context)).status).toBe(200);
     areaFindMany.mockResolvedValue(areas.map((area) => ({ id: area.id })));
-    expect((await PUT(request({ ...payload, affectedAreas: areas }), context)).status).toBe(200);
+    // RA-8756: the form names every area it saved, so the second save claims
+    // both stored rows. It keeps both, so it deletes none.
+    const baseIds = { moistureReadings: [], affectedAreas: areas.map((area) => area.id) };
+    expect((await PUT(request({ ...payload, baseIds, affectedAreas: areas }), context)).status).toBe(200);
     expect(tx.affectedArea.createMany).toHaveBeenCalledOnce();
     expect(tx.affectedArea.updateMany).toHaveBeenCalledTimes(2);
     expect(tx.affectedArea.deleteMany).toHaveBeenLastCalledWith({
-      where: { inspectionId: "insp_1", id: { notIn: areas.map((area) => area.id) } },
+      where: { inspectionId: "insp_1", id: { in: [] } },
     });
     expect(tx.affectedArea.updateMany.mock.calls[0][0]).toMatchObject({
       where: { id: areas[0].id, inspectionId: "insp_1" },
@@ -300,7 +308,8 @@ describe("PUT inspection draft snapshot", () => {
     const area = { ...payload.affectedAreas[0], id: "area_12345678" };
     const { description: _description, ...withoutDescription } = area;
     areaFindMany.mockResolvedValue([{ id: area.id }]);
-    const response = await PUT(request({ ...payload, affectedAreas: [withoutDescription] }), {
+    const baseIds = { moistureReadings: [], affectedAreas: [area.id] };
+    const response = await PUT(request({ ...payload, baseIds, affectedAreas: [withoutDescription] }), {
       params: Promise.resolve({ id: "insp_1" }),
     });
     expect(response.status).toBe(200);

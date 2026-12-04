@@ -19,6 +19,19 @@ app/pricing/page.tsx
 components/addons/AddonCardDeck.tsx
 # Same two pages (RA-8466): the walkthrough shows pack and plan prices.
 components/addons/SimpleWalkthrough.tsx
+# Rendered by app/dashboard/page.tsx (RA-8665 home add-ons section).
+# app/dashboard/layout.tsx supplies the verdict.
+components/addons/HomeAddons.tsx
+# RA-8667: one pack offered on the screen where it helps. Rendered by
+# app/dashboard/invoices/[id]/page.tsx, app/dashboard/team/page.tsx and
+# components/sketch/FloorPlanUnderlayLoader.tsx (via SketchEditorV2 on
+# app/dashboard/inspections/[id]). app/dashboard/layout.tsx supplies the verdict.
+components/addons/AddonOffer.tsx
+# RA-8667 item 2: the customer preview control, platform support staff only.
+# Rendered by app/dashboard/layout.tsx, which supplies the verdict.
+components/addons/AddonPreviewControl.tsx
+# RA-8667: the Team page seat panel gates its price and buy button.
+app/dashboard/team/components/SeatLimitPanel.tsx
 components/clients/upgrade-modal.tsx
 components/forms/guided-interview/GuidedInterviewPanel.tsx
 components/live-teacher/InspectionSidekick.tsx

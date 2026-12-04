@@ -4,6 +4,7 @@ import { isReadyOAuthCandidate, OAUTH_CANDIDATE_WHERE, OAUTH_READY_PREFILTER_WHE
 import { queueInvoiceSync } from "@/lib/integrations/sync-queue";
 import { processZohoSyncBatch } from "@/lib/integrations/zoho/queue";
 import { verifyCronAuth } from "@/lib/cron/auth";
+import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
 
 export const maxDuration = 300;
@@ -24,6 +25,8 @@ const MAX_INVOICES_PER_INTEGRATION = 50;
 export async function GET(request: NextRequest) {
   const authError = verifyCronAuth(request);
   if (authError) return authError;
+  const refused = await gateScheduledCall(request, "sync-invoices");
+  if (refused) return refused;
 
   const jobResult = await runCronJob("sync-invoices", syncInvoicesOnce);
 
