@@ -1,3 +1,4 @@
+import { unavailableClaimWriterProfile } from "@/lib/claims/writer-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -113,6 +114,8 @@ export async function POST(
         biologicalMouldCategory: true,
         technicianFieldReport: true,
         reportInstructions: true,
+        hazardType: true,
+        inspection: { select: { claimType: true } },
       },
     });
 
@@ -127,6 +130,24 @@ export async function POST(
     // Deterministic layer: always runs, zero spend.
     const input = mapReportToWeaknessInput(report);
     const deterministic = runDeterministicWeaknessChecks(input);
+
+    // RA-8899: the model pass reads the report in a water frame
+    // (llm-contradiction-check). For a claim type whose writers are not
+    // available it is skipped, the same way a keyless workspace is.
+    const unavailableProfile = unavailableClaimWriterProfile(
+      "reports/[id]/weakness-check",
+      { hazardType: report.hazardType, claimType: report.inspection?.claimType },
+    );
+    if (unavailableProfile) {
+      return NextResponse.json({
+        data: {
+          findings: deterministic.findings,
+          pendingLlmReview: deterministic.pendingLlmReview,
+          llmReviewApplied: false,
+          note: `The AI review is not available for ${unavailableProfile.shortLabel} jobs yet. Returning deterministic findings only.`,
+        },
+      });
+    }
 
     // LLM pass only when the workspace's own key resolves. No key is NOT a
     // failure — deterministic findings still have value without any spend.

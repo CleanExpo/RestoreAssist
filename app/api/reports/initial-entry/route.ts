@@ -642,7 +642,9 @@ export async function POST(request: NextRequest) {
       const isUpgradedAccount = ["ACTIVE", "LIFETIME"].includes(
         effectiveSub?.subscriptionStatus ?? "",
       );
-      if (isUpgradedAccount) try {
+      // RA-8899: the pre-fetch query is water-only, so it runs only for the
+      // Water profile.
+      if (isUpgradedAccount && claimProfile.id === "WATER") try {
         const { retrieveRelevantStandards } =
           await import("@/lib/standards-retrieval");
 

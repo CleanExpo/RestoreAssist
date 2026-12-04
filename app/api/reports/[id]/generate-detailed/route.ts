@@ -1,3 +1,4 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -72,6 +73,7 @@ export async function POST(
               company: true,
             },
           },
+          inspection: { select: { claimType: true } },
         },
       });
 
@@ -82,6 +84,14 @@ export async function POST(
           status: 404,
         });
       }
+
+      // RA-8899: the detailed report is a water damage document.
+      const claimWriterRefusal = refuseUnavailableClaimWriter(
+        request,
+        "reports/[id]/generate-detailed",
+        { hazardType: report.hazardType, claimType: report.inspection?.claimType },
+      );
+      if (claimWriterRefusal) return claimWriterRefusal;
 
       // Fetch scope with ALL fields
       let scope = null;

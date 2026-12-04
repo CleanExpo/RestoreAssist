@@ -1,3 +1,4 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { claimProfileById, generateReportNumber } from "@/lib/claims/claim-profiles";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -194,11 +195,26 @@ export async function POST(request: NextRequest) {
           select: {
             propertyPostcode: true,
             propertyAddress: true,
+            hazardType: true,
             inspection: {
-              select: { propertyCountry: true, propertyPostcode: true },
+              select: {
+                propertyCountry: true,
+                propertyPostcode: true,
+                claimType: true,
+              },
             },
           },
         });
+        // RA-8899: the enhanced report prompt is water-only. Checked before
+        // the model call; credit is deducted only for a new report, which is
+        // always water.
+        const claimWriterRefusal = existingReport
+          ? refuseUnavailableClaimWriter(request, "reports/generate-enhanced", {
+              hazardType: existingReport.hazardType,
+              claimType: existingReport.inspection?.claimType,
+            })
+          : null;
+        if (claimWriterRefusal) return claimWriterRefusal;
         storedPostcode = existingReport?.propertyPostcode ?? null;
         storedAddress = existingReport?.propertyAddress ?? null;
         inspectionCountry =

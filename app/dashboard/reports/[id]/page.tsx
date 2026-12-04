@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { resolveClientRecipient } from "@/lib/client-recipient";
+import { resolveClaimProfile } from "@/lib/claims/claim-profiles";
 import {
   reportAlignedStandard,
   standardCite,
@@ -381,27 +382,33 @@ export default function ReportDetailPage({
           <Receipt size={18} />
           Restoration Invoice
         </button>
-        <button
-          onClick={() => {
-            const jobType =
-              report.hazardType === "Fire"
-                ? "FIRE_DAMAGE"
-                : report.hazardType === "Storm"
-                  ? "STORM_DAMAGE"
-                  : report.hazardType === "Mould"
-                    ? "MOULD_REMEDIATION"
-                    : "WATER_DAMAGE";
-            const params = new URLSearchParams({ reportId: reportId! });
-            if (jobType) params.set("jobType", jobType);
-            if (report.propertyPostcode)
-              params.set("postcode", report.propertyPostcode);
-            router.push(`/dashboard/interviews/new?${params.toString()}`);
-          }}
-          className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-brand-harbour-600 text-white rounded-lg font-medium hover:shadow-lg hover:shadow-blue-500/50 hover:scale-[1.02] active:scale-[0.98] transition-all duration-200"
-        >
-          <MessageSquare size={18} />
-          Start Interview
-        </button>
+        {/* RA-8899: the interview flow has no Trauma / Biohazard interview. */}
+        {resolveClaimProfile({
+          hazardType: report?.hazardType,
+          claimType: report?.inspection?.claimType,
+        }).profile.interviewJobType !== null && (
+          <button
+            onClick={() => {
+              const jobType =
+                report.hazardType === "Fire"
+                  ? "FIRE_DAMAGE"
+                  : report.hazardType === "Storm"
+                    ? "STORM_DAMAGE"
+                    : report.hazardType === "Mould"
+                      ? "MOULD_REMEDIATION"
+                      : "WATER_DAMAGE";
+              const params = new URLSearchParams({ reportId: reportId! });
+              if (jobType) params.set("jobType", jobType);
+              if (report.propertyPostcode)
+                params.set("postcode", report.propertyPostcode);
+              router.push(`/dashboard/interviews/new?${params.toString()}`);
+            }}
+            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-brand-harbour-600 text-white rounded-lg font-medium hover:shadow-lg hover:shadow-blue-500/50 hover:scale-[1.02] active:scale-[0.98] transition-all duration-200"
+          >
+            <MessageSquare size={18} />
+            Start Interview
+          </button>
+        )}
         {/* RA-8081: report pages that had no link anywhere */}
         <Link
           href={`/dashboard/reports/${reportId}/preview`}
