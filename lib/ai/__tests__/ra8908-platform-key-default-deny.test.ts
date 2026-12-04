@@ -217,6 +217,15 @@ describe("a listed report surface", () => {
     expect(reserveTrialReportCredit).not.toHaveBeenCalled();
   });
 
+  it("passes on a failed key lookup without taking a credit", async () => {
+    // Once only: a swallowed failure would let the grant read succeed.
+    listConfiguredAiConnections.mockRejectedValueOnce(new Error("lookup failed"));
+    await expect(
+      takeReportAiKey(request(), "owner-1", "report-create"),
+    ).rejects.toThrow("lookup failed");
+    expect(reserveTrialReportCredit).not.toHaveBeenCalled();
+  });
+
   it("says the platform is not ready when a funded trial has no platform key", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     await expect(
