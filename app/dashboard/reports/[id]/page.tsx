@@ -21,6 +21,7 @@ import { resolveClientRecipient } from "@/lib/client-recipient";
 import {
   reportStandard,
   resolveClaimProfile,
+  writersUnavailableNotice,
 } from "@/lib/claims/claim-profiles";
 import {
   standardCite,
@@ -262,6 +263,15 @@ export default function ReportDetailPage({
     }
   };
 
+  // RA-8899: one claim profile for the whole page. A profile with no AI
+  // writers gets a plain notice in the writer tabs instead of generate
+  // panels whose buttons the server refuses.
+  const claimProfile = resolveClaimProfile({
+    hazardType: report?.hazardType,
+    claimType: report?.inspection?.claimType,
+  }).profile;
+  const writersNotice = writersUnavailableNotice(claimProfile);
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -385,10 +395,7 @@ export default function ReportDetailPage({
           Restoration Invoice
         </button>
         {/* RA-8899: the interview flow has no Trauma / Biohazard interview. */}
-        {resolveClaimProfile({
-          hazardType: report?.hazardType,
-          claimType: report?.inspection?.claimType,
-        }).profile.interviewJobType !== null && (
+        {claimProfile.interviewJobType !== null && (
           <button
             onClick={() => {
               const jobType =
@@ -534,24 +541,33 @@ export default function ReportDetailPage({
 
       {/* Tab Content */}
       <div className="min-h-[400px]">
-        {activeTab === "inspection" && (
-          <InspectionReportViewer
-            reportId={reportId!}
-            onReportGenerated={refreshReport}
-          />
-        )}
-        {activeTab === "scope" && (
-          <ScopeOfWorksViewer
-            reportId={reportId!}
-            onScopeGenerated={refreshReport}
-          />
-        )}
-        {activeTab === "cost" && (
-          <CostEstimationViewer
-            reportId={reportId!}
-            onEstimationGenerated={refreshReport}
-          />
-        )}
+        {activeTab === "inspection" &&
+          (writersNotice ? (
+            <WritersUnavailable notice={writersNotice} />
+          ) : (
+            <InspectionReportViewer
+              reportId={reportId!}
+              onReportGenerated={refreshReport}
+            />
+          ))}
+        {activeTab === "scope" &&
+          (writersNotice ? (
+            <WritersUnavailable notice={writersNotice} />
+          ) : (
+            <ScopeOfWorksViewer
+              reportId={reportId!}
+              onScopeGenerated={refreshReport}
+            />
+          ))}
+        {activeTab === "cost" &&
+          (writersNotice ? (
+            <WritersUnavailable notice={writersNotice} />
+          ) : (
+            <CostEstimationViewer
+              reportId={reportId!}
+              onEstimationGenerated={refreshReport}
+            />
+          ))}
         {activeTab === "authority" && (
           <AuthorityFormsViewer reportId={reportId!} />
         )}
@@ -566,5 +582,16 @@ export default function ReportDetailPage({
         )}
       </div>
     </div>
+  );
+}
+
+function WritersUnavailable({ notice }: { notice: string }) {
+  return (
+    <p
+      role="status"
+      className="rounded-lg border border-brand-mist p-6 text-brand-slate dark:border-slate-700 dark:text-slate-300"
+    >
+      {notice}
+    </p>
   );
 }

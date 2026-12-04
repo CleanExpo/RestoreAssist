@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 import {
   CLAIM_PROFILES,
   offeredJobType,
+  writersUnavailableNotice,
   type ClaimProfileId,
 } from "@/lib/claims/claim-profiles";
 import {
@@ -2813,8 +2814,7 @@ export default function InitialDataEntryForm({
         <div className="px-6 pb-4">
           <nav aria-label="Report steps" className="mt-4 flex items-center gap-2 overflow-x-auto pb-2">
             {visibleSteps.map((step, index) => {
-              const isCompleted =
-                completedSteps.has(step.id) || index < currentStep;
+              const isCompleted = completedSteps.has(step.id);
               const isCurrent = index === currentStep;
               const isAccessible = isStepAccessible(index);
 
@@ -5213,7 +5213,7 @@ export default function InitialDataEntryForm({
           // writers are unavailable opens the saved report instead.
           {...(jobProfile?.aiWriters === "unavailable" && reportId
             ? {
-                notice: `Report types and AI writers are not available for ${jobProfile.shortLabel} jobs yet. The job is saved.`,
+                notice: writersUnavailableNotice(jobProfile) ?? undefined,
                 continueLabel: "Open the saved job",
                 onContinue: () => router.push(`/dashboard/reports/${reportId}`),
               }

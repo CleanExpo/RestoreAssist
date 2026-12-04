@@ -136,6 +136,17 @@ export function offeredJobType(value: unknown): ClaimProfile | null {
   return CLAIM_PROFILES.find((p) => p.offeredInNewReport && p.id === value) ?? null;
 }
 
+/**
+ * RA-8899 PR2: the one wording for a saved job whose profile has no AI
+ * writers. The wizard's Review step and the report page's writer tabs both
+ * show it, so the two cannot drift. Null when the profile has writers.
+ */
+export function writersUnavailableNotice(profile: ClaimProfile): string | null {
+  return profile.aiWriters === "unavailable"
+    ? `Report types and AI writers are not available for ${profile.shortLabel} jobs yet. The job is saved.`
+    : null;
+}
+
 export interface ClaimProfileInput {
   /** Report.hazardType: the claim type picked when the report was created. */
   hazardType?: string | null;

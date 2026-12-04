@@ -145,6 +145,18 @@ describe("RA-8899 PR2: the job type step", () => {
     expect(body.equipmentData).toBeNull();
   });
 
+  // Codex discovery P2: a tick means the step was finished, never only that it
+  // sits before the current one.
+  it("jumping ahead does not tick the steps that were skipped", async () => {
+    render(<InitialDataEntryForm initialData={filled} />);
+    await pick(water.label);
+    await next();
+    await act(async () => fireEvent.click(pill("Hazard Profile")));
+    expect(screen.getByRole("heading", { name: "Hazard Profile" })).toBeInTheDocument();
+    expect(pill("Job type")).toHaveAttribute("data-step-state", "completed");
+    expect(pill("NIR Inspection Data")).not.toHaveAttribute("data-step-state", "completed");
+  });
+
   it("a prefilled job type is preselected and can be changed", async () => {
     render(<InitialDataEntryForm initialData={{ ...filled, jobType: "BIOHAZARD" }} />);
     expect(screen.getByRole("radio", { name: biohazard.label })).toBeChecked();

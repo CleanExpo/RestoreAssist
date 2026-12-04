@@ -170,12 +170,14 @@ const USE_CASES = [
   "Flood Damage - Category 3",
 ];
 // Stable references: the form re-seeds itself whenever initialData changes.
-const NZ_JOB = { lawJurisdiction: "NZ" };
-const AU_JOB = { lawJurisdiction: "AU" };
-const UNKNOWN_JOB = { lawJurisdiction: "unknown" };
+// Every use case is a water job, and New Report now requires a job type
+// before it saves (RA-8899 PR2).
+const NZ_JOB = { lawJurisdiction: "NZ", jobType: "WATER" };
+const AU_JOB = { lawJurisdiction: "AU", jobType: "WATER" };
+const UNKNOWN_JOB = { lawJurisdiction: "unknown", jobType: "WATER" };
 
 async function quickFillInstructions(
-  job: { lawJurisdiction: string },
+  job: { lawJurisdiction: string; jobType: string },
   useCase: string,
 ): Promise<string> {
   const { container, unmount } = render(
