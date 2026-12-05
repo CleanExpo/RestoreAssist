@@ -21,7 +21,6 @@ import { resolveClientRecipient } from "@/lib/client-recipient";
 import {
   reportStandard,
   resolveClaimProfile,
-  writersUnavailableNotice,
 } from "@/lib/claims/claim-profiles";
 import {
   standardCite,
@@ -263,14 +262,13 @@ export default function ReportDetailPage({
     }
   };
 
-  // RA-8899: one claim profile for the whole page. A profile with no AI
-  // writers gets a plain notice in the writer tabs instead of generate
-  // panels whose buttons the server refuses.
+  // RA-8899: one claim profile for the whole page. Each writer control
+  // (viewers, weakness check, client summary) asks claimWritersNotice()
+  // itself, so no host page has to remember to.
   const claimProfile = resolveClaimProfile({
     hazardType: report?.hazardType,
     claimType: report?.inspection?.claimType,
   }).profile;
-  const writersNotice = writersUnavailableNotice(claimProfile);
 
   return (
     <div className="space-y-6">
@@ -301,6 +299,7 @@ export default function ReportDetailPage({
       {reportId && (
         <WeaknessFindingsPanel
           reportId={reportId}
+          hazardType={report.hazardType}
           acknowledged={p0Acknowledged}
           onGateChange={setWeaknessGate}
           onRunStart={() => setP0Acknowledged(false)}
@@ -541,33 +540,24 @@ export default function ReportDetailPage({
 
       {/* Tab Content */}
       <div className="min-h-[400px]">
-        {activeTab === "inspection" &&
-          (writersNotice ? (
-            <WritersUnavailable notice={writersNotice} />
-          ) : (
-            <InspectionReportViewer
-              reportId={reportId!}
-              onReportGenerated={refreshReport}
-            />
-          ))}
-        {activeTab === "scope" &&
-          (writersNotice ? (
-            <WritersUnavailable notice={writersNotice} />
-          ) : (
-            <ScopeOfWorksViewer
-              reportId={reportId!}
-              onScopeGenerated={refreshReport}
-            />
-          ))}
-        {activeTab === "cost" &&
-          (writersNotice ? (
-            <WritersUnavailable notice={writersNotice} />
-          ) : (
-            <CostEstimationViewer
-              reportId={reportId!}
-              onEstimationGenerated={refreshReport}
-            />
-          ))}
+        {activeTab === "inspection" && (
+          <InspectionReportViewer
+            reportId={reportId!}
+            onReportGenerated={refreshReport}
+          />
+        )}
+        {activeTab === "scope" && (
+          <ScopeOfWorksViewer
+            reportId={reportId!}
+            onScopeGenerated={refreshReport}
+          />
+        )}
+        {activeTab === "cost" && (
+          <CostEstimationViewer
+            reportId={reportId!}
+            onEstimationGenerated={refreshReport}
+          />
+        )}
         {activeTab === "authority" && (
           <AuthorityFormsViewer reportId={reportId!} />
         )}
@@ -576,22 +566,14 @@ export default function ReportDetailPage({
             no UI entry anywhere in the app. */}
         {activeTab === "package" && (
           <div className="space-y-6">
-            <ClientSummaryWidget reportId={reportId!} />
+            <ClientSummaryWidget
+              reportId={reportId!}
+              hazardType={report.hazardType}
+            />
             <DocumentExportPackage reportId={reportId!} />
           </div>
         )}
       </div>
     </div>
-  );
-}
-
-function WritersUnavailable({ notice }: { notice: string }) {
-  return (
-    <p
-      role="status"
-      className="rounded-lg border border-brand-mist p-6 text-brand-slate dark:border-slate-700 dark:text-slate-300"
-    >
-      {notice}
-    </p>
   );
 }

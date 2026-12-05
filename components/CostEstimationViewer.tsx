@@ -17,6 +17,8 @@ import {
 import { BlockedPricingNotice } from "@/components/pricing/BlockedPricingNotice";
 import VisualCostEstimationViewer from "./VisualCostEstimationViewer";
 import { jurisdictionLawLabels } from "@/lib/reports/viewer-compliance-prose";
+import { claimWritersNotice } from "@/lib/claims/claim-profiles";
+import { WritersUnavailableNotice } from "@/components/claims/WritersUnavailableNotice";
 
 interface CostEstimationViewerProps {
   reportId: string;
@@ -27,7 +29,9 @@ export default function CostEstimationViewer({
   reportId,
   onEstimationGenerated,
 }: CostEstimationViewerProps) {
-  const [loading, setLoading] = useState(false);
+  // RA-8899 PR2: loading until the report (and so its claim type) is known,
+  // so no generate control shows before claimWritersNotice() can decide.
+  const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [blockedPricing, setBlockedPricing] = useState<BlockedPricing | null>(
     null,
@@ -246,6 +250,13 @@ export default function CostEstimationViewer({
         <Loader2 className="w-8 h-8 animate-spin text-brand-harbour-500" />
       </div>
     );
+  }
+
+  // RA-8899 PR2: a claim type with no AI writers gets the notice, never a
+  // generate control, on whichever screen hosts this viewer.
+  const writersNotice = claimWritersNotice(report?.hazardType);
+  if (writersNotice) {
+    return <WritersUnavailableNotice notice={writersNotice} />;
   }
 
   return (

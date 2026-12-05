@@ -38,6 +38,8 @@ import type {
   WeaknessFinding,
   WeaknessSeverity,
 } from "@/lib/services/weakness-detection/types";
+import { claimWritersNotice } from "@/lib/claims/claim-profiles";
+import { WritersUnavailableNotice } from "@/components/claims/WritersUnavailableNotice";
 
 export interface WeaknessGateState {
   /** True when the last run surfaced P0 findings that haven't been acknowledged. */
@@ -47,6 +49,8 @@ export interface WeaknessGateState {
 
 export interface WeaknessFindingsPanelProps {
   reportId: string;
+  /** Report.hazardType. Required so every host passes the claim type (RA-8899). */
+  hazardType: string | null | undefined;
   /** Host-controlled: true once the reviewer has explicitly acknowledged
    *  the current run's P0 findings (e.g. via an "Export anyway" confirm). */
   acknowledged?: boolean;
@@ -165,6 +169,7 @@ function SeverityGroup({
 
 export function WeaknessFindingsPanel({
   reportId,
+  hazardType,
   acknowledged = false,
   onGateChange,
   onRunStart,
@@ -209,6 +214,22 @@ export function WeaknessFindingsPanel({
       setStatus("error");
     }
   }, [reportId, onRunStart]);
+
+  // RA-8899 PR2: the weakness-check route refuses a claim type with no AI
+  // writers, so that claim type gets the notice and no run button.
+  const writersNotice = claimWritersNotice(hazardType);
+  if (writersNotice) {
+    return (
+      <Card data-testid="weakness-findings-panel">
+        <CardHeader>
+          <CardTitle className="text-sm font-semibold">Weakness Check</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <WritersUnavailableNotice notice={writersNotice} />
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <Card data-testid="weakness-findings-panel">

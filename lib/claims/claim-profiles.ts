@@ -147,6 +147,28 @@ export function writersUnavailableNotice(profile: ClaimProfile): string | null {
     : null;
 }
 
+/**
+ * The one decision a screen makes before it shows a writer control (RA-8899
+ * PR2): the notice to show instead, or null when the writers may run. Keyed
+ * on the creation-time hazardType only, the same first step as
+ * resolveClaimProfile(), so an inspection stamp never decides; it logs
+ * nothing, because list pages call it once per row on every render.
+ */
+export function claimWritersNotice(
+  hazardType: string | null | undefined,
+): string | null {
+  return writersUnavailableNotice(
+    profileFromHazardType(hazardType) ?? claimProfileById("WATER"),
+  );
+}
+
+function profileFromHazardType(
+  hazardType: string | null | undefined,
+): ClaimProfile | null {
+  const id = deriveIicrcClaimTypeFromHazardType(hazardType?.trim());
+  return id ? claimProfileById(id) : null;
+}
+
 export interface ClaimProfileInput {
   /** Report.hazardType: the claim type picked when the report was created. */
   hazardType?: string | null;
@@ -186,16 +208,16 @@ export function resolveClaimProfile(
       ? (rawClaimType as ClaimProfileId)
       : null;
 
-  const fromHazard = deriveIicrcClaimTypeFromHazardType(hazardType?.trim());
+  const fromHazard = profileFromHazardType(hazardType);
   if (fromHazard) {
-    if (stampedId && stampedId !== fromHazard) {
+    if (stampedId && stampedId !== fromHazard.id) {
       logEvent("claim_profile_conflict", {
         hazardType,
         claimType: input.claimType ?? null,
-        resolved: fromHazard,
+        resolved: fromHazard.id,
       });
     }
-    return { profile: claimProfileById(fromHazard), source: "hazardType" };
+    return { profile: fromHazard, source: "hazardType" };
   }
 
   logEvent("claim_profile_unrecognised", {

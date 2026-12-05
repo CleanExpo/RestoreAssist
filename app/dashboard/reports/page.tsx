@@ -47,6 +47,7 @@ import {
 import type { DataSource } from "@/lib/synced-data/types";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { synopsisErrorMessage } from "@/lib/reports/synopsis-error-message";
+import { claimWritersNotice } from "@/lib/claims/claim-profiles";
 
 const REPORT_STATUS_TONES: Record<string, StatusTone> = {
   COMPLETED: "success",
@@ -164,6 +165,11 @@ export default function ReportsPage() {
   };
 
   // RA-1192: Generate AI one-line synopsis for a row. Cached for 24h server-side.
+  // RA-8899 PR2: the synopsis writer refuses a claim type with no AI writers.
+  const canGenerateSynopsis = (report: ReportWithSessionData) =>
+    !(localSynopsis[report.id] || report.aiSynopsis) &&
+    !claimWritersNotice(report.hazardType);
+
   const generateSynopsis = async (reportId: string) => {
     try {
       setSynopsising(reportId);
@@ -772,8 +778,9 @@ export default function ReportsPage() {
                               <Copy size={16} />
                             )}
                           </button>
-                          {/* RA-1192: generate AI summary (mobile). Hidden once populated. */}
-                          {!(localSynopsis[report.id] || report.aiSynopsis) && (
+                          {/* RA-1192: generate AI summary (mobile). Hidden once populated,
+                              and for a claim type with no AI writers (RA-8899). */}
+                          {canGenerateSynopsis(report) && (
                             <button
                               onClick={() => generateSynopsis(report.id)}
                               disabled={synopsising === report.id}
@@ -916,7 +923,7 @@ export default function ReportsPage() {
                               {localSynopsis[report.id] || report.aiSynopsis}
                             </p>
                           )}
-                          {!(localSynopsis[report.id] || report.aiSynopsis) && (
+                          {canGenerateSynopsis(report) && (
                             <Button
                               type="button"
                               variant="ghost"
