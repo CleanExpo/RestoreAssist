@@ -118,7 +118,7 @@ describe("POST /api/authority-forms/sign/[token]", () => {
       instance: { status: "CANCELLED" },
     });
 
-    const res = await POST(postReq({ signatureData: "data:image/png;base64,iVBORw0KGgo=" }), ctx());
+    const res = await POST(postReq({ signatureData: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" }), ctx());
     expect(res.status).toBe(409);
     expect(sigUpdateMany).not.toHaveBeenCalled();
     expect(instanceUpdate).not.toHaveBeenCalled();
@@ -136,7 +136,7 @@ describe("POST /api/authority-forms/sign/[token]", () => {
     });
     sigUpdateMany.mockResolvedValueOnce({ count: 0 });
 
-    const res = await POST(postReq({ signatureData: "data:image/png;base64,iVBORw0KGgo=" }), ctx());
+    const res = await POST(postReq({ signatureData: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" }), ctx());
     expect(res.status).toBe(400);
     expect(sigUpdateMany.mock.calls[0][0].where).toMatchObject({
       instance: { status: { notIn: ["CANCELLED", "COMPLETED"] } },

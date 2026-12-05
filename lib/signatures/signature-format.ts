@@ -18,8 +18,12 @@
  * Reading is deliberately a little wider than writing: `decodeSignatureForPdf`
  * also accepts a bare base64 PNG (no `data:` prefix), because rows written
  * before this module existed may hold one. New writes must pass
- * `validateSignatureData`, which requires one of the two shapes above.
+ * `validateSignatureData`, which requires one of the two shapes above and, for
+ * a PNG, that the PDF maker's own embedder (pdf-lib) can read it — so the gate
+ * and the reader cannot disagree about what is drawable.
  */
+
+import { PngEmbedder } from "pdf-lib";
 
 /** Largest stored value accepted, in characters. A drawn canvas signature
  *  is typically under 40 KB of base64; the typed SVG is under 1 KB. */
@@ -128,9 +132,23 @@ function decode(value: unknown, allowBareBase64: boolean): SignatureDecodeResult
   };
 }
 
-/** Gate for every signing route. Accepts only the two writable shapes. */
-export function validateSignatureData(value: unknown): SignatureDecodeResult {
-  return decode(value, false);
+/**
+ * Gate for every signing route. Accepts only the two writable shapes, and a
+ * PNG only when the PDF embedder can parse it: a PNG header with no image, or
+ * corrupt image data, would otherwise be stored and then print as "could not
+ * be displayed" on a newly signed form. The size cap is checked before this.
+ */
+export async function validateSignatureData(
+  value: unknown,
+): Promise<SignatureDecodeResult> {
+  const decoded = decode(value, false);
+  if (!decoded.ok || decoded.kind !== "png") return decoded;
+  try {
+    await PngEmbedder.for(decoded.bytes);
+  } catch {
+    return { ok: false, error: "Signature image could not be read" };
+  }
+  return decoded;
 }
 
 /** Reader for the PDF maker. Also tolerates legacy bare-base64 PNG rows. */

@@ -96,6 +96,7 @@ describe("POST /api/authority-forms/sign/[token] — signature format (RA-8604)"
     ["a loose SVG", { signatureData: "data:image/svg+xml;utf8,x" }],
     ["a non-string", { signatureData: { evil: true } }],
     ["plain text", { signatureData: "hello" }],
+    ["a PNG header with no image", { signatureData: "data:image/png;base64,iVBORw0KGgo=" }],
     [
       "a non-string signatory name",
       { signatureData: typedSignatureDataUrl("Jane"), signatoryName: ["x"] },
@@ -108,6 +109,18 @@ describe("POST /api/authority-forms/sign/[token] — signature format (RA-8604)"
     const res = await POST(reqWith(body), params());
     expect(res.status).toBe(400);
     expect(p.authorityFormSignature.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("accepts a drawn PNG signature (proceeds to the DB lookup)", async () => {
+    const res = await POST(
+      reqWith({
+        signatureData:
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+      }),
+      params(),
+    );
+    expect(p.authorityFormSignature.findUnique).toHaveBeenCalled();
+    expect(res.status).toBe(404); // lookup mocked to return no row
   });
 
   it("accepts the typed portal signature (proceeds to the DB lookup)", async () => {

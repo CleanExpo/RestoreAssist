@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { PDFDocument } from "pdf-lib";
 import {
   SIGNATURE_DATA_MAX_CHARS,
   SIGNATORY_NAME_MAX_CHARS,
@@ -13,9 +14,9 @@ const PNG_B64 =
 const PNG_URL = `data:image/png;base64,${PNG_B64}`;
 
 describe("signature-format (RA-8604)", () => {
-  it("round-trips a typed signature: writer output passes the gate and decodes to the name", () => {
+  it("round-trips a typed signature: writer output passes the gate and decodes to the name", async () => {
     const url = typedSignatureDataUrl("  Jane Homeowner ");
-    expect(validateSignatureData(url)).toMatchObject({ ok: true, kind: "typed" });
+    expect(await validateSignatureData(url)).toMatchObject({ ok: true, kind: "typed" });
     expect(decodeSignatureForPdf(url)).toEqual({
       ok: true,
       kind: "typed",
@@ -31,8 +32,8 @@ describe("signature-format (RA-8604)", () => {
     });
   });
 
-  it("accepts a base64 PNG data URL and returns PNG bytes", () => {
-    const d = validateSignatureData(PNG_URL);
+  it("accepts a base64 PNG data URL and returns PNG bytes", async () => {
+    const d = await validateSignatureData(PNG_URL);
     expect(d.ok && d.kind === "png" && d.bytes[1]).toBe(0x50);
   });
 
@@ -49,8 +50,26 @@ describe("signature-format (RA-8604)", () => {
     ["png prefix, not a png", "data:image/png;base64,aGVsbG8gd29ybGQ="],
     ["bare base64 on write", PNG_B64],
     ["oversize", "data:image/png;base64," + "A".repeat(SIGNATURE_DATA_MAX_CHARS)],
-  ])("gate rejects %s", (_label, value) => {
-    expect(validateSignatureData(value).ok).toBe(false);
+  ])("gate rejects %s", async (_label, value) => {
+    expect((await validateSignatureData(value)).ok).toBe(false);
+  });
+
+  // Codex round 1 (RA-8604): a PNG header alone, or a PNG whose image data is
+  // missing, passed the gate and then could not be drawn on the signed PDF.
+  // The gate must accept a PNG only when the PDF maker's embedder can read it.
+  it.each([
+    ["png header only", "data:image/png;base64,iVBORw0KGgo="],
+    ["png header and IHDR, no image data", "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"],
+    ["png with corrupt image data", "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AAAAAAAAAAAAAAAAAAAAAAAAAABJRU5ErkJggg=="],
+  ])("gate rejects an undrawable %s", async (_label, value) => {
+    expect((await validateSignatureData(value)).ok).toBe(false);
+  });
+
+  it("every PNG the gate accepts can be embedded in a PDF", async () => {
+    const d = await validateSignatureData(PNG_URL);
+    expect(d.ok && d.kind).toBe("png");
+    const doc = await PDFDocument.create();
+    await expect(doc.embedPng(d.ok && d.kind === "png" ? d.bytes : new Uint8Array())).resolves.toBeDefined();
   });
 
   it("reader tolerates a legacy bare-base64 PNG row", () => {

@@ -220,7 +220,7 @@ describe("POST /api/authority-forms/[id]/signatures", () => {
     const res = await POST(
       makeRequest({
         signatureId: "sig-1",
-        signatureData: "data:image/png;base64,iVBORw0KGgo=",
+        signatureData: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
         signatoryName: "Someone Else",
       }),
       params(),
@@ -240,7 +240,7 @@ describe("POST /api/authority-forms/[id]/signatures", () => {
     instanceFindUnique.mockResolvedValue({ ...ownedForm, status: "CANCELLED" });
 
     const sign = await POST(
-      makeRequest({ signatureId: "sig-1", signatureData: "data:image/png;base64,iVBORw0KGgo=" }),
+      makeRequest({ signatureId: "sig-1", signatureData: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" }),
       params(),
     );
     expect(sign.status).toBe(409);

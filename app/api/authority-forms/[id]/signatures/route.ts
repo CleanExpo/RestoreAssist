@@ -176,7 +176,7 @@ export async function POST(
       }
 
       // RA-8604: same format owner as the public signing route.
-      const signatureCheck = validateSignatureData(signatureData);
+      const signatureCheck = await validateSignatureData(signatureData);
       if (!signatureCheck.ok) {
         return apiError(request, {
           code: "VALIDATION",

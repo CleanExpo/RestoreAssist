@@ -187,7 +187,7 @@ export async function POST(
 
     // RA-8604: one owner decides what a stored signature may look like, so a
     // value the PDF maker cannot draw is refused here rather than stored.
-    const signatureCheck = validateSignatureData(signatureData);
+    const signatureCheck = await validateSignatureData(signatureData);
     if (!signatureCheck.ok) {
       return apiError(request, {
         code: "VALIDATION",
