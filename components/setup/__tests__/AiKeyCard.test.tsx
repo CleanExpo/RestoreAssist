@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { AiKeyCard } from '../AiKeyCard';
+import { TRIAL_AI_KEY_BODY } from '@/lib/signup-pricing-honesty';
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -29,24 +30,21 @@ function mockFetchSuccess() {
 }
 
 describe('AiKeyCard', () => {
-  it('says the key is optional for Basic trial reports', () => {
+  it('says AI reports need an own key and Basic reports need none', () => {
     render(<AiKeyCard />);
-    expect(screen.getByText(/work without a key/i)).toBeInTheDocument();
-    expect(screen.getByText(/optional upgrade/i)).toBeInTheDocument();
+    expect(screen.getByText(/Basic reports use no AI and need no key/i)).toBeInTheDocument();
+    expect(screen.getByText(/AI reports need your own AI key/i)).toBeInTheDocument();
+    expect(screen.queryByText(/optional upgrade/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/enough to operate/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/required to operate/i)).not.toBeInTheDocument();
   });
 
-  it('RA-7569: shows the platform-key fail hint instead of asking to add a key', () => {
-    render(
-      <AiKeyCard hint="The platform AI key that should power them is not configured. You can continue setup." />,
-    );
-    expect(screen.getByText(/platform AI key/i)).toBeInTheDocument();
-    expect(screen.getByText(/continue setup/i)).toBeInTheDocument();
+  it('RA-8908: shows the funded-trial hint under the optional title', () => {
+    render(<AiKeyCard hint={TRIAL_AI_KEY_BODY} />);
+    expect(screen.getByText(TRIAL_AI_KEY_BODY)).toBeInTheDocument();
     expect(screen.getByText(/your own AI key \(optional\)/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Add your AI key/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Need a key/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/optional upgrade/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/platform AI key/i)).not.toBeInTheDocument();
   });
 
   it('renders a masked key input', () => {

@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { buildAiProviderOnboardingStep } from "@/lib/onboarding/ai-provider-step";
 
 // RA-7427: "Skip setup for now" activates the organisation without the
 // red-check gate, re-mints the JWT (the setup gate reads setupCompletedAt off
@@ -32,14 +33,11 @@ const initial = { id: "o1", hydrationJobs: [] } as never;
 const ORIGINAL_LOCATION = window.location;
 let assign: ReturnType<typeof vi.fn>;
 
-/** Default: funded trial, platform key missing — Next must stay enabled (RA-7569). */
-const PLATFORM_KEY_MISSING_STEP = {
-  completed: false,
-  required: false,
-  title: "Trial report generation is not ready",
-  description:
-    "Basic reports on the trial should work without your own key. The platform AI key that should power them is not configured.",
-};
+/** Default: funded trial with no key of its own. Next must stay enabled (RA-7569, RA-8908). */
+const FUNDED_TRIAL_NO_KEY_STEP = buildAiProviderOnboardingStep({
+  hasByokKey: false,
+  fundedTrial: true,
+});
 
 const PAID_BYOK_REQUIRED_STEP = {
   completed: false,
@@ -49,7 +47,7 @@ const PAID_BYOK_REQUIRED_STEP = {
 
 function stubFetch(
   activate: () => Promise<unknown> | unknown,
-  aiProvider: Record<string, unknown> = PLATFORM_KEY_MISSING_STEP,
+  aiProvider: object = FUNDED_TRIAL_NO_KEY_STEP,
 ) {
   const calls: { url: string; init?: RequestInit }[] = [];
   vi.stubGlobal(
@@ -76,7 +74,7 @@ afterEach(() => {
 });
 
 describe("SetupShell — Skip setup for now (RA-7427)", () => {
-  it("RA-7569: funded trial with no platform key keeps Next enabled; Skip is available, not the only path", async () => {
+  it("RA-7569: funded trial with no key of its own keeps Next enabled; Skip is available, not the only path", async () => {
     const order: string[] = [];
     const calls = stubFetch(() => {
       order.push("activate");
@@ -89,7 +87,7 @@ describe("SetupShell — Skip setup for now (RA-7427)", () => {
     await screen.findByText(/Step 1 of 8/);
     fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
     expect(
-      await screen.findByText(/Step 2 of 8: Trial report generation is not ready/),
+      await screen.findByText(/Step 2 of 8: Add your own AI key for AI reports/),
     ).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /^next$/i })).not.toBeDisabled();

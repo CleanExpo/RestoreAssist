@@ -8,8 +8,9 @@ import type { OnboardingApiStep } from "@/lib/onboarding/steps";
 import type { ProviderConnectionStatus } from "@/lib/workspace/provider-connections";
 import {
   PAID_AI_KEY_REQUIRED_BODY,
-  PLATFORM_KEY_MISSING_BODY,
-  PLATFORM_KEY_MISSING_TITLE,
+  REJECTED_AI_KEY_BODY,
+  TRIAL_AI_KEY_BODY,
+  TRIAL_AI_KEY_TITLE,
 } from "@/lib/signup-pricing-honesty";
 
 export const AI_PROVIDER_ROUTE = "/dashboard/settings/ai-providers";
@@ -53,13 +54,13 @@ export function parseAiProviderQueryParam(
 
 export function buildAiProviderOnboardingStep(input: {
   hasByokKey: boolean;
-  canUsePlatformTrial: boolean;
-  /** In-date TRIAL with credits — platform should supply even if env key is missing. */
+  /** In-date TRIAL with credits: setup may finish without a key. */
   fundedTrial?: boolean;
-  platformProviderStatus?: ProviderConnectionStatus;
+  /** Status of a funded trial's own Anthropic connection, when configured. */
+  anthropicStatus?: ProviderConnectionStatus;
   rejectedKey?: { provider: string; rejectedAt: Date } | null;
 }): OnboardingApiStep {
-  const { hasByokKey, canUsePlatformTrial, fundedTrial, rejectedKey, platformProviderStatus } = input;
+  const { hasByokKey, fundedTrial, rejectedKey, anthropicStatus } = input;
 
   if (hasByokKey) {
     return {
@@ -72,42 +73,18 @@ export function buildAiProviderOnboardingStep(input: {
     };
   }
 
-  if (fundedTrial && platformProviderStatus) {
-    const description = platformProviderStatus === "DISABLED"
-      ? "Your Anthropic connection is disabled. Review it before generating reports. Your trial eligibility has not changed."
-      : platformProviderStatus === "FAILED"
-        ? "Your Anthropic connection failed validation. Review it before generating reports. Your trial eligibility has not changed."
-        : "An Anthropic connection is configured. Review that connection before generating reports; platform trial credentials are not used as a fallback.";
+  if (fundedTrial && anthropicStatus) {
+    const description = anthropicStatus === "DISABLED"
+      ? "Your Anthropic connection is disabled. Review it before generating AI reports."
+      : anthropicStatus === "FAILED"
+        ? "Your Anthropic connection failed validation. Review it before generating AI reports."
+        : "An Anthropic connection is configured. Review it before generating AI reports.";
     return {
       completed: false,
       required: false,
       title: "Review your Anthropic connection",
       description,
       route: aiProviderSettingsHref("ANTHROPIC"),
-    };
-  }
-
-  // RA-6801: funded trial — BYOK is an optional upgrade, not a hard gate.
-  if (canUsePlatformTrial) {
-    return {
-      completed: true,
-      required: false,
-      title: "Trial credits ready — add your own key anytime",
-      description:
-        "Platform trial credits power report generation. Add your own Anthropic or OpenAI key anytime as an optional upgrade — you pay the provider directly.",
-      route: AI_PROVIDER_ROUTE,
-    };
-  }
-
-  // RA-7569: the owner is on a funded trial, so the platform should supply
-  // the key. A missing env key is a platform fail — never "add your key".
-  if (fundedTrial) {
-    return {
-      completed: false,
-      required: false,
-      title: PLATFORM_KEY_MISSING_TITLE,
-      description: PLATFORM_KEY_MISSING_BODY,
-      route: AI_PROVIDER_ROUTE,
     };
   }
 
@@ -118,15 +95,26 @@ export function buildAiProviderOnboardingStep(input: {
     const rejectedOn = formatDate(rejectedKey.rejectedAt, "AU");
     return {
       completed: false,
-      required: true,
+      required: !fundedTrial,
       title: `Your ${label} key was rejected on ${rejectedOn}`,
-      description:
-        "The stored key failed validation. Replace it to generate reports.",
+      description: REJECTED_AI_KEY_BODY,
       route: aiProviderSettingsHref(rejectedKey.provider),
       rejectedKey: {
         provider: rejectedKey.provider,
         rejectedAt: rejectedKey.rejectedAt.toISOString(),
       },
+    };
+  }
+
+  // RA-8908: a trial makes AI reports on its own key only. Say so without
+  // holding up setup: Basic reports need no key.
+  if (fundedTrial) {
+    return {
+      completed: false,
+      required: false,
+      title: TRIAL_AI_KEY_TITLE,
+      description: TRIAL_AI_KEY_BODY,
+      route: AI_PROVIDER_ROUTE,
     };
   }
 

@@ -16,6 +16,7 @@ import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
 } from "@/lib/ai/resolve-workspace-ai-key";
+import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 import { aiDraftResetOnGenerate } from "@/lib/reports/ai-ownership";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
@@ -191,7 +192,7 @@ export async function POST(request: NextRequest) {
         if (error instanceof NoWorkspaceKeyError) {
           return apiError(request, {
             code: "PAYMENT_REQUIRED",
-            message: error.message,
+            message: REPORT_AI_KEY_REQUIRED_BODY,
             status: 402,
           });
         }

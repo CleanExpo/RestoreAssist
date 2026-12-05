@@ -125,10 +125,13 @@ describe("canonical AI credentials precede legacy integrations", () => {
     expect(mocks.legacy).not.toHaveBeenCalled();
   });
 
-  it("retains legacy and platform fallback only when no configured canonical record exists", async () => {
+  it("retains the legacy fallback only when no configured canonical record exists, and never the platform key", async () => {
     expect(await getAnthropicApiKey("owner-a")).toBe("sk-ant-synthetic-legacy");
     mocks.legacy.mockResolvedValue([]);
-    expect(await getAnthropicApiKey("owner-a")).toBe("sk-ant-synthetic-platform");
+    // RA-8908: ANTHROPIC_API_KEY is set above and must not be handed out.
+    await expect(getAnthropicApiKey("owner-a")).rejects.toThrow(
+      /No Anthropic API key available/,
+    );
   });
 
   it("does not hide canonical lookup failures behind stale credentials", async () => {

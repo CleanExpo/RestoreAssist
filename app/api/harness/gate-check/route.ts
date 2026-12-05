@@ -5,7 +5,8 @@
  * Returns qualityScore, confidence, decision (AUTO_SHIP | FLAG | RETRY),
  * and per-dimension breakdown.
  *
- * Auth: requires active session with TRIAL/ACTIVE/LIFETIME subscription.
+ * Auth: platform support only (RA-8908: the check spends a platform AI key),
+ * plus the TRIAL/ACTIVE/LIFETIME subscription gate.
  *
  * Body:
  *   projectKey      string  — e.g. "scope-quality", "report-builder"
@@ -49,6 +50,13 @@ export async function POST(request: NextRequest) {
         status: 402,
       });
     }
+
+    // RA-8908: role ADMIN is every self-registered business owner, so only the
+    // platform support allow-list may spend here.
+    const operator = verifyPlatformSupportOperator(
+      await verifyAdminFromDb(session),
+    );
+    if (operator.response) return operator.response;
 
     let body: unknown;
     try {

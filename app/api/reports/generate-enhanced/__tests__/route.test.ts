@@ -73,10 +73,7 @@ import { POST } from "../route";
 import { NoWorkspaceKeyError } from "@/lib/ai/resolve-workspace-ai-key";
 import { PAID_BASE_PLAN_MESSAGE } from "@/lib/billing/paid-base-plan-copy";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
-import {
-  REPORT_GEN_PLATFORM_NOT_READY_BODY,
-  reportGenByokRequiredBody,
-} from "@/lib/signup-pricing-honesty";
+import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 
 function makeRequest(body: Record<string, unknown>) {
   return new NextRequest("http://localhost/api/reports/generate-enhanced", {
@@ -283,9 +280,9 @@ describe("POST /api/reports/generate-enhanced — RA-6982 charge-before-create",
     expect(reportCreate).not.toHaveBeenCalled();
   });
 
-  it("RA-7600: paid workspace 402 still says add-your-key", async () => {
+  it("RA-8908: no workspace key is a 402 that asks for the business's own key and says where", async () => {
     resolveWorkspaceAiKey.mockRejectedValueOnce(
-      new NoWorkspaceKeyError("ANTHROPIC", "BYOK_REQUIRED"),
+      new NoWorkspaceKeyError("ANTHROPIC"),
     );
 
     const res = await POST(
@@ -298,27 +295,8 @@ describe("POST /api/reports/generate-enhanced — RA-6982 charge-before-create",
 
     expect(res.status).toBe(402);
     expect(body.error.code).toBe("PAYMENT_REQUIRED");
-    expect(body.error.message).toBe(reportGenByokRequiredBody("ANTHROPIC"));
-    expect(generateEnhancedReport).not.toHaveBeenCalled();
-  });
-
-  it("RA-7600: funded-trial platform miss 402 does not say add-your-key", async () => {
-    resolveWorkspaceAiKey.mockRejectedValueOnce(
-      new NoWorkspaceKeyError("ANTHROPIC", "PLATFORM_NOT_READY"),
-    );
-
-    const res = await POST(
-      makeRequest({
-        reportId: "report-1",
-        technicianNotes: "Water damage to bedroom wall.",
-      }),
-    );
-    const body = await res.json();
-
-    expect(res.status).toBe(402);
-    expect(body.error.code).toBe("PAYMENT_REQUIRED");
-    expect(body.error.message).toBe(REPORT_GEN_PLATFORM_NOT_READY_BODY);
-    expect(body.error.message).not.toMatch(/add your/i);
+    expect(body.error.message).toBe(REPORT_AI_KEY_REQUIRED_BODY);
+    expect(body.error.message).toContain("Settings → AI Providers");
     expect(generateEnhancedReport).not.toHaveBeenCalled();
   });
 

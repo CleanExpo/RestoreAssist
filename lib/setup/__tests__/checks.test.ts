@@ -32,11 +32,6 @@ vi.mock("@/lib/generate-iicrc-report-pdf", async (importOriginal) => {
   };
 });
 
-vi.mock("@/lib/ai/model-router", () => ({
-  routeBasic: vi.fn(),
-}));
-import { routeBasic } from "@/lib/ai/model-router";
-
 describe.skipIf(!process.env.DATABASE_URL)("runAllChecks", () => {
   let testOrgId = "";
   let testUserId = "";
@@ -71,14 +66,12 @@ describe.skipIf(!process.env.DATABASE_URL)("runAllChecks", () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
-    // Default: AI generation returns success
-    (routeBasic as any).mockResolvedValue({ text: "ok", confidence: 1 });
   });
 
-  it("returns one result per registered check (10 total)", async () => {
+  it("returns one result per registered check (9 total)", async () => {
     const results = await runAllChecks(testOrgId);
     expect(results).toHaveLength(CHECKS.length);
-    expect(results).toHaveLength(10);
+    expect(results).toHaveLength(9);
     for (const r of results) {
       expect(["green", "yellow", "red"]).toContain(r.status);
       expect(typeof r.capability).toBe("string");
@@ -131,14 +124,6 @@ describe.skipIf(!process.env.DATABASE_URL)("runAllChecks", () => {
     });
   });
 
-  // Prelaunch audit J-02: a platform AI outage must not block a tenant's setup.
-  it("returns yellow for ai_generation when routeBasic throws", async () => {
-    (routeBasic as any).mockRejectedValueOnce(new Error("gemma down"));
-    const results = await runAllChecks(testOrgId);
-    const ai = results.find((r) => r.capability === "ai_generation");
-    expect(ai?.status).toBe("yellow");
-  });
-
   it("returns yellow for cloud_storage by default (stub — not connected)", async () => {
     const results = await runAllChecks(testOrgId);
     const cs = results.find((r) => r.capability === "cloud_storage");
@@ -147,7 +132,7 @@ describe.skipIf(!process.env.DATABASE_URL)("runAllChecks", () => {
 
   it("does not throw when org does not exist (returns red for org-dependent checks)", async () => {
     const results = await runAllChecks("non-existent-org-id");
-    expect(results).toHaveLength(10);
+    expect(results).toHaveLength(9);
     const bp = results.find((r) => r.capability === "business_profile");
     expect(bp?.status).toBe("red");
   });
@@ -177,7 +162,7 @@ describe.skipIf(!process.env.DATABASE_URL)("runAllChecks", () => {
 
 describe("welcomeEmailCheck (Mailtrap presence)", () => {
   const ORIGINAL_ENV = { ...process.env };
-  const welcomeEmailCheck = CHECKS[9];
+  const welcomeEmailCheck = CHECKS[8];
 
   beforeEach(() => {
     process.env = { ...ORIGINAL_ENV };

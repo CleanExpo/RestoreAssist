@@ -1,9 +1,8 @@
 /**
  * RA-8001 slice 1d-i — POST /api/inspections/[id]/field-assist.
  *
- * [AC2] field-assist keeps the funded-trial platform key ("platform-allowed",
- * until 1d-ii). [AC5] a key miss maps by reason: PLATFORM_NOT_READY is an
- * ops fault (503), BYOK_REQUIRED means add a key (402).
+ * RA-8908: field assist runs on the workspace's own key only. A platform-source
+ * key makes no provider request, and any key miss means add a key (402).
  *
  * The real callAI runs; the key resolver (real error classes), the SDK
  * constructor and the transport are stubbed and count provider requests.
@@ -16,7 +15,6 @@ const getServerSession = vi.hoisted(() => vi.fn());
 const resolveWorkspaceAiKey = vi.hoisted(() => vi.fn());
 const anthropicCtor = vi.hoisted(() => vi.fn());
 const tryClaudeModels = vi.hoisted(() => vi.fn());
-const reportError = vi.hoisted(() => vi.fn());
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -69,16 +67,6 @@ vi.mock("@/lib/anthropic-models", () => ({
   tryClaudeModels: (...args: unknown[]) => tryClaudeModels(...args),
   getClaudeModels: () => [{ name: "claude-test", maxTokens: 1200 }],
 }));
-vi.mock("@/lib/observability", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/observability")>();
-  return {
-    ...actual,
-    reportError: (...args: Parameters<typeof actual.reportError>) => {
-      reportError(...args);
-    },
-  };
-});
-
 import { NextRequest } from "next/server";
 import { POST } from "../route";
 import { NoWorkspaceKeyError } from "@/lib/ai/resolve-workspace-ai-key";
@@ -103,7 +91,6 @@ beforeEach(() => {
   resolveWorkspaceAiKey.mockReset();
   anthropicCtor.mockReset();
   tryClaudeModels.mockReset();
-  reportError.mockReset();
   tryClaudeModels.mockResolvedValue({
     content: [{ type: "text", text: "Take a baseline moisture reading." }],
     usage: { input_tokens: 5, output_tokens: 3 },
@@ -112,12 +99,37 @@ beforeEach(() => {
   vi.stubEnv("ANTHROPIC_API_KEY", PLATFORM_KEY);
 });
 
-describe("RA-8001 [AC2] field-assist keeps the platform key", () => {
-  it("[AC2] a platform-source key under platform-allowed makes 1 request and returns 200 with the body unchanged", async () => {
+describe("RA-8908 field-assist runs on the workspace's own key only", () => {
+  const refused = async () => {
+    const { status, body } = await ask();
+    expect(status).toBe(402);
+    expect(body.error.code).toBe("PAYMENT_REQUIRED");
+    expect(body.error.message).toMatch(/Anthropic API key/);
+    expect(anthropicCtor).not.toHaveBeenCalled();
+    expect(tryClaudeModels).not.toHaveBeenCalled();
+  };
+
+  it("refuses a platform-source key before any client exists", async () => {
     resolveWorkspaceAiKey.mockResolvedValue({
       workspaceId: "platform-trial",
       apiKey: PLATFORM_KEY,
       source: "platform",
+    });
+    await refused();
+  });
+
+  it("refuses a workspace with no key of its own", async () => {
+    resolveWorkspaceAiKey.mockRejectedValue(
+      new NoWorkspaceKeyError("ANTHROPIC"),
+    );
+    await refused();
+  });
+
+  it("makes one request on the workspace's own key and returns the same body", async () => {
+    resolveWorkspaceAiKey.mockResolvedValue({
+      workspaceId: "ws_1",
+      apiKey: "sk-ant-own-fixture-not-a-real-key",
+      source: "byok",
     });
     const { status, body } = await ask();
     expect(status).toBe(200);
@@ -130,34 +142,5 @@ describe("RA-8001 [AC2] field-assist keeps the platform key", () => {
     expect(body.data.reply).toBe("Take a baseline moisture reading.");
     expect(body.data.provider).toBe("anthropic");
     expect(body.data.model).toBe("claude-test");
-  });
-});
-
-describe("RA-8001 [AC5] field-assist key-miss mapping", () => {
-  it("[AC5] PLATFORM_NOT_READY is 503 GOVERNOR_UNAVAILABLE, reported with reason, userId and inspectionId", async () => {
-    resolveWorkspaceAiKey.mockRejectedValue(
-      new NoWorkspaceKeyError("ANTHROPIC", "PLATFORM_NOT_READY"),
-    );
-    const { status, body } = await ask();
-    expect(status).toBe(503);
-    expect(body.error.code).toBe("GOVERNOR_UNAVAILABLE");
-    expect(reportError).toHaveBeenCalledTimes(1);
-    expect(reportError.mock.calls[0][1]).toMatchObject({
-      userId: "user_1",
-      reason: "PLATFORM_NOT_READY",
-      inspectionId: "insp_1",
-    });
-    expect(tryClaudeModels).not.toHaveBeenCalled();
-  });
-
-  it("[AC5] BYOK_REQUIRED is 402 PAYMENT_REQUIRED (was 412)", async () => {
-    resolveWorkspaceAiKey.mockRejectedValue(
-      new NoWorkspaceKeyError("ANTHROPIC", "BYOK_REQUIRED"),
-    );
-    const { status, body } = await ask();
-    expect(status).toBe(402);
-    expect(body.error.code).toBe("PAYMENT_REQUIRED");
-    expect(body.error.message).toMatch(/Anthropic API key/);
-    expect(tryClaudeModels).not.toHaveBeenCalled();
   });
 });

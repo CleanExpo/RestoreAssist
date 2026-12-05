@@ -1,19 +1,11 @@
 /**
- * RA-6921 (P0) — single required entry point for report-generation key
- * resolution.
+ * RA-6921 (P0) — the single entry point for a workspace's own AI key.
  *
- * Paid workspaces must use their own encrypted ProviderConnection key.
- * RA-6801 / D-022 is the one explicit exception: an in-date TRIAL with
- * remaining credits may use the platform Anthropic key, via
- * `tryPlatformTrialApiKey` — never a raw `process.env.*_API_KEY` read in
- * a route, and never for ACTIVE / expired / zero-credit accounts.
+ * RA-8908: this returns the business's own encrypted ProviderConnection key and
+ * nothing else, trials included. It never returns a platform key.
  *
  * Route handlers must call `resolveWorkspaceAiKey` and catch
  * `NoWorkspaceKeyError` to return a 402 PAYMENT_REQUIRED.
- *
- * RA-7600: the 402 copy must distinguish a platform-key miss (ops fail;
- * the funded trial should have been covered) from a BYOK-required miss
- * (paid / expired / zero-credit). Same fail-closed throw; different message.
  */
 
 import {
@@ -22,14 +14,7 @@ import {
   getProviderCredentials,
   type AiProvider,
 } from "@/lib/workspace/provider-connections";
-import {
-  describePlatformTrialCoverage,
-  tryPlatformTrialApiKey,
-} from "@/lib/ai/platform-trial-credential";
-import {
-  REPORT_GEN_PLATFORM_NOT_READY_BODY,
-  reportGenByokRequiredBody,
-} from "@/lib/signup-pricing-honesty";
+import { reportGenByokRequiredBody } from "@/lib/signup-pricing-honesty";
 import { getOrganizationOwner } from "@/lib/organization-credits";
 import { listConfiguredAiConnections } from "@/lib/services/integrations/ai-connections";
 import { providerForKey, type AIProvider } from "@/lib/ai-provider";
@@ -43,9 +28,10 @@ const KEY_PROVIDER_TO_CONNECTION: Record<AIProvider, AiProvider> = {
 };
 
 /**
- * RA-8001: which key the caller got. "platform" is the D-022 funded-trial
- * key; callers that must never spend it check `source !== "byok"`, so a
- * result without a source fails closed. Never persisted.
+ * RA-8001: which key the caller got. This resolver only ever answers "byok"
+ * (RA-8908). Callers that must never spend a platform key still check
+ * `source !== "byok"`, so a result without a source fails closed. Never
+ * persisted.
  */
 export type WorkspaceAiKeySource = "byok" | "platform";
 
@@ -62,61 +48,17 @@ export interface ResolvedWorkspaceElevenLabsKey {
   voiceId?: string;
 }
 
-/** Why resolveWorkspaceAiKey failed — copy, not a second fallback. */
-export type NoWorkspaceKeyReason = "BYOK_REQUIRED" | "PLATFORM_NOT_READY";
-
 export class NoWorkspaceKeyError extends Error {
-  constructor(
-    public readonly provider: AiProvider,
-    public readonly reason: NoWorkspaceKeyReason = "BYOK_REQUIRED",
-  ) {
-    super(
-      reason === "PLATFORM_NOT_READY"
-        ? REPORT_GEN_PLATFORM_NOT_READY_BODY
-        : reportGenByokRequiredBody(provider),
-    );
+  constructor(public readonly provider: AiProvider) {
+    super(reportGenByokRequiredBody(provider));
     this.name = "NoWorkspaceKeyError";
   }
 }
 
 /**
- * Fail-closed credential miss. A funded trial whose platform key is absent
- * is an ops fail — never rewrite that as "add your own key" (RA-7600).
- */
-export async function noWorkspaceKeyErrorForUser(
-  userId: string,
-  provider: AiProvider,
-): Promise<NoWorkspaceKeyError> {
-  const coverage = await describePlatformTrialCoverage(userId);
-  if (coverage.fundedTrial && !coverage.platformKeyPresent) {
-    return new NoWorkspaceKeyError(provider, "PLATFORM_NOT_READY");
-  }
-  return new NoWorkspaceKeyError(provider, "BYOK_REQUIRED");
-}
-
-/**
- * RA-7601 — client copy when report-gen cannot obtain a working key for a
- * reason other than `NoWorkspaceKeyError` (decrypt / store failure). Uses
- * the same two SSOT bodies as the 402 path. A funded trial is the D-022
- * audience: the platform should cover, so never rewrite as "add a key"
- * even if we never reached `tryPlatformTrialApiKey`.
- */
-export async function reportGenUnexpectedKeyFailureCopy(
-  userId: string,
-  provider: AiProvider,
-): Promise<string> {
-  const coverage = await describePlatformTrialCoverage(userId);
-  if (coverage.fundedTrial) {
-    return REPORT_GEN_PLATFORM_NOT_READY_BODY;
-  }
-  return reportGenByokRequiredBody(provider);
-}
-
-/**
  * Resolve the calling user's workspace-owned BYOK key for the given provider.
- * Funded trials without a configured provider may receive the platform key.
- * Configured disabled/failed/unreadable keys remain authoritative and never
- * fall back. Callers must not add a second fallback.
+ * Throws NoWorkspaceKeyError when there is none, or the configured one is
+ * disabled, failed or unreadable. Callers must not add a fallback.
  */
 export async function resolveWorkspaceAiKey(
   userId: string,
@@ -139,17 +81,7 @@ export async function resolveWorkspaceAiKey(
     return { workspaceId: canonical.workspaceId, apiKey, source: "byok" };
   }
 
-  // Untouched empty DISABLED placeholders are absent from this metadata list.
-  const trialKey = await tryPlatformTrialApiKey(ownerId, provider);
-  if (trialKey) {
-    return {
-      workspaceId: canonical.workspaceId ?? "platform-trial",
-      apiKey: trialKey,
-      source: "platform",
-    };
-  }
-
-  throw await noWorkspaceKeyErrorForUser(ownerId, provider);
+  throw new NoWorkspaceKeyError(provider);
 }
 
 /**

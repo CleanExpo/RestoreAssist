@@ -169,6 +169,7 @@ describe("GET /api/cron/ingest-standards (health probe)", () => {
   });
 
   it("with ?q=, probes both retrieval tiers the report generator uses", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "sk-fake-platform-placeholder");
     queryRawMock.mockResolvedValue([
       { kind: "standard", provenance: "AUTHORITATIVE_STANDARD", chunks: 9438 },
     ]);
@@ -186,7 +187,11 @@ describe("GET /api/cron/ingest-standards (health probe)", () => {
     const json = await res.json();
 
     // The report's citation tier: authoritative only, carries edition + section.
-    expect(retrieveForCitationMock).toHaveBeenCalledWith("category 3 water", { k: 3 });
+    // RA-8908: this scheduled probe is our own work, on the platform key.
+    expect(retrieveForCitationMock).toHaveBeenCalledWith("category 3 water", {
+      apiKey: "sk-fake-platform-placeholder",
+      k: 3,
+    });
     expect(json.probe.query).toBe("category 3 water");
     expect(json.probe.citation[0]).toMatchObject({
       standard: "S500",
@@ -198,5 +203,17 @@ describe("GET /api/cron/ingest-standards (health probe)", () => {
     expect(json.probe.reasoning[0].provenance).toBe("KNOWLEDGE");
     // Snippets are truncated, never full verbatim text.
     expect(json.probe.citation[0].snippet.length).toBeLessThanOrEqual(120);
+  });
+
+  it("with ?q= and no search key, says so instead of showing no results", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "");
+    queryRawMock.mockResolvedValue([]);
+    const res = await GET(
+      buildGetRequest("Bearer test-ingest-token", "?q=category+3+water"),
+    );
+    expect(res.status).toBe(503);
+    expect(retrieveForCitationMock).not.toHaveBeenCalled();
+    expect(retrieveForReasoningMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
   });
 });

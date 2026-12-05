@@ -14,14 +14,12 @@ import {
   classifyMargotAction,
   requiresHumanConfirmation,
 } from "@/lib/margot/action-classifier";
-import { callAI } from "@/lib/agents/ai-bridge";
-import { NoWorkspaceKeyError } from "@/lib/ai/resolve-workspace-ai-key";
+import { callAI, PlatformKeyRefusedError } from "@/lib/agents/ai-bridge";
 import { sanitizeString } from "@/lib/sanitize";
 
 /**
- * POST — P4-2 claim-aware field assist. Runs on the workspace's own key, or,
- * for a funded trial (D-022), on the platform key: callAI "platform-allowed"
- * (RA-8001). That spend is uncapped until RA-8001 slice 1d-ii.
+ * POST — P4-2 claim-aware field assist. Runs on the workspace's own key only
+ * (RA-8908).
  * Body: { message?: string }
  */
 export async function POST(
@@ -130,7 +128,7 @@ ${contextBlock}`;
         agentSlug: "client-communication",
         systemPrompt,
         userPrompt: message,
-        keyPolicy: "platform-allowed",
+        keyPolicy: "byok-only",
         overrides: { maxTokens: 1200, temperature: 0.2 },
       });
 
@@ -152,23 +150,7 @@ ${contextBlock}`;
         },
       });
     } catch (err) {
-      if (err instanceof NoWorkspaceKeyError) {
-        // RA-7600 / RA-8001: a funded trial whose platform key is missing is
-        // an ops fault, never "add your key".
-        if (err.reason === "PLATFORM_NOT_READY") {
-          return apiError(request, {
-            code: "GOVERNOR_UNAVAILABLE",
-            message: err.message,
-            status: 503,
-            err,
-            stage: "field-assist-post",
-            context: {
-              userId: session.user.id,
-              reason: err.reason,
-              inspectionId: id,
-            },
-          });
-        }
+      if (err instanceof PlatformKeyRefusedError) {
         return apiError(request, {
           code: "PAYMENT_REQUIRED",
           message:

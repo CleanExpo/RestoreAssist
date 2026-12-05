@@ -159,13 +159,10 @@ describe.skipIf(!HAS_DB)("RA-8001 [AC1] the agent path refuses the platform key"
     await expectRefused(taskId);
   });
 
-  it("[AC1] a missing platform key gives the same code and message as BYOK_REQUIRED", async () => {
-    resolveWorkspaceAiKey.mockRejectedValue(new NoWorkspaceKeyError("ANTHROPIC", "PLATFORM_NOT_READY"));
-    const notReady = await expectRefused((await runReportAnalysis()).taskId);
-    resolveWorkspaceAiKey.mockRejectedValue(new NoWorkspaceKeyError("ANTHROPIC", "BYOK_REQUIRED"));
-    const byokRequired = await expectRefused((await runReportAnalysis()).taskId);
-    expect(notReady.errorMessage).toBe(byokRequired.errorMessage);
-    expect(notReady.errorMessage).toBe(new PlatformKeyRefusedError().message);
+  it("[AC1] a workspace with no key of its own is refused with the platform-key message", async () => {
+    resolveWorkspaceAiKey.mockRejectedValue(new NoWorkspaceKeyError("ANTHROPIC"));
+    const refused = await expectRefused((await runReportAnalysis()).taskId);
+    expect(refused.errorMessage).toBe(new PlatformKeyRefusedError().message);
   });
 
   it("[AC1] refuse, resume, execute on the platform key again: 0 requests, refused again", async () => {
@@ -207,7 +204,7 @@ describe.skipIf(!HAS_DB)("RA-8001 [AC1] the agent path refuses the platform key"
       retryable: false,
     });
     // A plain NoWorkspaceKeyError is classified explicitly, never by message.
-    expect(classifyError(new NoWorkspaceKeyError("ANTHROPIC", "PLATFORM_NOT_READY"))).toMatchObject({
+    expect(classifyError(new NoWorkspaceKeyError("ANTHROPIC"))).toMatchObject({
       code: "AUTH_ERROR",
       retryable: false,
     });

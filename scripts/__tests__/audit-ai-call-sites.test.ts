@@ -1118,13 +1118,14 @@ describe("RA-8001 [AC8] the key resolver is a platform surface, not BYOK evidenc
     expect(finding?.platformKeyFallback).toBe(true);
   });
 
-  it("[AC8] every platformAllowedSurfaces entry carries a reason, and field-assist is listed by name", () => {
+  it("[AC8] every platformAllowedSurfaces entry carries a reason, and none says a customer route spends the platform key", () => {
     const raw = JSON.parse(
       readFileSync(join(__dirname, "..", "ai-platform-key-fallback-baseline.json"), "utf8"),
     ) as { platformAllowedSurfaces?: Record<string, string> };
     const register = raw.platformAllowedSurfaces ?? {};
-    expect(register["app/api/inspections/[id]/field-assist/route.ts"]).toMatch(
-      /funded-trial platform key, capped in 1d-ii/,
+    expect(register["app/api/inspections/[id]/field-assist/route.ts"]).toBeUndefined();
+    expect(Object.values(register).join("\n")).not.toMatch(
+      /funded-trial platform key|may spend the platform key/,
     );
     for (const [file, reason] of Object.entries(register)) {
       expect(reason.trim().length, file).toBeGreaterThan(0);

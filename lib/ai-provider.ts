@@ -250,7 +250,7 @@ export function selectAnthropicApiKey(
   }
 
   throw new Error(
-    "No Anthropic API key available. Set ANTHROPIC_API_KEY in the environment, or add your Anthropic key in Settings → Integrations.",
+    "No Anthropic API key available. Add your Anthropic key in Settings → Integrations.",
   );
 }
 
@@ -287,11 +287,9 @@ export async function getAnthropicApiKey(userId: string): Promise<string> {
       i.name.toLowerCase().includes("anthropic"),
   );
 
-  // BYOK integration key first, then the platform ANTHROPIC_API_KEY env var.
-  return selectAnthropicApiKey(
-    integration?.apiKey,
-    process.env.ANTHROPIC_API_KEY,
-  );
+  // RA-8908: the business's own integration key or nothing. There is no
+  // platform environment fallback.
+  return selectAnthropicApiKey(integration?.apiKey, null);
 }
 
 /**

@@ -311,7 +311,8 @@ export async function POST(
       });
       return apiError(request, {
         code: "PAYMENT_REQUIRED",
-        message: "AI service unavailable",
+        // RA-8908: say what is missing and where to add it.
+        message: err.message,
         status: 402,
       });
     }
