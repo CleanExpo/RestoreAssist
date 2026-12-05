@@ -148,7 +148,7 @@ describe("RA-8680: the server finds the job's invoice (nothing comes from the br
       where: {
         reportId: "rep_1",
         source: "inspection:ins_1",
-        userId: "tech-b",
+        userId: { in: ["tech-b", "owner-b"] },
       },
       orderBy: { invoiceDate: "desc" },
       select: { totalIncGST: true, gstAmount: true, currency: true },
@@ -314,7 +314,7 @@ describe("RA-8680: the fixed template names a standard only for a water job", ()
   });
 });
 
-describe("RA-8680: only the job owner's invoice counts", () => {
+describe("RA-8680: only the job's own invoice accounts count", () => {
   type Row = {
     reportId: string;
     source: string;
@@ -334,10 +334,15 @@ describe("RA-8680: only the job owner's invoice counts", () => {
   /** A read that honours the filter it is given, newest first. */
   function invoices(...rowsIn: Row[]) {
     fn(prisma.invoice.findFirst).mockImplementation(
-      async ({ where }: { where: Partial<Row> }) =>
+      async ({ where }: { where: Record<string, unknown> }) =>
         rowsIn
           .filter((r) =>
-            Object.entries(where).every(([k, v]) => r[k as keyof Row] === v),
+            Object.entries(where).every(([k, v]) => {
+              const held = r[k as keyof Row];
+              return typeof v === "object" && v !== null
+                ? (v as { in: unknown[] }).in.includes(held)
+                : held === v;
+            }),
           )
           .sort((a, b) => b.invoiceDate - a.invoiceDate)[0] ?? null,
     );
@@ -357,6 +362,16 @@ describe("RA-8680: only the job owner's invoice counts", () => {
     expect(text).toContain(OWN_TOTAL);
     expect(text).not.toContain(FOREIGN_DIGITS);
     expect(promptSent()).not.toContain(FOREIGN_DIGITS);
+  });
+
+  it("RA-8066: the business owner's tagged invoice on a technician's job is the job's invoice", async () => {
+    invoices({
+      ...tagged,
+      userId: "owner-b",
+      invoiceDate: 1,
+      totalIncGST: 731937,
+    });
+    expect(await textOf("owner-b")).toContain(OWN_TOTAL);
   });
 
   it("with only another account's tagged invoice, the draft has no total", async () => {

@@ -17,6 +17,12 @@ import { mirrorClaimProgressLifecycleState } from "@/lib/claim-progress/mirror-l
 import { resolveCanonicalClientForInspection } from "@/lib/canonical/resolve-job-client";
 import { loadActorProgressRole } from "@/lib/progress/actor-role";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  invoiceableJobStillHeld,
+  resolveInvoiceableJob,
+  type InvoiceableJob,
+} from "@/lib/auth/assert-tenancy";
+import { jobInvoiceOwnerIds } from "@/lib/lifecycle/inspection-invoice";
 
 const toCents = (amount: number | null) => dollarsToCents(amount ?? 0);
 
@@ -96,6 +102,7 @@ const ISSUE_INVOICE_CONTEXT = {
 } as const;
 
 class BillingTransitionConflict extends Error {}
+class InvoiceReachLost extends Error {}
 
 const existingInvoiceSelect = {
   id: true,
@@ -133,15 +140,23 @@ async function advanceInspectionToBilling(
   tx: Prisma.TransactionClient,
   args: {
     inspectionId: string;
+    /** The caller, recorded as the actor. */
     userId: string;
+    job: InvoiceableJob;
     actorName: string;
     actorRole: string;
   },
 ): Promise<"transitioned" | "already-in-billing"> {
+  // Every write path of this route passes through here inside its transaction,
+  // so a role or business change since the access decision rolls it all back.
+  if (!(await invoiceableJobStillHeld(tx, args.job))) {
+    throw new InvoiceReachLost();
+  }
+
   const cas = await tx.inspection.updateMany({
     where: {
       id: args.inspectionId,
-      userId: args.userId,
+      userId: args.job.jobOwnerId,
       status: InspectionStatus.SUBMITTED,
       signedAt: { not: null },
     },
@@ -150,7 +165,7 @@ async function advanceInspectionToBilling(
 
   if (cas.count === 0) {
     const current = await tx.inspection.findFirst({
-      where: { id: args.inspectionId, userId: args.userId },
+      where: { id: args.inspectionId, userId: args.job.jobOwnerId },
       select: { status: true, signedAt: true },
     });
     if (current?.status === InspectionStatus.IN_BILLING && current.signedAt) {
@@ -211,9 +226,23 @@ export async function GET(
 
     const { id } = await params;
 
-    // Verify ownership
+    // RA-8066: the caller's own job, or a job of the business they run.
+    const access = await resolveInvoiceableJob(session, id);
+    if (!access.ok) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Inspection not found",
+        status: 404,
+      });
+    }
+    const { jobOwnerId } = access.data;
+    const invoiceOwnerIds = await jobInvoiceOwnerIds({
+      userId: jobOwnerId,
+      createdAt: access.data.createdAt,
+    });
+
     const inspection = await prisma.inspection.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, userId: jobOwnerId },
       select: { id: true, inspectionNumber: true },
     });
 
@@ -228,14 +257,22 @@ export async function GET(
     // Prefer durable source key `inspection:{id}`; fall back to legacy notes match
     const invoice = await prisma.invoice.findFirst({
       where: {
-        userId: session.user.id,
+        // The job's own tag, under either of the job's invoice accounts. The
+        // untagged legacy matches stay with the job owner's account.
         OR: [
-          { source: `inspection:${inspection.id}` },
           {
+            userId: { in: invoiceOwnerIds },
+            source: `inspection:${inspection.id}`,
+          },
+          {
+            userId: jobOwnerId,
             source: "inspection",
             notes: { contains: inspection.inspectionNumber },
           },
-          { notes: { contains: inspection.inspectionNumber } },
+          {
+            userId: jobOwnerId,
+            notes: { contains: inspection.inspectionNumber },
+          },
         ],
       },
       include: {
@@ -304,10 +341,28 @@ export async function POST(
   // without idempotency would create two invoices for the same job.
   return withIdempotency(request, userId, async () => {
     try {
+      // RA-8066: the caller's own job, or a job of the business they run. The
+      // job, report, client and estimate stay under the job owner's account;
+      // a new invoice sits under `billingUserId`; the caller is the actor.
+      const access = await resolveInvoiceableJob(session, id);
+      if (!access.ok) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Inspection not found",
+          status: 404,
+        });
+      }
+      const job = access.data;
+      const { jobOwnerId, billingUserId } = job;
+      const invoiceOwnerIds = await jobInvoiceOwnerIds({
+        userId: jobOwnerId,
+        createdAt: job.createdAt,
+      });
+
       const gstTreatment = await resolveUserGstTreatment(userId);
       // Resolve the inspection, report and client in one tenant-scoped query.
       const inspection = await prisma.inspection.findFirst({
-        where: { id, userId },
+        where: { id, userId: jobOwnerId },
         select: {
           id: true,
           status: true,
@@ -348,7 +403,7 @@ export async function POST(
       if (
         !inspection.reportId ||
         !inspection.report ||
-        inspection.report.userId !== userId
+        inspection.report.userId !== jobOwnerId
       ) {
         return apiError(request, {
           code: "CONFLICT",
@@ -360,10 +415,10 @@ export async function POST(
       const report = inspection.report;
       const canonicalClient = await resolveCanonicalClientForInspection(
         prisma,
-        { inspectionId: id, ownerUserId: userId },
+        { inspectionId: id, ownerUserId: jobOwnerId },
       );
       const client = canonicalClient ?? report.client;
-      if (!client || client.userId !== userId) {
+      if (!client || client.userId !== jobOwnerId) {
         return apiError(request, {
           code: "CONFLICT",
           message:
@@ -416,6 +471,7 @@ export async function POST(
       const billingActor = {
         inspectionId: inspection.id,
         userId,
+        job,
         actorName: session.user.name ?? "User",
         actorRole,
       };
@@ -426,7 +482,7 @@ export async function POST(
       // fresh key for the same inspection.
       const existingInvoice = await prisma.invoice.findFirst({
         where: {
-          userId,
+          userId: { in: invoiceOwnerIds },
           reportId: report.id,
           estimateId: { not: null },
           source: `inspection:${inspection.id}`,
@@ -457,7 +513,7 @@ export async function POST(
       const estimate = await prisma.estimate.findFirst({
         where: {
           reportId: inspection.reportId,
-          userId,
+          userId: jobOwnerId,
           status: "APPROVED",
         },
         orderBy: { version: "desc" },
@@ -631,7 +687,7 @@ export async function POST(
           // concurrent callers cannot consume a second sequence number.
           const existingInvoice = await tx.invoice.findFirst({
             where: {
-              userId,
+              userId: { in: invoiceOwnerIds },
               reportId: report.id,
               estimateId: estimate.id,
               source: `inspection:${inspection.id}`,
@@ -655,7 +711,7 @@ export async function POST(
           // this compare-and-set in the invoice transaction means a failed
           // create leaves the approved estimate available for a safe retry.
           const locked = await tx.estimate.updateMany({
-            where: { id: estimate.id, userId, status: "APPROVED" },
+            where: { id: estimate.id, userId: jobOwnerId, status: "APPROVED" },
             data: { status: "LOCKED", updatedBy: userId },
           });
           if (locked.count === 0) {
@@ -663,7 +719,7 @@ export async function POST(
             // locked the estimate while this request was waiting.
             const racedInvoice = await tx.invoice.findFirst({
               where: {
-                userId,
+                userId: { in: invoiceOwnerIds },
                 reportId: report.id,
                 estimateId: estimate.id,
                 source: `inspection:${inspection.id}`,
@@ -691,10 +747,10 @@ export async function POST(
           );
 
           const sequence = await tx.invoiceSequence.upsert({
-            where: { userId_year: { userId: userId, year } },
+            where: { userId_year: { userId: billingUserId, year } },
             update: { lastNumber: { increment: 1 } },
             create: {
-              userId: userId,
+              userId: billingUserId,
               year,
               prefix: "RA",
               lastNumber: 1,
@@ -706,7 +762,7 @@ export async function POST(
             data: {
               invoiceNumber,
               status: "DRAFT",
-              userId,
+              userId: billingUserId,
               reportId: report.id,
               estimateId: estimate.id,
               clientId: client.id,
@@ -785,7 +841,7 @@ export async function POST(
           const prefix = "RA";
           const latestInvoice = await prisma.invoice.findFirst({
             where: {
-              userId: userId,
+              userId: billingUserId,
               invoiceNumber: { startsWith: `${prefix}-${year}-` },
             },
             select: { invoiceNumber: true },
@@ -799,10 +855,10 @@ export async function POST(
             : 0;
           const maxNum = Number.isNaN(latestNumber) ? 0 : latestNumber;
           await prisma.invoiceSequence.upsert({
-            where: { userId_year: { userId: userId, year } },
+            where: { userId_year: { userId: billingUserId, year } },
             update: { lastNumber: maxNum },
             create: {
-              userId: userId,
+              userId: billingUserId,
               year,
               prefix: "RA",
               lastNumber: maxNum,
@@ -836,6 +892,13 @@ export async function POST(
 
       return invoiceResponse(result.invoice, result.kind === "existing");
     } catch (error) {
+      if (error instanceof InvoiceReachLost) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Inspection not found",
+          status: 404,
+        });
+      }
       if (error instanceof BillingTransitionConflict) {
         return apiError(request, {
           code: "CONFLICT",

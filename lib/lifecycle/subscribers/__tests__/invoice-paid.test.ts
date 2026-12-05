@@ -22,6 +22,9 @@ vi.mock("@/lib/prisma", () => ({
     notification: {
       create: vi.fn(),
     },
+    user: {
+      findUnique: vi.fn(),
+    },
   },
 }));
 
@@ -69,6 +72,32 @@ describe("onInvoicePaid", () => {
     expect(auditArg.entityId).toBe("inv-1");
     expect(auditArg.inspectionId).toBe("insp-1");
   });
+
+  it.each([
+    ["a technician", "USER", "boss-1"],
+    ["a manager", "MANAGER", "creator-1"],
+  ])(
+    "RA-8066: paid invoice under the business owner, job created by %s",
+    async (_who, role, told) => {
+      mockInvoiceFindUnique.mockResolvedValue({
+        id: "inv-1",
+        userId: "boss-1",
+        invoiceNumber: "RA-2026-0001",
+        report: { inspection: { id: "insp-1", userId: "creator-1" } },
+      } as never);
+      vi.mocked(prisma.user.findUnique).mockResolvedValue({
+        role,
+        organizationId: "org-1",
+        organizationLeftAt: null,
+        organizationLeftId: null,
+        organization: { ownerId: "boss-1" },
+      } as never);
+
+      await onInvoicePaid("inv-1");
+
+      expect(mockNotificationCreate.mock.calls[0]![0].data.userId).toBe(told);
+    },
+  );
 
   it("is idempotent — second call with prior audit row writes nothing", async () => {
     mockInvoiceFindUnique.mockResolvedValue({

@@ -22,7 +22,11 @@
  */
 
 import { prisma } from "@/lib/prisma";
-import { getMembershipStart } from "@/lib/organization-credits";
+import {
+  getMembershipStart,
+  getResourceTenantOwner,
+  resourceBillsToCaller,
+} from "@/lib/organization-credits";
 import type { Prisma } from "@prisma/client";
 
 export type TenancyResult<T> =
@@ -707,6 +711,127 @@ export async function resolveInspectionFinancialReach(
   return resolveReach(session, "read-financial") as Promise<
     TenancyResult<Prisma.InspectionWhereInput>
   >;
+}
+
+/** The job a caller may raise, or see, the job invoice for. */
+export interface InvoiceableJob {
+  /** The account the job, its report, client and estimate belong to. */
+  jobOwnerId: string;
+  createdAt: Date;
+  /** The account a new invoice is owned and numbered under. */
+  billingUserId: string;
+  /**
+   * Null on the caller's own job. On a colleague's job, the account rows the
+   * decision was made from, for `invoiceableJobStillHeld` to compare inside
+   * the write transaction.
+   */
+  colleague: { userIds: [string, string]; standing: string } | null;
+}
+
+async function readStanding(
+  db: Pick<Prisma.TransactionClient, "user">,
+  userIds: [string, string],
+): Promise<string> {
+  const rows = await db.user.findMany({
+    where: { id: { in: userIds } },
+    select: {
+      id: true,
+      role: true,
+      organizationId: true,
+      organizationLeftAt: true,
+      organizationLeftId: true,
+    },
+    orderBy: { id: "asc" },
+  });
+  return JSON.stringify(rows);
+}
+
+/**
+ * RA-8066 — whose job invoice the caller may raise or see.
+ *
+ * Their own job, billed under their own account. Or a colleague's job that is
+ * both within their financial reach and belongs to their business
+ * (`resourceBillsToCaller`), billed under that business's owner. Anything else
+ * is "not found". This answers reach only: pair it with `assertMoneyViewer`,
+ * which keeps technicians away from prices, their own jobs included.
+ */
+export async function resolveInvoiceableJob(
+  session: SessionLike | null,
+  inspectionId: string,
+): Promise<TenancyResult<InvoiceableJob>> {
+  const callerId = session?.user?.id;
+  if (!callerId) return { ok: false, status: 401, reason: "Unauthorized" };
+  const missing = {
+    ok: false,
+    status: 404,
+    reason: "Inspection not found",
+  } as const;
+
+  const own = await prisma.inspection.findFirst({
+    where: { id: inspectionId, userId: callerId },
+    select: { createdAt: true },
+  });
+  if (own) {
+    return {
+      ok: true,
+      data: {
+        jobOwnerId: callerId,
+        createdAt: own.createdAt,
+        billingUserId: callerId,
+        colleague: null,
+      },
+    };
+  }
+
+  // Which two account rows the decision rests on. Nothing about the job leaves
+  // this function unless the reach and business rules below pass.
+  const target = await prisma.inspection.findUnique({
+    where: { id: inspectionId },
+    select: { userId: true },
+  });
+  if (!target) return missing;
+  const userIds: [string, string] = [callerId, target.userId];
+  // Read BEFORE deciding, so a change that lands while the rules run differs
+  // from this copy when the write transaction compares it.
+  const standing = await readStanding(prisma, userIds);
+
+  const reach = await resolveInspectionFinancialReach(session);
+  if (!reach.ok) return reach;
+  const job = await prisma.inspection.findFirst({
+    where: { AND: [{ id: inspectionId }, reach.data] },
+    select: { userId: true, createdAt: true },
+  });
+  if (!job || job.userId !== target.userId) return missing;
+  if (!(await resourceBillsToCaller(callerId, job))) return missing;
+  const billingUserId = await getResourceTenantOwner(job.userId, job.createdAt);
+  if (!billingUserId) return missing;
+
+  return {
+    ok: true,
+    data: {
+      jobOwnerId: job.userId,
+      createdAt: job.createdAt,
+      billingUserId,
+      colleague: { userIds, standing },
+    },
+  };
+}
+
+/**
+ * `resolveInvoiceableJob`, re-checked INSIDE the write transaction. Locks both
+ * account rows `FOR SHARE`, which blocks a role or organisation change until
+ * this transaction commits, and refuses if either changed since the decision.
+ */
+export async function invoiceableJobStillHeld(
+  tx: Prisma.TransactionClient,
+  job: InvoiceableJob,
+): Promise<boolean> {
+  if (!job.colleague) return true;
+  const [first, second] = job.colleague.userIds;
+  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" IN (${first}, ${second}) ORDER BY "id" FOR SHARE`;
+  return (
+    (await readStanding(tx, job.colleague.userIds)) === job.colleague.standing
+  );
 }
 
 /**

@@ -19,16 +19,20 @@ import { inspectionInvoiceQuery } from "./inspection-invoice";
  *
  * Accepts a `PrismaClient` or `Prisma.TransactionClient` so it composes
  * with the close route's `$transaction` boundary.
+ *
+ * `invoiceOwnerIds` comes from `jobInvoiceOwnerIds` (./inspection-invoice),
+ * resolved by the caller before it opens a transaction: that lookup uses the
+ * shared client, which must not be asked for a second connection inside one.
  */
 export async function loadTransitionContext(
   db: PrismaClient | Prisma.TransactionClient,
   inspectionId: string,
+  invoiceOwnerIds: string[],
 ): Promise<TransitionContext> {
   const inspection = await db.inspection.findUnique({
     where: { id: inspectionId },
     select: {
       handoverCompletedAt: true,
-      userId: true,
       reportId: true,
       report: { select: { status: true } },
     },
@@ -46,7 +50,7 @@ export async function loadTransitionContext(
         ...inspectionInvoiceQuery(
           inspectionId,
           inspection.reportId,
-          inspection.userId,
+          invoiceOwnerIds,
         ),
         select: { id: true, status: true },
       }),

@@ -23,6 +23,7 @@ import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
 import { withIdempotency } from "@/lib/idempotency";
 import { canTransition } from "@/lib/lifecycle/inspection-state-machine";
 import { loadTransitionContext } from "@/lib/lifecycle/load-context";
+import { loadJobInvoiceOwnerIds } from "@/lib/lifecycle/inspection-invoice";
 import { writeLifecycleTransition } from "@/lib/audit/lifecycle-event";
 import { exportClosedJobToBYOKStorage } from "@/lib/queue/exportClosedJobToBYOKStorage";
 import { deriveRestorationIncident } from "@/lib/analytics/deriveRestorationIncident";
@@ -124,8 +125,14 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     }
 
     try {
+      // Resolved before the transaction: it reads through the shared client.
+      const invoiceOwnerIds = await loadJobInvoiceOwnerIds(inspectionId);
       const result = await prisma.$transaction(async (tx) => {
-        const ctx = await loadTransitionContext(tx, inspectionId);
+        const ctx = await loadTransitionContext(
+          tx,
+          inspectionId,
+          invoiceOwnerIds,
+        );
         const gate = canTransition(
           InspectionStatus.IN_BILLING,
           InspectionStatus.CLOSED,
