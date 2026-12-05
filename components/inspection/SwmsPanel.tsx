@@ -28,18 +28,6 @@ const RISK_CLASS: Record<string, string> = {
   LOW: "bg-slate-500 text-white hover:bg-slate-500",
 };
 
-function formatSignedAt(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString("en-AU", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 function statusOf(view: SwmsView): { label: string; className: string } {
   if (!view.exists) {
     return {
@@ -59,9 +47,25 @@ function statusOf(view: SwmsView): { label: string; className: string } {
   };
 }
 
+/** One panel for each job: nothing carries over from another job. */
 export function SwmsPanel({ inspectionId }: { inspectionId: string }) {
-  const [view, setView] = useState<SwmsView | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  return <SwmsJobPanel key={inspectionId} inspectionId={inspectionId} />;
+}
+
+/**
+ * What the last read of this job gave. One value, so an old SWMS can never
+ * stay on screen beside a failed reload.
+ */
+type Loaded =
+  | { state: "loading" }
+  | { state: "failed"; message: string }
+  | { state: "ready"; view: SwmsView };
+
+function SwmsJobPanel({ inspectionId }: { inspectionId: string }) {
+  const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
+  const view = loaded.state === "ready" ? loaded.view : null;
+  // Only the answer to the newest request is shown.
+  const newest = useRef(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // The revision the person ticked "I have read" on, never a bare yes/no: a
@@ -72,10 +76,14 @@ export function SwmsPanel({ inspectionId }: { inspectionId: string }) {
   const scrolled = useRef(false);
 
   const load = useCallback(async () => {
-    setLoadError(null);
+    const mine = ++newest.current;
     const result = await readSwms(inspectionId);
-    if (result.ok) setView(result.view);
-    else setLoadError(result.message);
+    if (mine !== newest.current) return;
+    setLoaded(
+      result.ok
+        ? { state: "ready", view: result.view }
+        : { state: "failed", message: result.message },
+    );
   }, [inspectionId]);
 
   useEffect(() => {
@@ -94,26 +102,39 @@ export function SwmsPanel({ inspectionId }: { inspectionId: string }) {
   const run = async (action: () => Promise<SwmsCallResult>) => {
     setBusy(true);
     setActionError(null);
+    const mine = ++newest.current;
     const result = await action();
-    if (result.ok) {
-      setView(result.view);
-    } else {
-      setActionError(result.message);
-      // A refusal usually means the SWMS changed: show what is saved now.
-      if (result.status === 409) await load();
+    if (mine === newest.current) {
+      if (result.ok) {
+        setLoaded({ state: "ready", view: result.view });
+      } else {
+        setActionError(result.message);
+        // A refusal usually means the SWMS changed: show what is saved now.
+        if (result.status === 409) await load();
+      }
     }
     setBusy(false);
   };
 
-  if (loadError && !view) {
+  if (loaded.state === "failed") {
     return (
       <div
         id={SWMS_PANEL_ANCHOR}
         role="alert"
         className="rounded-lg border border-destructive p-4 text-sm text-destructive space-y-2"
       >
-        <p>Could not load the SWMS: {loadError}</p>
-        <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+        {actionError ? <p>{actionError}</p> : null}
+        <p>Could not load the SWMS: {loaded.message}</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setActionError(null);
+            setLoaded({ state: "loading" });
+            void load();
+          }}
+        >
           Try again
         </Button>
       </div>
@@ -232,7 +253,7 @@ export function SwmsPanel({ inspectionId }: { inspectionId: string }) {
         {signed && view.signedAt ? (
           <p className="text-sm font-medium" role="status">
             Signed by {view.signedByName ?? "A team member"} on{" "}
-            {formatSignedAt(view.signedAt)}.
+            {view.signedAtLabel ?? view.signedAt}.
           </p>
         ) : null}
 

@@ -24,23 +24,21 @@ const SKIP_DIRS = new Set(["node_modules", ".next", "__tests__", "__mocks__", "d
 
 /**
  * Every non-test file allowed to name the SwmsDraft delegate, and why.
- * `writes: true` is allowed for the owner and one fixture only.
+ * Only the owner writes the table. There is no second writer, fixtures
+ * included.
  */
-const MAY_NAME_DELEGATE: Record<string, { writes: boolean; why: string }> = {
-  [OWNER]: { writes: true, why: "the owner: every read and write of the table" },
-  "lib/v1/reference-claim-exit-spine.ts": {
-    writes: true,
-    why: "test fixture: seeds a signed row for the V1 reference claim; reached only through app/api/test and test helpers",
-  },
-  "lib/progress/guards/stabilisation.ts": {
-    writes: false,
-    why: "names the delegate in its database type only; it asks the owner whether the SWMS is signed",
-  },
-  "lib/report-experience/evidence-inventory.ts": {
-    writes: false,
-    why: "names the Inspection relation in a table of evidence kinds; it runs no query",
-  },
+const MAY_NAME_DELEGATE: Record<string, string> = {
+  [OWNER]: "the owner: every read and write of the table",
+  "lib/progress/guards/stabilisation.ts":
+    "names the delegate in its database type only; it asks the owner whether the SWMS is signed",
+  "lib/report-experience/evidence-inventory.ts":
+    "names the Inspection relation in a table of evidence kinds; it runs no query",
 };
+const WRITES = "lib/swms/swms-writes.ts";
+// The owner's two write functions are reached only through swms-writes.ts,
+// which reads the hazards and the role inside the same transaction.
+const OWNER_WRITE_IMPORT =
+  /import\s*(?:type\s+)?(?:\*\s*as\s+\w+|\{[^}]*\b(?:saveSwmsDraft|signSwms)\b[^}]*\})\s*from\s*["'][^"']*\/sign-swms["']/;
 
 const DELEGATE = /\bswmsDraft\b/;
 const DELEGATE_WRITE =
@@ -87,14 +85,14 @@ function sourceFiles(): string[] {
 const text = (file: string) => stripComments(readFileSync(join(ROOT, file), "utf8"));
 
 describe("the scan reads a real tree", () => {
-  it("finds the owner, the routes and the fixture among many files", () => {
+  it("finds the owner, the routes and the writes file among many files", () => {
     const files = sourceFiles();
     expect(files.length).toBeGreaterThan(1000);
     expect(files).toContain(OWNER);
     expect(files).toContain(BROWSER_OWNER);
     expect(files).toContain("app/api/inspections/[id]/swms/route.ts");
     expect(files).toContain("app/api/inspections/[id]/swms/sign/route.ts");
-    expect(files).toContain("lib/v1/reference-claim-exit-spine.ts");
+    expect(files).toContain(WRITES);
   });
 });
 
@@ -104,16 +102,23 @@ describe("SwmsDraft has one owner (RA-8798)", () => {
     expect(naming).toEqual(Object.keys(MAY_NAME_DELEGATE).sort());
   });
 
-  it("only the owner and the one fixture write the table", () => {
+  it("only the owner writes the table", () => {
     const writers = sourceFiles().filter((file) => {
       const source = text(file);
       return DELEGATE_WRITE.test(source) || RAW_SQL_WRITE.test(source);
     });
-    const allowed = Object.entries(MAY_NAME_DELEGATE)
-      .filter(([, entry]) => entry.writes)
-      .map(([file]) => file)
-      .sort();
-    expect(writers).toEqual(allowed);
+    expect(writers).toEqual([OWNER]);
+  });
+
+  it("only swms-writes.ts calls the owner's write functions", () => {
+    const callers = sourceFiles().filter((file) =>
+      OWNER_WRITE_IMPORT.test(text(file)),
+    );
+    expect(callers).toEqual([WRITES]);
+    expect(OWNER_WRITE_IMPORT.test('import { signSwms } from "@/lib/swms/sign-swms";')).toBe(true);
+    expect(OWNER_WRITE_IMPORT.test('import * as owner from "./x/sign-swms";')).toBe(true);
+    expect(OWNER_WRITE_IMPORT.test('import { swmsRevision } from "./x/sign-swms";')).toBe(false);
+    expect(OWNER_WRITE_IMPORT.test('import { signSwms } from "@/lib/swms/client";')).toBe(false);
   });
 
   it("the stabilisation guard asks the owner and holds no signed-check of its own", () => {
@@ -125,17 +130,18 @@ describe("SwmsDraft has one owner (RA-8798)", () => {
     expect(guard).not.toMatch(/\?\.signedAt\b/);
   });
 
-  it("the routes write through the owner inside the scoped write", () => {
+  it("the routes write only through swms-writes.ts, inside the scoped write", () => {
     for (const route of [
       "app/api/inspections/[id]/swms/route.ts",
       "app/api/inspections/[id]/swms/sign/route.ts",
     ]) {
       const source = text(route);
-      expect(source).toContain("@/lib/swms/sign-swms");
-      expect(source).toMatch(/\bwriteWithinInspectionScope\s*\(/);
+      expect(source).toContain("@/lib/swms/swms-writes");
       expect(source).toMatch(/\bassertInspectionAssignedWrite\s*\(/);
+      expect(source).not.toMatch(/\bwriteWithinInspectionScope\b/);
       expect(source).not.toMatch(/\bprisma\b/);
     }
+    expect(text(WRITES)).toMatch(/\bwriteWithinInspectionScope\s*\(/);
   });
 
   it("the detectors fire on a planted writer and stay quiet on a reader", () => {

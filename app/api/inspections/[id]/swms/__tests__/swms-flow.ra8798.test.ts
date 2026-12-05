@@ -24,6 +24,15 @@ const world = vi.hoisted(() => ({
   scopeHolds: true,
   tenancyCalls: [] as string[],
   gasIsolated: true,
+  /** Another request's change that commits before this write claims the job. */
+  beforeWork: null as null | (() => void),
+  /** Times a write committed its change to the job row itself. */
+  parentBumps: 0,
+  /** Reads made through the transaction, and rows it locked. */
+  txReads: [] as string[],
+  locks: [] as unknown[],
+  country: "AU",
+  timezone: "Australia/Sydney",
   users: {
     owner_1: { role: "ADMIN", isJuniorTechnician: false, name: "Olive Owner" },
     tech_1: { role: "USER", isJuniorTechnician: false, name: "Terry Tech" },
@@ -63,6 +72,9 @@ vi.mock("@/lib/prisma", () => ({
         ],
         affectedAreas: [],
         whsIncidents: [],
+        user: {
+          organization: { country: world.country, timezone: world.timezone },
+        },
       }),
     },
   },
@@ -94,7 +106,37 @@ vi.mock("@/lib/auth/assert-tenancy", () => {
       work: (tx: unknown) => unknown,
     ) => {
       world.tenancyCalls.push("scoped-write");
-      return world.scopeHolds ? work(world.db) : null;
+      if (!world.scopeHolds) return null;
+      const prisma = client as unknown as {
+        user: { findUnique: (args: unknown) => unknown };
+        inspection: { findUnique: (args: unknown) => unknown };
+      };
+      const tx = {
+        swmsDraft: world.db.swmsDraft,
+        auditLog: world.db.auditLog,
+        user: {
+          findUnique: (args: unknown) => {
+            world.txReads.push("user");
+            return prisma.user.findUnique(args);
+          },
+        },
+        inspection: {
+          findUnique: (args: unknown) => {
+            world.txReads.push("inspection");
+            return prisma.inspection.findUnique(args);
+          },
+        },
+        $queryRaw: async (_sql: unknown, ...values: unknown[]) => {
+          world.locks.push(...values);
+          return [];
+        },
+      };
+      world.beforeWork?.();
+      world.beforeWork = null;
+      // Like the real one: the job row change commits only if the work resolves.
+      const result = await work(tx);
+      world.parentBumps += 1;
+      return result;
     },
   };
 });
@@ -107,6 +149,7 @@ vi.mock("@/lib/compliance/make-safe-list", () => ({
   }),
 }));
 
+import { prisma as client } from "@/lib/prisma";
 import { GET, POST } from "../route";
 import { POST as SIGN } from "../sign/route";
 import { attestStabilisationGuard } from "@/lib/progress/guards/stabilisation";
@@ -156,6 +199,13 @@ beforeEach(() => {
   world.scopeHolds = true;
   world.tenancyCalls = [];
   world.gasIsolated = true;
+  world.beforeWork = null;
+  world.parentBumps = 0;
+  world.txReads = [];
+  world.locks = [];
+  world.country = "AU";
+  world.timezone = "Australia/Sydney";
+  world.users.tech_1.isJuniorTechnician = false;
 });
 
 describe("create, sign, then Attest stabilisation passes (acceptance 1)", () => {
@@ -434,5 +484,130 @@ describe("an older SWMS row that is not in the generator's shape", () => {
 
     const updated = await view(await save());
     expect(updated).toMatchObject({ unreadable: false, outOfDate: false });
+  });
+});
+
+describe("a write decides on what is true once it holds the job", () => {
+  it("hazards that change before the signature is written refuse the signing", async () => {
+    const draftView = await view(await save());
+    world.beforeWork = () => {
+      world.gasIsolated = false;
+    };
+    const response = await sign({ revision: draftView.revision });
+    expect(response.status).toBe(409);
+    expect(world.db.state.row?.signedAt).toBeNull();
+  });
+
+  it("hazards that change before the save is written are in the saved text", async () => {
+    world.beforeWork = () => {
+      world.gasIsolated = false;
+    };
+    const saved = await view(await save());
+    expect(saved.draft?.hazards.map((h) => h.category)).toEqual(["slip", "gas"]);
+  });
+
+  it("a signing role removed before the signature is written refuses the signing", async () => {
+    world.sessionUserId = "tech_1";
+    world.viaAssignment = true;
+    const draftView = await view(await save());
+    world.beforeWork = () => {
+      world.users.tech_1.isJuniorTechnician = true;
+    };
+    const response = await sign({ revision: draftView.revision });
+    expect(response.status).toBe(403);
+    expect(await errorCode(response)).toBe("FORBIDDEN");
+    expect(world.db.state.row?.signedAt).toBeNull();
+  });
+
+  it("the role and the hazards are read inside the write, with the signer's row locked", async () => {
+    const draftView = await view(await save());
+    expect(world.txReads).toEqual(["inspection"]);
+    world.txReads = [];
+    await sign({ revision: draftView.revision });
+    expect(world.txReads).toEqual(["user", "inspection"]);
+    expect(world.locks).toEqual(["owner_1"]);
+  });
+});
+
+describe("a request that writes no SWMS leaves the job untouched", () => {
+  it("refused and repeated saves", async () => {
+    const draftView = await view(await save());
+    expect(world.parentBumps).toBe(1);
+    expect((await save()).status).toBe(200);
+    expect(world.parentBumps).toBe(1);
+    await sign({ revision: draftView.revision });
+    expect(world.parentBumps).toBe(2);
+    world.gasIsolated = false;
+    expect((await save()).status).toBe(409);
+    expect((await save({ replaceSignedRevision: swmsRevision("other") })).status).toBe(409);
+    expect(world.parentBumps).toBe(2);
+  });
+
+  it("refused and repeated signings", async () => {
+    expect((await sign({ revision: swmsRevision("x") })).status).toBe(404);
+    expect(world.parentBumps).toBe(0);
+    const draftView = await view(await save());
+    expect((await sign({ revision: swmsRevision("old") })).status).toBe(409);
+    world.sessionUserId = "junior_1";
+    expect((await sign({ revision: draftView.revision })).status).toBe(403);
+    world.sessionUserId = "owner_1";
+    world.gasIsolated = false;
+    expect((await sign({ revision: draftView.revision })).status).toBe(409);
+    world.gasIsolated = true;
+    expect(world.parentBumps).toBe(1);
+    await sign({ revision: draftView.revision });
+    const again = await sign({ revision: draftView.revision });
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as { outcome: string }).outcome).toBe("already_signed");
+    expect(world.parentBumps).toBe(2);
+  });
+});
+
+describe("a request body that is not an object is refused", () => {
+  const raw = (url: string, body: string) =>
+    new NextRequest(url, { method: "POST", body });
+
+  it.each(["null", "[]", "1", '"text"'])("save with %s", async (body) => {
+    const response = await POST(raw(URL_BASE, body), ctx);
+    expect(response.status).toBe(400);
+    expect(await errorCode(response)).toBe("VALIDATION");
+    expect(world.db.state.row).toBeNull();
+  });
+
+  it.each(["null", "[]", "1", '"text"'])("sign with %s", async (body) => {
+    await save();
+    const response = await SIGN(raw(`${URL_BASE}/sign`, body), ctx);
+    expect(response.status).toBe(400);
+    expect(world.db.state.row?.signedAt).toBeNull();
+  });
+});
+
+describe("the signed text is kept when a new revision replaces it", () => {
+  it("the audit row holds the exact text that was signed", async () => {
+    const draftView = await view(await save());
+    await sign({ revision: draftView.revision });
+    const signedText = world.db.state.row?.contentJson;
+    world.gasIsolated = false;
+    await save({ replaceSignedRevision: draftView.revision });
+
+    const kept = JSON.parse(String(world.db.state.audit[0].previousValue));
+    expect(kept.contentJson).toBe(signedText);
+    expect(swmsRevision(kept.contentJson)).toBe(kept.revision);
+  });
+});
+
+describe("the signing time is written the business's way", () => {
+  it("uses the job owner's business country and time zone", async () => {
+    world.country = "NZ";
+    world.timezone = "Pacific/Auckland";
+    const draftView = await view(await save());
+    const signedView = await view(await sign({ revision: draftView.revision }));
+    expect(signedView.signedAtLabel).toBe(
+      new Intl.DateTimeFormat("en-NZ", {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: "Pacific/Auckland",
+      }).format(world.db.state.row?.signedAt as Date),
+    );
   });
 });

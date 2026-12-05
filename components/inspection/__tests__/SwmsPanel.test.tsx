@@ -48,6 +48,7 @@ const UNSIGNED = { ...NONE, exists: true, revision: "rev-1", draft: DRAFT };
 const SIGNED = {
   ...UNSIGNED,
   signedAt: "2026-12-01T03:00:00.000Z",
+  signedAtLabel: "1 Dec 2026, 4:00 pm",
   signedByName: "Pat Lee",
 };
 
@@ -379,5 +380,60 @@ describe("the Claims page link lands on the panel", () => {
     Element.prototype.scrollIntoView = scrollIntoView;
     await renderPanel();
     expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+});
+
+describe("the panel shows only the latest answer for the job on screen", () => {
+  it("shows the signing time exactly as the server wrote it", async () => {
+    getReplies = [{ status: 200, body: { data: SIGNED } }];
+    await renderPanel();
+    expect(screen.getByText(/Signed by Pat Lee on 1 Dec 2026, 4:00 pm/)).toBeTruthy();
+  });
+
+  it("a slow answer for the previous job never replaces the current job", async () => {
+    const waiting: Array<(response: Response) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () => new Promise<Response>((resolve) => waiting.push(resolve)),
+      ) as unknown as typeof fetch,
+    );
+    let rerender!: ReturnType<typeof render>["rerender"];
+    await act(async () => {
+      ({ rerender } = render(<SwmsPanel inspectionId="job-1" />));
+    });
+    await act(async () => {
+      rerender(<SwmsPanel inspectionId="job-2" />);
+    });
+    await act(async () => {
+      waiting[1](json({ status: 200, body: { data: NONE } }));
+    });
+    await act(async () => {
+      waiting[0](json({ status: 200, body: { data: SIGNED } }));
+    });
+    expect(screen.getByLabelText("SWMS status: Not created")).toBeTruthy();
+    expect(screen.queryByText(/Signed by Pat Lee/)).toBeNull();
+  });
+
+  it("when the reload after a refusal fails, the old text and its Sign button are gone", async () => {
+    getReplies = [
+      { status: 200, body: { data: UNSIGNED } },
+      { status: 500, body: { error: { message: "The server is busy" } } },
+    ];
+    signReply = {
+      status: 409,
+      body: { error: { code: "CONFLICT", message: "The SWMS changed after you opened it." } },
+    };
+    await renderPanel();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("checkbox"));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign SWMS" }));
+    });
+    expect(screen.getByText(/Could not load the SWMS: The server is busy/)).toBeTruthy();
+    expect(screen.getByText("The SWMS changed after you opened it.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign SWMS" })).toBeNull();
+    expect(screen.queryByText("Slip/trip hazard: wet floor surfaces")).toBeNull();
   });
 });

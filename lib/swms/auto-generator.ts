@@ -11,6 +11,7 @@
  *   - IICRC S520:2024 (mould remediation)
  */
 
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   asbestosEraBasis,
@@ -166,8 +167,9 @@ function asbestosRiskHazard(
  */
 export async function generateSwmsDraft(
   inspectionId: string,
+  db: Pick<Prisma.TransactionClient, "inspection"> = prisma,
 ): Promise<SwmsDraft> {
-  const inspection = await prisma.inspection.findUnique({
+  const inspection = await db.inspection.findUnique({
     where: { id: inspectionId },
     select: {
       id: true,

@@ -8,12 +8,15 @@
  * (lib/__tests__/swms-draft-one-writer-guard.test.ts) fails when another file
  * writes the table.
  *
+ * Callers save and sign through ./swms-writes.ts, which reads the hazards and
+ * the signer's role inside the same transaction.
+ *
  * Rules this file keeps:
  *   - A signature covers one text. Signing names the revision the person
  *     read; if the text changed since, the signing is refused.
  *   - A signed SWMS is never edited in place. A new revision replaces the
  *     text AND clears the signature in one statement, and the old signature
- *     is kept in the job's audit log.
+ *     and the exact text it covered are kept in the job's audit log.
  *   - Two requests cannot both sign: the write only matches an unsigned row.
  */
 
@@ -270,6 +273,7 @@ export async function saveSwmsDraft(
         revision: existing.revision,
         signedAt: existing.signedAt.toISOString(),
         signedByUserId: existing.signedByUserId,
+        contentJson: existing.contentJson,
       }),
       newValue: JSON.stringify({
         revision: swmsRevision(args.contentJson),

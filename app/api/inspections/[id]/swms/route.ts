@@ -26,11 +26,10 @@ import { apiError, fromException } from "@/lib/api-errors";
 import {
   assertInspectionAssignedWrite,
   assertInspectionReadable,
-  writeWithinInspectionScope,
 } from "@/lib/auth/assert-tenancy";
-import { generateSwmsDraft } from "@/lib/swms/auto-generator";
-import { saveSwmsDraft } from "@/lib/swms/sign-swms";
+import { readSwmsRequestBody } from "@/lib/swms/request-body";
 import { buildSwmsView } from "@/lib/swms/swms-view";
+import { saveJobSwms } from "@/lib/swms/swms-writes";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -95,21 +94,15 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     const tenancy = await assertInspectionAssignedWrite(session, inspectionId);
     if (!tenancy.ok) return notFound(request);
 
-    let body: unknown = {};
-    const raw = await request.text();
-    if (raw.trim().length > 0) {
-      try {
-        body = JSON.parse(raw);
-      } catch {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "Invalid JSON body",
-          status: 400,
-        });
-      }
+    const body = await readSwmsRequestBody(request);
+    if (!body) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "The request body must be a JSON object",
+        status: 400,
+      });
     }
-    const replaceSignedRevision = (body as { replaceSignedRevision?: unknown })
-      ?.replaceSignedRevision;
+    const { replaceSignedRevision } = body;
     if (
       replaceSignedRevision !== undefined &&
       (typeof replaceSignedRevision !== "string" ||
@@ -122,21 +115,11 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       });
     }
 
-    const contentJson = JSON.stringify(await generateSwmsDraft(inspectionId));
-
-    // D-028: the reach is checked again inside the write, so a reassignment
-    // between the check and the write changes 0 rows.
-    const outcome = await writeWithinInspectionScope(
-      tenancy.data.inspectionManyWhere,
-      { updatedAt: new Date() },
-      (tx) =>
-        saveSwmsDraft(tx, {
-          inspectionId,
-          contentJson,
-          actorUserId: userId,
-          replaceSignedRevision,
-        }),
-    );
+    const outcome = await saveJobSwms(tenancy.data.inspectionManyWhere, {
+      inspectionId,
+      actorUserId: userId,
+      replaceSignedRevision,
+    });
     if (outcome === null) return notFound(request);
 
     if (outcome === "signed") {

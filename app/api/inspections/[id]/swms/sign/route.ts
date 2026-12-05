@@ -17,14 +17,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
-import {
-  assertInspectionAssignedWrite,
-  writeWithinInspectionScope,
-} from "@/lib/auth/assert-tenancy";
-import { loadActorProgressRole } from "@/lib/progress/actor-role";
-import { generateSwmsDraft } from "@/lib/swms/auto-generator";
-import { roleMaySignSwms, signSwms } from "@/lib/swms/sign-swms";
+import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { readSwmsRequestBody } from "@/lib/swms/request-body";
 import { buildSwmsView } from "@/lib/swms/swms-view";
+import { signJobSwms } from "@/lib/swms/swms-writes";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -57,22 +53,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       });
     }
 
-    // The role comes from the database, never from the login cookie.
-    if (!roleMaySignSwms(await loadActorProgressRole(userId))) {
-      return apiError(request, {
-        code: "FORBIDDEN",
-        message:
-          "Your role cannot sign a SWMS. Ask a technician, manager or the business owner to sign it.",
-        status: 403,
-      });
-    }
-
-    let revision: unknown;
-    try {
-      revision = ((await request.json()) as { revision?: unknown })?.revision;
-    } catch {
-      revision = undefined;
-    }
+    const revision = (await readSwmsRequestBody(request))?.revision;
     if (typeof revision !== "string" || revision.length === 0) {
       return apiError(request, {
         code: "VALIDATION",
@@ -80,27 +61,25 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
         status: 400,
       });
     }
-    const readRevision = revision;
-    const currentContentJson = JSON.stringify(
-      await generateSwmsDraft(inspectionId),
-    );
 
-    const outcome = await writeWithinInspectionScope(
-      tenancy.data.inspectionManyWhere,
-      { updatedAt: new Date() },
-      (tx) =>
-        signSwms(tx, {
-          inspectionId,
-          userId,
-          revision: readRevision,
-          currentContentJson,
-        }),
-    );
+    const outcome = await signJobSwms(tenancy.data.inspectionManyWhere, {
+      inspectionId,
+      userId,
+      revision,
+    });
     if (outcome === null) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Inspection not found",
         status: 404,
+      });
+    }
+    if (outcome === "role_refused") {
+      return apiError(request, {
+        code: "FORBIDDEN",
+        message:
+          "Your role cannot sign a SWMS. Ask a technician, manager or the business owner to sign it.",
+        status: 403,
       });
     }
     if (outcome === "missing") {

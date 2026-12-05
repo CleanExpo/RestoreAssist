@@ -7,6 +7,8 @@ import type { Prisma } from "@prisma/client";
 import { DISPOSAL_AUTHORITY_AUDIT_ACTION } from "../compliance/disposal-authority-gate";
 import { recordReportSent } from "../lifecycle/report-delivery";
 import { PAYMENTS_SKU } from "../billing/payments-addon";
+import { readSwmsRecord } from "../swms/sign-swms";
+import { saveSwmsFromJob, signSwmsFromJob } from "../swms/swms-writes";
 
 export type ExitSpineResult = {
   estimateId: string;
@@ -52,6 +54,27 @@ export async function ensureOwnerWorkspaceWithPayments(
   });
 
   return workspace.id;
+}
+
+/** The reference job's SWMS, saved from its hazards and signed by its owner. */
+export async function seedReferenceSwms(
+  tx: Prisma.TransactionClient,
+  inspectionId: string,
+  ownerUserId: string,
+): Promise<void> {
+  await saveSwmsFromJob(tx, { inspectionId, actorUserId: ownerUserId });
+  const record = await readSwmsRecord(tx, inspectionId);
+  const outcome = record
+    ? await signSwmsFromJob(tx, {
+        inspectionId,
+        userId: ownerUserId,
+        revision: record.revision,
+        now: new Date("2026-06-02T07:00:00.000Z"),
+      })
+    : "missing";
+  if (outcome !== "signed" && outcome !== "already_signed") {
+    throw new Error(`V1 reference SWMS was not signed: ${outcome}`);
+  }
 }
 
 export async function seedReferenceClaimExitSpine(
@@ -136,23 +159,7 @@ export async function seedReferenceClaimExitSpine(
     update: { estimateId },
   });
 
-  await tx.swmsDraft.upsert({
-    where: { inspectionId: args.inspectionId },
-    create: {
-      inspectionId: args.inspectionId,
-      contentJson: JSON.stringify({
-        title: "V1 reference SWMS",
-        hazards: [{ type: "electrical", control: "Isolate affected circuits" }],
-        signed: true,
-      }),
-      signedAt: new Date("2026-06-02T07:00:00.000Z"),
-      signedByUserId: args.ownerUserId,
-    },
-    update: {
-      signedAt: new Date("2026-06-02T07:00:00.000Z"),
-      signedByUserId: args.ownerUserId,
-    },
-  });
+  await seedReferenceSwms(tx, args.inspectionId, args.ownerUserId);
 
   const disposalAudit = await tx.auditLog.findFirst({
     where: {

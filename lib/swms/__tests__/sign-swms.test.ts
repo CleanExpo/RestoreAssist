@@ -140,6 +140,7 @@ describe("saveSwmsDraft", () => {
       revision: swmsRevision(TEXT_A),
       signedAt: "2026-12-01T03:00:00.000Z",
       signedByUserId: "user_1",
+      contentJson: TEXT_A,
     });
   });
 

@@ -98,9 +98,19 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
     _scope: unknown,
     _data: unknown,
     work: (tx: unknown) => unknown,
-  ) => work({ ...world.db, makeSafeAction }),
+  ) => {
+    const prisma = client as unknown as { user: unknown; inspection: unknown };
+    return work({
+      ...world.db,
+      makeSafeAction,
+      user: prisma.user,
+      inspection: prisma.inspection,
+      $queryRaw: async () => [],
+    });
+  },
 }));
 
+import { prisma as client } from "@/lib/prisma";
 import { PATCH as MAKE_SAFE } from "../../make-safe/route";
 import { GET, POST } from "../route";
 import { POST as SIGN } from "../sign/route";

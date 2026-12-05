@@ -3,6 +3,8 @@
  * view never writes a row, so opening a SWMS cannot change its text.
  */
 
+import { formatDateTime } from "@/lib/locale/format";
+import { isSupportedCountry } from "@/lib/locale/organization-locale";
 import { prisma } from "@/lib/prisma";
 import {
   assertInspectionAssignedWrite,
@@ -28,6 +30,8 @@ export interface SwmsView {
   /** A SWMS is saved but is not in the current format. */
   unreadable: boolean;
   signedAt: string | null;
+  /** The signing time as the job's business writes dates and times. */
+  signedAtLabel: string | null;
   signedByName: string | null;
   /** The job's hazards have moved past the saved SWMS (isSwmsOutOfDate). */
   outOfDate: boolean;
@@ -35,6 +39,23 @@ export interface SwmsView {
   canEdit: boolean;
   /** This person may sign the SWMS. */
   canSign: boolean;
+}
+
+async function writeSigningTime(
+  inspectionId: string,
+  signedAt: Date,
+): Promise<string> {
+  const job = await prisma.inspection.findUnique({
+    where: { id: inspectionId },
+    select: {
+      user: {
+        select: { organization: { select: { country: true, timezone: true } } },
+      },
+    },
+  });
+  const business = job?.user?.organization;
+  const country = isSupportedCountry(business?.country) ? business.country : "AU";
+  return formatDateTime(signedAt, country, business?.timezone);
 }
 
 /**
@@ -63,6 +84,7 @@ export async function buildSwmsView(
       draft: null,
       unreadable: false,
       signedAt: null,
+      signedAtLabel: null,
       signedByName: null,
       outOfDate: false,
       canEdit,
@@ -73,7 +95,9 @@ export async function buildSwmsView(
   const draft = parseSwmsContent(record.contentJson);
   const signed = isSwmsSigned(record);
   let signedByName: string | null = null;
+  let signedAtLabel: string | null = null;
   if (signed) {
+    signedAtLabel = await writeSigningTime(inspectionId, record.signedAt);
     const signer = record.signedByUserId
       ? await prisma.user.findUnique({
           where: { id: record.signedByUserId },
@@ -89,6 +113,7 @@ export async function buildSwmsView(
     draft,
     unreadable: draft === null,
     signedAt: signed ? record.signedAt.toISOString() : null,
+    signedAtLabel,
     signedByName,
     outOfDate: isSwmsOutOfDate(record, JSON.stringify(current)),
     canEdit,
