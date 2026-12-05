@@ -8,6 +8,8 @@
  */
 
 export interface InitialDataShape {
+  /** RA-8899 PR2: a prefilled New Report job type; it only preselects. */
+  jobType?: string;
   clientName?: string;
   clientContactDetails?: string;
   propertyAddress?: string;

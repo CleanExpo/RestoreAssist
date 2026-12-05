@@ -10,6 +10,7 @@ import InspectionReportViewer from "./InspectionReportViewer";
 import { ArrowRight, CheckCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { resolveWorkflowStage } from "@/lib/reports/resolve-workflow-stage";
+import { claimWritersNotice } from "@/lib/claims/claim-profiles";
 
 type WorkflowStage =
   | "initial-entry"
@@ -60,6 +61,8 @@ export default function ReportWorkflow({
   >(null);
   const [showTier3, setShowTier3] = useState(false);
   const [loading, setLoading] = useState(!!initialReportId);
+  // RA-8899 PR2: set while leaving for the job page of a no-writer claim type.
+  const [leavingForJobPage, setLeavingForJobPage] = useState(false);
   const [report, setReport] = useState<any>(null);
 
   // On mount / when resuming an existing report, determine the stage from data.
@@ -85,6 +88,17 @@ export default function ReportWorkflow({
       const response = await fetch(`/api/reports/${id}`);
       if (response.ok) {
         const reportData = await response.json();
+
+        // RA-8899 PR2: every later stage (report depth, tier questions,
+        // generation) is a water-frame writer path. A claim type with no AI
+        // writers leaves the workflow for its job page, which shows the
+        // notice; the workflow shows its loading state until the page changes.
+        if (claimWritersNotice(reportData?.hazardType)) {
+          setLeavingForJobPage(true);
+          router.replace(`/dashboard/reports/${id}`);
+          return;
+        }
+
         setReport(reportData);
 
         // Data-only refresh: never touch the workflow stage (RA-6799).
@@ -267,7 +281,7 @@ export default function ReportWorkflow({
         ? stages.filter((s) => s.id !== "tier3" || showTier3)
         : stages; // optimised shows all stages
 
-  if (loading) {
+  if (loading || leavingForJobPage) {
     return (
       <div className="flex items-center justify-center py-12">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-harbour-500"></div>

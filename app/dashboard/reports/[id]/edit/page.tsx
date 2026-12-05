@@ -59,7 +59,6 @@ export default function EditReportPage({
     title: "",
     clientName: "",
     propertyAddress: "",
-    hazardType: "Water",
     insuranceType: "",
     waterCategory: "",
     waterClass: "",
@@ -101,7 +100,6 @@ export default function EditReportPage({
           title: reportData.title || reportData.reportNumber || "",
           clientName: reportData.clientName || "",
           propertyAddress: reportData.propertyAddress || "",
-          hazardType: reportData.hazardType || "Water",
           insuranceType:
             reportData.insuranceType || "",
           waterCategory: reportData.waterCategory || "",
@@ -481,51 +479,24 @@ export default function EditReportPage({
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div className="space-y-3">
-                    <Label
-                      htmlFor="hazardType"
+                    {/* RA-8899 PR2: the claim type is fixed once the job is
+                        saved; it is shown, never sent. */}
+                    <p
+                      id="claim-type-label"
                       className="text-brand-navy dark:text-white font-semibold text-sm"
                     >
-                      Hazard Type
-                    </Label>
-                    <Select
-                      value={inspectionData.hazardType}
-                      onValueChange={(value) =>
-                        setInspectionData((prev) => ({
-                          ...prev,
-                          hazardType: value,
-                        }))
-                      }
+                      Claim type
+                    </p>
+                    <p
+                      aria-labelledby="claim-type-label"
+                      className="h-11 flex items-center text-brand-navy dark:text-white"
                     >
-                      <SelectTrigger className="bg-white dark:bg-slate-800/50 border-brand-mist dark:border-slate-700 text-brand-navy dark:text-white h-11 focus:border-brand-harbour-500 focus:ring-1 focus:ring-brand-harbour-500">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent className="bg-white dark:bg-slate-800 border-brand-mist dark:border-slate-700">
-                        <SelectItem
-                          value="Water"
-                          className="text-brand-navy dark:text-white hover:bg-brand-cream dark:hover:bg-slate-700"
-                        >
-                          Water
-                        </SelectItem>
-                        <SelectItem
-                          value="Fire"
-                          className="text-brand-navy dark:text-white hover:bg-brand-cream dark:hover:bg-slate-700"
-                        >
-                          Fire
-                        </SelectItem>
-                        <SelectItem
-                          value="Mould"
-                          className="text-brand-navy dark:text-white hover:bg-brand-cream dark:hover:bg-slate-700"
-                        >
-                          Mould
-                        </SelectItem>
-                        <SelectItem
-                          value="Biohazard"
-                          className="text-brand-navy dark:text-white hover:bg-brand-cream dark:hover:bg-slate-700"
-                        >
-                          Biohazard
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
+                      {report?.hazardType || "Water"}
+                    </p>
+                    <p className="text-xs text-brand-slate dark:text-slate-400">
+                      Fixed once the job is saved. Start a new job for a
+                      different claim type.
+                    </p>
                   </div>
 
                   <div className="space-y-3">

@@ -262,6 +262,14 @@ export default function ReportDetailPage({
     }
   };
 
+  // RA-8899: one claim profile for the whole page. Each writer control
+  // (viewers, weakness check, client summary) asks claimWritersNotice()
+  // itself, so no host page has to remember to.
+  const claimProfile = resolveClaimProfile({
+    hazardType: report?.hazardType,
+    claimType: report?.inspection?.claimType,
+  }).profile;
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -291,6 +299,7 @@ export default function ReportDetailPage({
       {reportId && (
         <WeaknessFindingsPanel
           reportId={reportId}
+          hazardType={report.hazardType}
           acknowledged={p0Acknowledged}
           onGateChange={setWeaknessGate}
           onRunStart={() => setP0Acknowledged(false)}
@@ -385,10 +394,7 @@ export default function ReportDetailPage({
           Restoration Invoice
         </button>
         {/* RA-8899: the interview flow has no Trauma / Biohazard interview. */}
-        {resolveClaimProfile({
-          hazardType: report?.hazardType,
-          claimType: report?.inspection?.claimType,
-        }).profile.interviewJobType !== null && (
+        {claimProfile.interviewJobType !== null && (
           <button
             onClick={() => {
               const jobType =
@@ -560,7 +566,10 @@ export default function ReportDetailPage({
             no UI entry anywhere in the app. */}
         {activeTab === "package" && (
           <div className="space-y-6">
-            <ClientSummaryWidget reportId={reportId!} />
+            <ClientSummaryWidget
+              reportId={reportId!}
+              hazardType={report.hazardType}
+            />
             <DocumentExportPackage reportId={reportId!} />
           </div>
         )}
