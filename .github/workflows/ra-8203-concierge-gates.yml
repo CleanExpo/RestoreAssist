@@ -1,0 +1,50 @@
+name: RA-8203 concierge gates
+
+on:
+  pull_request:
+    branches: [main, sandbox]
+    types: [opened, synchronize, reopened]
+    paths:
+      - "app/api/portal/concierge/**"
+      - "app/api/concierge/**"
+      - "lib/portal/concierge/**"
+      - "lib/concierge/**"
+      - "docs/specs/RA-8203*"
+      - ".github/workflows/ra-8203-concierge-gates.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ra8203-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  concierge-unit:
+    name: RA-8203 concierge unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          PRISMA_SKIP_POSTINSTALL_GENERATE: "1"
+
+      - name: Concierge vitest suite
+        run: |
+          npx vitest run \
+            app/api/portal/concierge/chat/__tests__/route.test.ts \
+            app/api/concierge/contractor/chat/__tests__/route.test.ts \
+            lib/portal/concierge/__tests__ \
+            lib/concierge/contractor/__tests__

@@ -14,7 +14,7 @@ export function PortalHelpPageShell({
   children: ReactNode;
 }) {
   return (
-    <ClientPortalShell>
+    <ClientPortalShell conciergeContext="portal.help.index">
       <div className="mx-auto max-w-3xl space-y-8 py-2">
         <header>
           <p className="mb-2 text-sm text-slate-400">

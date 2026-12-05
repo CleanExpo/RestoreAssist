@@ -1,0 +1,13 @@
+---
+description: RestoreAssist domain skills — load router + one domain skill per task
+globs:
+alwaysApply: true
+---
+
+# RestoreAssist skills
+
+1. Start at `.cursor/skills/restoreassist-program/SKILL.md` and select **one** domain skill.
+2. Run that skill's verification commands before claiming done.
+3. Do **not** use archived `docs/archive/bmad-skills/bmad-*` skills.
+4. Customer-visible UI → `premium-visuals-spm-sda`; evidence/NIR → `evidence-trust-ra8184` or `field-nir-capture`.
+5. Program / wave / Linear → `program-linear-delivery`; update `RESTOREASSIST-FULL-FUNCTIONALITY-PROGRAM.md` when checkboxes close.

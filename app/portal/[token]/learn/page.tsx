@@ -70,7 +70,11 @@ export default async function ClientLearnKioskPage({ params }: PageProps) {
   const org = inspection.user.organization;
 
   return (
-    <ClientPortalShell brandName={org?.name} logoUrl={org?.logoUrl}>
+    <ClientPortalShell
+      brandName={org?.name}
+      logoUrl={org?.logoUrl}
+      conciergeContext="portal.learn"
+    >
       <div className="mx-auto max-w-3xl space-y-5">
         <div>
           <h1 className="text-xl font-semibold text-white">
