@@ -10,6 +10,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DRAWN_SIGNATURE_PNG } from "@/lib/signatures/__tests__/fixtures";
 import { NextRequest } from "next/server";
 
 const getServerSession = vi.fn();
@@ -106,19 +107,28 @@ beforeEach(() => {
 });
 
 describe("POST /api/authority-forms/[id]/signatures", () => {
+  it("RA-8604: rejects a signature the PDF maker cannot draw, and writes nothing", async () => {
+    const res = await POST(
+      makeRequest({ signatureId: "sig-1", signatureData: "data:image/svg+xml;utf8,x" }),
+      params(),
+    );
+    expect(res.status).toBe(400);
+    expect(signatureUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("updates a signature that belongs to the caller's form", async () => {
     signatureUpdateMany.mockResolvedValueOnce({ count: 1 });
     const signedRow = {
       id: "sig-1",
       instanceId: "form-1",
-      signatureData: "data:image/png;base64,abc",
+      signatureData: DRAWN_SIGNATURE_PNG,
       signedAt: new Date("2026-07-01T00:00:00.000Z"),
     };
     signatureFindUniqueOrThrow.mockResolvedValueOnce(signedRow);
     signatureFindMany.mockResolvedValueOnce([signedRow]);
 
     const res = await POST(
-      makeRequest({ signatureId: "sig-1", signatureData: "data:image/png;base64,abc" }),
+      makeRequest({ signatureId: "sig-1", signatureData: DRAWN_SIGNATURE_PNG }),
       params(),
     );
     const json = await res.json();
@@ -153,7 +163,7 @@ describe("POST /api/authority-forms/[id]/signatures", () => {
     const res = await POST(
       makeRequest({
         signatureId: "sig-belongs-to-another-tenant",
-        signatureData: "data:image/png;base64,attacker-payload",
+        signatureData: DRAWN_SIGNATURE_PNG,
       }),
       params(),
     );
@@ -194,7 +204,7 @@ describe("POST /api/authority-forms/[id]/signatures", () => {
     });
 
     const res = await POST(
-      makeRequest({ signatureId: "sig-1", signatureData: "data:image/png;base64,abc" }),
+      makeRequest({ signatureId: "sig-1", signatureData: DRAWN_SIGNATURE_PNG }),
       params(),
     );
 
@@ -211,7 +221,7 @@ describe("POST /api/authority-forms/[id]/signatures", () => {
     const res = await POST(
       makeRequest({
         signatureId: "sig-1",
-        signatureData: "data:image/png;base64,replacement",
+        signatureData: DRAWN_SIGNATURE_PNG,
         signatoryName: "Someone Else",
       }),
       params(),
@@ -231,7 +241,7 @@ describe("POST /api/authority-forms/[id]/signatures", () => {
     instanceFindUnique.mockResolvedValue({ ...ownedForm, status: "CANCELLED" });
 
     const sign = await POST(
-      makeRequest({ signatureId: "sig-1", signatureData: "data:image/png;base64,abc" }),
+      makeRequest({ signatureId: "sig-1", signatureData: DRAWN_SIGNATURE_PNG }),
       params(),
     );
     expect(sign.status).toBe(409);

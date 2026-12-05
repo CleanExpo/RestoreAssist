@@ -1,6 +1,7 @@
-import { PDFDocument, rgb, StandardFonts, PDFImage } from "pdf-lib";
+import { PDFDocument, rgb, StandardFonts, PDFImage, type PDFFont } from "pdf-lib";
 import { isPublicHttpUrl } from "@/lib/branding/url-validator";
 import type { ProvenanceBlock } from "@/lib/documents/provenance";
+import { decodeSignatureForPdf } from "@/lib/signatures/signature-format";
 
 interface AuthorityFormData {
   // Company Information
@@ -528,30 +529,69 @@ export async function generateAuthorityFormPDF(
 
     const sigContentY = sigY - 20;
 
-    // Draw signature if available
+    // Draw signature if available. The stored format is owned by
+    // lib/signatures/signature-format.ts (RA-8604): a drawn PNG is embedded,
+    // a typed signature is drawn as script text. A value that cannot be drawn
+    // says so on the page — an empty box above a name would read as signed.
     if (sig.signatureData) {
-      try {
-        const base64Data = sig.signatureData.includes(",")
-          ? sig.signatureData.split(",")[1]
-          : sig.signatureData;
-
-        const binaryString = atob(base64Data);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-          bytes[i] = binaryString.charCodeAt(i);
+      const decoded = decodeSignatureForPdf(sig.signatureData);
+      let drawn = false;
+      if (decoded.ok && decoded.kind === "png") {
+        try {
+          const sigImage = await pdfDoc.embedPng(decoded.bytes);
+          const sigDims = sigImage.scale(0.25);
+          const sigImgX = sigX + (signatureBlockWidth - sigDims.width) / 2;
+          page.drawImage(sigImage, {
+            x: sigImgX,
+            y: sigContentY - 30,
+            width: Math.min(sigDims.width, signatureBlockWidth - 20),
+            height: Math.min(sigDims.height, 60),
+          });
+          drawn = true;
+        } catch (error) {
+          console.error("Failed to embed signature image:", error);
         }
-
-        const sigImage = await pdfDoc.embedPng(bytes);
-        const sigDims = sigImage.scale(0.25);
-        const sigImgX = sigX + (signatureBlockWidth - sigDims.width) / 2;
-        page.drawImage(sigImage, {
-          x: sigImgX,
+      } else if (decoded.ok && decoded.kind === "typed") {
+        const scriptFont = await pdfDoc.embedFont(
+          StandardFonts.TimesRomanItalic,
+        );
+        // Shrink to fit the block, down to 8 pt; a name still too wide at 8 pt
+        // is shortened with an ellipsis so it never runs into the next block.
+        const available = signatureBlockWidth - 20;
+        let text = toWinAnsi(decoded.name, scriptFont);
+        let size = 22;
+        while (size > 8 && scriptFont.widthOfTextAtSize(text, size) > available) {
+          size -= 1;
+        }
+        if (scriptFont.widthOfTextAtSize(text, size) > available) {
+          let cut = Array.from(text);
+          while (
+            cut.length > 1 &&
+            scriptFont.widthOfTextAtSize(`${cut.join("")}…`, size) > available
+          ) {
+            cut = cut.slice(0, -1);
+          }
+          text = `${cut.join("").trimEnd()}…`;
+        }
+        page.drawText(text, {
+          x: sigX + 10,
           y: sigContentY - 30,
-          width: Math.min(sigDims.width, signatureBlockWidth - 20),
-          height: Math.min(sigDims.height, 60),
+          size,
+          font: scriptFont,
+          color: rgb(0.06, 0.09, 0.16),
         });
-      } catch (error) {
-        console.warn("Failed to embed signature image:", error);
+        drawn = true;
+      } else if (!decoded.ok) {
+        console.error("Stored signature could not be read:", decoded.error);
+      }
+      if (!drawn) {
+        page.drawText("Signature on file could not be displayed", {
+          x: sigX + 10,
+          y: sigContentY - 20,
+          size: 9,
+          font: helvetica,
+          color: darkGray,
+        });
       }
     } else {
       // Draw "Signature pending" text
@@ -847,4 +887,23 @@ function wrapText(
   }
 
   return lines;
+}
+
+/**
+ * pdf-lib's standard fonts only encode WinAnsi. A typed name such as "Mārama"
+ * would throw, so keep every character the font itself can encode (Latin-1
+ * letters, curly quotes, dashes), fold accents it lacks, and replace anything
+ * still unencodable.
+ */
+function toWinAnsi(text: string, font: PDFFont): string {
+  const encodable = new Set(font.getCharacterSet());
+  return Array.from(text)
+    .map((ch) => {
+      if (encodable.has(ch.codePointAt(0) ?? -1)) return ch;
+      const folded = ch.normalize("NFD").replace(/[̀-ͯ]/g, "");
+      return folded.length === 1 && encodable.has(folded.codePointAt(0) ?? -1)
+        ? folded
+        : "?";
+    })
+    .join("");
 }

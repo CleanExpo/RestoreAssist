@@ -16,6 +16,7 @@
  * fake does not understand fails loudly instead of matching nothing.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DRAWN_SIGNATURE_PNG } from "@/lib/signatures/__tests__/fixtures";
 import { NextRequest } from "next/server";
 
 type SigRow = {
@@ -320,7 +321,7 @@ function seed(accountRevokedAt: Date | null = null) {
       signatoryRole: "CLIENT",
       signedAt: new Date("2026-09-01T00:00:00Z"),
       signatureRequestToken: SIGNED_TOKEN,
-      signatureData: "data:image/png;base64,AA",
+      signatureData: DRAWN_SIGNATURE_PNG,
     },
     {
       ...base,
@@ -364,7 +365,7 @@ const submitSignature = (token: string) =>
     new NextRequest(`http://localhost/api/authority-forms/sign/${token}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ signatureData: "data:image/png;base64,AA" }),
+      body: JSON.stringify({ signatureData: DRAWN_SIGNATURE_PNG }),
     }),
     { params: Promise.resolve({ token }) },
   );
@@ -384,7 +385,7 @@ function expectOnlyThisClientsUnsignedTokensCleared() {
   // Signed rows keep their token and their signature.
   expect(sig("sig_signed").signatureRequestToken).toBe(SIGNED_TOKEN);
   expect(sig("sig_signed").signedAt).toEqual(new Date("2026-09-01T00:00:00Z"));
-  expect(sig("sig_signed").signatureData).toBe("data:image/png;base64,AA");
+  expect(sig("sig_signed").signatureData).toBe(DRAWN_SIGNATURE_PNG);
   // The portal never disclosed non-client signatories' links.
   expect(sig("sig_insurer").signatureRequestToken).toBe(INSURER_TOKEN);
   // Another client's links are not this revoke's business.
