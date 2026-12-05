@@ -5,6 +5,7 @@
  * ruling, 26/11/2026), then expires the same way.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DRAWN_SIGNATURE_PNG } from "@/lib/signatures/__tests__/fixtures";
 import { NextRequest } from "next/server";
 
 vi.mock("@/lib/rate-limiter", () => ({
@@ -50,7 +51,7 @@ const postReq = () =>
   new NextRequest(`http://localhost/api/authority-forms/sign/${TOKEN}`, {
     method: "POST",
     headers: { origin: "http://localhost" },
-    body: JSON.stringify({ signatureData: "data:image/png;base64,AA" }),
+    body: JSON.stringify({ signatureData: DRAWN_SIGNATURE_PNG }),
   });
 
 function row(sentDaysAgo: number | null) {

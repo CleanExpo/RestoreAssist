@@ -31,6 +31,7 @@
  * the evidence. The rule above stands on its own merits.
  */
 
+import { offeredJobType } from "@/lib/claims/claim-profiles";
 import { normalizeClaimType } from "@/lib/evidence/claim-type";
 import { getInsurerProfile, isValidInsurerId } from "@/lib/insurer-profiles";
 
@@ -91,6 +92,8 @@ export type ReportPrefillFields = Partial<{
   technicianAttendanceDate: string;
   technicianFieldReport: string;
   hazardType: string;
+  /** RA-8899 PR2: the New Report job type the inspection's claim type names. */
+  jobType: string;
   buildingAge: number;
   structureType: string;
   waterCategory: string;
@@ -243,6 +246,13 @@ export function buildReportPrefill(
   // ASBESTOS) -- those leave hazardType absent rather than guessing.
   const jobType = normalizeClaimType(inspection.claimType);
   if (jobType) fields.hazardType = jobType;
+
+  // RA-8899 PR2 (spec §28.2): preselect the New Report job type when the
+  // inspection's claim type names an offered one. It only preselects; the
+  // technician can change it. Unoffered types (Mould, Fire, Contents...) are
+  // left for the technician to choose.
+  const offered = offeredJobType(inspection.claimType);
+  if (offered) fields.jobType = offered.id;
 
   // Report.buildingAge is the YEAR BUILT, not an age in years. Downstream
   // asbestos and lead logic reads it as a construction year and resolves the

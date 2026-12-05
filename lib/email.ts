@@ -488,18 +488,24 @@ export interface PaymentFailedEmailData {
   amount: string;
   currency: string;
   failureReason?: string;
+  /** Day of Stripe's next scheduled attempt; null when none is scheduled. */
+  nextAttemptOn?: string | null;
   updatePaymentUrl: string;
 }
 
 export async function sendPaymentFailedEmail(data: PaymentFailedEmailData) {
   if (!isEmailServiceConfigured()) {
-    console.warn(
-      "⚠️ [DUNNING] Email service is not configured, skipping dunning email",
-    );
-    return null;
+    throw new EmailDeliveryNotAttempted("Email service is not configured");
   }
 
   const fromEmail = getFromEmail();
+
+  const nextSteps = [
+    ...(data.nextAttemptOn
+      ? [`We will try the payment again on ${data.nextAttemptOn}`]
+      : []),
+    "If the payment is not made, your subscription may be cancelled",
+  ];
 
   const html = `
     <!DOCTYPE html>
@@ -513,7 +519,7 @@ export async function sendPaymentFailedEmail(data: PaymentFailedEmailData) {
         <!-- Header with gradient -->
         <div style="background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%); padding: 40px 30px; border-radius: 16px 16px 0 0; text-align: center;">
           <div style="background: rgba(255, 255, 255, 0.1); backdrop-filter: blur(10px); border-radius: 12px; padding: 20px; display: inline-block; margin-bottom: 20px;">
-            <h1 style="color: #ffffff; margin: 0; font-size: 32px; font-weight: 700;">⚠️ Payment Failed</h1>
+            <h1 style="color: #ffffff; margin: 0; font-size: 32px; font-weight: 700;">Payment Failed</h1>
           </div>
           <p style="color: rgba(255, 255, 255, 0.95); margin: 0; font-size: 16px;">Action required to continue your subscription</p>
         </div>
@@ -539,29 +545,27 @@ export async function sendPaymentFailedEmail(data: PaymentFailedEmailData) {
           }
 
           <p style="color: #374151; font-size: 16px; line-height: 1.8; margin-bottom: 32px;">
-            To avoid any interruption to your service, please update your payment method as soon as possible. Your access may be limited until this is resolved.
+            Your dashboard is locked until this is paid. Please update your payment method to restore access.
           </p>
 
           <!-- CTA Button -->
           <div style="text-align: center; margin: 35px 0;">
             <a href="${data.updatePaymentUrl}" style="display: inline-block; background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%); color: #ffffff; text-decoration: none; padding: 16px 40px; border-radius: 12px; font-weight: 600; font-size: 16px; box-shadow: 0 8px 16px rgba(6, 182, 212, 0.4);">
-              💳 Update Payment Method
+              Update Payment Method
             </a>
           </div>
 
           <div style="background: #f8fafc; border-radius: 12px; padding: 20px; margin-top: 30px;">
             <p style="margin: 0; color: #64748b; font-size: 14px; line-height: 1.6;">
               <strong>What happens next?</strong><br>
-              • We'll automatically retry the payment in a few days<br>
-              • If the payment continues to fail, your subscription may be cancelled<br>
-              • Update your payment method now to ensure uninterrupted access
+              ${nextSteps.map((step) => `&bull; ${escapeHtml(step)}`).join("<br>\n              ")}
             </p>
           </div>
 
           <!-- Footer note -->
           <div style="border-top: 1px solid #e2e8f0; padding-top: 25px; margin-top: 30px;">
             <p style="color: #64748b; font-size: 14px; line-height: 1.6; margin: 0;">
-              If you believe this is an error or need assistance, please contact our support team. We're here to help!
+              If you believe this is an error or need assistance, please contact our support team. We're here to help.
             </p>
           </div>
         </div>
@@ -583,14 +587,12 @@ Hi ${data.recipientName},
 
 We were unable to process your payment of ${data.currency} ${data.amount} for your ${data.subscriptionPlan} subscription.
 ${data.failureReason ? `\nReason: ${data.failureReason}\n` : ""}
-To avoid any interruption to your service, please update your payment method as soon as possible.
+Your dashboard is locked until this is paid. Please update your payment method to restore access.
 
 Update your payment method here: ${data.updatePaymentUrl}
 
 What happens next?
-• We'll automatically retry the payment in a few days
-• If the payment continues to fail, your subscription may be cancelled
-• Update your payment method now to ensure uninterrupted access
+${nextSteps.map((step) => `- ${step}`).join("\n")}
 
 If you believe this is an error or need assistance, please contact our support team.
 
@@ -599,11 +601,6 @@ This is an automated email from RestoreAssist. Please do not reply to this email
   `;
 
   try {
-    console.log(
-      "📧 [DUNNING] Sending payment failed email to:",
-      data.recipientEmail,
-    );
-
     const result = await withEmailTimeout(
       sendTransactionalEmail({
         from: fromEmail,
@@ -614,16 +611,14 @@ This is an automated email from RestoreAssist. Please do not reply to this email
         text,
       }),
     );
-    if (!reportEmailFailure(result, "email-dunning")) return null;
+    assertEmailSuccess(result, "email-dunning");
     console.log("[email] Dunning email sent:", result.data?.id);
     return result;
-  } catch (error: any) {
-    console.error(
-      "❌ [DUNNING] Failed to send payment failed email:",
-      error?.message,
-    );
-    // Don't throw - dunning email failure shouldn't break the webhook
-    return null;
+  } catch (error) {
+    // Fail loud: deliverEmailOnce records what happened. The notice owner
+    // (lib/billing/subscription-notice.ts) keeps it away from the webhook.
+    reportError(error, { stage: "email-dunning" });
+    throw error;
   }
 }
 
@@ -633,7 +628,8 @@ export interface SubscriptionCancelledEmailData {
   recipientEmail: string;
   recipientName: string;
   subscriptionPlan: string;
-  expiresAt: string;
+  /** The day access ended, as stored on the account. */
+  endedOn: string;
   resubscribeUrl: string;
 }
 
@@ -641,10 +637,7 @@ export async function sendSubscriptionCancelledEmail(
   data: SubscriptionCancelledEmailData,
 ) {
   if (!isEmailServiceConfigured()) {
-    console.warn(
-      "⚠️ [EMAIL] Email service is not configured, skipping cancellation email",
-    );
-    return null;
+    throw new EmailDeliveryNotAttempted("Email service is not configured");
   }
 
   const fromEmail = getFromEmail();
@@ -655,12 +648,12 @@ export async function sendSubscriptionCancelledEmail(
       <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Subscription Cancelled</title>
+        <title>Subscription Ended</title>
       </head>
       <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f8fafc;">
         <!-- Header -->
         <div style="background: linear-gradient(135deg, #6b7280 0%, #4b5563 100%); padding: 40px 30px; border-radius: 16px 16px 0 0; text-align: center;">
-          <h1 style="color: #ffffff; margin: 0; font-size: 32px; font-weight: 700;">Subscription Cancelled</h1>
+          <h1 style="color: #ffffff; margin: 0; font-size: 32px; font-weight: 700;">Subscription Ended</h1>
           <p style="color: rgba(255, 255, 255, 0.9); margin: 10px 0 0; font-size: 16px;">We're sorry to see you go</p>
         </div>
 
@@ -669,17 +662,17 @@ export async function sendSubscriptionCancelledEmail(
           <p style="font-size: 18px; margin-bottom: 24px;">Hi ${escapeHtml(data.recipientName)},</p>
 
           <p style="color: #374151; font-size: 16px; line-height: 1.8; margin-bottom: 24px;">
-            Your <strong>${escapeHtml(data.subscriptionPlan)}</strong> subscription has been cancelled. You'll continue to have access to your account until <strong>${escapeHtml(data.expiresAt)}</strong>.
+            Your <strong>${escapeHtml(data.subscriptionPlan)}</strong> subscription ended on <strong>${escapeHtml(data.endedOn)}</strong>, and your dashboard is now locked.
           </p>
 
           <p style="color: #374151; font-size: 16px; line-height: 1.8; margin-bottom: 32px;">
-            After this date, you'll lose access to premium features. Your data will be preserved, and you can resubscribe at any time to regain full access.
+            Ending the subscription has not deleted your data. You can resubscribe to regain access.
           </p>
 
           <!-- CTA Button -->
           <div style="text-align: center; margin: 35px 0;">
             <a href="${data.resubscribeUrl}" style="display: inline-block; background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%); color: #ffffff; text-decoration: none; padding: 16px 40px; border-radius: 12px; font-weight: 600; font-size: 16px; box-shadow: 0 8px 16px rgba(6, 182, 212, 0.4);">
-              🔄 Resubscribe Now
+              Resubscribe Now
             </a>
           </div>
 
@@ -700,29 +693,35 @@ export async function sendSubscriptionCancelledEmail(
     </html>
   `;
 
-  try {
-    console.log(
-      "📧 [EMAIL] Sending subscription cancelled email to:",
-      data.recipientEmail,
-    );
+  const text = `Subscription Ended
 
+Hi ${data.recipientName},
+
+Your ${data.subscriptionPlan} subscription ended on ${data.endedOn}, and your dashboard is now locked.
+
+Ending the subscription has not deleted your data. You can resubscribe to regain access.
+
+Resubscribe here: ${data.resubscribeUrl}
+
+---
+This is an automated email from RestoreAssist.`;
+
+  try {
     const result = await withEmailTimeout(
       sendTransactionalEmail({
         from: fromEmail,
         to: data.recipientEmail,
-        subject: "Your RestoreAssist Subscription Has Been Cancelled",
+        subject: "Your RestoreAssist Subscription Has Ended",
         html,
+        text,
       }),
     );
-    if (!reportEmailFailure(result, "email-cancellation")) return null;
-    console.log("[email] Cancellation email sent:", result.data?.id);
+    assertEmailSuccess(result, "email-cancellation");
+    console.log("[email] Subscription ended email sent:", result.data?.id);
     return result;
-  } catch (error: any) {
-    console.error(
-      "❌ [EMAIL] Failed to send cancellation email:",
-      error?.message,
-    );
-    return null;
+  } catch (error) {
+    reportError(error, { stage: "email-cancellation" });
+    throw error;
   }
 }
 
@@ -1034,121 +1033,6 @@ This is an automated email from RestoreAssist. Please do not reply to this email
     return result;
   } catch (error: any) {
     console.error("❌ [EMAIL] Failed to send welcome email:", error?.message);
-    return null;
-  }
-}
-
-// ── Report Completed Notification Email ──
-
-export interface ReportCompletedEmailData {
-  recipientEmail: string;
-  recipientName: string;
-  reportJobNumber: string;
-  reportType: string;
-  completedByName: string;
-  viewReportUrl: string;
-}
-
-export async function sendReportCompletedEmail(data: ReportCompletedEmailData) {
-  if (!isEmailServiceConfigured()) {
-    console.warn(
-      "⚠️ [EMAIL] Email service is not configured, skipping report completed email",
-    );
-    return null;
-  }
-
-  const fromEmail = getFromEmail();
-
-  const html = `
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Report Completed</title>
-      </head>
-      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f8fafc;">
-        <!-- Header -->
-        <div style="background: linear-gradient(135deg, #10b981 0%, #06b6d4 100%); padding: 40px 30px; border-radius: 16px 16px 0 0; text-align: center;">
-          <h1 style="color: #ffffff; margin: 0; font-size: 32px; font-weight: 700;">Report Completed</h1>
-          <p style="color: rgba(255, 255, 255, 0.95); margin: 10px 0 0; font-size: 16px;">A report has been finalised and is ready for review</p>
-        </div>
-
-        <!-- Main content card -->
-        <div style="background: #ffffff; border-radius: 0 0 16px 16px; padding: 40px; margin-bottom: 20px; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
-          <p style="font-size: 18px; margin-bottom: 24px;">Hi ${escapeHtml(data.recipientName)},</p>
-
-          <p style="color: #374151; font-size: 16px; line-height: 1.8; margin-bottom: 24px;">
-            A report has been completed by <strong>${escapeHtml(data.completedByName)}</strong> and is ready for your review.
-          </p>
-
-          <!-- Report details -->
-          <div style="background: #f8fafc; border-radius: 12px; padding: 20px; margin: 24px 0;">
-            <p style="margin: 0 0 8px;"><strong>Job Number:</strong> ${escapeHtml(data.reportJobNumber)}</p>
-            <p style="margin: 0;"><strong>Type:</strong> ${escapeHtml(data.reportType)}</p>
-          </div>
-
-          <!-- CTA Button -->
-          <div style="text-align: center; margin: 35px 0;">
-            <a href="${data.viewReportUrl}" style="display: inline-block; background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%); color: #ffffff; text-decoration: none; padding: 16px 40px; border-radius: 12px; font-weight: 600; font-size: 16px; box-shadow: 0 8px 16px rgba(6, 182, 212, 0.4);">
-              View Report
-            </a>
-          </div>
-
-          <!-- Footer note -->
-          <div style="border-top: 1px solid #e2e8f0; padding-top: 25px; margin-top: 30px;">
-            <p style="color: #64748b; font-size: 14px; line-height: 1.6; margin: 0;">
-              This notification was sent because a team member completed a report in your organisation.
-            </p>
-          </div>
-        </div>
-
-        <!-- Footer -->
-        <div style="text-align: center; color: #94a3b8; font-size: 12px; margin-top: 30px; padding: 20px;">
-          <p style="margin: 5px 0;">This is an automated email from RestoreAssist.</p>
-          <p style="margin: 10px 0 0 0; color: #cbd5e1;">&copy; ${new Date().getFullYear()} Restore Assist. All rights reserved.</p>
-        </div>
-      </body>
-    </html>
-  `;
-
-  const text = `Report Completed
-
-Hi ${data.recipientName},
-
-A report has been completed by ${data.completedByName} and is ready for your review.
-
-Job Number: ${data.reportJobNumber}
-Type: ${data.reportType}
-
-View the report: ${data.viewReportUrl}
-
----
-This is an automated email from RestoreAssist. Please do not reply to this email.`;
-
-  try {
-    console.log(
-      "📧 [EMAIL] Sending report completed email to:",
-      data.recipientEmail,
-    );
-
-    const result = await withEmailTimeout(
-      sendTransactionalEmail({
-        from: fromEmail,
-        to: data.recipientEmail,
-        subject: `Report Completed: ${data.reportJobNumber} — ${data.reportType}`,
-        html,
-        text,
-      }),
-    );
-    if (!reportEmailFailure(result, "email-report-completed")) return null;
-    console.log("[email] Report completed email sent:", result.data?.id);
-    return result;
-  } catch (error: any) {
-    console.error(
-      "❌ [EMAIL] Failed to send report completed email:",
-      error?.message,
-    );
     return null;
   }
 }

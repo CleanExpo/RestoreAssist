@@ -93,6 +93,7 @@ export async function GET(request: NextRequest) {
         propertyAddress: true,
         status: true,
         waterCategory: true,
+        hazardType: true,
         totalCost: true,
         aiSynopsis: true,
         createdAt: true,

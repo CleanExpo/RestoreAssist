@@ -127,8 +127,13 @@ export async function reconcileStripe(): Promise<CronJobResult> {
     try {
       const sub = await stripe.subscriptions.retrieve(user.subscriptionId);
       if (sub.status === "canceled") {
-        await downgradeUserToCanceled(user.id);
-        downgraded++;
+        // RA-8707: name the subscription Stripe was asked about, so a user
+        // who moved to a new one in the meantime is left alone.
+        const outcome = await downgradeUserToCanceled(
+          user.id,
+          user.subscriptionId,
+        );
+        if (outcome.applied) downgraded++;
       }
     } catch (err: unknown) {
       // A deleted subscription returns resource_missing — Stripe no longer
@@ -140,8 +145,11 @@ export async function reconcileStripe(): Promise<CronJobResult> {
         "code" in err &&
         (err as { code?: string }).code === "resource_missing"
       ) {
-        await downgradeUserToCanceled(user.id);
-        downgraded++;
+        const outcome = await downgradeUserToCanceled(
+          user.id,
+          user.subscriptionId,
+        );
+        if (outcome.applied) downgraded++;
       } else {
         errored++;
         console.error(

@@ -24,6 +24,7 @@ import {
   requirePaidBasePlan,
 } from "@/lib/billing/paid-base-plan";
 import { canSeeMoney, keepHiddenMoney, moneySafe, withoutMoneyWrites } from "@/lib/auth/redact-money";
+import { claimTypeChangeRefusal } from "@/lib/claims/claim-profiles";
 
 export async function GET(
   request: NextRequest,
@@ -353,6 +354,22 @@ export async function PUT(
       });
     }
 
+    // RA-8899 PR2: the claim type is fixed once the job is saved; hazardType
+    // is never written here.
+    const claimTypeRefusal = claimTypeChangeRefusal(
+      existingReport.hazardType,
+      body.hazardType,
+    );
+    if (claimTypeRefusal) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: claimTypeRefusal,
+        status: 409,
+        stage: "claim-type-fixed",
+        fields: { hazardType: "fixed once the job is saved" },
+      });
+    }
+
     // Sanitise free-text fields — consistent with POST handler (create path)
     const sanitisedTitle =
       body.title !== undefined ? sanitizeString(body.title, 500) : undefined;
@@ -363,10 +380,6 @@ export async function PUT(
     const sanitisedPropertyAddress =
       body.propertyAddress !== undefined
         ? sanitizeString(body.propertyAddress, 500)
-        : undefined;
-    const sanitisedHazardType =
-      body.hazardType !== undefined
-        ? sanitizeString(body.hazardType, 200)
         : undefined;
     const sanitisedInsuranceType =
       body.insuranceType !== undefined
@@ -385,7 +398,6 @@ export async function PUT(
         title: sanitisedTitle,
         clientName: sanitisedClientName,
         propertyAddress: sanitisedPropertyAddress,
-        hazardType: sanitisedHazardType,
         insuranceType: sanitisedInsuranceType,
 
         // IICRC Assessment fields

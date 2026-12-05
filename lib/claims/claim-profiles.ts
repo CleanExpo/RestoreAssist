@@ -125,6 +125,71 @@ export function claimProfileById(id: ClaimProfileId): ClaimProfile {
   return found;
 }
 
+/**
+ * The New Report job type a value names, or null (spec §28.2). Only an exact
+ * id of a profile offered in New Report counts: no trimming, no case folding,
+ * no legacy spellings. The wizard, the prefill and the save route all call
+ * this, so they cannot disagree about which values are a job type.
+ */
+export function offeredJobType(value: unknown): ClaimProfile | null {
+  if (typeof value !== "string") return null;
+  return CLAIM_PROFILES.find((p) => p.offeredInNewReport && p.id === value) ?? null;
+}
+
+/**
+ * RA-8899 PR2: the one wording for a saved job whose profile has no AI
+ * writers. The wizard's Review step and the report page's writer tabs both
+ * show it, so the two cannot drift. Null when the profile has writers.
+ */
+export function writersUnavailableNotice(profile: ClaimProfile): string | null {
+  return profile.aiWriters === "unavailable"
+    ? `Report types and AI writers are not available for ${profile.shortLabel} jobs yet. The job is saved.`
+    : null;
+}
+
+/**
+ * The one decision a screen makes before it shows a writer control (RA-8899
+ * PR2): the notice to show instead, or null when the writers may run. Keyed
+ * on the creation-time hazardType only, the same first step as
+ * resolveClaimProfile(), so an inspection stamp never decides; it logs
+ * nothing, because list pages call it once per row on every render.
+ */
+export function claimWritersNotice(
+  hazardType: string | null | undefined,
+): string | null {
+  return writersUnavailableNotice(
+    profileFromHazardType(hazardType) ?? claimProfileById("WATER"),
+  );
+}
+
+export const CLAIM_TYPE_FIXED_MESSAGE =
+  "The claim type is fixed once a job is saved. Start a new job for a different claim type.";
+
+/**
+ * RA-8899 PR2 (Phill's ruling, 05/12/2026): a saved job's claim type is fixed,
+ * because it decides the steps, the report number and which AI writers run.
+ * The one check every route that updates a saved report calls: the refusal
+ * message when the request would change the stored claim type, or null. A
+ * request that leaves hazardType out, or repeats the stored value, passes, and
+ * the caller never writes hazardType on an update.
+ */
+export function claimTypeChangeRefusal(
+  stored: string | null | undefined,
+  sent: unknown,
+): string | null {
+  if (sent === undefined) return null;
+  const sentText = sent === null ? "" : typeof sent === "string" ? sent.trim() : null;
+  if (sentText !== null && sentText === (stored ?? "").trim()) return null;
+  return CLAIM_TYPE_FIXED_MESSAGE;
+}
+
+function profileFromHazardType(
+  hazardType: string | null | undefined,
+): ClaimProfile | null {
+  const id = deriveIicrcClaimTypeFromHazardType(hazardType?.trim());
+  return id ? claimProfileById(id) : null;
+}
+
 export interface ClaimProfileInput {
   /** Report.hazardType: the claim type picked when the report was created. */
   hazardType?: string | null;
@@ -164,16 +229,16 @@ export function resolveClaimProfile(
       ? (rawClaimType as ClaimProfileId)
       : null;
 
-  const fromHazard = deriveIicrcClaimTypeFromHazardType(hazardType?.trim());
+  const fromHazard = profileFromHazardType(hazardType);
   if (fromHazard) {
-    if (stampedId && stampedId !== fromHazard) {
+    if (stampedId && stampedId !== fromHazard.id) {
       logEvent("claim_profile_conflict", {
         hazardType,
         claimType: input.claimType ?? null,
-        resolved: fromHazard,
+        resolved: fromHazard.id,
       });
     }
-    return { profile: claimProfileById(fromHazard), source: "hazardType" };
+    return { profile: fromHazard, source: "hazardType" };
   }
 
   logEvent("claim_profile_unrecognised", {

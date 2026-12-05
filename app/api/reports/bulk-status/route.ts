@@ -11,11 +11,7 @@ import {
   createAuditLogEntry,
   getUnauthorizedReportIds,
 } from "@/lib/bulk-operations";
-import { sendReportCompletedEmail } from "@/lib/email";
-import { notifyReportCompleted } from "@/lib/notifications";
 import { apiError, fromException } from "@/lib/api-errors";
-
-const APP_URL = process.env.NEXTAUTH_URL || "https://restoreassist.app";
 
 interface BulkStatusUpdateRequest {
   ids: string[];
@@ -157,15 +153,6 @@ export async function PATCH(request: NextRequest) {
         ).catch((error) => {
           console.error("Error creating audit logs:", error);
         });
-
-        // 8b. Send report completion email notifications to org admin
-        if (status.toUpperCase() === "COMPLETED") {
-          notifyAdminOfCompletedReports(session.user.id, ownedIds).catch(
-            (error) => {
-              console.error("Error sending report completion emails:", error);
-            },
-          );
-        }
       }
 
       // 9. Return response
@@ -218,59 +205,5 @@ export async function PATCH(request: NextRequest) {
 
     // RA-786: do not leak error.message to clients
     return fromException(request, error, { stage: "update" });
-  }
-}
-
-/**
- * Notify organization admin when team members complete reports.
- * Skips notification if the user completing the report is the admin themselves.
- */
-async function notifyAdminOfCompletedReports(
-  userId: string,
-  reportIds: string[],
-) {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { name: true, email: true, role: true, organizationId: true },
-  });
-
-  if (!user?.organizationId || user.role === "ADMIN") return;
-
-  // Find the org admin
-  const admin = await prisma.user.findFirst({
-    where: { organizationId: user.organizationId, role: "ADMIN" },
-    select: { id: true, name: true, email: true },
-  });
-
-  if (!admin?.email) return;
-
-  // Fetch completed reports
-  const reports = await prisma.report.findMany({
-    where: { id: { in: reportIds } },
-    select: { id: true, jobNumber: true, hazardType: true },
-    take: reportIds.length,
-  });
-
-  for (const report of reports) {
-    const jobNum = report.jobNumber || report.id.slice(0, 8);
-    const actorName = user.name || user.email;
-
-    // Email notification
-    sendReportCompletedEmail({
-      recipientEmail: admin.email,
-      recipientName: admin.name || "Admin",
-      reportJobNumber: jobNum,
-      reportType: report.hazardType || "Water Damage",
-      completedByName: actorName,
-      viewReportUrl: `${APP_URL}/dashboard/reports/${report.id}`,
-    }).catch((err) => {
-      console.error(
-        `Failed to send report completion email for ${report.id}:`,
-        err,
-      );
-    });
-
-    // In-app notification
-    notifyReportCompleted(admin.id, actorName, jobNum, report.id);
   }
 }

@@ -1,4 +1,10 @@
-import { claimProfileById, generateReportNumber } from "@/lib/claims/claim-profiles";
+import {
+  claimProfileById,
+  generateReportNumber,
+  offeredJobType,
+  resolveClaimProfile,
+  type ClaimProfile,
+} from "@/lib/claims/claim-profiles";
 import { matchClientForReport } from "@/lib/clients/match-client-for-report";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -71,7 +77,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ state: "unconfirmed" });
     }
     const report = await prisma.report.findFirst({
-      where: { id: reportId, userId }, select: { id: true },
+      where: { id: reportId, userId }, select: { id: true, hazardType: true },
     });
     if (!report) return NextResponse.json({ state: "unconfirmed" });
     const inspectionId = request.nextUrl.searchParams.get("inspectionId");
@@ -82,7 +88,14 @@ export async function GET(request: NextRequest) {
       });
       if (!link) return NextResponse.json({ state: "unconfirmed" });
     }
-    return NextResponse.json({ state: "complete", reportId: report.id });
+    // RA-8899 PR2: a remounted wizard takes the saved job type back, so a
+    // recovered Trauma / Biohazard job is not sent on to the water-only
+    // report types (spec §28.2 item 8).
+    return NextResponse.json({
+      state: "complete",
+      reportId: report.id,
+      jobType: resolveClaimProfile({ hazardType: report.hazardType }).profile.id,
+    });
   } catch (error) {
     return fromException(request, error, { stage: "initial-entry-recovery" });
   }
@@ -151,6 +164,34 @@ export async function POST(request: NextRequest) {
           message: "Invalid JSON body",
           status: 400,
         });
+      }
+
+      // RA-8899 PR2 (spec §28.2): the job type is decided once, here, before
+      // any lookup, client write or charge, and that one profile drives the
+      // title, number, hazardType and which data is kept. An absent key is a
+      // tab opened before this deploy: it saves as Water and is logged so the
+      // fallback can be retired. Any value that is not exactly an offered
+      // job type is refused.
+      let claimProfile: ClaimProfile;
+      if (!isPlainObject(data) || !("jobType" in data)) {
+        claimProfile = claimProfileById("WATER");
+        console.warn(JSON.stringify({ event: "initial_entry_job_type_absent", userId }));
+      } else {
+        const chosen = offeredJobType(data.jobType);
+        if (!chosen) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: "jobType must be one of the offered job types",
+            status: 400,
+          });
+        }
+        claimProfile = chosen;
+      }
+      // A job type with no water steps keeps no water data, whatever the
+      // browser sent: every moisture, psychrometric and equipment column is
+      // derived from these two fields below.
+      if (!claimProfile.waterSteps && isPlainObject(data)) {
+        data = { ...data, nirData: null, equipmentData: null };
       }
 
       // Validate required fields
@@ -224,9 +265,6 @@ export async function POST(request: NextRequest) {
       }
 
       // Generate report title/number
-      // PR1: initial-entry still saves every report as Water. PR2 (RA-8899)
-      // takes the profile from the wizard's job type.
-      const claimProfile = claimProfileById("WATER");
       const reportTitle = generateReportNumber(claimProfile.reportPrefix);
 
       // Helper to sanitize string values (empty strings -> null)

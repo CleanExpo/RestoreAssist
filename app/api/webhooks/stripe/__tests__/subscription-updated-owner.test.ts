@@ -9,9 +9,13 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findFirst: vi.fn(), update: vi.fn() } },
-}));
+vi.mock("@/lib/prisma", () => {
+  const client: Record<string, unknown> = {
+    user: { findFirst: vi.fn(), update: vi.fn() },
+  };
+  client.$transaction = (work: (tx: unknown) => unknown) => work(client);
+  return { prisma: client };
+});
 vi.mock("@/lib/stripe", () => ({ stripe: {} }));
 vi.mock("@/lib/billing/subscription-event", () => ({
   recordSubscriptionEvent: vi.fn(async () => ({ kind: "recorded" })),
@@ -58,7 +62,7 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
     ev.data.object.items = { data: [{ current_period_end: 2_000_000_000 }] };
     await handleSubscriptionUpdated(ev);
     expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: "u1" },
+      where: { id: "u1", AND: [{ subscriptionId: "sub_x" }] },
       data: { subscriptionEndsAt: new Date(2_000_000_000 * 1000), nextBillingDate: new Date(2_000_000_000 * 1000) },
     });
 
