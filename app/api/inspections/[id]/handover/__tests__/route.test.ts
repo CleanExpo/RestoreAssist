@@ -19,6 +19,7 @@ const inspectionFindUnique = vi.fn();
 const inspectionUpdateMany = vi.fn();
 const userFindUnique = vi.fn();
 const createSignedUrl = vi.fn();
+const replayScopes = vi.hoisted(() => [] as string[]);
 
 vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
@@ -39,9 +40,10 @@ vi.mock("@/lib/audit/lifecycle-event", () => ({
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: async (
     _req: unknown,
-    _scope: string,
+    scope: string,
     handler: (body: string) => Promise<Response>,
   ) => {
+    replayScopes.push(scope);
     const req = _req as { text: () => Promise<string> };
     const body = await req.text();
     return handler(body);
@@ -80,6 +82,7 @@ beforeEach(() => {
   inspectionUpdateMany.mockReset();
   createSignedUrl.mockReset();
   userFindUnique.mockReset();
+  replayScopes.length = 0;
 
   // RA-8067: the lifecycle actor role is read from the database row.
   userFindUnique.mockResolvedValue({ role: "USER", isJuniorTechnician: false });
@@ -152,7 +155,8 @@ describe("POST /api/inspections/[id]/handover — auth + tenancy", () => {
     getServerSession.mockResolvedValueOnce({
       user: { id: "u_1", name: "A", role: "MANAGER" },
     });
-    userFindUnique.mockResolvedValueOnce(null);
+    // A gone row answers every read the same way.
+    userFindUnique.mockResolvedValue(null);
 
     const res = await POST(makeReq(), routeParams);
 
@@ -340,5 +344,72 @@ describe("GET /api/inspections/[id]/handover — re-sign download", () => {
     expect(body.data.storageKey).toBe(
       "handovers/org_1/ins_1/handover-package.zip",
     );
+  });
+});
+
+describe("RA-8066: the handover package is not given to a technician", () => {
+  // One row answers both questions the route asks of the database.
+  const technician = {
+    role: "USER",
+    isJuniorTechnician: false,
+    organizationId: "org_1",
+    organization: { ownerId: "owner_1" },
+  };
+
+  beforeEach(() => {
+    getServerSession.mockResolvedValue({
+      user: { id: "tech_1", name: "Tess Technician", role: "USER" },
+    });
+    userFindUnique.mockResolvedValue(technician);
+  });
+
+  it("completes the handover with no storage key and no link", async () => {
+    const res = await POST(makeReq(), routeParams);
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.moneyWithheld).toBe(true);
+    expect(body.data).toMatchObject({ storageKey: null, packageUrl: null });
+    expect(body.data.handoverCompletedAt).toEqual(expect.any(String));
+    expect(inspectionUpdateMany).toHaveBeenCalledTimes(1);
+    expect(createSignedUrl).not.toHaveBeenCalled();
+    expect(JSON.stringify(body)).not.toContain("handover-package");
+  });
+
+  it("refuses a technician who asks for a finished handover", async () => {
+    assertInspectionTenancy.mockResolvedValue({ ok: true, data: {} });
+    inspectionFindUnique.mockResolvedValue({
+      handoverCompletedAt: new Date("2026-12-05T00:00:00Z"),
+      handoverPackageStorageKey: "handovers/org_1/ins_1/handover-package.zip",
+    });
+
+    const res = await GET(
+      new NextRequest("http://localhost/api/inspections/ins_1/handover"),
+      routeParams,
+    );
+
+    expect(res.status).toBe(403);
+    const body = await res.json();
+    expect(body.error.message).toContain("only an owner or manager");
+    expect(JSON.stringify(body)).not.toContain("handover-package");
+    expect(createSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it("keeps a stored reply apart once the caller may no longer see money", async () => {
+    await POST(makeReq(), routeParams);
+    userFindUnique.mockResolvedValue({ ...technician, role: "MANAGER" });
+    await POST(makeReq(), routeParams);
+
+    expect(replayScopes).toEqual(["tech_1:no-money", "tech_1"]);
+  });
+
+  it("gives no link when the caller loses money sight during the handover", async () => {
+    userFindUnique.mockResolvedValueOnce({ ...technician, role: "MANAGER" });
+
+    const res = await POST(makeReq(), routeParams);
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).data.packageUrl).toBeNull();
+    expect(createSignedUrl).not.toHaveBeenCalled();
   });
 });

@@ -82,6 +82,22 @@ describe("onNextAction", () => {
     expect(notifArg.link).toBe("/dashboard/inspections/insp-1/scope");
   });
 
+  it("RA-8066: the billing notice a technician receives says status only", async () => {
+    mockInspectionFindUnique.mockResolvedValue({
+      ...baseInspection,
+      technicianId: "tech-1",
+    } as never);
+
+    await onNextAction("insp-1", InspectionStatus.IN_BILLING);
+
+    expect(mockNotificationCreate).toHaveBeenCalledTimes(2);
+    for (const [args] of mockNotificationCreate.mock.calls) {
+      const told = `${args.data.title} ${args.data.message}`;
+      expect(told).toContain("billing");
+      expect(told).not.toMatch(/invoice|payment|paid/i);
+    }
+  });
+
   it("uses /handover link for CLOSED transition", async () => {
     mockInspectionFindUnique.mockResolvedValue(baseInspection as never);
 

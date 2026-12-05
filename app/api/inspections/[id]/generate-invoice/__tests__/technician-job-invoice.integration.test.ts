@@ -75,6 +75,10 @@ import {
   POST as generateInvoice,
 } from "@/app/api/inspections/[id]/generate-invoice/route";
 import { POST as closeJob } from "@/app/api/inspections/[id]/close/route";
+import { GET as openJob } from "@/app/api/inspections/[id]/route";
+import { GET as readActivity } from "@/app/api/inspections/[id]/activity/route";
+import { GET as readAudit } from "@/app/api/inspections/[id]/audit/route";
+import { GET as readProgress } from "@/app/api/progress/[reportId]/route";
 
 const HAS_DB = !!process.env.DATABASE_URL;
 const S = `ra8066-${Date.now().toString(36)}`;
@@ -169,6 +173,42 @@ async function close(who: Person, job: Job) {
     ),
   );
 }
+
+/** One read of a job's history by `who`, through the real route. */
+async function history(
+  who: Person,
+  job: Job,
+  feed: "job" | "activity" | "audit",
+  query = "",
+) {
+  signIn(who);
+  const path = `/api/inspections/${job.inspection}${feed === "job" ? "" : `/${feed}`}`;
+  const request = new NextRequest(`http://localhost${path}${query}`);
+  const params = { params: Promise.resolve({ id: job.inspection }) };
+  const route = { job: openJob, activity: readActivity, audit: readAudit }[feed];
+  return answer(await route(request, params));
+}
+
+async function claimOf(who: Person, job: Job) {
+  signIn(who);
+  return answer(
+    await readProgress(
+      new NextRequest(`http://localhost/api/progress/${job.report}`),
+      { params: Promise.resolve({ reportId: job.report }) },
+    ),
+  );
+}
+
+/** Audit events a technician must not be sent. */
+const WITHHELD = [
+  "INVOICE_ISSUED",
+  "ESTIMATE_LOCKED_FOR_INVOICE",
+  "INVOICE_PAID_OBSERVED",
+  "JOB_CLOSED",
+];
+
+const actionsIn = (rows: Array<{ action: string }>) =>
+  rows.map((row) => row.action).sort();
 
 const invoicesOf = (job: Job) =>
   prisma.invoice.findMany({ where: { reportId: job.report } });
@@ -862,5 +902,153 @@ describe.skipIf(!HAS_DB)("RA-8066 invoices on a technician's job", () => {
         select: { status: true },
       }),
     ).resolves.toEqual({ status: "CLOSED" });
+  });
+
+  it("the technician's job feeds show their field work and no invoice or payment event", async () => {
+    const job = jobs.forOwner;
+    const [invoice] = await invoicesOf(job);
+    await prisma.auditLog.create({
+      data: {
+        inspectionId: job.inspection,
+        userId: people.technician.id,
+        action: "Photo uploaded",
+        entityType: "InspectionPhoto",
+        entityId: `${S}-photo`,
+      },
+    });
+    // The payment notice writes its audit row after the webhook answers.
+    await vi.waitFor(async () => {
+      expect(
+        await prisma.auditLog.count({
+          where: {
+            inspectionId: job.inspection,
+            action: "INVOICE_PAID_OBSERVED",
+          },
+        }),
+      ).toBe(1);
+    });
+
+    await prisma.inspection.update({
+      where: { id: job.inspection },
+      data: {
+        closePackageStorageKey: `${S}-close.zip`,
+        handoverPackageStorageKey: `${S}-handover.zip`,
+      },
+    });
+
+    // Positive control: the business owner reads the same job and sees them.
+    const owners = await history("owner", job, "job");
+    expect(owners.status).toBe(200);
+    expect(actionsIn(owners.json.inspection.auditLogs)).toEqual(
+      expect.arrayContaining(["INVOICE_ISSUED", "INVOICE_PAID_OBSERVED"]),
+    );
+    expect(
+      actionsIn((await history("owner", job, "activity")).json.activity),
+    ).toContain("INVOICE_PAID_OBSERVED");
+
+    expect(owners.json.inspection.handoverPackageStorageKey).toBe(
+      `${S}-handover.zip`,
+    );
+
+    const opened = await history("technician", job, "job");
+    expect(opened.status).toBe(200);
+    const activity = await history("technician", job, "activity");
+    expect(activity.status).toBe(200);
+    for (const rows of [
+      opened.json.inspection.auditLogs,
+      activity.json.activity,
+    ]) {
+      expect(actionsIn(rows)).toContain("Photo uploaded");
+      for (const withheld of WITHHELD) {
+        expect(actionsIn(rows)).not.toContain(withheld);
+      }
+    }
+    expect(opened.json.inspection.closePackageStorageKey).toBeNull();
+    expect(opened.json.inspection.handoverPackageStorageKey).toBeNull();
+    for (const body of [opened.json, activity.json]) {
+      const sent = JSON.stringify(body);
+      expect(sent).not.toContain(invoice!.id);
+      expect(sent).not.toContain(invoice!.invoiceNumber);
+    }
+  });
+
+  it("the technician's audit feed counts and finds no invoice event", async () => {
+    const job = jobs.forOwner;
+
+    const all = await history("technician", job, "audit");
+    expect(all.status).toBe(200);
+    expect(actionsIn(all.json.logs)).toContain("Photo uploaded");
+    for (const withheld of WITHHELD) {
+      expect(actionsIn(all.json.logs)).not.toContain(withheld);
+    }
+    expect(all.json.total).toBe(all.json.logs.length);
+    expect(all.json.total).toBeLessThan(
+      await prisma.auditLog.count({ where: { inspectionId: job.inspection } }),
+    );
+
+    for (const word of ["INVOICE", "PAID", "JOB_CLOSED"]) {
+      const found = await history("technician", job, "audit", `?action=${word}`);
+      expect(found.json).toEqual({ logs: [], total: 0 });
+    }
+
+    // Positive control: an owner reading their own job still finds the event.
+    const own = await history(
+      "owner",
+      jobs.ownersOwn,
+      "audit",
+      "?action=INVOICE_ISSUED",
+    );
+    expect(own.json.total).toBe(1);
+  });
+
+  it("the technician's claim record carries no invoice evidence", async () => {
+    const job = jobs.forOwner;
+    const [invoice] = await invoicesOf(job);
+    const claim = await prisma.claimProgress.upsert({
+      where: { reportId: job.report },
+      create: {
+        reportId: job.report,
+        inspectionId: job.inspection,
+        currentState: "CLOSED",
+      },
+      update: { currentState: "CLOSED" },
+    });
+    await prisma.progressTransition.deleteMany({
+      where: { claimProgressId: claim.id },
+    });
+    await prisma.progressTransition.create({
+      data: {
+        claimProgressId: claim.id,
+        transitionKey: "close_job",
+        fromState: "INVOICE_PAID",
+        toState: "CLOSED",
+        actorUserId: people.owner.id,
+        actorRole: "ADMIN",
+        actorName: "owner",
+        integrityHash: `${S}-hash`,
+        guardSnapshot: { evidence: { invoiceStatus: "PAID" } },
+        integrationReceipts: { xero: invoice!.id },
+      },
+    });
+
+    // Positive control: the owner is sent the evidence and the receipt.
+    const owners = await claimOf("owner", job);
+    expect(owners.status, JSON.stringify(owners.json)).toBe(200);
+    expect(owners.json.data.recentTransitions[0]).toMatchObject({
+      guardSnapshot: { evidence: { invoiceStatus: "PAID" } },
+      integrationReceipts: { xero: invoice!.id },
+    });
+
+    const res = await claimOf("technician", job);
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    expect(res.json.data.recentTransitions).toHaveLength(1);
+    expect(res.json.data.recentTransitions[0]).toMatchObject({
+      transitionKey: "close_job",
+      toState: "CLOSED",
+    });
+    const sent = JSON.stringify(res.json);
+    expect(sent).not.toContain("guardSnapshot");
+    expect(sent).not.toContain("invoiceStatus");
+    expect(sent).not.toContain(invoice!.id);
   });
 });

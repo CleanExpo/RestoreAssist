@@ -10,6 +10,8 @@ import { authOptions } from "@/lib/auth";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { getState } from "@/lib/progress/service";
 import { apiError, fromException } from "@/lib/api-errors";
+import { canSeeMoney } from "@/lib/auth/redact-money";
+import { claimFor } from "@/lib/auth/job-history-visibility";
 import { resolveProgressAuthority } from "./_authority";
 
 export async function GET(
@@ -57,7 +59,11 @@ export async function GET(
         { status },
       );
     }
-    return NextResponse.json({ data: result.data });
+    // RA-8066: evidence snapshots and accounting receipts can carry invoice and
+    // payment detail, so a caller without money is sent named fields only.
+    return NextResponse.json({
+      data: claimFor(result.data, await canSeeMoney(session)),
+    });
   } catch (error) {
     return fromException(request, error, { stage: "get-state" });
   }
