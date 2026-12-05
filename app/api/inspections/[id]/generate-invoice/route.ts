@@ -22,7 +22,10 @@ import {
   resolveInvoiceableJob,
   type InvoiceableJob,
 } from "@/lib/auth/assert-tenancy";
-import { jobInvoiceOwnerIds } from "@/lib/lifecycle/inspection-invoice";
+import {
+  inspectionInvoiceQuery,
+  jobInvoiceOwnerIds,
+} from "@/lib/lifecycle/inspection-invoice";
 
 const toCents = (amount: number | null) => dollarsToCents(amount ?? 0);
 
@@ -243,7 +246,7 @@ export async function GET(
 
     const inspection = await prisma.inspection.findFirst({
       where: { id, userId: jobOwnerId },
-      select: { id: true, inspectionNumber: true },
+      select: { id: true, inspectionNumber: true, reportId: true },
     });
 
     if (!inspection) {
@@ -254,16 +257,24 @@ export async function GET(
       });
     }
 
-    // Prefer durable source key `inspection:{id}`; fall back to legacy notes match
-    const invoice = await prisma.invoice.findFirst({
-      where: {
-        // The job's own tag, under either of the job's invoice accounts. The
-        // untagged legacy matches stay with the job owner's account.
-        OR: [
-          {
-            userId: { in: invoiceOwnerIds },
-            source: `inspection:${inspection.id}`,
-          },
+    // The job's invoice: this job's report and tag, under either of its
+    // invoice accounts.
+    const jobInvoice = inspection.reportId
+      ? [
+          inspectionInvoiceQuery(
+            inspection.id,
+            inspection.reportId,
+            invoiceOwnerIds,
+          ).where,
+        ]
+      : [];
+    // Earlier ways of finding it, kept for a job owner reading their own job.
+    // A colleague on a job with no report is left with an empty OR, which
+    // matches no invoice.
+    const ownJobMatches = access.data.colleague
+      ? []
+      : [
+          { userId: jobOwnerId, source: `inspection:${inspection.id}` },
           {
             userId: jobOwnerId,
             source: "inspection",
@@ -273,8 +284,11 @@ export async function GET(
             userId: jobOwnerId,
             notes: { contains: inspection.inspectionNumber },
           },
-        ],
-      },
+        ];
+
+    // Prefer durable source key `inspection:{id}`; fall back to legacy notes match
+    const invoice = await prisma.invoice.findFirst({
+      where: { OR: [...jobInvoice, ...ownJobMatches] },
       include: {
         lineItems: {
           orderBy: { sortOrder: "asc" },
@@ -337,22 +351,33 @@ export async function POST(
   const userId = session.user.id;
   const { id } = await params;
 
+  // RA-8066: the caller's own job, or a job of the business they run. Asked
+  // before the idempotency replay, so a stored reply is only given to a caller
+  // who can still reach the job.
+  let access: Awaited<ReturnType<typeof resolveInvoiceableJob>>;
+  try {
+    access = await resolveInvoiceableJob(session, id);
+  } catch (error) {
+    return fromException(request, error, {
+      stage: "inspection-generate-invoice-post",
+    });
+  }
+  if (!access.ok) {
+    return apiError(request, {
+      code: "NOT_FOUND",
+      message: "Inspection not found",
+      status: 404,
+    });
+  }
+  const job = access.data;
+
   // RA-1266: CRITICAL — generates an Invoice from an approved estimate. Retry
   // without idempotency would create two invoices for the same job.
   return withIdempotency(request, userId, async () => {
     try {
-      // RA-8066: the caller's own job, or a job of the business they run. The
-      // job, report, client and estimate stay under the job owner's account;
-      // a new invoice sits under `billingUserId`; the caller is the actor.
-      const access = await resolveInvoiceableJob(session, id);
-      if (!access.ok) {
-        return apiError(request, {
-          code: "NOT_FOUND",
-          message: "Inspection not found",
-          status: 404,
-        });
-      }
-      const job = access.data;
+      // The job, report, client and estimate stay under the job owner's
+      // account; a new invoice sits under `billingUserId`; the caller is the
+      // actor.
       const { jobOwnerId, billingUserId } = job;
       const invoiceOwnerIds = await jobInvoiceOwnerIds({
         userId: jobOwnerId,
@@ -476,17 +501,20 @@ export async function POST(
         actorRole,
       };
 
+      // The job's tagged invoice under either of its invoice accounts: asked
+      // before the transaction, inside it, and after losing the estimate lock.
+      const taggedInvoice = {
+        userId: { in: invoiceOwnerIds },
+        reportId: report.id,
+        source: `inspection:${inspection.id}`,
+      };
+
       // A durable source + report + estimate link is the business-level
       // idempotency fallback. It protects replays after the 24-hour
       // Idempotency-Key cache expires and callers that accidentally send a
       // fresh key for the same inspection.
       const existingInvoice = await prisma.invoice.findFirst({
-        where: {
-          userId: { in: invoiceOwnerIds },
-          reportId: report.id,
-          estimateId: { not: null },
-          source: `inspection:${inspection.id}`,
-        },
+        where: { ...taggedInvoice, estimateId: { not: null } },
         select: existingInvoiceSelect,
         orderBy: { createdAt: "desc" },
       });
@@ -686,12 +714,7 @@ export async function POST(
           // Re-check inside the transaction so different idempotency keys or
           // concurrent callers cannot consume a second sequence number.
           const existingInvoice = await tx.invoice.findFirst({
-            where: {
-              userId: { in: invoiceOwnerIds },
-              reportId: report.id,
-              estimateId: estimate.id,
-              source: `inspection:${inspection.id}`,
-            },
+            where: { ...taggedInvoice, estimateId: estimate.id },
             select: existingInvoiceSelect,
             orderBy: { createdAt: "desc" },
           });
@@ -718,12 +741,7 @@ export async function POST(
             // A concurrent transaction may have created the invoice and
             // locked the estimate while this request was waiting.
             const racedInvoice = await tx.invoice.findFirst({
-              where: {
-                userId: { in: invoiceOwnerIds },
-                reportId: report.id,
-                estimateId: estimate.id,
-                source: `inspection:${inspection.id}`,
-              },
+              where: { ...taggedInvoice, estimateId: estimate.id },
               select: existingInvoiceSelect,
               orderBy: { createdAt: "desc" },
             });

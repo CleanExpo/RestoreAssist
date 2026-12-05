@@ -106,7 +106,12 @@ const jobs = {} as Record<
   | "ownersOwn"
   | "beforeJoining"
   | "sharedOutside"
-  | "together",
+  | "together"
+  | "managerBilledOwn"
+  | "borrowed"
+  | "elsewhere"
+  | "replayed"
+  | "noReport",
   Job
 >;
 
@@ -167,6 +172,14 @@ async function close(who: Person, job: Job) {
 
 const invoicesOf = (job: Job) =>
   prisma.invoice.findMany({ where: { reportId: job.report } });
+
+/** How many invoice numbers an account has issued. */
+async function numbered(who: Person) {
+  const rows = await prisma.invoiceSequence.findMany({
+    where: { userId: people[who].id },
+  });
+  return rows.reduce((total, row) => total + row.lastNumber, 0);
+}
 
 /** Everything a refused request must leave as it found it. */
 async function footprint(job: Job) {
@@ -339,6 +352,11 @@ describe.skipIf(!HAS_DB)("RA-8066 invoices on a technician's job", () => {
     jobs.demoted = await seedJob("technician", "demoted");
     jobs.ownersOwn = await seedJob("owner", "owners-own");
     jobs.together = await seedJob("technician", "together");
+    jobs.managerBilledOwn = await seedJob("manager", "manager-billed-own");
+    jobs.borrowed = await seedJob("technician", "borrowed");
+    jobs.elsewhere = await seedJob("owner", "elsewhere");
+    jobs.replayed = await seedJob("technician", "replayed");
+    jobs.noReport = await seedJob("technician", "no-report");
     // Made before the technician accepted their invite (ten days ago): it is
     // not the business's job, although the technician is in the business now.
     jobs.beforeJoining = await seedJob("technician", "before-joining", {
@@ -439,6 +457,9 @@ describe.skipIf(!HAS_DB)("RA-8066 invoices on a technician's job", () => {
 
   it("a manager raises the invoice on a technician's job and sees it", async () => {
     const job = jobs.forManager;
+    const issued = async () =>
+      Promise.all((["owner", "manager", "technician"] as const).map(numbered));
+    const [owner, manager, technician] = await issued();
 
     const res = await raise("manager", job);
 
@@ -451,6 +472,7 @@ describe.skipIf(!HAS_DB)("RA-8066 invoices on a technician's job", () => {
       where: { invoiceId: row.id, action: "created" },
     });
     expect(log?.userId).toBe(people.manager.id);
+    await expect(issued()).resolves.toEqual([owner + 1, manager, technician]);
     const shown = await see("manager", job);
     expect(shown.json.invoice?.id).toBe(row.id);
   });
@@ -483,13 +505,7 @@ describe.skipIf(!HAS_DB)("RA-8066 invoices on a technician's job", () => {
       .mockResolvedValueOnce({
         user: { id: people.manager.id, name: "manager", role: "MANAGER" },
       });
-    const numbered = async () =>
-      (
-        await prisma.invoiceSequence.findMany({
-          where: { userId: people.owner.id },
-        })
-      ).reduce((total, row) => total + row.lastNumber, 0);
-    const before = await numbered();
+    const before = await numbered("owner");
     // Holds each request just short of its write until both have arrived.
     let arrived = 0;
     let release = () => {};
@@ -526,7 +542,7 @@ describe.skipIf(!HAS_DB)("RA-8066 invoices on a technician's job", () => {
       );
       const rows = await invoicesOf(job);
       expect(rows.map((row) => row.userId)).toEqual([people.owner.id]);
-      await expect(numbered()).resolves.toBe(before + 1);
+      await expect(numbered("owner")).resolves.toBe(before + 1);
     } finally {
       betweenCheckAndWrite.run = null;
       release();
@@ -570,6 +586,31 @@ describe.skipIf(!HAS_DB)("RA-8066 invoices on a technician's job", () => {
       where: { id: res.json.invoiceId },
     });
     expect(row.userId).toBe(people.owner.id);
+  });
+
+  it("a manager's own job is still billed to the manager", async () => {
+    const res = await raise("manager", jobs.managerBilledOwn);
+
+    expect(res.status, JSON.stringify(res.json)).toBe(201);
+    const row = await prisma.invoice.findUniqueOrThrow({
+      where: { id: res.json.invoiceId },
+    });
+    expect(row.userId).toBe(people.manager.id);
+  });
+
+  it("a job that does not exist gets not found", async () => {
+    const missing = {
+      inspection: `${S}-missing`,
+      report: "",
+      client: "",
+      estimate: "",
+    };
+
+    const raised = await raise("owner", missing);
+    const shown = await see("owner", missing);
+
+    expect(raised.status, JSON.stringify(raised.json)).toBe(404);
+    expect(shown.status, JSON.stringify(shown.json)).toBe(404);
   });
 
   it("a technician is refused on their own job, and nothing is written", async () => {
@@ -616,6 +657,115 @@ describe.skipIf(!HAS_DB)("RA-8066 invoices on a technician's job", () => {
       await expect(footprint(jobs[name])).resolves.toEqual(before);
     },
   );
+
+  it("an invoice on another report that borrows the job's tag or number is not shown", async () => {
+    const borrow = (userId: string, tag: string, extra: object) =>
+      prisma.invoice.create({
+        data: {
+          userId,
+          reportId: jobs.elsewhere.report,
+          invoiceNumber: `${S}-${tag}`,
+          invoiceDate: new Date(),
+          dueDate: new Date(),
+          customerName: "Client",
+          customerEmail: `${S}@client.local`,
+          subtotalExGST: 100000,
+          gstAmount: 10000,
+          totalIncGST: 110000,
+          amountDue: 110000,
+          ...extra,
+        },
+      });
+    await borrow(people.owner.id, "borrowed-tag", {
+      source: `inspection:${jobs.borrowed.inspection}`,
+    });
+    await borrow(people.technician.id, "borrowed-number", {
+      notes: `Follows ${S}-borrowed`,
+    });
+
+    for (const who of ["owner", "manager"] as const) {
+      const shown = await see(who, jobs.borrowed);
+      expect(shown.status, JSON.stringify(shown.json)).toBe(200);
+      expect(shown.json.invoice).toBeNull();
+    }
+  });
+
+  it("a colleague sees no invoice on a job with no report", async () => {
+    await prisma.inspection.update({
+      where: { id: jobs.noReport.inspection },
+      data: { reportId: null },
+    });
+    await prisma.invoice.create({
+      data: {
+        userId: people.technician.id,
+        reportId: jobs.elsewhere.report,
+        invoiceNumber: `${S}-no-report`,
+        invoiceDate: new Date(),
+        dueDate: new Date(),
+        customerName: "Client",
+        customerEmail: `${S}@client.local`,
+        subtotalExGST: 100000,
+        gstAmount: 10000,
+        totalIncGST: 110000,
+        amountDue: 110000,
+        notes: `Follows ${S}-no-report`,
+      },
+    });
+
+    for (const who of ["owner", "manager"] as const) {
+      const shown = await see(who, jobs.noReport);
+      expect(shown.status, JSON.stringify(shown.json)).toBe(200);
+      expect(shown.json.invoice).toBeNull();
+    }
+  });
+
+  it("a stored reply is not given to a manager who has since left the business", async () => {
+    const job = jobs.replayed;
+    const send = async () => {
+      signIn("manager");
+      return answer(
+        await generateInvoice(
+          new NextRequest(
+            `http://localhost/api/inspections/${job.inspection}/generate-invoice`,
+            {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "Idempotency-Key": `${S}-replayed`,
+              },
+              body: "{}",
+            },
+          ),
+          { params: Promise.resolve({ id: job.inspection }) },
+        ),
+      );
+    };
+    const first = await send();
+    expect(first.status, JSON.stringify(first.json)).toBe(201);
+    const stored = await send();
+    expect(stored.json.invoiceId).toBe(first.json.invoiceId);
+
+    const home = await prisma.user.findUniqueOrThrow({
+      where: { id: people.manager.id },
+      select: { organizationId: true },
+    });
+    try {
+      await prisma.user.update({
+        where: { id: people.manager.id },
+        data: { organizationId: organisations[2] },
+      });
+
+      const after = await send();
+
+      expect(after.status, JSON.stringify(after.json)).toBe(404);
+      expect(after.json.invoiceId).toBeUndefined();
+    } finally {
+      await prisma.user.update({
+        where: { id: people.manager.id },
+        data: home,
+      });
+    }
+  });
 
   it("a manager demoted between the check and the write writes nothing", async () => {
     const before = await footprint(jobs.demoted);

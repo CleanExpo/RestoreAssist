@@ -177,6 +177,7 @@ describe("inspection generate-invoice source link", () => {
     inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       inspectionNumber: "INS-100",
+      reportId: "report_1",
     });
     invoiceFindFirst.mockResolvedValue(null);
 
@@ -189,7 +190,12 @@ describe("inspection generate-invoice source link", () => {
       expect.objectContaining({
         where: {
           OR: [
-            { userId: { in: ["u_1"] }, source: "inspection:insp_1" },
+            {
+              reportId: "report_1",
+              source: "inspection:insp_1",
+              userId: { in: ["u_1"] },
+            },
+            { userId: "u_1", source: "inspection:insp_1" },
             {
               userId: "u_1",
               source: "inspection",
