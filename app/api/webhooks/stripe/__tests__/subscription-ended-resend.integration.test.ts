@@ -123,6 +123,33 @@ describe.skipIf(!HAS_DB)("the plan-ended email re-send (RA-8705)", () => {
     });
   });
 
+  it("an owed email behind more than a page of older rows that are not due is sent", async () => {
+    const { email, subscription, userId } = await holder("paged", "CANCELED");
+    retrieve.mockResolvedValue(subscription);
+    // Keys that sort before the holder's, touched longer ago, and not yet due.
+    const crowd = Array.from({ length: 201 }, (_, i) => `sub_${S}_0crowd${i}`);
+    subIds.push(...crowd);
+    await prisma.outboundEmailDelivery.createMany({
+      data: crowd.map((id) => ({
+        idempotencyKey: `subscription-ended:${id}`,
+        kind: "SUBSCRIPTION_ENDED",
+        recipient: `${id}@test.local`,
+        status: "FAILED",
+        payloadHash: id,
+        attemptCount: 10,
+        lastError: "refused",
+        updatedAt: new Date(Date.now() - 3 * HOUR),
+      })),
+    });
+    await prisma.$transaction((tx) => queueEndedNotice(subscription, userId, tx));
+    await age(subscription);
+
+    await resendUnsentEndedNotices();
+
+    expect(sendsTo(email)).toBe(1);
+    expect(await row(subscription)).toMatchObject({ status: "SENT" });
+  });
+
   it("an email owed but never started is sent, and queueing it again changes nothing", async () => {
     const { email, subscription, userId } = await holder("unstarted", "CANCELED");
     retrieve.mockResolvedValue(subscription);

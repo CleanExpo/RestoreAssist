@@ -32,11 +32,11 @@ vi.mock("@/lib/prisma", () => {
   // RA-8711: the RA-8707 downgrade writes with `AND: [{ subscriptionId }]`
   // and expects P2025 when no row matches, so the mock answers both.
   const matches = (row: any, where: any): boolean =>
-    Object.entries(where).every(([k, v]) =>
-      k === "AND"
-        ? (v as any[]).every((w) => matches(row, w))
-        : row[k] === v,
-    );
+    Object.entries(where).every(([k, v]: [string, any]) => {
+      if (k === "AND") return (v as any[]).every((w) => matches(row, w));
+      if (v && typeof v === "object" && "gt" in v) return row[k] > v.gt;
+      return row[k] === v;
+    });
   const pick = (where: any) => mocks.users.filter((u) => matches(u, where));
   let open = false;
   const table = (rows: Map<string, any>, key: string) => {
@@ -56,13 +56,15 @@ vi.mock("@/lib/prisma", () => {
     return {
       create: async ({ data }: any) => insert(data),
       findUnique: async ({ where }: any) => rows.get(where[key]) ?? null,
-      // Oldest touched first, which is the only order anything asks for.
-      findMany: async ({ where, take }: any) =>
-        [...rows.values()]
+      findMany: async ({ where, orderBy, take }: any) => {
+        const [[by, direction]] = Object.entries(orderBy) as [string, string][];
+        const sign = direction === "asc" ? 1 : -1;
+        return [...rows.values()]
           .filter((r) => matches(r, where))
-          .sort((a, b) => a.updatedAt - b.updatedAt)
+          .sort((a, b) => (a[by] < b[by] ? -sign : a[by] > b[by] ? sign : 0))
           .slice(0, take)
-          .map((r) => ({ ...r })),
+          .map((r) => ({ ...r }));
+      },
       upsert: async ({ where, create }: any) =>
         rows.get(where[key]) ?? insert(create),
       updateMany: async ({ where, data }: any) => {
@@ -929,6 +931,75 @@ describe("a plan-ended email that did not go out is sent by the retry job", () =
     expect(row()).toMatchObject({ status: "FAILED", resolvedAt: null });
     expect(mocks.ledger.get("subscription-ended:sub_2").status).toBe("SENT");
     expect(mocks.reportError).toHaveBeenCalledTimes(1);
+  });
+
+  /** More owed rows like sub_1's, whose keys sort before it. */
+  const crowd = (count: number, over: Record<string, unknown>) => {
+    for (let i = 0; i < count; i++) {
+      const key = `subscription-ended:sub_0crowd_${String(i).padStart(3, "0")}`;
+      mocks.ledger.set(key, { ...row(), id: key, idempotencyKey: key, ...over });
+    }
+  };
+  const minutesAgo = (minutes: number) =>
+    new Date(NOW.getTime() - minutes * MINUTE);
+
+  it("still sends an owed email behind more than a page of rows whose lookup always fails", async () => {
+    await endRefused();
+    crowd(201, { createdAt: minutesAgo(60), updatedAt: minutesAgo(60) });
+    mocks.retrieveSubscription.mockImplementation(async (id: string) => {
+      if (id.startsWith("sub_0crowd")) throw new Error("no such subscription");
+      return { id, metadata: { userId: "u1" } };
+    });
+    later(61);
+    await runJob();
+    expect(row().status).toBe("SENT");
+  });
+
+  it("still sends a due email behind a page of rows that are not due yet", async () => {
+    await endRefused();
+    crowd(200, {
+      attemptCount: 10,
+      createdAt: minutesAgo(60),
+      updatedAt: minutesAgo(1),
+    });
+    mocks.retrieveSubscription.mockClear();
+    later(61);
+    await runJob();
+    expect(row().status).toBe("SENT");
+    expect(mocks.retrieveSubscription).toHaveBeenCalledTimes(1);
+  });
+
+  it("records a turn before the lookup, and tries a failed turn at the next run behind rows still waiting", async () => {
+    await endRefused();
+    mocks.users.push(
+      holder({ id: "u2", email: "second@example.com", subscriptionId: "sub_2" }),
+    );
+    later(10);
+    mocks.send.mockResolvedValueOnce(refused());
+    await deliver(
+      subscriptionEvent("deleted", { id: "sub_2", metadata: { userId: "u2" } }),
+    );
+    const turns: [string, Date][] = [];
+    mocks.retrieveSubscription.mockImplementation(async (id: string) => {
+      turns.push([id, mocks.ledger.get(`subscription-ended:${id}`).updatedAt]);
+      if (id === "sub_1") throw new Error("stripe unavailable");
+      return { id, metadata: { userId: "u2" } };
+    });
+
+    later(61);
+    await runJob();
+    expect(turns).toEqual([["sub_1", new Date(NOW.getTime() + 61 * MINUTE)]]);
+    expect(row()).toMatchObject({ status: "FAILED", attemptCount: 1 });
+
+    turns.length = 0;
+    later(91);
+    await runJob();
+    expect(turns.map(([id]) => id)).toEqual(["sub_2", "sub_1"]);
+    expect(mocks.ledger.get("subscription-ended:sub_2").status).toBe("SENT");
+
+    later(3 * 24 * 60 + 1);
+    await runJob();
+    expect(row().resolutionEvidence).toMatch(/three days/);
   });
 
   it("leaves a failed-renewal row to Stripe's own next attempt", async () => {

@@ -331,32 +331,59 @@ export async function tellHolderSubscriptionEnded(
 }
 
 // The retry job runs every 30 minutes. A row waits 15 minutes before its first
-// turn, so the job never races the webhook's own send, then one hour more for
-// each attempt already made. After three days it is closed for a person.
+// turn, so the job never races the webhook's own send. A refused send then adds
+// one hour of waiting for each attempt made. A turn that ended without a send
+// outcome is taken again after 15 minutes. After three days a row is closed for
+// a person.
 const RESEND_FIRST_WAIT_MS = 15 * 60 * 1000;
 const RESEND_WAIT_PER_ATTEMPT_MS = 60 * 60 * 1000;
 const RESEND_GIVE_UP_MS = 3 * 24 * 60 * 60 * 1000;
-const RESEND_BATCH = 200;
+const RESEND_PAGE = 200;
+// Written on a row as its turn is taken. A send replaces it with its outcome.
+const RESEND_TURN_TAKEN = "Resend turn taken; no send outcome recorded";
+
+/**
+ * Every "plan ended" email still owed, longest since last touched first. All of
+ * them are read, a page at a time, so no row can keep another out of a run.
+ */
+async function owedEndedRows() {
+  const pageAfter = (key: string) =>
+    prisma.outboundEmailDelivery.findMany({
+      where: {
+        kind: ENDED_KIND,
+        status: "FAILED",
+        resolvedAt: null,
+        idempotencyKey: { gt: key },
+      },
+      orderBy: { idempotencyKey: "asc" },
+      take: RESEND_PAGE,
+      select: {
+        idempotencyKey: true,
+        attemptCount: true,
+        lastError: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+  let page = await pageAfter("");
+  const rows = [...page];
+  while (page.length === RESEND_PAGE) {
+    page = await pageAfter(page[page.length - 1].idempotencyKey);
+    rows.push(...page);
+  }
+  return rows.sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime());
+}
 
 /**
  * Sends the "plan ended" emails that are proven not to have gone out: refused,
  * not configured, or never started. A sent or possibly-sent email is not FAILED,
  * so it is never picked up, and a row a person has reconciled (resolvedAt) is
  * left to them. Returns how many sends were tried. One row's fault is reported
- * and does not stop the others.
+ * and does not stop the others, in this run or a later one: its turn is written
+ * before anything can fail or hang, which puts it behind the rows still waiting.
  */
 export async function resendUnsentEndedNotices(): Promise<number> {
-  const rows = await prisma.outboundEmailDelivery.findMany({
-    where: { kind: ENDED_KIND, status: "FAILED", resolvedAt: null },
-    orderBy: { updatedAt: "asc" },
-    take: RESEND_BATCH,
-    select: {
-      idempotencyKey: true,
-      attemptCount: true,
-      createdAt: true,
-      updatedAt: true,
-    },
-  });
+  const rows = await owedEndedRows();
 
   let tried = 0;
   for (const row of rows) {
@@ -367,11 +394,23 @@ export async function resendUnsentEndedNotices(): Promise<number> {
         await closeUnsent(row.idempotencyKey, "three days without a send", context);
         continue;
       }
-      const wait = Math.max(
-        RESEND_FIRST_WAIT_MS,
-        row.attemptCount * RESEND_WAIT_PER_ATTEMPT_MS,
-      );
+      const wait =
+        row.lastError === RESEND_TURN_TAKEN
+          ? RESEND_FIRST_WAIT_MS
+          : Math.max(
+              RESEND_FIRST_WAIT_MS,
+              row.attemptCount * RESEND_WAIT_PER_ATTEMPT_MS,
+            );
       if (Date.now() - row.updatedAt.getTime() < wait) continue;
+      const turn = await prisma.outboundEmailDelivery.updateMany({
+        where: {
+          idempotencyKey: row.idempotencyKey,
+          status: "FAILED",
+          resolvedAt: null,
+        },
+        data: { lastError: RESEND_TURN_TAKEN, updatedAt: new Date() },
+      });
+      if (turn.count !== 1) continue;
 
       // Stripe is asked again because the holder rule needs the owner the
       // subscription names, and the ledger does not store it.
