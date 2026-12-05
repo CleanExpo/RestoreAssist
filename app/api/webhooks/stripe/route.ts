@@ -3,12 +3,15 @@ import { stripe } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { headers } from "next/headers";
 import Stripe from "stripe";
-import { SubscriptionStatus } from "@prisma/client";
+import { Prisma, SubscriptionStatus } from "@prisma/client";
 import { sendSubscriptionActivatedEmail } from "@/lib/email";
 import { warnIfZeroRows } from "@/lib/prisma-assert";
 import { reconcileInvoicePaymentIntent } from "@/lib/invoices/reconcile-stripe-payment-intent";
 import { isInvoiceOnlinePaymentEnabled } from "@/lib/invoices/online-payment";
-import { recordSubscriptionEvent } from "@/lib/billing/subscription-event";
+import {
+  recordSubscriptionEvent,
+  type RecordSubscriptionEventInput,
+} from "@/lib/billing/subscription-event";
 import {
   fulfillLifetimeFromSession,
   fulfillAddonFromSession,
@@ -18,9 +21,16 @@ import {
   fulfillRecurringAddonFromSession,
 } from "@/lib/billing/fulfill-recurring-addon";
 import { apiError } from "@/lib/api-errors";
+import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { confirmStripeEvent } from "@/lib/billing/confirm-stripe-event";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { ownerAllows } from "@/lib/billing/live-base-subscription";
+import {
+  tellHolderPaymentFailed,
+  queueEndedNotice,
+  reportEndedNoticeWithheld,
+  tellHolderSubscriptionEnded,
+} from "@/lib/billing/subscription-notice";
 
 /**
  * Best-effort human-readable plan name from a Stripe Subscription.
@@ -90,6 +100,11 @@ function periodEndOf(subscription: Stripe.Subscription | null): Date | null {
 }
 
 export async function POST(request: NextRequest) {
+  // Only Stripe calls this route, and it never sends the iOS shell's header, so
+  // this never refuses a delivery. It is here for the repository's iOS check.
+  const iosRejection = rejectIfIOSCapacitor(request);
+  if (iosRejection) return iosRejection;
+
   const body = await request.text();
   const hdrs = await headers();
   const signature = hdrs.get("stripe-signature");
@@ -322,6 +337,7 @@ export async function POST(request: NextRequest) {
               subscriptionStatus: "PAST_DUE",
             },
           });
+          await tellHolderPaymentFailed(failedInvoice, failedSubscriptionId);
         }
         break;
       }
@@ -761,8 +777,10 @@ export async function handleSubscriptionUpdated(
       ownerAllows(sub, user.id) &&
       user.subscriptionEndsAt?.getTime() !== subscriptionEndsAt.getTime()
     ) {
-      await prisma.user.update({
-        where: { id: user.id },
+      await writeIfStillHeld(prisma, {
+        userId: user.id,
+        heldSubscriptionId: subscriptionId,
+        eventSubscriptionId: subscriptionId,
         data: { subscriptionEndsAt, nextBillingDate: subscriptionEndsAt },
       });
     }
@@ -772,24 +790,138 @@ export async function handleSubscriptionUpdated(
   // a downgrade still applies to whoever holds it.
   if (mapped === "ACTIVE" && !ownerAllows(sub, user.id)) return;
 
-  const recorded = await recordSubscriptionEvent({
-    userId: user.id,
-    eventType: mapped === "PAST_DUE" ? "PAYMENT_FAILED" : "TIER_CHANGED",
-    stripeEventId: event.id,
-    payload: { stripeStatus, previousStatus: user.subscriptionStatus },
-  });
-  // RA-6962 (review): the status-flip write below is idempotent, so a genuine
-  // reprocess must still apply it even when the inner dedupe reports "seen".
-  if (recorded.kind === "deduped" && !reprocessing) return;
-
-  await prisma.user.update({
-    where: { id: user.id },
-    data: {
-      subscriptionStatus: mapped,
-      subscriptionEndsAt,
-      nextBillingDate: subscriptionEndsAt,
+  await recordAndApply(
+    {
+      userId: user.id,
+      eventType: mapped === "PAST_DUE" ? "PAYMENT_FAILED" : "TIER_CHANGED",
+      stripeEventId: event.id,
+      payload: { stripeStatus, previousStatus: user.subscriptionStatus },
     },
-  });
+    reprocessing,
+    (db) =>
+      writeIfStillHeld(db, {
+        userId: user.id,
+        heldSubscriptionId: subscriptionId,
+        eventSubscriptionId: subscriptionId,
+        data: {
+          subscriptionStatus: mapped,
+          subscriptionEndsAt,
+          nextBillingDate: subscriptionEndsAt,
+        },
+      }),
+  );
+}
+
+/**
+ * RA-8707 - the one rule for "may a Stripe event about this subscription
+ * change this user?". A user is touched only when the subscription id on file
+ * IS the one the event is about, or when no id is on file (RA-6939: the id was
+ * never saved). A user who has since moved to another subscription is not.
+ *
+ * Every caller goes through this function; do not write the comparison again.
+ */
+export function holdsSubscriptionNow(
+  currentSubscriptionId: string | null | undefined,
+  eventSubscriptionId: string,
+): boolean {
+  return !currentSubscriptionId || currentSubscriptionId === eventSubscriptionId;
+}
+
+export type DowngradeOutcome =
+  | { applied: true }
+  | {
+      applied: false;
+      reason:
+        | "user-not-found"
+        | "holds-another-subscription"
+        | "changed-during-write";
+      currentSubscriptionId: string | null;
+    };
+
+type UserDb = Pick<Prisma.TransactionClient, "user">;
+
+/**
+ * RA-8707 - the one write for "a Stripe event changes this user". It applies
+ * only while the user still has the subscription id the caller read, so a user
+ * who moves to another subscription between the read and the write is left
+ * alone. A refusal is logged with both ids.
+ */
+async function writeIfStillHeld(
+  db: UserDb,
+  write: {
+    userId: string;
+    heldSubscriptionId: string | null;
+    eventSubscriptionId: string;
+    data: Prisma.UserUpdateInput;
+  },
+): Promise<DowngradeOutcome> {
+  const { userId, heldSubscriptionId, eventSubscriptionId, data } = write;
+  try {
+    await db.user.update({
+      // `subscriptionId` is a unique column, so the unique-key slot cannot
+      // take null; the AND filter can, and still makes the write conditional.
+      where: { id: userId, AND: [{ subscriptionId: heldSubscriptionId }] },
+      data,
+    });
+  } catch (err: unknown) {
+    // P2025: no row matched, so the subscription id changed after the read.
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "code" in err &&
+      (err as { code?: string }).code === "P2025"
+    ) {
+      const now = await db.user
+        .findFirst({ where: { id: userId }, select: { subscriptionId: true } })
+        .catch(() => null);
+      const currentSubscriptionId = now?.subscriptionId ?? null;
+      console.warn(
+        "[stripe] change refused - the user's subscription changed during the write",
+        { userId, eventSubscriptionId, currentSubscriptionId },
+      );
+      return {
+        applied: false,
+        reason: "changed-during-write",
+        currentSubscriptionId,
+      };
+    }
+    throw err;
+  }
+  return { applied: true };
+}
+
+/** Thrown to roll a transaction back; never leaves recordAndApply. */
+class ChangeRefused extends Error {
+  constructor(readonly outcome: DowngradeOutcome) {
+    super("subscription change refused");
+  }
+}
+
+/**
+ * RA-8707 - the history row and the change it describes commit together or not
+ * at all, so a refused change leaves no row saying it happened. Returns null
+ * for a repeat of an event that is already recorded.
+ *
+ * RA-6962 (review): the change is idempotent, so a genuine reprocess must
+ * still apply it even when the event is already recorded.
+ */
+async function recordAndApply(
+  entry: RecordSubscriptionEventInput,
+  reprocessing: boolean,
+  apply: (db: Prisma.TransactionClient) => Promise<DowngradeOutcome>,
+): Promise<DowngradeOutcome | null> {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const recorded = await recordSubscriptionEvent(entry, tx);
+      if (recorded.kind === "deduped" && !reprocessing) return null;
+      const outcome = await apply(tx);
+      if (!outcome.applied) throw new ChangeRefused(outcome);
+      return outcome;
+    });
+  } catch (err: unknown) {
+    if (err instanceof ChangeRefused) return err.outcome;
+    throw err;
+  }
 }
 
 /**
@@ -797,14 +929,54 @@ export async function handleSubscriptionUpdated(
  * cancellation time. Exported so the Stripe-reconciliation cron
  * (app/api/cron/reconcile-stripe) can apply the identical downgrade for
  * subscriptions Stripe reports canceled but that are still active locally.
+ *
+ * RA-8707: the caller must say which subscription the Stripe event is about.
+ * The downgrade is refused (and logged with both ids) unless the user holds
+ * that subscription now - see holdsSubscriptionNow. The write is conditional
+ * on the id that was just read - see writeIfStillHeld.
  */
-export async function downgradeUserToCanceled(userId: string): Promise<void> {
-  await prisma.user.update({
+export async function downgradeUserToCanceled(
+  userId: string,
+  eventSubscriptionId: string,
+  db: UserDb = prisma,
+): Promise<DowngradeOutcome> {
+  const held = await db.user.findFirst({
     where: { id: userId },
-    data: {
-      subscriptionStatus: "CANCELED",
-      subscriptionEndsAt: new Date(),
-    },
+    select: { subscriptionId: true },
+  });
+  if (!held) {
+    console.warn("[stripe] downgrade refused - no such user", {
+      userId,
+      eventSubscriptionId,
+    });
+    return {
+      applied: false,
+      reason: "user-not-found",
+      currentSubscriptionId: null,
+    };
+  }
+
+  if (!holdsSubscriptionNow(held.subscriptionId, eventSubscriptionId)) {
+    console.warn(
+      "[stripe] downgrade refused - the user holds a different subscription now",
+      {
+        userId,
+        eventSubscriptionId,
+        currentSubscriptionId: held.subscriptionId,
+      },
+    );
+    return {
+      applied: false,
+      reason: "holds-another-subscription",
+      currentSubscriptionId: held.subscriptionId,
+    };
+  }
+
+  return writeIfStillHeld(db, {
+    userId,
+    heldSubscriptionId: held.subscriptionId,
+    eventSubscriptionId,
+    data: { subscriptionStatus: "CANCELED", subscriptionEndsAt: new Date() },
   });
 }
 
@@ -846,7 +1018,8 @@ export async function handleSubscriptionDeleted(
   reprocessing = false,
 ) {
   const sub = event.data.object as Stripe.Subscription;
-  let user = await prisma.user.findFirst({
+  // subscriptionId is @unique: at most one account holds this subscription.
+  let user = await prisma.user.findUnique({
     where: { subscriptionId: sub.id },
     select: { id: true },
   });
@@ -854,26 +1027,63 @@ export async function handleSubscriptionDeleted(
   if (!user) {
     const email = await customerEmailFromSubscription(sub).catch(() => null);
     if (email) {
-      user = await prisma.user.findFirst({
+      const byEmail = await prisma.user.findFirst({
         where: { email },
-        select: { id: true },
+        select: { id: true, subscriptionId: true },
       });
+      // RA-8707: the email only says who the customer is, not which
+      // subscription they hold. A customer who has moved to a new subscription
+      // must not be cancelled (or given a CANCELED history row) because an
+      // older one was deleted. Nor must one whose email matches while the
+      // subscription names a different account.
+      if (
+        byEmail &&
+        (!holdsSubscriptionNow(byEmail.subscriptionId, sub.id) ||
+          !ownerAllows(sub, byEmail.id))
+      ) {
+        console.warn(
+          "[stripe-webhook] customer.subscription.deleted ignored - the user matched by email does not hold this subscription",
+          {
+            eventId: event.id,
+            userId: byEmail.id,
+            deletedSubscriptionId: sub.id,
+            currentSubscriptionId: byEmail.subscriptionId,
+          },
+        );
+        // RA-8711: RA-8705 reports a withheld "subscription ended" notice.
+        reportEndedNoticeWithheld(sub, byEmail.id);
+        return;
+      }
+      user = byEmail;
     }
   }
 
   if (!user) return;
 
-  const recorded = await recordSubscriptionEvent({
-    userId: user.id,
-    eventType: "CANCELED",
-    stripeEventId: event.id,
-    payload: { subscriptionId: sub.id },
-  });
-  // RA-6962 (review): downgradeUserToCanceled is idempotent, so a genuine
-  // reprocess must still apply it even when the inner dedupe reports "seen".
-  if (recorded.kind === "deduped" && !reprocessing) return;
-
-  await downgradeUserToCanceled(user.id);
+  const userId = user.id;
+  // Refusals are logged inside downgradeUserToCanceled with both ids.
+  const downgrade = await recordAndApply(
+    {
+      userId,
+      eventType: "CANCELED",
+      stripeEventId: event.id,
+      payload: { subscriptionId: sub.id },
+    },
+    reprocessing,
+    async (db) => {
+      const outcome = await downgradeUserToCanceled(userId, sub.id, db);
+      // RA-8705: owed in the same commit as the downgrade, so the retry job
+      // can send it whatever stops the send below.
+      if (outcome.applied) await queueEndedNotice(sub, userId, db);
+      return outcome;
+    },
+  );
+  if (!downgrade) return;
+  // RA-8711 (RA-8705 meets RA-8707): tell the holder only when the account
+  // really was downgraded. A refused downgrade means the user holds a
+  // different subscription now, so "your subscription ended" would be false.
+  if (downgrade.applied) await tellHolderSubscriptionEnded(sub, user.id);
+  else reportEndedNoticeWithheld(sub, user.id);
 }
 
 /**
@@ -949,7 +1159,7 @@ export async function handleChargeRefunded(event: Stripe.Event) {
   // Subscription invoice refund — revoke the matching user's subscription.
   const user = await prisma.user.findFirst({
     where: { stripeCustomerId: customerId },
-    select: { id: true, subscriptionId: true },
+    select: { id: true },
   });
   if (!user) {
     console.error(
@@ -963,20 +1173,20 @@ export async function handleChargeRefunded(event: Stripe.Event) {
   // the user has since replaced (cancelled, then re-subscribed). Only revoke
   // when the refunded invoice's subscription matches the user's CURRENT
   // subscription, or when the user has no current subscription id on file.
-  if (user.subscriptionId && user.subscriptionId !== invoiceSubscriptionId) {
+  // RA-8707: that rule now lives inside downgradeUserToCanceled.
+  const outcome = await downgradeUserToCanceled(user.id, invoiceSubscriptionId);
+  if (!outcome.applied) {
     console.log(
       "[stripe-webhook] charge.refunded ignored — refund belongs to a superseded subscription",
       {
         eventId: event.id,
         chargeId: refundedCharge.id,
         invoiceSubscriptionId,
-        currentSubscriptionId: user.subscriptionId,
+        currentSubscriptionId: outcome.currentSubscriptionId,
+        reason: outcome.reason,
       },
     );
-    return;
   }
-
-  await downgradeUserToCanceled(user.id);
 }
 
 /**

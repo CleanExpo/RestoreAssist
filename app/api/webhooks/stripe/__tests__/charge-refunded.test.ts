@@ -174,9 +174,10 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
     expect(res.status).toBe(200);
     expect(invoicesRetrieve).toHaveBeenCalledWith("in_123");
     // downgradeUserToCanceled → prisma.user.update on the resolved user.
+    // RA-8707: the write is conditional on the subscription the user holds.
     expect(userUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "user_1" },
+        where: { id: "user_1", AND: [{ subscriptionId: "sub_1" }] },
         data: expect.objectContaining({ subscriptionStatus: "CANCELED" }),
       }),
     );
@@ -232,7 +233,7 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
     expect(res.status).toBe(200);
     expect(userUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "user_1" },
+        where: { id: "user_1", AND: [{ subscriptionId: "sub_current" }] },
         data: expect.objectContaining({ subscriptionStatus: "CANCELED" }),
       }),
     );

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resendUnsentEndedNotices } from "@/lib/billing/subscription-notice";
 import { verifyCronAuth } from "@/lib/cron/auth";
 import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
@@ -21,6 +22,9 @@ export const dynamic = "force-dynamic";
  *
  * Runs every 30 minutes (vercel.json) so a Xero event reset here is picked
  * up by the next sync-xero-payments poll (see that route for its timing).
+ *
+ * RA-8705: it also sends again the "plan ended" emails proven not to have gone
+ * out (lib/billing/subscription-notice.ts owns that rule).
  */
 export async function GET(request: NextRequest) {
   const authError = verifyCronAuth(request);
@@ -31,8 +35,19 @@ export async function GET(request: NextRequest) {
   const result = await runCronJob("retry-failed-webhooks", async () => {
     // RA-8481 — retryFailedEvents defaults to WEBHOOK_MAX_RETRIES, the one
     // bound shared with the reclaim and the drains; do not pass another.
-    const count = await retryFailedEvents();
-    return { itemsProcessed: count };
+    let webhookFailure: unknown;
+    const webhookEvents = await retryFailedEvents().catch((error) => {
+      webhookFailure = error;
+      return 0;
+    });
+    // RA-8705: the "plan ended" emails that did not go out. Runs whether or
+    // not the webhook retries did.
+    const endedEmails = await resendUnsentEndedNotices();
+    if (webhookFailure) throw webhookFailure;
+    return {
+      itemsProcessed: webhookEvents + endedEmails,
+      metadata: { webhookEvents, endedEmails },
+    };
   });
 
   return NextResponse.json(result);

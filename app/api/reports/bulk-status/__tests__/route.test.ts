@@ -31,8 +31,6 @@ vi.mock("@/lib/prisma", () => ({
     user: { findUnique: vi.fn(), findFirst: vi.fn() },
   },
 }));
-vi.mock("@/lib/email", () => ({ sendReportCompletedEmail: vi.fn() }));
-vi.mock("@/lib/notifications", () => ({ notifyReportCompleted: vi.fn() }));
 vi.mock("@/lib/api-errors", () => ({
   apiError: (_req: unknown, { status }: { status: number }) =>
     new Response(null, { status }),
