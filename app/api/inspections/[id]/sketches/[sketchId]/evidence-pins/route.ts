@@ -301,6 +301,10 @@ export async function POST(
       thumbnailUrl = toStorageLocator(ref);
     }
 
+    // RA-8929: read the owner before writing, so a failed read stops the
+    // request before anything is saved and a keyed retry cannot duplicate it.
+    const pinOwner = await loadMediaOwner(id);
+
     // Validated as numbers above; bound here so the narrowing survives the callback.
     const { x, y } = body;
     // D-028: re-check the caller's reach inside the write, so a
@@ -371,7 +375,7 @@ export async function POST(
         roomName,
         captureAdapter,
       },
-      await loadMediaOwner(id),
+      pinOwner,
     );
 
     return NextResponse.json({ pin: responsePin }, { status: 201 });

@@ -208,6 +208,10 @@ export async function POST(
         sketchRoomId = room.id;
       }
 
+      // RA-8929: read the owner before writing, so a failed read stops the
+      // request before anything is saved and a keyed retry cannot duplicate it.
+      const owner = await loadMediaOwner(id);
+
       const record = await writeWithinInspectionScope(
         tenancy.data.inspectionManyWhere,
         // Stamp Inspection.claimType = CONTENTS; this scoped update is also the
@@ -250,7 +254,7 @@ export async function POST(
       return NextResponse.json(
         await moneySafe(
           session,
-          await signPackOutItemPhotos(record, await loadMediaOwner(id)),
+          await signPackOutItemPhotos(record, owner),
         ),
         { status: 201 },
       );

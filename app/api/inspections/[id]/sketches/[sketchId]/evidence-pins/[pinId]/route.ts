@@ -131,6 +131,10 @@ export async function PATCH(
           : null;
     }
 
+    // RA-8929: read the owner before writing, so a failed read stops the
+    // request before anything is saved and a keyed retry cannot duplicate it.
+    const owner = await loadMediaOwner(id);
+
     // D-028: re-check the caller's reach inside the write itself.
     const pin = await prisma.evidencePin.update({
       where: {
@@ -175,7 +179,7 @@ export async function PATCH(
         ...pin,
         ...(roomName !== null || moved ? { roomName, captureAdapter } : {}),
       },
-      await loadMediaOwner(id),
+      owner,
     );
 
     return NextResponse.json({ pin: responsePin });
