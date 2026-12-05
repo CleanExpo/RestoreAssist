@@ -126,6 +126,11 @@ describe("describeFundedTrial / hasReportGenerationCredential (RA-8908)", () => 
     expect(await hasReportGenerationCredential("trial-user")).toBe(false);
   });
 
+  it("does not report another provider's connection as the Anthropic one", async () => {
+    listConfiguredAiConnections.mockResolvedValue({ workspaceId: "fixture-workspace", connections: [{ provider: "OPENAI", status: "DISABLED" }] });
+    expect(await describeFundedTrial("trial-user")).toEqual({ fundedTrial: true });
+  });
+
   it("an operating connection of its own is the only report credential", async () => {
     hasActiveOperatingProviderConnection.mockResolvedValue(true);
     expect(await hasReportGenerationCredential("trial-user")).toBe(true);
