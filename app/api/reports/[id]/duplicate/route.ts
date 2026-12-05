@@ -4,7 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withCurrentEquipment } from "@/lib/reports/report-equipment-response";
-import { canCreateReport } from "@/lib/report-limits";
+import { canCreateReport, type ReportCharge } from "@/lib/report-limits";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
@@ -71,8 +71,9 @@ export async function POST(
       // A post-charge create failure is compensated with a single refund.
       const { deductCreditsAndTrackUsage, refundCreditsAndTrackUsage } =
         await import("@/lib/report-limits");
+      let charge: ReportCharge;
       try {
-        await deductCreditsAndTrackUsage(userId);
+        charge = await deductCreditsAndTrackUsage(userId);
       } catch (creditError) {
         if (
           creditError instanceof Error &&
@@ -172,7 +173,7 @@ export async function POST(
       } catch (createError) {
         // Charged but the report never persisted — refund the slot (best-effort,
         // never throws) before re-raising so the failure surfaces normally.
-        await refundCreditsAndTrackUsage(userId);
+        await refundCreditsAndTrackUsage(userId, charge);
         throw createError;
       }
 

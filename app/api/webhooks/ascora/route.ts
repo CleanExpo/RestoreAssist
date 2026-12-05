@@ -5,6 +5,7 @@ import { recordWebhookFailure } from "@/lib/webhook-audit";
 import { apiError } from "@/lib/api-errors";
 import { decrypt } from "@/lib/credential-vault";
 import { isEncryptedToken } from "@/lib/auth/account-tokens";
+import { ascoraOwnerMayDispatch } from "@/lib/integrations/ascora/dispatch-gate";
 
 /**
  * POST /api/webhooks/ascora — Receive inbound webhook events from Ascora.
@@ -122,6 +123,13 @@ export async function POST(request: NextRequest) {
     }
 
     const eventType = payload.event ?? "unknown";
+
+    // D-030: a connection made during a trial stays active when it ends.
+    // Acknowledge (200, so Ascora does not retry) and do no work while the
+    // owner may not use Service CRM; a failed check throws to the 500 below.
+    if (!(await ascoraOwnerMayDispatch(integration, "Ascora Webhook"))) {
+      return NextResponse.json({ received: true, eventType });
+    }
 
     // Record that a webhook landed. The existing Ascora sync cron
     // (lib/integrations/ascora/nir-sync.ts) is the canonical reconciler;

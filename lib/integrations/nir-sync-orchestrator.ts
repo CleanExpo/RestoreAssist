@@ -17,6 +17,7 @@ import { syncNIRJobToMYOB } from "./myob/nir-sync";
 import { syncNIRJobToServiceM8 } from "./servicem8/nir-sync";
 import { runInclusionCheck } from "@/lib/iicrc-inclusion-check";
 import { getOAuthReadiness, isOAuthIntegration } from "./identity";
+import { decideIntegrationWork } from "./subscription-guard";
 import {
   isReadyOAuthCandidate,
   OAUTH_CREDENTIAL_PRESENT_WHERE,
@@ -86,7 +87,7 @@ export async function syncNIRToSpecificIntegration(
   }
   const integration = await prisma.integration.findFirst({
     where: { id: integrationId, userId, workspaceId: report.workspaceId ?? null },
-    select: { id: true, provider: true, status: true, name: true, icon: true, config: true, tenantId: true, realmId: true, companyId: true, tokenExpiresAt: true },
+    select: { id: true, userId: true, workspaceId: true, provider: true, status: true, name: true, icon: true, config: true, tenantId: true, realmId: true, companyId: true, tokenExpiresAt: true },
   });
   if (!integration)
     return {
@@ -112,6 +113,20 @@ export async function syncNIRToSpecificIntegration(
       status: "skipped",
       error: `Not ready: ${readiness.reason}`,
     };
+
+  // D-030: decided on this row, the one the push below uses (its own id,
+  // userId, provider and workspaceId). A business with paid history syncs as
+  // before; a business that never paid is skipped once its trial or Founding
+  // Trial access ends (a Founding Trial covers only its bound workspace).
+  const work = await decideIntegrationWork(integration);
+  if (!work.allowed) {
+    return {
+      integrationId,
+      provider: integration.provider,
+      status: "skipped",
+      error: work.access.error ?? "Subscription required for this connection",
+    };
+  }
 
   try {
     switch (integration.provider) {

@@ -6,6 +6,9 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     featureEntitlement: { findMany: vi.fn() },
     user: { findUnique: vi.fn().mockResolvedValue({ organizationId: "org1" }) },
+    // Trial full plan (founder ruling 30/11/2026): the catalogue reads the
+    // workspace owner's plan. Default: a paid (non-trial) owner, set below.
+    workspace: { findUnique: vi.fn() },
   },
 }));
 vi.mock("@/lib/billing/technician-seats", () => ({
@@ -57,6 +60,14 @@ const mockCallerWorkspace = getWorkspaceForUser as ReturnType<typeof vi.fn>;
 const mockGetWorkspace = getEntitlementWorkspaceForUser as ReturnType<
   typeof vi.fn
 >;
+const mockWorkspaceOwner = prisma.workspace.findUnique as ReturnType<
+  typeof vi.fn
+>;
+/** The workspace row the trial-full-plan rule reads: READY, with its owner's plan. */
+const ownerPlan = (subscriptionStatus: string, trialEndsAt: Date | null) => ({
+  status: "READY",
+  owner: { subscriptionStatus, trialEndsAt },
+});
 
 const req = () =>
   new Request("http://localhost/api/addons/catalog") as unknown as Parameters<
@@ -68,6 +79,7 @@ beforeEach(() => {
   // RA-8665: checkout sells a pack onto this workspace; most callers have one.
   mockCallerWorkspace.mockResolvedValue({ id: "ws1", name: "Workspace" });
   seatRule.seatAnswer = true;
+  mockWorkspaceOwner.mockResolvedValue(ownerPlan("ACTIVE", null));
 });
 
 describe("GET /api/addons/catalog", () => {
@@ -140,7 +152,10 @@ describe("GET /api/addons/catalog", () => {
     const mockUser = prisma.user.findUnique as ReturnType<typeof vi.fn>;
     const inTenDays = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000);
 
-    it("trial owner: seats can be bought, other packs are not available yet", async () => {
+    // Trial full plan (founder ruling 30/11/2026): while the trial runs every
+    // pack is on, with nothing to buy. Once it has ended, packs need a plan
+    // again, as before.
+    it("trial owner: every pack is included while the trial runs; once it ends, packs need a plan", async () => {
       mockSession.mockResolvedValue({ user: { id: "owner-1", role: "ADMIN" } });
       mockGetWorkspace.mockResolvedValue({ id: "ws1" });
       mockFindMany.mockResolvedValue([]);
@@ -150,16 +165,37 @@ describe("GET /api/addons/catalog", () => {
         subscriptionStatus: "TRIAL",
         trialEndsAt: inTenDays,
       });
+      mockWorkspaceOwner.mockResolvedValue(ownerPlan("TRIAL", inTenDays));
       mockOwner.mockResolvedValue("owner-1");
 
       const json = await (await GET(req())).json();
       expect(json).not.toHaveProperty("audience");
       expect(json).not.toHaveProperty("canManageBilling");
-      expect(json.access.TECHNICIAN_SEATS).toMatchObject({
-        label: "optional_paid",
-        action: "buy",
+      expect([...json.owned].sort()).toEqual(Object.keys(RECURRING_ADDONS).sort());
+      for (const sku of Object.keys(RECURRING_ADDONS)) {
+        expect(json.access[sku]).toMatchObject({
+          label: "included",
+          holding: "trial",
+          action: "none",
+        });
+      }
+
+      const ended = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      mockUser.mockResolvedValue({
+        organizationId: "org1",
+        role: "ADMIN",
+        subscriptionStatus: "TRIAL",
+        trialEndsAt: ended,
       });
-      expect(json.access.VOICE).toMatchObject({
+      mockWorkspaceOwner.mockResolvedValue(ownerPlan("TRIAL", ended));
+
+      const after = await (await GET(req())).json();
+      expect(after.owned).toEqual([]);
+      expect(after.access.TECHNICIAN_SEATS).toMatchObject({
+        label: "unavailable",
+        action: "choose_plan",
+      });
+      expect(after.access.VOICE).toMatchObject({
         label: "unavailable",
         action: "choose_plan",
       });
@@ -181,6 +217,9 @@ describe("GET /api/addons/catalog", () => {
         subscriptionStatus: "TRIAL",
         trialEndsAt: inTenDays,
       });
+      // The owner is on a current trial too: a held row still wins over the
+      // trial-full-plan holding.
+      mockWorkspaceOwner.mockResolvedValue(ownerPlan("TRIAL", inTenDays));
       mockOwner.mockResolvedValue("owner-1");
 
       const json = await (await GET(req())).json();

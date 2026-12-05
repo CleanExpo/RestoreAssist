@@ -16,11 +16,18 @@
  * an inactive marker row; a paid checkout overwrites that row. Only a business
  * holding the marker can ever be locked, so technicians already working in a live
  * business without a seat are untouched. A paid plan includes no free seat.
+ *
+ * Founder ruling (30/11/2026, lib/billing/trial-full-plan.ts): a business on a
+ * current trial has UNLIMITED technician seats until the trial ends, whatever
+ * it has bought. A technician taken beyond the seats bought still stamps the
+ * marker, so the business locks once the trial ends until seats are bought.
+ * The free window is therefore the longer of the 15 days from signup and the
+ * trial itself (a 60-day Founding Trial keeps its technicians to day 60).
  */
 
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { TECHNICIAN_SEATS_SKU } from "./technician-seats-addon";
-import { isCurrentTrial } from "./trial-expired-pay-route";
+import { hasTrialFullPlan } from "./trial-full-plan";
 
 type SeatDb = PrismaClient | Prisma.TransactionClient;
 
@@ -44,6 +51,11 @@ export interface TechnicianSeatUsage {
   free: number;
   /** Technician members plus live technician invites. */
   used: number;
+  /**
+   * True while the business owner is on a current trial: every technician
+   * fits, whatever `purchased + free` says (lib/billing/trial-full-plan.ts).
+   */
+  unlimited: boolean;
 }
 
 /**
@@ -80,21 +92,22 @@ async function readSeatState(db: SeatDb, organizationId: string) {
         select: { active: true, seats: true, stripePriceId: true },
       })
     : null;
-  // Bought seats settle it: the owner's trial no longer matters.
-  const owner =
-    workspace && (!row || row.stripePriceId === TRIAL_SEAT_PRICE_ID)
-      ? await db.user.findUnique({
-          where: { id: org.ownerId },
-          select: { subscriptionStatus: true, trialEndsAt: true, createdAt: true },
-        })
-      : null;
+  // The owner's plan is read even when seats were bought: on a current trial
+  // the business has unlimited seats whatever it bought.
+  const owner = workspace
+    ? await db.user.findUnique({
+        where: { id: org.ownerId },
+        select: { subscriptionStatus: true, trialEndsAt: true, createdAt: true },
+      })
+    : null;
+  const onTrial = hasTrialFullPlan(owner);
   return {
     workspaceId: workspace?.id ?? null,
     row,
     windowOpen:
-      !!owner && Date.now() < owner.createdAt.getTime() + TRIAL_SEAT_MS,
-    onTrial:
-      !!owner && isCurrentTrial(owner.subscriptionStatus, owner.trialEndsAt),
+      onTrial ||
+      (!!owner && Date.now() < owner.createdAt.getTime() + TRIAL_SEAT_MS),
+    onTrial,
   };
 }
 
@@ -128,7 +141,7 @@ export async function technicianSeatUsage(
     }),
   ]);
 
-  return { purchased, free, used: members + invites };
+  return { purchased, free, used: members + invites, unlimited: state.onTrial };
 }
 
 /**
@@ -147,12 +160,12 @@ export async function assertTechnicianSeatAvailable(
   await db.$queryRaw(
     Prisma.sql`SELECT "id" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`,
   );
-  const { purchased, free, used } = await technicianSeatUsage(
+  const { purchased, free, used, unlimited } = await technicianSeatUsage(
     db,
     organizationId,
     opts,
   );
-  if (used + 1 > purchased + free) throw new TechnicianSeatLimitReached();
+  if (!unlimited && used + 1 > purchased + free) throw new TechnicianSeatLimitReached();
   if (used + 1 > purchased) await stampTrialSeat(db, organizationId);
 }
 

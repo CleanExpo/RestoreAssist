@@ -111,7 +111,10 @@ describe("deductCreditsAndTrackUsage — ACTIVE monthly cap (RA-6968)", () => {
   it("a legitimate under-limit create succeeds and increments once", async () => {
     resetState({ monthlyReportsUsed: 10 }); // limit 50
 
-    await expect(deductCreditsAndTrackUsage("admin-1")).resolves.toBeUndefined();
+    await expect(deductCreditsAndTrackUsage("admin-1")).resolves.toEqual({
+      charged: true,
+      counter: "monthly",
+    });
 
     expect(state.monthlyReportsUsed).toBe(11);
   });
@@ -150,7 +153,10 @@ describe("deductCreditsAndTrackUsage — ACTIVE monthly cap (RA-6968)", () => {
   it("add-on packs raise the cap (base 50 + 20 add-on)", async () => {
     resetState({ monthlyReportsUsed: 50, addonReports: 20 }); // limit 70
 
-    await expect(deductCreditsAndTrackUsage("admin-1")).resolves.toBeUndefined();
+    await expect(deductCreditsAndTrackUsage("admin-1")).resolves.toEqual({
+      charged: true,
+      counter: "monthly",
+    });
     expect(state.monthlyReportsUsed).toBe(51);
   });
 
@@ -161,7 +167,10 @@ describe("deductCreditsAndTrackUsage — ACTIVE monthly cap (RA-6968)", () => {
       monthlyResetDate: new Date("2000-01-01"),
     });
 
-    await expect(deductCreditsAndTrackUsage("admin-1")).resolves.toBeUndefined();
+    await expect(deductCreditsAndTrackUsage("admin-1")).resolves.toEqual({
+      charged: true,
+      counter: "monthly",
+    });
 
     // Fresh period: this create is counted as the first, not blocked.
     expect(state.monthlyReportsUsed).toBe(1);

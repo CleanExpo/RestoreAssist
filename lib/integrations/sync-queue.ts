@@ -87,7 +87,10 @@ export async function queueInvoiceSync(
 
 /**
  * Fetch and process the next batch of PENDING jobs (priority-ordered).
- * Called by the sync-invoices cron route.
+ * Has no caller: nothing drains InvoiceSyncJob today (the sync-invoices cron
+ * and the retry-sync route only enqueue). If it is ever wired up, it must ask
+ * ownerMayDispatchIntegrationWork for each job's connection before any
+ * provider call (D-030).
  */
 export async function processNextBatch(
   options: {

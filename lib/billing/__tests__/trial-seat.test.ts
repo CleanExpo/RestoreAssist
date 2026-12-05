@@ -71,11 +71,17 @@ describe("the 15-day free trial seat", () => {
     expect(arg.create).toMatchObject({ active: false, stripePriceId: TRIAL_SEAT_PRICE_ID });
   });
 
-  it("gives only one: a second technician is refused", async () => {
-    const db = fakeDb({ owner: onTrial(1), row: marker, members: 1 });
+  // Trial full plan (founder ruling 30/11/2026): seats are unlimited while the
+  // trial runs. The one free seat still applies once the trial has ended
+  // inside the 15 days from signup.
+  it("gives only one once the trial has ended: a second technician is refused", async () => {
+    const ended = { ...onTrial(5), trialEndsAt: daysAgo(1) };
+    const db = fakeDb({ owner: ended, row: marker, members: 1 });
     await expect(assertTechnicianSeatAvailable(db, "org")).rejects.toBeInstanceOf(
       TechnicianSeatLimitReached,
     );
+    const during = fakeDb({ owner: onTrial(1), row: marker, members: 1 });
+    await expect(assertTechnicianSeatAvailable(during, "org")).resolves.toBeUndefined();
   });
 
   it("takes the organisation lock before counting, so concurrent invites cannot both fit", async () => {
@@ -86,8 +92,11 @@ describe("the 15-day free trial seat", () => {
     );
   });
 
-  it("swapping a technician does not restart the 15 days", async () => {
-    const db = fakeDb({ owner: onTrial(15), row: marker, members: 0 });
+  // Trial full plan (founder ruling 30/11/2026): onTrial(15) ends the trial at
+  // this very instant, which still counts as the trial, so the day after is
+  // used to show the 15 days are not restarted.
+  it("swapping a technician after the trial does not restart the 15 days", async () => {
+    const db = fakeDb({ owner: onTrial(16), row: marker, members: 0 });
     await expect(assertTechnicianSeatAvailable(db, "org")).rejects.toBeInstanceOf(
       TechnicianSeatLimitReached,
     );
@@ -99,10 +108,15 @@ describe("the 15-day free trial seat", () => {
     expect(await isTrialSeatLocked(db, "org")).toBe(false);
   });
 
-  it("day 15 locks the technician and offers no free seat", async () => {
-    const db = fakeDb({ owner: onTrial(15), row: marker, members: 1 });
+  // Trial full plan (founder ruling 30/11/2026): no lock while the trial runs,
+  // whatever the day. Once it has ended past day 15, the lock is as before.
+  it("once the trial has ended past day 15, locks the technician and offers no free seat", async () => {
+    const db = fakeDb({ owner: onTrial(16), row: marker, members: 1 });
     expect((await technicianSeatUsage(db, "org")).free).toBe(0);
     expect(await isTrialSeatLocked(db, "org")).toBe(true);
+    const longTrial = { ...onTrial(16), trialEndsAt: new Date(NOW + 30 * DAY) };
+    const running = fakeDb({ owner: longTrial, row: marker, members: 1 });
+    expect(await isTrialSeatLocked(running, "org")).toBe(false);
   });
 
   it("paying unlocks: the paid row replaces the marker", async () => {

@@ -6,6 +6,7 @@ import { processZohoSyncBatch } from "@/lib/integrations/zoho/queue";
 import { verifyCronAuth } from "@/lib/cron/auth";
 import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
+import { ownerMayDispatchIntegrationWork } from "@/lib/integrations/subscription-guard";
 
 export const maxDuration = 300;
 
@@ -87,6 +88,10 @@ async function syncInvoicesOnce() {
     // A CONNECTED row with no organisation (tenantId / realmId) is not ready.
     if (!isReadyOAuthCandidate(integration)) continue;
     try {
+      // D-030: a connection made during a trial stays CONNECTED after it
+      // ends. Skip (never delete or re-status) a row whose owner has no
+      // access now; a check that fails is logged below like any row error.
+      if (!(await ownerMayDispatchIntegrationWork(integration, "Invoice Sync Cron"))) continue;
       const syncWindow =
         integration.lastSyncAt || new Date(Date.now() - 24 * 60 * 60 * 1000);
 

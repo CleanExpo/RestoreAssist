@@ -6,9 +6,11 @@
  * credits" marketing copy is true rather than an unlimited free-for-all.
  *
  * This suite asserts the enforcement at three layers:
- *   1. canCreateReport()  — a TRIAL user with 0 credits is BLOCKED even
- *      while still inside the trial window; with credits remaining they
- *      are allowed; ACTIVE/paid users are unaffected by the trial cap.
+ *   1. canCreateReport()  — a TRIAL user with 0 credits and no valid trial
+ *      end date is BLOCKED; with credits remaining they are allowed;
+ *      ACTIVE/paid users are unaffected by the trial cap. Trial full plan
+ *      (founder ruling 30/11/2026): an in-period trial at 0 credits is no
+ *      longer blocked.
  *   2. deductCreditsAndTrackUsage() — a report consumed by a TRIAL user
  *      atomically deducts one credit (updateMany WHERE creditsRemaining>=1),
  *      and ACTIVE users are NOT credit-deducted.
@@ -73,17 +75,28 @@ beforeEach(() => {
 });
 
 describe("canCreateReport — trial 50-report cap", () => {
-  it("BLOCKS an in-period TRIAL user whose credits are exhausted (0)", async () => {
+  // Trial full plan (founder ruling 30/11/2026): an in-period trial is no
+  // longer refused at 0 credits. The cap still refuses a TRIAL with no valid
+  // end date, because the rule fails closed.
+  it("BLOCKS a dateless TRIAL user whose credits are exhausted (0); an in-period one goes ahead", async () => {
+    getEffectiveSubscription.mockResolvedValue({
+      id: "admin-1",
+      subscriptionStatus: "TRIAL",
+      creditsRemaining: 0,
+      trialEndsAt: null,
+    });
+
+    const res = await canCreateReport("user-1");
+    expect(res.allowed).toBe(false);
+    expect(res.reason).toMatch(/trial report limit reached/i);
+
     getEffectiveSubscription.mockResolvedValue({
       id: "admin-1",
       subscriptionStatus: "TRIAL",
       creditsRemaining: 0,
       trialEndsAt: FUTURE,
     });
-
-    const res = await canCreateReport("user-1");
-    expect(res.allowed).toBe(false);
-    expect(res.reason).toMatch(/trial report limit reached/i);
+    expect(await canCreateReport("user-1")).toEqual({ allowed: true });
   });
 
   it("ALLOWS an in-period TRIAL user with credits remaining", async () => {
@@ -128,12 +141,14 @@ describe("canCreateReport — trial 50-report cap", () => {
     expect(res.reason).toMatch(/free trial has ended/i);
   });
 
-  it("does NOT send an in-period exhausted trial to the trial-expired pay route", async () => {
+  // Trial full plan (founder ruling 30/11/2026): only a dateless trial still
+  // reaches the credit refusal, so it is the one checked here.
+  it("does NOT send a dateless exhausted trial to the trial-expired pay route", async () => {
     getEffectiveSubscription.mockResolvedValue({
       id: "admin-1",
       subscriptionStatus: "TRIAL",
       creditsRemaining: 0,
-      trialEndsAt: FUTURE,
+      trialEndsAt: null,
     });
 
     const res = await canCreateReport("user-1");
@@ -199,7 +214,9 @@ describe("deductCreditsAndTrackUsage — credit spend per report", () => {
     });
   });
 
-  it("THROWS INSUFFICIENT_CREDITS for a TRIAL user with no credits (updateMany count 0)", async () => {
+  // Trial full plan (founder ruling 30/11/2026): a current trial at 0 credits
+  // goes ahead uncharged, so the refusal is pinned on a dateless trial.
+  it("THROWS INSUFFICIENT_CREDITS for a dateless TRIAL user with no credits (updateMany count 0)", async () => {
     getOrganizationOwner.mockResolvedValue("admin-1");
     prismaMock.user.findUnique
       .mockResolvedValueOnce({
@@ -209,6 +226,7 @@ describe("deductCreditsAndTrackUsage — credit spend per report", () => {
       })
       .mockResolvedValueOnce({
         subscriptionStatus: "TRIAL",
+        trialEndsAt: null,
         creditsRemaining: 0,
         totalCreditsUsed: 0,
         monthlyReportsUsed: 0,

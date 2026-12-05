@@ -25,6 +25,7 @@ import {
   getResourceTenantOwner,
 } from "@/lib/organization-credits";
 import { isAddonSku, type AddonSku } from "./types";
+import { workspaceHasTrialFullPlan } from "@/lib/billing/trial-full-plan";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -308,7 +309,14 @@ export async function requireAddonForWorkspace(
   // An entitlement row that exists but is inactive (cancelled, or expired by the
   // Stripe webhook) denies exactly like an absent one. Checking only for the
   // row's presence would keep a cancelled add-on working indefinitely.
-  if (!entitlement || !entitlement.active) {
+  //
+  // Trial full plan (founder ruling 30/11/2026): with no active row, a business
+  // whose owner is on a current trial still has every pack until the trial
+  // ends. Read at request time, so nothing lingers when the trial ends.
+  if (
+    (!entitlement || !entitlement.active) &&
+    !(await workspaceHasTrialFullPlan(workspaceId))
+  ) {
     return {
       allowed: false,
       reason: "NOT_ENTITLED",
