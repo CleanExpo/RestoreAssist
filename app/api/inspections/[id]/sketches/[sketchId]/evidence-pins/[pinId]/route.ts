@@ -10,6 +10,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { toNormalized } from "@/lib/sketch/pin-coords";
 import { resolveEvidenceRoomLink } from "@/lib/sketch/sync-room-graph";
 import { signEvidencePinUrls } from "../sign-response";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 
 /** PATCH /api/inspections/[id]/sketches/[sketchId]/evidence-pins/[pinId] */
 export async function PATCH(
@@ -130,6 +131,10 @@ export async function PATCH(
           : null;
     }
 
+    // RA-8929: read the owner before writing, so a failed read stops the
+    // request before anything is saved and a keyed retry cannot duplicate it.
+    const owner = await loadMediaOwner(id);
+
     // D-028: re-check the caller's reach inside the write itself.
     const pin = await prisma.evidencePin.update({
       where: {
@@ -169,10 +174,13 @@ export async function PATCH(
       },
     });
 
-    const responsePin = await signEvidencePinUrls({
-      ...pin,
-      ...(roomName !== null || moved ? { roomName, captureAdapter } : {}),
-    });
+    const responsePin = await signEvidencePinUrls(
+      {
+        ...pin,
+        ...(roomName !== null || moved ? { roomName, captureAdapter } : {}),
+      },
+      owner,
+    );
 
     return NextResponse.json({ pin: responsePin });
   } catch (error) {

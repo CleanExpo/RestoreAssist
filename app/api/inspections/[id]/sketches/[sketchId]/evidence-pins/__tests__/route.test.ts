@@ -34,6 +34,12 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
       },
     })),
 }));
+// RA-8929: the route loads the job's media owner before signing; the binding
+// itself is covered by lib/storage/__tests__/ra-8929-signer-binding.test.ts.
+const loadMediaOwner = vi.hoisted(() =>
+  vi.fn(async (inspectionId: string) => ({ inspectionId })),
+);
+vi.mock("@/lib/storage/media-owner", () => ({ loadMediaOwner }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     claimSketch: { findFirst: vi.fn() },
@@ -225,6 +231,27 @@ describe("POST evidence pin with an existing inspection photo", () => {
         thumbnailUrl: "fresh:https://cdn.test/photo-1-thumb.jpg",
       },
     });
+  });
+
+  it("creates no pin when the owner read fails, so a keyed retry creates exactly one (RA-8929)", async () => {
+    db.inspectionPhoto.findFirst.mockResolvedValue({
+      id: "photo-1",
+      url: "https://cdn.test/photo-1.jpg",
+      thumbnailUrl: null,
+      description: null,
+      location: null,
+      mimeType: "image/jpeg",
+      fileSize: 1,
+    });
+    loadMediaOwner.mockRejectedValueOnce(new Error("db down"));
+
+    const failed = await POST(request("photo-1", {}, "pin-retry-1"), context);
+    expect(failed.status).toBe(500);
+    expect(db.evidencePin.create).not.toHaveBeenCalled();
+
+    const retried = await POST(request("photo-1", {}, "pin-retry-1"), context);
+    expect(retried.status).toBe(201);
+    expect(db.evidencePin.create).toHaveBeenCalledTimes(1);
   });
 
   it("answers a database failure inside the idempotent handler with the route's error response", async () => {

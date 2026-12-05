@@ -29,7 +29,6 @@ async function embedPhotos(
   return (
     await prepareReportPhotos(photos, {
       inspectionId: "insp-1",
-      ownerFolders: ["org-1"],
       fetchImpl,
       evidenceLabelsByPhotoId,
     })

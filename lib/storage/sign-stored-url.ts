@@ -12,6 +12,12 @@
  */
 
 import { getSupabaseServerClient } from "@/lib/supabase-server";
+import {
+  storageRefBelongsTo,
+  type MediaOwner,
+} from "@/lib/storage/media-binding";
+
+export type { MediaOwner } from "@/lib/storage/media-binding";
 
 const SIGNED_URL_TTL_SECONDS = 3600;
 
@@ -89,13 +95,32 @@ export function parseSupabaseStorageUrl(
  * Return a fresh signed URL for a stored media URL that points at a private
  * bucket; return the input unchanged for public/legacy hosts or unparseable
  * input. Never throws for a bad URL — a broken link must not break a list read.
+ *
+ * RA-8929: `owner` is the record the caller has already been allowed to read.
+ * A private object is signed only when it belongs to that record
+ * ({@link storageRefBelongsTo}); any other private object answers `null`,
+ * never a link, whoever wrote the stored address.
  */
 export async function signStoredMediaUrl(
   url: string | null | undefined,
+  owner: MediaOwner,
 ): Promise<string | null | undefined> {
   if (!url) return url;
-  const ref = parseSupabaseStorageUrl(url);
+  let ref: StorageRef | null;
+  try {
+    ref = parseSupabaseStorageUrl(url);
+  } catch {
+    // A storage URL whose path cannot be decoded cannot be shown to belong.
+    return null;
+  }
   if (!ref || !PRIVATE_BUCKETS.has(ref.bucket)) return url;
+  if (!storageRefBelongsTo(ref, owner)) {
+    console.warn("[media.sign_refused]", {
+      inspectionId: owner.inspectionId,
+      bucket: ref.bucket,
+    });
+    return null;
+  }
 
   const supabase = getSupabaseServerClient();
   const { data, error } = await supabase.storage

@@ -20,6 +20,7 @@ import { prisma } from "@/lib/prisma";
 import {
   parseSupabaseStorageUrl,
   signStoredMediaUrl,
+  type MediaOwner,
 } from "@/lib/storage/sign-stored-url";
 
 export const PACK_OUT_PHOTO_FIELDS = [
@@ -86,13 +87,17 @@ export async function resolvePackOutPhotos(
   return { ok: true, data };
 }
 
-/** Re-sign an item's stored photo URLs for display (private buckets, P0-1). */
+/**
+ * Re-sign an item's stored photo URLs for display (private buckets, P0-1).
+ * RA-8929: only photos that belong to `owner`'s job are signed.
+ */
 export async function signPackOutItemPhotos<
   T extends { beforePhotoUrl: string | null; afterPhotoUrl: string | null },
->(item: T): Promise<T> {
+>(item: T, owner: MediaOwner): Promise<T> {
   return {
     ...item,
-    beforePhotoUrl: (await signStoredMediaUrl(item.beforePhotoUrl)) ?? null,
-    afterPhotoUrl: (await signStoredMediaUrl(item.afterPhotoUrl)) ?? null,
+    beforePhotoUrl:
+      (await signStoredMediaUrl(item.beforePhotoUrl, owner)) ?? null,
+    afterPhotoUrl: (await signStoredMediaUrl(item.afterPhotoUrl, owner)) ?? null,
   };
 }

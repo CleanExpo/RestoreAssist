@@ -6,10 +6,7 @@ import { generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
 import { resolveOrgBrandTheme } from "@/lib/clients/brand";
 import { claimSketchesToFloors } from "@/lib/reports/claim-sketch-floors";
 import { appendSketchPages } from "@/lib/reports/append-sketch-pages";
-import {
-  photoOwnerFolders,
-  prepareReportPhotos,
-} from "@/lib/reports/inspection-photos-to-images";
+import { prepareReportPhotos } from "@/lib/reports/inspection-photos-to-images";
 import { appendPhotoPages } from "@/lib/reports/append-photo-pages";
 import { verifyReportReaderToken } from "@/lib/report-share/access";
 import { applyRateLimit, getClientIp } from "@/lib/rate-limiter";
@@ -197,10 +194,6 @@ export async function GET(
                 observedAt: true,
               },
             },
-            // The folders genuine photo uploads use (photoOwnerFolders).
-            userId: true,
-            workspaceId: true,
-            user: { select: { organizationId: true } },
             _count: { select: { photos: true, roomObservations: true } },
             // RA-8847: the client copy lists the captured work to be done.
             scopeItems: {
@@ -364,6 +357,7 @@ export async function GET(
     // image fetch skips that floor — it must never block the download.
     const parsedFloors = await claimSketchesToFloors(
       client ? [] : (report.inspection?.claimSketches ?? []),
+      { inspectionId: report.inspection?.id ?? "" },
     );
     const { floors, labelsByPhotoId } =
       crossReferenceEvidencePhotos(parsedFloors);
@@ -380,9 +374,6 @@ export async function GET(
       {
         evidenceLabelsByPhotoId: labelsByPhotoId,
         inspectionId: report.inspection?.id,
-        ownerFolders: report.inspection
-          ? photoOwnerFolders(report.inspection)
-          : [],
         reportId: report.id,
         totalCount: report.inspection?._count?.photos,
       },

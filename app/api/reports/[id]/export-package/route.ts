@@ -10,10 +10,7 @@ import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import { apiError, fromException } from "@/lib/api-errors";
 import { claimSketchesToFloors } from "@/lib/reports/claim-sketch-floors";
 import { appendSketchPages } from "@/lib/reports/append-sketch-pages";
-import {
-  photoOwnerFolders,
-  prepareReportPhotos,
-} from "@/lib/reports/inspection-photos-to-images";
+import { prepareReportPhotos } from "@/lib/reports/inspection-photos-to-images";
 import { appendPhotoPages } from "@/lib/reports/append-photo-pages";
 import { buildReportPackageZip } from "@/lib/exports/report-package-zip";
 import { buildReportDocx } from "@/lib/exports/report-docx";
@@ -50,10 +47,6 @@ async function appendArtifactsToPackage(
     where: { reportId: report.id },
     select: {
       id: true,
-      // The folders genuine photo uploads use (photoOwnerFolders).
-      userId: true,
-      workspaceId: true,
-      user: { select: { organizationId: true } },
       _count: { select: { photos: true } },
       claimSketches: {
         select: {
@@ -100,7 +93,9 @@ async function appendArtifactsToPackage(
   });
   if (inspection) {
     try {
-      const floors = await claimSketchesToFloors(inspection.claimSketches);
+      const floors = await claimSketchesToFloors(inspection.claimSketches, {
+        inspectionId: inspection.id,
+      });
       bytes = await appendSketchPages(bytes, floors, pageOpts);
     } catch (err) {
       console.error("[export-package] sketch pages skipped:", err);
@@ -108,7 +103,6 @@ async function appendArtifactsToPackage(
     try {
       const { photos, missing } = await prepareReportPhotos(inspection.photos, {
         inspectionId: inspection.id,
-        ownerFolders: photoOwnerFolders(inspection),
         reportId: report.id,
         totalCount: inspection._count?.photos,
       });

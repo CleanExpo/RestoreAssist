@@ -18,10 +18,7 @@ import { resolveAreaSqm } from "@/lib/units";
 import { claimSketchesToFloors } from "@/lib/reports/claim-sketch-floors";
 import { appendSketchPages } from "@/lib/reports/append-sketch-pages";
 import { appendPhotoPages } from "@/lib/reports/append-photo-pages";
-import {
-  photoOwnerFolders,
-  prepareReportPhotos,
-} from "@/lib/reports/inspection-photos-to-images";
+import { prepareReportPhotos } from "@/lib/reports/inspection-photos-to-images";
 import { reportError } from "@/lib/observability";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
 import type { ReportPhoto } from "@/lib/reports/inspection-photos-to-images";
@@ -537,7 +534,6 @@ async function appendInspectionPhotos(
       try {
         prepared = await prepareReportPhotos(photoRow.photos, {
           inspectionId: id,
-          ownerFolders: photoOwnerFolders(photoRow),
           totalCount: total,
           fetchImpl: budget.fetch,
           signal: controller.signal,
@@ -906,7 +902,9 @@ async function resolveFloorPlanOutput(
         };
       }
 
-      const [floor] = await claimSketchesToFloors([sketch]);
+      const [floor] = await claimSketchesToFloors([sketch], {
+        inspectionId: inspection.id,
+      });
       return floor
         ? { status: { ...status, status: "included" }, floor }
         : {

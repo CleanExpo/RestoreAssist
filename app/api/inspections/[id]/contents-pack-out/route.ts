@@ -38,6 +38,7 @@ import {
   signPackOutItemPhotos,
 } from "@/lib/contents/pack-out-item-photos";
 import { moneySafe } from "@/lib/auth/redact-money";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 
 // ─── Validation ────────────────────────────────────────────────────────────────
 // RA-8533: the schema lives in lib/contents so the Contents form builds its
@@ -89,7 +90,11 @@ export async function GET(
       take: 500,
     });
     // RA-8537: stored photo URLs on a private bucket do not load unsigned.
-    const items = await Promise.all(stored.map(signPackOutItemPhotos));
+    // RA-8929: only photos that belong to this job are signed.
+    const owner = await loadMediaOwner(id);
+    const items = await Promise.all(
+      stored.map((item) => signPackOutItemPhotos(item, owner)),
+    );
 
     const totalReplacementValueAud = items.reduce(
       (sum, item) =>
@@ -203,6 +208,10 @@ export async function POST(
         sketchRoomId = room.id;
       }
 
+      // RA-8929: read the owner before writing, so a failed read stops the
+      // request before anything is saved and a keyed retry cannot duplicate it.
+      const owner = await loadMediaOwner(id);
+
       const record = await writeWithinInspectionScope(
         tenancy.data.inspectionManyWhere,
         // Stamp Inspection.claimType = CONTENTS; this scoped update is also the
@@ -243,7 +252,10 @@ export async function POST(
       }
 
       return NextResponse.json(
-        await moneySafe(session, await signPackOutItemPhotos(record)),
+        await moneySafe(
+          session,
+          await signPackOutItemPhotos(record, owner),
+        ),
         { status: 201 },
       );
     } catch (err) {

@@ -22,6 +22,7 @@ const MAX_RENDER_BYTES = 15 * 1024 * 1024;
 
 async function readStoredRender(
   storedUrl: string,
+  owner: { inspectionId: string },
   fetchImpl: typeof fetch,
 ): Promise<{ bytes: Buffer; contentType: string } | null> {
   const ref = parseSupabaseStorageUrl(storedUrl);
@@ -33,7 +34,11 @@ async function readStoredRender(
     )
   )
     return null;
-  const signedUrl = await signStoredMediaUrl(storedUrl);
+  // RA-8929: the render must belong to the job the report is for. Sketch
+  // renders live under `inspections/<job>/`, so no evidence folder is needed.
+  const signedUrl = await signStoredMediaUrl(storedUrl, {
+    inspectionId: owner.inspectionId,
+  });
   if (!signedUrl || signedUrl.startsWith("storage://")) return null;
   const response = await fetchImpl(signedUrl, { redirect: "manual" });
   if (!response.ok || response.status >= 300) return null;
@@ -175,10 +180,14 @@ export function expandFloorsWithRoomMoisture(
  * A floor whose image fails to fetch is skipped rather than failing the whole
  * report — a missing floor plan must never block the PDF download.
  *
+ * `owner` is the job the report is for (RA-8929): a stored render is only
+ * signed and embedded when it belongs to that job.
+ *
  * `fetchImpl` is injectable for testing.
  */
 export async function claimSketchesToFloors(
   sketches: ClaimSketchRow[],
+  owner: { inspectionId: string },
   fetchImpl: typeof fetch = fetch,
 ): Promise<SketchFloor[]> {
   const renderable = sketches
@@ -192,7 +201,11 @@ export async function claimSketchesToFloors(
   const floors = await Promise.all(
     renderable.map(async (s): Promise<SketchFloor | null> => {
       try {
-        const stored = await readStoredRender(s.renderedPngUrl, fetchImpl);
+        const stored = await readStoredRender(
+          s.renderedPngUrl,
+          owner,
+          fetchImpl,
+        );
         if (!stored) return null;
         const base64 = stored.bytes.toString("base64");
         const roomMoistureCrop: RoomMoistureCropMeta | null =

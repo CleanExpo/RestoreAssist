@@ -12,7 +12,7 @@ vi.mock("@/lib/storage/sign-stored-url", async (importOriginal) => ({
   signStoredMediaUrl: (u: string | null | undefined) => signStoredMediaUrl(u),
 }));
 
-import { photoOwnerFolders, prepareReportPhotos } from "../inspection-photos-to-images";
+import { prepareReportPhotos } from "../inspection-photos-to-images";
 
 const HOST = "https://abc.supabase.co";
 const JPG_SIG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
@@ -36,7 +36,7 @@ describe("prepareReportPhotos refuses paths that leave the inspection", () => {
   ])("does not sign %s", async (_label, url) => {
     const fetchImpl = vi.fn(async () => ok());
     const out = await prepareReportPhotos([{ id: "p1", inspectionId: "insp-1", url }], {
-      inspectionId: "insp-1", ownerFolders: ["org-1"],
+      inspectionId: "insp-1", 
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
     expect(signStoredMediaUrl).not.toHaveBeenCalled();
@@ -47,7 +47,7 @@ describe("prepareReportPhotos refuses paths that leave the inspection", () => {
   it("signs a sketch-media photo stored under its own inspection", async () => {
     const out = await prepareReportPhotos(
       [{ id: "p1", url: "storage://sketch-media/inspections/insp-1/photos/x.jpg" }],
-      { inspectionId: "insp-1", ownerFolders: ["org-1"], fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch },
+      { inspectionId: "insp-1", fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch },
     );
     expect(out.photos).toHaveLength(1);
   });
@@ -55,32 +55,47 @@ describe("prepareReportPhotos refuses paths that leave the inspection", () => {
   it("refuses a row whose inspection differs from the report's inspection", async () => {
     const out = await prepareReportPhotos(
       [{ id: "p1", inspectionId: "insp-2", url: obj("org-1/insp-2/a.jpg") }],
-      { inspectionId: "insp-1", ownerFolders: ["org-1"], fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch },
+      { inspectionId: "insp-1", fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch },
     );
     expect(signStoredMediaUrl).not.toHaveBeenCalled();
     expect(out.reasons.foreign_path).toBe(1);
   });
 });
 
-describe("prepareReportPhotos binds the organisation folder too", () => {
-  // Cursor review of 46180ae2 (P1): only the inspection folder was compared,
-  // so another organisation's folder holding the same inspection id was
-  // signed, including after a URL collapsed `evil/insp-1/../../victim-org`.
+describe("prepareReportPhotos binds the job, not the organisation folder", () => {
+  // Cursor review of 46180ae2 (P1) asked for the first folder to be compared
+  // too. RA-8929 reverses that: the first folder is the uploader's
+  // organisation at upload time (staff outside the owner's organisation can
+  // capture), so comparing it hid the job's own photos. Job ids are server
+  // generated, so an object under this job's id is this job's. A path that
+  // collapses onto another job is still refused.
   it.each([
-    ["another organisation's folder", "storage://evidence-optimised/victim-org/insp-1/secret.jpg"],
-    ["a URL whose dot segments collapse onto another organisation", obj("evil/insp-1/../../victim-org/insp-1/secret.jpg")],
-    ["encoded dot segments that collapse onto another organisation", obj("evil/insp-1/%2e%2e/%2e%2e/victim-org/insp-1/secret.jpg")],
+    ["another job's folder", "storage://evidence-optimised/victim-org/insp-2/secret.jpg"],
+    ["a URL whose dot segments collapse onto another job", obj("evil/insp-1/../../victim-org/insp-2/secret.jpg")],
+    ["encoded dot segments that collapse onto another job", obj("evil/insp-1/%2e%2e/%2e%2e/victim-org/insp-2/secret.jpg")],
+    ["a close archive of this job", "storage://evidence-originals/closures/org-1/insp-1/job-package.zip"],
   ])("does not sign %s", async (_label, url) => {
     const out = await prepareReportPhotos([{ id: "p1", url }], {
       inspectionId: "insp-1",
-      ownerFolders: ["org-1"],
       fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch,
     });
     expect(signStoredMediaUrl).not.toHaveBeenCalled();
     expect(out.reasons.foreign_path).toBe(1);
   });
 
-  it("signs the folders genuine uploads use: owner organisation, workspace, and no-org", async () => {
+  it("signs this job's photo uploaded under another organisation's folder", async () => {
+    const out = await prepareReportPhotos(
+      [{ id: "p1", url: "storage://evidence-optimised/victim-org/insp-1/a.jpg" }],
+      {
+        inspectionId: "insp-1",
+        fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch,
+      },
+    );
+    expect(signStoredMediaUrl).toHaveBeenCalledTimes(1);
+    expect(out.photos).toHaveLength(1);
+  });
+
+  it("signs the folders genuine uploads use: organisation, workspace, and no-org", async () => {
     const out = await prepareReportPhotos(
       [
         { id: "p1", url: obj("org-1/insp-1/a.jpg") },
@@ -89,31 +104,19 @@ describe("prepareReportPhotos binds the organisation folder too", () => {
       ],
       {
         inspectionId: "insp-1",
-        ownerFolders: ["org-1", "ws-1", "no-org"],
+        
         fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch,
       },
     );
     expect(out.photos).toHaveLength(3);
   });
 
-  it("signs no storage object when the caller names no owner folder", async () => {
+  it("signs no storage object when neither the caller nor the row names a job", async () => {
     const out = await prepareReportPhotos([{ id: "p1", url: obj("org-1/insp-1/a.jpg") }], {
-      inspectionId: "insp-1",
       fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch,
     });
     expect(signStoredMediaUrl).not.toHaveBeenCalled();
     expect(out.reasons.foreign_path).toBe(1);
-  });
-});
-
-describe("photoOwnerFolders", () => {
-  it("lists the owner's organisation, the workspace, the owner id and no-org, without blanks", () => {
-    expect(
-      photoOwnerFolders({ userId: "u-1", workspaceId: null, user: { organizationId: "org-1" } }),
-    ).toEqual(["org-1", "u-1", "no-org"]);
-    expect(
-      photoOwnerFolders({ userId: "u-1", workspaceId: "ws-1", user: { organizationId: null } }),
-    ).toEqual(["ws-1", "u-1", "no-org"]);
   });
 });
 
@@ -127,7 +130,7 @@ describe("prepareReportPhotos never lets one row fail the batch", () => {
         { id: "bad", url: obj("org-1/insp-1/a%ZZb.jpg") },
         { id: "good", url: obj("org-1/insp-1/b.jpg") },
       ],
-      { inspectionId: "insp-1", ownerFolders: ["org-1"], fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch },
+      { inspectionId: "insp-1", fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch },
     );
     error.mockRestore();
     expect(out.photos).toHaveLength(1);
@@ -145,7 +148,7 @@ describe("prepareReportPhotos is bounded", () => {
         { id: "p1", url: obj("org-1/insp-1/slow.jpg") },
         { id: "p2", url: obj("org-1/insp-1/fast.jpg") },
       ],
-      { inspectionId: "insp-1", ownerFolders: ["org-1"], fetchImpl: fetchImpl as unknown as typeof fetch, timeoutMs: 50 },
+      { inspectionId: "insp-1", fetchImpl: fetchImpl as unknown as typeof fetch, timeoutMs: 50 },
     );
     expect(out.photos).toHaveLength(1);
     expect(out.reasons.timeout).toBe(1);
@@ -166,7 +169,7 @@ describe("prepareReportPhotos is bounded", () => {
       url: obj(`org-1/insp-1/${i}.jpg`),
     }));
     const out = await prepareReportPhotos(photos, {
-      inspectionId: "insp-1", ownerFolders: ["org-1"],
+      inspectionId: "insp-1", 
       fetchImpl: fetchImpl as unknown as typeof fetch,
       concurrency: 4,
     });
@@ -176,7 +179,7 @@ describe("prepareReportPhotos is bounded", () => {
 
   it("counts photos beyond the query limit as missing", async () => {
     const out = await prepareReportPhotos([{ id: "p1", url: obj("org-1/insp-1/a.jpg") }], {
-      inspectionId: "insp-1", ownerFolders: ["org-1"],
+      inspectionId: "insp-1", 
       fetchImpl: vi.fn(async () => ok()) as unknown as typeof fetch,
       totalCount: 4,
     });
@@ -196,7 +199,7 @@ describe("prepareReportPhotos logs every omission with its reason and report", (
       ],
       {
         inspectionId: "insp-1",
-        ownerFolders: ["org-1"],
+        
         reportId: "rep-1",
         fetchImpl: vi.fn(async () => ({
           ok: false,

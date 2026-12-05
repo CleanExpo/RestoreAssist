@@ -5,7 +5,13 @@ import { prisma } from "@/lib/prisma";
 import { assertInspectionReadable } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { getStorageProvider } from "@/lib/storage";
-import { signStoredMediaUrl } from "@/lib/storage/sign-stored-url";
+import {
+  signStoredMediaUrl,
+  toStorageLocator,
+} from "@/lib/storage/sign-stored-url";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
+import { SupabaseStorageProvider } from "@/lib/storage/supabase-provider";
+import { BUCKET_ORIGINALS } from "@/lib/storage/types";
 
 /**
  * List the client-portal evidence still awaiting staff review (client portal
@@ -53,6 +59,8 @@ export async function GET(
     });
 
     const workspaceId = tenancy.data.workspaceId ?? null;
+    // RA-8929: a private file is signed only when it belongs to this job.
+    const owner = await loadMediaOwner(id);
     const submissions = await Promise.all(
       pending.map(async (s) => {
         let viewUrl: string | null = null;
@@ -61,11 +69,24 @@ export async function GET(
             if (/^https?:\/\//i.test(s.fileUrl)) {
               // Cloudinary CDN URLs pass through; legacy Supabase private
               // URLs are re-signed by signStoredMediaUrl.
-              viewUrl = (await signStoredMediaUrl(s.fileUrl)) ?? null;
+              viewUrl = (await signStoredMediaUrl(s.fileUrl, owner)) ?? null;
             } else {
               // Bare public_id / storage path — resolve via primary provider.
               const provider = await getStorageProvider(workspaceId);
-              viewUrl = await provider.getSignedUrl(s.fileUrl);
+              // getStorageProvider answers Cloudinary today, which builds a
+              // public delivery URL and signs nothing. Should it answer the
+              // Supabase provider, a bare path names a private original, so it
+              // goes through the one signer and its binding check instead.
+              if (provider instanceof SupabaseStorageProvider) {
+                const signed = await signStoredMediaUrl(
+                  toStorageLocator({ bucket: BUCKET_ORIGINALS, path: s.fileUrl }),
+                  owner,
+                );
+                viewUrl =
+                  signed && !signed.startsWith("storage://") ? signed : null;
+              } else {
+                viewUrl = await provider.getSignedUrl(s.fileUrl);
+              }
             }
           } catch {
             viewUrl = null; // best-effort — don't fail the whole list

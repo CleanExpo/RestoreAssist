@@ -24,6 +24,7 @@ import {
 } from "@/lib/sketch/reconcile-stale-rooms";
 import { SKETCH_ROOM_DEPENDENT_COUNT_SELECT } from "@/lib/sketch/room-dependents";
 import { signStoredMediaUrl } from "@/lib/storage/sign-stored-url";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 import { isSupabaseServerConfigured } from "@/lib/supabase-server";
 import {
   enforceUnverifiedUnderlayProvenance,
@@ -114,6 +115,9 @@ export async function GET(
       take: 50,
     });
 
+    // RA-8929: a stored underlay or render address is signed only when the
+    // object belongs to this job, whoever saved the address.
+    const owner = await loadMediaOwner(id);
     const signedSketches = await Promise.all(
       sketches.map(async (sketch: Record<string, unknown>) => ({
         ...sketch,
@@ -121,11 +125,11 @@ export async function GET(
         revision: floorRevisionOf(sketch.sketchData),
         backgroundImageUrl:
           typeof sketch.backgroundImageUrl === "string"
-            ? await signStoredMediaUrl(sketch.backgroundImageUrl)
+            ? await signStoredMediaUrl(sketch.backgroundImageUrl, owner)
             : sketch.backgroundImageUrl,
         renderedPngUrl:
           typeof sketch.renderedPngUrl === "string"
-            ? await signStoredMediaUrl(sketch.renderedPngUrl)
+            ? await signStoredMediaUrl(sketch.renderedPngUrl, owner)
             : sketch.renderedPngUrl,
       })),
     );

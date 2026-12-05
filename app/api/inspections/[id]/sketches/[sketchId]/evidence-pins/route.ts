@@ -15,6 +15,7 @@ import {
 import { toNormalized } from "@/lib/sketch/pin-coords";
 import { withIdempotency } from "@/lib/idempotency";
 import { signEvidencePinUrls } from "./sign-response";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 import {
   inspectionStorageRef,
   toStorageLocator,
@@ -120,8 +121,12 @@ export async function GET(
       },
     });
 
+    // RA-8929: only media that belongs to this job is signed.
+    const owner = await loadMediaOwner(id);
     const responsePins = await Promise.all(
-      attachRoomNamesToPins(pins, sketch.rooms).map(signEvidencePinUrls),
+      attachRoomNamesToPins(pins, sketch.rooms).map((pin) =>
+        signEvidencePinUrls(pin, owner),
+      ),
     );
 
     return NextResponse.json({ pins: responsePins });
@@ -296,6 +301,10 @@ export async function POST(
       thumbnailUrl = toStorageLocator(ref);
     }
 
+    // RA-8929: read the owner before writing, so a failed read stops the
+    // request before anything is saved and a keyed retry cannot duplicate it.
+    const pinOwner = await loadMediaOwner(id);
+
     // Validated as numbers above; bound here so the narrowing survives the callback.
     const { x, y } = body;
     // D-028: re-check the caller's reach inside the write, so a
@@ -360,11 +369,14 @@ export async function POST(
       });
     }
 
-    const responsePin = await signEvidencePinUrls({
-      ...pin,
-      roomName,
-      captureAdapter,
-    });
+    const responsePin = await signEvidencePinUrls(
+      {
+        ...pin,
+        roomName,
+        captureAdapter,
+      },
+      pinOwner,
+    );
 
     return NextResponse.json({ pin: responsePin }, { status: 201 });
     });
