@@ -9,6 +9,11 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
     data: { id: "i1", userId: "u_1", workspaceId: "ws_1" },
   })),
 }));
+// RA-8929: the route loads the job's media owner before signing; the binding
+// itself is covered by lib/storage/__tests__/ra-8929-signer-binding.test.ts.
+vi.mock("@/lib/storage/media-owner", () => ({
+  loadMediaOwner: async (inspectionId: string) => ({ inspectionId, ownerFolders: [] }),
+}));
 vi.mock("@/lib/prisma", () => ({
   prisma: { clientEvidenceSubmission: { findMany: vi.fn() } },
 }));
