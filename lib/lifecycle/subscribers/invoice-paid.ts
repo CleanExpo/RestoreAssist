@@ -10,7 +10,10 @@
  *      `Inspection?` as a reverse 1-1 relation through
  *      `Inspection.reportId @unique`).
  *   2. Write a `Notification` row for the inspection's owner (the
- *      tradie / technician on `Inspection.userId`).
+ *      tradie / technician on `Inspection.userId`). When the invoice sits
+ *      under another account and that owner may not see money (RA-8066: the
+ *      business billed a technician's job), the invoice's account is told
+ *      instead.
  *   3. Append an `AuditLog` row with action `INVOICE_PAID_OBSERVED`.
  *
  * Deliberately does **NOT** advance `Inspection.status`. SP-A §5.3
@@ -31,6 +34,7 @@
  * a result object for tests and observability.
  */
 
+import { canSeeMoney } from "@/lib/auth/redact-money";
 import { prisma } from "@/lib/prisma";
 
 export type InvoicePaidResult =
@@ -85,9 +89,17 @@ export async function onInvoicePaid(invoiceId: string): Promise<InvoicePaidResul
       return { ok: true, notified: false, reason: "already_observed" };
     }
 
+    // RA-8066 / RA-8494: payment state never goes to a technician about an
+    // invoice that is the business's.
+    const recipient =
+      invoice.userId !== inspection.userId &&
+      !(await canSeeMoney({ user: { id: inspection.userId } }))
+        ? invoice.userId
+        : inspection.userId;
+
     await prisma.notification.create({
       data: {
-        userId: inspection.userId,
+        userId: recipient,
         title: "Invoice paid",
         message: `Invoice ${invoice.invoiceNumber} has been paid. You can now close this job.`,
         type: "SUCCESS",
@@ -104,7 +116,7 @@ export async function onInvoicePaid(invoiceId: string): Promise<InvoicePaidResul
         userId: inspection.userId,
         changes: JSON.stringify({
           invoiceNumber: invoice.invoiceNumber,
-          notifiedUserId: inspection.userId,
+          notifiedUserId: recipient,
         }),
       },
     });

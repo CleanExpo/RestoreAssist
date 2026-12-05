@@ -28,7 +28,7 @@
  *   ESTIMATED   → "Estimate ready — review then close"
  *   COMPLETED   → no-op (legacy terminal — user just acted)
  *   REJECTED    → "Inspection rejected — review feedback"
- *   IN_BILLING  → "Invoice issued — awaiting payment"
+ *   IN_BILLING  → "Job in billing" (status only; technicians receive it)
  *   CLOSED      → "Job closed — ready to hand over" (link → /handover)
  *   ARCHIVED    → no-op (admin-driven, not user-facing)
  */
@@ -86,8 +86,8 @@ const ACTION_MAP: Partial<Record<InspectionStatus, NextActionSpec>> = {
     type: "WARNING",
   },
   IN_BILLING: {
-    title: "Invoice issued",
-    message: "Invoice issued — the job will close once payment lands.",
+    title: "Job in billing",
+    message: "This job is with the office for billing.",
     linkSuffix: "",
     type: "INFO",
   },

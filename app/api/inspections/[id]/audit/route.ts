@@ -3,7 +3,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
-import { moneySafe } from "@/lib/auth/redact-money";
+import { canSeeMoney, moneySafe } from "@/lib/auth/redact-money";
+import { auditRowsFor } from "@/lib/auth/job-history-visibility";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -65,13 +66,17 @@ export async function GET(request: NextRequest, context: RouteContext) {
       }
     }
 
+    // RA-8066: the same filter for the rows and the total, so neither tells a
+    // caller without money that an invoice or payment event exists.
+    const visible = auditRowsFor(where, await canSeeMoney(session));
+
     const [logs, total] = await Promise.all([
       prisma.auditLog.findMany({
-        where,
+        where: visible,
         orderBy: { timestamp: "desc" },
         take: 100,
       }),
-      prisma.auditLog.count({ where }),
+      prisma.auditLog.count({ where: visible }),
     ]);
 
     // Show who made each entry by name (RA-7721). AuditLog has no user

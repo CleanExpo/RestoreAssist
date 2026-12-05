@@ -9,6 +9,10 @@ import {
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
+import {
+  auditRowsFor,
+  withoutPackageKeys,
+} from "@/lib/auth/job-history-visibility";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -297,6 +301,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
       );
     }
 
+    // RA-8494, RA-8066: decided before the read, because the job's history is
+    // filtered in the query for a caller who may not see money.
+    const seesMoney = await canSeeMoney(session);
+
     const inspection = await prisma.inspection.findUnique({
       where: { id },
       include: {
@@ -463,6 +471,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
           },
         },
         auditLogs: {
+          where: auditRowsFor({}, seesMoney),
           orderBy: { timestamp: "desc" },
           take: 50,
           select: {
@@ -498,11 +507,11 @@ export async function GET(request: NextRequest, context: RouteContext) {
     // RA-8683: `moneyWithheld` tells the job page that values were withheld,
     // so the Job Closed card can say the close summary is hidden instead of
     // looking like a job that never had one.
-    if (await canSeeMoney(session)) {
+    if (seesMoney) {
       return NextResponse.json({ inspection });
     }
     return NextResponse.json({
-      inspection: redactMoney(inspection),
+      inspection: redactMoney(withoutPackageKeys(inspection)),
       moneyWithheld: true,
     });
   } catch (error) {

@@ -11,7 +11,6 @@ function dbFixture(input: {
   return {
     inspection: {
       findUnique: vi.fn().mockResolvedValue({
-        userId: "owner-1",
         reportId: "report-1",
         report: { status: "COMPLETED" },
         handoverCompletedAt: null,
@@ -51,14 +50,16 @@ describe("loadTransitionContext — report delivery evidence", () => {
       auditEvents: [{ action: "REPORT_SENT", timestamp: sentAt }],
     });
 
-    const context = await loadTransitionContext(db as never, "inspection-1");
+    const context = await loadTransitionContext(db as never, "inspection-1", [
+      "owner-1",
+    ]);
 
     expect(context.reportDeliveredAt).toEqual(sentAt);
     expect(db.invoice.findFirst).toHaveBeenCalledWith({
       where: {
         reportId: "report-1",
         source: "inspection:inspection-1",
-        userId: "owner-1",
+        userId: { in: ["owner-1"] },
       },
       orderBy: { invoiceDate: "desc" },
       select: { id: true, status: true },
@@ -89,7 +90,9 @@ describe("loadTransitionContext — report delivery evidence", () => {
       ],
     });
 
-    const context = await loadTransitionContext(db as never, "inspection-1");
+    const context = await loadTransitionContext(db as never, "inspection-1", [
+      "owner-1",
+    ]);
     const closure = canTransition(
       InspectionStatus.IN_BILLING,
       InspectionStatus.CLOSED,
@@ -114,7 +117,9 @@ describe("loadTransitionContext — report delivery evidence", () => {
       ],
     });
 
-    const context = await loadTransitionContext(db as never, "inspection-1");
+    const context = await loadTransitionContext(db as never, "inspection-1", [
+      "owner-1",
+    ]);
 
     expect(context.reportDeliveredAt).toEqual(sentAt);
   });
@@ -130,7 +135,9 @@ describe("loadTransitionContext — report delivery evidence", () => {
       unreconciledPayment: { id: "payment-1" },
     });
 
-    const context = await loadTransitionContext(db as never, "inspection-1");
+    const context = await loadTransitionContext(db as never, "inspection-1", [
+      "owner-1",
+    ]);
 
     expect(context.invoiceStatus).toBe("PAID");
     expect(context.invoiceHasUnreconciledPayment).toBe(true);
@@ -143,8 +150,9 @@ describe("loadTransitionContext — report delivery evidence", () => {
   it.each([
     ["another account's", "someone-else", null],
     ["the job owner's", "owner-1", "PAID"],
+    ["the business owner's", "boss-1", "PAID"],
   ])(
-    "a paid invoice tagged for this job counts only when it is the job owner's: %s",
+    "a paid invoice tagged for this job counts only under one of the job's invoice accounts: %s",
     async (_who, userId, status) => {
       const db = dbFixture({});
       const row = {
@@ -156,15 +164,23 @@ describe("loadTransitionContext — report delivery evidence", () => {
       };
       // A read that honours the filter it is given.
       db.invoice.findFirst.mockImplementation(
-        async ({ where }: { where: Record<string, string> }) =>
-          Object.entries(where).every(
-            ([k, v]) => (row as Record<string, string>)[k] === v,
-          )
+        async ({
+          where,
+        }: {
+          where: Record<string, string | { in: string[] }>;
+        }) =>
+          Object.entries(where).every(([k, v]) => {
+            const held = (row as Record<string, string>)[k];
+            return typeof v === "string" ? held === v : v.in.includes(held);
+          })
             ? row
             : null,
       );
 
-      const context = await loadTransitionContext(db as never, "inspection-1");
+      const context = await loadTransitionContext(db as never, "inspection-1", [
+        "owner-1",
+        "boss-1",
+      ]);
 
       expect(context.invoiceStatus).toBe(status);
     },
@@ -173,7 +189,9 @@ describe("loadTransitionContext — report delivery evidence", () => {
   it("does not accept a non-canonical report invoice as payment evidence", async () => {
     const db = dbFixture({ invoice: null });
 
-    const context = await loadTransitionContext(db as never, "inspection-1");
+    const context = await loadTransitionContext(db as never, "inspection-1", [
+      "owner-1",
+    ]);
 
     expect(context.invoiceStatus).toBeNull();
     expect(db.invoicePayment.findFirst).not.toHaveBeenCalled();

@@ -12,7 +12,10 @@ import { prisma } from "@/lib/prisma";
 import { routeAiRequest } from "@/lib/ai/model-router";
 import { canSeeMoney } from "@/lib/auth/redact-money";
 import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
-import { inspectionInvoiceQuery } from "@/lib/lifecycle/inspection-invoice";
+import {
+  inspectionInvoiceQuery,
+  jobInvoiceOwnerIds,
+} from "@/lib/lifecycle/inspection-invoice";
 import { formatMoney } from "@/lib/locale/format";
 import { standardCite } from "@/lib/nir-standards-mapping";
 import { runLifecycleHook, type LifecycleHookResult } from "./_shared";
@@ -91,7 +94,7 @@ export async function buildCloseSummary(
       ...inspectionInvoiceQuery(
         inspection.id,
         inspection.reportId,
-        inspection.userId,
+        await jobInvoiceOwnerIds(inspection),
       ),
       select: { totalIncGST: true, gstAmount: true, currency: true },
     });

@@ -152,7 +152,6 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/invoices/templates/[id]/duplicate/route.ts": "copies layout flags; the template holds no amounts",
   "api/notifications/email/route.ts": "answers { sent, messageId }; the invoice email itself is a follow-up",
   "api/reports/bulk-duplicate/route.ts": "answers ids, counts and credits only",
-  "api/inspections/[id]/activity/route.ts#GET": "audit rows selected without changes, previousValue or newValue",
   "api/inspections/[id]/comms-readiness/route.ts#GET": "reads audit row timestamps only",
   "api/reports/initial-entry/route.ts": "prices equipment server-side; answers { report: { id } } and a message",
   "api/setup/activate/route.ts": "branding setup; answers organisation id and redirect",

@@ -4,6 +4,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
+import { canSeeMoney } from "@/lib/auth/redact-money";
+import { auditRowsFor } from "@/lib/auth/job-history-visibility";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -34,7 +36,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     // Fetch audit log entries — exclude large change-diff fields
     const entries = await prisma.auditLog.findMany({
-      where: { inspectionId: id },
+      where: auditRowsFor({ inspectionId: id }, await canSeeMoney(session)),
       orderBy: { timestamp: "desc" },
       take: 20,
       select: {

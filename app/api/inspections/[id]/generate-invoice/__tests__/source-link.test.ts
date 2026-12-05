@@ -7,6 +7,12 @@ import { NextRequest } from "next/server";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+// RA-8066: whose invoices count for a job is proven on a database in
+// technician-job-invoice.integration.test.ts; here the caller is a solo account.
+vi.mock("@/lib/organization-credits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/organization-credits")>()),
+  getResourceTenantOwner: async (userId: string) => userId,
+}));
 vi.mock("@/lib/gst/resolve-user-gst", () => ({
   resolveUserGstTreatment: vi.fn().mockResolvedValue({
     country: "AU",
@@ -171,6 +177,7 @@ describe("inspection generate-invoice source link", () => {
     inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       inspectionNumber: "INS-100",
+      reportId: "report_1",
     });
     invoiceFindFirst.mockResolvedValue(null);
 
@@ -178,12 +185,25 @@ describe("inspection generate-invoice source link", () => {
       params: Promise.resolve({ id: "insp_1" }),
     });
 
+    // Every branch of the lookup carries an account filter.
     expect(invoiceFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({
-          userId: "u_1",
-          OR: expect.arrayContaining([{ source: "inspection:insp_1" }]),
-        }),
+        where: {
+          OR: [
+            {
+              reportId: "report_1",
+              source: "inspection:insp_1",
+              userId: { in: ["u_1"] },
+            },
+            { userId: "u_1", source: "inspection:insp_1" },
+            {
+              userId: "u_1",
+              source: "inspection",
+              notes: { contains: "INS-100" },
+            },
+            { userId: "u_1", notes: { contains: "INS-100" } },
+          ],
+        },
       }),
     );
   });
@@ -482,7 +502,7 @@ describe("inspection generate-invoice source link", () => {
     expect(invoiceFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          userId: "u_1",
+          userId: { in: ["u_1"] },
           reportId: "report_1",
           estimateId: { not: null },
           source: "inspection:insp_1",

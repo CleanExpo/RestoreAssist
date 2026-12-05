@@ -19,6 +19,10 @@
  * Response envelope follows RA-1548 (`apiError` on failure,
  * `{ data: { storageKey, packageUrl } }` on success).
  *
+ * RA-8066: the package holds the priced report, the invoice reference and the
+ * whole audit log, so a caller who may not see money can complete a handover
+ * but is given neither the storage key nor a download link, and GET refuses.
+ *
  * Spec ref: docs/superpowers/specs/2026-05-14-signin-jobclose-audit-design.md §9.
  * Punchlist ref: docs/discovery/2026-05-15-punchlist.md VERIFIED P0 #1.
  */
@@ -31,6 +35,7 @@ import {
   assertInspectionTenancy,
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
+import { canSeeMoney } from "@/lib/auth/redact-money";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError } from "@/lib/api-errors";
 import { canTransition } from "@/lib/lifecycle/inspection-state-machine";
@@ -45,6 +50,18 @@ interface RouteParams {
 }
 
 const SIGNED_URL_TTL_SECONDS = 60 * 60; // 1 hour
+
+/** The handover is done; this caller is not given the package. */
+function packageWithheld(completedAt: Date) {
+  return NextResponse.json({
+    data: {
+      storageKey: null,
+      packageUrl: null,
+      handoverCompletedAt: completedAt.toISOString(),
+    },
+    moneyWithheld: true,
+  });
+}
 
 /**
  * GET — re-sign the handover ZIP when handover is already complete.
@@ -67,6 +84,17 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       code: tenancy.status === 401 ? "UNAUTHORIZED" : "NOT_FOUND",
       message: tenancy.reason,
       status: tenancy.status,
+    });
+  }
+
+  // The whole answer is the package, so say who can have it. The job page
+  // shows this message under the download button.
+  if (!(await canSeeMoney(session))) {
+    return apiError(request, {
+      code: "FORBIDDEN",
+      message:
+        "The handover package includes prices, so only an owner or manager can download it",
+      status: 403,
     });
   }
 
@@ -137,7 +165,14 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
   const userId = session.user.id;
   const { id: inspectionId } = await params;
 
-  return withIdempotency(request, userId, async () => {
+  // RA-8066: a stored reply can carry the download link, so replays are kept
+  // apart by whether the caller may see money NOW; one who no longer may
+  // never receives a link stored while they could.
+  const replayScope = (await canSeeMoney(session))
+    ? userId
+    : `${userId}:no-money`;
+
+  return withIdempotency(request, replayScope, async () => {
     // 1. Tenancy gate. 404 (not 403) when wrong-tenant to avoid ID enumeration.
     const tenancy = await resolveInspectionWrite(session, inspectionId);
     if (!tenancy.ok) {
@@ -290,6 +325,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         `[handover] lifecycle-event write failed for ${inspectionId}:`,
         err,
       );
+    }
+
+    // Asked after the work and before any link: the handover itself is the
+    // technician's to complete, the package is not theirs to open.
+    if (!(await canSeeMoney(session))) {
+      return packageWithheld(completedAt);
     }
 
     // 7. Sign a 1h URL on the stored ZIP so the response can ship a
