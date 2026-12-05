@@ -8,6 +8,7 @@ import {
   validateSignatoryName,
   validateSignatureData,
 } from "../signature-format";
+import { DRAWN_SIGNATURE_PNG, PNG_HEADER_ONLY } from "./fixtures";
 
 const PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -74,6 +75,16 @@ describe("signature-format (RA-8604)", () => {
 
   it("reader tolerates a legacy bare-base64 PNG row", () => {
     expect(decodeSignatureForPdf(PNG_B64)).toMatchObject({ ok: true, kind: "png" });
+  });
+
+  it("the shared route-test fixtures behave as named", async () => {
+    const drawn = await validateSignatureData(DRAWN_SIGNATURE_PNG);
+    expect(drawn.ok && drawn.kind).toBe("png");
+    const doc = await PDFDocument.create();
+    await expect(
+      doc.embedPng(drawn.ok && drawn.kind === "png" ? drawn.bytes : new Uint8Array()),
+    ).resolves.toBeDefined();
+    expect((await validateSignatureData(PNG_HEADER_ONLY)).ok).toBe(false);
   });
 
   it("validates the optional signatory name", () => {

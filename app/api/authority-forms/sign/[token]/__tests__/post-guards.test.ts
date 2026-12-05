@@ -9,6 +9,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { DRAWN_SIGNATURE_PNG, PNG_HEADER_ONLY } from "@/lib/signatures/__tests__/fixtures";
 import { NextRequest } from "next/server";
 
 vi.mock("@/lib/rate-limiter", () => ({
@@ -96,7 +97,7 @@ describe("POST /api/authority-forms/sign/[token] — signature format (RA-8604)"
     ["a loose SVG", { signatureData: "data:image/svg+xml;utf8,x" }],
     ["a non-string", { signatureData: { evil: true } }],
     ["plain text", { signatureData: "hello" }],
-    ["a PNG header with no image", { signatureData: "data:image/png;base64,iVBORw0KGgo=" }],
+    ["a PNG header with no image", { signatureData: PNG_HEADER_ONLY }],
     [
       "a non-string signatory name",
       { signatureData: typedSignatureDataUrl("Jane"), signatoryName: ["x"] },
@@ -115,7 +116,7 @@ describe("POST /api/authority-forms/sign/[token] — signature format (RA-8604)"
     const res = await POST(
       reqWith({
         signatureData:
-          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+          DRAWN_SIGNATURE_PNG,
       }),
       params(),
     );

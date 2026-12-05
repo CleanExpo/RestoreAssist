@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { DRAWN_SIGNATURE_PNG } from "@/lib/signatures/__tests__/fixtures";
 import { NextRequest } from "next/server";
 
 vi.mock("@/lib/rate-limiter", () => ({
@@ -107,7 +108,7 @@ function signedForm() {
       {
         signatoryName: "Margaret",
         signatoryRole: "PROPERTY_OWNER",
-        signatureData: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+        signatureData: DRAWN_SIGNATURE_PNG,
         signedAt: new Date("2026-09-21T06:00:00.000Z"),
         signatoryEmail: "margaret@example.com",
       },
@@ -153,7 +154,7 @@ describe("POST /api/authority-forms/sign/[token] — signatory copy email (RA-76
     mockSuccessfulSign();
 
     const res = await POST(
-      postReq({ signatureData: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" }),
+      postReq({ signatureData: DRAWN_SIGNATURE_PNG }),
       ctx(),
     );
 
@@ -183,7 +184,7 @@ describe("POST /api/authority-forms/sign/[token] — signatory copy email (RA-76
     sigUpdateMany.mockResolvedValueOnce({ count: 0 });
 
     const res = await POST(
-      postReq({ signatureData: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" }),
+      postReq({ signatureData: DRAWN_SIGNATURE_PNG }),
       ctx(),
     );
 
@@ -198,7 +199,7 @@ describe("POST /api/authority-forms/sign/[token] — signatory copy email (RA-76
     sendSignedFormEmail.mockRejectedValueOnce(new Error("mailtrap 500"));
 
     const res = await POST(
-      postReq({ signatureData: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" }),
+      postReq({ signatureData: DRAWN_SIGNATURE_PNG }),
       ctx(),
     );
 
@@ -220,7 +221,7 @@ describe("POST /api/authority-forms/sign/[token] — signatory copy email (RA-76
     renderAuthorityFormPdf.mockRejectedValueOnce(new Error("pdf-lib failed"));
 
     const res = await POST(
-      postReq({ signatureData: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" }),
+      postReq({ signatureData: DRAWN_SIGNATURE_PNG }),
       ctx(),
     );
 
@@ -240,7 +241,7 @@ describe("POST /api/authority-forms/sign/[token] — signatory copy email (RA-76
       .mockResolvedValueOnce({ id: "s_1", instanceId: "f_1" });
 
     const res = await POST(
-      postReq({ signatureData: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" }),
+      postReq({ signatureData: DRAWN_SIGNATURE_PNG }),
       ctx(),
     );
 
