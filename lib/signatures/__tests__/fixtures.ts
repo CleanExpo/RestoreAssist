@@ -4,7 +4,7 @@
  * The signing routes refuse any value the PDF cannot draw. Tests that sent
  * their own placeholder ("AA", a bare PNG header) stopped at that 400 before
  * the guard they were written for, twice. Every such test takes its values
- * from here; signing-route-fixtures.test.ts refuses an inline PNG literal in
+ * from here; signing-route-fixtures.guard.test.ts refuses an inline PNG literal in
  * those files, and signature-format.test.ts proves these two values behave
  * as named.
  */

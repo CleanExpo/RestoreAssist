@@ -74,6 +74,35 @@ describe("generateAuthorityFormPDF — signature mark (RA-8604)", () => {
     expect(texts).not.toContain("Signature on file could not be displayed");
   });
 
+  // Review finding (RA-8604): an accepted 80-character typed name was drawn at
+  // the 10 pt floor and ran out of its signature block. The block is
+  // (A4 width 595.28 - margins 100 - gap 20) / 2 per row; the mark is drawn
+  // 10 pt in and must end 10 pt before the block edge.
+  it("keeps the longest accepted typed name inside its signature block", async () => {
+    const calls: { t: string; size: number; width: number }[] = [];
+    vi.spyOn(PDFPage.prototype, "drawText").mockImplementation(function (
+      this: PDFPage,
+      t: string,
+      opts?: { size?: number; font?: { widthOfTextAtSize(s: string, n: number): number } },
+    ) {
+      if (opts?.font && opts.size) {
+        calls.push({ t, size: opts.size, width: opts.font.widthOfTextAtSize(t, opts.size) });
+      }
+    });
+    vi.spyOn(PDFPage.prototype, "drawImage").mockImplementation(() => undefined);
+    await generateAuthorityFormPDF(form(typedSignatureDataUrl("W".repeat(80))));
+    const mark = calls.find((c) => c.t.startsWith("WWW"));
+    expect(mark).toBeDefined();
+    const available = (595.28 - 100 - 20) / 2 - 20;
+    expect(mark!.width).toBeLessThanOrEqual(available);
+  });
+
+  it("keeps a curly apostrophe the PDF font can print", async () => {
+    const { texts } = spyDrawing();
+    await generateAuthorityFormPDF(form(typedSignatureDataUrl("Jane O’Neil")));
+    expect(texts).toContain("Jane O’Neil");
+  });
+
   it("says so on the page when a stored value cannot be drawn", async () => {
     const { texts, image } = spyDrawing();
     await generateAuthorityFormPDF(form("data:image/svg+xml;utf8,x"));

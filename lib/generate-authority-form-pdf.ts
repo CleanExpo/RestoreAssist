@@ -1,4 +1,4 @@
-import { PDFDocument, rgb, StandardFonts, PDFImage } from "pdf-lib";
+import { PDFDocument, rgb, StandardFonts, PDFImage, type PDFFont } from "pdf-lib";
 import { isPublicHttpUrl } from "@/lib/branding/url-validator";
 import type { ProvenanceBlock } from "@/lib/documents/provenance";
 import { decodeSignatureForPdf } from "@/lib/signatures/signature-format";
@@ -555,13 +555,23 @@ export async function generateAuthorityFormPDF(
         const scriptFont = await pdfDoc.embedFont(
           StandardFonts.TimesRomanItalic,
         );
-        const text = toWinAnsi(decoded.name);
+        // Shrink to fit the block, down to 8 pt; a name still too wide at 8 pt
+        // is shortened with an ellipsis so it never runs into the next block.
+        const available = signatureBlockWidth - 20;
+        let text = toWinAnsi(decoded.name, scriptFont);
         let size = 22;
-        while (
-          size > 10 &&
-          scriptFont.widthOfTextAtSize(text, size) > signatureBlockWidth - 20
-        ) {
+        while (size > 8 && scriptFont.widthOfTextAtSize(text, size) > available) {
           size -= 1;
+        }
+        if (scriptFont.widthOfTextAtSize(text, size) > available) {
+          let cut = Array.from(text);
+          while (
+            cut.length > 1 &&
+            scriptFont.widthOfTextAtSize(`${cut.join("")}…`, size) > available
+          ) {
+            cut = cut.slice(0, -1);
+          }
+          text = `${cut.join("").trimEnd()}…`;
         }
         page.drawText(text, {
           x: sigX + 10,
@@ -881,18 +891,19 @@ function wrapText(
 
 /**
  * pdf-lib's standard fonts only encode WinAnsi. A typed name such as "Mārama"
- * would throw, so fold accents WinAnsi lacks and replace anything still
- * unencodable. Latin-1 letters (é, ü, ñ) are kept as typed.
+ * would throw, so keep every character the font itself can encode (Latin-1
+ * letters, curly quotes, dashes), fold accents it lacks, and replace anything
+ * still unencodable.
  */
-function toWinAnsi(text: string): string {
+function toWinAnsi(text: string, font: PDFFont): string {
+  const encodable = new Set(font.getCharacterSet());
   return Array.from(text)
     .map((ch) => {
-      const code = ch.codePointAt(0) ?? 0;
-      if ((code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff)) {
-        return ch;
-      }
+      if (encodable.has(ch.codePointAt(0) ?? -1)) return ch;
       const folded = ch.normalize("NFD").replace(/[̀-ͯ]/g, "");
-      return /^[\x20-\x7e]$/.test(folded) ? folded : "?";
+      return folded.length === 1 && encodable.has(folded.codePointAt(0) ?? -1)
+        ? folded
+        : "?";
     })
     .join("");
 }

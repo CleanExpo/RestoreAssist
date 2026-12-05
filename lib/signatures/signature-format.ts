@@ -110,11 +110,17 @@ function decodeTyped(encoded: string): SignatureDecodeResult {
   return { ok: true, kind: "typed", name };
 }
 
-function decode(value: unknown, allowBareBase64: boolean): SignatureDecodeResult {
+/**
+ * `forWrite` is true for the signing gate and false for the PDF reader. The
+ * size cap and the prefixed-only rule bind new writes; the reader stays as
+ * wide as the PDF maker was before this module, so rows already stored keep
+ * rendering (a drawing above the cap, a bare base64 PNG).
+ */
+function decode(value: unknown, forWrite: boolean): SignatureDecodeResult {
   if (typeof value !== "string" || value.length === 0) {
     return { ok: false, error: "Signature data is required" };
   }
-  if (value.length > SIGNATURE_DATA_MAX_CHARS) {
+  if (forWrite && value.length > SIGNATURE_DATA_MAX_CHARS) {
     return { ok: false, error: "Signature data is too large" };
   }
   if (value.startsWith(PNG_PREFIX)) {
@@ -123,7 +129,7 @@ function decode(value: unknown, allowBareBase64: boolean): SignatureDecodeResult
   if (value.startsWith(TYPED_PREFIX)) {
     return decodeTyped(value.slice(TYPED_PREFIX.length));
   }
-  if (allowBareBase64 && !value.includes(",")) {
+  if (!forWrite && !value.includes(",")) {
     return decodeBase64Png(value);
   }
   return {
@@ -133,16 +139,51 @@ function decode(value: unknown, allowBareBase64: boolean): SignatureDecodeResult
 }
 
 /**
+ * PNG dimension limits for a new signature. The drawing pad exports at most
+ * its CSS width times a device pixel ratio capped at 3 (about 2400 px wide),
+ * so these leave room while keeping the decoded RGBA image near 32 MB at most.
+ */
+export const SIGNATURE_PNG_MAX_SIDE = 4096;
+export const SIGNATURE_PNG_MAX_PIXELS = 4096 * 2048;
+
+/**
+ * Reads width and height from the IHDR chunk, which the PNG format requires
+ * to come first (bytes 8-15 hold its length and type, 16-23 width and height,
+ * both big-endian). Nothing is decompressed.
+ */
+function pngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 24) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const type = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]);
+  if (view.getUint32(8) !== 13 || type !== "IHDR") return null;
+  return { width: view.getUint32(16), height: view.getUint32(20) };
+}
+
+/**
  * Gate for every signing route. Accepts only the two writable shapes, and a
  * PNG only when the PDF embedder can parse it: a PNG header with no image, or
  * corrupt image data, would otherwise be stored and then print as "could not
- * be displayed" on a newly signed form. The size cap is checked before this.
+ * be displayed" on a newly signed form. The size cap is checked first, then
+ * the declared dimensions from the PNG header, and only then is the image
+ * decoded: the public route runs this before it looks up the signing token,
+ * and a small compressed PNG can declare an image far larger than its bytes.
  */
 export async function validateSignatureData(
   value: unknown,
 ): Promise<SignatureDecodeResult> {
-  const decoded = decode(value, false);
+  const decoded = decode(value, true);
   if (!decoded.ok || decoded.kind !== "png") return decoded;
+  const dims = pngDimensions(decoded.bytes);
+  if (!dims || dims.width === 0 || dims.height === 0) {
+    return { ok: false, error: "Signature image could not be read" };
+  }
+  if (
+    dims.width > SIGNATURE_PNG_MAX_SIDE ||
+    dims.height > SIGNATURE_PNG_MAX_SIDE ||
+    dims.width * dims.height > SIGNATURE_PNG_MAX_PIXELS
+  ) {
+    return { ok: false, error: "Signature image is too large" };
+  }
   try {
     await PngEmbedder.for(decoded.bytes);
   } catch {
@@ -151,9 +192,12 @@ export async function validateSignatureData(
   return decoded;
 }
 
-/** Reader for the PDF maker. Also tolerates legacy bare-base64 PNG rows. */
+/**
+ * Reader for the PDF maker. Also tolerates legacy bare-base64 PNG rows and
+ * stored values above the write cap; it reads stored data, not new input.
+ */
 export function decodeSignatureForPdf(value: unknown): SignatureDecodeResult {
-  return decode(value, true);
+  return decode(value, false);
 }
 
 /**

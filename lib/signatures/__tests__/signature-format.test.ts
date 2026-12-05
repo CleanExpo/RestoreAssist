@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { PDFDocument } from "pdf-lib";
+import { crc32 } from "node:zlib";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { PDFDocument, PngEmbedder } from "pdf-lib";
 import {
   SIGNATURE_DATA_MAX_CHARS,
   SIGNATORY_NAME_MAX_CHARS,
@@ -13,6 +14,10 @@ import { DRAWN_SIGNATURE_PNG, PNG_HEADER_ONLY } from "./fixtures";
 const PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 const PNG_URL = `data:image/png;base64,${PNG_B64}`;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("signature-format (RA-8604)", () => {
   it("round-trips a typed signature: writer output passes the gate and decodes to the name", async () => {
@@ -85,6 +90,54 @@ describe("signature-format (RA-8604)", () => {
       doc.embedPng(drawn.ok && drawn.kind === "png" ? drawn.bytes : new Uint8Array()),
     ).resolves.toBeDefined();
     expect((await validateSignatureData(PNG_HEADER_ONLY)).ok).toBe(false);
+  });
+
+  // Review finding (RA-8604): the size cap limits the encoded text, not the
+  // decoded image. A small PNG declaring huge dimensions must be refused from
+  // its header, before anything decodes it, because the public route runs this
+  // check before the signing token is looked up.
+  it("refuses a PNG that declares oversize dimensions, without decoding it", async () => {
+    const bytes = Buffer.from(PNG_B64, "base64");
+    // IHDR data starts at byte 16: width (4 bytes BE), height (4 bytes BE).
+    bytes.writeUInt32BE(100_000, 16);
+    bytes.writeUInt32BE(100_000, 20);
+    // Recompute the IHDR CRC over chunk type + data (bytes 12..28).
+    bytes.writeUInt32BE(crc32(bytes.subarray(12, 29)), 29);
+    // Stubbed so a regression fails here instead of allocating the image.
+    const embed = vi.spyOn(PngEmbedder, "for").mockResolvedValue({} as never);
+    const r = await validateSignatureData(`data:image/png;base64,${bytes.toString("base64")}`);
+    expect(r.ok).toBe(false);
+    expect(embed).not.toHaveBeenCalled();
+
+  });
+
+  it("still accepts a drawing-pad sized PNG header", async () => {
+    // 3x device pixel ratio on a 800x300 pad: 2400x900.
+    const bytes = Buffer.from(PNG_B64, "base64");
+    bytes.writeUInt32BE(2400, 16);
+    bytes.writeUInt32BE(900, 20);
+    bytes.writeUInt32BE(crc32(bytes.subarray(12, 29)), 29);
+    const embed = vi.spyOn(PngEmbedder, "for").mockResolvedValue({} as never);
+    const r = await validateSignatureData(`data:image/png;base64,${bytes.toString("base64")}`);
+    expect(r.ok).toBe(true);
+    expect(embed).toHaveBeenCalledTimes(1);
+
+  });
+
+  // Review finding (RA-8604): the write-side size cap also blocked the PDF
+  // reader, so an older stored drawing above the cap stopped rendering.
+  it("reader accepts a stored PNG above the write size cap; the gate refuses it", async () => {
+    const big = Buffer.concat([
+      Buffer.from(PNG_B64, "base64"),
+      Buffer.alloc(SIGNATURE_DATA_MAX_CHARS),
+    ]).toString("base64");
+    expect(big.length).toBeGreaterThan(SIGNATURE_DATA_MAX_CHARS);
+    expect(decodeSignatureForPdf(big)).toMatchObject({ ok: true, kind: "png" });
+    expect(decodeSignatureForPdf(`data:image/png;base64,${big}`)).toMatchObject({
+      ok: true,
+      kind: "png",
+    });
+    expect((await validateSignatureData(`data:image/png;base64,${big}`)).ok).toBe(false);
   });
 
   it("validates the optional signatory name", () => {
