@@ -279,3 +279,113 @@ describe("RA-8806 close_claim", () => {
     expect(withWhs.passed).toBe(false);
   });
 });
+
+describe("RA-8806 issue_invoice past the read cap", () => {
+  it("refuses when the report holds more invoices than were read, even with an issued one among them", async () => {
+    const many = Array.from({ length: 51 }, () =>
+      invoice({ status: "SENT", amountDue: 110000 }),
+    );
+    const res = await issueInvoiceGuard(
+      fakeDb({ invoices: many }),
+      ctx("issue_invoice"),
+    );
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("More than 50");
+  });
+
+  it("gives the read cap as the reason when the issued invoice is older than the rows read", async () => {
+    const issued = invoice({ status: "SENT", amountDue: 110000 });
+    const drafts = Array.from({ length: 50 }, () =>
+      invoice({ status: "DRAFT" }),
+    );
+    const res = await issueInvoiceGuard(
+      fakeDb({ invoices: [issued, ...drafts] }),
+      ctx("issue_invoice"),
+    );
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("More than 50");
+  });
+});
+
+describe("RA-8806 a refusal only asks for what can be done", () => {
+  it("treats a report whose only invoice is CANCELLED as having no invoice", async () => {
+    const res = await issueInvoiceGuard(
+      fakeDb({ invoices: [invoice({ status: "CANCELLED" })] }),
+      ctx("issue_invoice"),
+    );
+    expect(res.passed).toBe(false);
+    expect(res.reason).toBe("No Invoice for this report");
+    expect(res.snapshot).toEqual({});
+  });
+
+  it("names the draft that can be sent, not a newer CANCELLED invoice", async () => {
+    const draft = invoice({ status: "DRAFT", invoiceNumber: "RA-2026-0051" });
+    const cancelled = invoice({
+      status: "CANCELLED",
+      invoiceNumber: "RA-2026-0052",
+    });
+    const res = await issueInvoiceGuard(
+      fakeDb({ invoices: [draft, cancelled] }),
+      ctx("issue_invoice"),
+    );
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("RA-2026-0051");
+    expect(res.reason).not.toContain("RA-2026-0052");
+    expect(res.snapshot.invoiceId).toBe(draft.id);
+  });
+
+  it.each(["WRITTEN_OFF", "REFUNDED"])(
+    "does not ask the user to send a %s invoice",
+    async (status) => {
+      const res = await issueInvoiceGuard(
+        fakeDb({ invoices: [invoice({ status })] }),
+        ctx("issue_invoice"),
+      );
+      expect(res.passed).toBe(false);
+      expect(res.reason).not.toContain("must be sent");
+      expect(res.reason).toContain("new invoice");
+    },
+  );
+
+  // The user who created an invoice need not be the person looking at the claim.
+  it.each([
+    ["issue_invoice", issueInvoiceGuard],
+    ["record_payment", recordPaymentGuard],
+    ["close_claim", closeClaimGuard],
+  ] as const)(
+    "%s says who can act on a draft that blocks it",
+    async (key, guard) => {
+      const res = await guard(
+        fakeDb({ invoices: [invoice({ status: "DRAFT" })] }),
+        ctx(key),
+      );
+      expect(res.passed).toBe(false);
+      expect(res.reason).toContain("person who created");
+    },
+  );
+
+  it.each([
+    ["record_payment", recordPaymentGuard],
+    ["close_claim", closeClaimGuard],
+  ] as const)(
+    "%s says who can act on an unpaid issued invoice",
+    async (key, guard) => {
+      const res = await guard(
+        fakeDb({ invoices: [invoice({ status: "SENT", amountDue: 110000 })] }),
+        ctx(key),
+      );
+      expect(res.passed).toBe(false);
+      expect(res.reason).toContain("not settled");
+      expect(res.reason).toContain("person who created");
+    },
+  );
+
+  it("names a creator step only for a draft or issued invoice", async () => {
+    const res = await closeClaimGuard(
+      fakeDb({ invoices: [invoice({ status: "REFUNDED" })] }),
+      ctx("close_claim"),
+    );
+    expect(res.passed).toBe(false);
+    expect(res.reason).not.toContain("person who created");
+  });
+});

@@ -26,10 +26,17 @@ import { isCancelled, isDraft, isIssued, isPaid } from "@/lib/invoice-status";
 
 /**
  * Most invoices read for one claim. A real claim has one invoice and a few
- * variations. Past the cap the settlement check refuses: it cannot say
- * "every invoice is settled" about rows it did not read.
+ * variations. Past the cap all three money steps refuse: they cannot answer
+ * for rows they did not read.
  */
 export const CLAIM_INVOICE_READ_CAP = 50;
+
+/**
+ * The invoice routes limit send, delete and manual payment entry to the user
+ * who created the invoice, who need not be the person moving the claim. Each
+ * refusal names the step it means.
+ */
+const CREATOR = "only the person who created that invoice can";
 
 type Db = Pick<PrismaClient, "invoice" | "invoicePayment">;
 
@@ -43,16 +50,22 @@ export interface ClaimInvoice {
   amountDue: number;
 }
 
-export interface ClaimInvoices {
-  /** Newest first. At most CLAIM_INVOICE_READ_CAP rows. */
-  invoices: ClaimInvoice[];
-  /** true when the report holds more invoices than were read. */
-  truncated: boolean;
-}
+/**
+ * Past the cap no rows are handed out, so no caller can answer a question
+ * about the claim from part of it.
+ */
+export type ClaimInvoices =
+  | { overCap: true }
+  /** Every invoice of the report, newest first. */
+  | { overCap: false; invoices: ClaimInvoice[] };
 
 /** The name a person can find on the Invoices page. */
 export function invoiceLabel(invoice: ClaimInvoice): string {
   return invoice.invoiceNumber || invoice.id;
+}
+
+function overCapReason(unanswered: string): string {
+  return `More than ${CLAIM_INVOICE_READ_CAP} invoices for this report: cannot confirm ${unanswered}`;
 }
 
 export async function loadClaimInvoices(
@@ -74,7 +87,8 @@ export async function loadClaimInvoices(
       amountDue: true,
     },
   });
-  const invoices = rows.slice(0, CLAIM_INVOICE_READ_CAP).map((row) => ({
+  if (rows.length > CLAIM_INVOICE_READ_CAP) return { overCap: true };
+  const invoices = rows.map((row) => ({
     id: row.id,
     invoiceNumber: row.invoiceNumber ?? null,
     status: String(row.status),
@@ -83,12 +97,50 @@ export async function loadClaimInvoices(
     totalIncGST: Number(row.totalIncGST),
     amountDue: Number(row.amountDue ?? 0),
   }));
-  return { invoices, truncated: rows.length > CLAIM_INVOICE_READ_CAP };
+  return { overCap: false, invoices };
 }
 
-/** The newest invoice that has been issued to the customer, if any. */
-export function newestIssuedInvoice(claim: ClaimInvoices): ClaimInvoice | null {
-  return claim.invoices.find((invoice) => isIssued(invoice.status)) ?? null;
+export type Issued =
+  | { issued: true; invoice: ClaimInvoice }
+  | { issued: false; reason: string; invoice?: ClaimInvoice };
+
+/**
+ * The newest invoice that has been issued to the customer. When there is none,
+ * the reason asks only for something that can be done: a draft can be sent,
+ * any other state needs a new invoice.
+ */
+export function issuedInvoiceOf(claim: ClaimInvoices): Issued {
+  if (claim.overCap) {
+    return {
+      issued: false,
+      reason: overCapReason("which invoice is the issued one"),
+    };
+  }
+
+  const found = claim.invoices.find((invoice) => isIssued(invoice.status));
+  if (found) return { issued: true, invoice: found };
+
+  const live = claim.invoices.filter(
+    (invoice) => !isCancelled(invoice.status),
+  );
+  if (live.length === 0) {
+    return { issued: false, reason: "No Invoice for this report" };
+  }
+
+  const draft = live.find((invoice) => isDraft(invoice.status));
+  if (draft) {
+    return {
+      issued: false,
+      invoice: draft,
+      reason: `No issued Invoice for this report: invoice ${invoiceLabel(draft)} is still a draft and must be sent first (${CREATOR} send it)`,
+    };
+  }
+  const [newest] = live;
+  return {
+    issued: false,
+    invoice: newest,
+    reason: `No issued Invoice for this report: invoice ${invoiceLabel(newest)} has status=${newest.status}, which does not count. Create and send a new invoice`,
+  };
 }
 
 /**
@@ -121,10 +173,10 @@ export function settlementOf(
   claim: ClaimInvoices,
   rule: SettledRule,
 ): Settlement {
-  if (claim.truncated) {
+  if (claim.overCap) {
     return {
       settled: false,
-      reason: `More than ${CLAIM_INVOICE_READ_CAP} invoices for this report: cannot confirm that every invoice is settled`,
+      reason: overCapReason("that every invoice is settled"),
     };
   }
 
@@ -140,14 +192,18 @@ export function settlementOf(
       return {
         settled: false,
         invoice,
-        reason: `Invoice ${invoiceLabel(invoice)} is still a draft: send it or delete it first`,
+        reason: `Invoice ${invoiceLabel(invoice)} is still a draft: send it or delete it first (${CREATOR} do either)`,
       };
     }
     if (!isSettled(invoice, rule)) {
+      // Only an issued invoice takes a manual payment.
+      const who = isIssued(invoice.status)
+        ? ` (${CREATOR} record a manual payment on it)`
+        : "";
       return {
         settled: false,
         invoice,
-        reason: `Invoice ${invoiceLabel(invoice)} not settled (status=${invoice.status}, amountDue=${invoice.amountDue})`,
+        reason: `Invoice ${invoiceLabel(invoice)} not settled (status=${invoice.status}, amountDue=${invoice.amountDue})${who}`,
       };
     }
   }

@@ -30,8 +30,8 @@ import type { GuardFn } from "./types";
 import {
   invoiceLabel,
   invoicesWithoutPayment,
+  issuedInvoiceOf,
   loadClaimInvoices,
-  newestIssuedInvoice,
   settlementOf,
 } from "./claim-invoices";
 
@@ -87,21 +87,18 @@ export const initiateCloseoutGuard: GuardFn = async (db, ctx) => {
 
 export const issueInvoiceGuard: GuardFn = async (db, ctx) => {
   const claim = await loadClaimInvoices(db, ctx.reportId);
-  const invoice = newestIssuedInvoice(claim);
+  const issued = issuedInvoiceOf(claim);
 
-  if (!invoice) {
-    const newest = claim.invoices[0];
+  if (!issued.issued) {
+    const named = issued.invoice;
     return {
       passed: false,
-      reason: newest
-        ? `No issued Invoice for this report: invoice ${invoiceLabel(newest)} has status=${newest.status} and must be sent first`
-        : "No Invoice for this report",
-      snapshot: newest
-        ? { invoiceId: newest.id, status: newest.status }
-        : {},
+      reason: issued.reason,
+      snapshot: named ? { invoiceId: named.id, status: named.status } : {},
     };
   }
 
+  const { invoice } = issued;
   const total = Number(invoice.totalIncGST);
   const sub = Number(invoice.subtotalExGST);
   const gst = Number(invoice.gstAmount);

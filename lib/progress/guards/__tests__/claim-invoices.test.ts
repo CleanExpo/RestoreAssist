@@ -7,9 +7,10 @@ import {
   CLAIM_INVOICE_READ_CAP,
   invoiceLabel,
   invoicesWithoutPayment,
+  issuedInvoiceOf,
   loadClaimInvoices,
-  newestIssuedInvoice,
   settlementOf,
+  type ClaimInvoices,
 } from "../claim-invoices";
 import {
   INVOICE_STATUSES,
@@ -18,6 +19,13 @@ import {
   isPaid,
 } from "@/lib/invoice-status";
 import { fakeDb, invoice } from "./claim-invoice-fake-db";
+
+function rowsOf(claim: ClaimInvoices) {
+  if (claim.overCap) {
+    throw new Error("expected rows, the claim is over the cap");
+  }
+  return claim.invoices;
+}
 
 describe("invoice status owner (RA-8806)", () => {
   it("issued means sent or any state that can only follow sending", () => {
@@ -52,8 +60,7 @@ describe("loadClaimInvoices", () => {
 
     const claim = await loadClaimInvoices(db, "r_1");
 
-    expect(claim.invoices.map((row) => row.id)).toEqual([newest.id, oldest.id]);
-    expect(claim.truncated).toBe(false);
+    expect(rowsOf(claim).map((row) => row.id)).toEqual([newest.id, oldest.id]);
     const call = db.calls.find((entry) => entry.model === "invoice");
     expect(call?.method).toBe("findMany");
     expect(call?.args).toMatchObject({
@@ -63,46 +70,55 @@ describe("loadClaimInvoices", () => {
     });
   });
 
-  it("says so when the report holds more invoices than the cap", async () => {
+  it("hands out no rows when the report holds more invoices than the cap", async () => {
     const many = Array.from({ length: CLAIM_INVOICE_READ_CAP + 1 }, () =>
       invoice(),
     );
     const claim = await loadClaimInvoices(fakeDb({ invoices: many }), "r_1");
-    expect(claim.invoices).toHaveLength(CLAIM_INVOICE_READ_CAP);
-    expect(claim.truncated).toBe(true);
+    expect(claim).toEqual({ overCap: true });
   });
 
-  it("is not truncated at exactly the cap", async () => {
+  it("hands out every row at exactly the cap", async () => {
     const many = Array.from({ length: CLAIM_INVOICE_READ_CAP }, () =>
       invoice(),
     );
     const claim = await loadClaimInvoices(fakeDb({ invoices: many }), "r_1");
-    expect(claim.truncated).toBe(false);
+    expect(rowsOf(claim)).toHaveLength(CLAIM_INVOICE_READ_CAP);
   });
 });
 
-describe("newestIssuedInvoice", () => {
+describe("issuedInvoiceOf", () => {
+  const claimOf = (rows: ReturnType<typeof invoice>[]) =>
+    loadClaimInvoices(fakeDb({ invoices: rows }), "r_1");
+
   it("skips drafts and cancelled invoices", async () => {
     const issued = invoice({ status: "OVERDUE" });
-    const claim = await loadClaimInvoices(
-      fakeDb({
-        invoices: [
-          issued,
-          invoice({ status: "CANCELLED" }),
-          invoice({ status: "DRAFT" }),
-        ],
-      }),
-      "r_1",
+    const res = issuedInvoiceOf(
+      await claimOf([
+        issued,
+        invoice({ status: "CANCELLED" }),
+        invoice({ status: "DRAFT" }),
+      ]),
     );
-    expect(newestIssuedInvoice(claim)?.id).toBe(issued.id);
+    expect(res.issued).toBe(true);
+    if (res.issued) expect(res.invoice.id).toBe(issued.id);
   });
 
-  it("is null when nothing has been issued", async () => {
-    const claim = await loadClaimInvoices(
-      fakeDb({ invoices: [invoice({ status: "DRAFT" })] }),
-      "r_1",
+  it("names the draft when nothing has been issued", async () => {
+    const draft = invoice({ status: "DRAFT" });
+    const res = issuedInvoiceOf(await claimOf([draft]));
+    expect(res.issued).toBe(false);
+    if (!res.issued) expect(res.invoice?.id).toBe(draft.id);
+  });
+
+  it("answers no past the cap", async () => {
+    const res = issuedInvoiceOf(
+      await claimOf(
+        Array.from({ length: CLAIM_INVOICE_READ_CAP + 1 }, () => invoice()),
+      ),
     );
-    expect(newestIssuedInvoice(claim)).toBeNull();
+    expect(res.issued).toBe(false);
+    if (!res.issued) expect(res.reason).toContain("More than 50");
   });
 });
 
@@ -176,7 +192,7 @@ describe("invoicesWithoutPayment", () => {
     });
     const claim = await loadClaimInvoices(db, "r_1");
 
-    const missing = await invoicesWithoutPayment(db, claim.invoices);
+    const missing = await invoicesWithoutPayment(db, rowsOf(claim));
 
     expect(missing.map((row) => row.id)).toEqual([second.id]);
     expect(
@@ -192,7 +208,7 @@ describe("invoicesWithoutPayment", () => {
       paidRowsFor: [first.id, first.id, second.id],
     });
     const claim = await loadClaimInvoices(db, "r_1");
-    expect(await invoicesWithoutPayment(db, claim.invoices)).toEqual([]);
+    expect(await invoicesWithoutPayment(db, rowsOf(claim))).toEqual([]);
   });
 
   it("is not thrown off by payment rows of other invoices", async () => {
@@ -203,7 +219,7 @@ describe("invoicesWithoutPayment", () => {
       paidRowsFor: [other.id, mine.id],
     });
     const claim = await loadClaimInvoices(db, "r_1");
-    expect(await invoicesWithoutPayment(db, claim.invoices)).toEqual([]);
+    expect(await invoicesWithoutPayment(db, rowsOf(claim))).toEqual([]);
   });
 
   it("does not read at all for an empty list", async () => {
