@@ -10,6 +10,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { toNormalized } from "@/lib/sketch/pin-coords";
 import { resolveEvidenceRoomLink } from "@/lib/sketch/sync-room-graph";
 import { signEvidencePinUrls } from "../sign-response";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 
 /** PATCH /api/inspections/[id]/sketches/[sketchId]/evidence-pins/[pinId] */
 export async function PATCH(
@@ -169,10 +170,13 @@ export async function PATCH(
       },
     });
 
-    const responsePin = await signEvidencePinUrls({
-      ...pin,
-      ...(roomName !== null || moved ? { roomName, captureAdapter } : {}),
-    });
+    const responsePin = await signEvidencePinUrls(
+      {
+        ...pin,
+        ...(roomName !== null || moved ? { roomName, captureAdapter } : {}),
+      },
+      await loadMediaOwner(id),
+    );
 
     return NextResponse.json({ pin: responsePin });
   } catch (error) {

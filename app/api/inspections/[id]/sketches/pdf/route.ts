@@ -160,7 +160,9 @@ export async function POST(
     )
       ? "NZ"
       : "AU";
-    const storedFloors = await claimSketchesToFloors(sketchRows);
+    const storedFloors = await claimSketchesToFloors(sketchRows, {
+      inspectionId: id,
+    });
     if (storedFloors.length === 0) {
       return apiError(req, {
         code: "CONFLICT",

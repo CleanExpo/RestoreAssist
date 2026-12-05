@@ -2,6 +2,10 @@ import {
   parseSupabaseStorageUrl,
   signStoredMediaUrl,
 } from "@/lib/storage/sign-stored-url";
+import {
+  storageRefBelongsTo,
+  type MediaOwner,
+} from "@/lib/storage/media-binding";
 import { cloudName } from "@/lib/media/cloudinary-asset-url";
 
 /**
@@ -64,18 +68,10 @@ const DEFAULT_CONCURRENCY = 6;
 /**
  * A storage object may only be signed for the inspection that owns it. The
  * report route signs with the service role, so a row pointing at another
- * tenant's object would otherwise embed that tenant's bytes. The path must be
- * clean (no empty, `.`, `..` or still-encoded segments) and sit under the
- * inspection's own folder: `<owner folder>/<inspection>/…` in the evidence
- * buckets, as the upload paths build it, or `inspections/<inspection>/…` in
- * sketch-media. Both folders are compared, so a URL whose dot segments
- * collapse onto another organisation's folder is refused.
+ * tenant's object would otherwise embed that tenant's bytes. RA-8929: the rule
+ * itself lives in `lib/storage/media-binding.ts`, shared with the signer.
  */
-function storagePathBelongsTo(
-  stored: string,
-  inspectionId: string | undefined,
-  ownerFolders: readonly string[],
-): boolean {
+function storagePathBelongsTo(stored: string, owner: MediaOwner): boolean {
   let ref: ReturnType<typeof parseSupabaseStorageUrl>;
   try {
     ref = parseSupabaseStorageUrl(stored);
@@ -83,35 +79,11 @@ function storagePathBelongsTo(
     return false; // a path that cannot be decoded cannot be shown to belong
   }
   if (!ref) return false; // not a storage object: never fetched (RA-7879)
-  if (!inspectionId) return false;
-  const segments = ref.path.split("/");
-  const unclean = (s: string) =>
-    s === "" || s === "." || s === ".." || s.includes("%") || s.includes("\\");
-  if (segments.length < 3 || segments.some(unclean)) return false;
-  if (ref.bucket === "sketch-media") {
-    return segments[0] === "inspections" && segments[1] === inspectionId;
-  }
-  return ownerFolders.includes(segments[0]) && segments[1] === inspectionId;
+  return storageRefBelongsTo(ref, owner);
 }
 
-/**
- * The first folder genuine uploads write for an inspection's evidence: the
- * uploader's organisation (`no-org` when they have none) from the inspection
- * routes, and the inspection's workspace or owner from the client portal.
- */
-export function photoOwnerFolders(inspection: {
-  userId: string;
-  workspaceId: string | null;
-  user: { organizationId: string | null } | null;
-}): string[] {
-  const folders = [
-    inspection.user?.organizationId,
-    inspection.workspaceId,
-    inspection.userId,
-    "no-org",
-  ];
-  return [...new Set(folders.filter((f): f is string => Boolean(f)))];
-}
+/** Moved to `lib/storage/media-binding.ts` (RA-8929); re-exported for callers. */
+export { photoOwnerFolders } from "@/lib/storage/media-binding";
 
 /**
  * Whether a stored URL names one of our storage objects. Anything else (a
@@ -157,7 +129,7 @@ function isOurCloudinaryUrl(stored: string): boolean {
 
 /** Where a stored photo URL may be fetched from, or why it may not. */
 export type PhotoSource =
-  | { kind: "storage"; stored: string }
+  | { kind: "storage"; stored: string; owner: MediaOwner }
   | { kind: "cloudinary"; stored: string }
   | { kind: "refused"; reason: "not_storage" | "foreign_path" };
 
@@ -189,16 +161,14 @@ export function resolvePhotoSource(
     binding.rowInspectionId !== binding.inspectionId;
   if (rowElsewhere) return { kind: "refused", reason: "foreign_path" };
   if (cloudinaryHosted) return { kind: "cloudinary", stored };
-  if (
-    !storagePathBelongsTo(
-      stored,
-      binding.inspectionId ?? binding.rowInspectionId,
-      binding.ownerFolders,
-    )
-  ) {
+  const owner: MediaOwner = {
+    inspectionId: binding.inspectionId ?? binding.rowInspectionId ?? "",
+    ownerFolders: binding.ownerFolders,
+  };
+  if (!storagePathBelongsTo(stored, owner)) {
     return { kind: "refused", reason: "foreign_path" };
   }
-  return { kind: "storage", stored };
+  return { kind: "storage", stored, owner };
 }
 
 /**
@@ -212,7 +182,7 @@ export async function photoSourceFetchUrl(
   source: Exclude<PhotoSource, { kind: "refused" }>,
 ): Promise<string> {
   if (source.kind === "cloudinary") return source.stored;
-  return (await signStoredMediaUrl(source.stored)) ?? source.stored;
+  return (await signStoredMediaUrl(source.stored, source.owner)) ?? source.stored;
 }
 
 class PhotoTimeout extends Error {}

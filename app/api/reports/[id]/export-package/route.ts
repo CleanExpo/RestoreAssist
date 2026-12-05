@@ -100,7 +100,9 @@ async function appendArtifactsToPackage(
   });
   if (inspection) {
     try {
-      const floors = await claimSketchesToFloors(inspection.claimSketches);
+      const floors = await claimSketchesToFloors(inspection.claimSketches, {
+        inspectionId: inspection.id,
+      });
       bytes = await appendSketchPages(bytes, floors, pageOpts);
     } catch (err) {
       console.error("[export-package] sketch pages skipped:", err);

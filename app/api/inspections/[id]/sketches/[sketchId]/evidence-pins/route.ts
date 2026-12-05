@@ -15,6 +15,7 @@ import {
 import { toNormalized } from "@/lib/sketch/pin-coords";
 import { withIdempotency } from "@/lib/idempotency";
 import { signEvidencePinUrls } from "./sign-response";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 import {
   inspectionStorageRef,
   toStorageLocator,
@@ -120,8 +121,12 @@ export async function GET(
       },
     });
 
+    // RA-8929: only media that belongs to this job is signed.
+    const owner = await loadMediaOwner(id);
     const responsePins = await Promise.all(
-      attachRoomNamesToPins(pins, sketch.rooms).map(signEvidencePinUrls),
+      attachRoomNamesToPins(pins, sketch.rooms).map((pin) =>
+        signEvidencePinUrls(pin, owner),
+      ),
     );
 
     return NextResponse.json({ pins: responsePins });
@@ -360,11 +365,14 @@ export async function POST(
       });
     }
 
-    const responsePin = await signEvidencePinUrls({
-      ...pin,
-      roomName,
-      captureAdapter,
-    });
+    const responsePin = await signEvidencePinUrls(
+      {
+        ...pin,
+        roomName,
+        captureAdapter,
+      },
+      await loadMediaOwner(id),
+    );
 
     return NextResponse.json({ pin: responsePin }, { status: 201 });
     });

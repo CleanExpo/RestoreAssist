@@ -159,7 +159,9 @@ export async function buildJobPackageStream(
             await import("@/lib/reports/claim-sketch-floors");
           const { appendSketchPages } =
             await import("@/lib/reports/append-sketch-pages");
-          const floors = await claimSketchesToFloors(sketches);
+          const floors = await claimSketchesToFloors(sketches, {
+            inspectionId: inspection.id,
+          });
           pdfBytes = await appendSketchPages(pdfBytes, floors, {
             propertyAddress: undefined,
             reportNumber: inspection.report?.reportNumber ?? undefined,

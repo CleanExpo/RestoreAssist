@@ -906,7 +906,9 @@ async function resolveFloorPlanOutput(
         };
       }
 
-      const [floor] = await claimSketchesToFloors([sketch]);
+      const [floor] = await claimSketchesToFloors([sketch], {
+        inspectionId: inspection.id,
+      });
       return floor
         ? { status: { ...status, status: "included" }, floor }
         : {

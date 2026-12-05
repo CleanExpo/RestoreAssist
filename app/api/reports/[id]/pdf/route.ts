@@ -364,6 +364,7 @@ export async function GET(
     // image fetch skips that floor — it must never block the download.
     const parsedFloors = await claimSketchesToFloors(
       client ? [] : (report.inspection?.claimSketches ?? []),
+      { inspectionId: report.inspection?.id ?? "" },
     );
     const { floors, labelsByPhotoId } =
       crossReferenceEvidencePhotos(parsedFloors);

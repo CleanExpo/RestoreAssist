@@ -17,6 +17,7 @@ import { prisma } from "@/lib/prisma";
 import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 import { packOutItemPhotosSchema } from "@/lib/contents/pack-out-item-schema";
 import {
   resolvePackOutPhotos,
@@ -106,7 +107,10 @@ export async function PATCH(
     }
     // RA-8494: the item carries replacement values and cost estimates.
     return NextResponse.json(
-      await moneySafe(session, await signPackOutItemPhotos(item)),
+      await moneySafe(
+        session,
+        await signPackOutItemPhotos(item, await loadMediaOwner(id)),
+      ),
     );
   } catch (err) {
     return fromException(req, err, { stage: "contents-pack-out:photos" });
