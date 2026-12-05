@@ -13,6 +13,7 @@
  * Auth: admin-only. Re-validates role from DB (stale-JWT defence).
  */
 
+import { platformStaffEmbeddingKey } from "@/lib/ai/platform-trial-credential";
 import {
   convertToModelMessages,
   stepCountIs,
@@ -361,7 +362,12 @@ async function buildStandardsGrounding(
     );
     // RA-7026: on a pricing question, drop the KNOWLEDGE tier so a foreign
     // example rate (e.g. CARSI training $/hr) can't enter a pricing answer.
-    const chunks = await retrieveForReasoning(query, { k: 4, excludeKnowledge });
+    const chunks = await retrieveForReasoning(query, {
+      // Platform support only reaches this route.
+      apiKey: platformStaffEmbeddingKey(),
+      k: 4,
+      excludeKnowledge,
+    });
     if (chunks.length === 0) return "";
     return [
       "\n\n--- STANDARDS KNOWLEDGE (reasoning context — paraphrase, cite edition + section, never reproduce the wording) ---\n",

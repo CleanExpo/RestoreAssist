@@ -42,14 +42,19 @@ export function latestUserText(messages: UIMessage[]): string {
  */
 export async function buildStandardsGrounding(
   query: string,
+  embeddingApiKey: string | null,
   excludeKnowledge = false,
 ): Promise<string> {
-  if (!query || !STANDARDS_HINT.test(query)) return "";
+  if (!embeddingApiKey || !query || !STANDARDS_HINT.test(query)) return "";
   try {
     const { retrieveForReasoning, formatChunksAsContext } = await import(
       "@/lib/rag/retrieve"
     );
-    const chunks = await retrieveForReasoning(query, { k: 4, excludeKnowledge });
+    const chunks = await retrieveForReasoning(query, {
+      apiKey: embeddingApiKey,
+      k: 4,
+      excludeKnowledge,
+    });
     if (chunks.length === 0) return "";
     return [
       "\n\n--- STANDARDS KNOWLEDGE (reasoning context — paraphrase, cite edition + section, never reproduce the wording) ---\n",

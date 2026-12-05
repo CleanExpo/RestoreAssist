@@ -1,8 +1,9 @@
 /**
  * POST /api/admin/vectorise
  *
- * Admin endpoint to trigger batch vectorisation of all un-embedded HistoricalJob
- * rows for the authenticated user's tenant. Wraps the same logic used in
+ * Platform support endpoint (RA-8908: it can spend a platform AI key) to
+ * trigger batch vectorisation of all un-embedded HistoricalJob rows for the
+ * caller's tenant. Wraps the same logic used in
  * /api/inspections/[id]/vectorise-jobs without needing an inspection ID.
  *
  * Body:
@@ -14,7 +15,10 @@ import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { verifyAdminFromDb } from "@/lib/admin-auth";
+import {
+  verifyAdminFromDb,
+  verifyPlatformSupportOperator,
+} from "@/lib/admin-auth";
 import { prisma } from "@/lib/prisma";
 import { embedText, buildJobEmbeddingText } from "@/lib/ai/embeddings";
 import { withIdempotency } from "@/lib/idempotency";
@@ -42,7 +46,7 @@ interface HistoricalJobRow {
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
-  const auth = await verifyAdminFromDb(session);
+  const auth = verifyPlatformSupportOperator(await verifyAdminFromDb(session));
   if (auth.response) return auth.response;
 
   const user = auth.user!;

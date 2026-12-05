@@ -13,6 +13,8 @@ vi.mock("next-auth", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/admin-auth", () => ({
   verifyAdminFromDb: (...args: unknown[]) => verifyAdminFromDb(...args),
+  // RA-8908: the allow-list itself is covered by ra8908-staff-only.test.ts.
+  verifyPlatformSupportOperator: (auth: unknown) => auth,
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {

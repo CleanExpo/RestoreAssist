@@ -331,11 +331,11 @@ const PLATFORM_KEY_HELPER_MARKERS = [
 ];
 
 /**
- * RA-8001: the workspace key resolver, which returns the platform key for a
- * funded trial. A route that calls it without BYOK-only evidence is a
- * platform surface and must be named in the baseline's
- * `platformAllowedSurfaces` register, with its reason. Matched in the route's
- * own text only; it does not seed the import-graph closures.
+ * RA-8001: the workspace key resolver. A route that calls it without BYOK-only
+ * evidence must be named in the baseline's `platformAllowedSurfaces` register,
+ * with its reason. (RA-8908: the resolver itself now returns only the
+ * business's own key.) Matched in the route's own text only; it does not seed
+ * the import-graph closures.
  */
 const PLATFORM_KEY_RESOLVER_MARKERS = ["resolveWorkspaceAiKey("];
 
@@ -1104,8 +1104,7 @@ export function auditAiCallSite(
     // helper is likewise an AI surface — the helper falls back to the platform
     // ANTHROPIC_API_KEY, so the leak is invisible in the route's own text.
     content.includes("getAnthropicApiKey(") ||
-    // RA-8001: so is a route that calls the workspace key resolver, which can
-    // hand back the platform key.
+    // RA-8001: so is a route that calls the workspace key resolver.
     PLATFORM_KEY_RESOLVER_MARKERS.some((marker) => content.includes(marker)) ||
     // RA-6965 — a route that delegates key resolution to a lib helper which
     // (transitively) falls back to the platform key is an AI surface even when

@@ -10,7 +10,6 @@ import { lookupAbn } from '@/lib/integrations/abr/client';
 import { scrapeWebsite } from '@/lib/branding/scrape';
 import { isPublicHttpUrl } from '@/lib/branding/url-validator';
 import { extractColors } from '@/lib/branding/extract-colors';
-import { extractAboutCopy } from '@/lib/branding/extract-about';
 import { getDefaultPricing, type AuState } from '@/lib/pricing/defaults-au';
 import type { AbrEntityType, AbrLookupResult } from '@/lib/integrations/abr/parse';
 
@@ -101,15 +100,14 @@ export async function runWebsiteJob(orgId: string, url: string): Promise<void> {
     }
   }
 
-  const about = await extractAboutCopy(scrape.data.hero);
-
+  // RA-8908: no "about" paragraph is written from the website; that was a model
+  // call on our account. aboutCopy is left as it is for the owner to write.
   await prisma.organization.update({
     where: { id: orgId },
     data: {
       logoUrl: scrape.data.logoUrl,
       primaryColor,
       accentColor,
-      aboutCopy: about?.paragraph ?? null,
     },
   });
   await prisma.hydrationJob.update({
@@ -120,7 +118,6 @@ export async function runWebsiteJob(orgId: string, url: string): Promise<void> {
         logoUrl: scrape.data.logoUrl,
         primaryColor,
         accentColor,
-        aboutCopy: about?.paragraph ?? null,
       } as never,
       completedAt: new Date(),
     },

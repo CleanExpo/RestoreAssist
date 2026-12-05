@@ -48,7 +48,7 @@ vi.mock("@/lib/workspace/provider-connections", () => ({
 }));
 
 vi.mock("@/lib/ai/platform-trial-credential", () => ({
-  describePlatformTrialCoverage: vi.fn(),
+  describeFundedTrial: vi.fn(),
 }));
 
 import {
@@ -56,7 +56,7 @@ import {
   listProviderConnections,
   validateProviderKey,
 } from "@/lib/workspace/provider-connections";
-import { describePlatformTrialCoverage } from "@/lib/ai/platform-trial-credential";
+import { describeFundedTrial } from "@/lib/ai/platform-trial-credential";
 import { prisma } from "@/lib/prisma";
 
 // Import AFTER mocks are set up
@@ -65,9 +65,7 @@ import { byokKeysCheck } from "../checks";
 const mockGetWorkspaceForUser = getWorkspaceForUser as ReturnType<typeof vi.fn>;
 const mockListProviderConnections = listProviderConnections as ReturnType<typeof vi.fn>;
 const mockValidateProviderKey = validateProviderKey as ReturnType<typeof vi.fn>;
-const mockDescribeCoverage = describePlatformTrialCoverage as ReturnType<
-  typeof vi.fn
->;
+const mockDescribeTrial = describeFundedTrial as ReturnType<typeof vi.fn>;
 const mockOrgFindUnique = (prisma.organization.findUnique as ReturnType<typeof vi.fn>);
 
 const FAKE_ORG_ID = "org-test-123";
@@ -80,26 +78,20 @@ beforeEach(() => {
   // Default: workspace exists
   mockGetWorkspaceForUser.mockResolvedValue(FAKE_WORKSPACE);
   // Paid / no-credits default — existing red assertions stay red.
-  mockDescribeCoverage.mockResolvedValue({
-    fundedTrial: false,
-    platformKeyPresent: false,
-    canUsePlatformTrial: false,
-  });
+  mockDescribeTrial.mockResolvedValue({ fundedTrial: false });
 });
 
 describe("byokKeysCheck — operating key gate", () => {
-  it.each(["DISABLED", "FAILED"])("funded trial with %s Anthropic describes the configured connection instead of promising trial credentials", async (status) => {
+  it.each(["DISABLED", "FAILED"])("funded trial with %s Anthropic describes the configured connection", async (status) => {
     mockListProviderConnections.mockResolvedValue([{ provider: "ANTHROPIC", status }]);
-    mockDescribeCoverage.mockResolvedValue({
+    mockDescribeTrial.mockResolvedValue({
       fundedTrial: true,
-      platformKeyPresent: true,
-      canUsePlatformTrial: false,
-      platformProviderStatus: status,
+      anthropicStatus: status,
     });
     const result = await byokKeysCheck(FAKE_ORG_ID);
     expect(result.status).toBe("yellow");
     expect(result.note).toMatch(status === "DISABLED" ? /disabled/i : /failed/i);
-    expect(result.note).not.toMatch(/will power report generation/i);
+    expect(result.note).not.toMatch(/platform|trial credit/i);
     expect(mockValidateProviderKey).not.toHaveBeenCalled();
   });
 
@@ -239,7 +231,7 @@ describe("byokKeysCheck — operating key gate", () => {
 
   it("treats undefined trial coverage as paid BYOK-required (no throw)", async () => {
     mockListProviderConnections.mockResolvedValue([]);
-    mockDescribeCoverage.mockResolvedValue(undefined);
+    mockDescribeTrial.mockResolvedValue(undefined);
 
     const result = await byokKeysCheck(FAKE_ORG_ID);
 
@@ -250,7 +242,7 @@ describe("byokKeysCheck — operating key gate", () => {
 
   it("treats null trial coverage as paid BYOK-required (no throw)", async () => {
     mockListProviderConnections.mockResolvedValue([]);
-    mockDescribeCoverage.mockResolvedValue(null);
+    mockDescribeTrial.mockResolvedValue(null);
 
     const result = await byokKeysCheck(FAKE_ORG_ID);
 
@@ -267,34 +259,16 @@ describe("byokKeysCheck — operating key gate", () => {
     expect(result.note).toMatch(/Anthropic, OpenAI, or OpenRouter/i);
   });
 
-  it("RA-6801: returns YELLOW (not red) when a funded trial has no BYOK key", async () => {
+  it("RA-6801 / RA-8908: a funded trial with no key is YELLOW and told AI reports need its own key", async () => {
     mockListProviderConnections.mockResolvedValue([]);
-    mockDescribeCoverage.mockResolvedValue({
-      fundedTrial: true,
-      platformKeyPresent: true,
-      canUsePlatformTrial: true,
-    });
+    mockDescribeTrial.mockResolvedValue({ fundedTrial: true });
 
     const result = await byokKeysCheck(FAKE_ORG_ID);
 
     expect(result.status).toBe("yellow");
-    expect(result.note).toMatch(/trial credits/i);
-    expect(mockValidateProviderKey).not.toHaveBeenCalled();
-  });
-
-  it("RA-7569: funded trial with no platform key is still YELLOW, not a BYOK red-block", async () => {
-    mockListProviderConnections.mockResolvedValue([]);
-    mockDescribeCoverage.mockResolvedValue({
-      fundedTrial: true,
-      platformKeyPresent: false,
-      canUsePlatformTrial: false,
-    });
-
-    const result = await byokKeysCheck(FAKE_ORG_ID);
-
-    expect(result.status).toBe("yellow");
-    expect(result.note).toMatch(/platform AI key/i);
-    expect(result.note).not.toMatch(/Add your Anthropic/i);
+    expect(result.note).toMatch(/AI reports need your own AI key/);
+    expect(result.note).toMatch(/Anthropic/);
+    expect(result.note).not.toMatch(/platform|trial credit/i);
     expect(mockValidateProviderKey).not.toHaveBeenCalled();
   });
 });

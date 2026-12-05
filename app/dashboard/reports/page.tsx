@@ -46,6 +46,7 @@ import {
 } from "@/components/dashboard/ListPagination";
 import type { DataSource } from "@/lib/synced-data/types";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { synopsisErrorMessage } from "@/lib/reports/synopsis-error-message";
 
 const REPORT_STATUS_TONES: Record<string, StatusTone> = {
   COMPLETED: "success",
@@ -192,7 +193,7 @@ export default function ReportsPage() {
           toast.error("Too many requests. Try again in a minute.");
           return;
         }
-        toast.error(payload.error || "Failed to generate AI summary.");
+        toast.error(synopsisErrorMessage(payload));
         return;
       }
       const synopsis = payload?.data?.aiSynopsis as string | undefined;

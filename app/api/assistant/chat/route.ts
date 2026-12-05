@@ -13,6 +13,7 @@
  * (rate-limit by userId).
  */
 
+import { resolveOwnEmbeddingKey } from "@/lib/ai/own-embedding-key";
 import { convertToModelMessages, streamText, type UIMessage } from "ai";
 import { getServerSession } from "next-auth";
 import type { NextRequest } from "next/server";
@@ -104,12 +105,32 @@ export async function POST(request: NextRequest) {
     const query = latestUserText(messages);
     const pricingIntent = PRICING_HINT.test(query);
 
+    // RA-6921 (P0) — resolve the CALLER's OWN workspace OpenRouter key. The base
+    // plan never spends the platform key on a client workload; fail closed to
+    // 402 if the workspace hasn't configured one.
+    let workspaceKey: { workspaceId: string; apiKey: string };
+    try {
+      workspaceKey = await resolveWorkspaceAiKey(userId, "OPENROUTER");
+    } catch (err) {
+      if (err instanceof NoWorkspaceKeyError) {
+        return apiError(request, {
+          code: "PAYMENT_REQUIRED",
+          message:
+            "The assistant needs your own OpenRouter API key — add one in Workspace Settings -> AI Providers.",
+          status: 402,
+        });
+      }
+      throw err;
+    }
+
     // FR5 — de-hardwired persona.
     let system = ASSISTANT_SYSTEM_PROMPT;
 
     // FR7 — standards grounding; drop KNOWLEDGE tier on pricing intent.
+    // RA-8908: the lookup is paid by the business's own OpenAI key, or skipped.
     const standardsGrounding = await buildStandardsGrounding(
       query,
+      await resolveOwnEmbeddingKey(userId),
       pricingIntent,
     );
     if (standardsGrounding) {
@@ -131,24 +152,6 @@ export async function POST(request: NextRequest) {
     if (WORK_HINT.test(query)) {
       const workContext = await buildWorkContext(prisma, userId);
       if (workContext) system = system + workContext;
-    }
-
-    // RA-6921 (P0) — resolve the CALLER's OWN workspace OpenRouter key. The base
-    // plan never spends the platform key on a client workload; fail closed to
-    // 402 if the workspace hasn't configured one.
-    let workspaceKey: { workspaceId: string; apiKey: string };
-    try {
-      workspaceKey = await resolveWorkspaceAiKey(userId, "OPENROUTER");
-    } catch (err) {
-      if (err instanceof NoWorkspaceKeyError) {
-        return apiError(request, {
-          code: "PAYMENT_REQUIRED",
-          message:
-            "The assistant needs your own OpenRouter API key — add one in Workspace Settings -> AI Providers.",
-          status: 402,
-        });
-      }
-      throw err;
     }
 
     // FR8 — read-only: no tools passed to the model.

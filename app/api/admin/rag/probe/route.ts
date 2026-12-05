@@ -1,3 +1,4 @@
+import { platformStaffEmbeddingKey } from "@/lib/ai/platform-trial-credential";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -44,9 +45,17 @@ export async function GET(request: NextRequest) {
     const { retrieveForCitation, retrieveForReasoning } = await import(
       "@/lib/rag/retrieve"
     );
+    const apiKey = platformStaffEmbeddingKey();
+    if (!apiKey) {
+      // A lookup that cannot run must not read as one that found nothing.
+      return NextResponse.json(
+        { error: "Standards search is not configured" },
+        { status: 503 },
+      );
+    }
     const [citation, reasoning] = await Promise.all([
-      retrieveForCitation(query, { k: 3 }),
-      retrieveForReasoning(query, { k: 3 }),
+      retrieveForCitation(query, { apiKey, k: 3 }),
+      retrieveForReasoning(query, { apiKey, k: 3 }),
     ]);
 
     return NextResponse.json({
