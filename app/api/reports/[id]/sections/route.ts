@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { withCurrentEquipment } from "@/lib/reports/report-equipment-response";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
+import { claimTypeChangeRefusal } from "@/lib/claims/claim-profiles";
 
 export async function PATCH(
   request: NextRequest,
@@ -46,7 +47,6 @@ export async function PATCH(
       "claim details": {
         clientName: "clientName",
         propertyAddress: "propertyAddress",
-        hazardType: "hazardType",
         insuranceType: "insuranceType",
         inspectionDate: "inspectionDate",
         reportNumber: "reportNumber",
@@ -78,6 +78,22 @@ export async function PATCH(
         code: "VALIDATION",
         message: `Unknown section: ${section}`,
         status: 400,
+      });
+    }
+
+    // RA-8899 PR2: the claim type is fixed once the job is saved, so this
+    // route never writes hazardType and refuses a change rather than drop it.
+    const claimTypeRefusal = claimTypeChangeRefusal(
+      existingReport.hazardType,
+      data?.hazardType,
+    );
+    if (claimTypeRefusal) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: claimTypeRefusal,
+        status: 409,
+        stage: "claim-type-fixed",
+        fields: { hazardType: "fixed once the job is saved" },
       });
     }
 

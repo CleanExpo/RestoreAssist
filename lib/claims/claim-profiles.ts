@@ -162,6 +162,27 @@ export function claimWritersNotice(
   );
 }
 
+export const CLAIM_TYPE_FIXED_MESSAGE =
+  "The claim type is fixed once a job is saved. Start a new job for a different claim type.";
+
+/**
+ * RA-8899 PR2 (Phill's ruling, 05/12/2026): a saved job's claim type is fixed,
+ * because it decides the steps, the report number and which AI writers run.
+ * The one check every route that updates a saved report calls: the refusal
+ * message when the request would change the stored claim type, or null. A
+ * request that leaves hazardType out, or repeats the stored value, passes, and
+ * the caller never writes hazardType on an update.
+ */
+export function claimTypeChangeRefusal(
+  stored: string | null | undefined,
+  sent: unknown,
+): string | null {
+  if (sent === undefined) return null;
+  const sentText = sent === null ? "" : typeof sent === "string" ? sent.trim() : null;
+  if (sentText !== null && sentText === (stored ?? "").trim()) return null;
+  return CLAIM_TYPE_FIXED_MESSAGE;
+}
+
 function profileFromHazardType(
   hazardType: string | null | undefined,
 ): ClaimProfile | null {
