@@ -26,7 +26,6 @@ import {
 import { generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
 import type { ClientBrandTheme } from "@/lib/clients/brand";
 import {
-  photoOwnerFolders,
   photoSourceFetchUrl,
   resolvePhotoSource,
 } from "@/lib/reports/inspection-photos-to-images";
@@ -224,11 +223,9 @@ export async function buildJobPackageStream(
   // ── /photos/<filename> ─────────────────────────────────────────────────
   // RA-7879: the same photo URL guard as reports. A refused URL is left out
   // and logged, never fetched; private storage objects are signed first.
-  const ownerFolders = photoOwnerFolders(inspection);
   for (const photo of inspection.photos) {
     const source = resolvePhotoSource(photo.url?.trim() ?? "", {
       inspectionId: inspection.id,
-      ownerFolders,
     });
     if (source.kind === "refused") {
       console.error("[Job Package] refused a photo URL", {

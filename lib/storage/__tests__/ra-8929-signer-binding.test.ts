@@ -21,10 +21,12 @@ vi.mock("@/lib/supabase-server", () => ({
     },
   }),
 }));
-vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+const findUnique = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/prisma", () => ({ prisma: { inspection: { findUnique } } }));
 
 import { signStoredMediaUrl } from "@/lib/storage/sign-stored-url";
 import type { MediaOwner } from "@/lib/storage/media-binding";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 import { signEvidencePinUrls } from "@/app/api/inspections/[id]/sketches/[sketchId]/evidence-pins/sign-response";
 import { signPackOutItemPhotos } from "@/lib/contents/pack-out-item-photos";
 import { claimSketchesToFloors } from "@/lib/reports/claim-sketch-floors";
@@ -35,12 +37,16 @@ import {
 
 const JOB = "job_own";
 const ORG = "org_own";
-const OWNER: MediaOwner = { inspectionId: JOB, ownerFolders: [ORG, "no-org"] };
+const OWNER: MediaOwner = { inspectionId: JOB };
 
 const own = {
   evidence: `storage://evidence-optimised/${ORG}/${JOB}/a-compressed.jpg`,
   original: `storage://evidence-originals/${ORG}/${JOB}/a-original.jpg`,
   sketch: `storage://sketch-media/inspections/${JOB}/underlays/floor-0.png`,
+  // Uploaded while the uploader was in another organisation (or by staff of
+  // another organisation): the first folder is not the job owner's.
+  formerOrgEvidence: `storage://evidence-optimised/org_former/${JOB}/a-compressed.jpg`,
+  noOrgOriginal: `storage://evidence-originals/no-org/${JOB}/a-original.jpg`,
 };
 const foreign = {
   closeArchive:
@@ -53,6 +59,9 @@ const foreign = {
   otherJobSketch: "storage://sketch-media/inspections/job_other/exports/floor-0.png",
   dotSegments: `storage://evidence-originals/${ORG}/${JOB}/../../org_other/job_other/x.jpg`,
   shortPath: `storage://evidence-originals/${ORG}/${JOB}`,
+  jobIdFirst: `storage://evidence-originals/${JOB}/${ORG}/x.jpg`,
+  sketchOutsideInspections: `storage://sketch-media/exports/${JOB}/floor-0.png`,
+  jobIdPrefix: `storage://evidence-originals/${ORG}/${JOB}x/x.jpg`,
 };
 
 function signedPaths(): string[] {
@@ -84,9 +93,23 @@ describe("RA-8929 signStoredMediaUrl binds to the owning job", () => {
 
   it("refuses everything when no job is named", async () => {
     await expect(
-      signStoredMediaUrl(own.sketch, { inspectionId: "", ownerFolders: [ORG] }),
+      signStoredMediaUrl(own.sketch, { inspectionId: "" }),
     ).resolves.toBeNull();
     expect(m.createSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it("refuses every bucket once the job can no longer be read back", async () => {
+    findUnique.mockResolvedValueOnce(null);
+    const gone = await loadMediaOwner(JOB);
+    expect(gone.inspectionId).toBe("");
+    await expect(signStoredMediaUrl(own.sketch, gone)).resolves.toBeNull();
+    await expect(signStoredMediaUrl(own.evidence, gone)).resolves.toBeNull();
+    expect(m.createSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it("binds a job that still exists to its own id", async () => {
+    findUnique.mockResolvedValueOnce({ id: JOB });
+    await expect(loadMediaOwner(JOB)).resolves.toEqual({ inspectionId: JOB });
   });
 
   it("refuses a storage URL whose path cannot be decoded", async () => {
@@ -165,7 +188,7 @@ describe("RA-8929 helpers pass the owning job to the signer", () => {
   it("report and export photos: the signer gets the job the source was bound to", async () => {
     const source = resolvePhotoSource(own.original, {
       inspectionId: JOB,
-      ownerFolders: [ORG],
+      
     });
     expect(source.kind).toBe("storage");
     if (source.kind !== "storage") return;
@@ -173,7 +196,7 @@ describe("RA-8929 helpers pass the owning job to the signer", () => {
     expect(signedPaths()).toEqual([`evidence-originals/${ORG}/${JOB}/a-original.jpg`]);
 
     expect(
-      resolvePhotoSource(foreign.ownArchive, { inspectionId: JOB, ownerFolders: [ORG] }),
+      resolvePhotoSource(foreign.ownArchive, { inspectionId: JOB }),
     ).toEqual({ kind: "refused", reason: "foreign_path" });
   });
 });

@@ -82,9 +82,6 @@ function storagePathBelongsTo(stored: string, owner: MediaOwner): boolean {
   return storageRefBelongsTo(ref, owner);
 }
 
-/** Moved to `lib/storage/media-binding.ts` (RA-8929); re-exported for callers. */
-export { photoOwnerFolders } from "@/lib/storage/media-binding";
-
 /**
  * Whether a stored URL names one of our storage objects. Anything else (a
  * legacy host, an internal address, a data URI), apart from our own Cloudinary
@@ -147,8 +144,6 @@ export function resolvePhotoSource(
     inspectionId?: string;
     /** The inspection the photo row itself names, when known. */
     rowInspectionId?: string;
-    /** Allowed first folders ({@link photoOwnerFolders}). */
-    ownerFolders: readonly string[];
   },
 ): PhotoSource {
   const cloudinaryHosted = isOurCloudinaryUrl(stored);
@@ -163,7 +158,6 @@ export function resolvePhotoSource(
   if (cloudinaryHosted) return { kind: "cloudinary", stored };
   const owner: MediaOwner = {
     inspectionId: binding.inspectionId ?? binding.rowInspectionId ?? "",
-    ownerFolders: binding.ownerFolders,
   };
   if (!storagePathBelongsTo(stored, owner)) {
     return { kind: "refused", reason: "foreign_path" };
@@ -225,9 +219,6 @@ export async function prepareReportPhotos(
   options: {
     /** The report's inspection; storage paths must sit under it. */
     inspectionId?: string;
-    /** Allowed first folders ({@link photoOwnerFolders}). None: no storage
-     *  object is signed. */
-    ownerFolders?: readonly string[];
     reportId?: string;
     /** How many photos the inspection has, when the query was limited. */
     totalCount?: number;
@@ -260,7 +251,6 @@ export async function prepareReportPhotos(
     const source = resolvePhotoSource(stored, {
       inspectionId: options.inspectionId,
       rowInspectionId: p.inspectionId,
-      ownerFolders: options.ownerFolders ?? [],
     });
     if (source.kind === "refused") {
       // Never routine: genuine uploads are always our storage objects or our

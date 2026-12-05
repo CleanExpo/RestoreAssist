@@ -38,7 +38,6 @@ async function readStoredRender(
   // renders live under `inspections/<job>/`, so no evidence folder is needed.
   const signedUrl = await signStoredMediaUrl(storedUrl, {
     inspectionId: owner.inspectionId,
-    ownerFolders: [],
   });
   if (!signedUrl || signedUrl.startsWith("storage://")) return null;
   const response = await fetchImpl(signedUrl, { redirect: "manual" });

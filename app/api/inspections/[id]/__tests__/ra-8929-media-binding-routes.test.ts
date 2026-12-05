@@ -62,10 +62,8 @@ vi.mock("@/lib/storage", () => ({ getStorageProvider: m.getStorageProvider }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: {
-      findUnique: vi.fn(async () => ({
-        userId: "user_owner",
-        workspaceId: null,
-        user: { organizationId: ORG },
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => ({
+        id: where.id,
       })),
     },
     claimSketch: { findMany: m.claimSketchFindMany },

@@ -16,45 +16,32 @@ import type { StorageRef } from "@/lib/storage/sign-stored-url";
 
 /** The record a stored media object must belong to before it is signed. */
 export interface MediaOwner {
-  /** The inspection (job) the caller is reading. */
-  inspectionId: string;
   /**
-   * First path folders genuine evidence uploads write for this inspection
-   * ({@link photoOwnerFolders}). Not needed for `sketch-media`, whose paths
-   * start `inspections/<inspection>/`.
+   * The inspection (job) the caller is reading. Empty when the job could not
+   * be read back: nothing is then signed, in any bucket.
    */
-  ownerFolders: readonly string[];
+  inspectionId: string;
 }
 
 /**
- * The first folder genuine uploads write for an inspection's evidence: the
- * uploader's organisation (`no-org` when they have none) from the inspection
- * routes, and the inspection's workspace or owner from the client portal.
+ * Whether a parsed storage object belongs to the owning inspection. Every
+ * writer to the private buckets puts the job it writes for second in the path:
+ * `<uploader folder>/<inspection>/…` in the evidence buckets and
+ * `inspections/<inspection>/…` in sketch-media. The first evidence folder is
+ * the uploader's organisation at upload time (or `no-org`, or the portal
+ * workspace), which the job row does not record, so it is not compared: the
+ * job segment is the binding.
+ *
+ * The path must be clean (no empty, `.`, `..` or still-encoded segments) and
+ * at least three segments long, so a path whose dot segments collapse onto
+ * another job's folder is refused. Job ids are server generated (cuid), so
+ * an object under this job's id was written for this job. Archives
+ * (`closures/<org>/<job>/…`, `handovers/<org>/<job>/…`) are refused by their
+ * first folder, so they are signed only by the routes that own them.
  */
-export function photoOwnerFolders(inspection: {
-  userId: string;
-  workspaceId: string | null;
-  user: { organizationId: string | null } | null;
-}): string[] {
-  const folders = [
-    inspection.user?.organizationId,
-    inspection.workspaceId,
-    inspection.userId,
-    "no-org",
-  ];
-  return [...new Set(folders.filter((f): f is string => Boolean(f)))];
-}
+/** First folders of the server-built job archives (close and handover). */
+const ARCHIVE_FOLDERS: readonly string[] = ["closures", "handovers"];
 
-/**
- * Whether a parsed storage object sits under the owning inspection's own
- * folder: `<owner folder>/<inspection>/…` in the evidence buckets, as the
- * upload paths build them, or `inspections/<inspection>/…` in sketch-media.
- * The path must be clean (no empty, `.`, `..` or still-encoded segments), so
- * a path whose dot segments collapse onto another job's folder is refused.
- * Archives (`closures/<org>/<job>/…`, `handovers/<org>/<job>/…`) never match:
- * their first folder is not an owner folder and their second is not the job,
- * so they are signed only by the routes that own them.
- */
 export function storageRefBelongsTo(
   ref: StorageRef,
   owner: MediaOwner,
@@ -64,11 +51,10 @@ export function storageRefBelongsTo(
   const unclean = (s: string) =>
     s === "" || s === "." || s === ".." || s.includes("%") || s.includes("\\");
   if (segments.length < 3 || segments.some(unclean)) return false;
-  if (ref.bucket === "sketch-media") {
-    return segments[0] === "inspections" && segments[1] === owner.inspectionId;
+  if (ref.bucket === "sketch-media" && segments[0] !== "inspections") {
+    return false;
   }
-  return (
-    owner.ownerFolders.includes(segments[0]) &&
-    segments[1] === owner.inspectionId
-  );
+  // Archives are signed only by their owning route, whatever ids they hold.
+  if (ARCHIVE_FOLDERS.includes(segments[0])) return false;
+  return segments[1] === owner.inspectionId;
 }

@@ -35,8 +35,8 @@ vi.mock("@/lib/reports/append-sketch-pages", () => ({
   appendSketchPages: (...args: unknown[]) => appendSketchPages(...args),
 }));
 
-// The photo pipeline itself (signing, folder binding, per-photo limits) has its
-// own tests. Here only prepareReportPhotos is replaced; photoOwnerFolders stays real.
+// The photo pipeline itself (signing, job binding, per-photo limits) has its
+// own tests. Here only prepareReportPhotos is replaced.
 const prepareReportPhotos = vi.fn();
 vi.mock("@/lib/reports/inspection-photos-to-images", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/reports/inspection-photos-to-images")>()),
@@ -289,15 +289,10 @@ describe("GET /api/inspections/[id]/report?format=pdf — photo pages (O-1)", ()
     expect(reportError).not.toHaveBeenCalled();
   });
 
-  it("binds signing to the inspection row's owner folders, never the session's", async () => {
+  it("binds signing to the route's own job (RA-8929)", async () => {
     await GET(request(), context);
 
-    expect(prepareReportPhotos.mock.calls[0][1].ownerFolders).toEqual([
-      "row-org",
-      "row-ws",
-      "owner-user",
-      "no-org",
-    ]);
+    expect(prepareReportPhotos.mock.calls[0][1].inspectionId).toBe("insp-1");
   });
 
   it("reads photo rows by the route id with the exact select", async () => {

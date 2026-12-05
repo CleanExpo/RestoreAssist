@@ -26,7 +26,6 @@ import { lineTotal } from "@/lib/estimate-lines";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { IICRCReportData } from "@/lib/generate-iicrc-report-pdf";
 import {
-  photoOwnerFolders,
   prepareReportPhotos,
   type InspectionPhotoRow,
 } from "@/lib/reports/inspection-photos-to-images";
@@ -273,7 +272,7 @@ export interface ClientReportView {
   totalCost: number | null;
   photos: InspectionPhotoRow[];
   photoCount: number;
-  photoBinding: { inspectionId: string; ownerFolders: string[] } | null;
+  photoBinding: { inspectionId: string } | null;
 }
 
 type Rec = Record<string, unknown>;
@@ -629,16 +628,7 @@ export function toClientReportView(source: unknown): ClientReportView {
     photoCount: Math.max(num(counts.photos) ?? 0, photos.length),
     photoBinding:
       inspection && inspectionId
-        ? {
-            inspectionId,
-            ownerFolders: photoOwnerFolders({
-              userId: str(inspection.userId) ?? "",
-              workspaceId: str(inspection.workspaceId),
-              user: inspection.user
-                ? { organizationId: str(rec(inspection.user).organizationId) }
-                : null,
-            }),
-          }
+        ? { inspectionId }
         : null,
   };
 }

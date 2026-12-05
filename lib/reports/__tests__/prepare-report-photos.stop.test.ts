@@ -38,7 +38,6 @@ describe("prepareReportPhotos stops when its signal fires", () => {
 
     const out = await prepareReportPhotos(rows(4), {
       inspectionId: "insp-1",
-      ownerFolders: ["org-1"],
       fetchImpl: fetchImpl as unknown as typeof fetch,
       concurrency: 1,
       signal: controller.signal,
@@ -58,7 +57,6 @@ describe("prepareReportPhotos stops when its signal fires", () => {
 
     const out = await prepareReportPhotos(rows(3), {
       inspectionId: "insp-1",
-      ownerFolders: ["org-1"],
       fetchImpl: fetchImpl as unknown as typeof fetch,
       signal: controller.signal,
     });
