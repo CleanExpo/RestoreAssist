@@ -672,6 +672,35 @@ export async function resolveClientReach(
   >;
 }
 
+/**
+ * RA-8011: the leads a caller may read. A lead has no owner column; it is
+ * reached through its client, so this is the client reach passed through
+ * unchanged under `client`. Same scope as clients: the organisation widening
+ * stops at MANAGER, and a technician reads only their own clients' leads.
+ */
+export async function resolveLeadReach(
+  session: SessionLike | null,
+): Promise<TenancyResult<Prisma.LeadWhereInput>> {
+  const reach = await resolveClientReach(session);
+  if (!reach.ok) return reach;
+  return { ok: true, data: { client: reach.data } };
+}
+
+/**
+ * RA-8011: the leads a caller may change. Narrower than reading: the
+ * organisation widening needs ADMIN, so a MANAGER moves only leads on their own
+ * clients, never a colleague's. Use this, not resolveLeadReach, for every write.
+ */
+export async function resolveLeadWriteReach(
+  session: SessionLike | null,
+): Promise<TenancyResult<Prisma.LeadWhereInput>> {
+  const reach = (await resolveReach(session, "write")) as TenancyResult<
+    Prisma.ClientWhereInput
+  >;
+  if (!reach.ok) return reach;
+  return { ok: true, data: { client: reach.data } };
+}
+
 export async function resolveInvoiceReach(
   session: SessionLike | null,
 ): Promise<TenancyResult<Prisma.InvoiceWhereInput>> {

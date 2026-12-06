@@ -1,0 +1,204 @@
+/**
+ * RA-8011 Slice A: the lead body parser.
+ *
+ * The parser is the only thing between a request body and the Lead table, so
+ * every output is compared whole (toStrictEqual): a key that slips through is
+ * a failure, not a passing extra.
+ *
+ * Seen failing first (each planted fault turned this suite red):
+ *   - the allow-list replaced by a pass-through of the body;
+ *   - the LOST-needs-a-reason rule removed;
+ *   - the WON-needs-a-job rule removed;
+ *   - any string accepted as a stage.
+ */
+import { describe, expect, it } from "vitest";
+import { parseLeadCreate, parseLeadUpdate } from "@/lib/leads/lead-input";
+
+const SECRET = "Mrs Example, 0400 000 000";
+
+describe("parseLeadCreate", () => {
+  it("returns exactly the four fields a new lead may carry, trimmed", () => {
+    expect(
+      parseLeadCreate({
+        clientId: " client-1 ",
+        source: "INSURER_WORK_ORDER",
+        summary: "  Burst pipe, kitchen  ",
+        notes: "  Call after 3pm ",
+      }),
+    ).toStrictEqual({
+      ok: true,
+      data: {
+        clientId: "client-1",
+        source: "INSURER_WORK_ORDER",
+        summary: "Burst pipe, kitchen",
+        notes: "Call after 3pm",
+      },
+    });
+  });
+
+  it("stores empty notes as no notes", () => {
+    expect(
+      parseLeadCreate({ clientId: "c", source: "PHONE", summary: "Leak", notes: "   " }),
+    ).toStrictEqual({
+      ok: true,
+      data: { clientId: "c", source: "PHONE", summary: "Leak", notes: null },
+    });
+  });
+
+  it.each([
+    "createdByUserId",
+    "stage",
+    "inspectionId",
+    "lostReason",
+    "stageChangedAt",
+    "id",
+    "createdAt",
+    "updatedAt",
+    "userId",
+    "workspaceId",
+  ])("refuses a body carrying %s", (key) => {
+    expect(
+      parseLeadCreate({ clientId: "c", source: "WEB", summary: "Leak", [key]: "x" }),
+    ).toStrictEqual({ ok: false, fields: { [key]: "This field cannot be set here." } });
+  });
+
+  it("refuses an unknown key without repeating its name", () => {
+    expect(
+      parseLeadCreate({ clientId: "c", source: "WEB", summary: "Leak", [SECRET]: "x" }),
+    ).toStrictEqual({
+      ok: false,
+      fields: { body: "The lead has fields this form does not take." },
+    });
+  });
+
+  it("names every missing or bad field at once", () => {
+    expect(parseLeadCreate({ source: "FAX", summary: " " })).toStrictEqual({
+      ok: false,
+      fields: {
+        clientId: "Choose a client.",
+        source: "Choose where the lead came from.",
+        summary: "Enter a summary of up to 500 characters.",
+      },
+    });
+  });
+
+  it("refuses a summary over 500 characters and notes over 5000", () => {
+    expect(
+      parseLeadCreate({
+        clientId: "c",
+        source: "WEB",
+        summary: "x".repeat(501),
+        notes: "x".repeat(5001),
+      }),
+    ).toStrictEqual({
+      ok: false,
+      fields: {
+        summary: "Enter a summary of up to 500 characters.",
+        notes: "Notes can be up to 5000 characters.",
+      },
+    });
+  });
+
+  it.each([null, undefined, "text", 42, ["a"]])("refuses a body that is not an object: %j", (body) => {
+    expect(parseLeadCreate(body)).toStrictEqual({
+      ok: false,
+      fields: { body: "Send the lead as a JSON object." },
+    });
+  });
+
+  it("never echoes an input value in an error", () => {
+    const result = parseLeadCreate({ clientId: 7, source: SECRET, summary: SECRET.repeat(50), [SECRET]: SECRET });
+    expect(result.ok).toBe(false);
+    const text = JSON.stringify(result);
+    expect(text).not.toContain("0400 000 000");
+  });
+});
+
+describe("parseLeadUpdate", () => {
+  it("moves a lead to another open stage and clears any reason and job", () => {
+    expect(parseLeadUpdate({ stage: "CONTACTED" })).toStrictEqual({
+      ok: true,
+      data: { stage: "CONTACTED", lostReason: null, inspectionId: null },
+    });
+  });
+
+  it("marks a lead LOST with its reason and clears the job", () => {
+    expect(parseLeadUpdate({ stage: "LOST", lostReason: " Went with another firm " })).toStrictEqual({
+      ok: true,
+      data: { stage: "LOST", lostReason: "Went with another firm", inspectionId: null },
+    });
+  });
+
+  it("refuses LOST with no reason", () => {
+    expect(parseLeadUpdate({ stage: "LOST" })).toStrictEqual({
+      ok: false,
+      fields: { lostReason: "Say why the lead was lost, in up to 500 characters." },
+    });
+  });
+
+  it("marks a lead WON with its job and clears the reason", () => {
+    expect(parseLeadUpdate({ stage: "WON", inspectionId: " job-1 " })).toStrictEqual({
+      ok: true,
+      data: { stage: "WON", inspectionId: "job-1", lostReason: null },
+    });
+  });
+
+  it("refuses WON with no job", () => {
+    expect(parseLeadUpdate({ stage: "WON" })).toStrictEqual({
+      ok: false,
+      fields: { inspectionId: "Choose the job this lead became." },
+    });
+  });
+
+  it.each([
+    [{ lostReason: "Too dear" }, "lostReason", "Only a lead being marked LOST takes a reason."],
+    [{ stage: "QUOTED", lostReason: "Too dear" }, "lostReason", "Only a lead being marked LOST takes a reason."],
+    [{ inspectionId: "job-1" }, "inspectionId", "Only a lead being marked WON takes a job."],
+    [{ stage: "LOST", lostReason: "x", inspectionId: "job-1" }, "inspectionId", "Only a lead being marked WON takes a job."],
+  ] as const)("refuses %j", (body, field, message) => {
+    expect(parseLeadUpdate(body)).toStrictEqual({ ok: false, fields: { [field]: message } });
+  });
+
+  it.each(["MAYBE", "won", "", 3])("refuses %j as a stage", (stage) => {
+    expect(parseLeadUpdate({ stage })).toStrictEqual({
+      ok: false,
+      fields: { stage: "Choose a pipeline stage." },
+    });
+  });
+
+  it("changes the summary, source and notes without touching the stage", () => {
+    expect(parseLeadUpdate({ summary: " New summary ", source: "REFERRAL", notes: "" })).toStrictEqual({
+      ok: true,
+      data: { summary: "New summary", source: "REFERRAL", notes: null },
+    });
+  });
+
+  it("refuses an unknown key without repeating its name", () => {
+    expect(parseLeadUpdate({ summary: "Leak", other: "x" })).toStrictEqual({
+      ok: false,
+      fields: { body: "The lead has fields this form does not take." },
+    });
+  });
+
+  it.each(["clientId", "createdByUserId", "stageChangedAt", "id", "createdAt", "updatedAt"])(
+    "refuses a body carrying %s",
+    (key) => {
+      expect(parseLeadUpdate({ summary: "Leak", [key]: "x" })).toStrictEqual({
+        ok: false,
+        fields: { [key]: "This field cannot be set here." },
+      });
+    },
+  );
+
+  it("refuses an empty change", () => {
+    expect(parseLeadUpdate({})).toStrictEqual({
+      ok: false,
+      fields: { body: "Nothing to change." },
+    });
+  });
+
+  it("never echoes an input value in an error", () => {
+    const text = JSON.stringify(parseLeadUpdate({ stage: SECRET, lostReason: SECRET.repeat(30) }));
+    expect(text).not.toContain("0400 000 000");
+  });
+});
