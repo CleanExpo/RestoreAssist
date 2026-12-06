@@ -833,13 +833,19 @@ export async function handleCheckoutCompleted(
   // replayed event (already deduped above) or a reactivation of a user who
   // already claimed the bonus is a no-op. This is now the SOLE granter; the
   // browser verify/check paths no longer grant it (double-grant class removed).
-  await prisma.user.updateMany({
-    where: { id: metadataUserId, signupBonusApplied: false },
-    data: {
-      addonReports: { increment: PRICING_CONFIG.pricing.monthly.signupBonus },
-      signupBonusApplied: true,
-    },
-  });
+  // RA-8431 (round 3 ruling): only a checkout that activates the account
+  // grants it. An unpaid, non-base trialing or held-back checkout grants
+  // nothing; checkout sells only the base plan by card, so the account is
+  // activated, and the bonus granted, by a later paying checkout.
+  if (live && !keepsHeld) {
+    await prisma.user.updateMany({
+      where: { id: metadataUserId, signupBonusApplied: false },
+      data: {
+        addonReports: { increment: PRICING_CONFIG.pricing.monthly.signupBonus },
+        signupBonusApplied: true,
+      },
+    });
+  }
 
   // RA-6962 (review): on a reprocess of an already-recorded event the
   // idempotent state writes above have been re-applied; skip the

@@ -259,7 +259,9 @@ describe("a late event never overwrites what Stripe holds now (RA-8431)", () => 
       subscriptionId: "sub_x",
       subscriptionEndsAt: new Date(PERIOD_END * 1000),
       creditsRemaining: 5,
-      addonReports: PRICING_CONFIG.pricing.monthly.signupBonus,
+      // Round 3 ruling: a checkout that activates nothing grants no bonus.
+      addonReports: 0,
+      signupBonusApplied: false,
     });
     expect(mocks.activationEmail).not.toHaveBeenCalled();
     expect([...mocks.history.values()][0].eventType).toBe("TIER_CHANGED");
@@ -414,7 +416,9 @@ describe("holder and owner rules with the current reading (RA-8431)", () => {
     expect(row).toMatchObject({
       subscriptionId: "sub_new",
       subscriptionStatus: stored,
-      addonReports: PRICING_CONFIG.pricing.monthly.signupBonus,
+      // Round 3 ruling: the held plan's own checkout grants the bonus, not this one.
+      addonReports: 0,
+      signupBonusApplied: false,
     });
     expect(mocks.history.size).toBe(0);
     expect(mocks.activationEmail).not.toHaveBeenCalled();
@@ -574,5 +578,90 @@ describe("which subscription takes the account (RA-8431 round 2)", () => {
     expect(await deliver(event)).toBe(500);
     expect(row.subscriptionId).toBe("sub_other");
     expect(mocks.webhookEvents.get(event.id)?.status).toBe("FAILED");
+  });
+});
+
+describe("the signup bonus comes only with activation (RA-8431 round 3)", () => {
+  const BONUS = PRICING_CONFIG.pricing.monthly.signupBonus;
+  const OLDER = 1_700_000_000;
+  const NEWER = 1_700_100_000;
+  const basePlan = {
+    items: {
+      data: [{ current_period_end: PERIOD_END, price: { id: PRICING_CONFIG.prices.monthly } }],
+    },
+  };
+
+  it("a trialing checkout of a price that is not the base plan keeps TRIAL and gains no bonus", async () => {
+    const row = trial();
+    stripeHolds("trialing");
+    expect(await deliver(checkout())).toBe(200);
+    expect(row).toMatchObject({
+      subscriptionStatus: "TRIAL",
+      addonReports: 0,
+      signupBonusApplied: false,
+    });
+  });
+
+  it("an unpaid checkout gains no bonus", async () => {
+    const row = trial();
+    stripeHolds("unpaid");
+    expect(await deliver(checkout())).toBe(200);
+    expect(row).toMatchObject({
+      subscriptionStatus: "EXPIRED",
+      addonReports: 0,
+      signupBonusApplied: false,
+    });
+  });
+
+  it("an old checkout held back by a newer running plan gains no bonus", async () => {
+    const row = account({ subscriptionId: "sub_new", subscriptionStatus: "ACTIVE" });
+    stripeHolds("active", { created: OLDER });
+    stripeHolds("active", { id: "sub_new", created: NEWER });
+    expect(await deliver(checkout("sub_x"))).toBe(200);
+    expect(row).toMatchObject({
+      subscriptionId: "sub_new",
+      addonReports: 0,
+      signupBonusApplied: false,
+    });
+  });
+
+  it("an activating checkout gains the bonus once; a second activating checkout adds nothing", async () => {
+    const row = trial();
+    stripeHolds("active");
+    expect(await deliver(checkout())).toBe(200);
+    expect(row).toMatchObject({
+      subscriptionStatus: "ACTIVE",
+      addonReports: BONUS,
+      signupBonusApplied: true,
+    });
+    expect(await deliver(checkout())).toBe(200);
+    expect(row.addonReports).toBe(BONUS);
+  });
+
+  it("a base-plan trialing checkout activates and gains the bonus", async () => {
+    const row = trial();
+    stripeHolds("trialing", basePlan);
+    expect(await deliver(checkout())).toBe(200);
+    expect(row).toMatchObject({
+      subscriptionStatus: "ACTIVE",
+      addonReports: BONUS,
+      signupBonusApplied: true,
+    });
+  });
+
+  it("after an unpaid checkout, a later paid checkout gains the bonus once", async () => {
+    const row = trial();
+    stripeHolds("unpaid");
+    expect(await deliver(checkout())).toBe(200);
+    expect(row.addonReports).toBe(0);
+    stripeHolds("active");
+    expect(await deliver(checkout())).toBe(200);
+    expect(row).toMatchObject({
+      subscriptionStatus: "ACTIVE",
+      addonReports: BONUS,
+      signupBonusApplied: true,
+    });
+    expect(await deliver(checkout())).toBe(200);
+    expect(row.addonReports).toBe(BONUS);
   });
 });
