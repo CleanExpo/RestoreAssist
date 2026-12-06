@@ -36,13 +36,16 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
       : { ok: false, status: 404, reason: "Inspection not found" };
   },
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma: Record<string, unknown> = {
     inspection: { findFirst: (...a: unknown[]) => inspectionFindFirst(...a) },
     moistureReading: { create: (...a: unknown[]) => moistureCreate(...a) },
     auditLog: { create: (...a: unknown[]) => auditCreate(...a) },
-  },
-}));
+  };
+  // RA-8940: the reading and its audit row are written in one transaction.
+  prisma.$transaction = (fn: (tx: unknown) => unknown) => fn(prisma);
+  return { prisma };
+});
 // The sync-ledger workspace lookup (RA-7586) is covered in
 // ../../__tests__/client-mutation-ledger.test.ts; these tests pin persistence.
 vi.mock("@/lib/workspace/provider-connections", () => ({
@@ -54,6 +57,10 @@ vi.mock("@/lib/idempotency", () => ({
     _userId: string,
     handler: (body: string) => Promise<Response>,
   ) => handler(await request.text()),
+  // No Idempotency-Key in these requests, so nothing is completed in the
+  // transaction (RA-8940); the retry path is proven in moisture-retry.
+  getIdempotencyKey: () => ({ ok: true, key: null }),
+  completeIdempotentSuccessInTransaction: async () => true,
 }));
 
 import { POST } from "../route";
