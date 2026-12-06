@@ -141,6 +141,7 @@ describe("stripe webhook — an ordinary processing failure is observable (relea
     );
     vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue({
       id: "sub_1",
+      status: "active",
       items: {
         data: [
           {

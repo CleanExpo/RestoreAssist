@@ -37,7 +37,9 @@ const fake = vi.hoisted(() => {
     Object.entries(where).every(([key, value]) =>
       key === "AND"
         ? (value as Where[]).every((part) => matches(row, part))
-        : asRecord(row)[key] === value,
+        : key === "OR"
+          ? (value as Where[]).some((part) => matches(row, part))
+          : asRecord(row)[key] === value,
     );
   const pick = (row: Row, select?: Record<string, boolean>) => {
     if (!select) return { ...row };
@@ -411,19 +413,21 @@ describe("customer.subscription.deleted", () => {
 
 describe("customer.subscription.updated goes through the same conditional write", () => {
   const PERIOD_END = 2_000_000_000;
-  const updatedEvent = (subscriptionId: string, status: string) =>
-    ({
+  // RA-8431: Stripe holds the subscription as the event shows it.
+  const updatedEvent = (subscriptionId: string, status: string) => {
+    const object = {
+      id: subscriptionId,
+      status,
+      metadata: {},
+      items: { data: [{ current_period_end: PERIOD_END }] },
+    };
+    stripeMock.subscriptions.retrieve.mockResolvedValue(object);
+    return {
       id: `evt_up_${subscriptionId}`,
       type: "customer.subscription.updated",
-      data: {
-        object: {
-          id: subscriptionId,
-          status,
-          metadata: {},
-          items: { data: [{ current_period_end: PERIOD_END }] },
-        },
-      },
-    }) as never;
+      data: { object },
+    } as never;
+  };
 
   it.each([
     ["canceled", "ACTIVE", "CANCELED"],

@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   failNextRead: false,
   webhookRetries: vi.fn(async () => 0),
   retrieveSubscription: vi.fn(),
+  // RA-8431: what Stripe holds while a delivery is being handled. The retry
+  // job's own reads go to retrieveSubscription.
+  stripeNow: null as null | Record<string, unknown>,
   ledger: new Map<string, any>(),
   notifications: new Map<string, any>(),
   webhookEvents: new Map<string, any>(),
@@ -34,7 +37,11 @@ vi.mock("@/lib/prisma", () => {
   const matches = (row: any, where: any): boolean =>
     Object.entries(where).every(([k, v]: [string, any]) => {
       if (k === "AND") return (v as any[]).every((w) => matches(row, w));
+      if (k === "OR") return (v as any[]).some((w) => matches(row, w));
       if (v && typeof v === "object" && "gt" in v) return row[k] > v.gt;
+      // Prisma `not` on a nullable column: NULL never matches (SQL semantics).
+      if (v && typeof v === "object" && "not" in v)
+        return row[k] != null && row[k] !== v.not;
       return row[k] === v;
     });
   const pick = (where: any) => mocks.users.filter((u) => matches(u, where));
@@ -151,7 +158,10 @@ vi.mock("@/lib/stripe", async () => {
         retrieve: vi.fn(async () => ({ email: "owner@example.com" })),
       },
       subscriptions: {
-        retrieve: (...args: unknown[]) => mocks.retrieveSubscription(...args),
+        retrieve: (...args: unknown[]) =>
+          mocks.stripeNow
+            ? Promise.resolve(mocks.stripeNow)
+            : mocks.retrieveSubscription(...args),
       },
       events: eventsAsDelivered(constructEvent),
     },
@@ -287,16 +297,33 @@ function subscriptionEvent(
   };
 }
 
-async function deliver(event: unknown) {
+/**
+ * `stripeStatus` is what Stripe holds when the event is handled. By default it
+ * agrees with the event: a failed invoice leaves the subscription past_due.
+ */
+async function deliver(event: unknown, stripeStatus?: string) {
   vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(event as never);
-  const res = await POST(
-    new NextRequest("http://localhost/api/webhooks/stripe", {
-      method: "POST",
-      body: "{}",
-      headers: { "stripe-signature": "sig" },
-    }),
-  );
-  return { status: res.status, body: await res.json() };
+  const { type, data } = event as { type: string; data: { object: any } };
+  mocks.stripeNow =
+    type === "invoice.payment_failed"
+      ? {
+          id: "sub_1",
+          status: stripeStatus ?? "past_due",
+          metadata: data.object.parent?.subscription_details?.metadata ?? {},
+        }
+      : { ...data.object, ...(stripeStatus ? { status: stripeStatus } : {}) };
+  try {
+    const res = await POST(
+      new NextRequest("http://localhost/api/webhooks/stripe", {
+        method: "POST",
+        body: "{}",
+        headers: { "stripe-signature": "sig" },
+      }),
+    );
+    return { status: res.status, body: await res.json() };
+  } finally {
+    mocks.stripeNow = null;
+  }
 }
 
 const OK = { status: 200, body: { received: true } };
@@ -1047,5 +1074,31 @@ describe("the iOS shell guard on the Stripe webhook", () => {
     );
     expect(res.status).toBe(403);
     expect(stripe.webhooks.constructEvent).not.toHaveBeenCalled();
+  });
+});
+
+// RA-8431, owner ruling 05/12/2026: unpaid expires the account. Stripe sends the
+// last failed invoice and the subscription update to unpaid side by side, in
+// either order; the account must end EXPIRED both ways.
+describe("a renewal that ends unpaid (RA-8431)", () => {
+  it("update to unpaid, then the failed invoice: stays EXPIRED", async () => {
+    expect(await deliver(subscriptionEvent("updated", { status: "unpaid" }))).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("EXPIRED");
+    expect(await deliver(failed(), "unpaid")).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("EXPIRED");
+  });
+
+  it("the failed invoice, then the update to unpaid: ends EXPIRED", async () => {
+    expect(await deliver(failed())).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("PAST_DUE");
+    expect(await deliver(subscriptionEvent("updated", { status: "unpaid" }))).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("EXPIRED");
+  });
+
+  it("a later update to active restores it", async () => {
+    await deliver(subscriptionEvent("updated", { status: "unpaid" }));
+    await deliver(failed(), "unpaid");
+    expect(await deliver(subscriptionEvent("updated", { status: "active" }))).toEqual(OK);
+    expect(mocks.users[0].subscriptionStatus).toBe("ACTIVE");
   });
 });
