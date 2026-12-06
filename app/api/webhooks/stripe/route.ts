@@ -29,6 +29,7 @@ import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { confirmStripeEvent } from "@/lib/billing/confirm-stripe-event";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { ownerAllows } from "@/lib/billing/live-base-subscription";
+import { maySubscriptionTakeAccount } from "@/lib/billing/subscription-takes-account";
 import {
   tellHolderPaymentFailed,
   queueEndedNotice,
@@ -263,6 +264,27 @@ export async function POST(request: NextRequest) {
             });
           }
           await handleSubscriptionUpdated(event, reprocessing);
+          break;
+        }
+        // A late created for an older subscription never takes the account
+        // from a newer one it holds (the one owner decides).
+        const decision = await maySubscriptionTakeAccount(
+          reading.account,
+          reading.subscription,
+          true,
+          readHeldSubscription,
+        );
+        if (!decision.take) {
+          console.warn(
+            "[stripe-webhook] customer.subscription.created leaves the held subscription in place",
+            {
+              eventId: event.id,
+              userId: reading.account.id,
+              eventSubscriptionId: subscription.id,
+              currentSubscriptionId: reading.account.subscriptionId,
+              reason: decision.reason,
+            },
+          );
           break;
         }
         const subscriptionEndsAt =
@@ -580,6 +602,10 @@ async function readAccountThenStripe<A extends AccountBefore>(
   return { account, subscription, status };
 }
 
+/** Reads the subscription an account holds now, for the one take-the-account rule. */
+const readHeldSubscription = (subscriptionId: string) =>
+  stripe.subscriptions.retrieve(subscriptionId);
+
 /**
  * The account's status is as it was read, or already what is about to be
  * written (a sibling delivery got there with the same answer).
@@ -730,17 +756,19 @@ export async function handleCheckoutCompleted(
   const subscriptionPlan = subscription
     ? derivePlanNameFromSubscription(subscription)
     : null;
-  // RA-8707: a subscription that is not running never takes the place of
-  // another one the account holds, if that one still has a plan on the account
-  // or the new one is already over.
+  // RA-8707 / RA-8431: whether this subscription may replace the one the
+  // account holds is decided by the one owner, before anything is recorded. A
+  // retried old session never takes the account from a newer running plan.
   const keepsHeld =
     subscription !== null &&
-    !live &&
-    !holdsSubscriptionNow(account.subscriptionId, subscription.id) &&
-    (subscription.status === "canceled" ||
-      subscription.status === "incomplete_expired" ||
-      account.subscriptionStatus === SubscriptionStatus.ACTIVE ||
-      account.subscriptionStatus === SubscriptionStatus.PAST_DUE);
+    !(
+      await maySubscriptionTakeAccount(
+        account,
+        subscription,
+        live,
+        readHeldSubscription,
+      )
+    ).take;
 
   // Reactivation and first-time activation are distinct lifecycle signals
   // downstream; a checkout that activates nothing is neither.
@@ -817,7 +845,7 @@ export async function handleCheckoutCompleted(
   // idempotent state writes above have been re-applied; skip the
   // non-idempotent activation receipt so a duplicate email is not sent. A
   // checkout that activated nothing gets no activation receipt.
-  if (dedupedReplay || !live) return;
+  if (dedupedReplay || !live || keepsHeld) return;
 
   // RA-1261: best-effort branded activation receipt.
   try {

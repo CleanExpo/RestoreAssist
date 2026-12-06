@@ -18,6 +18,10 @@ const mocks = vi.hoisted(() => ({
   history: new Map<string, Row>(),
   stripeNow: new Map<string, Row>(),
   readError: null as Error | null,
+  // A read failure for one subscription id only.
+  readErrorFor: new Map<string, Error>(),
+  // Runs while one subscription id is being read from Stripe.
+  duringReadOf: new Map<string, () => void>(),
   // Runs while Stripe is being asked, so a test can change the account row.
   duringRead: null as null | (() => void),
   tellPaymentFailed: vi.fn(async () => {}),
@@ -105,6 +109,9 @@ vi.mock("@/lib/stripe", async () => {
       subscriptions: {
         retrieve: vi.fn(async (id: string) => {
           if (mocks.readError) throw mocks.readError;
+          const failure = mocks.readErrorFor.get(id);
+          if (failure) throw failure;
+          mocks.duringReadOf.get(id)?.();
           const now = structuredClone(mocks.stripeNow.get(id));
           mocks.duringRead?.();
           if (!now) throw Object.assign(new Error("No such subscription"), { code: "resource_missing" });
@@ -226,6 +233,8 @@ beforeEach(() => {
   mocks.history.clear();
   mocks.stripeNow.clear();
   mocks.readError = null;
+  mocks.readErrorFor.clear();
+  mocks.duringReadOf.clear();
   mocks.duringRead = null;
   for (const level of ["log", "warn", "error"] as const) {
     vi.spyOn(console, level).mockImplementation(() => {});
@@ -444,5 +453,126 @@ describe("holder and owner rules with the current reading (RA-8431)", () => {
     account({ subscriptionId: "sub_other" });
     expect(await deliver(failed())).toBe(200);
     expect(stripe.subscriptions.retrieve).not.toHaveBeenCalled();
+  });
+});
+
+describe("which subscription takes the account (RA-8431 round 2)", () => {
+  const OLDER = 1_700_000_000;
+  const NEWER = 1_700_100_000;
+
+  it.each([
+    ["created", () => created("active", { created: OLDER })],
+    ["checkout completed", () => checkout("sub_x")],
+  ])("%s: an older running subscription never replaces a newer running one the account holds", async (_n, make) => {
+    const row = account({ subscriptionId: "sub_new", subscriptionStatus: "ACTIVE" });
+    stripeHolds("active", { created: OLDER });
+    stripeHolds("active", { id: "sub_new", created: NEWER });
+    expect(await deliver(make())).toBe(200);
+    expect(row).toMatchObject({ subscriptionId: "sub_new", subscriptionStatus: "ACTIVE" });
+    expect(mocks.history.size).toBe(0);
+    expect(mocks.activationEmail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["created", () => created("active", { created: NEWER })],
+    ["checkout completed", () => checkout("sub_x")],
+  ])("%s: re-subscribing after a cancel takes the account", async (_n, make) => {
+    const row = account({ subscriptionId: "sub_old", subscriptionStatus: "CANCELED" });
+    stripeHolds("canceled", { id: "sub_old", created: OLDER });
+    stripeHolds("active", { created: NEWER });
+    expect(await deliver(make())).toBe(200);
+    expect(row).toMatchObject({ subscriptionId: "sub_x", subscriptionStatus: "ACTIVE" });
+  });
+
+  it.each([
+    ["created", () => created("active", { created: NEWER })],
+    ["checkout completed", () => checkout("sub_x")],
+  ])("%s: re-subscribing after the old subscription is gone from Stripe takes the account", async (_n, make) => {
+    const row = account({ subscriptionId: "sub_gone", subscriptionStatus: "EXPIRED" });
+    stripeHolds("active", { created: NEWER });
+    expect(await deliver(make())).toBe(200);
+    expect(row).toMatchObject({ subscriptionId: "sub_x", subscriptionStatus: "ACTIVE" });
+  });
+
+  it.each([
+    ["created", () => created("active", { created: NEWER })],
+    ["checkout completed", () => checkout("sub_x")],
+  ])("%s: a newer running subscription (plan change) takes the account from an older running one", async (_n, make) => {
+    const row = account({ subscriptionId: "sub_old", subscriptionStatus: "ACTIVE" });
+    stripeHolds("active", { id: "sub_old", created: OLDER });
+    stripeHolds("active", { created: NEWER });
+    expect(await deliver(make())).toBe(200);
+    expect(row).toMatchObject({ subscriptionId: "sub_x", subscriptionStatus: "ACTIVE" });
+  });
+
+  it.each([
+    ["created", () => created("active", { created: NEWER })],
+    ["checkout completed", () => checkout("sub_x")],
+  ])("%s: a failed read of the held subscription fails the delivery and writes nothing", async (_n, make) => {
+    const row = account({ subscriptionId: "sub_old", subscriptionStatus: "ACTIVE" });
+    stripeHolds("active", { id: "sub_old", created: OLDER });
+    stripeHolds("active", { created: NEWER });
+    mocks.readErrorFor.set("sub_old", new Error("stripe is down"));
+    const event = make();
+    expect(await deliver(event)).toBe(500);
+    expect(row).toMatchObject({ subscriptionId: "sub_old", subscriptionStatus: "ACTIVE" });
+    expect(mocks.history.size).toBe(0);
+    expect(mocks.webhookEvents.get(event.id)?.status).toBe("FAILED");
+
+    mocks.readErrorFor.clear();
+    expect(await deliver(event)).toBe(200);
+    expect(row).toMatchObject({ subscriptionId: "sub_x", subscriptionStatus: "ACTIVE" });
+  });
+
+  it.each([
+    ["created", () => created("active", { created: OLDER })],
+    ["checkout completed", () => checkout("sub_x")],
+  ])("%s: two running subscriptions created at the same time keep the held one", async (_n, make) => {
+    const row = account({ subscriptionId: "sub_new", subscriptionStatus: "ACTIVE" });
+    stripeHolds("active", { created: OLDER });
+    stripeHolds("active", { id: "sub_new", created: OLDER });
+    expect(await deliver(make())).toBe(200);
+    expect(row.subscriptionId).toBe("sub_new");
+  });
+
+  // Declared decision: a held subscription Stripe reads as not running (past
+  // due, unpaid) gives way to any running one, even an older one, so the
+  // account follows a plan that is being paid.
+  it.each([
+    ["created", "past_due", () => created("active", { created: OLDER })],
+    ["checkout completed", "unpaid", () => checkout("sub_x")],
+  ])("%s: a running subscription takes the account from a held one Stripe reads as %s", async (_n, heldStatus, make) => {
+    const row = account({ subscriptionId: "sub_new", subscriptionStatus: "PAST_DUE" });
+    stripeHolds("active", { created: OLDER });
+    stripeHolds(heldStatus, { id: "sub_new", created: NEWER });
+    expect(await deliver(make())).toBe(200);
+    expect(row).toMatchObject({ subscriptionId: "sub_x", subscriptionStatus: "ACTIVE" });
+  });
+
+  it.each([
+    ["created", () => created("active", { created: OLDER })],
+    ["checkout completed", () => checkout("sub_x")],
+  ])("%s: the decision follows Stripe, not the stored status (held newer and running, stored CANCELED)", async (_n, make) => {
+    const row = account({ subscriptionId: "sub_new", subscriptionStatus: "CANCELED" });
+    stripeHolds("active", { created: OLDER });
+    stripeHolds("active", { id: "sub_new", created: NEWER });
+    expect(await deliver(make())).toBe(200);
+    expect(row).toMatchObject({ subscriptionId: "sub_new", subscriptionStatus: "CANCELED" });
+  });
+
+  it.each([
+    ["created", () => created("active", { created: NEWER })],
+    ["checkout completed", () => checkout("sub_x")],
+  ])("%s: the account moving to another subscription during the held read is not overwritten", async (_n, make) => {
+    const row = account({ subscriptionId: "sub_old", subscriptionStatus: "ACTIVE" });
+    stripeHolds("active", { id: "sub_old", created: OLDER });
+    stripeHolds("active", { created: NEWER });
+    mocks.duringReadOf.set("sub_old", () => {
+      row.subscriptionId = "sub_other";
+    });
+    const event = make();
+    expect(await deliver(event)).toBe(500);
+    expect(row.subscriptionId).toBe("sub_other");
+    expect(mocks.webhookEvents.get(event.id)?.status).toBe("FAILED");
   });
 });
