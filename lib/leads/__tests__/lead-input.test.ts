@@ -114,6 +114,26 @@ describe("parseLeadCreate", () => {
   });
 });
 
+describe("a NUL character, which Postgres text cannot store", () => {
+  const NUL = JSON.parse('"A\\u0000B"') as string;
+
+  it.each([
+    ["clientId", { clientId: NUL, source: "WEB", summary: "Leak" }, "Choose a client."],
+    ["summary", { clientId: "c", source: "WEB", summary: NUL }, "Enter a summary of up to 500 characters."],
+    ["notes", { clientId: "c", source: "WEB", summary: "Leak", notes: NUL }, "Notes can be up to 5000 characters."],
+  ] as const)("is refused in %s on create", (field, body, message) => {
+    expect(parseLeadCreate(body)).toStrictEqual({ ok: false, fields: { [field]: message } });
+  });
+
+  it.each([
+    ["lostReason", { stage: "LOST", lostReason: NUL }, "Say why the lead was lost, in up to 500 characters."],
+    ["inspectionId", { stage: "WON", inspectionId: NUL }, "Choose the job this lead became."],
+    ["summary", { summary: NUL }, "Enter a summary of up to 500 characters."],
+  ] as const)("is refused in %s on update", (field, body, message) => {
+    expect(parseLeadUpdate(body)).toStrictEqual({ ok: false, fields: { [field]: message } });
+  });
+});
+
 describe("parseLeadUpdate", () => {
   it("moves a lead to another open stage and clears any reason and job", () => {
     expect(parseLeadUpdate({ stage: "CONTACTED" })).toStrictEqual({

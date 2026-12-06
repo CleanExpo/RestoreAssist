@@ -83,9 +83,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Postgres TEXT cannot hold a NUL character; letting one through turns a bad
+ * body into a database error (500) instead of a field error (400).
+ */
+function hasNul(value: string): boolean {
+  return value.includes("\u0000");
+}
+
 /** A trimmed string of 1..max characters, or undefined. */
 function text(value: unknown, max: number): string | undefined {
-  if (typeof value !== "string") return undefined;
+  if (typeof value !== "string" || hasNul(value)) return undefined;
   const trimmed = value.trim();
   return trimmed.length >= 1 && trimmed.length <= max ? trimmed : undefined;
 }
@@ -93,7 +101,7 @@ function text(value: unknown, max: number): string | undefined {
 /** Notes: absent, null or blank become null; otherwise a trimmed string up to the cap. */
 function notes(value: unknown): { ok: true; value: string | null } | { ok: false } {
   if (value === undefined || value === null) return { ok: true, value: null };
-  if (typeof value !== "string") return { ok: false };
+  if (typeof value !== "string" || hasNul(value)) return { ok: false };
   const trimmed = value.trim();
   if (trimmed.length === 0) return { ok: true, value: null };
   return trimmed.length <= NOTES_MAX ? { ok: true, value: trimmed } : { ok: false };
