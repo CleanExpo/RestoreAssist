@@ -494,6 +494,58 @@ describe.skipIf(!HAS_DB)(
         await expect(footprint(p.job)).resolves.toEqual(before);
       });
 
+      it("a first scope save is refused once the client has approved the scope of work", async () => {
+        const job = await seedJob("technician", "scope-approved-first-save");
+        const asked = await ok(
+          requestApproval("technician", job, { approvalType: "SCOPE_OF_WORK" }),
+          201,
+        );
+        await ok(
+          respond("technician", job, asked.json.approval.id, "APPROVED"),
+        );
+        const before = await footprint(job);
+
+        const res = await saveScope("manager", scopeBody(job));
+
+        expect(res.status, JSON.stringify(res.json)).toBe(409);
+        await expect(footprint(job)).resolves.toEqual(before);
+        expect(before.scopes).toEqual([]);
+      });
+
+      it("a first scope save is refused once an estimate with no scope is approved", async () => {
+        const job = await seedJob("technician", "estimate-approved-first-save");
+        const saved = await ok(saveEstimate("owner", estimateBody(job)));
+        await prisma.estimate.update({
+          where: { id: saved.json.id },
+          data: { status: "APPROVED" },
+        });
+        const before = await footprint(job);
+
+        const res = await saveScope("manager", scopeBody(job));
+
+        expect(res.status, JSON.stringify(res.json)).toBe(409);
+        await expect(footprint(job)).resolves.toEqual(before);
+      });
+
+      it.each(["APPROVED", "LOCKED"] as const)(
+        "the client is not asked about a %s estimate that has no cost approval row",
+        async (status) => {
+          const job = await seedJob("technician", `no-row-${status}`);
+          const saved = await ok(saveEstimate("owner", estimateBody(job)));
+          await prisma.estimate.update({
+            where: { id: saved.json.id },
+            data: { status },
+          });
+          const before = await footprint(job);
+
+          const res = await requestApproval("manager", job);
+
+          expect(res.status, JSON.stringify(res.json)).toBe(409);
+          await expect(footprint(job)).resolves.toEqual(before);
+          expect(before.approvals).toEqual([]);
+        },
+      );
+
       it("the client's own answer keeps the amount that was asked", async () => {
         const p = await priced("portal");
         const asked = await ok(requestApproval("owner", p.job), 201);

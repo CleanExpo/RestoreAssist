@@ -14,6 +14,7 @@ import {
 import { assertMoneyViewer, moneySafe } from "@/lib/auth/redact-money";
 import { recordMutationAudit } from "@/lib/audit-log";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
+import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
 
 export async function GET(
   request: NextRequest,
@@ -241,7 +242,7 @@ async function askForCostApproval(
     const estimate = await tx.estimate.findFirst({
       where: { reportId, userId: priceable.reportOwnerId },
       orderBy: { createdAt: "desc" },
-      select: { status: true, totalIncGST: true },
+      select: { totalIncGST: true },
     });
     const current = await tx.reportApproval.findUnique({
       where: {
@@ -255,10 +256,8 @@ async function askForCostApproval(
         clientComments: true,
       },
     });
-    if (
-      current &&
-      (estimate?.status === "APPROVED" || estimate?.status === "LOCKED")
-    ) {
+    // Read from the report, so it holds with or without a cost approval row.
+    if ((await readPricingFreeze(tx, reportId)).estimateFrozen) {
       return refuse(
         "CONFLICT",
         "The estimate is already approved. Use the variation workflow for changes",

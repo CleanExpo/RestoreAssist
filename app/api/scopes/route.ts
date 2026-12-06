@@ -19,6 +19,7 @@ import {
 } from "@/lib/auth/assert-tenancy";
 import { recordMutationAudit } from "@/lib/audit-log";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
+import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -159,9 +160,23 @@ export async function POST(request: NextRequest) {
           } as const;
         }
 
+        // Frozen is read from the report, so it holds for a first save as
+        // well as for an edit.
+        const freeze = await readPricingFreeze(tx, reportId);
+        if (freeze.scopeApproved || freeze.estimateFrozen) {
+          return {
+            refused: {
+              code: "CONFLICT",
+              message:
+                "Approved scope content is immutable. Use the scope variation workflow for changes.",
+              status: 409,
+            },
+          } as const;
+        }
+
         const existingScope = await tx.scope.findFirst({
           where: { reportId },
-          select: { id: true, estimate: { select: { status: true } } },
+          select: { id: true },
         });
         if (!existingScope) {
           return {
@@ -173,30 +188,6 @@ export async function POST(request: NextRequest) {
                 userId: reportOwnerId,
               },
             }),
-          } as const;
-        }
-
-        const scopeApproval = await tx.reportApproval.findFirst({
-          where: {
-            reportId,
-            approvalType: "SCOPE_OF_WORK",
-            status: "APPROVED",
-            respondedAt: { not: null },
-          },
-          select: { id: true },
-        });
-        if (
-          scopeApproval ||
-          existingScope.estimate?.status === "APPROVED" ||
-          existingScope.estimate?.status === "LOCKED"
-        ) {
-          return {
-            refused: {
-              code: "CONFLICT",
-              message:
-                "Approved scope content is immutable. Use the scope variation workflow for changes.",
-              status: 409,
-            },
           } as const;
         }
 

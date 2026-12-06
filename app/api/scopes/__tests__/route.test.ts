@@ -28,6 +28,10 @@ vi.mock("@/lib/idempotency", () => ({
 }));
 
 vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
+// RA-8809: what freezes a job's pricing is read by one shared function whose
+// queries are proven against a real database (technician-job-pricing-refusals).
+const readPricingFreeze = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/estimate/pricing-freeze", () => ({ readPricingFreeze }));
 vi.mock("@/lib/prisma", () => {
   const prisma = {
     // RA-8809: the real access rule runs; with no user row the caller reaches
@@ -52,6 +56,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: ATTACKER } });
   applyRateLimit.mockResolvedValue(null);
+  readPricingFreeze.mockResolvedValue({
+    scopeApproved: false,
+    estimateFrozen: false,
+  });
 });
 
 function postScope(body: Record<string, unknown>) {
@@ -119,11 +127,11 @@ describe("POST /api/scopes — report ownership", () => {
     });
     (prisma.scope.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: "scope_1",
-      estimate: { status: "CLIENT_REVIEW" },
     });
-    (
-      prisma.reportApproval.findFirst as ReturnType<typeof vi.fn>
-    ).mockResolvedValue({ id: "approval_1" });
+    readPricingFreeze.mockResolvedValue({
+      scopeApproved: true,
+      estimateFrozen: false,
+    });
 
     const res = await POST(
       postScope({ reportId: VICTIM_REPORT, scopeType: "water" }),
@@ -131,39 +139,49 @@ describe("POST /api/scopes — report ownership", () => {
 
     expect(res.status).toBe(409);
     expect(prisma.scope.update).not.toHaveBeenCalled();
-    expect(prisma.reportApproval.findFirst).toHaveBeenCalledWith({
-      where: {
-        reportId: VICTIM_REPORT,
-        approvalType: "SCOPE_OF_WORK",
-        status: "APPROVED",
-        respondedAt: { not: null },
-      },
-      select: { id: true },
-    });
+    expect(prisma.scope.create).not.toHaveBeenCalled();
+    expect(readPricingFreeze).toHaveBeenCalledWith(prisma, VICTIM_REPORT);
   });
 
-  it.each(["APPROVED", "LOCKED"])(
-    "rejects changing scope content linked to a %s estimate",
-    async (status) => {
-      (prisma.report.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
-        id: VICTIM_REPORT,
-      });
-      (prisma.scope.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
-        id: "scope_1",
-        estimate: { status },
-      });
-      (
-        prisma.reportApproval.findFirst as ReturnType<typeof vi.fn>
-      ).mockResolvedValue(null);
+  it("rejects a first scope save when the scope was already approved", async () => {
+    (prisma.report.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: VICTIM_REPORT,
+    });
+    (prisma.scope.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
+      null,
+    );
+    readPricingFreeze.mockResolvedValue({
+      scopeApproved: true,
+      estimateFrozen: false,
+    });
 
-      const res = await POST(
-        postScope({ reportId: VICTIM_REPORT, scopeType: "water" }),
-      );
+    const res = await POST(
+      postScope({ reportId: VICTIM_REPORT, scopeType: "water" }),
+    );
 
-      expect(res.status).toBe(409);
-      expect(prisma.scope.update).not.toHaveBeenCalled();
-    },
-  );
+    expect(res.status).toBe(409);
+    expect(prisma.scope.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects changing scope content once the estimate is approved or locked", async () => {
+    (prisma.report.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: VICTIM_REPORT,
+    });
+    (prisma.scope.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "scope_1",
+    });
+    readPricingFreeze.mockResolvedValue({
+      scopeApproved: false,
+      estimateFrozen: true,
+    });
+
+    const res = await POST(
+      postScope({ reportId: VICTIM_REPORT, scopeType: "water" }),
+    );
+
+    expect(res.status).toBe(409);
+    expect(prisma.scope.update).not.toHaveBeenCalled();
+  });
 });
 
 describe("GET /api/scopes?reportId — report ownership", () => {

@@ -14,6 +14,7 @@ import {
 } from "@/lib/auth/assert-tenancy";
 import { recordMutationAudit } from "@/lib/audit-log";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
+import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
 
 const MAX_ESTIMATE_LINE_ITEMS = 500;
 
@@ -209,10 +210,7 @@ export async function POST(request: NextRequest) {
             select: { id: true, status: true, version: true },
           });
 
-          if (
-            existingEstimate?.status === "APPROVED" ||
-            existingEstimate?.status === "LOCKED"
-          ) {
+          if ((await readPricingFreeze(tx, reportId)).estimateFrozen) {
             return {
               refused: {
                 code: "CONFLICT",

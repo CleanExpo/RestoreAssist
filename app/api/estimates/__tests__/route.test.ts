@@ -45,6 +45,10 @@ vi.mock("@/lib/idempotency", () => ({
   withIdempotency: (...args: unknown[]) => withIdempotency(...args),
 }));
 vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
+// RA-8809: what freezes a job's pricing is read by one shared function whose
+// queries are proven against a real database (technician-job-pricing-refusals).
+const readPricingFreeze = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/estimate/pricing-freeze", () => ({ readPricingFreeze }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     // RA-8809: the real access rule runs; with no user row the caller reaches
@@ -91,6 +95,11 @@ beforeEach(() => {
   estimateUpdate.mockReset();
   estimateLineItemFindMany.mockReset();
   prismaTransaction.mockReset();
+  readPricingFreeze.mockReset();
+  readPricingFreeze.mockResolvedValue({
+    scopeApproved: false,
+    estimateFrozen: false,
+  });
   prismaTransaction.mockImplementation(
     async (fn: (tx: unknown) => Promise<unknown>) =>
       fn((await import("@/lib/prisma")).prisma),
@@ -226,6 +235,10 @@ describe("POST /api/estimates", () => {
   it.each(["APPROVED", "LOCKED"])(
     "rejects content changes to a %s estimate",
     async (status) => {
+      readPricingFreeze.mockResolvedValue({
+        scopeApproved: false,
+        estimateFrozen: true,
+      });
       estimateFindFirst.mockResolvedValueOnce({
         id: "estimate-existing",
         reportId: "report-own",
