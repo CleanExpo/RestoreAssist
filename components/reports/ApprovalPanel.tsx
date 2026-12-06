@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import toast from "react-hot-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -106,6 +107,13 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
     fetchApprovals();
   }, [fetchApprovals]);
 
+  /** The server says why it refused; the user needs to read it. */
+  const showRefusal = async (res: Response, fallback: string) => {
+    const data = await res.json().catch(() => null);
+    const message = data?.error?.message ?? data?.error;
+    toast.error(typeof message === "string" ? message : fallback);
+  };
+
   const handleCreate = async () => {
     if (!newType) return;
     setSubmitting(true);
@@ -123,6 +131,8 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
         setNewType("");
         setNewAmount("");
         await fetchApprovals();
+      } else {
+        await showRefusal(res, "Could not request the approval");
       }
     } catch (err) {
       console.error("Failed to create approval:", err);
@@ -147,6 +157,8 @@ export default function ApprovalPanel({ reportId }: ApprovalPanelProps) {
       );
       if (res.ok) {
         await fetchApprovals();
+      } else {
+        await showRefusal(res, "Could not record the answer");
       }
     } catch (err) {
       console.error("Failed to respond to approval:", err);

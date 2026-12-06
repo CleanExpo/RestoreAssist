@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
+import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
 // POST /api/portal/reports/[id]/approvals - Create or update approval (bearer JWT)
 export async function POST(
@@ -70,39 +71,41 @@ export async function POST(
         });
       }
 
-      // Check if there's already a pending approval for this type
-      const existingApproval = await prisma.reportApproval.findFirst({
-        where: {
-          reportId,
-          approvalType,
-          status: "PENDING",
-        },
+      const answer = {
+        status,
+        respondedAt: new Date(),
+        clientComments: clientComments || null,
+      };
+
+      // RA-8809: under the report's lock, like every other write that decides
+      // what the job costs.
+      const approval = await prisma.$transaction(async (tx) => {
+        await lockReportForPricing(tx, reportId);
+        // Check if there's already a pending approval for this type
+        const pending = await tx.reportApproval.findFirst({
+          where: { reportId, approvalType, status: "PENDING" },
+          select: { id: true, amount: true },
+        });
+        if (!pending) {
+          return tx.reportApproval.create({
+            data: { reportId, approvalType, ...answer, amount: amount || null },
+          });
+        }
+        // The client answers the figure they were asked about; their reply
+        // cannot change it.
+        const answered = await tx.reportApproval.updateMany({
+          where: { id: pending.id, status: "PENDING" },
+          data: { ...answer, amount: pending.amount ?? (amount || null) },
+        });
+        if (answered.count === 0) return null;
+        return tx.reportApproval.findUnique({ where: { id: pending.id } });
       });
 
-      let approval;
-
-      if (existingApproval) {
-        // Update existing approval
-        approval = await prisma.reportApproval.update({
-          where: { id: existingApproval.id },
-          data: {
-            status,
-            respondedAt: new Date(),
-            clientComments: clientComments || null,
-            amount: amount || null,
-          },
-        });
-      } else {
-        // Create new approval
-        approval = await prisma.reportApproval.create({
-          data: {
-            reportId,
-            approvalType,
-            status,
-            respondedAt: new Date(),
-            clientComments: clientComments || null,
-            amount: amount || null,
-          },
+      if (!approval) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message: "This approval has already been answered",
+          status: 409,
         });
       }
 
