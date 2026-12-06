@@ -12,6 +12,13 @@ import {
   serializeSiteVariables,
 } from "@/lib/scope-json-helpers";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  invoiceableJobStillHeld,
+  resolvePriceableReport,
+  resolveOwnReach,
+} from "@/lib/auth/assert-tenancy";
+import { recordMutationAudit } from "@/lib/audit-log";
+import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -41,6 +48,39 @@ export async function POST(request: NextRequest) {
   });
   if (rateLimited) return rateLimited;
 
+  // RA-8809: whose report this is, asked BEFORE the idempotency layer, which
+  // would otherwise replay a stored answer to a caller who has since lost reach.
+  const peek = await request
+    .clone()
+    .json()
+    .catch(() => null);
+  if (peek === null) {
+    return apiError(request, {
+      code: "VALIDATION",
+      message: "Invalid JSON body",
+      status: 400,
+    });
+  }
+  if (typeof peek.reportId !== "string" || !peek.reportId || !peek.scopeType) {
+    return apiError(request, {
+      code: "VALIDATION",
+      message: "Missing required fields: reportId, scopeType",
+      status: 400,
+    });
+  }
+  const reportId: string = peek.reportId;
+  // RA-6800: the caller must be able to price the target report before any
+  // scope is created or overwritten. 404 (not 403) so ids cannot be probed.
+  const priceable = await resolvePriceableReport(session, reportId);
+  if (!priceable.ok) {
+    return apiError(request, {
+      code: "NOT_FOUND",
+      message: priceable.reason,
+      status: priceable.status,
+    });
+  }
+  const { reportOwnerId } = priceable.data;
+
   // RA-1266: scope creation is a record-of-truth document — duplicates
   // undermine the scope/cost audit trail.
   return withIdempotency(request, userId, async (rawBody) => {
@@ -60,7 +100,6 @@ export async function POST(request: NextRequest) {
         });
       }
       const {
-        reportId,
         scopeType,
         siteVariables,
         labourParameters,
@@ -72,15 +111,6 @@ export async function POST(request: NextRequest) {
         assumptions,
       } = body;
 
-      // Validate required fields
-      if (!reportId || !scopeType) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: "Missing required fields: reportId, scopeType",
-          status: 400,
-        });
-      }
-
       // Verify prisma.scope exists
       if (!prisma || typeof prisma.scope === "undefined") {
         return apiError(request, {
@@ -91,57 +121,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // RA-6800: authorization — the caller must own the target report before
-      // any scope is created or overwritten. Without this, any authenticated
-      // user could upsert a scope onto another tenant's report (IDOR). 404
-      // (not 403) so report IDs cannot be enumerated across tenants.
-      const ownedReport = await prisma.report.findFirst({
-        where: { id: reportId, userId },
-        select: { id: true },
-      });
-      if (!ownedReport) {
-        return apiError(request, {
-          code: "NOT_FOUND",
-          message: "Report not found",
-          status: 404,
-        });
-      }
-
-      // Check if scope already exists - using findFirst for better compatibility
-      const existingScope = await prisma.scope.findFirst({
-        where: { reportId },
-        select: {
-          id: true,
-          estimate: { select: { status: true } },
-        },
-      });
-
-      if (existingScope) {
-        const scopeApproval = await prisma.reportApproval.findFirst({
-          where: {
-            reportId,
-            approvalType: "SCOPE_OF_WORK",
-            status: "APPROVED",
-            respondedAt: { not: null },
-          },
-          select: { id: true },
-        });
-
-        if (
-          scopeApproval ||
-          existingScope.estimate?.status === "APPROVED" ||
-          existingScope.estimate?.status === "LOCKED"
-        ) {
-          return apiError(request, {
-            code: "CONFLICT",
-            message:
-              "Approved scope content is immutable. Use the scope variation workflow for changes.",
-            status: 409,
-          });
-        }
-      }
-
-      const scopeData = {
+      const scopeFields = {
         reportId,
         scopeType,
         // RA-1366 — emit _v:1 on every write so readers know the shape.
@@ -162,24 +142,88 @@ export async function POST(request: NextRequest) {
         totalDuration: summary?.totalDuration || 0,
         complianceNotes: complianceNotes || null,
         assumptions: assumptions || null,
-        createdBy: userId,
         updatedBy: userId,
-        userId: userId,
       };
 
-      let scope;
-      if (existingScope) {
-        // Update existing scope
-        scope = await prisma.scope.update({
-          where: { id: existingScope.id, report: { userId } },
-          data: scopeData,
+      // RA-8809: one save at a time per report, and nothing is decided from a
+      // row read before the lock.
+      const outcome = await prisma.$transaction(async (tx) => {
+        await lockReportForPricing(tx, reportId);
+        if (!(await invoiceableJobStillHeld(tx, priceable.data))) {
+          return {
+            refused: {
+              code: "NOT_FOUND",
+              message: "Report not found",
+              status: 404,
+            },
+          } as const;
+        }
+
+        const existingScope = await tx.scope.findFirst({
+          where: { reportId },
+          select: { id: true, estimate: { select: { status: true } } },
         });
-      } else {
-        // Create new scope
-        scope = await prisma.scope.create({
-          data: scopeData,
+        if (!existingScope) {
+          return {
+            created: true,
+            saved: await tx.scope.create({
+              data: {
+                ...scopeFields,
+                createdBy: userId,
+                userId: reportOwnerId,
+              },
+            }),
+          } as const;
+        }
+
+        const scopeApproval = await tx.reportApproval.findFirst({
+          where: {
+            reportId,
+            approvalType: "SCOPE_OF_WORK",
+            status: "APPROVED",
+            respondedAt: { not: null },
+          },
+          select: { id: true },
         });
+        if (
+          scopeApproval ||
+          existingScope.estimate?.status === "APPROVED" ||
+          existingScope.estimate?.status === "LOCKED"
+        ) {
+          return {
+            refused: {
+              code: "CONFLICT",
+              message:
+                "Approved scope content is immutable. Use the scope variation workflow for changes.",
+              status: 409,
+            },
+          } as const;
+        }
+
+        // Who the scope belongs to and who first made it do not change.
+        return {
+          created: false,
+          saved: await tx.scope.update({
+            where: { id: existingScope.id, report: { userId: reportOwnerId } },
+            data: scopeFields,
+          }),
+        } as const;
+      });
+
+      if (outcome.refused) {
+        return apiError(request, outcome.refused);
       }
+      const scope = outcome.saved;
+
+      await recordMutationAudit({
+        resource: "scope",
+        resourceId: scope.id,
+        verb: outcome.created ? "CREATE" : "UPDATE",
+        action: "scope.save",
+        actorUserId: userId,
+        metadata: { reportId, reportOwnerId },
+        request,
+      });
 
       return NextResponse.json({
         id: scope.id,
@@ -282,12 +326,19 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      // Get scope for specific report. RA-6800: scope the lookup to reports the
-      // caller owns so a scope cannot be read across tenants by report ID. A
-      // non-owned (or non-existent) report yields null -> 404, which also avoids
-      // leaking whether the report exists.
+      // Get scope for specific report. RA-6800 / RA-8809: only for a caller
+      // who may price that report. Otherwise 404, which also avoids leaking
+      // whether the report exists.
+      const priceable = await resolvePriceableReport(session, reportId);
+      if (!priceable.ok) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Scope not found",
+          status: priceable.status,
+        });
+      }
       const scope = await prisma.scope.findFirst({
-        where: { reportId, report: { userId: session.user.id } },
+        where: { reportId, report: { userId: priceable.data.reportOwnerId } },
       });
 
       if (!scope) {
@@ -324,10 +375,20 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Get all scopes for user
+    // Get all scopes for user, less any on reports no longer theirs to see the
+    // money of (a business they have left).
+    // RA-8809: the caller's own records, less any a business they left holds.
+    const reach = await resolveOwnReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: "UNAUTHORIZED",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
     // RA-1376: bounded list query (CLAUDE.md rule 4).
     const scopes = await prisma.scope.findMany({
-      where: { userId: session.user.id },
+      where: { userId: session.user.id, report: reach.data },
       include: {
         report: {
           select: {

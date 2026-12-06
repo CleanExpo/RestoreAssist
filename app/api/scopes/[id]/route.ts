@@ -4,6 +4,10 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  resolvePriceableReport,
+  type SessionLike,
+} from "@/lib/auth/assert-tenancy";
 
 /**
  * GET / PATCH / DELETE /api/scopes/[id]
@@ -14,8 +18,8 @@ import { assertMoneyViewer } from "@/lib/auth/redact-money";
  * rewrote unrelated fields. These three verbs let the scope editor
  * persist partial changes without touching the report.
  *
- * Ownership model: Scope has no direct userId — we enforce ownership
- * via the parent Report's userId.
+ * Ownership model: ownership is enforced through the parent Report's
+ * userId, less reports of a business the caller has since left.
  */
 
 type LoadResult =
@@ -25,14 +29,16 @@ type LoadResult =
 
 async function loadScopeForUser(
   id: string,
-  userId: string,
+  session: SessionLike & { user: { id: string } },
 ): Promise<LoadResult> {
   const scope = await prisma.scope.findUnique({
     where: { id },
     include: { report: { select: { userId: true, id: true } } },
   });
   if (!scope) return { kind: "not_found" };
-  if (scope.report.userId !== userId) return { kind: "forbidden" };
+  if (scope.report.userId !== session.user.id) return { kind: "forbidden" };
+  const priceable = await resolvePriceableReport(session, scope.report.id);
+  if (!priceable.ok) return { kind: "forbidden" };
   return { kind: "ok", scope };
 }
 
@@ -60,7 +66,9 @@ export async function GET(
     }
     const { id } = await params;
 
-    const result = await loadScopeForUser(id, session.user.id);
+    const result = await loadScopeForUser(id, {
+      user: { id: session.user.id },
+    });
     if (result.kind !== "ok") {
       return apiError(_request, {
         code: "NOT_FOUND",
@@ -99,7 +107,9 @@ export async function PATCH(
     }
     const { id } = await params;
 
-    const result = await loadScopeForUser(id, session.user.id);
+    const result = await loadScopeForUser(id, {
+      user: { id: session.user.id },
+    });
     if (result.kind !== "ok") {
       return apiError(request, {
         code: "NOT_FOUND",
@@ -175,7 +185,9 @@ export async function DELETE(
     }
     const { id } = await params;
 
-    const result = await loadScopeForUser(id, session.user.id);
+    const result = await loadScopeForUser(id, {
+      user: { id: session.user.id },
+    });
     if (result.kind !== "ok") {
       return apiError(_request, {
         code: "NOT_FOUND",

@@ -44,8 +44,13 @@ vi.mock("@/lib/rate-limiter", () => ({
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: (...args: unknown[]) => withIdempotency(...args),
 }));
+vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // RA-8809: the real access rule runs; with no user row the caller reaches
+    // their own records only.
+    user: { findUnique: async () => null, findMany: async () => [] },
+    $queryRaw: async () => [],
     report: {
       findFirst: (...args: unknown[]) => reportFindFirst(...args),
     },
@@ -86,6 +91,10 @@ beforeEach(() => {
   estimateUpdate.mockReset();
   estimateLineItemFindMany.mockReset();
   prismaTransaction.mockReset();
+  prismaTransaction.mockImplementation(
+    async (fn: (tx: unknown) => Promise<unknown>) =>
+      fn((await import("@/lib/prisma")).prisma),
+  );
 
   getServerSession.mockResolvedValue({ user: { id: "user-1" } });
   applyRateLimit.mockResolvedValue(null);
@@ -138,7 +147,6 @@ describe("POST /api/estimates", () => {
     // Nothing on any existing (foreign) estimate was touched — the route
     // took the create-new-estimate branch, never calling estimate.update.
     expect(estimateUpdate).not.toHaveBeenCalled();
-    expect(prismaTransaction).not.toHaveBeenCalled();
     expect(estimateCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -151,7 +159,11 @@ describe("POST /api/estimates", () => {
   });
 
   it("404s before ever touching the estimate table when the report isn't the caller's", async () => {
-    reportFindFirst.mockResolvedValueOnce(null);
+    // Another account's report: not the caller's, and outside their reach.
+    reportFindFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ userId: "user-2" })
+      .mockResolvedValueOnce(null);
 
     const res = await POST(
       makeRequest({ reportId: "report-foreign", scopeId: "scope-foreign" }),
@@ -174,7 +186,7 @@ describe("POST /api/estimates", () => {
     expect(res.status).toBe(404);
     expect(scopeFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "scope-foreign", report: { userId: "user-1" } },
+        where: { id: "scope-foreign", reportId: "report-own" },
       }),
     );
     // No cross-tenant reference is created, no @unique-scopeId squat, and
@@ -197,7 +209,6 @@ describe("POST /api/estimates", () => {
     expect(res.status).toBe(404);
     expect(estimateFindFirst).not.toHaveBeenCalled();
     expect(estimateUpdate).not.toHaveBeenCalled();
-    expect(prismaTransaction).not.toHaveBeenCalled();
   });
 
   it("rejects direct self-approval through the content save endpoint", async () => {
@@ -209,7 +220,7 @@ describe("POST /api/estimates", () => {
 
     expect(res.status).toBe(409);
     expect(estimateCreate).not.toHaveBeenCalled();
-    expect(prismaTransaction).not.toHaveBeenCalled();
+    expect(estimateUpdate).not.toHaveBeenCalled();
   });
 
   it.each(["APPROVED", "LOCKED"])(
@@ -235,7 +246,7 @@ describe("POST /api/estimates", () => {
       expect(res.status).toBe(409);
       expect(estimateLineItemFindMany).not.toHaveBeenCalled();
       expect(estimateUpdate).not.toHaveBeenCalled();
-      expect(prismaTransaction).not.toHaveBeenCalled();
+      expect(estimateCreate).not.toHaveBeenCalled();
     },
   );
 
@@ -256,6 +267,6 @@ describe("POST /api/estimates", () => {
 
     expect(res.status).toBe(409);
     expect(estimateUpdate).not.toHaveBeenCalled();
-    expect(prismaTransaction).not.toHaveBeenCalled();
+    expect(estimateCreate).not.toHaveBeenCalled();
   });
 });

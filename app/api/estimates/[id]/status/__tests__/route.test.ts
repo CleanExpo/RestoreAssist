@@ -22,16 +22,24 @@ vi.mock("@/lib/prisma", () => {
     findUnique: (...args: unknown[]) => estimateFindUnique(...args),
     updateMany: (...args: unknown[]) => estimateUpdateMany(...args),
   };
-  return {
-    prisma: {
-      estimate,
-      reportApproval: {
-        findFirst: (...args: unknown[]) => reportApprovalFindFirst(...args),
-      },
-      // Non-gated transitions run in one transaction with the same delegates.
-      $transaction: (cb: (tx: unknown) => unknown) => cb({ estimate }),
+  const prisma = {
+    estimate,
+    reportApproval: {
+      findFirst: (...args: unknown[]) => reportApprovalFindFirst(...args),
     },
+    // RA-8809: the real access rule runs; the report is the caller's own.
+    user: { findUnique: async () => null },
+    report: {
+      findFirst: async () => ({
+        userId: "user_1",
+        createdAt: new Date("2026-08-01T00:00:00.000Z"),
+      }),
+    },
+    $queryRaw: async () => [],
+    // Every transition runs in one transaction with the same delegates.
+    $transaction: (cb: (tx: unknown) => unknown) => cb(prisma),
   };
+  return { prisma };
 });
 vi.mock("@/lib/estimate/approval-snapshot", () => ({
   freezeEstimateApprovalSnapshot: (...args: unknown[]) =>
@@ -65,6 +73,7 @@ function estimate(status: string) {
     userId: "user_1",
     reportId: "report_1",
     status,
+    version: 2,
     subtotalExGST: 1000,
     totalIncGST: 1100,
     estimatedDuration: 3,
@@ -113,6 +122,7 @@ describe("PATCH /api/estimates/[id]/status", () => {
         id: "estimate_1",
         userId: "user_1",
         status: "DRAFT",
+        version: 2,
       },
       data: { status: "INTERNAL_REVIEW", updatedBy: "user_1" },
     });
@@ -141,7 +151,6 @@ describe("PATCH /api/estimates/[id]/status", () => {
   it("approves only when client approval exists for the current amount", async () => {
     estimateFindUnique
       .mockResolvedValueOnce(estimate("CLIENT_REVIEW"))
-      .mockResolvedValueOnce({ version: 2 })
       .mockResolvedValueOnce(estimate("APPROVED"));
     reportApprovalFindFirst.mockResolvedValueOnce({
       id: "approval_1",
@@ -155,7 +164,12 @@ describe("PATCH /api/estimates/[id]/status", () => {
     // Approval freezes the approved lines at the version being approved.
     expect(freezeEstimateApprovalSnapshot).toHaveBeenCalledWith(
       expect.anything(),
-      { estimateId: "estimate_1", userId: "user_1", version: 2 },
+      {
+        estimateId: "estimate_1",
+        userId: "user_1",
+        version: 2,
+        pricingUserId: "user_1",
+      },
     );
     expect(reportApprovalFindFirst).toHaveBeenCalledWith({
       where: {
@@ -171,6 +185,7 @@ describe("PATCH /api/estimates/[id]/status", () => {
         id: "estimate_1",
         userId: "user_1",
         status: "CLIENT_REVIEW",
+        version: 2,
       },
       data: {
         status: "APPROVED",

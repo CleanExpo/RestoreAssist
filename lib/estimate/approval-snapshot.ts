@@ -13,6 +13,8 @@ export async function freezeEstimateApprovalSnapshot(
     estimateId: string;
     userId: string;
     version: number;
+    /** Whose pricing the figures came from, when not the approving account's. */
+    pricingUserId?: string;
   },
 ): Promise<void> {
   const estimate = await tx.estimate.findUnique({
@@ -34,7 +36,7 @@ export async function freezeEstimateApprovalSnapshot(
   });
   if (!estimate) return;
 
-  const pricing = await resolveEffectivePricing(tx, args.userId);
+  const pricing = await resolveEffectivePricing(tx, args.pricingUserId ?? args.userId);
 
   const snapshot = {
     frozenAt: new Date().toISOString(),

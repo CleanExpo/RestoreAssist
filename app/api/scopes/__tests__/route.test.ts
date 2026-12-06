@@ -27,13 +27,20 @@ vi.mock("@/lib/idempotency", () => ({
   ) => handler(await request.text()),
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    // RA-8809: the real access rule runs; with no user row the caller reaches
+    // their own records only.
+    user: { findUnique: async () => null },
     report: { findFirst: vi.fn() },
     reportApproval: { findFirst: vi.fn() },
     scope: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
-  },
-}));
+    $queryRaw: async () => [],
+    $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),
+  };
+  return { prisma };
+});
 
 import { prisma } from "@/lib/prisma";
 import { POST, GET } from "../route";

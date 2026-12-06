@@ -13,7 +13,8 @@
  * outcomes for declined / timed-out / retracted quotes (previously
  * stranded in CLIENT_REVIEW or force-LOCKED).
  *
- * Auth: getServerSession required. Estimate ownership enforced.
+ * Auth: getServerSession required, and the caller must be able to price the
+ * estimate's report (RA-8809).
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -34,6 +35,11 @@ import {
 } from "@/lib/estimate-status";
 import { freezeEstimateApprovalSnapshot } from "@/lib/estimate/approval-snapshot";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  invoiceableJobStillHeld,
+  resolvePriceableReport,
+} from "@/lib/auth/assert-tenancy";
+import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 
 export async function PATCH(
   request: NextRequest,
@@ -79,6 +85,7 @@ export async function PATCH(
         userId: true,
         reportId: true,
         status: true,
+        version: true,
         subtotalExGST: true,
         totalIncGST: true,
         estimatedDuration: true,
@@ -110,13 +117,16 @@ export async function PATCH(
       });
     }
 
-    if (estimate.userId !== session.user.id) {
+    // RA-8809: the report's owner, or the owner or a manager of their business.
+    const priceable = await resolvePriceableReport(session, estimate.reportId);
+    if (!priceable.ok || estimate.userId !== priceable.data.reportOwnerId) {
       return apiError(request, {
-        code: "FORBIDDEN",
-        message: "Forbidden",
-        status: 403,
+        code: "NOT_FOUND",
+        message: "Estimate not found",
+        status: 404,
       });
     }
+    const actorId = session.user.id;
 
     const currentStatus = estimate.status as EstimateStatus;
     if (!LEGAL_TRANSITIONS[currentStatus]?.includes(body.status)) {
@@ -127,46 +137,10 @@ export async function PATCH(
       });
     }
 
-    let approvalEvidence: {
-      id: string;
-      respondedAt: Date | null;
-      amount: number | null;
-    } | null = null;
-    if (body.status === "APPROVED") {
-      approvalEvidence = await prisma.reportApproval.findFirst({
-        where: {
-          reportId: estimate.reportId,
-          approvalType: "COST_ESTIMATE",
-          status: "APPROVED",
-          respondedAt: { not: null },
-        },
-        select: { id: true, respondedAt: true, amount: true },
-      });
-
-      if (!approvalEvidence?.respondedAt) {
-        return apiError(request, {
-          code: "CONFLICT",
-          message:
-            "Client cost approval is required before the estimate can be approved",
-          status: 409,
-        });
-      }
-
-      if (
-        approvalEvidence.amount !== null &&
-        Math.abs(approvalEvidence.amount - (estimate.totalIncGST ?? 0)) > 0.01
-      ) {
-        return apiError(request, {
-          code: "CONFLICT",
-          message:
-            "Client approval amount does not match the current estimate total",
-          status: 409,
-        });
-      }
-    }
-
     // Run the completeness check only when transitioning to INTERNAL_REVIEW.
     // Other transitions (e.g. CLIENT_REVIEW → APPROVED) are not gated here.
+    let warnings:
+      ReturnType<typeof checkBillingCompleteness>["warnings"] | null = null;
     if (body.status === "INTERNAL_REVIEW") {
       // Parse affected area + scope item count from scope.siteVariables / scope lines
       // (siteVariables is a JSON blob with { affectedAreaM2, ... })
@@ -220,88 +194,106 @@ export async function PATCH(
         );
       }
 
-      const transitioned = await prisma.estimate.updateMany({
-        where: { id, userId: session.user.id, status: currentStatus },
-        data: { status: body.status, updatedBy: session.user.id },
-      });
-
-      if (transitioned.count === 0) {
-        return apiError(request, {
-          code: "CONFLICT",
-          message: "Estimate status changed before this transition completed",
-          status: 409,
-        });
-      }
-
-      const updated = await prisma.estimate.findUnique({ where: { id } });
-
-      await recordMutationAudit({
-        resource: "estimate",
-        resourceId: id,
-        verb: "UPDATE",
-        action: "estimate.status.transition",
-        actorUserId: session.user.id,
-        metadata: {
-          from: currentStatus,
-          to: body.status,
-          warnings: result.warnings,
-        },
-        request,
-      });
-
-      return NextResponse.json({
-        data: updated,
-        warnings: result.warnings,
-      });
+      warnings = result.warnings;
     }
 
-    // Non-gated transitions — update and return (APPROVED freezes snapshot P2-2)
     // Bound outside the callback: the isEstimateStatus narrowing of
     // `body.status` does not carry into a closure.
     const nextStatus = body.status;
-    const updated = await prisma.$transaction(async (tx) => {
+    const changedMeanwhile = {
+      code: "CONFLICT",
+      message: "Estimate status changed before this transition completed",
+      status: 409,
+    } as const;
+    // RA-8809: under the report's lock, so a save, a new question to the client
+    // or a role change cannot slip between the checks and the write.
+    const outcome = await prisma.$transaction(async (tx) => {
+      await lockReportForPricing(tx, estimate.reportId);
+      if (!(await invoiceableJobStillHeld(tx, priceable.data))) {
+        return {
+          refused: {
+            code: "NOT_FOUND",
+            message: "Estimate not found",
+            status: 404,
+          },
+        } as const;
+      }
+
+      let approval: { id: string; respondedAt: Date } | null = null;
+      if (nextStatus === "APPROVED") {
+        const row = await tx.reportApproval.findFirst({
+          where: {
+            reportId: estimate.reportId,
+            approvalType: "COST_ESTIMATE",
+            status: "APPROVED",
+            respondedAt: { not: null },
+          },
+          select: { id: true, respondedAt: true, amount: true },
+        });
+        const refuse = (message: string) =>
+          ({ refused: { code: "CONFLICT", message, status: 409 } }) as const;
+        if (!row?.respondedAt) {
+          return refuse(
+            "Client cost approval is required before the estimate can be approved",
+          );
+        }
+        // On a colleague's job the client must have said yes to a figure.
+        if (row.amount === null && priceable.data.colleague) {
+          return refuse(
+            "The client cost approval has no amount. Request a new cost approval for the current estimate total",
+          );
+        }
+        if (
+          row.amount !== null &&
+          Math.abs(row.amount - (estimate.totalIncGST ?? 0)) > 0.01
+        ) {
+          return refuse(
+            "Client approval amount does not match the current estimate total",
+          );
+        }
+        approval = { id: row.id, respondedAt: row.respondedAt };
+      }
+
+      // `version` too: a save since the figures above were read must not be
+      // approved on their strength.
       const transitioned = await tx.estimate.updateMany({
-        where: { id, userId: session.user.id, status: currentStatus },
+        where: {
+          id,
+          userId: priceable.data.reportOwnerId,
+          status: currentStatus,
+          version: estimate.version,
+        },
         data: {
           status: nextStatus,
-          updatedBy: session.user.id,
-          ...(approvalEvidence
+          updatedBy: actorId,
+          ...(approval
             ? {
-                approvedAt: approvalEvidence.respondedAt,
+                approvedAt: approval.respondedAt,
                 approverName: "Client portal approval",
                 approverRole: "CLIENT",
               }
             : {}),
         },
       });
+      if (transitioned.count === 0) return { refused: changedMeanwhile };
 
-      if (transitioned.count === 0) {
-        return null;
-      }
-
-      if (body.status === "APPROVED") {
-        const row = await tx.estimate.findUnique({
-          where: { id },
-          select: { version: true },
+      if (nextStatus === "APPROVED") {
+        await freezeEstimateApprovalSnapshot(tx, {
+          estimateId: id,
+          userId: actorId,
+          version: estimate.version,
+          pricingUserId: estimate.userId,
         });
-        if (row) {
-          await freezeEstimateApprovalSnapshot(tx, {
-            estimateId: id,
-            userId: session.user.id,
-            version: row.version,
-          });
-        }
       }
 
-      return tx.estimate.findUnique({ where: { id } });
+      return {
+        updated: await tx.estimate.findUnique({ where: { id } }),
+        clientApprovalId: approval?.id,
+      } as const;
     });
 
-    if (!updated) {
-      return apiError(request, {
-        code: "CONFLICT",
-        message: "Estimate status changed before this transition completed",
-        status: 409,
-      });
+    if (outcome.refused) {
+      return apiError(request, outcome.refused);
     }
 
     await recordMutationAudit({
@@ -309,16 +301,22 @@ export async function PATCH(
       resourceId: id,
       verb: "UPDATE",
       action: "estimate.status.transition",
-      actorUserId: session.user.id,
+      actorUserId: actorId,
       metadata: {
         from: currentStatus,
-        to: body.status,
-        ...(approvalEvidence ? { clientApprovalId: approvalEvidence.id } : {}),
+        to: nextStatus,
+        ...(warnings ? { warnings } : {}),
+        ...(outcome.clientApprovalId
+          ? { clientApprovalId: outcome.clientApprovalId }
+          : {}),
       },
       request,
     });
 
-    return NextResponse.json({ data: updated });
+    return NextResponse.json({
+      data: outcome.updated,
+      ...(warnings ? { warnings } : {}),
+    });
   } catch (err) {
     return fromException(request, err, { stage: "estimate-status-patch" });
   }

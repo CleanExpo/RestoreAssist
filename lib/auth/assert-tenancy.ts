@@ -698,6 +698,26 @@ export async function resolveReportFinancialReach(
 }
 
 /**
+ * RA-8809 — the records the caller still holds as their own: theirs, less any
+ * made while they belonged to a business they have since left, plus their
+ * active workspaces. The organisation reach is deliberately not part of it.
+ */
+export async function resolveOwnReach(
+  session: SessionLike | null,
+): Promise<TenancyResult<object>> {
+  const userId = session?.user?.id;
+  if (!userId) return { ok: false, status: 401, reason: "Unauthorized" };
+  const scope = await resolveTenantScope(session, "read-financial");
+  const leftWindow = scope.kind === "platform" ? undefined : scope.leftWindow;
+  return {
+    ok: true,
+    data: {
+      AND: [{ OR: ownershipClauses(userId, { kind: "self", leftWindow }) }],
+    },
+  };
+}
+
+/**
  * An inspection's money (cost estimates and their rates): the organisation
  * widening stops at MANAGER, as for invoices. The job's owner keeps the reach
  * through the `{ userId }` clause, but reach is not enough on its own: a
@@ -747,35 +767,40 @@ async function readStanding(
 }
 
 /**
- * RA-8066 — whose job invoice the caller may raise or see.
- *
- * Their own job, billed under their own account. Or a colleague's job that is
- * both within their financial reach and belongs to their business
- * (`resourceBillsToCaller`), billed under that business's owner. Anything else
- * is "not found". This answers reach only: pair it with `assertMoneyViewer`,
- * which keeps technicians away from prices, their own jobs included.
+ * RA-8066 / RA-8809 — the one rule for acting on a job's money. The caller's
+ * own record, unless it belongs to a business they have left; or a colleague's
+ * record that is both within their financial reach and belongs to their
+ * business (`resourceBillsToCaller`). Anything else is `missing`. This answers
+ * reach only: pair it with `assertMoneyViewer`, which keeps technicians away
+ * from prices, their own records included.
  */
-export async function resolveInvoiceableJob(
-  session: SessionLike | null,
-  inspectionId: string,
-): Promise<TenancyResult<InvoiceableJob>> {
-  const callerId = session?.user?.id;
-  if (!callerId) return { ok: false, status: 401, reason: "Unauthorized" };
-  const missing = {
-    ok: false,
-    status: 404,
-    reason: "Inspection not found",
-  } as const;
-
-  const own = await prisma.inspection.findFirst({
-    where: { id: inspectionId, userId: callerId },
-    select: { createdAt: true },
-  });
+async function resolveMoneyRecord(
+  session: SessionLike,
+  callerId: string,
+  missing: { ok: false; status: 404; reason: string },
+  // The record with this id, further narrowed by `where`.
+  find: (where: object) => Promise<{ userId: string; createdAt: Date } | null>,
+): Promise<
+  TenancyResult<{
+    ownerId: string;
+    createdAt: Date;
+    billingUserId: string;
+    colleague: InvoiceableJob["colleague"];
+  }>
+> {
+  const own = await find({ userId: callerId });
   if (own) {
+    // Still theirs to price? Work made while they belonged to a business they
+    // have since left stays with that business.
+    const reach = await resolveOwnReach(session);
+    if (!reach.ok) return reach;
+    if (!(await find({ AND: [{ userId: callerId }, reach.data] }))) {
+      return missing;
+    }
     return {
       ok: true,
       data: {
-        jobOwnerId: callerId,
+        ownerId: callerId,
         createdAt: own.createdAt,
         billingUserId: callerId,
         colleague: null,
@@ -783,34 +808,30 @@ export async function resolveInvoiceableJob(
     };
   }
 
-  // Which two account rows the decision rests on. Nothing about the job leaves
-  // this function unless the reach and business rules below pass.
-  const target = await prisma.inspection.findUnique({
-    where: { id: inspectionId },
-    select: { userId: true },
-  });
+  // Whose record it is, and so which account rows the decision rests on.
+  // Nothing about it leaves this function unless the rules below pass.
+  const target = await find({});
   if (!target) return missing;
   const userIds: [string, string] = [callerId, target.userId];
   // Read BEFORE deciding, so a change that lands while the rules run differs
   // from this copy when the write transaction compares it.
   const standing = await readStanding(prisma, userIds);
 
-  const reach = await resolveInspectionFinancialReach(session);
+  const reach = await resolveReach(session, "read-financial");
   if (!reach.ok) return reach;
-  const job = await prisma.inspection.findFirst({
-    where: { AND: [{ id: inspectionId }, reach.data] },
-    select: { userId: true, createdAt: true },
-  });
-  if (!job || job.userId !== target.userId) return missing;
-  if (!(await resourceBillsToCaller(callerId, job))) return missing;
-  const billingUserId = await getResourceTenantOwner(job.userId, job.createdAt);
+  const record = await find(reach.data);
+  if (!record || record.userId !== target.userId) return missing;
+  if (!(await resourceBillsToCaller(callerId, record))) return missing;
+  const billingUserId = await getResourceTenantOwner(
+    record.userId,
+    record.createdAt,
+  );
   if (!billingUserId) return missing;
-
   return {
     ok: true,
     data: {
-      jobOwnerId: job.userId,
-      createdAt: job.createdAt,
+      ownerId: record.userId,
+      createdAt: record.createdAt,
       billingUserId,
       colleague: { userIds, standing },
     },
@@ -818,13 +839,74 @@ export async function resolveInvoiceableJob(
 }
 
 /**
- * `resolveInvoiceableJob`, re-checked INSIDE the write transaction. Locks both
+ * RA-8066 — whose job invoice the caller may raise or see: their own job,
+ * billed under their own account, or a colleague's, billed under that
+ * business's owner.
+ */
+export async function resolveInvoiceableJob(
+  session: SessionLike | null,
+  inspectionId: string,
+): Promise<TenancyResult<InvoiceableJob>> {
+  const callerId = session?.user?.id;
+  if (!callerId) return { ok: false, status: 401, reason: "Unauthorized" };
+  const record = await resolveMoneyRecord(
+    session,
+    callerId,
+    { ok: false, status: 404, reason: "Inspection not found" },
+    (where) =>
+      prisma.inspection.findFirst({
+        where: { AND: [{ id: inspectionId }, where] },
+        select: { userId: true, createdAt: true },
+      }),
+  );
+  if (!record.ok) return record;
+  const { ownerId, ...job } = record.data;
+  return { ok: true, data: { jobOwnerId: ownerId, ...job } };
+}
+
+/** The report a caller may price: its scope, estimate and cost approval. */
+export interface PriceableReport {
+  /** The account the report, its scope, estimate and approvals belong to. */
+  reportOwnerId: string;
+  /** As on `InvoiceableJob`: null on the caller's own report. */
+  colleague: InvoiceableJob["colleague"];
+}
+
+/**
+ * RA-8809 — whose report the caller may price (founder decision 06/12/2026):
+ * their own, or a technician's or other colleague's job of their business when
+ * they own or manage it. The same rule as the job invoice.
+ */
+export async function resolvePriceableReport(
+  session: SessionLike | null,
+  reportId: string,
+): Promise<TenancyResult<PriceableReport>> {
+  const callerId = session?.user?.id;
+  if (!callerId) return { ok: false, status: 401, reason: "Unauthorized" };
+  const record = await resolveMoneyRecord(
+    session,
+    callerId,
+    { ok: false, status: 404, reason: "Report not found" },
+    (where) =>
+      prisma.report.findFirst({
+        where: { AND: [{ id: reportId }, where] },
+        select: { userId: true, createdAt: true },
+      }),
+  );
+  if (!record.ok) return record;
+  const { ownerId, colleague } = record.data;
+  return { ok: true, data: { reportOwnerId: ownerId, colleague } };
+}
+
+/**
+ * `resolveInvoiceableJob` or `resolvePriceableReport`, re-checked INSIDE the
+ * write transaction. Locks both
  * account rows `FOR SHARE`, which blocks a role or organisation change until
  * this transaction commits, and refuses if either changed since the decision.
  */
 export async function invoiceableJobStillHeld(
   tx: Prisma.TransactionClient,
-  job: InvoiceableJob,
+  job: Pick<InvoiceableJob, "colleague">,
 ): Promise<boolean> {
   if (!job.colleague) return true;
   const [first, second] = job.colleague.userIds;
