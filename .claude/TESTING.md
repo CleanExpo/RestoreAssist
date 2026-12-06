@@ -27,9 +27,17 @@ npm run test:unit
 # Interview-engine slice only
 npx --no-install vitest run --config config/vitest.config.js lib/interview/__tests__/
 
-# Build check (full production build)
+# Build check (full production build; not needed before a push, see below)
 npm run build
 ```
+
+Before a push, do not run the app build locally just to prove it builds. GitHub's
+"Quality Checks" runs it and is required to merge into `main`, and the release
+gate's local copy of CI skips its type check, lint and build steps
+(`.github/ci-mirror.exempt.json`, RA-8943). Pass `npm run type-check` and
+`npm run lint` to the release gate as `--test` commands so each still runs once
+on this machine. The local copy of CI still builds the production image when a
+change touches that workflow's listed paths.
 
 Static guard tests (`*.guard.test.ts(x)` and the tests under
 `app/api/__tests__/`) read source files from disk, so choosing tests by imports
