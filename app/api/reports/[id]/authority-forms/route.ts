@@ -6,6 +6,7 @@ import { getOrganizationOwner } from "@/lib/organization-credits";
 import { AuthoritySignatoryRole } from "@prisma/client";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { resolveClientSignatoryEmail } from "@/lib/contact-email";
 
 /**
  * GET /api/reports/:id/authority-forms
@@ -160,6 +161,8 @@ export async function POST(
               businessAddress: true,
             },
           },
+          // RA-8960: the linked client's own email is the signatory address.
+          client: { select: { email: true } },
         },
       });
 
@@ -270,6 +273,13 @@ export async function POST(
         },
       });
 
+      // RA-8960: one address for the client signatory, the whole address,
+      // from the linked client record first and the free-text line second.
+      const clientSignatoryEmail = resolveClientSignatoryEmail({
+        clientEmail: report.client?.email,
+        clientContactDetails: report.clientContactDetails,
+      });
+
       // Create signature placeholders for required signatories
       if (signatoryRoles && Array.isArray(signatoryRoles)) {
         const signatureData = signatoryRoles.map(
@@ -277,12 +287,7 @@ export async function POST(
             instanceId: formInstance.id,
             signatoryName: role === "CLIENT" ? report.clientName : "",
             signatoryRole: role as AuthoritySignatoryRole,
-            signatoryEmail:
-              role === "CLIENT"
-                ? report.clientContactDetails?.match(
-                    /[\w.-]+@[\w.-]+\.\w+/,
-                  )?.[0] || null
-                : null,
+            signatoryEmail: role === "CLIENT" ? clientSignatoryEmail : null,
           }),
         );
 
@@ -296,10 +301,7 @@ export async function POST(
             instanceId: formInstance.id,
             signatoryName: report.clientName,
             signatoryRole: "CLIENT",
-            signatoryEmail:
-              report.clientContactDetails?.match(
-                /[\w.-]+@[\w.-]+\.\w+/,
-              )?.[0] || null,
+            signatoryEmail: clientSignatoryEmail,
           },
         });
       }
