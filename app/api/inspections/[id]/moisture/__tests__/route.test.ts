@@ -17,6 +17,8 @@ const applyRateLimit = vi.fn();
 const inspectionFindFirst = vi.fn();
 const moistureCreate = vi.fn();
 const auditCreate = vi.fn();
+const idempotencyKey = vi.fn();
+const completeInTransaction = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -57,10 +59,11 @@ vi.mock("@/lib/idempotency", () => ({
     _userId: string,
     handler: (body: string) => Promise<Response>,
   ) => handler(await request.text()),
-  // No Idempotency-Key in these requests, so nothing is completed in the
-  // transaction (RA-8940); the retry path is proven in moisture-retry.
-  getIdempotencyKey: () => ({ ok: true, key: null }),
-  completeIdempotentSuccessInTransaction: async () => true,
+  // RA-8940: most requests here carry no Idempotency-Key; the retry path is
+  // proven against a real database in ../../__tests__/moisture-retry.
+  getIdempotencyKey: (...a: unknown[]) => idempotencyKey(...a),
+  completeIdempotentSuccessInTransaction: (...a: unknown[]) =>
+    completeInTransaction(...a),
 }));
 
 import { POST } from "../route";
@@ -96,6 +99,52 @@ beforeEach(() => {
     ...data,
   }));
   auditCreate.mockResolvedValue({ id: "audit_1" });
+  idempotencyKey.mockReturnValue({ ok: true, key: null });
+  completeInTransaction.mockResolvedValue(true);
+});
+
+describe("POST /api/inspections/[id]/moisture — keyed save (RA-8940)", () => {
+  it("caches the 201 reply in the same transaction and marks it completed", async () => {
+    idempotencyKey.mockReturnValue({ ok: true, key: "idem-key-0001" });
+
+    const response = await POST(postRequest(ocrBody()), { params });
+
+    expect(response.status).toBe(201);
+    expect(
+      response.headers.get("X-RestoreAssist-Idempotency-Completed-In-Transaction"),
+    ).toBe("true");
+    expect(completeInTransaction).toHaveBeenCalledTimes(1);
+    expect(completeInTransaction.mock.calls[0][0]).toMatchObject({
+      scope: "user_1",
+      key: "idem-key-0001",
+      method: "POST",
+      path: "/api/inspections/insp_1/moisture",
+      responseStatus: 201,
+    });
+  });
+
+  it("answers 409 Uncertain when the reservation lapsed before the save committed", async () => {
+    idempotencyKey.mockReturnValue({ ok: true, key: "idem-key-0002" });
+    completeInTransaction.mockResolvedValue(false);
+
+    const response = await POST(postRequest(ocrBody()), { params });
+
+    expect(response.status).toBe(409);
+    expect(response.headers.get("X-RestoreAssist-Idempotency-Uncertain")).toBe("true");
+    expect(
+      response.headers.get("X-RestoreAssist-Idempotency-Completed-In-Transaction"),
+    ).toBeNull();
+  });
+
+  it("does not try to complete a reply when the request has no key", async () => {
+    const response = await POST(postRequest(ocrBody()), { params });
+
+    expect(response.status).toBe(201);
+    expect(completeInTransaction).not.toHaveBeenCalled();
+    expect(
+      response.headers.get("X-RestoreAssist-Idempotency-Completed-In-Transaction"),
+    ).toBeNull();
+  });
 });
 
 describe("POST /api/inspections/[id]/moisture — vision-extracted reading", () => {
