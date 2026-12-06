@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { PG_POOL_CONNECTION_TIMEOUT_MS } from "@/lib/prisma-pool-config";
 import { apiError } from "@/lib/api-errors";
 import { testHelpersBlocked } from "../_helpers";
 import {
@@ -59,13 +60,17 @@ export async function POST(req: NextRequest) {
     select: { organizationId: true },
   });
 
-  const result = await prisma.$transaction((tx) =>
-    seedReferenceClaim(tx, {
-      inspectionId,
-      ownerUserId: session.user.id,
-      ownerOrganizationId: owner?.organizationId ?? null,
-      syncTestColleagues: body.syncTestColleagues,
-    }),
+  const result = await prisma.$transaction(
+    (tx) =>
+      seedReferenceClaim(tx, {
+        inspectionId,
+        ownerUserId: session.user.id,
+        ownerOrganizationId: owner?.organizationId ?? null,
+        syncTestColleagues: body.syncTestColleagues,
+      }),
+    // RA-8798: the seed saves and signs a SWMS inside this transaction, too
+    // many queries for the 5 s default on a remote test database.
+    { maxWait: PG_POOL_CONNECTION_TIMEOUT_MS, timeout: 30_000 },
   );
 
   return NextResponse.json({

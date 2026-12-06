@@ -47,6 +47,7 @@ import InspectionEvidenceReadinessPanel, {
 } from "@/components/inspection/InspectionEvidenceReadinessPanel";
 import HandoverPackagePanel from "@/components/inspection/HandoverPackagePanel";
 import { MakeSafeChecklist } from "@/components/inspection/MakeSafeChecklist";
+import { SwmsPanel } from "@/components/inspection/SwmsPanel";
 import { ClaimContextBanner } from "@/components/inspection/ClaimContextBanner";
 import { JobAppointmentsPanel } from "@/components/inspection/JobAppointmentsPanel";
 import { FieldAssistPanel } from "@/components/inspection/FieldAssistPanel";
@@ -2070,6 +2071,12 @@ export default function InspectionDetailPage({
             {/* Make-safe is a hard submit blocker — keep it editable on the hub */}
             <div className="lg:col-span-4 md:col-span-2">
               <MakeSafeChecklist inspectionId={inspection.id} autoSave />
+            </div>
+
+            {/* RA-8798: the SWMS that "Attest stabilisation" on the Claims
+                page needs signed. Made, read and signed here. */}
+            <div className="lg:col-span-4 md:col-span-2">
+              <SwmsPanel inspectionId={inspection.id} />
             </div>
 
             {/* Portal Invite */}
