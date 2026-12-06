@@ -72,6 +72,7 @@ describe("checkout.session.completed — signup bonus (RA-6962)", () => {
     userUpdateMany.mockResolvedValue({ count: 1 });
     vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue({
       id: "sub_1",
+      status: "active",
       items: {
         data: [
           {

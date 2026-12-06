@@ -52,18 +52,19 @@ import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
 import { BOOKKEEPING_ADDON_SUBSCRIPTION_TYPE } from "@/lib/billing/bookkeeping-addon";
 
+// Stripe holds the subscription as the event shows it.
 function updated(status: string, metadata: Record<string, string> = {}) {
+  const object = {
+    id: "sub_x",
+    status,
+    metadata,
+    items: { data: [{ current_period_end: 2_000_000_000 }] },
+  };
+  vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue(object as never);
   return {
     id: `evt_${status}`,
     type: "customer.subscription.updated",
-    data: {
-      object: {
-        id: "sub_x",
-        status,
-        metadata,
-        items: { data: [{ current_period_end: 2_000_000_000 }] },
-      },
-    },
+    data: { object },
   };
 }
 

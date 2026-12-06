@@ -24,6 +24,18 @@ vi.mock("@/lib/prisma", () => ({
     },
     user: {
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      // RA-8431: the account is read before Stripe. This one is found by its
+      // customer or by sub_1, and holds no other subscription.
+      findFirst: vi.fn(
+        async ({ where }: { where: Record<string, unknown> }) =>
+          where.stripeCustomerId || where.subscriptionId === "sub_1"
+            ? {
+                id: (where.id as string) ?? "u1",
+                subscriptionId: where.subscriptionId ?? null,
+                subscriptionStatus: "TRIAL",
+              }
+            : null,
+      ),
     },
   },
 }));
@@ -44,6 +56,17 @@ vi.mock("next/headers", () => ({
   headers: vi.fn().mockResolvedValue(new Map([["stripe-signature", "sig"]])),
 }));
 process.env.STRIPE_WEBHOOK_SECRET = "whsec_test_secret";
+
+/** Stripe holds the subscription exactly as the delivered event shows it. */
+function stripeHoldsTheEvent() {
+  subscriptionsRetrieve.mockImplementation(
+    async () =>
+      (
+        vi.mocked(stripe.webhooks.constructEvent).mock.results.at(-1)
+          ?.value as { data: { object: unknown } }
+      ).data.object,
+  );
+}
 
 import { POST } from "../route";
 import { prisma } from "@/lib/prisma";
@@ -80,6 +103,7 @@ function makeRequest() {
 describe("customer.subscription.created — unlimited credit grant (RA-6968)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    stripeHoldsTheEvent();
     userUpdateMany.mockResolvedValue({ count: 1 });
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -99,7 +123,13 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
     expect(res.status).toBe(200);
     expect(userUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { stripeCustomerId: "cus_1" },
+        where: {
+          stripeCustomerId: "cus_1",
+          AND: [
+            { OR: [{ subscriptionId: null }, { subscriptionId: "sub_new" }] },
+            { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "ACTIVE" }] },
+          ],
+        },
         data: expect.objectContaining({
           subscriptionStatus: "ACTIVE",
           subscriptionId: "sub_new",
@@ -124,7 +154,16 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
 
     expect((await POST(makeRequest())).status).toBe(200);
     expect(userUpdateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { stripeCustomerId: "cus_1", id: "u2" } }),
+      expect.objectContaining({
+        where: {
+          stripeCustomerId: "cus_1",
+          id: "u2",
+          AND: [
+            { OR: [{ subscriptionId: null }, { subscriptionId: "sub_new" }] },
+            { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "ACTIVE" }] },
+          ],
+        },
+      }),
     );
   });
 });
@@ -132,6 +171,7 @@ describe("customer.subscription.created — unlimited credit grant (RA-6968)", (
 describe("customer.subscription.created — only a live plan activates (RA-8431)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    stripeHoldsTheEvent();
     userUpdateMany.mockResolvedValue({ count: 1 });
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -261,6 +301,7 @@ describe("invoice.payment_succeeded — renewal refresh (RA-6968)", () => {
 describe("invoice.payment_failed — dunning PAST_DUE (RA-6968)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    subscriptionsRetrieve.mockResolvedValue({ id: "sub_1", status: "past_due" });
     userUpdateMany.mockResolvedValue({ count: 1 });
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -279,9 +320,9 @@ describe("invoice.payment_failed — dunning PAST_DUE (RA-6968)", () => {
       expect.objectContaining({
         where: {
           subscriptionId: "sub_1",
-          OR: [
-            { subscriptionStatus: null },
-            { subscriptionStatus: { not: "EXPIRED" } },
+          AND: [
+            { OR: [{ subscriptionId: "sub_1" }, { subscriptionId: "sub_1" }] },
+            { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "PAST_DUE" }] },
           ],
         },
         data: { subscriptionStatus: "PAST_DUE" },

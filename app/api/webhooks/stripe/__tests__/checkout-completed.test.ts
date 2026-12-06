@@ -6,9 +6,22 @@
  * and dedupes on replay by stripeEventId.
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { handleCheckoutCompleted } from "../route";
+
+// RA-8431: activation needs Stripe to read the subscription as running.
+vi.mock("@/lib/stripe", () => ({
+  stripe: {
+    subscriptions: {
+      retrieve: vi.fn(async (id: string) => ({
+        id,
+        status: "active",
+        items: { data: [{ current_period_end: 2_000_000_000 }] },
+      })),
+    },
+  },
+}));
 
 describe.skipIf(!process.env.DATABASE_URL)("checkout.session.completed handler", () => {
   let userId: string;

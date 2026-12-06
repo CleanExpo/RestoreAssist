@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
   failNextRead: false,
   webhookRetries: vi.fn(async () => 0),
   retrieveSubscription: vi.fn(),
+  // RA-8431: what Stripe holds while a delivery is being handled. The retry
+  // job's own reads go to retrieveSubscription.
+  stripeNow: null as null | Record<string, unknown>,
   ledger: new Map<string, any>(),
   notifications: new Map<string, any>(),
   webhookEvents: new Map<string, any>(),
@@ -155,7 +158,10 @@ vi.mock("@/lib/stripe", async () => {
         retrieve: vi.fn(async () => ({ email: "owner@example.com" })),
       },
       subscriptions: {
-        retrieve: (...args: unknown[]) => mocks.retrieveSubscription(...args),
+        retrieve: (...args: unknown[]) =>
+          mocks.stripeNow
+            ? Promise.resolve(mocks.stripeNow)
+            : mocks.retrieveSubscription(...args),
       },
       events: eventsAsDelivered(constructEvent),
     },
@@ -291,16 +297,33 @@ function subscriptionEvent(
   };
 }
 
-async function deliver(event: unknown) {
+/**
+ * `stripeStatus` is what Stripe holds when the event is handled. By default it
+ * agrees with the event: a failed invoice leaves the subscription past_due.
+ */
+async function deliver(event: unknown, stripeStatus?: string) {
   vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(event as never);
-  const res = await POST(
-    new NextRequest("http://localhost/api/webhooks/stripe", {
-      method: "POST",
-      body: "{}",
-      headers: { "stripe-signature": "sig" },
-    }),
-  );
-  return { status: res.status, body: await res.json() };
+  const { type, data } = event as { type: string; data: { object: any } };
+  mocks.stripeNow =
+    type === "invoice.payment_failed"
+      ? {
+          id: "sub_1",
+          status: stripeStatus ?? "past_due",
+          metadata: data.object.parent?.subscription_details?.metadata ?? {},
+        }
+      : { ...data.object, ...(stripeStatus ? { status: stripeStatus } : {}) };
+  try {
+    const res = await POST(
+      new NextRequest("http://localhost/api/webhooks/stripe", {
+        method: "POST",
+        body: "{}",
+        headers: { "stripe-signature": "sig" },
+      }),
+    );
+    return { status: res.status, body: await res.json() };
+  } finally {
+    mocks.stripeNow = null;
+  }
 }
 
 const OK = { status: 200, body: { received: true } };
@@ -1061,7 +1084,7 @@ describe("a renewal that ends unpaid (RA-8431)", () => {
   it("update to unpaid, then the failed invoice: stays EXPIRED", async () => {
     expect(await deliver(subscriptionEvent("updated", { status: "unpaid" }))).toEqual(OK);
     expect(mocks.users[0].subscriptionStatus).toBe("EXPIRED");
-    expect(await deliver(failed())).toEqual(OK);
+    expect(await deliver(failed(), "unpaid")).toEqual(OK);
     expect(mocks.users[0].subscriptionStatus).toBe("EXPIRED");
   });
 
@@ -1074,7 +1097,7 @@ describe("a renewal that ends unpaid (RA-8431)", () => {
 
   it("a later update to active restores it", async () => {
     await deliver(subscriptionEvent("updated", { status: "unpaid" }));
-    await deliver(failed());
+    await deliver(failed(), "unpaid");
     expect(await deliver(subscriptionEvent("updated", { status: "active" }))).toEqual(OK);
     expect(mocks.users[0].subscriptionStatus).toBe("ACTIVE");
   });

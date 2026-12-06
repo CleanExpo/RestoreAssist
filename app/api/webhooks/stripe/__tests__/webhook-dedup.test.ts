@@ -127,6 +127,7 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
       id: "u1",
       name: "Owner",
       email: "owner@example.com",
+      subscriptionId: null,
       subscriptionStatus: "TRIAL",
     });
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(
@@ -134,6 +135,7 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
     );
     vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue({
       id: "sub_1",
+      status: "active",
       items: {
         data: [
           {
@@ -181,7 +183,13 @@ describe("stripe webhook — reprocess is not defeated by inner dedupe (RA-6962)
     // Activation was applied on reprocess.
     expect(userUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "u1" },
+        where: {
+          id: "u1",
+          AND: [
+            { OR: [{ subscriptionId: null }, { subscriptionId: "sub_1" }] },
+            { OR: [{ subscriptionStatus: "TRIAL" }, { subscriptionStatus: "ACTIVE" }] },
+          ],
+        },
         data: expect.objectContaining({ subscriptionStatus: "ACTIVE" }),
       }),
     );

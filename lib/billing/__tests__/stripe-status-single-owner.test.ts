@@ -27,14 +27,6 @@ const STRIPE_SUBSCRIPTION_READ =
 
 /** file::STATUS -> [count, reason]. Every reason names why it is not a translation. */
 const ALLOWED: Record<string, [number, string]> = {
-  "app/api/webhooks/stripe/route.ts::ACTIVE": [
-    2,
-    "checkout.session.completed activation (card-only checkout completes after payment) and customer.subscription.created, which now writes ACTIVE only when the owner reads the subscription as ACTIVE",
-  ],
-  "app/api/webhooks/stripe/route.ts::PAST_DUE": [
-    1,
-    "invoice.payment_failed: an invoice event, not a subscription status read",
-  ],
   "app/api/webhooks/stripe/route.ts::CANCELED": [
     1,
     "downgradeUserToCanceled: subscription deleted / resource_missing",
