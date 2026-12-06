@@ -59,6 +59,8 @@ fails rather than hanging the file.
 4. If you changed UI components: check responsive at mobile (375px) and desktop (1280px)
 5. If you changed integration logic: verify fire-and-forget pattern (no `await` in request handler)
 6. Provide a verification checklist per `.claude/rules/verification-gate.md`
+7. If the ticket changes one of the ten job-flow steps, it also needs the recorded walk:
+   [`.claude/JOB-FLOW-WALK.md`](JOB-FLOW-WALK.md).
 
 ## Test Data Setup
 
