@@ -15,6 +15,15 @@
  *   - a client or a job named in a body is resolved under the caller's reach
  *     and answered 404 with a field error when it is outside it.
  *
+ * The access decision is in force when the effect happens (RA-8011 discovery,
+ * kind B). Each write locks the rows that decision reads, then resolves reach,
+ * then writes and returns the written row, all in one transaction: see
+ * `holdAccessRows`.
+ *
+ * Every rule is checked here on what the service is handed, never only in the
+ * route (kind A): input is re-parsed by the one parser, ids are validated, and
+ * the WON rule is judged on the lead as it will be after the change.
+ *
  * Failures come back as a value, never a throw, with a code, status, stage and
  * field map the route hands straight to `apiError`. An unexpected database
  * error is rewritten to carry only its class and Prisma code: Prisma quotes
@@ -24,7 +33,7 @@
  * (A3, A12). They are a diagnostic trail, not an audit: there is no lead
  * history table in this slice.
  */
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import type { ApiErrorCode } from "@/lib/api-errors";
 import {
   isPlatformReach,
@@ -47,7 +56,13 @@ import {
   type LeadDto,
   type LeadListItem,
 } from "./lead-dto";
-import type { LeadCreateData, LeadUpdateData } from "./lead-input";
+import {
+  parseLeadCreate,
+  parseLeadId,
+  parseLeadUpdate,
+  type LeadCreateData,
+  type LeadUpdateData,
+} from "./lead-input";
 
 export type LeadFailure = {
   ok: false;
@@ -85,6 +100,8 @@ export type LeadPage = {
 };
 
 const MAX_LIMIT = 100;
+/** 10,000 pages of 100 is a million rows: past any tenant, inside Prisma's skip. */
+export const MAX_PAGE = 10_000;
 
 class IdempotencyReservationLost extends Error {
   constructor() {
@@ -102,6 +119,17 @@ function fail(
 ): LeadFailure {
   return { ok: false, code, status, stage, message, ...extra };
 }
+
+function validation(stage: string, fields: Record<string, string>): LeadFailure {
+  return fail("VALIDATION", 400, stage, "Check the lead details.", { fields });
+}
+
+const leadNotFound = () => fail("NOT_FOUND", 404, "lead-not-found", "Lead not found");
+
+const clientNotFound = () =>
+  fail("NOT_FOUND", 404, "client-out-of-reach", "Client not found", {
+    fields: { clientId: "Choose a client." },
+  });
 
 function reachFailure(reach: Extract<LeadReach, { ok: false }>): LeadFailure {
   const code: ApiErrorCode =
@@ -158,6 +186,43 @@ function logOperator(
 }
 
 /**
+ * Lock, for the rest of the transaction, the rows a write-reach decision reads:
+ * the client, the client's owner and the caller. A demotion, a removal from the
+ * business or a client moving owner then waits for this write to commit, so
+ * reach resolved after this call still holds when the row is written and
+ * returned. Shared locks: two lead writes on one client do not block each
+ * other.
+ *
+ * Not covered: workspace membership and invite rows (a named limit, RA-8011
+ * spec Amendment 2).
+ */
+async function holdAccessRows(
+  tx: Prisma.TransactionClient,
+  actorId: string,
+  clientId: string | null,
+): Promise<void> {
+  if (clientId) {
+    await tx.$queryRaw(
+      Prisma.sql`SELECT c."id" FROM "Client" c JOIN "User" u ON u."id" = c."userId" WHERE c."id" = ${clientId} FOR SHARE OF c, u`,
+    );
+  }
+  await tx.$queryRaw(
+    Prisma.sql`SELECT "id" FROM "User" WHERE "id" = ${actorId} FOR SHARE`,
+  );
+}
+
+/** Lock a lead for this write and return its client id, or null when absent. */
+async function lockLead(
+  tx: Prisma.TransactionClient,
+  id: string,
+): Promise<string | null> {
+  const rows = await tx.$queryRaw<{ clientId: string }[]>(
+    Prisma.sql`SELECT "clientId" FROM "Lead" WHERE "id" = ${id} FOR UPDATE`,
+  );
+  return rows[0]?.clientId ?? null;
+}
+
+/**
  * A lead missing under write reach: read-only when the caller can see it under
  * read reach, otherwise not found. Runs inside the same transaction as the
  * write it explains.
@@ -182,8 +247,37 @@ async function explainMiss(
       );
     }
   }
-  return fail("NOT_FOUND", 404, "lead-not-found", "Lead not found");
+  return leadNotFound();
 }
+
+/**
+ * RA-8011 discovery, authorization-bypassed-on-replay: an idempotent replay is
+ * answered from the cache without running `createLead`, so the route calls
+ * this first. A caller who has lost write reach over the client gets the same
+ * 404 a fresh create would.
+ */
+export async function checkLeadClientWritable(
+  session: SessionLike | null,
+  clientId: string,
+): Promise<LeadOutcome<null>> {
+  const reach = await resolveLeadWriteReach(session);
+  if (!reach.ok) return reachFailure(reach);
+  const id = parseLeadId(clientId);
+  if (!id) return clientNotFound();
+  try {
+    const client = await prisma.client.findFirst({
+      where: { AND: [{ id }, reach.data.client] },
+      select: { id: true },
+    });
+    return client ? { ok: true, data: null } : clientNotFound();
+  } catch (err) {
+    return storeFailure(err, "create-client-check");
+  }
+}
+
+type CreateResult =
+  | { kind: "failed"; failure: LeadFailure }
+  | { kind: "created"; lead: LeadCreatedDto; platform: boolean };
 
 export async function createLead(
   session: SessionLike | null,
@@ -191,38 +285,36 @@ export async function createLead(
   idempotency?: LeadIdempotency,
 ): Promise<LeadOutcome<LeadCreatedDto>> {
   const userId = userIdOf(session);
-  const reach = await resolveLeadWriteReach(session);
-  if (!reach.ok || !userId) {
-    return reach.ok
-      ? fail("UNAUTHORIZED", 401, "reach", "Unauthorized")
-      : reachFailure(reach);
+  if (!session || !userId) {
+    return fail("UNAUTHORIZED", 401, "reach", "Unauthorized");
   }
+  // The route parsed this already; the service does not rely on it.
+  const parsed = parseLeadCreate(data);
+  if (!parsed.ok) return validation("create-validation", parsed.fields);
+  const input = parsed.data;
 
+  let result: CreateResult;
   try {
-    // The client is resolved under the WRITE reach's client filter: a manager
-    // may read a colleague's client but may not file a lead against it.
-    const client = await prisma.client.findFirst({
-      where: { AND: [{ id: data.clientId }, reach.data.client] },
-      select: { id: true },
-    });
-    if (!client) {
-      return fail(
-        "NOT_FOUND",
-        404,
-        "client-out-of-reach",
-        "Client not found",
-        { fields: { clientId: "Choose a client." } },
-      );
-    }
+    result = await prisma.$transaction(async (tx): Promise<CreateResult> => {
+      await holdAccessRows(tx, userId, input.clientId);
+      const reach = await resolveLeadWriteReach(session);
+      if (!reach.ok) return { kind: "failed", failure: reachFailure(reach) };
 
-    const created = await prisma.$transaction(async (tx) => {
+      // The client is resolved under the WRITE reach's client filter: a manager
+      // may read a colleague's client but may not file a lead against it.
+      const client = await tx.client.findFirst({
+        where: { AND: [{ id: input.clientId }, reach.data.client] },
+        select: { id: true },
+      });
+      if (!client) return { kind: "failed", failure: clientNotFound() };
+
       const row = await tx.lead.create({
         data: {
           clientId: client.id,
           createdByUserId: userId,
-          source: data.source,
-          summary: data.summary,
-          notes: data.notes,
+          source: input.source,
+          summary: input.summary,
+          notes: input.notes,
         },
         select: LEAD_CREATED_SELECT,
       });
@@ -240,18 +332,8 @@ export async function createLead(
         });
         if (!completed) throw new IdempotencyReservationLost();
       }
-      return dto;
+      return { kind: "created", lead: dto, platform: isPlatformReach(reach) };
     });
-
-    if (isPlatformReach(reach)) {
-      logOperator("write", { userId, leadId: created.id, action: "create" });
-    }
-    console.info("[lead.created]", {
-      leadId: created.id,
-      byUserId: userId,
-      at: new Date().toISOString(),
-    });
-    return { ok: true, data: created };
   } catch (err) {
     if (err instanceof IdempotencyReservationLost) {
       return fail(
@@ -264,6 +346,18 @@ export async function createLead(
     }
     return storeFailure(err, "create");
   }
+
+  if (result.kind === "failed") return result.failure;
+  const created = result.lead;
+  if (result.platform) {
+    logOperator("write", { userId, leadId: created.id, action: "create" });
+  }
+  console.info("[lead.created]", {
+    leadId: created.id,
+    byUserId: userId,
+    at: new Date().toISOString(),
+  });
+  return { ok: true, data: created };
 }
 
 export async function listLeads(
@@ -274,10 +368,19 @@ export async function listLeads(
   if (!reach.ok) return reachFailure(reach);
 
   const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(query.limit) || 1));
-  const page = Math.max(1, Math.trunc(query.page) || 1);
+  if (!Number.isSafeInteger(query.page) || query.page > MAX_PAGE) {
+    return validation("list-page", {
+      page: `Choose a page from 1 to ${MAX_PAGE}.`,
+    });
+  }
+  const page = Math.max(1, query.page);
   const filters: Prisma.LeadWhereInput[] = [reach.data];
   if (query.stage) filters.push({ stage: query.stage });
-  if (query.clientId) filters.push({ clientId: query.clientId });
+  if (query.clientId !== undefined) {
+    const clientId = parseLeadId(query.clientId);
+    if (!clientId) return validation("list-client", { clientId: "Choose a client." });
+    filters.push({ clientId });
+  }
   const where: Prisma.LeadWhereInput = { AND: filters };
 
   try {
@@ -318,12 +421,14 @@ export async function getLead(
 ): Promise<LeadOutcome<LeadDto>> {
   const reach = await resolveLeadReach(session);
   if (!reach.ok) return reachFailure(reach);
+  // An id that cannot name a row is a lead that does not exist.
+  if (!parseLeadId(id)) return leadNotFound();
   try {
     const row = await prisma.lead.findFirst({
       where: { AND: [{ id }, reach.data] },
       select: LEAD_DTO_SELECT,
     });
-    if (!row) return fail("NOT_FOUND", 404, "lead-not-found", "Lead not found");
+    if (!row) return leadNotFound();
     if (isPlatformReach(reach)) {
       logOperator("read", {
         userId: userIdOf(session) ?? "",
@@ -345,13 +450,27 @@ type UpdateResult =
       lead: LeadDto;
       fromStage: LeadDto["stage"];
       fields: string[];
+      platform: boolean;
     };
 
+/** The columns a patch writes, copied by name: never a spread of the input. */
+function writeFields(patch: LeadUpdateData): Prisma.LeadUncheckedUpdateManyInput {
+  const out: Prisma.LeadUncheckedUpdateManyInput = {};
+  if (patch.source !== undefined) out.source = patch.source;
+  if (patch.summary !== undefined) out.summary = patch.summary;
+  if (patch.notes !== undefined) out.notes = patch.notes;
+  if (patch.stage !== undefined) out.stage = patch.stage;
+  if (patch.lostReason !== undefined) out.lostReason = patch.lostReason;
+  if (patch.inspectionId !== undefined) out.inspectionId = patch.inspectionId;
+  return out;
+}
+
 /**
- * Edit a lead as a compare-and-set on `updatedAt` (A5). The pre-read, the
- * guarded `updateMany` and the read-back share one transaction; when the
- * guarded write matches nothing the lead is re-read to say why: not found,
- * read-only, or stale (the only case left, 409).
+ * Edit a lead as a compare-and-set on `updatedAt` (A5). The lead and the rows
+ * the access decision reads are locked first, reach is resolved after the
+ * lock, and the guarded write returns the row it wrote, so nothing is read
+ * outside the decision. When the write matches nothing the lead is re-read to
+ * say why: not found, read-only, or stale (the only case left, 409).
  */
 export async function updateLead(
   session: SessionLike | null,
@@ -360,16 +479,23 @@ export async function updateLead(
   expectedUpdatedAt: Date,
 ): Promise<LeadOutcome<LeadDto>> {
   const userId = userIdOf(session);
-  const reach = await resolveLeadWriteReach(session);
-  if (!reach.ok || !userId || !session) {
-    return reach.ok
-      ? fail("UNAUTHORIZED", 401, "reach", "Unauthorized")
-      : reachFailure(reach);
+  if (!session || !userId) {
+    return fail("UNAUTHORIZED", 401, "reach", "Unauthorized");
   }
+  // The route parsed this already; the service does not rely on it.
+  const parsed = parseLeadUpdate(data);
+  if (!parsed.ok) return validation("update-validation", parsed.fields);
+  const patch = parsed.data;
+  if (!parseLeadId(id)) return leadNotFound();
 
   let result: UpdateResult;
   try {
     result = await prisma.$transaction(async (tx): Promise<UpdateResult> => {
+      const clientId = await lockLead(tx, id);
+      await holdAccessRows(tx, userId, clientId);
+      const reach = await resolveLeadWriteReach(session);
+      if (!reach.ok) return { kind: "failed", failure: reachFailure(reach) };
+
       const current = await tx.lead.findFirst({
         where: { AND: [{ id }, reach.data] },
         select: LEAD_DTO_SELECT,
@@ -381,24 +507,26 @@ export async function updateLead(
       // A retry of a WON write that already landed: same job, already WON.
       // Answered with the stored lead whatever the If-Match says, so a client
       // that lost the first reply is not sent round the 409 loop.
-      const onlyLinking = Object.keys(data).every(
+      const onlyLinking = Object.keys(patch).every(
         (key) => key === "stage" || key === "inspectionId" || key === "lostReason",
       );
       if (
         onlyLinking &&
-        data.stage === "WON" &&
+        patch.stage === "WON" &&
         current.stage === "WON" &&
-        data.inspectionId === current.inspectionId
+        patch.inspectionId === current.inspectionId
       ) {
         return { kind: "retry", lead: toLeadDto(current) };
       }
 
-      // A6: a won lead keeps its stage and its job. Moving it to another job
-      // unlinks the first job exactly as leaving WON would, so both are refused.
+      // A6, judged on the lead as it will be after the change, whichever
+      // fields the patch names: a won lead keeps its stage and its job.
+      const nextStage = patch.stage ?? current.stage;
+      const nextJob =
+        patch.inspectionId !== undefined ? patch.inspectionId : current.inspectionId;
       if (
         current.stage === "WON" &&
-        data.stage &&
-        (data.stage !== "WON" || data.inspectionId !== current.inspectionId)
+        (nextStage !== "WON" || nextJob !== current.inspectionId)
       ) {
         return {
           kind: "failed",
@@ -411,13 +539,17 @@ export async function updateLead(
         };
       }
 
-      if (data.stage === "WON" && data.inspectionId) {
+      // Any job this write links is checked under reach, with its row held.
+      if (nextJob && nextJob !== current.inspectionId) {
+        await tx.$queryRaw(
+          Prisma.sql`SELECT "id" FROM "Inspection" WHERE "id" = ${nextJob} FOR SHARE`,
+        );
         const inspectionReach = await resolveInspectionReach(session);
         const job = inspectionReach.ok
           ? await tx.inspection.findFirst({
               where: {
                 AND: [
-                  { id: data.inspectionId, clientId: current.clientId },
+                  { id: nextJob, clientId: current.clientId },
                   inspectionReach.data,
                 ],
               },
@@ -439,16 +571,17 @@ export async function updateLead(
       }
 
       const now = new Date();
-      const stageChanged = data.stage !== undefined && data.stage !== current.stage;
-      const written = await tx.lead.updateMany({
+      const stageChanged = patch.stage !== undefined && patch.stage !== current.stage;
+      const written = await tx.lead.updateManyAndReturn({
         where: { AND: [{ id, updatedAt: expectedUpdatedAt }, reach.data] },
         data: {
-          ...data,
+          ...writeFields(patch),
           updatedAt: now,
           ...(stageChanged ? { stageChangedAt: now } : {}),
         },
+        select: LEAD_DTO_SELECT,
       });
-      if (written.count !== 1) {
+      if (written.length !== 1) {
         // Nothing matched: gone, not the caller's, or edited since they read it.
         const stillThere = await tx.lead.findFirst({
           where: { AND: [{ id }, reach.data] },
@@ -466,21 +599,12 @@ export async function updateLead(
             : await explainMiss(tx, session, id),
         };
       }
-      const after = await tx.lead.findFirst({
-        where: { id },
-        select: LEAD_DTO_SELECT,
-      });
-      if (!after) {
-        return {
-          kind: "failed",
-          failure: fail("NOT_FOUND", 404, "lead-not-found", "Lead not found"),
-        };
-      }
       return {
         kind: "changed",
-        lead: toLeadDto(after),
+        lead: toLeadDto(written[0]),
         fromStage: current.stage,
-        fields: Object.keys(data),
+        fields: Object.keys(patch),
+        platform: isPlatformReach(reach),
       };
     });
   } catch (err) {
@@ -499,7 +623,7 @@ export async function updateLead(
   if (result.kind === "failed") return result.failure;
   if (result.kind === "retry") return { ok: true, data: result.lead };
 
-  if (isPlatformReach(reach)) {
+  if (result.platform) {
     logOperator("write", { userId, leadId: id, action: "update" });
   }
   console.info("[lead.changed]", {
@@ -513,32 +637,38 @@ export async function updateLead(
   return { ok: true, data: result.lead };
 }
 
+type DeleteResult = { failure: LeadFailure } | { failure: null; platform: boolean };
+
 export async function deleteLead(
   session: SessionLike | null,
   id: string,
 ): Promise<LeadOutcome<null>> {
   const userId = userIdOf(session);
-  const reach = await resolveLeadWriteReach(session);
-  if (!reach.ok || !userId || !session) {
-    return reach.ok
-      ? fail("UNAUTHORIZED", 401, "reach", "Unauthorized")
-      : reachFailure(reach);
+  if (!session || !userId) {
+    return fail("UNAUTHORIZED", 401, "reach", "Unauthorized");
   }
+  if (!parseLeadId(id)) return leadNotFound();
 
-  let failure: LeadFailure | null = null;
+  let outcome: DeleteResult;
   try {
-    failure = await prisma.$transaction(async (tx) => {
+    outcome = await prisma.$transaction(async (tx): Promise<DeleteResult> => {
+      const clientId = await lockLead(tx, id);
+      await holdAccessRows(tx, userId, clientId);
+      const reach = await resolveLeadWriteReach(session);
+      if (!reach.ok) return { failure: reachFailure(reach) };
       const removed = await tx.lead.deleteMany({
         where: { AND: [{ id }, reach.data] },
       });
-      return removed.count === 1 ? null : explainMiss(tx, session, id);
+      return removed.count === 1
+        ? { failure: null, platform: isPlatformReach(reach) }
+        : { failure: await explainMiss(tx, session, id) };
     });
   } catch (err) {
     return storeFailure(err, "delete");
   }
-  if (failure) return failure;
+  if (outcome.failure) return outcome.failure;
 
-  if (isPlatformReach(reach)) {
+  if (outcome.platform) {
     logOperator("write", { userId, leadId: id, action: "delete" });
   }
   console.info("[lead.deleted]", {

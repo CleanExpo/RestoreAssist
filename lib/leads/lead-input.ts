@@ -37,6 +37,20 @@ const ID_MAX = 200;
 
 export type LeadInputFailure = { ok: false; fields: Record<string, string> };
 
+/**
+ * An id as a lead, client or job id may be: 1..200 characters, no NUL (which
+ * Postgres TEXT refuses, turning a bad id into a 500). Not trimmed: an id is
+ * matched exactly. Anything else cannot name a row.
+ */
+export function parseLeadId(value: unknown): string | undefined {
+  return typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= ID_MAX &&
+    !hasNul(value)
+    ? value
+    : undefined;
+}
+
 export type LeadCreateData = {
   clientId: string;
   source: LeadSource;
@@ -197,10 +211,13 @@ export function parseLeadUpdate(
   const stage = hasStage ? oneOf(LEAD_STAGES, body.stage) : undefined;
   if (hasStage && !stage) fields.stage = MESSAGES.stage;
 
-  if ("lostReason" in body && stage !== "LOST") {
+  // A null here only clears, which every non-LOST or non-WON move does anyway,
+  // so it is accepted. That keeps this parser true of its own output: the
+  // service re-runs it on whatever it is handed (RA-8011 discovery, kind A).
+  if ("lostReason" in body && stage !== "LOST" && body.lostReason !== null) {
     fields.lostReason = MESSAGES.lostReasonNotLost;
   }
-  if ("inspectionId" in body && stage !== "WON") {
+  if ("inspectionId" in body && stage !== "WON" && body.inspectionId !== null) {
     fields.inspectionId = MESSAGES.jobNotWon;
   }
 

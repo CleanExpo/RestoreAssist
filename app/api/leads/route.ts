@@ -7,9 +7,11 @@ import { getIdempotencyKey, withIdempotency } from "@/lib/idempotency";
 import { leadEtag } from "@/lib/leads/lead-dto";
 import { leadFailureResponse } from "@/lib/leads/lead-http";
 import { LEAD_STAGES, parseLeadCreate } from "@/lib/leads/lead-input";
-import { createLead, listLeads } from "@/lib/leads/lead-service";
-
-const CLIENT_ID_MAX = 200;
+import {
+  checkLeadClientWritable,
+  createLead,
+  listLeads,
+} from "@/lib/leads/lead-service";
 
 // RA-8011 Slice B: GET lists the leads the caller's business may see; POST
 // files one against a client the caller may write for.
@@ -36,17 +38,9 @@ export async function GET(request: NextRequest) {
         fields: { stage: "Choose a pipeline stage." },
       });
     }
-    if (clientId && clientId.length > CLIENT_ID_MAX) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "Choose a client.",
-        status: 400,
-        stage: "list-client",
-        fields: { clientId: "Choose a client." },
-      });
-    }
-    // Bounded as the clients list is (RA-1307): a negative page or a huge
-    // limit cannot reach the database.
+    // The client id and the page ceiling are validated by the service, which
+    // owns those rules for every caller. Bounded as the clients list is
+    // (RA-1307): a negative page or a huge limit cannot reach the database.
     const page = Math.max(1, parseInt(searchParams.get("page") || "1") || 1);
     const limit = Math.min(
       100,
@@ -89,7 +83,23 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  return withIdempotency(
+  // A replay is answered from the cache without running the create, so the
+  // client is checked against the caller's CURRENT write reach first: someone
+  // who has lost the client gets the 404 a fresh create would. A body the
+  // parser refuses goes on to the wrapper, which answers it as before.
+  const preBody = await request.clone().text();
+  let preParsed: ReturnType<typeof parseLeadCreate> | null = null;
+  try {
+    preParsed = parseLeadCreate(preBody ? JSON.parse(preBody) : {});
+  } catch {
+    preParsed = null;
+  }
+  if (preParsed?.ok) {
+    const writable = await checkLeadClientWritable(session, preParsed.data.clientId);
+    if (!writable.ok) return leadFailureResponse(request, writable);
+  }
+
+  const response = await withIdempotency(
     request,
     userId,
     async (rawBody) => {
@@ -152,4 +162,21 @@ export async function POST(request: NextRequest) {
     },
     { successCompletedInHandler: "when-marked" },
   );
+
+  // The cache keeps the body, not the headers, so a replayed 201 gets its ETag
+  // back from the cached lead: the version as created, which is what the first
+  // reply carried (A10).
+  if (response.status === 201 && response.headers.get("Idempotent-Replayed") === "true") {
+    try {
+      const cached = (await response.clone().json()) as { lead?: { updatedAt?: unknown } };
+      const updatedAt =
+        typeof cached.lead?.updatedAt === "string" ? new Date(cached.lead.updatedAt) : null;
+      if (updatedAt && !Number.isNaN(updatedAt.getTime())) {
+        response.headers.set("ETag", leadEtag(updatedAt));
+      }
+    } catch {
+      // A cached body that is not the lead shape is returned as it is.
+    }
+  }
+  return response;
 }

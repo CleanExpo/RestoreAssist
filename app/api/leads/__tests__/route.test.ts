@@ -14,7 +14,14 @@ import { expectRefused } from "@/tests/helpers/expect-refused";
 
 const session = vi.hoisted(() => vi.fn());
 const apiSession = vi.hoisted(() => vi.fn());
-const service = vi.hoisted(() => ({ createLead: vi.fn(), listLeads: vi.fn() }));
+const service = vi.hoisted(() => ({
+  createLead: vi.fn(),
+  listLeads: vi.fn(),
+  checkLeadClientWritable: vi.fn(),
+}));
+// When set, the wrapper answers from its cache as lib/idempotency does: body
+// only, the replay header, and the handler never runs.
+const replay = vi.hoisted(() => ({ body: null as string | null }));
 const idempotent = vi.hoisted(() => vi.fn());
 
 vi.mock("next-auth", () => ({ getServerSession: session }));
@@ -33,7 +40,14 @@ vi.mock("@/lib/idempotency", () => ({
     options: unknown,
   ) => {
     idempotent(scope, options);
-    return handler(await request.text());
+    const text = await request.text();
+    if (replay.body !== null) {
+      return new Response(replay.body, {
+        status: 201,
+        headers: { "Content-Type": "application/json", "Idempotent-Replayed": "true" },
+      });
+    }
+    return handler(text);
   },
 }));
 
@@ -64,6 +78,8 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   session.mockResolvedValue({ user: { id: "user-1" } });
   apiSession.mockResolvedValue({ user: { id: "user-1" } });
+  replay.body = null;
+  service.checkLeadClientWritable.mockResolvedValue({ ok: true, data: null });
   service.createLead.mockResolvedValue({ ok: true, data: CREATED });
   service.listLeads.mockResolvedValue({
     ok: true,
@@ -153,6 +169,34 @@ describe("POST /api/leads", () => {
       error: { fields: Record<string, string> };
     };
     expect(body.error.fields).toEqual({ clientId: "Choose a client." });
+  });
+
+  it("checks the client against current write reach before a replay is answered", async () => {
+    replay.body = JSON.stringify({ lead: { ...CREATED, updatedAt: CREATED.updatedAt.toISOString() } });
+    service.checkLeadClientWritable.mockResolvedValue({
+      ok: false,
+      code: "NOT_FOUND",
+      status: 404,
+      stage: "client-out-of-reach",
+      message: "Client not found",
+      fields: { clientId: "Choose a client." },
+    });
+    const res = await POST(post(BODY));
+    await expectRefused(res, 404, /NOT_FOUND/);
+    expect(service.checkLeadClientWritable).toHaveBeenCalledWith(
+      { user: { id: "user-1" } },
+      "client-1",
+    );
+    expect(idempotent).not.toHaveBeenCalled();
+  });
+
+  it("gives a replayed 201 the ETag the first reply carried", async () => {
+    replay.body = JSON.stringify({ lead: { ...CREATED, updatedAt: CREATED.updatedAt.toISOString() } });
+    const res = await POST(post(BODY));
+    expect(res.status).toBe(201);
+    expect(res.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(res.headers.get("ETag")).toBe('"2026-12-08T00:00:00.000Z"');
+    expect(service.createLead).not.toHaveBeenCalled();
   });
 
   it("marks a lost idempotency reservation uncertain so the wrapper does not cache it", async () => {

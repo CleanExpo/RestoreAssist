@@ -77,6 +77,7 @@ vi.mock("@/lib/auth/assert-tenancy", async (importOriginal) => {
 });
 
 import {
+  checkLeadClientWritable,
   createLead,
   deleteLead,
   getLead,
@@ -650,18 +651,19 @@ describe("updateLead", () => {
   it("keeps a database error's quoted arguments out of the logs and the failure (A14)", async () => {
     await seed("l-a");
     const marker = "LEAKMARK-";
-    // A write the driver rejects while quoting its arguments. A column that
-    // does not exist makes Prisma name the whole call, notes included.
-    const bad = { notes: marker, nonsense: 1 } as never;
-    // Control: the raw driver error does quote the notes, so the assertions
-    // below can fail.
+    // A real Prisma error that quotes its call's arguments: a column that does
+    // not exist makes Prisma name the whole call, notes included. The service
+    // now refuses such a patch before the store (kind A), so the store is made
+    // to fail with this error instead.
     const raw = await db.prisma.lead
-      .update({ where: { id: "l-a" }, data: bad })
+      .update({ where: { id: "l-a" }, data: { notes: marker, nonsense: 1 } as never })
       .catch((err: Error) => err);
+    // Control: the error does quote the notes, so the assertions below can fail.
     expect(raw).toBeInstanceOf(Error);
     expect(String((raw as Error).message)).toContain(marker);
+    vi.spyOn(db.prisma, "$transaction").mockRejectedValue(raw);
 
-    const out = await updateLead(as("admin-a"), "l-a", bad, await etagOf("l-a"));
+    const out = await updateLead(as("admin-a"), "l-a", { notes: marker }, await etagOf("l-a"));
     expect(out).toMatchObject({ ok: false, status: 500, code: "INTERNAL" });
     expect(JSON.stringify(out)).not.toContain(marker);
     expect(String((out as { err?: Error }).err?.message)).not.toContain(marker);
@@ -733,5 +735,125 @@ describe("every export resolves reach itself (A2)", () => {
     });
     expect(await deleteLead(null, "l-a")).toMatchObject({ ok: false, status: 401 });
     expect(await stored("l-a")).not.toBeNull();
+  });
+});
+
+/**
+ * RA-8011 discovery sweep (Codex, head 14c217f): one guard per kind.
+ * Kind A: a rule checked only on the patch's shape or only in the route.
+ * Kind B: an access decision not in force when the effect happens. The seam
+ * is the moment between resolving reach and opening the transaction: the
+ * caller loses write reach there, as a demotion committed mid-request would.
+ */
+describe("discovery kind A: the service enforces its own rules", () => {
+  it("refuses a job change on a won lead that names no stage, and links nothing", async () => {
+    await seed("l-a", { stage: "WON", inspectionId: "j-a" });
+    for (const job of ["j-a2", "j-b"]) {
+      const out = await updateLead(
+        as("admin-a"),
+        "l-a",
+        { inspectionId: job },
+        await etagOf("l-a"),
+      );
+      expect(out.ok).toBe(false);
+      expect(out).not.toMatchObject({ status: 500 });
+      expect((await stored("l-a"))!.inspectionId).toBe("j-a");
+    }
+  });
+
+  it("answers a patch the parser refuses with 400, not a database error", async () => {
+    await seed("l-a");
+    const out = await updateLead(
+      as("admin-a"),
+      "l-a",
+      { stage: "LOST" },
+      await etagOf("l-a"),
+    );
+    expect(out).toMatchObject({ ok: false, status: 400, code: "VALIDATION" });
+    expect((await stored("l-a"))!.stage).toBe("NEW");
+  });
+
+  it("answers ids and pages that cannot name a row without reaching the database", async () => {
+    await seed("l-a");
+    expect(await listLeads(as("admin-a"), { page: 1, limit: 20, clientId: "\u0000" })).toMatchObject({
+      ok: false,
+      status: 400,
+      code: "VALIDATION",
+    });
+    expect(await listLeads(as("admin-a"), { page: 1e30, limit: 20 })).toMatchObject({
+      ok: false,
+      status: 400,
+      code: "VALIDATION",
+    });
+    expect(await getLead(as("admin-a"), "l-a\u0000")).toMatchObject({ ok: false, status: 404 });
+    expect(await deleteLead(as("admin-a"), "l-a\u0000")).toMatchObject({ ok: false, status: 404 });
+    expect(
+      await updateLead(as("admin-a"), "l-a\u0000", { summary: "x" }, await etagOf("l-a")),
+    ).toMatchObject({ ok: false, status: 404 });
+    expect(await stored("l-a")).not.toBeNull();
+  });
+});
+
+describe("discovery kind B: reach is decided inside the write's transaction", () => {
+  /** Demote admin-a to their own clients just before the next transaction opens. */
+  function demoteAtTransaction(): () => void {
+    const original = WHO["admin-a"].write;
+    const real = db.prisma.$transaction.bind(db.prisma);
+    vi.spyOn(db.prisma, "$transaction").mockImplementation(((...args: unknown[]) => {
+      WHO["admin-a"].write = ["admin-a"];
+      return (real as (...a: unknown[]) => unknown)(...args);
+    }) as typeof db.prisma.$transaction);
+    return () => {
+      WHO["admin-a"].write = original;
+    };
+  }
+
+  it("a create does not land for a caller demoted before the insert", async () => {
+    const restore = demoteAtTransaction();
+    try {
+      const out = await createLead(as("admin-a"), { clientId: "c-m", ...CREATE });
+      expect(out).toMatchObject({ ok: false, status: 404, stage: "client-out-of-reach" });
+      expect(await leadCount()).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it("an edit does not land, and returns nothing, for a caller demoted before the write", async () => {
+    await seed("l-m", { clientId: "c-m", createdByUserId: "manager-a" });
+    const ifMatch = await etagOf("l-m");
+    const restore = demoteAtTransaction();
+    try {
+      const out = await updateLead(as("admin-a"), "l-m", { summary: "Changed" }, ifMatch);
+      expect(out).toMatchObject({ ok: false, status: 403, code: "LEAD_READ_ONLY" });
+      expect((await stored("l-m"))!.summary).toBe("Burst pipe in the kitchen");
+    } finally {
+      restore();
+    }
+  });
+
+  it("a delete does not land for a caller demoted before it", async () => {
+    await seed("l-m", { clientId: "c-m", createdByUserId: "manager-a" });
+    const restore = demoteAtTransaction();
+    try {
+      const out = await deleteLead(as("admin-a"), "l-m");
+      expect(out).toMatchObject({ ok: false, status: 403, code: "LEAD_READ_ONLY" });
+      expect(await stored("l-m")).not.toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("a replay check answers 404 for a client the caller can no longer write for", async () => {
+    expect(await checkLeadClientWritable(as("admin-a"), "c-m")).toEqual({ ok: true, data: null });
+    expect(await checkLeadClientWritable(as("manager-a"), "c-a")).toMatchObject({
+      ok: false,
+      status: 404,
+      stage: "client-out-of-reach",
+    });
+    expect(await checkLeadClientWritable(as("admin-a"), "c\u0000")).toMatchObject({
+      ok: false,
+      status: 404,
+    });
   });
 });
