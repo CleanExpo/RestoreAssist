@@ -24,6 +24,10 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { reportError, type ErrorContext } from "@/lib/observability";
+import {
+  isPortalInvitationToken,
+  isUserInviteToken,
+} from "@/lib/public-token-shape";
 
 /**
  * Machine-readable error codes. The 402s, by the customer action each means
@@ -93,10 +97,35 @@ function newEventId(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
+/**
+ * RA-8962: a bearer token in the URL path (an invitation or portal link) must
+ * never reach a log line or an error report. This is the one owner: both
+ * `logRefusal` and `reportError` take their route from here, so a route that
+ * calls `apiError` is covered without remembering to redact.
+ *
+ * A segment is a token when it has a known token shape (`public-token-shape`),
+ * or is a long opaque run of URL-safe characters that contains a digit. Plain
+ * route words, however long, carry no digit-and-letter mix and stay readable.
+ */
+const OPAQUE_SEGMENT = /^(?=.*\d)[A-Za-z0-9_-]{32,}$/;
+
+export function redactBearerSegments(pathname: string): string {
+  return pathname
+    .split("/")
+    .map((segment) =>
+      isUserInviteToken(segment) ||
+      isPortalInvitationToken(segment) ||
+      OPAQUE_SEGMENT.test(segment)
+        ? ":token"
+        : segment,
+    )
+    .join("/");
+}
+
 function routeFromRequest(req?: NextRequest): string | undefined {
   if (!req) return undefined;
   try {
-    return new URL(req.url).pathname;
+    return redactBearerSegments(new URL(req.url).pathname);
   } catch {
     return undefined;
   }
@@ -124,7 +153,10 @@ export function logRefusal(
     JSON.stringify({
       code: refusal.code,
       status: refusal.status,
-      route: typeof request === "string" ? request : routeFromRequest(request),
+      route:
+        typeof request === "string"
+          ? redactBearerSegments(request)
+          : routeFromRequest(request),
       stage: refusal.stage,
       eventId,
     }),
