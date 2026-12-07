@@ -79,11 +79,13 @@ export async function liveSessionToken(req: NextRequest): Promise<JWT | null> {
   });
   if (!token?.sub || (token as { revoked?: unknown }).revoked) return null;
 
+  // Exact time, not whole seconds: a token is over from the instant customExp
+  // is reached (the offline boundary's rule before RA-8858).
   const customExp = (token as { customExp?: unknown }).customExp;
   if (
     typeof customExp !== "number" ||
     !Number.isFinite(customExp) ||
-    Math.floor(Date.now() / 1000) > customExp
+    Date.now() / 1000 >= customExp
   ) {
     return null;
   }
