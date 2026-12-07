@@ -103,10 +103,30 @@ export const TIP_FEE_DESCRIPTION =
  * result is checked again at the end. Nothing is rounded to make bad input fit.
  */
 const MAX_COUNT = 10_000;
+/**
+ * $1,000,000. No forensic rate or tip fee comes near it. With MAX_COUNT it
+ * keeps every product and sum below 2^53, so integer arithmetic is exact.
+ */
+const MAX_INPUT_CENTS = 100_000_000;
+
+/**
+ * numerator / denominator rounded half-up, on whole numbers only. Money is
+ * never multiplied by a decimal fraction (review round 2).
+ */
+function divideHalfUp(numerator: number, denominator: number): number {
+  const remainder = numerator % denominator;
+  const quotient = (numerator - remainder) / denominator;
+  return remainder * 2 >= denominator ? quotient + 1 : quotient;
+}
 
 function safeCents(name: string, value: unknown): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${name} must be whole cents, zero or more, within the safe range`);
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > MAX_INPUT_CENTS
+  ) {
+    throw new Error(`${name} must be whole cents from 0 to ${MAX_INPUT_CENTS}`);
   }
   return value;
 }
@@ -192,7 +212,8 @@ export function buildForensicInvoice(input: ForensicInvoiceInput): ForensicInvoi
       quantity,
       unit,
       unitCents,
-      amountCents: safeAmount(`line ${code}`, Math.round(quantity * unitCents)),
+      // quantity is whole or in quarter hours, so quantity * 4 is a whole number.
+      amountCents: safeAmount(`line ${code}`, divideHalfUp(quantity * 4 * unitCents, 4)),
       passThrough,
     });
   };
@@ -253,7 +274,7 @@ export function buildForensicInvoice(input: ForensicInvoiceInput): ForensicInvoi
 
   const gst = getGstTreatment(input.country ?? "AU");
   const subtotal = safeAmount("subtotal", chargeable + tip);
-  const gstCents = safeAmount("GST", Math.round(subtotal * gst.rate));
+  const gstCents = safeAmount("GST", divideHalfUp(subtotal * gst.ratePercent, 100));
   const totalIncGstCents = safeAmount("total", subtotal + gstCents);
   return {
     lines,

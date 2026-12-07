@@ -155,3 +155,30 @@ describe("buildForensicInvoice input validation (review round 1)", () => {
     expect(buildForensicInvoice({ ...base, country: "NZ" }).currency).toBe("NZD");
   });
 });
+
+describe("integer-only money (review round 2)", () => {
+  it.each([
+    ["a tip near the safe-integer limit", { tipFeeCents: 8188362958405454 }],
+    ["a tip over $1,000,000", { tipFeeCents: 100_000_001 }],
+    ["a rate over $1,000,000", { rates: { afdDailyCents: 100_000_001 } }],
+  ])("refuses %s", (_name, extra) => {
+    expect(() => buildForensicInvoice({ ...base, ...extra })).toThrow();
+  });
+
+  it.each([
+    ["AU", 5, 25001],
+    ["NZ", 10, 37502],
+  ])("rounds half a cent of %s GST up, using whole numbers", (country, tip, gst) => {
+    const inv = buildForensicInvoice({ ...base, tipFeeCents: tip, country: country as "AU" | "NZ" });
+    expect(inv.gstCents).toBe(gst);
+  });
+
+  it("rounds a quarter-hour at an odd rate half-up to whole cents", () => {
+    const inv = buildForensicInvoice({
+      ...base,
+      visits: [{ date: "2026-12-04", dayType: "weekday", hoursWorked: 4.25 }],
+      rates: { labourWeekdayPerHourCents: 8502 },
+    });
+    expect(inv.lines.find((l) => l.code === "LABOUR_WEEKDAY")?.amountCents).toBe(36134);
+  });
+});
