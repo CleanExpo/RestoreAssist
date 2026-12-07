@@ -19,6 +19,11 @@ vi.mock("@/lib/prisma", () => ({
   prisma: { report: { findFirst: async () => ({ id: "r1" }) } },
 }));
 vi.mock("@/lib/portal-token", () => ({ verifyInsurerToken: vi.fn() }));
+// RA-8847: a share link gets the client copy only; the renderer is told so.
+vi.mock("@/lib/report-share/access", () => ({
+  verifyReportReaderToken: async (t: string) =>
+    t === "good" ? { reportId: "r1" } : null,
+}));
 const applyRateLimit = vi.fn();
 vi.mock("@/lib/rate-limiter", () => ({
   applyRateLimit: (...a: unknown[]) => applyRateLimit(...a),
@@ -61,12 +66,22 @@ describe("GET /api/reports/[id]/pdf rate limit", () => {
     applyRateLimit.mockResolvedValue(null);
     const res = await GET(req(), ctx);
     expect(res.status).toBe(200);
-    expect(renderReportPdf).toHaveBeenCalledWith("r1");
+    expect(renderReportPdf).toHaveBeenCalledWith("r1", { clientCopy: false });
     expect(applyRateLimit.mock.calls[0][1]).toEqual({
       windowMs: 5 * 60 * 1000,
       maxRequests: 10,
       prefix: "pdf",
       key: "u1",
     });
+  });
+
+  it("a share link asks the renderer for the client copy (RA-8847)", async () => {
+    applyRateLimit.mockResolvedValue(null);
+    const res = await GET(
+      new NextRequest("http://localhost/api/reports/r1/pdf?token=good"),
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect(renderReportPdf).toHaveBeenCalledWith("r1", { clientCopy: true });
   });
 });

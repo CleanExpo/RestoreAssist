@@ -1002,7 +1002,19 @@ describe("RA-8847 every reader of a report link builds from the one owner", () =
     const owned = new Set(
       filesMatching(["-F", "lib/portal/client-report-view"]),
     );
-    expect(readers.filter((f) => !owned.has(f))).toEqual([]);
+    // RA-8773: the PDF route renders through the one report renderer, which
+    // builds the client copy from the owner when told the caller came by a
+    // link. Such a route counts as owned only if it imports that renderer and
+    // tells it `clientCopy`; the renderer itself must import the owner.
+    expect(owned.has("lib/reports/render-report-pdf.ts")).toBe(true);
+    const viaRenderer = new Set(
+      filesMatching(["-F", "lib/reports/render-report-pdf"]).filter((f) =>
+        filesMatching(["-F", "clientCopy:"]).includes(f),
+      ),
+    );
+    expect(
+      readers.filter((f) => !owned.has(f) && !viaRenderer.has(f)),
+    ).toEqual([]);
   }, 60_000);
 });
 

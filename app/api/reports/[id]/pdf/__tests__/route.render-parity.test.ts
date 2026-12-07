@@ -343,6 +343,20 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                       },
                       "take": 500,
                     },
+                    "scopeItems": {
+                      "orderBy": {
+                        "createdAt": "asc",
+                      },
+                      "select": {
+                        "description": true,
+                        "quantity": true,
+                        "unit": true,
+                      },
+                      "take": 200,
+                      "where": {
+                        "isSelected": true,
+                      },
+                    },
                     "stormDamageAssessment": {
                       "select": {
                         "asbestosRiskFlag": true,
@@ -361,13 +375,6 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                         "windSpeedKmh": true,
                       },
                     },
-                    "user": {
-                      "select": {
-                        "organizationId": true,
-                      },
-                    },
-                    "userId": true,
-                    "workspaceId": true,
                   },
                 },
                 "user": {
@@ -526,10 +533,6 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
             {
               "evidenceLabelsByPhotoId": Map {},
               "inspectionId": "insp1",
-              "ownerFolders": [
-                "folder-a",
-                "folder-b",
-              ],
               "reportId": "r1",
               "totalCount": 3,
             },
@@ -551,6 +554,9 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                 "floorNumber": 0,
               },
             ],
+            {
+              "inspectionId": "insp1",
+            },
           ],
         ],
       }
