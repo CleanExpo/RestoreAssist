@@ -189,6 +189,8 @@ model User {
   claimAnalysisBatches    ClaimAnalysisBatch[]
   standardTemplates       StandardTemplate[]
   inspections             Inspection[]
+  /// RA-8011: leads this user entered. SetNull on Lead keeps the business's leads when a staff account is deleted.
+  leadsCreated            Lead[]         @relation("LeadCreatedBy")
   jobAppointmentsCreated  JobAppointment[]      @relation("JobAppointmentCreator")
   jobAppointmentsAssigned JobAppointment[]      @relation("JobAppointmentAssignee")
   siteVisitsStarted       SiteVisit[]           @relation("SiteVisitTechnician")
@@ -421,12 +423,42 @@ model Client {
   invoices          Invoice[]          @relation("ClientInvoices")
   recurringInvoices RecurringInvoice[] @relation("ClientRecurringInvoices")
   inspections       Inspection[]       @relation("InspectionClient")
+  // RA-8011: sales pipeline. A lead is owned by its client and is deleted with it.
+  leads             Lead[]
 
   @@unique([userId, email])
   @@index([search_vector], type: Gin)
   @@index([userId, name])
   @@index([userId, createdAt])
   @@index([workspaceId])
+}
+
+/// RA-8011: a sales lead in the CRM pipeline.
+/// The client is the only owner: tenancy reaches a lead through `client`, never
+/// through a column on the lead (resolveLeadReach / resolveLeadWriteReach).
+/// Row checks in the migration: only a WON lead links a job; LOST always has a
+/// reason and no other stage has one; summary 1..500, notes <= 5000,
+/// lostReason 1..500. WON with a null inspectionId means the job was later
+/// deleted (SetNull).
+model Lead {
+  id              String      @id @default(cuid())
+  clientId        String
+  client          Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdByUserId String?
+  createdBy       User?       @relation("LeadCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  stage           LeadStage   @default(NEW)
+  source          LeadSource
+  summary         String
+  notes           String?
+  lostReason      String?
+  inspectionId    String?     @unique
+  inspection      Inspection? @relation("LeadInspection", fields: [inspectionId], references: [id], onDelete: SetNull)
+  stageChangedAt  DateTime    @default(now())
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([clientId, stage])
+  @@index([createdByUserId])
 }
 
 model ClientUser {
@@ -1188,6 +1220,26 @@ enum ClientStatus {
   INACTIVE
   PROSPECT
   ARCHIVED
+}
+
+/// RA-8011: where a lead sits in the sales pipeline.
+enum LeadStage {
+  NEW
+  CONTACTED
+  INSPECTION_BOOKED
+  QUOTED
+  WON
+  LOST
+}
+
+/// RA-8011: how a lead reached the business.
+enum LeadSource {
+  INSURER_WORK_ORDER
+  HIPAGES
+  WEB
+  EMAIL
+  PHONE
+  REFERRAL
 }
 
 enum ReportStatus {
@@ -2209,6 +2261,8 @@ model Inspection {
   captureTokens             CaptureToken[]
   // Client-portal evidence submissions (quarantined until staff promote).
   clientEvidenceSubmissions ClientEvidenceSubmission[]
+  // RA-8011: the lead this job was won from, if any.
+  lead                      Lead?                      @relation("LeadInspection")
 
   // RA-6996 — schema-drift reconciliation (verified against prod 2026-07-05).
   propertyCountry   String             @default("AU")
