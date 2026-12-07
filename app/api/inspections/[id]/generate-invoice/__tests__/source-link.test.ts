@@ -609,7 +609,22 @@ describe("inspection generate-invoice source link", () => {
     ]);
   });
 
-  it("preserves the approved nearest-$5 total as an explicit rounding adjustment", async () => {
+  // RA-7650: the gap between the approved total and the lines is a visible
+  // line, so the printed invoice adds up.
+  it.each([
+    ["rounded up to the nearest $5", 125, 205, 186, 19, "OUTPUT"],
+    ["rounded down to the nearest $5", 120, -295, -268, -27, "OUTPUT"],
+    ["saved short of its own lines", 55, -6_795, -6_177, -618, "OUTPUT"],
+    ["exactly the lines plus GST", 122.95, 0, 0, 0, "OUTPUT"],
+    ["rounded up on a GST-free job", 115, 323, 323, 0, "EXEMPTOUTPUT"],
+  ])("RA-7650: an approved total %s adds up on the invoice", async (
+    _case,
+    approvedTotal,
+    difference,
+    lineExGst,
+    lineGst,
+    taxType,
+  ) => {
     inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       status: "SUBMITTED",
@@ -640,7 +655,7 @@ describe("inspection generate-invoice source link", () => {
       profit: 0,
       contingency: 0,
       escalation: 0,
-      totalIncGST: 125,
+      totalIncGST: approvedTotal,
       lineItems: [
         {
           id: "line_rounded",
@@ -652,7 +667,7 @@ describe("inspection generate-invoice source link", () => {
           rate: 111.77,
           subtotal: 111.77,
           isPassThrough: false,
-          taxType: "OUTPUT",
+          taxType,
           xeroAccountCode: null,
         },
       ],
@@ -671,17 +686,32 @@ describe("inspection generate-invoice source link", () => {
 
     expect(res.status).toBe(201);
     const data = txInvoiceCreate.mock.calls[0][0].data;
-    expect(data.subtotalExGST).toBe(11_177);
-    expect(data.gstAmount).toBe(1_118);
-    expect(data.adjustmentAmount).toBe(205);
-    expect(data.adjustmentNote).toBe(
-      "Approved estimate total rounding adjustment",
-    );
-    expect(data.totalIncGST).toBe(12_500);
-    expect(data.amountDue).toBe(12_500);
-    expect(
-      data.subtotalExGST + data.gstAmount + data.adjustmentAmount,
-    ).toBe(data.totalIncGST);
+    const lines = data.lineItems.create;
+    const rounding = lines.filter((l: any) => l.category === "Rounding");
+    if (difference === 0) {
+      expect(rounding).toEqual([]);
+    } else {
+      expect(rounding).toEqual([
+        expect.objectContaining({
+          description: "Rounding",
+          quantity: 1,
+          unitPrice: lineExGst,
+          subtotal: lineExGst,
+          gstRate: taxType === "OUTPUT" ? 10 : 0,
+          gstAmount: lineGst,
+          total: difference,
+        }),
+      ]);
+    }
+    const sum = (key: string) =>
+      lines.reduce((s: number, l: any) => s + l[key], 0);
+    expect(data.subtotalExGST).toBe(sum("subtotal"));
+    expect(data.gstAmount).toBe(sum("gstAmount"));
+    expect(data.totalIncGST).toBe(data.subtotalExGST + data.gstAmount);
+    expect(data.totalIncGST).toBe(Math.round(approvedTotal * 100));
+    expect(data.amountDue).toBe(data.totalIncGST);
+    expect(data.adjustmentAmount).toBe(0);
+    expect(data.adjustmentNote).toBeNull();
   });
 
   it("RA-7705: a stored float subtotal 0.69 x 22.5 = 15.524999999999999 invoices the $15.52 the estimate displayed", async () => {

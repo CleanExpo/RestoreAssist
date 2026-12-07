@@ -18,6 +18,10 @@ import { resolveCanonicalClientForInspection } from "@/lib/canonical/resolve-job
 import { loadActorProgressRole } from "@/lib/progress/actor-role";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
+  ROUNDING_LINE_CATEGORY,
+  roundingLineAmounts,
+} from "@/lib/invoices/rounding-line";
+import {
   invoiceableJobStillHeld,
   resolveInvoiceableJob,
   type InvoiceableJob,
@@ -698,12 +702,36 @@ export async function POST(
         });
       }
 
-      const calculatedTotalIncGST = subtotalExGST + gstAmount;
-      const totalIncGST =
+      // RA-7650: the approved total is what the customer pays. Any gap between it
+      // and the lines is its own line, so the printed figures add up.
+      const difference =
         estimate.totalIncGST !== null && Number.isFinite(estimate.totalIncGST)
-          ? toCents(estimate.totalIncGST)
-          : calculatedTotalIncGST;
-      const adjustmentAmount = totalIncGST - calculatedTotalIncGST;
+          ? toCents(estimate.totalIncGST) - (subtotalExGST + gstAmount)
+          : 0;
+      if (difference !== 0) {
+        const ratePercent = gstAmount === 0 ? 0 : gstTreatment.ratePercent;
+        const rounding = roundingLineAmounts(difference, ratePercent);
+        subtotalExGST += rounding.subtotal;
+        gstAmount += rounding.gstAmount;
+        lineItemsData.push({
+          description: "Rounding",
+          category: ROUNDING_LINE_CATEGORY,
+          quantity: 1,
+          unitPrice: rounding.subtotal,
+          subtotal: rounding.subtotal,
+          gstRate: ratePercent,
+          gstAmount: rounding.gstAmount,
+          total: rounding.total,
+          sortOrder: lineItemsData.length,
+          estimateLineItemId: null,
+          code: null,
+          unit: "item",
+          isPassThrough: false,
+          taxType: ratePercent === 0 ? "EXEMPTOUTPUT" : gstTreatment.xeroTaxType,
+          xeroAccountCode: null,
+        });
+      }
+      const totalIncGST = subtotalExGST + gstAmount;
       const notes = `Generated from approved estimate ${estimate.id} (version ${estimate.version}) for inspection ${inspection.inspectionNumber}`;
 
       // Use the invoice sequence to generate a number, within a transaction
@@ -799,11 +827,8 @@ export async function POST(
               totalIncGST,
               amountDue: totalIncGST,
               currency: gstTreatment.currency,
-              adjustmentAmount,
-              adjustmentNote:
-                adjustmentAmount === 0
-                  ? null
-                  : "Approved estimate total rounding adjustment",
+              adjustmentAmount: 0,
+              adjustmentNote: null,
               notes,
               source: `inspection:${inspection.id}`,
               lineItems: {
