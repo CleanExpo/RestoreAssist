@@ -4,6 +4,7 @@
  * Handles OAuth callback and token exchange
  */
 
+import { classifyOAuthCallbackFailure } from "@/lib/integrations/oauth-callback-failure";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
@@ -204,9 +205,10 @@ export async function GET(
       ),
     );
   } catch (error) {
-    console.error("OAuth callback error:", error);
+    const failure = classifyOAuthCallbackFailure(error);
+    console.error("OAuth callback error:", failure.kind, error);
     const { provider: providerParam } = await params;
-    return redirectWithError("Token exchange failed", providerParam);
+    return redirectWithError(failure.message, providerParam);
   }
 }
 

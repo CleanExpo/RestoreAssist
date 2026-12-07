@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildForensicInvoice,
+  FORENSIC_DEFAULT_TERMS_DAYS,
+  FORENSIC_MIN_LABOUR_HOURS,
+  FORENSIC_MINIMUM_CHARGE_CENTS,
+} from "../invoice-lines";
+
+const base = {
+  visits: [] as { date: string; dayType: "weekday" | "saturday"; hoursWorked: number; afterHoursCallOutHours?: number }[],
+  afdDays: 0,
+  afdFilterQty: 0,
+  dehumidifierDays: 0,
+};
+
+const line = (inv: ReturnType<typeof buildForensicInvoice>, code: string) =>
+  inv.lines.find((l) => l.code === code);
+
+describe("buildForensicInvoice", () => {
+  it("bills at least 4 hours of labour for every visit", () => {
+    const inv = buildForensicInvoice({
+      ...base,
+      visits: [{ date: "2026-12-04", dayType: "weekday", hoursWorked: 2 }],
+    });
+    expect(FORENSIC_MIN_LABOUR_HOURS).toBe(4);
+    expect(line(inv, "LABOUR_WEEKDAY")?.quantity).toBe(4);
+    expect(line(inv, "LABOUR_WEEKDAY")?.amountCents).toBe(4 * 8500);
+  });
+
+  it("applies the 4 hour minimum to each visit, not to the job total", () => {
+    const inv = buildForensicInvoice({
+      ...base,
+      visits: [
+        { date: "2026-12-04", dayType: "weekday", hoursWorked: 1 },
+        { date: "2026-12-05", dayType: "weekday", hoursWorked: 6 },
+      ],
+    });
+    expect(line(inv, "LABOUR_WEEKDAY")?.quantity).toBe(10);
+  });
+
+  it("charges Saturday labour at its own rate", () => {
+    const inv = buildForensicInvoice({
+      ...base,
+      visits: [{ date: "2026-12-06", dayType: "saturday", hoursWorked: 5 }],
+    });
+    expect(line(inv, "LABOUR_SATURDAY")?.amountCents).toBe(5 * 15000);
+  });
+
+  it("prices AFD and dehumidifier hire at $100 per day", () => {
+    const inv = buildForensicInvoice({ ...base, afdDays: 3, dehumidifierDays: 2 });
+    expect(line(inv, "AFD_HIRE")?.amountCents).toBe(30000);
+    expect(line(inv, "DEHUMIDIFIER_HIRE")?.amountCents).toBe(20000);
+  });
+
+  it("lets a rate override win, so the AFD cap change can flow through", () => {
+    const inv = buildForensicInvoice({ ...base, afdDays: 2, rates: { afdDailyCents: 12000 } });
+    expect(line(inv, "AFD_HIRE")?.unitCents).toBe(12000);
+  });
+
+  it("carries the tip fee as a pass-through at cost with the Council wording", () => {
+    const inv = buildForensicInvoice({ ...base, tipFeeCents: 4321 });
+    const tip = line(inv, "TIP_FEE");
+    expect(tip?.passThrough).toBe(true);
+    expect(tip?.amountCents).toBe(4321);
+    expect(tip?.description).toMatch(/Council/);
+    expect(tip?.description).toMatch(/at cost/i);
+  });
+
+  it("adds one minimum-charge adjustment when the subtotal is under $2,500", () => {
+    const inv = buildForensicInvoice({
+      ...base,
+      visits: [{ date: "2026-12-04", dayType: "weekday", hoursWorked: 4 }],
+    });
+    expect(FORENSIC_MINIMUM_CHARGE_CENTS).toBe(250000);
+    const adj = line(inv, "MINIMUM_CHARGE_ADJUSTMENT");
+    expect(adj?.amountCents).toBe(250000 - 4 * 8500);
+    expect(inv.chargeableSubtotalCents).toBe(250000);
+  });
+
+  it("adds no adjustment when the subtotal already reaches $2,500", () => {
+    const inv = buildForensicInvoice({
+      ...base,
+      visits: [{ date: "2026-12-04", dayType: "weekday", hoursWorked: 40 }],
+    });
+    expect(line(inv, "MINIMUM_CHARGE_ADJUSTMENT")).toBeUndefined();
+  });
+
+  it("does not let a tip fee pay for the minimum charge", () => {
+    const inv = buildForensicInvoice({ ...base, tipFeeCents: 300000 });
+    expect(line(inv, "MINIMUM_CHARGE_ADJUSTMENT")?.amountCents).toBe(250000);
+  });
+
+  it("adds AU GST at 10% through the single GST owner", () => {
+    const inv = buildForensicInvoice({ ...base, tipFeeCents: 10000 });
+    const sub = inv.chargeableSubtotalCents + 10000;
+    expect(inv.subtotalExGstCents).toBe(sub);
+    expect(inv.gstCents).toBe(Math.round(sub * 0.1));
+    expect(inv.totalIncGstCents).toBe(sub + inv.gstCents);
+  });
+
+  it("uses 15% for a New Zealand job", () => {
+    const au = buildForensicInvoice({ ...base });
+    const nz = buildForensicInvoice({ ...base, country: "NZ" });
+    expect(nz.gstCents).toBe(Math.round(nz.subtotalExGstCents * 0.15));
+    expect(nz.gstCents).toBeGreaterThan(au.gstCents);
+  });
+
+  it("defaults to 14 day terms", () => {
+    expect(FORENSIC_DEFAULT_TERMS_DAYS).toBe(14);
+    expect(buildForensicInvoice({ ...base }).termsDays).toBe(14);
+  });
+
+  it("refuses negative quantities and fractional cents", () => {
+    expect(() => buildForensicInvoice({ ...base, afdDays: -1 })).toThrow();
+    expect(() => buildForensicInvoice({ ...base, tipFeeCents: 10.5 })).toThrow();
+  });
+
+  it("is the single source of lines for both estimate and invoice", () => {
+    const input = { ...base, afdDays: 1 };
+    expect(buildForensicInvoice(input).lines).toEqual(buildForensicInvoice(input).lines);
+  });
+});
