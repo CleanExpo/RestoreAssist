@@ -7,9 +7,9 @@
  * route does every step, and it is the only caller of downgradeUserToCanceled.
  *
  * This reads every source file under app/, lib/ and components/ with the
- * TypeScript parser and fails when a call to downgradeUserToCanceled sits
- * anywhere but inside endBasePlan. A comment, an import or a string naming the
- * function is not a call.
+ * TypeScript parser and fails when anything but endBasePlan names
+ * downgradeUserToCanceled: a call elsewhere, an import (aliased or not), a
+ * namespace member, a lookup by name or a re-export. A comment is not a name.
  */
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -44,7 +44,15 @@ function enclosingFunction(node: ts.Node): string | null {
   return null;
 }
 
-/** "file > enclosing function" for every call to the target in one source. */
+/**
+ * Every place one source names the target, as "file > where". A name is an
+ * identifier or a string literal equal to it, so an aliased import, a
+ * namespace member, a lookup by name and a re-export are all found (Codex
+ * review, RA-8708 round 1: the first version saw only direct calls).
+ * - the declaration itself reads "file > (declaration)";
+ * - a direct call reads "file > <enclosing function>";
+ * - any other mention reads "file > <enclosing function> (not a call)".
+ */
 export function callSites(file: string, text: string): string[] {
   const source = ts.createSourceFile(
     file,
@@ -55,12 +63,19 @@ export function callSites(file: string, text: string): string[] {
   );
   const found: string[] = [];
   const visit = (n: ts.Node) => {
-    if (
-      ts.isCallExpression(n) &&
-      ts.isIdentifier(n.expression) &&
-      n.expression.text === TARGET
-    ) {
-      found.push(`${file} > ${enclosingFunction(n) ?? "(top level)"}`);
+    const named =
+      (ts.isIdentifier(n) && n.text === TARGET) ||
+      (ts.isStringLiteralLike(n) && n.text === TARGET);
+    if (named) {
+      const where = enclosingFunction(n) ?? "(top level)";
+      const parent = n.parent;
+      if (ts.isFunctionDeclaration(parent) && parent.name === n) {
+        found.push(`${file} > (declaration)`);
+      } else if (ts.isCallExpression(parent) && parent.expression === n) {
+        found.push(`${file} > ${where}`);
+      } else {
+        found.push(`${file} > ${where} (not a call)`);
+      }
     }
     ts.forEachChild(n, visit);
   };
@@ -75,9 +90,33 @@ describe("RA-8708: only endBasePlan calls downgradeUserToCanceled", () => {
       import { ${TARGET} } from "@/app/api/webhooks/stripe/route";
       export async function reconcile() { await ${TARGET}("u", { id: "s" }); }
     `;
-    expect(callSites("lib/cron/planted.ts", planted)).toEqual([
+    expect(callSites("lib/cron/planted.ts", planted)).toContain(
       "lib/cron/planted.ts > reconcile",
-    ]);
+    );
+  });
+
+  it.each([
+    [
+      "an aliased import",
+      `import { ${TARGET} as endIt } from "@/app/api/webhooks/stripe/route";
+       export async function run() { await endIt("u", { id: "s" }); }`,
+    ],
+    [
+      "a namespace import",
+      `import * as webhook from "@/app/api/webhooks/stripe/route";
+       export async function run() { await webhook.${TARGET}("u", { id: "s" }); }`,
+    ],
+    [
+      "a lookup by name",
+      `import * as webhook from "@/app/api/webhooks/stripe/route";
+       export async function run() { await webhook["${TARGET}"]("u", { id: "s" }); }`,
+    ],
+    [
+      "a re-export",
+      `export { ${TARGET} as end } from "@/app/api/webhooks/stripe/route";`,
+    ],
+  ])("finds %s (the check can fail)", (_name, planted) => {
+    expect(callSites("lib/cron/planted.ts", planted).length).toBeGreaterThan(0);
   });
 
   it("every call in the source tree is inside the owner", () => {
@@ -89,8 +128,12 @@ describe("RA-8708: only endBasePlan calls downgradeUserToCanceled", () => {
       const text = readFileSync(full, "utf8");
       return text.includes(TARGET) ? callSites(rel, text) : [];
     });
-    // The owner calls it; nothing else does.
-    expect(sites.length).toBeGreaterThan(0);
-    expect(sites).toEqual(sites.map(() => `${OWNER.file} > ${OWNER.fn}`));
+    // It is declared once and called by the owner; nothing else names it.
+    expect(sites).toContain(`${OWNER.file} > ${OWNER.fn}`);
+    const allowed = new Set([
+      `${OWNER.file} > (declaration)`,
+      `${OWNER.file} > ${OWNER.fn}`,
+    ]);
+    expect(sites.filter((s) => !allowed.has(s))).toEqual([]);
   });
 });

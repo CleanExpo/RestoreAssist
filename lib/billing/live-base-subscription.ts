@@ -33,6 +33,50 @@ export function isBasePlanSubscription(sub: {
   );
 }
 
+/** The account fields the holder rule reads. */
+export type HolderAccount = {
+  id: string;
+  subscriptionId: string | null;
+  stripeCustomerId: string | null;
+};
+
+/** The subscription fields the holder rule reads; Stripe's object fits it. */
+export type HeldSubscription = {
+  id: string;
+  metadata?: Stripe.Metadata | null;
+  items?: { data?: Array<{ price?: { id?: string } | null }> } | null;
+  customer?: string | { id: string } | null;
+};
+
+/**
+ * RA-8707 / RA-8713 / RA-8708 - THE one rule for "does this account hold this
+ * Stripe subscription?". It decides both whether a Stripe event may change the
+ * account (end its plan, cancel the subscription on a refund) and whether the
+ * account may be told about it, so the two can never disagree. Allow-list:
+ * - a subscription that names another user (metadata.userId) is never theirs;
+ * - an id on file: only when it IS this subscription;
+ * - no id on file (RA-6939: the id was never saved): only a subscription
+ *   proven to be the base plan that also names this account or belongs to
+ *   its Stripe customer. An add-on, an unreadable subscription or someone
+ *   else's plan is a no.
+ */
+export function isProvenHolder(
+  account: HolderAccount,
+  subscription: HeldSubscription,
+): boolean {
+  if (!ownerAllows(subscription, account.id)) return false;
+  if (account.subscriptionId) return account.subscriptionId === subscription.id;
+  if (!isBasePlanSubscription(subscription)) return false;
+  const customer =
+    typeof subscription.customer === "string"
+      ? subscription.customer
+      : (subscription.customer?.id ?? null);
+  return (
+    subscription.metadata?.userId === account.id ||
+    (!!account.stripeCustomerId && customer === account.stripeCustomerId)
+  );
+}
+
 /**
  * A Stripe object (customer, subscription, session) may name its owner in
  * metadata.userId (create-checkout-session sets it). One that names another

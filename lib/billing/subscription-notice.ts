@@ -19,7 +19,10 @@ import type { Prisma } from "@prisma/client";
 import type Stripe from "stripe";
 import { getAppUrl } from "@/lib/app-url";
 import { getRecurringAddonBySubscriptionType } from "@/lib/billing/addon-registry";
-import { ownerAllows } from "@/lib/billing/live-base-subscription";
+import {
+  isProvenHolder,
+  type HeldSubscription,
+} from "@/lib/billing/live-base-subscription";
 import {
   sendPaymentFailedEmail,
   sendSubscriptionCancelledEmail,
@@ -41,6 +44,7 @@ const HOLDER_FIELDS = {
   name: true,
   email: true,
   subscriptionId: true,
+  stripeCustomerId: true,
   subscriptionPlan: true,
   subscriptionEndsAt: true,
   lifetimeAccess: true,
@@ -81,24 +85,6 @@ function amountInWords(smallestUnits: number, currency: string): string {
   return (smallestUnits / 10 ** digits).toFixed(digits);
 }
 
-/**
- * The one rule for "may this account be told about this subscription?". It is
- * an allow-list: an account is told only on proof that the subscription is its
- * own. Proof is the stored subscription id; an account with none on file needs
- * the subscription to name it. Anything else is a no, including an account the
- * webhook reached by email address alone.
- */
-function isProvenHolder(
-  holder: { id: string; subscriptionId: string | null },
-  subscriptionId: string,
-  metadata: Stripe.Metadata | null | undefined,
-): boolean {
-  if (!ownerAllows({ metadata }, holder.id)) return false;
-  return holder.subscriptionId
-    ? holder.subscriptionId === subscriptionId
-    : metadata?.userId === holder.id;
-}
-
 /** A failed renewal: one email and one notice per Stripe invoice. */
 export async function tellHolderPaymentFailed(
   invoice: Stripe.Invoice,
@@ -123,7 +109,8 @@ export async function tellHolderPaymentFailed(
     });
     // Nobody holds it: an add-on or an unknown subscription.
     if (!holder || holder.lifetimeAccess) return;
-    if (!isProvenHolder(holder, subscriptionId, metadata)) {
+    // RA-8708: the one holder rule (lib/billing/live-base-subscription.ts).
+    if (!isProvenHolder(holder, { id: subscriptionId, metadata })) {
       reportError(
         new Error(
           "Payment failed notice not sent: the account is not proven to hold this subscription",
@@ -203,9 +190,7 @@ export function reportEndedNoticeWithheld(
  * there is one; only its id when Stripe no longer knows it (the nightly check's
  * resource_missing branch), which is enough for an account holding that id.
  */
-export type EndedSubscription = Pick<Stripe.Subscription, "id"> & {
-  metadata?: Stripe.Metadata | null;
-};
+export type EndedSubscription = HeldSubscription;
 
 const ENDED_KIND = "SUBSCRIPTION_ENDED";
 const ENDED_KEY = "subscription-ended:";
@@ -235,7 +220,7 @@ export async function queueEndedNotice(
     select: HOLDER_FIELDS,
   });
   if (!holder || holder.lifetimeAccess) return;
-  if (!isProvenHolder(holder, subscription.id, subscription.metadata)) return;
+  if (!isProvenHolder(holder, subscription)) return;
   await queueEmailDelivery(
     { ...endedMessage(holder.id, subscription.id), recipient: holder.email },
     db,
@@ -262,7 +247,7 @@ async function endedNoticeOwed(
   const no = (reason: NotOwed) => ({ owed: false as const, reason });
   if (!holder) return no("no such account");
   if (holder.lifetimeAccess) return no("the account has lifetime access");
-  if (!isProvenHolder(holder, subscription.id, subscription.metadata)) {
+  if (!isProvenHolder(holder, subscription)) {
     return no("the account is not proven to hold this subscription");
   }
   if (holder.subscriptionStatus !== "CANCELED") {
@@ -437,7 +422,22 @@ export async function resendUnsentEndedNotices(): Promise<number> {
         where: { subscriptionId },
         select: { id: true },
       });
-      const userId = holding?.id ?? subscription.metadata?.userId;
+      // RA-8708: an account with no id on file is reached through the
+      // Stripe customer the subscription belongs to; the holder rule still
+      // has to accept it below.
+      const customerId =
+        typeof subscription.customer === "string"
+          ? subscription.customer
+          : (subscription.customer?.id ?? null);
+      const byCustomer =
+        !holding && !subscription.metadata?.userId && customerId
+          ? await prisma.user.findFirst({
+              where: { stripeCustomerId: customerId },
+              select: { id: true },
+            })
+          : null;
+      const userId =
+        holding?.id ?? subscription.metadata?.userId ?? byCustomer?.id;
       const notice = userId
         ? await endedNoticeOwed(subscription, userId)
         : null;

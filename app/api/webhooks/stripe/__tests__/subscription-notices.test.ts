@@ -225,6 +225,7 @@ beforeEach(() => {
     id,
     status: "canceled",
     metadata: { userId: "u1" },
+    items: { data: [{ price: { id: PRICING_CONFIG.prices.monthly } }] },
   }));
   for (const rows of [
     mocks.ledger,
@@ -609,12 +610,12 @@ describe("who is told: every stored id against every named owner", () => {
       expect(mocks.notifications.size).toBe(want === "told" ? 1 : 0);
       expect(mocks.reportError).toHaveBeenCalledTimes(want === "reported" ? 1 : 0);
 
-      // RA-8707: who is cancelled by a deleted subscription. The stored id
-      // decides; by email alone, only an account with no id on file that the
-      // subscription does not deny (RA-6939).
+      // RA-8707 / RA-8708: who is cancelled by a deleted subscription. One
+      // holder rule decides both the cancel and the email, so an account is
+      // cancelled exactly when it is told (this account has no Stripe
+      // customer on file, so with no id only a subscription naming it counts).
       if (event === "ended") {
-        const cancelled =
-          stored === "own" || (stored === "none" && named !== "another");
+        const cancelled = want === "told";
         expect(mocks.users[0].subscriptionStatus).toBe(
           cancelled ? "CANCELED" : "ACTIVE",
         );

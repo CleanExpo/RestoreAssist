@@ -148,8 +148,8 @@ import {
   handleChargeRefunded,
   handleSubscriptionDeleted,
   handleSubscriptionUpdated,
-  holdsSubscriptionNow,
 } from "../route";
+import { isProvenHolder } from "@/lib/billing/live-base-subscription";
 import { reconcileStripe } from "@/lib/cron/reconcile-stripe";
 import { prisma } from "@/lib/prisma";
 import { PRICING_CONFIG } from "@/lib/pricing";
@@ -200,6 +200,7 @@ function refundEvent(subscriptionId: string) {
   stripeMock.subscriptions.retrieve.mockResolvedValue({
     id: subscriptionId,
     status: "active",
+    customer: "cus_1",
     items: BASE_ITEMS,
   });
   stripeMock.subscriptions.cancel.mockResolvedValue({ id: subscriptionId });
@@ -253,31 +254,60 @@ afterEach(() => {
   error.mockRestore();
 });
 
-describe("holdsSubscriptionNow (the one rule)", () => {
-  it("is true for the same id, or for no id on file and a proven base plan", () => {
+describe("isProvenHolder (the one rule)", () => {
+  const account = (subscriptionId: string | null) => ({
+    id: "user_1",
+    subscriptionId,
+    stripeCustomerId: "cus_1",
+  });
+
+  it("an id on file: true only for that subscription", () => {
+    expect(isProvenHolder(account("sub_A"), { id: "sub_A" })).toBe(true);
+    expect(isProvenHolder(account("sub_B"), { id: "sub_A" })).toBe(false);
+  });
+
+  it("no id on file: a base plan that names the account or is its customer's", () => {
     const base = { id: "sub_A", items: BASE_ITEMS };
-    expect(holdsSubscriptionNow("sub_A", base)).toBe(true);
-    expect(holdsSubscriptionNow(null, base)).toBe(true);
-    expect(holdsSubscriptionNow(undefined, base)).toBe(true);
-    expect(holdsSubscriptionNow("", base)).toBe(true);
-    expect(holdsSubscriptionNow("sub_B", base)).toBe(false);
+    expect(isProvenHolder(account(null), { ...base, customer: "cus_1" })).toBe(true);
+    expect(
+      isProvenHolder(account(null), { ...base, metadata: { userId: "user_1" } }),
+    ).toBe(true);
+    // Neither named nor the account's customer.
+    expect(isProvenHolder(account(null), base)).toBe(false);
+    expect(isProvenHolder(account(null), { ...base, customer: "cus_2" })).toBe(false);
   });
 
   it("RA-8713: no id on file and anything but a proven base plan is false", () => {
     // An add-on (it carries its type marker), one Stripe could not give us,
     // and one on another price.
+    const mine = { customer: "cus_1", metadata: { userId: "user_1" } };
     expect(
-      holdsSubscriptionNow(null, {
+      isProvenHolder(account(null), {
         id: "sub_A",
-        metadata: { type: "technician_seats_addon" },
+        ...mine,
+        metadata: { userId: "user_1", type: "technician_seats_addon" },
         items: BASE_ITEMS,
       }),
     ).toBe(false);
-    expect(holdsSubscriptionNow(null, { id: "sub_A" })).toBe(false);
+    expect(isProvenHolder(account(null), { id: "sub_A", ...mine })).toBe(false);
     expect(
-      holdsSubscriptionNow(null, {
+      isProvenHolder(account(null), {
         id: "sub_A",
+        ...mine,
         items: { data: [{ price: { id: "price_other" } }] },
+      }),
+    ).toBe(false);
+  });
+
+  it("a subscription that names another user is never the account's", () => {
+    const named = { metadata: { userId: "user_2" } };
+    expect(isProvenHolder(account("sub_A"), { id: "sub_A", ...named })).toBe(false);
+    expect(
+      isProvenHolder(account(null), {
+        id: "sub_A",
+        ...named,
+        customer: "cus_1",
+        items: BASE_ITEMS,
       }),
     ).toBe(false);
   });

@@ -29,7 +29,8 @@ import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { confirmStripeEvent } from "@/lib/billing/confirm-stripe-event";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import {
-  isBasePlanSubscription,
+  isProvenHolder,
+  type HeldSubscription,
   ownerAllows,
 } from "@/lib/billing/live-base-subscription";
 import { reportError } from "@/lib/observability";
@@ -975,31 +976,10 @@ export async function handleSubscriptionUpdated(
 /**
  * A subscription as the end-of-plan owner needs it: Stripe's copy when there
  * is one, or only its id when Stripe no longer knows it (resource_missing).
+ * The holder rule is isProvenHolder (lib/billing/live-base-subscription.ts),
+ * the same one that decides who is told; do not write the comparison again.
  */
-export type PlanSubscription = {
-  id: string;
-  metadata?: Stripe.Metadata | null;
-  items?: { data?: Array<{ price?: { id?: string } | null }> } | null;
-};
-
-/**
- * RA-8707 / RA-8713 - the one rule for "may a Stripe event about this
- * subscription change this user?". It is an allow-list:
- * - an id on file: only when it IS the subscription the event is about;
- * - no id on file (RA-6939: the id was never saved): only when the
- *   subscription is proven to be a base plan. An add-on, or a subscription
- *   that cannot be read, never changes the account.
- *
- * Every caller goes through this function; do not write the comparison again.
- */
-export function holdsSubscriptionNow(
-  currentSubscriptionId: string | null | undefined,
-  subscription: PlanSubscription,
-): boolean {
-  return currentSubscriptionId
-    ? currentSubscriptionId === subscription.id
-    : isBasePlanSubscription(subscription);
-}
+export type PlanSubscription = HeldSubscription;
 
 export type DowngradeOutcome =
   | { applied: true }
@@ -1008,6 +988,7 @@ export type DowngradeOutcome =
       reason:
         | "user-not-found"
         | "holds-another-subscription"
+        | "names-another-user"
         | "not-proven-base-plan"
         | "changed-during-write";
       currentSubscriptionId: string | null;
@@ -1130,7 +1111,7 @@ async function holderOf(
   const eventSubscriptionId = subscription.id;
   const held = await db.user.findFirst({
     where: { id: userId },
-    select: { subscriptionId: true },
+    select: { id: true, subscriptionId: true, stripeCustomerId: true },
   });
   if (!held) {
     console.warn("[stripe] downgrade refused - no such user", {
@@ -1146,15 +1127,29 @@ async function holderOf(
       },
     };
   }
-  if (holdsSubscriptionNow(held.subscriptionId, subscription)) {
+  if (isProvenHolder(held, subscription)) {
     return { holds: true, subscriptionId: held.subscriptionId };
+  }
+  if (!ownerAllows(subscription, userId)) {
+    console.warn("[stripe] downgrade refused - the subscription names another user", {
+      userId,
+      eventSubscriptionId,
+    });
+    return {
+      holds: false,
+      refusal: {
+        applied: false,
+        reason: "names-another-user",
+        currentSubscriptionId: held.subscriptionId,
+      },
+    };
   }
   if (!held.subscriptionId) {
     // RA-8713: no plan on file and the subscription is not proven to be the
     // base plan (an add-on, or one Stripe could not give us). A person decides.
     reportError(
       new Error(
-        "Plan not ended: the account has no plan on file and the subscription is not proven to be the base plan",
+        "Plan not ended: the account has no plan on file and the subscription is not proven to be its base plan",
       ),
       { stage: "stripe-webhook:end-base-plan", userId, eventSubscriptionId },
     );
@@ -1188,7 +1183,7 @@ async function holderOf(
  *
  * RA-8707: the caller must say which subscription the Stripe event is about.
  * The downgrade is refused (and logged with both ids) unless the user holds
- * that subscription now - see holdsSubscriptionNow. The write is conditional
+ * that subscription now - see isProvenHolder. The write is conditional
  * on the id that was just read - see writeIfStillHeld.
  */
 export async function downgradeUserToCanceled(
@@ -1251,7 +1246,7 @@ async function endInStripe(subscriptionId: string): Promise<void> {
  * event, the nightly Stripe check and a full refund all call it, and nothing
  * else calls downgradeUserToCanceled. In order:
  *
- * 1. The holder rule (holdsSubscriptionNow) decides whether this account is
+ * 1. The holder rule (isProvenHolder) decides whether this account is
  *    the one to change. A refusal changes nothing, here or in Stripe.
  * 2. A refund ends the subscription in Stripe first (RA-8709). If the write
  *    below then fails, Stripe's own "deleted" event finishes the job.
@@ -1353,18 +1348,14 @@ export async function handleSubscriptionDeleted(
     if (email) {
       const byEmail = await prisma.user.findFirst({
         where: { email },
-        select: { id: true, subscriptionId: true },
+        select: { id: true, subscriptionId: true, stripeCustomerId: true },
       });
       // RA-8707: the email only says who the customer is, not which
       // subscription they hold. A customer who has moved to a new subscription
       // must not be cancelled (or given a CANCELED history row) because an
       // older one was deleted. Nor must one whose email matches while the
       // subscription names a different account.
-      if (
-        byEmail &&
-        (!holdsSubscriptionNow(byEmail.subscriptionId, sub) ||
-          !ownerAllows(sub, byEmail.id))
-      ) {
+      if (byEmail && !isProvenHolder(byEmail, sub)) {
         console.warn(
           "[stripe-webhook] customer.subscription.deleted ignored - the user matched by email does not hold this subscription",
           {

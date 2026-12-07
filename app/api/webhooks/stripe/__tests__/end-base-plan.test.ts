@@ -293,6 +293,27 @@ describe("RA-8713: an add-on refund never cancels the account", () => {
     expect(state.stripe.get("sub_base")?.status).toBe("canceled");
   });
 
+  it("no id on file and a base plan that names another user is refused, Stripe untouched", async () => {
+    const user = seedUser({ subscriptionId: null });
+    stripeHolds("sub_foreign", { metadata: { userId: "u2" } });
+
+    expect(await deliver(refund(chargeFor("sub_foreign")))).toBe(200);
+
+    expect(user.subscriptionStatus).toBe("ACTIVE");
+    expect(cancel()).not.toHaveBeenCalled();
+    expect(state.stripe.get("sub_foreign")?.status).toBe("active");
+  });
+
+  it("no id on file and another customer's base plan that names nobody is refused", async () => {
+    const user = seedUser({ subscriptionId: null });
+    stripeHolds("sub_other", { metadata: {}, customer: "cus_2" });
+
+    expect(await deliver(refund(chargeFor("sub_other")))).toBe(200);
+
+    expect(user.subscriptionStatus).toBe("ACTIVE");
+    expect(cancel()).not.toHaveBeenCalled();
+  });
+
   it("no id on file and a subscription that cannot be read is refused for a person", async () => {
     const user = seedUser({ subscriptionId: null });
 
@@ -325,6 +346,17 @@ describe("RA-8708: a refund that ends the plan tells the holder once", () => {
     expect(user.subscriptionStatus).toBe("CANCELED");
     expect(sendsFor(ENDED("sub_base"))).toBe(1);
     expect(state.notices.size).toBe(1);
+  });
+
+  it("no id on file and the customer's own base plan naming nobody: ended and told once", async () => {
+    const user = seedUser({ subscriptionId: null });
+    stripeHolds("sub_legacy", { metadata: {} });
+
+    expect(await deliver(refund(chargeFor("sub_legacy")))).toBe(200);
+
+    expect(user.subscriptionStatus).toBe("CANCELED");
+    expect(sendsFor(ENDED("sub_legacy"))).toBe(1);
+    expect([...state.notices]).toEqual(["subscription-ended-sub_legacy"]);
   });
 
   it("a refused refund tells nobody", async () => {
