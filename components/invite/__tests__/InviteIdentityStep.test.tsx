@@ -92,6 +92,14 @@ describe("InviteIdentityStep (RA-8962)", () => {
     );
   });
 
+  it("keeps the password label the browser tests find it by, minimum included", () => {
+    // Five specs under e2e/ call getByLabel with exactly this text.
+    setup();
+    expect(
+      screen.getByLabelText("Set a password (min 12 chars)", { exact: true }),
+    ).toHaveAttribute("id", "password");
+  });
+
   it("marks the headshot as required up front, in words and for assistive tech", () => {
     setup();
     const headshot = screen.getByLabelText(/headshot/i) as HTMLInputElement;

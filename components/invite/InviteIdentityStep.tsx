@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import { signIn } from "next-auth/react";
-import { Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -288,14 +287,16 @@ export function InviteIdentityStep({
       </div>
 
       <div className="space-y-2">
-        <Label htmlFor="password">Set a password</Label>
+        <Label htmlFor="password">
+          Set a password (min {INVITE_PASSWORD_MIN_LENGTH} chars)
+        </Label>
         <div className="relative">
           <Input
             id="password"
             ref={(el) => {
               refs.current.password = el;
             }}
-            className={`${INPUT_CLASS} pr-12`}
+            className={`${INPUT_CLASS} pr-16`}
             type={showPassword ? "text" : "password"}
             autoComplete="new-password"
             value={password}
@@ -306,16 +307,12 @@ export function InviteIdentityStep({
           />
           <button
             type="button"
-            className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            className="absolute inset-y-0 right-0 flex w-14 items-center justify-center rounded-md text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
             aria-label={showPassword ? "Hide password" : "Show password"}
             aria-pressed={showPassword}
             onClick={() => setShowPassword((v) => !v)}
           >
-            {showPassword ? (
-              <EyeOff className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <Eye className="h-4 w-4" aria-hidden="true" />
-            )}
+            {showPassword ? "Hide" : "Show"}
           </button>
         </div>
         <p id="password-hint" className={HINT_CLASS}>
