@@ -32,7 +32,7 @@ import { ClaimState, InspectionStatus, Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
-  assertInspectionTenancy,
+  assertInspectionReadable,
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
 import { canSeeMoney } from "@/lib/auth/redact-money";
@@ -78,7 +78,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   }
 
   const { id: inspectionId } = await params;
-  const tenancy = await assertInspectionTenancy(session, inspectionId);
+  const tenancy = await assertInspectionReadable(session, inspectionId);
   if (!tenancy.ok) {
     return apiError(request, {
       code: tenancy.status === 401 ? "UNAUTHORIZED" : "NOT_FOUND",

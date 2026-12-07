@@ -16,6 +16,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { assertInspectionReadable } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 
 const DEFAULT_LIMIT = 50;
@@ -46,23 +47,11 @@ export async function GET(
     const limit = Math.min(Math.max(1, rawLimit), MAX_LIMIT);
     const cursor = searchParams.get("cursor"); // ISO datetime string
 
-    // Verify the inspection belongs to this user's workspace
-    const inspection = await prisma.inspection.findFirst({
-      where: {
-        id: inspectionId,
-        OR: [
-          { userId: session.user.id },
-          {
-            workspace: {
-              members: { some: { userId: session.user.id, status: "ACTIVE" } },
-            },
-          },
-        ],
-      },
-      select: { id: true, workspaceId: true },
-    });
+    // D-023: the organisation read reach (the creator, an active workspace
+    // member, or anyone in the owner's organisation), RA-8734.
+    const readable = await assertInspectionReadable(session, inspectionId);
 
-    if (!inspection) {
+    if (!readable.ok) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Inspection not found",

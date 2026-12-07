@@ -13,6 +13,9 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 // D-028: the handler gates on the assigned-write helper; here it admits
 // whoever the inspection lookup mock returns a row for.
 vi.mock("@/lib/auth/assert-tenancy", () => ({
+  // RA-8734: the GET reads with the organisation read reach; the inspection
+  // lookup mock below decides whether a row exists.
+  resolveInspectionReach: async () => ({ ok: true, data: {} }),
   // D-028: scoped writes run their work against the mocked client here;
   // the claim itself is proven against Postgres in the integration table.
   writeWithinInspectionScope: async (

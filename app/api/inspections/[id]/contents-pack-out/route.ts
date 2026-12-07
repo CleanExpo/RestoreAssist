@@ -28,7 +28,7 @@ import { prisma } from "@/lib/prisma";
 import { packOutItemSchema } from "@/lib/contents/pack-out-item-schema";
 import { withIdempotency } from "@/lib/idempotency";
 import {
-  assertInspectionTenancy,
+  assertInspectionReadable,
   resolveInspectionWrite,
   writeWithinInspectionScope,
 } from "@/lib/auth/assert-tenancy";
@@ -63,7 +63,7 @@ export async function GET(
     const { id } = await params;
 
     // RA-1711 batch 3 — adopt shared tenancy helper.
-    const tenancy = await assertInspectionTenancy(session, id);
+    const tenancy = await assertInspectionReadable(session, id);
     if (!tenancy.ok) {
       return NextResponse.json(
         { error: tenancy.reason },

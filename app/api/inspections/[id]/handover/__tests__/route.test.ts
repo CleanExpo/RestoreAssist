@@ -12,6 +12,8 @@ import { NextRequest } from "next/server";
 
 const getServerSession = vi.fn();
 const assertInspectionTenancy = vi.fn();
+// RA-8734: the GET re-sign opens the job with the organisation read reach.
+const assertInspectionReadable = vi.fn();
 const resolveInspectionWrite = vi.fn();
 const exportHandoverPackageToBYOKStorage = vi.fn();
 const writeLifecycleTransition = vi.fn();
@@ -27,6 +29,7 @@ vi.mock("next-auth", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertInspectionTenancy: (...a: unknown[]) => assertInspectionTenancy(...a),
+  assertInspectionReadable: (...a: unknown[]) => assertInspectionReadable(...a),
   resolveInspectionWrite: (...a: unknown[]) => resolveInspectionWrite(...a),
 }));
 vi.mock("@/lib/queue/exportHandoverPackageToBYOKStorage", () => ({
@@ -75,6 +78,7 @@ import { POST, GET } from "../route";
 beforeEach(() => {
   getServerSession.mockReset();
   assertInspectionTenancy.mockReset();
+  assertInspectionReadable.mockReset();
   resolveInspectionWrite.mockReset();
   exportHandoverPackageToBYOKStorage.mockReset();
   writeLifecycleTransition.mockReset();
@@ -311,7 +315,7 @@ describe("GET /api/inspections/[id]/handover — re-sign download", () => {
     getServerSession.mockResolvedValueOnce({
       user: { id: "u_1", name: "A", role: "USER" },
     });
-    assertInspectionTenancy.mockResolvedValueOnce({
+    assertInspectionReadable.mockResolvedValueOnce({
       ok: true,
       data: { id: "ins_1", userId: "u_1", workspaceId: "ws_1" },
     });
@@ -328,7 +332,7 @@ describe("GET /api/inspections/[id]/handover — re-sign download", () => {
     getServerSession.mockResolvedValueOnce({
       user: { id: "u_1", name: "A", role: "USER" },
     });
-    assertInspectionTenancy.mockResolvedValueOnce({
+    assertInspectionReadable.mockResolvedValueOnce({
       ok: true,
       data: { id: "ins_1", userId: "u_1", workspaceId: "ws_1" },
     });
@@ -377,7 +381,7 @@ describe("RA-8066: the handover package is not given to a technician", () => {
   });
 
   it("refuses a technician who asks for a finished handover", async () => {
-    assertInspectionTenancy.mockResolvedValue({ ok: true, data: {} });
+    assertInspectionReadable.mockResolvedValue({ ok: true, data: {} });
     inspectionFindUnique.mockResolvedValue({
       handoverCompletedAt: new Date("2026-12-05T00:00:00Z"),
       handoverPackageStorageKey: "handovers/org_1/ins_1/handover-package.zip",

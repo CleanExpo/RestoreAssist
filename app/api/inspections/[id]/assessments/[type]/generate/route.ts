@@ -25,7 +25,10 @@ import { authOptions } from "@/lib/auth";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { validateCsrf } from "@/lib/csrf";
 import { prisma } from "@/lib/prisma";
-import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import {
+  assertInspectionReadable,
+  assertInspectionTenancy,
+} from "@/lib/auth/assert-tenancy";
 import { moneySafe } from "@/lib/auth/redact-money";
 import { generateAssessment } from "@/lib/assessments/generate";
 import { isRegisteredDomain, listDomainKeys } from "@/lib/assessments/registry";
@@ -271,7 +274,7 @@ export async function GET(
       });
     }
 
-    const tenancy = await assertInspectionTenancy(session, inspectionId);
+    const tenancy = await assertInspectionReadable(session, inspectionId);
     if (!tenancy.ok) {
       return NextResponse.json(
         { error: tenancy.reason },

@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { countableEvidence } from "@/lib/evidence/countable-evidence";
 import { prisma } from "@/lib/prisma";
+import { assertInspectionReadable } from "@/lib/auth/assert-tenancy";
 import {
   isValidInsurerId,
   getInsurerProfile,
@@ -104,10 +105,16 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
       return NextResponse.json({ profiles });
     }
 
-    const inspection = await loadOwnedInspection(
-      inspectionId,
-      session.user.id,
-    );
+    // D-023: reading the profile takes the organisation read reach, so an
+    // owner or manager who opens a colleague's job sees it (RA-8734). The POST
+    // below changes the job and keeps its owner-only filter (D-028).
+    const readable = await assertInspectionReadable(session, inspectionId);
+    const inspection = readable.ok
+      ? await prisma.inspection.findUnique({
+          where: { id: inspectionId },
+          select: inspectionSelect,
+        })
+      : null;
 
     if (!inspection) {
       return apiError(request, {
