@@ -540,6 +540,20 @@ describe("updateLead", () => {
     expect(row!.inspectionId).toBe("j-a");
   });
 
+  it("refuses to move a won lead to another job of the same client, 409 LEAD_WON_FINAL", async () => {
+    await seed("l-a", { stage: "WON", inspectionId: "j-a" });
+    const out = await updateLead(
+      as("admin-a"),
+      "l-a",
+      { stage: "WON", inspectionId: "j-a2", lostReason: null },
+      await etagOf("l-a"),
+    );
+    expect(out).toMatchObject({ ok: false, status: 409, code: "LEAD_WON_FINAL", stage: "won-final" });
+    const row = await stored("l-a");
+    expect(row!.stage).toBe("WON");
+    expect(row!.inspectionId).toBe("j-a");
+  });
+
   it("answers a repeat of a landed WON write with the stored lead, whatever the If-Match", async () => {
     await seed("l-a", { stage: "WON", inspectionId: "j-a" });
     const before = await stored("l-a");

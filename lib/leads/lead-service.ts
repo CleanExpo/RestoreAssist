@@ -393,14 +393,20 @@ export async function updateLead(
         return { kind: "retry", lead: toLeadDto(current) };
       }
 
-      if (current.stage === "WON" && data.stage && data.stage !== "WON") {
+      // A6: a won lead keeps its stage and its job. Moving it to another job
+      // unlinks the first job exactly as leaving WON would, so both are refused.
+      if (
+        current.stage === "WON" &&
+        data.stage &&
+        (data.stage !== "WON" || data.inspectionId !== current.inspectionId)
+      ) {
         return {
           kind: "failed",
           failure: fail(
             "LEAD_WON_FINAL",
             409,
             "won-final",
-            "A won lead cannot be moved to another stage.",
+            "A won lead cannot be moved to another stage or another job.",
           ),
         };
       }
