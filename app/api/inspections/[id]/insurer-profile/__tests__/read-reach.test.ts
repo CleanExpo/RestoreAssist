@@ -8,6 +8,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { expectRefused } from "@/tests/helpers/expect-refused";
 
 const { getServerSession, userFindUnique, inspectionFindFirst, inspectionFindUnique } =
   vi.hoisted(() => ({
@@ -125,13 +126,13 @@ describe("insurer-profile GET: read reach for a colleague's job", () => {
   it("a user in another organisation gets 404", async () => {
     signIn("other-1");
     const res = await call();
-    expect(res.status).toBe(404);
+    await expectRefused(res, 404, /inspection not found/i);
   });
 
   it("no session gets 401", async () => {
     getServerSession.mockResolvedValue(null);
     const res = await call();
-    expect(res.status).toBe(401);
+    await expectRefused(res, 401, /unauthori[sz]ed/i);
   });
 
   it("the list of insurers needs a session but no job", async () => {
