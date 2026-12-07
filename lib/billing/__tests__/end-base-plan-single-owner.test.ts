@@ -135,5 +135,8 @@ describe("RA-8708: only endBasePlan calls downgradeUserToCanceled", () => {
       `${OWNER.file} > ${OWNER.fn}`,
     ]);
     expect(sites.filter((s) => !allowed.has(s))).toEqual([]);
-  });
+    // It reads every source file (~2 s alone). Under a full parallel suite on
+    // a loaded machine it measured past the 20 s default, so it gets its own
+    // limit; the assertions are unchanged.
+  }, 60_000);
 });
