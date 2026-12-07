@@ -160,24 +160,47 @@ function calledNames(node: ts.Node): Set<string> {
 }
 
 const SESSION_USER_ID = /^session!?\??\.user!?\??\.id$/;
+/** A value that names the caller: `session.user.id`, a bound `userId`, or text that holds either. */
+const NAMES_CALLER = /session!?\??\.user|\buserId\b/;
 
-/** `userId` pinned to the caller inside any `where` literal, at any depth. */
+/**
+ * The caller pinned as the job's creator inside any `where` literal, at any
+ * depth. Design (RA-8734, repeated finding): this is not a list of spellings.
+ * A `userId` or `user` key whose value names the caller, whatever the shape
+ * (`userId: session.user.id`, a local alias, `user: { is: { id: caller } }`),
+ * is a creator filter. A key filtering by someone else's id is not.
+ */
 function creatorFilters(node: ts.Node): string[] {
   const hits: string[] = [];
+  // Names bound to the caller's id in this scope (`const uid = session.user.id`).
+  const callerNames = new Set<string>(["userId"]);
+  const findAliases = (n: ts.Node) => {
+    if (
+      ts.isVariableDeclaration(n) &&
+      ts.isIdentifier(n.name) &&
+      n.initializer &&
+      SESSION_USER_ID.test(n.initializer.getText().replace(/\s/g, ""))
+    ) {
+      callerNames.add(n.name.text);
+    }
+    ts.forEachChild(n, findAliases);
+  };
+  findAliases(node);
+  const namesCaller = (value: ts.Node) =>
+    SESSION_USER_ID.test(value.getText().replace(/\s/g, "")) ||
+    NAMES_CALLER.test(value.getText()) ||
+    (ts.isIdentifier(value) && callerNames.has(value.text));
   const scan = (obj: ts.Node) => {
     const walk = (n: ts.Node) => {
       if (ts.isObjectLiteralExpression(n)) {
         for (const p of n.properties) {
-          if (ts.isShorthandPropertyAssignment(p) && p.name.text === "userId") {
+          if (ts.isShorthandPropertyAssignment(p) && (p.name.text === "userId" || p.name.text === "user")) {
             hits.push(p.getText());
           }
-          if (
-            ts.isPropertyAssignment(p) &&
-            p.name.getText() === "userId" &&
-            (SESSION_USER_ID.test(p.initializer.getText().replace(/\s/g, "")) ||
-              (ts.isIdentifier(p.initializer) && p.initializer.text === "userId"))
-          ) {
-            hits.push(p.getText());
+          if (ts.isPropertyAssignment(p)) {
+            const key = p.name.getText();
+            const value = p.initializer;
+            if ((key === "userId" || key === "user") && namesCaller(value)) hits.push(p.getText());
           }
         }
       }
@@ -200,6 +223,50 @@ function creatorFilters(node: ts.Node): string[] {
   return hits;
 }
 
+/** Every call to a read-reach owner inside `node`. */
+function reachCalls(node: ts.Node): ts.CallExpression[] {
+  const out: ts.CallExpression[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isCallExpression(n)) {
+      const c = n.expression;
+      const name = ts.isIdentifier(c) ? c.text : ts.isPropertyAccessExpression(c) ? c.name.text : "";
+      if ((READ_REACH_OWNERS as readonly string[]).includes(name)) out.push(n);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return out;
+}
+
+/**
+ * True when the handler reads the `.ok` of a reach result: directly on the
+ * awaited call, on the variable it was bound to, or through a destructured
+ * `ok`. A reach call whose answer is dropped opens nothing.
+ */
+function reachResultChecked(call: ts.CallExpression, handler: ts.Node): boolean {
+  let parent: ts.Node = call.parent;
+  while (ts.isAwaitExpression(parent) || ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  if (ts.isPropertyAccessExpression(parent)) return parent.name.text === "ok";
+  if (!ts.isVariableDeclaration(parent)) return false;
+  if (ts.isObjectBindingPattern(parent.name)) {
+    return parent.name.elements.some((e) => (e.propertyName ?? e.name).getText() === "ok");
+  }
+  const bound = parent.name.getText();
+  let checked = false;
+  const visit = (n: ts.Node) => {
+    if (
+      ts.isPropertyAccessExpression(n) &&
+      n.name.text === "ok" &&
+      n.expression.getText().replace(/[!?]/g, "") === bound
+    ) {
+      checked = true;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(handler);
+  return checked;
+}
+
 /** Problems with one file's GET; empty means it opens the job with the read reach. */
 function readReachProblems(source: string, file = "planted.ts"): string[] {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -211,6 +278,11 @@ function readReachProblems(source: string, file = "planted.ts"): string[] {
   const calls = calledNames(get);
   if (!READ_REACH_OWNERS.some((owner) => calls.has(owner))) {
     problems.push(`GET does not open the job with the read reach (${READ_REACH_OWNERS.join(", ")})`);
+  }
+  for (const call of reachCalls(get)) {
+    if (!reachResultChecked(call, get)) {
+      problems.push(`GET calls ${call.expression.getText()} but never checks its \`.ok\`, so a refusal opens nothing`);
+    }
   }
   if (calls.has("resolveInspectionFinancialReach") && !MONEY_GATES.some((g) => calls.has(g))) {
     problems.push("GET uses the financial reach without a money gate (assertMoneyViewer, canSeeMoney or moneySafe)");
@@ -247,7 +319,7 @@ function walkRoutes(root: string, rel = ""): string[] {
     if (entry.isDirectory()) {
       if (entry.name === "__tests__") continue;
       out.push(...walkRoutes(root, next));
-    } else if (entry.name === "route.ts") {
+    } else if (/^route\.(ts|tsx|js|jsx|mjs|cjs)$/.test(entry.name)) {
       out.push(next);
     }
   }
@@ -308,6 +380,7 @@ function withTree(files: Record<string, string>, run: (root: string) => void): v
 const CLEAN_GET = `
   export async function GET(req, { params }) {
     const t = await assertInspectionReadable(session, id);
+    if (!t.ok) return Response.json({}, { status: 404 });
     return Response.json(await prisma.inspection.findUnique({ where: { id } }));
   }`;
 const CREATOR_ONLY_GET = `
@@ -397,7 +470,8 @@ describe("static guard: every GET under inspections/[id] opens the job with the 
         return prisma.inspection.findFirst({ where: { id, userId } });
       }
       export async function GET(req) {
-        await assertInspectionReadable(session, id);
+        const t = await assertInspectionReadable(session, id);
+        if (!t.ok) return null;
         return Response.json(await loadOwned(id, session.user.id));
       }`);
     expect(p.join("\n")).toMatch(/through loadOwned/);
@@ -407,7 +481,8 @@ describe("static guard: every GET under inspections/[id] opens the job with the 
     const p = readReachProblems(`
       export async function GET(req, { params }) {
         const session = await getServerSession(authOptions);
-        await assertInspectionReadable(session, id);
+        const t = await assertInspectionReadable(session, id);
+        if (!t.ok) return null;
         const i = await prisma.inspection.findFirst({ where: { id, userId: session.user.id } });
       }`);
     expect(p.join("\n")).toMatch(/creator-only filter/);
@@ -417,10 +492,90 @@ describe("static guard: every GET under inspections/[id] opens the job with the 
     const p = readReachProblems(`
       export async function GET(req) {
         const userId = session.user.id;
-        await assertInspectionReadable(session, id);
+        const t = await assertInspectionReadable(session, id);
+        if (!t.ok) return null;
         await prisma.x.findMany({ where: { inspection: { userId } } });
       }`);
     expect(p.join("\n")).toMatch(/creator-only filter/);
+  });
+
+  it("PLANTED: a creator filter written as a user relation is caught", () => {
+    for (const where of [
+      "{ id, user: { is: { id: session.user.id } } }",
+      "{ id, user: { id: session.user.id } }",
+      "{ id, user: { id: { equals: session.user.id } } }",
+    ]) {
+      const p = readReachProblems(`
+        export async function GET(req) {
+          const t = await assertInspectionReadable(session, id);
+          if (!t.ok) return null;
+          await prisma.inspection.findFirst({ where: ${where} });
+        }`);
+      expect(p.join("\n"), where).toMatch(/creator-only filter/);
+    }
+  });
+
+  it("PLANTED: a creator filter through a local alias of the caller's id is caught", () => {
+    const p = readReachProblems(`
+      export async function GET(req) {
+        const uid = session.user.id;
+        const t = await assertInspectionReadable(session, id);
+        if (!t.ok) return null;
+        await prisma.inspection.findFirst({ where: { id, userId: uid } });
+      }`);
+    expect(p.join("\n")).toMatch(/creator-only filter/);
+  });
+
+  it("PLANTED: a filter by someone else's id is not a creator filter", () => {
+    const p = readReachProblems(`
+      export async function GET(req) {
+        const t = await assertInspectionReadable(session, id);
+        if (!t.ok) return null;
+        await prisma.setting.findFirst({ where: { userId: ownerId } });
+      }`);
+    expect(p).toEqual([]);
+  });
+
+  it("PLANTED: a reach result that is never checked is caught, however it is bound", () => {
+    for (const body of [
+      "await assertInspectionReadable(session, id);",
+      "const t = await assertInspectionReadable(session, id);",
+      "const t = await assertInspectionReadable(session, id); void t.data;",
+      "const { data } = await assertInspectionReadable(session, id);",
+    ]) {
+      const p = readReachProblems(`
+        export async function GET(req) {
+          ${body}
+          return Response.json(await prisma.inspection.findUnique({ where: { id } }));
+        }`);
+      expect(p.join("\n"), body).toMatch(/never checks its/);
+    }
+  });
+
+  it("PLANTED: a reach result checked directly, by binding or by destructuring passes", () => {
+    for (const body of [
+      "if (!(await assertInspectionReadable(session, id)).ok) return null;",
+      "const t = await assertInspectionReadable(session, id); if (!t.ok) return null;",
+      "const { ok } = await assertInspectionReadable(session, id); if (!ok) return null;",
+    ]) {
+      expect(
+        readReachProblems(`
+          export async function GET(req) {
+            ${body}
+            return Response.json(await prisma.inspection.findUnique({ where: { id } }));
+          }`),
+        body,
+      ).toEqual([]);
+    }
+  });
+
+  it("PLANTED: a route written as route.js, route.tsx or route.mjs is still walked", () => {
+    for (const name of ["route.js", "route.tsx", "route.mjs"]) {
+      withTree({ [`x/${name}`]: CREATOR_ONLY_GET }, (root) => {
+        expect(discoverGetRoutes(root)).toEqual([`x/${name}`]);
+        expect(auditRoutes(root, {}).join("\n")).toMatch(new RegExp(`x/${name.replace(".", "\\.")}: `));
+      });
+    }
   });
 
   it("PLANTED: the write gate on a GET is caught", () => {
@@ -436,6 +591,7 @@ describe("static guard: every GET under inspections/[id] opens the job with the 
     const bare = readReachProblems(`
       export async function GET(req) {
         const reach = await resolveInspectionFinancialReach(session);
+        if (!reach.ok) return null;
       }`);
     expect(bare.join("\n")).toMatch(/without a money gate/);
     expect(
@@ -443,6 +599,7 @@ describe("static guard: every GET under inspections/[id] opens the job with the 
         export async function GET(req) {
           await assertMoneyViewer(session);
           const reach = await resolveInspectionFinancialReach(session);
+          if (!reach.ok) return null;
         }`),
     ).toEqual([]);
   });
@@ -451,6 +608,7 @@ describe("static guard: every GET under inspections/[id] opens the job with the 
     const p = readReachProblems(`
       export async function GET(req) {
         const tenancy = await assertInspectionReadable(session, id);
+        if (!tenancy.ok) return null;
         await prisma.inspection.findUnique({ where: { id } });
       }
       export async function POST(req) {
