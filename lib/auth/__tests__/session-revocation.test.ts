@@ -157,6 +157,13 @@ describe("GET /api/claims/google-drive-token", () => {
     expect(res.status).toBe(401);
   });
 
+  it("refuses a request with no session cookie", async () => {
+    const res = await googleDriveToken(
+      new NextRequest("http://localhost:3000/api/claims/google-drive-token"),
+    );
+    expect(res.status).toBe(401);
+  });
+
   it("control: answers a live cookie", async () => {
     const res = await googleDriveToken(requestWith(await cookieFor()));
     expect(res.status).toBe(200);

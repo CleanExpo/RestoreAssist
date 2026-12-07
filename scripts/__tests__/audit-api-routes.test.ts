@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { auditApiRoute } from "../lib/audit-api-routes";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import {
+  auditApiRoute,
+  REVIEWED_ROUTE_GATES,
+  reviewedContentHash,
+} from "../lib/audit-api-routes";
 
 describe("auditApiRoute", () => {
   it("flags non-exempt routes without session auth", () => {
@@ -18,13 +24,49 @@ describe("auditApiRoute", () => {
     );
   });
 
-  it("accepts a route gated by liveSessionToken (RA-8858)", () => {
-    const findings = auditApiRoute(
-      "app/api/claims/google-drive-token/route.ts",
-      "export async function GET(request) { const token = await liveSessionToken(request); if (!token?.sub) return new Response(null, { status: 401 }); return Response.json({ ok: true }); }",
-    );
+  describe("reviewed, byte-pinned route gates (RA-8858)", () => {
+    const DRIVE = "app/api/claims/google-drive-token/route.ts";
+    const driveSource = readFileSync(path.join(process.cwd(), DRIVE), "utf8");
+    const authRequired = (file: string, content: string) =>
+      auditApiRoute(file, content).some((f) => f.rule === "api-auth-required");
 
-    expect(findings.map((f) => f.rule)).not.toContain("api-auth-required");
+    it("the pin matches the route as it is on disk, and that route passes", () => {
+      expect(REVIEWED_ROUTE_GATES.get(DRIVE)).toBe(reviewedContentHash(driveSource));
+      expect(authRequired(DRIVE, driveSource)).toBe(false);
+    });
+
+    it("control: only line endings differ, so the route still passes", () => {
+      expect(authRequired(DRIVE, driveSource.replace(/\n/g, "\r\n"))).toBe(false);
+    });
+
+    it.each([
+      [
+        "the 401 check removed",
+        driveSource.replace(/if \(!token\?\.sub\) \{[\s\S]*?\n    \}\n/, ""),
+      ],
+      ["a comment added", `${driveSource}// reviewed\n`],
+      [
+        "an unguarded handler appended",
+        `${driveSource}export async function POST() { return Response.json({ secret: 1 }); }\n`,
+      ],
+    ])("fails the pinned route with %s", (_label, planted) => {
+      expect(planted).not.toBe(driveSource);
+      expect(authRequired(DRIVE, planted)).toBe(true);
+    });
+
+    it("fails the pinned route's exact source at any other path", () => {
+      expect(authRequired("app/api/claims/other-token/route.ts", driveSource)).toBe(true);
+    });
+
+    it.each([
+      ["liveSessionToken( in a comment", "/* liveSessionToken( */"],
+      ["liveSessionToken( with its result ignored", "void liveSessionToken(request);"],
+      ["getToken( in a comment", "/* getToken( */"],
+      ["getToken( with its result ignored", "void getToken({ req: request });"],
+    ])("does not accept %s as a gate", (_label, text) => {
+      const route = `export async function GET(request) { ${text} return Response.json({ secret: 1 }); }`;
+      expect(authRequired("app/api/claims/x/route.ts", route)).toBe(true);
+    });
   });
 
   it("requires database role revalidation on admin routes", () => {
