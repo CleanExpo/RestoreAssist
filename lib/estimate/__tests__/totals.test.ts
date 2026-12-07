@@ -83,8 +83,8 @@ describe("computeEstimateTotals", () => {
   });
 
   it("keeps the markup bases for lines that were already counted", () => {
-    // One line in each of the six existing buckets. The figures are the ones
-    // the browser's own calculation gave before it was shared.
+    // One line in each of the six existing buckets. The figures are worked by
+    // hand from the formulas the screen used before the calculation was shared.
     const { totals } = computeEstimateTotals(
       [
         line({ code: "LAB-1", rate: 1000 }),

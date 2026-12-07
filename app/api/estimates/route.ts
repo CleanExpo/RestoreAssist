@@ -237,14 +237,55 @@ export async function POST(request: NextRequest) {
             } as const;
           }
 
+          const existingLineItems = existingEstimate
+            ? await tx.estimateLineItem.findMany({
+                where: { estimateId: existingEstimate.id },
+                select: { id: true, subtotal: true },
+                orderBy: { displayOrder: "asc" },
+                take: MAX_ESTIMATE_LINE_ITEMS + 1,
+              })
+            : [];
+          if (existingLineItems.length > MAX_ESTIMATE_LINE_ITEMS) {
+            return {
+              refused: {
+                code: "VALIDATION",
+                message: `Estimate cannot exceed ${MAX_ESTIMATE_LINE_ITEMS} line items`,
+                status: 409,
+              },
+            } as const;
+          }
+          const storedAmounts = new Map(
+            existingLineItems.map((li) => [li.id, li.subtotal]),
+          );
+          const storedIds = new Set(storedAmounts.keys());
+          const sentStoredIds = incomingLineItems
+            .map((item) => item.id)
+            .filter((id) => storedIds.has(id));
+          if (new Set(sentStoredIds).size !== sentStoredIds.length) {
+            return {
+              refused: {
+                code: "VALIDATION",
+                message: "The same line was sent more than once",
+                status: 400,
+              },
+            } as const;
+          }
+
           // RA-7650: totals are worked out here from the lines; the totals in
           // the request are ignored. A body without rate tables or markups
           // keeps the stored ones.
           const rates = rateTables ?? parseStored(existingEstimate?.rateTables);
           const params =
             commercialParams ?? parseStored(existingEstimate?.commercialParams);
+          // A line with no rate keeps its stored amount, or nothing: an
+          // amount in the request can only say "this is now zero".
           const { lineItems: pricedLineItems, totals } = computeEstimateTotals(
-            incomingLineItems,
+            incomingLineItems.map((item) => ({
+              ...item,
+              subtotal: Number(item.subtotal)
+                ? (storedAmounts.get(item.id) ?? 0)
+                : 0,
+            })),
             rates,
             params,
             gstRatePercent,
@@ -304,23 +345,6 @@ export async function POST(request: NextRequest) {
           // destroying the line-item audit trail the billing-dispute evidence
           // story depends on. A matching id is updated, an unknown or missing
           // id is created, and a row the caller dropped is deleted.
-          const existingLineItems = await tx.estimateLineItem.findMany({
-            where: { estimateId: existingEstimate.id },
-            select: { id: true },
-            orderBy: { displayOrder: "asc" },
-            take: MAX_ESTIMATE_LINE_ITEMS + 1,
-          });
-          if (existingLineItems.length > MAX_ESTIMATE_LINE_ITEMS) {
-            return {
-              refused: {
-                code: "VALIDATION",
-                message: `Estimate cannot exceed ${MAX_ESTIMATE_LINE_ITEMS} line items`,
-                status: 409,
-              },
-            } as const;
-          }
-
-          const storedIds = new Set(existingLineItems.map((li) => li.id));
           const keptIds = new Set(
             incomingLineItems.map((item) => item.id).filter(Boolean),
           );

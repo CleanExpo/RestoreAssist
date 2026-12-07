@@ -410,7 +410,9 @@ export default function EstimationEngine({
         onEstimateComplete(savedEstimate);
       } else {
         const error = await response.json();
-        toast.error(error.error || "Failed to save estimate");
+        toast.error(
+          error.error?.message ?? error.error ?? "Failed to save estimate",
+        );
       }
     } catch (error) {
       console.error("Error saving estimate:", error);
@@ -468,7 +470,9 @@ export default function EstimationEngine({
         }
       } else {
         const error = await response.json();
-        toast.error(error.error || "Failed to save estimate");
+        toast.error(
+          error.error?.message ?? error.error ?? "Failed to save estimate",
+        );
       }
     } catch (error) {
       console.error("Error saving estimate:", error);

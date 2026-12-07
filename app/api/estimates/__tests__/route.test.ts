@@ -22,6 +22,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // technician-no-money.test.ts (see lib/auth/__mocks__/redact-money.ts).
 vi.mock("@/lib/auth/redact-money");
 import { NextRequest } from "next/server";
+import { expectRefused } from "@/tests/helpers/expect-refused";
 
 const getServerSession = vi.fn();
 const applyRateLimit = vi.fn();
@@ -32,6 +33,7 @@ const estimateFindFirst = vi.fn();
 const estimateCreate = vi.fn();
 const estimateUpdate = vi.fn();
 const estimateLineItemFindMany = vi.fn();
+const estimateLineItemUpdate = vi.fn();
 const prismaTransaction = vi.fn();
 
 vi.mock("next-auth", () => ({
@@ -71,6 +73,7 @@ vi.mock("@/lib/prisma", () => ({
     },
     estimateLineItem: {
       findMany: (...args: unknown[]) => estimateLineItemFindMany(...args),
+      update: (...args: unknown[]) => estimateLineItemUpdate(...args),
     },
     $transaction: (fn: (tx: unknown) => Promise<unknown>) =>
       prismaTransaction(fn),
@@ -97,6 +100,7 @@ beforeEach(() => {
   estimateCreate.mockReset();
   estimateUpdate.mockReset();
   estimateLineItemFindMany.mockReset();
+  estimateLineItemUpdate.mockReset();
   prismaTransaction.mockReset();
   resolveUserGstTreatment.mockReset();
   resolveUserGstTreatment.mockResolvedValue({ ratePercent: 10 });
@@ -361,6 +365,100 @@ describe("POST /api/estimates totals", () => {
     expect(JSON.parse(data.commercialParams).gstPercent).toBe(15);
   });
 
+  const reloaded = (subtotal: number) => ({
+    ...lineItems[3],
+    id: "li-eq",
+    equipmentData: undefined,
+    subtotal,
+  });
+  const stored = () => {
+    estimateFindFirst.mockResolvedValueOnce({
+      id: "estimate-1",
+      status: "DRAFT",
+      version: 1,
+      rateTables: null,
+      commercialParams: null,
+    });
+    estimateLineItemFindMany.mockResolvedValueOnce([
+      { id: "li-eq", subtotal: 240 },
+    ]);
+    estimateLineItemUpdate.mockResolvedValue({});
+  };
+
+  it("keeps the stored amount, not the request's, on a saved line with no rate", async () => {
+    stored();
+
+    await POST(
+      makeRequest({ reportId: "report-own", lineItems: [reloaded(99999)] }),
+    );
+
+    expect(estimateUpdate.mock.calls[0][0].data.equipmentSubtotal).toBe(240);
+    expect(estimateLineItemUpdate.mock.calls[0][0].data.subtotal).toBe(240);
+  });
+
+  it("zeroes a saved line the screen shows as zero", async () => {
+    stored();
+
+    await POST(
+      makeRequest({ reportId: "report-own", lineItems: [reloaded(0)] }),
+    );
+
+    expect(estimateUpdate.mock.calls[0][0].data.totalIncGST).toBe(0);
+    expect(estimateLineItemUpdate.mock.calls[0][0].data.subtotal).toBe(0);
+  });
+
+  it("gives a new line with no rate nothing, whatever amount it claims", async () => {
+    estimateFindFirst.mockResolvedValueOnce(null);
+
+    await POST(
+      makeRequest({
+        reportId: "report-own",
+        lineItems: [
+          {
+            category: "Materials",
+            description: "Claimed",
+            qty: 1,
+            rate: 0,
+            subtotal: 50000,
+          },
+        ],
+      }),
+    );
+
+    const { data } = estimateCreate.mock.calls[0][0];
+    expect(data.totalIncGST).toBe(0);
+    expect(data.lineItems.create[0].subtotal).toBe(0);
+  });
+
+  it("refuses the same stored line sent twice, which would be counted twice", async () => {
+    stored();
+
+    const res = await POST(
+      makeRequest({
+        reportId: "report-own",
+        lineItems: [reloaded(240), reloaded(240)],
+      }),
+    );
+
+    await expectRefused(res, 400, /same line/i);
+    expect(estimateUpdate).not.toHaveBeenCalled();
+    expect(estimateLineItemUpdate).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing when the business has no country to take GST from", async () => {
+    resolveUserGstTreatment.mockRejectedValue(
+      Object.assign(new Error("Organization locale is required"), {
+        code: "ORGANIZATION_LOCALE_REQUIRED",
+      }),
+    );
+
+    const res = await POST(makeRequest(body));
+
+    await expectRefused(res, 422, /organisation locale/i);
+    expect(estimateCreate).not.toHaveBeenCalled();
+    expect(estimateUpdate).not.toHaveBeenCalled();
+  });
+
   it("keeps an equipment line's amount when a reloaded estimate is saved again", async () => {
     estimateFindFirst.mockResolvedValueOnce({
       id: "estimate-1",
@@ -369,16 +467,16 @@ describe("POST /api/estimates totals", () => {
       rateTables: null,
       commercialParams: JSON.stringify({ overheadsPercent: 10 }),
     });
-    estimateLineItemFindMany.mockResolvedValueOnce([]);
+    estimateLineItemFindMany.mockResolvedValueOnce([
+      { id: "li-eq", subtotal: 240 },
+    ]);
 
     // As the database returns it: no equipmentData, and a body with no
     // commercial parameters keeps the stored ones.
     await POST(
       makeRequest({
         reportId: "report-own",
-        lineItems: [
-          { ...lineItems[3], equipmentData: undefined, subtotal: 240 },
-        ],
+        lineItems: [reloaded(240)],
       }),
     );
 
