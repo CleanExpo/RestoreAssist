@@ -74,6 +74,27 @@ describe("GET /api/reports/[id]/download", () => {
     expect(res.status).toBe(402);
   });
 
+  // RA-8973: behind the production proxy request.url carries the internal
+  // host, so a redirect built from it sent the browser to localhost.
+  it("redirects to the PDF on the host the browser asked, not the one in request.url", async () => {
+    getServerSession.mockResolvedValueOnce({ user: { id: "u_1" } });
+    userFindUnique.mockResolvedValue({
+      id: "u_1",
+      role: "ADMIN",
+      subscriptionStatus: "ACTIVE",
+    });
+    reportFindFirst.mockResolvedValueOnce({ id: "r_1" });
+
+    const res = await GET(
+      new NextRequest("https://localhost:8080/api/reports/r_1/download"),
+      ctx,
+    );
+
+    expect(res.status).toBe(307);
+    // Relative, so the browser resolves it against the address it requested.
+    expect(res.headers.get("location")).toBe("/api/reports/r_1/pdf");
+  });
+
   it("returns 404 (tenant-scoped) when the report is not the caller's", async () => {
     getServerSession.mockResolvedValueOnce({ user: { id: "u_1" } });
     userFindUnique.mockResolvedValue({ id: "u_1", subscriptionStatus: "ACTIVE" });

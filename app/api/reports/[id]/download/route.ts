@@ -88,10 +88,13 @@ export async function GET(
 
     // 307 preserves the session cookie; the pdf route re-authorises and
     // rate-limits (10 per 5 min) before streaming the branded IICRC PDF.
-    return NextResponse.redirect(
-      new URL(`/api/reports/${id}/pdf`, request.url),
-      307,
-    );
+    // RA-8973: the Location stays relative. Behind the production proxy
+    // request.url carries the internal host, and NextResponse.redirect only
+    // takes an absolute URL.
+    return new NextResponse(null, {
+      status: 307,
+      headers: { Location: `/api/reports/${encodeURIComponent(id)}/pdf` },
+    });
   } catch (error) {
     return fromException(request, error, { stage: "reports/download" });
   }
