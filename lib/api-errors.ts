@@ -60,6 +60,16 @@ export type ApiErrorCode =
   // RA-8495: office intake refusals the UI must tell apart from other 409s.
   | "NO_ORGANISATION"
   | "JOB_NUMBER_COLLISION"
+  // RA-8011: a 428 for a write that must carry a precondition header
+  // (`If-Match` on a lead edit, `Idempotency-Key` on a lead create).
+  | "PRECONDITION_REQUIRED"
+  // RA-8011: a 409 for a WON lead whose job is already linked to another lead.
+  | "INSPECTION_ALREADY_WON"
+  // RA-8011: a 403 for a lead the caller can see but may not change (a
+  // MANAGER on a colleague's client).
+  | "LEAD_READ_ONLY"
+  // RA-8011: a 409 for moving a WON lead to another stage. Final in slice B.
+  | "LEAD_WON_FINAL"
   | "PAYMENT_REQUIRED"
   | "AI_SUBSCRIPTION_INACTIVE"
   | "GOVERNOR_UNAVAILABLE"
