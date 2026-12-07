@@ -23,6 +23,12 @@ import {
   ClipboardCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  FIELD_TAB_ACTIVE,
+  FIELD_TAB_BADGE,
+  FIELD_TAB_BASE,
+  FIELD_TAB_INACTIVE,
+} from "./tab-classes";
 import { QuickMoistureEntry } from "@/components/mobile/QuickMoistureEntry";
 import { MobileNav } from "@/components/mobile/MobileNav";
 import { Badge } from "@/components/ui/badge";
@@ -366,10 +372,8 @@ export default function FieldModePage({ params }: PageProps) {
               key={t}
               onClick={() => setTab(t)}
               className={cn(
-                "flex-1 py-3 text-sm font-medium transition-colors",
-                tab === t
-                  ? "text-brand-gold border-b-2 border-brand-gold"
-                  : "text-brand-slate dark:text-white/40 hover:text-brand-slate dark:hover:text-white/60",
+                FIELD_TAB_BASE,
+                tab === t ? FIELD_TAB_ACTIVE : FIELD_TAB_INACTIVE,
               )}
             >
               {t === "visit" ? (
@@ -380,7 +384,7 @@ export default function FieldModePage({ params }: PageProps) {
                 <span className="flex items-center justify-center gap-1.5">
                   <Droplets className="h-4 w-4" />
                   Moisture
-                  <span className="ml-1 text-xs bg-brand-navy/5 dark:bg-white/10 px-1.5 py-0.5 rounded-full">
+                  <span className={FIELD_TAB_BADGE}>
                     {moistureCount}
                   </span>
                 </span>
@@ -388,7 +392,7 @@ export default function FieldModePage({ params }: PageProps) {
                 <span className="flex items-center justify-center gap-1.5">
                   <CheckCircle2 className="h-4 w-4" />
                   {waterClaim ? "S500 Checklist" : "Field checklist"}
-                  <span className="ml-1 text-xs bg-brand-navy/5 dark:bg-white/10 px-1.5 py-0.5 rounded-full">
+                  <span className={FIELD_TAB_BADGE}>
                     {completedCount}/{checklist.length}
                   </span>
                 </span>

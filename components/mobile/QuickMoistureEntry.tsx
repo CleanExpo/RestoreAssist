@@ -11,7 +11,6 @@ import { cn } from "@/lib/utils";
 import { CheckCircle2, AlertTriangle, XCircle, Delete } from "lucide-react";
 import {
   getMoistureStatus,
-  STATUS_COLORS,
   getDryStandard,
   MOISTURE_GUIDE_LABEL,
 } from "@/lib/iicrc-dry-standards";
@@ -46,6 +45,19 @@ const MATERIALS = [
   { value: "fibre_cement", label: "FC Sheet" },
 ];
 
+// Unselected chip: dark ink on a faint navy wash in the light theme, light ink
+// on a faint white wash in the dark theme (RA-8964).
+const CHIP_IDLE =
+  "bg-brand-navy/5 text-brand-slate hover:bg-brand-navy/10 dark:bg-white/5 dark:text-white/70 dark:hover:bg-white/10";
+
+// STATUS_COLORS.text is tuned for white cards; on the tinted status panel the
+// light theme needs the 800 shade to reach AA (RA-8964).
+const STATUS_TEXT = {
+  dry: "text-emerald-800 dark:text-emerald-400",
+  drying: "text-amber-800 dark:text-amber-400",
+  wet: "text-red-800 dark:text-red-400",
+} as const;
+
 const PAD_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "⌫"];
 
 export function QuickMoistureEntry({
@@ -67,7 +79,6 @@ export function QuickMoistureEntry({
     !isNaN(numericValue) && numericValue >= 0 && numericValue <= 100;
   const std = getDryStandard(material);
   const status = isValid ? getMoistureStatus(numericValue, material) : null;
-  const statusColors = status ? STATUS_COLORS[status] : null;
 
   const handlePad = useCallback(
     (key: string) => {
@@ -186,24 +197,24 @@ export function QuickMoistureEntry({
       <div
         className={cn(
           "rounded-2xl p-4 flex items-end justify-between transition-colors",
-          !status && "bg-white/5",
-          status === "dry" && "bg-green-900/30",
-          status === "drying" && "bg-amber-900/30",
-          status === "wet" && "bg-red-900/30",
+          !status && "bg-brand-navy/5 dark:bg-white/5",
+          status === "dry" && "bg-green-100 dark:bg-green-900/30",
+          status === "drying" && "bg-amber-100 dark:bg-amber-900/30",
+          status === "wet" && "bg-red-100 dark:bg-red-900/30",
         )}
       >
         <div>
-          <p className="text-xs text-white/40 mb-1">Moisture reading</p>
-          <p className="text-5xl font-bold tabular-nums text-white tracking-tight">
+          <p className="text-xs text-brand-slate dark:text-white/60 mb-1">Moisture reading</p>
+          <p className="text-5xl font-bold tabular-nums text-brand-navy dark:text-white tracking-tight">
             {value || "—"}
-            {value && <span className="text-2xl text-white/50 ml-1">%</span>}
+            {value && <span className="text-2xl text-brand-slate dark:text-white/70 ml-1">%</span>}
           </p>
         </div>
-        {status && statusColors && (
+        {status && (
           <div
             className={cn(
               "flex items-center gap-1.5 text-sm font-medium",
-              statusColors.text,
+              STATUS_TEXT[status],
             )}
           >
             {status === "dry" && <CheckCircle2 className="h-5 w-5" />}
@@ -224,7 +235,7 @@ export function QuickMoistureEntry({
               "shrink-0 px-3 py-2 rounded-xl text-sm font-medium transition-colors",
               material === m.value
                 ? "bg-brand-navy text-white"
-                : "bg-white/5 text-white/50 hover:bg-white/10",
+                : CHIP_IDLE,
             )}
           >
             {m.label}
@@ -234,7 +245,7 @@ export function QuickMoistureEntry({
 
       {/* Location quick-select */}
       <div>
-        <p className="text-xs text-white/40 mb-2">Location</p>
+        <p className="text-xs text-brand-slate dark:text-white/60 mb-2">Location</p>
         <div className="flex flex-wrap gap-2">
           {COMMON_LOCATIONS.map((loc) => (
             <button
@@ -244,7 +255,7 @@ export function QuickMoistureEntry({
                 "px-3 py-2 rounded-xl text-sm transition-colors",
                 location === loc
                   ? "bg-brand-gold text-black font-medium"
-                  : "bg-white/5 text-white/60 hover:bg-white/10",
+                  : CHIP_IDLE,
               )}
             >
               {loc}
@@ -261,7 +272,7 @@ export function QuickMoistureEntry({
             "px-3 py-2 rounded-xl text-sm font-medium transition-colors",
             isBaseline
               ? "bg-brand-harbour-600 text-white"
-              : "bg-white/5 text-white/60 hover:bg-white/10",
+              : CHIP_IDLE,
           )}
         >
           Baseline ref
@@ -273,7 +284,7 @@ export function QuickMoistureEntry({
             "px-3 py-2 rounded-xl text-sm font-medium transition-colors",
             isMonitoringPoint
               ? "bg-brand-harbour-600 text-white"
-              : "bg-white/5 text-white/60 hover:bg-white/10",
+              : CHIP_IDLE,
           )}
         >
           Monitoring point
@@ -289,8 +300,8 @@ export function QuickMoistureEntry({
             className={cn(
               "h-16 rounded-2xl text-2xl font-semibold transition-colors active:scale-95",
               key === "⌫"
-                ? "bg-white/10 text-white/60 flex items-center justify-center"
-                : "bg-white/5 text-white hover:bg-white/10",
+                ? "bg-brand-navy/10 text-brand-slate dark:bg-white/10 dark:text-white/70 flex items-center justify-center"
+                : "bg-brand-navy/5 text-brand-navy hover:bg-brand-navy/10 dark:bg-white/5 dark:text-white dark:hover:bg-white/10",
             )}
           >
             {key === "⌫" ? <Delete className="h-6 w-6" /> : key}
@@ -299,7 +310,7 @@ export function QuickMoistureEntry({
       </div>
 
       {queuedLocally && (
-        <p className="text-green-400 text-sm text-center">
+        <p className="text-green-700 dark:text-green-400 text-sm text-center">
           Saved on this device — will sync
         </p>
       )}
@@ -315,7 +326,7 @@ export function QuickMoistureEntry({
             ? "bg-green-600 text-white"
             : isValid && location
               ? "bg-brand-navy text-white hover:bg-brand-navy/80"
-              : "bg-white/5 text-white/30 cursor-not-allowed",
+              : "bg-brand-navy/5 text-brand-slate dark:bg-white/5 dark:text-white/50 cursor-not-allowed",
         )}
       >
         {saved ? "Saved" : saving ? "Saving…" : "Save Reading"}
@@ -323,7 +334,7 @@ export function QuickMoistureEntry({
 
       {/* Target range hint */}
       {std && (
-        <p className="text-center text-xs text-white/30">
+        <p className="text-center text-xs text-brand-slate dark:text-white/50">
           Guide for {MATERIALS.find((m) => m.value === material)?.label}: ≤
           {std.dryThreshold}%{" · "}{MOISTURE_GUIDE_LABEL}. Use a reference
           reading from unaffected like material where you have one.
