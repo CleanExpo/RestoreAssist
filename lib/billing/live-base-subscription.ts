@@ -1,4 +1,5 @@
 import type Stripe from "stripe";
+import { PRICING_CONFIG } from "@/lib/pricing";
 import { subscriptionStatusFromStripe } from "./stripe-status";
 
 /**
@@ -14,6 +15,22 @@ import { subscriptionStatusFromStripe } from "./stripe-status";
 export function isLiveBaseSubscription(sub: Stripe.Subscription): boolean {
   // RA-8431: the rule lives in the one owner; this is its "is it ACTIVE" view.
   return subscriptionStatusFromStripe(sub) === "ACTIVE";
+}
+
+/**
+ * RA-8713 — positive proof that a subscription is the base plan: it carries no
+ * add-on marker (`metadata.type`, stamped on every add-on at checkout) and one
+ * of its items is on the base plan price. This is an allow-list: a
+ * subscription that cannot be read in full (no items) is not proven.
+ */
+export function isBasePlanSubscription(sub: {
+  metadata?: Stripe.Metadata | null;
+  items?: { data?: Array<{ price?: { id?: string } | null }> } | null;
+}): boolean {
+  if (sub.metadata?.type) return false;
+  return (sub.items?.data ?? []).some(
+    (item) => item.price?.id === PRICING_CONFIG.prices.monthly,
+  );
 }
 
 /**

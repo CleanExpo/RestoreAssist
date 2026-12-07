@@ -118,7 +118,7 @@ const stripeMock = vi.hoisted(() => ({
   customers: { retrieve: vi.fn() },
   invoices: { retrieve: vi.fn() },
   invoicePayments: { list: vi.fn() },
-  subscriptions: { retrieve: vi.fn(), list: vi.fn() },
+  subscriptions: { retrieve: vi.fn(), list: vi.fn(), cancel: vi.fn() },
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
@@ -152,6 +152,10 @@ import {
 } from "../route";
 import { reconcileStripe } from "@/lib/cron/reconcile-stripe";
 import { prisma } from "@/lib/prisma";
+import { PRICING_CONFIG } from "@/lib/pricing";
+
+/** RA-8713: an item on the base plan price, the proof a no-id account needs. */
+const BASE_ITEMS = { data: [{ price: { id: PRICING_CONFIG.prices.monthly } }] };
 
 const OWNER_EMAIL = "owner@example.com";
 
@@ -174,7 +178,12 @@ const deletedEvent = (subscriptionId: string) =>
     id: `evt_${subscriptionId}`,
     type: "customer.subscription.deleted",
     data: {
-      object: { id: subscriptionId, customer: "cus_1", status: "canceled" },
+      object: {
+        id: subscriptionId,
+        customer: "cus_1",
+        status: "canceled",
+        items: BASE_ITEMS,
+      },
     },
   }) as never;
 
@@ -187,6 +196,13 @@ function refundEvent(subscriptionId: string) {
     id: "in_1",
     parent: { subscription_details: { subscription: subscriptionId } },
   });
+  // RA-8709 / RA-8713: the refund reads the subscription and ends it in Stripe.
+  stripeMock.subscriptions.retrieve.mockResolvedValue({
+    id: subscriptionId,
+    status: "active",
+    items: BASE_ITEMS,
+  });
+  stripeMock.subscriptions.cancel.mockResolvedValue({ id: subscriptionId });
   return {
     id: `evt_refund_${subscriptionId}`,
     type: "charge.refunded",
@@ -238,19 +254,39 @@ afterEach(() => {
 });
 
 describe("holdsSubscriptionNow (the one rule)", () => {
-  it("is true only for the same id or for no id on file", () => {
-    expect(holdsSubscriptionNow("sub_A", "sub_A")).toBe(true);
-    expect(holdsSubscriptionNow(null, "sub_A")).toBe(true);
-    expect(holdsSubscriptionNow(undefined, "sub_A")).toBe(true);
-    expect(holdsSubscriptionNow("", "sub_A")).toBe(true);
-    expect(holdsSubscriptionNow("sub_B", "sub_A")).toBe(false);
+  it("is true for the same id, or for no id on file and a proven base plan", () => {
+    const base = { id: "sub_A", items: BASE_ITEMS };
+    expect(holdsSubscriptionNow("sub_A", base)).toBe(true);
+    expect(holdsSubscriptionNow(null, base)).toBe(true);
+    expect(holdsSubscriptionNow(undefined, base)).toBe(true);
+    expect(holdsSubscriptionNow("", base)).toBe(true);
+    expect(holdsSubscriptionNow("sub_B", base)).toBe(false);
+  });
+
+  it("RA-8713: no id on file and anything but a proven base plan is false", () => {
+    // An add-on (it carries its type marker), one Stripe could not give us,
+    // and one on another price.
+    expect(
+      holdsSubscriptionNow(null, {
+        id: "sub_A",
+        metadata: { type: "technician_seats_addon" },
+        items: BASE_ITEMS,
+      }),
+    ).toBe(false);
+    expect(holdsSubscriptionNow(null, { id: "sub_A" })).toBe(false);
+    expect(
+      holdsSubscriptionNow(null, {
+        id: "sub_A",
+        items: { data: [{ price: { id: "price_other" } }] },
+      }),
+    ).toBe(false);
   });
 });
 
 describe("downgradeUserToCanceled", () => {
   it("cancels a user who holds the subscription the event is about", async () => {
     const row = seedUser({ subscriptionId: "sub_A" });
-    const outcome = await downgradeUserToCanceled("user_1", "sub_A");
+    const outcome = await downgradeUserToCanceled("user_1", { id: "sub_A" });
     expect(outcome).toEqual({ applied: true });
     expect(row.subscriptionStatus).toBe("CANCELED");
     expect(row.subscriptionEndsAt).toBeInstanceOf(Date);
@@ -258,7 +294,7 @@ describe("downgradeUserToCanceled", () => {
 
   it("refuses a user who holds a different subscription, and logs both ids", async () => {
     const row = seedUser({ subscriptionId: "sub_B" });
-    const outcome = await downgradeUserToCanceled("user_1", "sub_A");
+    const outcome = await downgradeUserToCanceled("user_1", { id: "sub_A" });
     expect(outcome).toEqual({
       applied: false,
       reason: "holds-another-subscription",
@@ -273,7 +309,7 @@ describe("downgradeUserToCanceled", () => {
   });
 
   it("refuses, without throwing, when the user does not exist", async () => {
-    const outcome = await downgradeUserToCanceled("user_missing", "sub_A");
+    const outcome = await downgradeUserToCanceled("user_missing", { id: "sub_A" });
     expect(outcome).toMatchObject({ applied: false, reason: "user-not-found" });
   });
 
@@ -282,7 +318,7 @@ describe("downgradeUserToCanceled", () => {
     store.beforeUserWrite = () => {
       row.subscriptionId = "sub_B";
     };
-    const outcome = await downgradeUserToCanceled("user_1", "sub_A");
+    const outcome = await downgradeUserToCanceled("user_1", { id: "sub_A" });
     expect(outcome).toEqual({
       applied: false,
       reason: "changed-during-write",
@@ -301,7 +337,7 @@ describe("downgradeUserToCanceled", () => {
       row.subscriptionId = "sub_B";
       vi.mocked(prisma.user.findFirst).mockRejectedValueOnce(new Error("down"));
     };
-    expect(await downgradeUserToCanceled("user_1", "sub_A")).toEqual({
+    expect(await downgradeUserToCanceled("user_1", { id: "sub_A" })).toEqual({
       applied: false,
       reason: "changed-during-write",
       currentSubscriptionId: null,
@@ -313,7 +349,7 @@ describe("downgradeUserToCanceled", () => {
     store.beforeUserWrite = () => {
       row.subscriptionId = "sub_B";
     };
-    const outcome = await downgradeUserToCanceled("user_1", "sub_A");
+    const outcome = await downgradeUserToCanceled("user_1", { id: "sub_A" });
     expect(outcome.applied).toBe(false);
     expect(row.subscriptionStatus).toBe("ACTIVE");
   });
@@ -323,7 +359,7 @@ describe("downgradeUserToCanceled", () => {
     store.beforeUserWrite = () => {
       throw Object.assign(new Error("connection lost"), { code: "P1001" });
     };
-    await expect(downgradeUserToCanceled("user_1", "sub_A")).rejects.toThrow(
+    await expect(downgradeUserToCanceled("user_1", { id: "sub_A" })).rejects.toThrow(
       "connection lost",
     );
   });

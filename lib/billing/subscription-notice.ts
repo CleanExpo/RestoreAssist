@@ -183,7 +183,7 @@ export async function tellHolderPaymentFailed(
  * paths cannot drift apart.
  */
 export function reportEndedNoticeWithheld(
-  subscription: Stripe.Subscription,
+  subscription: EndedSubscription,
   userId: string,
 ): void {
   reportError(
@@ -197,6 +197,15 @@ export function reportEndedNoticeWithheld(
     },
   );
 }
+
+/**
+ * RA-8708: the subscription a "plan ended" message is about. Stripe's copy when
+ * there is one; only its id when Stripe no longer knows it (the nightly check's
+ * resource_missing branch), which is enough for an account holding that id.
+ */
+export type EndedSubscription = Pick<Stripe.Subscription, "id"> & {
+  metadata?: Stripe.Metadata | null;
+};
 
 const ENDED_KIND = "SUBSCRIPTION_ENDED";
 const ENDED_KEY = "subscription-ended:";
@@ -217,7 +226,7 @@ function endedMessage(userId: string, subscriptionId: string) {
  * tellHolderSubscriptionEnded runs after the commit and does both.
  */
 export async function queueEndedNotice(
-  subscription: Stripe.Subscription,
+  subscription: EndedSubscription,
   userId: string,
   db: Pick<Prisma.TransactionClient, "user" | "outboundEmailDelivery">,
 ): Promise<void> {
@@ -243,7 +252,7 @@ type NotOwed =
 
 /** The one rule for whether this account is owed the email now. */
 async function endedNoticeOwed(
-  subscription: Stripe.Subscription,
+  subscription: EndedSubscription,
   userId: string,
 ) {
   const holder = await prisma.user.findUnique({
@@ -303,7 +312,7 @@ async function sendEndedNotice(
  * it after the downgrade write; the date told is the one read back from there.
  */
 export async function tellHolderSubscriptionEnded(
-  subscription: Stripe.Subscription,
+  subscription: EndedSubscription,
   userId: string,
 ): Promise<void> {
   const context = { subscriptionId: subscription.id, userId };
@@ -414,7 +423,16 @@ export async function resendUnsentEndedNotices(): Promise<number> {
 
       // Stripe is asked again because the holder rule needs the owner the
       // subscription names, and the ledger does not store it.
-      const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+      // A subscription Stripe no longer knows still has its id, which is all
+      // the holder rule needs for the account that holds it.
+      const subscription: EndedSubscription = await stripe.subscriptions
+        .retrieve(subscriptionId)
+        .catch((err: unknown) => {
+          if ((err as { code?: string } | null)?.code === "resource_missing") {
+            return { id: subscriptionId, metadata: null };
+          }
+          throw err;
+        });
       const holding = await prisma.user.findUnique({
         where: { subscriptionId },
         select: { id: true },

@@ -28,7 +28,11 @@ import { apiError } from "@/lib/api-errors";
 import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { confirmStripeEvent } from "@/lib/billing/confirm-stripe-event";
 import { PRICING_CONFIG } from "@/lib/pricing";
-import { ownerAllows } from "@/lib/billing/live-base-subscription";
+import {
+  isBasePlanSubscription,
+  ownerAllows,
+} from "@/lib/billing/live-base-subscription";
+import { reportError } from "@/lib/observability";
 import { maySubscriptionTakeAccount } from "@/lib/billing/subscription-takes-account";
 import {
   tellHolderPaymentFailed,
@@ -969,18 +973,32 @@ export async function handleSubscriptionUpdated(
 }
 
 /**
- * RA-8707 - the one rule for "may a Stripe event about this subscription
- * change this user?". A user is touched only when the subscription id on file
- * IS the one the event is about, or when no id is on file (RA-6939: the id was
- * never saved). A user who has since moved to another subscription is not.
+ * A subscription as the end-of-plan owner needs it: Stripe's copy when there
+ * is one, or only its id when Stripe no longer knows it (resource_missing).
+ */
+export type PlanSubscription = {
+  id: string;
+  metadata?: Stripe.Metadata | null;
+  items?: { data?: Array<{ price?: { id?: string } | null }> } | null;
+};
+
+/**
+ * RA-8707 / RA-8713 - the one rule for "may a Stripe event about this
+ * subscription change this user?". It is an allow-list:
+ * - an id on file: only when it IS the subscription the event is about;
+ * - no id on file (RA-6939: the id was never saved): only when the
+ *   subscription is proven to be a base plan. An add-on, or a subscription
+ *   that cannot be read, never changes the account.
  *
  * Every caller goes through this function; do not write the comparison again.
  */
 export function holdsSubscriptionNow(
   currentSubscriptionId: string | null | undefined,
-  eventSubscriptionId: string,
+  subscription: PlanSubscription,
 ): boolean {
-  return !currentSubscriptionId || currentSubscriptionId === eventSubscriptionId;
+  return currentSubscriptionId
+    ? currentSubscriptionId === subscription.id
+    : isBasePlanSubscription(subscription);
 }
 
 export type DowngradeOutcome =
@@ -990,6 +1008,7 @@ export type DowngradeOutcome =
       reason:
         | "user-not-found"
         | "holds-another-subscription"
+        | "not-proven-base-plan"
         | "changed-during-write";
       currentSubscriptionId: string | null;
     };
@@ -1097,21 +1116,18 @@ async function recordAndApply(
 }
 
 /**
- * Shared downgrade write. Flips a user to CANCELED and stamps the
- * cancellation time. Exported so the Stripe-reconciliation cron
- * (app/api/cron/reconcile-stripe) can apply the identical downgrade for
- * subscriptions Stripe reports canceled but that are still active locally.
- *
- * RA-8707: the caller must say which subscription the Stripe event is about.
- * The downgrade is refused (and logged with both ids) unless the user holds
- * that subscription now - see holdsSubscriptionNow. The write is conditional
- * on the id that was just read - see writeIfStillHeld.
+ * Reads the user and applies the holder rule, writing nothing. Returns the id
+ * on file when the user holds the subscription, otherwise the refusal.
  */
-export async function downgradeUserToCanceled(
+async function holderOf(
   userId: string,
-  eventSubscriptionId: string,
-  db: UserDb = prisma,
-): Promise<DowngradeOutcome> {
+  subscription: PlanSubscription,
+  db: UserDb,
+): Promise<
+  | { holds: true; subscriptionId: string | null }
+  | { holds: false; refusal: Extract<DowngradeOutcome, { applied: false }> }
+> {
+  const eventSubscriptionId = subscription.id;
   const held = await db.user.findFirst({
     where: { id: userId },
     select: { subscriptionId: true },
@@ -1122,27 +1138,67 @@ export async function downgradeUserToCanceled(
       eventSubscriptionId,
     });
     return {
-      applied: false,
-      reason: "user-not-found",
-      currentSubscriptionId: null,
+      holds: false,
+      refusal: {
+        applied: false,
+        reason: "user-not-found",
+        currentSubscriptionId: null,
+      },
     };
   }
-
-  if (!holdsSubscriptionNow(held.subscriptionId, eventSubscriptionId)) {
-    console.warn(
-      "[stripe] downgrade refused - the user holds a different subscription now",
-      {
-        userId,
-        eventSubscriptionId,
-        currentSubscriptionId: held.subscriptionId,
-      },
+  if (holdsSubscriptionNow(held.subscriptionId, subscription)) {
+    return { holds: true, subscriptionId: held.subscriptionId };
+  }
+  if (!held.subscriptionId) {
+    // RA-8713: no plan on file and the subscription is not proven to be the
+    // base plan (an add-on, or one Stripe could not give us). A person decides.
+    reportError(
+      new Error(
+        "Plan not ended: the account has no plan on file and the subscription is not proven to be the base plan",
+      ),
+      { stage: "stripe-webhook:end-base-plan", userId, eventSubscriptionId },
     );
     return {
+      holds: false,
+      refusal: {
+        applied: false,
+        reason: "not-proven-base-plan",
+        currentSubscriptionId: null,
+      },
+    };
+  }
+  console.warn(
+    "[stripe] downgrade refused - the user holds a different subscription now",
+    { userId, eventSubscriptionId, currentSubscriptionId: held.subscriptionId },
+  );
+  return {
+    holds: false,
+    refusal: {
       applied: false,
       reason: "holds-another-subscription",
       currentSubscriptionId: held.subscriptionId,
-    };
-  }
+    },
+  };
+}
+
+/**
+ * Shared downgrade write. Flips a user to CANCELED and stamps the
+ * cancellation time. Only endBasePlan calls it (RA-8708; a guard test,
+ * end-base-plan-single-owner.test.ts, fails on any other caller).
+ *
+ * RA-8707: the caller must say which subscription the Stripe event is about.
+ * The downgrade is refused (and logged with both ids) unless the user holds
+ * that subscription now - see holdsSubscriptionNow. The write is conditional
+ * on the id that was just read - see writeIfStillHeld.
+ */
+export async function downgradeUserToCanceled(
+  userId: string,
+  subscription: PlanSubscription,
+  db: UserDb = prisma,
+): Promise<DowngradeOutcome> {
+  const eventSubscriptionId = subscription.id;
+  const held = await holderOf(userId, subscription, db);
+  if (!held.holds) return held.refusal;
 
   return writeIfStillHeld(db, {
     userId,
@@ -1150,6 +1206,102 @@ export async function downgradeUserToCanceled(
     eventSubscriptionId,
     data: { subscriptionStatus: "CANCELED", subscriptionEndsAt: new Date() },
   });
+}
+
+/** Why a base plan is being ended. */
+export type PlanEndCause =
+  /** Stripe ended the subscription (customer.subscription.deleted). */
+  | "stripe-ended"
+  /** The nightly check found Stripe had ended it; the webhook was missed. */
+  | "reconciled"
+  /** A person fully refunded a payment of the plan. */
+  | "refund";
+
+function isResourceMissing(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: string }).code === "resource_missing"
+  );
+}
+
+/**
+ * RA-8709 - ends the refunded subscription in Stripe, so Stripe stops billing
+ * it and stops reporting it as running. A subscription Stripe has already
+ * ended, or no longer knows, counts as ended. Any other failure throws: the
+ * delivery is recorded FAILED and Stripe sends it again.
+ */
+async function endInStripe(subscriptionId: string): Promise<void> {
+  try {
+    await stripe.subscriptions.cancel(subscriptionId);
+  } catch (err) {
+    if (isResourceMissing(err)) return;
+    // Stripe refuses to cancel a subscription that is already cancelled.
+    const now = await stripe.subscriptions
+      .retrieve(subscriptionId)
+      .catch((readErr) => (isResourceMissing(readErr) ? null : Promise.reject(err)));
+    if (!now || now.status === "canceled") return;
+    throw err;
+  }
+}
+
+/**
+ * RA-8708 - the one owner of "a base plan has ended". The Stripe deleted
+ * event, the nightly Stripe check and a full refund all call it, and nothing
+ * else calls downgradeUserToCanceled. In order:
+ *
+ * 1. The holder rule (holdsSubscriptionNow) decides whether this account is
+ *    the one to change. A refusal changes nothing, here or in Stripe.
+ * 2. A refund ends the subscription in Stripe first (RA-8709). If the write
+ *    below then fails, Stripe's own "deleted" event finishes the job.
+ * 3. The downgrade, the optional history row and the owed "plan ended" email
+ *    commit together.
+ * 4. Only an applied downgrade tells the holder, once per subscription
+ *    (the ledger key is the subscription id), whichever path got there first.
+ *
+ * Returns null for a repeat of an event whose history row already exists.
+ */
+export async function endBasePlan(input: {
+  userId: string;
+  subscription: PlanSubscription;
+  cause: PlanEndCause;
+  history?: { stripeEventId: string; reprocessing: boolean };
+}): Promise<DowngradeOutcome | null> {
+  const { userId, subscription, cause, history } = input;
+
+  if (cause === "refund") {
+    const held = await holderOf(userId, subscription, prisma);
+    if (!held.holds) return held.refusal;
+    await endInStripe(subscription.id);
+  }
+
+  const end = async (db: Prisma.TransactionClient) => {
+    const outcome = await downgradeUserToCanceled(userId, subscription, db);
+    // RA-8705: owed in the same commit as the downgrade, so the retry job
+    // can send it whatever stops the send below.
+    if (outcome.applied) await queueEndedNotice(subscription, userId, db);
+    return outcome;
+  };
+  const outcome = history
+    ? await recordAndApply(
+        {
+          userId,
+          eventType: "CANCELED",
+          stripeEventId: history.stripeEventId,
+          payload: { subscriptionId: subscription.id },
+        },
+        history.reprocessing,
+        end,
+      )
+    : await prisma.$transaction(end);
+  if (!outcome) return null;
+
+  // RA-8711 (RA-8705 meets RA-8707): a refused downgrade means the account
+  // does not hold this subscription now, so "your plan ended" would be false.
+  if (outcome.applied) await tellHolderSubscriptionEnded(subscription, userId);
+  else if (cause === "stripe-ended") reportEndedNoticeWithheld(subscription, userId);
+  return outcome;
 }
 
 /**
@@ -1210,7 +1362,7 @@ export async function handleSubscriptionDeleted(
       // subscription names a different account.
       if (
         byEmail &&
-        (!holdsSubscriptionNow(byEmail.subscriptionId, sub.id) ||
+        (!holdsSubscriptionNow(byEmail.subscriptionId, sub) ||
           !ownerAllows(sub, byEmail.id))
       ) {
         console.warn(
@@ -1232,30 +1384,14 @@ export async function handleSubscriptionDeleted(
 
   if (!user) return;
 
-  const userId = user.id;
-  // Refusals are logged inside downgradeUserToCanceled with both ids.
-  const downgrade = await recordAndApply(
-    {
-      userId,
-      eventType: "CANCELED",
-      stripeEventId: event.id,
-      payload: { subscriptionId: sub.id },
-    },
-    reprocessing,
-    async (db) => {
-      const outcome = await downgradeUserToCanceled(userId, sub.id, db);
-      // RA-8705: owed in the same commit as the downgrade, so the retry job
-      // can send it whatever stops the send below.
-      if (outcome.applied) await queueEndedNotice(sub, userId, db);
-      return outcome;
-    },
-  );
-  if (!downgrade) return;
-  // RA-8711 (RA-8705 meets RA-8707): tell the holder only when the account
-  // really was downgraded. A refused downgrade means the user holds a
-  // different subscription now, so "your subscription ended" would be false.
-  if (downgrade.applied) await tellHolderSubscriptionEnded(sub, user.id);
-  else reportEndedNoticeWithheld(sub, user.id);
+  // RA-8708: the one owner downgrades, records the history row and tells the
+  // holder. Refusals are logged inside it with both ids.
+  await endBasePlan({
+    userId: user.id,
+    subscription: sub,
+    cause: "stripe-ended",
+    history: { stripeEventId: event.id, reprocessing },
+  });
 }
 
 /**
@@ -1341,15 +1477,26 @@ export async function handleChargeRefunded(event: Stripe.Event) {
     return;
   }
 
-  // RA-6976: a refund can land on a stale invoice belonging to a subscription
-  // the user has since replaced (cancelled, then re-subscribed). Only revoke
-  // when the refunded invoice's subscription matches the user's CURRENT
-  // subscription, or when the user has no current subscription id on file.
-  // RA-8707: that rule now lives inside downgradeUserToCanceled.
-  const outcome = await downgradeUserToCanceled(user.id, invoiceSubscriptionId);
-  if (!outcome.applied) {
+  // RA-6976 / RA-8707 / RA-8713: a refund can land on a subscription the
+  // user has since replaced, or on an add-on. The holder rule inside the one
+  // owner decides; it needs Stripe's copy of the subscription to tell a base
+  // plan from an add-on when no plan id is on file.
+  // RA-8709: when the refund ends the plan, the owner also ends the
+  // subscription in Stripe, so Stripe stops billing it.
+  const subscription = await stripe.subscriptions
+    .retrieve(invoiceSubscriptionId)
+    .catch((err): PlanSubscription => {
+      if (isResourceMissing(err)) return { id: invoiceSubscriptionId };
+      throw err;
+    });
+  const outcome = await endBasePlan({
+    userId: user.id,
+    subscription,
+    cause: "refund",
+  });
+  if (outcome && !outcome.applied) {
     console.log(
-      "[stripe-webhook] charge.refunded ignored — refund belongs to a superseded subscription",
+      "[stripe-webhook] charge.refunded leaves the account alone — the refund is not for the plan it holds",
       {
         eventId: event.id,
         chargeId: refundedCharge.id,

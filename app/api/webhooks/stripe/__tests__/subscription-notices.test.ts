@@ -200,6 +200,7 @@ vi.mock("@/lib/observability", () => ({
 import { POST } from "../route";
 import { GET as retryJob } from "@/app/api/cron/retry-failed-webhooks/route";
 import { stripe } from "@/lib/stripe";
+import { PRICING_CONFIG } from "@/lib/pricing";
 
 const env = { ...process.env };
 // 13:30 UTC on 30 November is already 1 December in Sydney (UTC+11), and still
@@ -290,7 +291,9 @@ function subscriptionEvent(
         customer: "cus_1",
         status: type === "updated" ? "past_due" : "canceled",
         metadata: { userId: "u1" },
-        items: { data: [] },
+        // RA-8713: a base plan, so an account with no id on file may be
+        // matched to it (an add-on never is).
+        items: { data: [{ price: { id: PRICING_CONFIG.prices.monthly } }] },
         ...over,
       },
     },
