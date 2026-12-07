@@ -1,21 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getToken } from "next-auth/jwt";
-import { sessionCookieName } from "@/lib/auth/session-cookie";
+import { liveSessionToken } from "@/lib/auth/session-revocation";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { OFFLINE_OWNER_HEADER, parseOfflineOwner, sameOfflineOwner, type OfflineOwner } from "./ownership";
 
 /** Fresh database authority, without changing NextAuth's normal session policy. */
 export async function verifiedOfflineOwner(request: NextRequest): Promise<OfflineOwner | null> {
-  const token = await getToken({ req: request, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
-  const mintedAt = token?.mintedAt ?? token?.iat;
-  const expiresAt = token?.customExp ?? token?.exp;
-  if (!token?.sub || token.revoked || typeof mintedAt !== "number" || !Number.isFinite(mintedAt) ||
-      typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now() / 1000) return null;
-  const revoked = await prisma.securityEvent.findFirst({
-    where: { userId: token.sub, eventType: "SESSIONS_REVOKED" }, orderBy: { createdAt: "desc" }, select: { createdAt: true },
-  });
-  if (revoked && Math.floor(revoked.createdAt.getTime() / 1000) >= mintedAt) return null;
+  // RA-8858: the one owner of "is this cookie still a live session". A lookup error throws (503 below).
+  const token = await liveSessionToken(request);
+  if (!token?.sub) return null;
   const user = await prisma.user.findUnique({ where: { id: token.sub }, select: { id: true, organizationId: true } });
   if (!user) return null;
   // Same primary READY workspace resolver used by BYOK, never caller-selected.

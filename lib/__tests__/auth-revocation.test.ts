@@ -112,6 +112,21 @@ describe("JWT session revocation rechecks", () => {
     expect((result as any).revoked).toBe(true);
   });
 
+  // RA-8858: the jwt callback and the raw-cookie readers share one rule, and a
+  // revoke in the token's own mint second ends it (the offline boundary's rule).
+  it("rejects a token minted in the same second as the revoke event", async () => {
+    mockPrisma.securityEvent.findFirst.mockResolvedValueOnce({
+      createdAt: new Date((NOW_SECONDS - 60) * 1000),
+    });
+
+    const result = await invokeJwt(
+      validToken({ mintedAt: NOW_SECONDS - 60, revocationCheckedAt: null }),
+    );
+
+    expect((result as any).sub).toBeUndefined();
+    expect((result as any).revoked).toBe(true);
+  });
+
   it("does not revoke a legacy token that has no mintedAt or iat", async () => {
     mockPrisma.securityEvent.findFirst.mockResolvedValueOnce({
       createdAt: new Date((NOW_SECONDS - 60) * 1000),
