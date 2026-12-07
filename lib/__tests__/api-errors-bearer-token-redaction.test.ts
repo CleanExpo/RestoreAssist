@@ -40,6 +40,21 @@ describe("apiError never writes a bearer token from the URL path", () => {
     expect(logged).toContain("[api-refusal]");
   });
 
+  it.each([
+    ["one escaped character", `/api/invites/%61${INVITE_TOKEN.slice(1)}/check-password`],
+    ["fully escaped", `/api/invites/${[...INVITE_TOKEN].map((c) => "%" + c.charCodeAt(0).toString(16)).join("")}`],
+    ["upper-case hex", `/api/invites/${INVITE_TOKEN.toUpperCase()}`],
+    ["unknown long shape", `/api/share/tok_9f8e7d6c5b4a3c2b1a0f9e8d7`],
+  ])("keeps only plain route words, so an encoded or odd segment is hidden (%s)", (_n, path) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    apiError(req(path), { code: "VALIDATION", message: "no", status: 400 });
+    const logged = decodeURIComponent(JSON.stringify(warn.mock.calls));
+    expect(logged).not.toContain(INVITE_TOKEN);
+    expect(logged).not.toContain(INVITE_TOKEN.toUpperCase());
+    expect(logged).not.toContain("9f8e7d6c5b4a3c2b1a0f9e8d7");
+    expect(logged).toContain(":param");
+  });
+
   it("redacts the token from the error report (5xx)", () => {
     apiError(req(`/api/invites/${INVITE_TOKEN}`), {
       code: "INTERNAL",
@@ -57,7 +72,7 @@ describe("apiError never writes a bearer token from the URL path", () => {
       status: 400,
     });
     expect(JSON.stringify(warn.mock.calls)).toContain(
-      "/api/invites/:token/check-password",
+      "/api/invites/:param/check-password",
     );
   });
 

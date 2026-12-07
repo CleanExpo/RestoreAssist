@@ -24,10 +24,6 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { reportError, type ErrorContext } from "@/lib/observability";
-import {
-  isPortalInvitationToken,
-  isUserInviteToken,
-} from "@/lib/public-token-shape";
 
 /**
  * Machine-readable error codes. The 402s, by the customer action each means
@@ -103,21 +99,28 @@ function newEventId(): string {
  * `logRefusal` and `reportError` take their route from here, so a route that
  * calls `apiError` is covered without remembering to redact.
  *
- * A segment is a token when it has a known token shape (`public-token-shape`),
- * or is a long opaque run of URL-safe characters that contains a digit. Plain
- * route words, however long, carry no digit-and-letter mix and stay readable.
+ * Allow-list, not deny-list. A first version recognised token shapes and was
+ * walked around by an escaped token (`%61bc...`). Now a segment is kept only
+ * when it is a plain route word (lower-case letters joined by hyphens, up to
+ * 40 characters, as the static segments under app/api are) or a short
+ * identifier (letters, digits, `_` and `-`, up to 24 characters, such as a
+ * record id in a test or a version marker). Every other segment, whatever its
+ * encoding or shape (48-character invite tokens, 25-character cuids, escaped
+ * or upper-case forms), is logged as `:param`. Logs still group by endpoint.
  */
-const OPAQUE_SEGMENT = /^(?=.*\d)[A-Za-z0-9_-]{32,}$/;
+const ROUTE_WORD = /^[a-z]+(?:-[a-z]+)*$/;
+const SHORT_IDENTIFIER = /^[A-Za-z0-9_-]{1,24}$/;
+const MAX_ROUTE_WORD_LENGTH = 40;
 
-export function redactBearerSegments(pathname: string): string {
+export function redactPathParams(pathname: string): string {
   return pathname
     .split("/")
     .map((segment) =>
-      isUserInviteToken(segment) ||
-      isPortalInvitationToken(segment) ||
-      OPAQUE_SEGMENT.test(segment)
-        ? ":token"
-        : segment,
+      segment === "" ||
+      SHORT_IDENTIFIER.test(segment) ||
+      (segment.length <= MAX_ROUTE_WORD_LENGTH && ROUTE_WORD.test(segment))
+        ? segment
+        : ":param",
     )
     .join("/");
 }
@@ -125,7 +128,7 @@ export function redactBearerSegments(pathname: string): string {
 function routeFromRequest(req?: NextRequest): string | undefined {
   if (!req) return undefined;
   try {
-    return redactBearerSegments(new URL(req.url).pathname);
+    return redactPathParams(new URL(req.url).pathname);
   } catch {
     return undefined;
   }
@@ -155,7 +158,7 @@ export function logRefusal(
       status: refusal.status,
       route:
         typeof request === "string"
-          ? redactBearerSegments(request)
+          ? redactPathParams(request)
           : routeFromRequest(request),
       stage: refusal.stage,
       eventId,
