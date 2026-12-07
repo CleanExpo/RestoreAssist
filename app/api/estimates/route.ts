@@ -36,15 +36,29 @@ function isHoldableAmount(value: unknown): boolean {
   );
 }
 
-/** The calculation reads these as text, so refuse anything else up front. */
-function isPriceableLine(item: any): boolean {
+// What each column the request supplies may hold. Anything else is refused here
+// rather than thrown by the calculation or the database.
+const isText = (value: unknown) => typeof value === "string";
+const optional = (value: unknown, is: (value: unknown) => boolean) =>
+  value === undefined || value === null || is(value);
+const isOrder = (value: unknown) =>
+  Number.isInteger(value) && Math.abs(value as number) < 2 ** 31;
+
+/** Quantity, rate and amount are checked after pricing, by isHoldableAmount. */
+function isSavableLine(item: any): boolean {
   if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-  return [
-    item.code,
-    item.category,
-    item.description,
-    item.equipmentData?.type,
-  ].every((value) => value == null || typeof value === "string");
+  return (
+    [item.category, item.description, item.unit].every(isText) &&
+    [
+      item.code,
+      item.formula,
+      item.changeReason,
+      item.sourceCostItemId,
+      item.equipmentData?.type,
+    ].every((value) => optional(value, isText)) &&
+    optional(item.isScopeLinked, (value) => typeof value === "boolean") &&
+    optional(item.displayOrder, isOrder)
+  );
 }
 
 export async function POST(request: NextRequest) {
@@ -155,18 +169,23 @@ export async function POST(request: NextRequest) {
       const incomingLineItems: any[] = Array.isArray(lineItems)
         ? lineItems
         : [];
-      if (!incomingLineItems.every(isPriceableLine)) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message:
-            "Each line item needs text for its code, category and description",
-          status: 400,
-        });
-      }
       if (incomingLineItems.length > MAX_ESTIMATE_LINE_ITEMS) {
         return apiError(request, {
           code: "VALIDATION",
           message: `lineItems cannot exceed ${MAX_ESTIMATE_LINE_ITEMS} items`,
+          status: 400,
+        });
+      }
+
+      // An empty value means "not given" for these three, as it is saved below.
+      if (
+        (scopeId && !isText(scopeId)) ||
+        (version && !isOrder(version)) ||
+        (body.estimatedDuration && !Number.isFinite(body.estimatedDuration))
+      ) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "An estimate field is not in the expected format",
           status: 400,
         });
       }
@@ -263,6 +282,18 @@ export async function POST(request: NextRequest) {
             } as const;
           }
 
+          // After the freeze and status answers, which hold whatever is sent.
+          if (!incomingLineItems.every(isSavableLine)) {
+            return {
+              refused: {
+                code: "VALIDATION",
+                message:
+                  "Each line item needs a category, description and unit, in the expected format",
+                status: 400,
+              },
+            } as const;
+          }
+
           const existingLineItems = existingEstimate
             ? await tx.estimateLineItem.findMany({
                 where: { estimateId: existingEstimate.id },
@@ -303,14 +334,13 @@ export async function POST(request: NextRequest) {
           const rates = rateTables ?? parseStored(existingEstimate?.rateTables);
           const params =
             commercialParams ?? parseStored(existingEstimate?.commercialParams);
-          // A line with no rate keeps its stored amount, or nothing: an
-          // amount in the request can only say "this is now zero".
+          // A line with no rate keeps its stored amount, or nothing. The one
+          // thing the request's amount can say is a literal 0: "now zero".
           const { lineItems: pricedLineItems, totals } = computeEstimateTotals(
             incomingLineItems.map((item) => ({
               ...item,
-              subtotal: Number(item.subtotal)
-                ? (storedAmounts.get(item.id) ?? 0)
-                : 0,
+              subtotal:
+                item.subtotal === 0 ? 0 : (storedAmounts.get(item.id) ?? 0),
             })),
             rates,
             params,

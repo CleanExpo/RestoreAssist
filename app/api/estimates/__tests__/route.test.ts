@@ -297,14 +297,33 @@ describe("POST /api/estimates", () => {
 // request are what the browser happened to show and are ignored.
 describe("POST /api/estimates totals", () => {
   const lineItems = [
-    { category: "Labour", description: "Call out", qty: 1, rate: 100 },
-    { category: "Materials", description: "Plasterboard", qty: 1, rate: 50 },
-    { category: "Uncategorised", description: "Sundry", qty: 1, rate: 25 },
+    {
+      category: "Labour",
+      description: "Call out",
+      qty: 1,
+      unit: "item",
+      rate: 100,
+    },
+    {
+      category: "Materials",
+      description: "Plasterboard",
+      qty: 1,
+      unit: "item",
+      rate: 50,
+    },
+    {
+      category: "Uncategorised",
+      description: "Sundry",
+      qty: 1,
+      unit: "item",
+      rate: 25,
+    },
     {
       code: "EQ-1",
       category: "Mitigation/Drying",
       description: "Air Mover - 2 units x 3 days",
       qty: 6,
+      unit: "days",
       rate: 0,
       subtotal: 0,
       equipmentData: { type: "Air Mover", quantity: 2, duration: 3 },
@@ -407,6 +426,44 @@ describe("POST /api/estimates totals", () => {
     expect(estimateLineItemUpdate.mock.calls[0][0].data.subtotal).toBe(0);
   });
 
+  const amounts: [string, unknown][] = [
+    ["no amount", undefined],
+    ["null", null],
+    ["text zero", "0"],
+    ["empty text", ""],
+    ["words", "abc"],
+    ["false", false],
+    ["an object", {}],
+    ["another number", 999],
+  ];
+
+  it.each(amounts)(
+    "keeps a stored amount when the request sends %s",
+    async (_name, subtotal) => {
+      stored();
+      const line = { ...reloaded(0), subtotal };
+
+      await POST(makeRequest({ reportId: "report-own", lineItems: [line] }));
+
+      expect(estimateLineItemUpdate.mock.calls[0][0].data.subtotal).toBe(240);
+      expect(estimateUpdate.mock.calls[0][0].data.equipmentSubtotal).toBe(240);
+    },
+  );
+
+  it.each(amounts)(
+    "gives a new line with no rate nothing when it sends %s",
+    async (_name, subtotal) => {
+      estimateFindFirst.mockResolvedValueOnce(null);
+      const line = { ...okLine, rate: 0, subtotal };
+
+      await POST(makeRequest({ reportId: "report-own", lineItems: [line] }));
+
+      const { data } = estimateCreate.mock.calls[0][0];
+      expect(data.lineItems.create[0].subtotal).toBe(0);
+      expect(data.totalIncGST).toBe(0);
+    },
+  );
+
   it("gives a new line with no rate nothing, whatever amount it claims", async () => {
     estimateFindFirst.mockResolvedValueOnce(null);
 
@@ -418,6 +475,7 @@ describe("POST /api/estimates totals", () => {
             category: "Materials",
             description: "Claimed",
             qty: 1,
+            unit: "item",
             rate: 0,
             subtotal: 50000,
           },
@@ -445,13 +503,28 @@ describe("POST /api/estimates totals", () => {
     expect(estimateLineItemUpdate).not.toHaveBeenCalled();
   });
 
-  const okLine = { category: "Materials", description: "Timber", qty: 1 };
+  const okLine = {
+    category: "Materials",
+    description: "Timber",
+    qty: 1,
+    unit: "item",
+  };
 
   it.each([
     ["a line that is not an object", null],
     ["a numeric code", { ...okLine, code: 2, rate: 10 }],
     ["a numeric description", { ...okLine, description: 7, rate: 10 }],
     ["a numeric category", { ...okLine, category: 3, rate: 10 }],
+    ["no category", { ...okLine, rate: 10, category: null }],
+    ["no description", { ...okLine, rate: 10, description: undefined }],
+    ["no unit", { ...okLine, rate: 10, unit: undefined }],
+    ["a numeric unit", { ...okLine, rate: 10, unit: 4 }],
+    ["a numeric formula", { ...okLine, rate: 10, formula: 4 }],
+    ["a numeric change reason", { ...okLine, rate: 10, changeReason: 4 }],
+    ["a numeric catalogue id", { ...okLine, rate: 10, sourceCostItemId: 4 }],
+    ["a scope flag as text", { ...okLine, rate: 10, isScopeLinked: "yes" }],
+    ["a fractional order", { ...okLine, rate: 10, displayOrder: 1.5 }],
+    ["an order out of range", { ...okLine, rate: 10, displayOrder: 3e9 }],
     [
       "a numeric equipment type",
       { ...okLine, equipmentData: { type: 2, quantity: 1, duration: 1 } },
@@ -500,6 +573,19 @@ describe("POST /api/estimates totals", () => {
     const res = await POST(makeRequest({ ...body, lineItems: items }));
 
     await expectRefused(res, 400, /missing or too large/i);
+    expect(estimateCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a numeric scope id", { scopeId: 5 }],
+    ["a duration in words", { estimatedDuration: "a week" }],
+    ["a version in words", { version: "two" }],
+  ])("refuses %s and writes nothing", async (_name, extra) => {
+    estimateFindFirst.mockResolvedValueOnce(null);
+
+    const res = await POST(makeRequest({ ...body, ...extra }));
+
+    await expectRefused(res, 400, /estimate field/i);
     expect(estimateCreate).not.toHaveBeenCalled();
   });
 
