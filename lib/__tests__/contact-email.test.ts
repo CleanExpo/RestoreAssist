@@ -42,6 +42,38 @@ describe("extractEmailFromText (RA-8960)", () => {
       "a+1@example.com",
     );
   });
+
+  // A malformed address must give no address, never a valid-looking part of
+  // itself: the part is someone else's mailbox.
+  it.each([
+    ["name@example.com.au123"],
+    ["name@example.com.au-foo"],
+    ["name@example.com..au"],
+    ["name@-example.com"],
+    ["name.@example.com"],
+    ["a..b@example.com"],
+    [".a@example.com"],
+    ["a@b@example.com"],
+    ["name@example.c"],
+  ])("returns null for the malformed address %j, not part of it", (text) => {
+    expect(extractEmailFromText(text)).toBeNull();
+  });
+
+  it("skips a malformed address and takes a later whole one", () => {
+    expect(
+      extractEmailFromText("old name@example.com.au123, new b+c@example.org"),
+    ).toBe("b+c@example.org");
+  });
+
+  it("scans a long line with no address in linear time", () => {
+    const n = 200_000;
+    const text = "a".repeat(n) + "@" + "b".repeat(n);
+    const started = performance.now();
+    expect(extractEmailFromText(text)).toBeNull();
+    // The old pattern took over 10 s at n = 100 000; a single pass takes a
+    // few milliseconds. The bound leaves room for a loaded machine.
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
 });
 
 describe("resolveClientSignatoryEmail (RA-8960)", () => {
@@ -80,6 +112,22 @@ describe("resolveClientSignatoryEmail (RA-8960)", () => {
       }),
     ).toBe("o'brien@example.com");
   });
+
+  it.each([
+    ["name.@example.com"],
+    ["a..b@example.com"],
+    ["x@example.com.au123"],
+  ])(
+    "falls back to the free-text line when the client record's email %j is malformed",
+    (clientEmail) => {
+      expect(
+        resolveClientSignatoryEmail({
+          clientEmail,
+          clientContactDetails: "right@example.org",
+        }),
+      ).toBe("right@example.org");
+    },
+  );
 
   it("returns null when neither source holds an address", () => {
     expect(

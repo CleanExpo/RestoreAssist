@@ -144,4 +144,13 @@ describe("POST /api/reports/initial-entry keeps the whole client email (RA-8960)
     expect(res.status).toBe(200);
     expect(clientCreate.mock.calls[0][0].data.email).toBe(expected);
   });
+
+  it("stores no email, not part of it, when the address is malformed", async () => {
+    const res = await POST(req({ ...QUICK_FILL_BODY, clientContactDetails: "0401 987 654 - name@example.com.au123" }));
+    expect(res.status).toBe(200);
+    // No address means no client record is made or matched; a shortened
+    // address would have created one under someone else's mailbox.
+    expect(clientFindFirst).not.toHaveBeenCalled();
+    expect(clientCreate).not.toHaveBeenCalled();
+  });
 });
