@@ -64,18 +64,13 @@ const listOf = (value: unknown): unknown[] =>
 
 const recList = (value: unknown): Rec[] => listOf(value).filter(isRec);
 
-/** What a link written inside free text is printed as. */
-const LINK_LEFT_OUT = "(link left out)";
-
-/** A web, data or blob address anywhere in a piece of text. */
-const EMBEDDED_LINK =
-  /(?:\bhttps?:\/\/|\bwww\.|\bdata:[a-z]+\/[a-z0-9.+-]+[;,]|\bblob:)[^\s<>"]*?(?=[.,;:!?)\]]*(?:\s|$))/gi;
-
 /**
  * A printable value, or null. Left out: empty text, the words "null" and
- * "undefined", a non-finite number, and any value that is itself a URL. A
- * link inside free text is replaced and the words around it kept. Every
- * printed string goes through here, so no URL reaches a customer document.
+ * "undefined", a non-finite number, and any value that is itself a URL (a
+ * photo, logo, floor plan or signed-form address). Words the technician typed
+ * print as typed, a link inside them included, as they read on screen
+ * (founder ruling 08/12/2026). System addresses are never handed to this
+ * function as free text: they are counted or named instead.
  */
 function str(value: unknown): string | null {
   if (typeof value === "number") {
@@ -85,9 +80,7 @@ function str(value: unknown): string | null {
   const text = value.trim();
   if (!text || /^(null|undefined)$/i.test(text)) return null;
   if (/^(https?:|www\.|data:|blob:)\S*$/i.test(text)) return null;
-  const cleaned = text.replace(EMBEDDED_LINK, LINK_LEFT_OUT).trim();
-  if (!cleaned || cleaned === LINK_LEFT_OUT) return null;
-  return cleaned;
+  return text;
 }
 
 const num = (value: unknown): number | null =>
