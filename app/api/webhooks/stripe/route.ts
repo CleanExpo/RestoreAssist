@@ -1231,8 +1231,8 @@ async function endInStripe(subscriptionId: string): Promise<void> {
   try {
     await stripe.subscriptions.cancel(subscriptionId);
   } catch (err) {
-    if (isResourceMissing(err)) return;
-    // Stripe refuses to cancel a subscription that is already cancelled.
+    // Stripe refuses to cancel a subscription that is already cancelled, or
+    // that it no longer knows (resource_missing). Ask what it holds now.
     const now = await stripe.subscriptions
       .retrieve(subscriptionId)
       .catch((readErr) => (isResourceMissing(readErr) ? null : Promise.reject(err)));

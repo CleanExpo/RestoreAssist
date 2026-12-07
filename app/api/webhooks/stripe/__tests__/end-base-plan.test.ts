@@ -262,6 +262,30 @@ describe("RA-8713: an add-on refund never cancels the account", () => {
     expect(reportError).toHaveBeenCalled();
   });
 
+  it("an add-on on the base plan price is still an add-on (the add-on marker alone refuses it)", async () => {
+    const user = seedUser({ subscriptionId: null });
+    stripeHolds("sub_seat_base_price", {
+      metadata: { userId: "u1", type: TECHNICIAN_SEATS_ADDON_SUBSCRIPTION_TYPE },
+    });
+
+    expect(await deliver(refund(chargeFor("sub_seat_base_price")))).toBe(200);
+
+    expect(user.subscriptionStatus).toBe("ACTIVE");
+    expect(cancel()).not.toHaveBeenCalled();
+  });
+
+  it("a subscription that names the account on another price is refused (the price alone refuses it)", async () => {
+    const user = seedUser({ subscriptionId: null });
+    stripeHolds("sub_other_price", {
+      items: { data: [{ current_period_end: 2_000_000_000, price: { id: "price_other" } }] },
+    });
+
+    expect(await deliver(refund(chargeFor("sub_other_price")))).toBe(200);
+
+    expect(user.subscriptionStatus).toBe("ACTIVE");
+    expect(cancel()).not.toHaveBeenCalled();
+  });
+
   it("a lifetime customer keeps their status", async () => {
     const user = seedUser({ subscriptionId: null, lifetimeAccess: true });
     seatAddon("sub_seat");
