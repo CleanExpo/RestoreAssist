@@ -11,6 +11,7 @@ import {
   checkLeadClientWritable,
   createLead,
   listLeads,
+  noteLeadReplay,
 } from "@/lib/leads/lead-service";
 
 // RA-8011 Slice B: GET lists the leads the caller's business may see; POST
@@ -94,9 +95,11 @@ export async function POST(request: NextRequest) {
   } catch {
     preParsed = null;
   }
+  let replayCheck: { platform: boolean } | null = null;
   if (preParsed?.ok) {
     const writable = await checkLeadClientWritable(session, preParsed.data.clientId);
     if (!writable.ok) return leadFailureResponse(request, writable);
+    replayCheck = writable.data;
   }
 
   const response = await withIdempotency(
@@ -168,11 +171,16 @@ export async function POST(request: NextRequest) {
   // reply carried (A10).
   if (response.status === 201 && response.headers.get("Idempotent-Replayed") === "true") {
     try {
-      const cached = (await response.clone().json()) as { lead?: { updatedAt?: unknown } };
+      const cached = (await response.clone().json()) as {
+        lead?: { id?: unknown; updatedAt?: unknown };
+      };
       const updatedAt =
         typeof cached.lead?.updatedAt === "string" ? new Date(cached.lead.updatedAt) : null;
       if (updatedAt && !Number.isNaN(updatedAt.getTime())) {
         response.headers.set("ETag", leadEtag(updatedAt));
+      }
+      if (replayCheck && typeof cached.lead?.id === "string") {
+        noteLeadReplay(replayCheck, userId, cached.lead.id);
       }
     } catch {
       // A cached body that is not the lead shape is returned as it is.

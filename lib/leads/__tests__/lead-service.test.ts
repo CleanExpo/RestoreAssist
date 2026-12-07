@@ -82,6 +82,7 @@ import {
   deleteLead,
   getLead,
   listLeads,
+  noteLeadReplay,
   updateLead,
 } from "../lead-service";
 
@@ -905,7 +906,14 @@ describe("discovery kind B: the access decision is confirmed inside the write's 
   });
 
   it("a replay check answers 404 for a client the caller can no longer write for", async () => {
-    expect(await checkLeadClientWritable(as("admin-a"), "c-m")).toEqual({ ok: true, data: null });
+    expect(await checkLeadClientWritable(as("admin-a"), "c-m")).toEqual({
+      ok: true,
+      data: { platform: false },
+    });
+    expect(await checkLeadClientWritable(as("operator"), "c-m")).toEqual({
+      ok: true,
+      data: { platform: true },
+    });
     expect(await checkLeadClientWritable(as("manager-a"), "c-a")).toMatchObject({
       ok: false,
       status: 404,
@@ -915,5 +923,31 @@ describe("discovery kind B: the access decision is confirmed inside the write's 
       ok: false,
       status: 404,
     });
+  });
+});
+
+describe("verdict round 1: every path that hands an operator lead data logs it once", () => {
+  it("a WON retry by an operator logs one read line with ids only; a tenant admin's logs none", async () => {
+    await seed("l-a", { stage: "WON", inspectionId: "j-a", notes: "Customer said SECRETNOTE" });
+    const stale = new Date("2020-01-01T00:00:00.000Z");
+    const body = { stage: "WON" as const, inspectionId: "j-a", lostReason: null };
+
+    expect((await updateLead(as("admin-a"), "l-a", body, stale)).ok).toBe(true);
+    expect(tenancyLines()).toHaveLength(0);
+
+    expect((await updateLead(as("operator"), "l-a", body, stale)).ok).toBe(true);
+    expect(tenancyLines()).toEqual([
+      ["[tenancy.lead_operator_read]", { userId: "operator", leadId: "l-a", action: "won-retry" }],
+    ]);
+    expect(JSON.stringify(tenancyLines())).not.toContain("SECRETNOTE");
+  });
+
+  it("a replay reported for an operator logs one read line; for a tenant, none", async () => {
+    noteLeadReplay({ platform: false }, "admin-a", "l-a");
+    expect(tenancyLines()).toHaveLength(0);
+    noteLeadReplay({ platform: true }, "operator", "l-a");
+    expect(tenancyLines()).toEqual([
+      ["[tenancy.lead_operator_read]", { userId: "operator", leadId: "l-a", action: "replay" }],
+    ]);
   });
 });

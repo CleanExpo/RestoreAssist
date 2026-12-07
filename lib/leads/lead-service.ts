@@ -190,6 +190,12 @@ function userIdOf(session: SessionLike | null): string | null {
   return session?.user?.id ?? null;
 }
 
+/**
+ * The one operator access line (A3). Every path that hands lead data to a
+ * platform operator, a fresh read or write, an idempotent replay or a WON
+ * retry, ends in exactly one call (RA-8011 verdict round 1, kind: operator
+ * access without its line).
+ */
 function logOperator(
   kind: "read" | "write",
   detail: Record<string, string | number>,
@@ -314,7 +320,7 @@ async function explainMiss(
 export async function checkLeadClientWritable(
   session: SessionLike | null,
   clientId: string,
-): Promise<LeadOutcome<null>> {
+): Promise<LeadOutcome<{ platform: boolean }>> {
   const reach = await resolveLeadWriteReach(session);
   if (!reach.ok) return reachFailure(reach);
   const id = parseLeadId(clientId);
@@ -324,10 +330,25 @@ export async function checkLeadClientWritable(
       where: { AND: [{ id }, reach.data.client] },
       select: { id: true },
     });
-    return client ? { ok: true, data: null } : clientNotFound();
+    return client
+      ? { ok: true, data: { platform: isPlatformReach(reach) } }
+      : clientNotFound();
   } catch (err) {
     return storeFailure(err, "create-client-check");
   }
+}
+
+/**
+ * A POST answered from the idempotency cache returns a lead without running
+ * `createLead`, so the route reports it here. `platform` is the flag
+ * `checkLeadClientWritable` returned for this request.
+ */
+export function noteLeadReplay(
+  check: { platform: boolean },
+  userId: string,
+  leadId: string,
+): void {
+  if (check.platform) logOperator("read", { userId, leadId, action: "replay" });
 }
 
 type CreateResult =
@@ -502,7 +523,7 @@ export async function getLead(
 
 type UpdateResult =
   | { kind: "failed"; failure: LeadFailure }
-  | { kind: "retry"; lead: LeadDto }
+  | { kind: "retry"; lead: LeadDto; platform: boolean }
   | {
       kind: "changed";
       lead: LeadDto;
@@ -583,7 +604,7 @@ export async function updateLead(
         current.stage === "WON" &&
         patch.inspectionId === current.inspectionId
       ) {
-        return { kind: "retry", lead: toLeadDto(current) };
+        return { kind: "retry", lead: toLeadDto(current), platform: isPlatformReach(reach) };
       }
 
       // A6, judged on the lead as it will be after the change, whichever
@@ -687,7 +708,10 @@ export async function updateLead(
   }
 
   if (result.kind === "failed") return result.failure;
-  if (result.kind === "retry") return { ok: true, data: result.lead };
+  if (result.kind === "retry") {
+    if (result.platform) logOperator("read", { userId, leadId: id, action: "won-retry" });
+    return { ok: true, data: result.lead };
+  }
 
   if (result.platform) {
     logOperator("write", { userId, leadId: id, action: "update" });

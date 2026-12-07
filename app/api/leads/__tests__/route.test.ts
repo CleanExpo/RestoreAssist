@@ -18,6 +18,7 @@ const service = vi.hoisted(() => ({
   createLead: vi.fn(),
   listLeads: vi.fn(),
   checkLeadClientWritable: vi.fn(),
+  noteLeadReplay: vi.fn(),
 }));
 // When set, the wrapper answers from its cache as lib/idempotency does: body
 // only, the replay header, and the handler never runs.
@@ -79,7 +80,7 @@ beforeEach(() => {
   session.mockResolvedValue({ user: { id: "user-1" } });
   apiSession.mockResolvedValue({ user: { id: "user-1" } });
   replay.body = null;
-  service.checkLeadClientWritable.mockResolvedValue({ ok: true, data: null });
+  service.checkLeadClientWritable.mockResolvedValue({ ok: true, data: { platform: false } });
   service.createLead.mockResolvedValue({ ok: true, data: CREATED });
   service.listLeads.mockResolvedValue({
     ok: true,
@@ -197,6 +198,22 @@ describe("POST /api/leads", () => {
     expect(res.headers.get("Idempotent-Replayed")).toBe("true");
     expect(res.headers.get("ETag")).toBe('"2026-12-08T00:00:00.000Z"');
     expect(service.createLead).not.toHaveBeenCalled();
+  });
+
+  it("reports a replay to the service's operator line with the cached lead id", async () => {
+    replay.body = JSON.stringify({ lead: { ...CREATED, updatedAt: CREATED.updatedAt.toISOString() } });
+    service.checkLeadClientWritable.mockResolvedValue({ ok: true, data: { platform: true } });
+    const res = await POST(post(BODY));
+    expect(res.status).toBe(201);
+    expect(service.noteLeadReplay).toHaveBeenCalledTimes(1);
+    expect(service.noteLeadReplay).toHaveBeenCalledWith({ platform: true }, "user-1", "lead-1");
+  });
+
+  it("does not report a fresh create as a replay", async () => {
+    service.checkLeadClientWritable.mockResolvedValue({ ok: true, data: { platform: true } });
+    const res = await POST(post(BODY));
+    expect(res.status).toBe(201);
+    expect(service.noteLeadReplay).not.toHaveBeenCalled();
   });
 
   it("marks a lost idempotency reservation uncertain so the wrapper does not cache it", async () => {
