@@ -26,6 +26,7 @@ import {
   addVersionHistoryToPdf,
   isStructuredReportDocument,
 } from "@/lib/reports/render-text-document";
+import { storedReportToPrintableText } from "@/lib/reports/structured-report-text";
 
 /**
  * RA-7003: the "complete package" previously contained only the three text
@@ -349,9 +350,11 @@ export async function GET(
       });
     }
 
-    // RA-8775: a document stored as data (the Basic and Enhanced report
-    // formats) is never printed as text: that prints raw JSON. It is left out
-    // and the package says so.
+    // RA-8775: a document stored as data is never printed as raw JSON.
+    // RA-8796: a Basic or Enhanced inspection report (stored as a structured
+    // restoration_inspection_report object) is printed as text by the one
+    // structured-report printer. Any other stored JSON is left out and the
+    // package says so.
     const documents: PackageDocument[] = [];
     const notPrinted: string[] = [];
     for (const candidate of [
@@ -364,10 +367,18 @@ export async function GET(
       { title: "Cost Estimation", content: costEstimation },
     ]) {
       if (!candidate.content) continue;
-      if (isStructuredReportDocument(candidate.content)) {
-        notPrinted.push(`${candidate.title}: ${STRUCTURED_REPORT_NOT_PRINTED}`);
-      } else {
+      if (!isStructuredReportDocument(candidate.content)) {
         documents.push(candidate);
+        continue;
+      }
+      const structuredText =
+        candidate.title === "Professional Inspection Report"
+          ? storedReportToPrintableText(candidate.content)
+          : null;
+      if (structuredText) {
+        documents.push({ ...candidate, content: structuredText });
+      } else {
+        notPrinted.push(`${candidate.title}: ${STRUCTURED_REPORT_NOT_PRINTED}`);
       }
     }
     if (documents.length === 0) {

@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { PDFDocument } from "pdf-lib";
 import JSZip from "jszip";
+import { buildStructuredBasicReport } from "@/lib/reports/build-structured-report";
 import {
   pdfDrawnStrings,
   pdfDrawnText,
@@ -110,11 +111,47 @@ const call = (handler: Handler, format = "pdf") =>
 
 const LONG =
   "Moisture was found behind the kitchen cabinets and the wall must be opened before the 14th. Do NOT remove the ceiling: asbestos is suspected there.";
-const STRUCTURED = JSON.stringify({
-  type: "restoration_inspection_report",
+/**
+ * RA-8796: a Basic or Enhanced report exactly as the builder stores it, with
+ * an equipment line (so the price rules are on the printed path).
+ */
+const structuredReport = (currentLgrRate: number | null = 85) =>
+  JSON.stringify(
+    buildStructuredBasicReport({
+      report: {
+        id: "r1",
+        reportNumber: "R-1",
+        clientName: "Jordan Example",
+        propertyAddress: "12 Smith St",
+        technicianName: "Sam Technician",
+        estimatedDryingDuration: 4,
+        buildingAge: "1950",
+      },
+      analysis: { waterSource: "Burst flexi hose" },
+      stateInfo: null,
+      equipmentSelection: [{ groupId: "lgr-85", quantity: 2, dailyRate: 0 }],
+      pricingConfig: { dehumidifierLGRDailyRate: currentLgrRate },
+      inspectionData: {
+        moistureReadings: [{ location: "Kitchen", moistureLevel: 22 }],
+        scopeItems: [{ isSelected: true, description: "Remove wet carpet", quantity: 12, unit: "m2" }],
+      },
+    } as Parameters<typeof buildStructuredBasicReport>[0]),
+  );
+const STRUCTURED = structuredReport();
+/** The older visual format (header and summaryMetrics): not a restoration report. */
+const LEGACY_VISUAL = JSON.stringify({
   header: { reportTitle: "Restoration Inspection Report" },
-  summary: { roomsAffected: 3 },
+  summaryMetrics: { roomsAffected: 3 },
 });
+/** Sections the structured report must print, whatever the format. */
+const STRUCTURED_SECTIONS = [
+  "Professional Restoration Inspection Report",
+  "Executive Summary",
+  "Prepared for: Jordan Example",
+  "Water Source: Burst flexi hose",
+  "Remove wet carpet",
+  "Equipment Deployment",
+];
 const ODD_TEXT = [
   "\u26A0\uFE0F Amber Warning: Occupied",
   "Humidity \u2265 60 percent",
@@ -253,36 +290,117 @@ describe("RA-8775 no character fails an export", () => {
   });
 });
 
-describe("RA-8775 a structured report is never printed as JSON", () => {
-  it("export-package pdf: the JSON is left out and the first page says so", async () => {
+describe("RA-8775 / RA-8796 a structured report is printed, never as JSON", () => {
+  const noJson = (text: string) => {
+    expect(text).not.toContain("restoration_inspection_report");
+    expect(text).not.toContain('{"');
+    expect(text).not.toContain('":');
+  };
+
+  it("export-package pdf: the inspection report prints its sections and nothing is left out", async () => {
     h.report.detailedReport = STRUCTURED;
     const response = await call(packageGET);
-    expect(response.headers.get("X-Package-Not-Included")).toBe("1");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Package-Not-Included")).toBe("0");
     const bytes = await response.arrayBuffer();
     const strings = pdfDrawnStrings(bytes);
     const text = pdfDrawnText(bytes);
-    expect(text).not.toContain("restoration_inspection_report");
-    expect(text).not.toContain('{"type"');
-    expect(strings[0]).toBe("Not included in this package");
-    expect(text).toContain("Professional Inspection Report: The inspection report for this job is saved in the structured format");
+    noJson(text);
+    expect(strings[0]).not.toBe("Not included in this package");
+    expect(text).toContain("Professional Inspection Report");
+    expect(text).not.toContain("Not included in this package");
+    expect(text).not.toContain("structured format");
+    for (const section of STRUCTURED_SECTIONS) expect(text).toContain(section);
     // The other two documents still print.
     expect(count(text, LONG)).toBe(2);
   });
 
-  it("export-package word: the JSON is left out and the file says so", async () => {
+  it("export-package zip: the PDF inside prints the same sections", async () => {
+    h.report.detailedReport = STRUCTURED;
+    const response = await call(packageGET, "zip");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Package-Not-Included")).toBe("0");
+    const zip = await JSZip.loadAsync(Buffer.from(await response.arrayBuffer()));
+    const name = Object.keys(zip.files).find((n) => n.endsWith(".pdf"))!;
+    const text = pdfDrawnText(await zip.files[name].async("arraybuffer"));
+    noJson(text);
+    for (const section of STRUCTURED_SECTIONS) expect(text).toContain(section);
+    expect(text).not.toContain("Not included in this package");
+  });
+
+  it("export-package word: the file carries the sections, not the JSON or a notice", async () => {
     h.report.detailedReport = STRUCTURED;
     const response = await call(packageGET, "word");
     expect(response.status).toBe(200);
     const zip = await JSZip.loadAsync(Buffer.from(await response.arrayBuffer()));
     const xml = await zip.file("word/document.xml")!.async("string");
-    expect(xml).not.toContain("restoration_inspection_report");
+    noJson(xml);
+    expect(xml).not.toContain("Not included in this package");
+    for (const section of STRUCTURED_SECTIONS) {
+      expect(xml).toContain(section.replace("&", "&amp;"));
+    }
+    expect(xml).toContain("Do NOT remove the ceiling");
+  });
+
+  it("export-package: a structured report alone makes a package, in every format", async () => {
+    h.report = { ...h.report, detailedReport: STRUCTURED, scopeOfWorksDocument: null, costEstimationDocument: null };
+    for (const format of ["pdf", "zip", "word"]) {
+      expect((await call(packageGET, format)).status).toBe(200);
+    }
+    expect((await call(packageGET, "json")).status).toBe(200);
+  });
+
+  it("download-inspection-report prints a structured report (200)", async () => {
+    h.report.detailedReport = STRUCTURED;
+    const response = await call(inspectionGET);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("application/pdf");
+    const text = pdfDrawnText(await response.arrayBuffer());
+    noJson(text);
+    for (const section of STRUCTURED_SECTIONS) expect(text).toContain(section);
+    // Printed through the one renderer: the claim reference lines are there.
+    expect(text).toContain("Claim Reference: R-1");
+  });
+
+  it("a price that is not set prints Rate not set in the package and the download, never $0.00", async () => {
+    h.report.detailedReport = structuredReport(null);
+    const packageText = await pdfText(await call(packageGET));
+    const downloadText = await pdfText(await call(inspectionGET));
+    for (const text of [packageText, downloadText]) {
+      expect(text).toContain("Daily rate: Rate not set");
+      expect(text).toContain("Total Equipment Cost: Rate not set");
+      expect(text).not.toContain("$0.00");
+    }
+  });
+
+  it("the legacy visual JSON is still left out of the package pdf, and the first page says so", async () => {
+    h.report.detailedReport = LEGACY_VISUAL;
+    const response = await call(packageGET);
+    expect(response.headers.get("X-Package-Not-Included")).toBe("1");
+    const bytes = await response.arrayBuffer();
+    const strings = pdfDrawnStrings(bytes);
+    const text = pdfDrawnText(bytes);
+    expect(text).not.toContain("summaryMetrics");
+    expect(text).not.toContain('{"');
+    expect(strings[0]).toBe("Not included in this package");
+    expect(text).toContain("Professional Inspection Report: The inspection report for this job is saved in the structured format");
+    expect(count(text, LONG)).toBe(2);
+  });
+
+  it("the legacy visual JSON is still left out of the word file, and the file says so", async () => {
+    h.report.detailedReport = LEGACY_VISUAL;
+    const response = await call(packageGET, "word");
+    expect(response.status).toBe(200);
+    const zip = await JSZip.loadAsync(Buffer.from(await response.arrayBuffer()));
+    const xml = await zip.file("word/document.xml")!.async("string");
+    expect(xml).not.toContain("summaryMetrics");
     expect(xml).toContain("Not included in this package");
     expect(xml).toContain("structured format");
     expect(xml).toContain("Do NOT remove the ceiling");
   });
 
-  it("export-package: only a structured report gives a clear refusal, not a blank package", async () => {
-    h.report = { ...h.report, detailedReport: STRUCTURED, scopeOfWorksDocument: null, costEstimationDocument: null };
+  it("the legacy visual JSON alone gives a clear refusal, not a blank package", async () => {
+    h.report = { ...h.report, detailedReport: LEGACY_VISUAL, scopeOfWorksDocument: null, costEstimationDocument: null };
     for (const format of ["pdf", "zip", "word"]) {
       const response = await call(packageGET, format);
       expect(response.status).toBe(422);
@@ -292,11 +410,18 @@ describe("RA-8775 a structured report is never printed as JSON", () => {
     expect((await call(packageGET, "json")).status).toBe(200);
   });
 
-  it("download-inspection-report refuses a structured report with the reason", async () => {
-    h.report.detailedReport = STRUCTURED;
+  it("download-inspection-report refuses the legacy visual JSON with the reason", async () => {
+    h.report.detailedReport = LEGACY_VISUAL;
     const response = await call(inspectionGET);
     expect(response.status).toBe(422);
     expect(JSON.stringify(await response.json())).toContain("structured format");
+  });
+
+  it("other stored JSON (not a restoration report) is refused the same way", async () => {
+    h.report.detailedReport = JSON.stringify({ type: "something_else", rows: [1, 2] });
+    expect((await call(inspectionGET)).status).toBe(422);
+    const response = await call(packageGET);
+    expect(response.headers.get("X-Package-Not-Included")).toBe("1");
   });
 
   it("control: a text report that merely starts with a brace still prints", async () => {

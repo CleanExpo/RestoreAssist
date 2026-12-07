@@ -14,6 +14,7 @@ import {
   isStructuredReportDocument,
   reportMetaLines,
 } from "@/lib/reports/render-text-document";
+import { storedReportToPrintableText } from "@/lib/reports/structured-report-text";
 
 // GET - Download inspection report as PDF
 export async function GET(
@@ -76,21 +77,28 @@ export async function GET(
       });
     }
 
-    // RA-8775: a Basic or Enhanced report is stored as data, not text. Printing
-    // it here would print raw JSON, so it is refused with the reason.
+    // RA-8775: a Basic or Enhanced report is stored as data, not text, and is
+    // never printed as raw JSON. RA-8796: a restoration inspection report is
+    // turned into text by the one structured-report printer and goes through
+    // the same renderer below. Any other stored JSON is refused with the reason.
+    let printableReport = inspectionReport;
     if (isStructuredReportDocument(inspectionReport)) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: STRUCTURED_REPORT_NOT_PRINTED,
-        status: 422,
-      });
+      const structuredText = storedReportToPrintableText(inspectionReport);
+      if (!structuredText) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: STRUCTURED_REPORT_NOT_PRINTED,
+          status: 422,
+        });
+      }
+      printableReport = structuredText;
     }
 
     // RA-8775: one renderer for every report text document (wraps, cleans, marks).
     const pdfDoc = await PDFDocument.create();
     await addTextDocumentToPdf(pdfDoc, {
       title: "Professional Inspection Report",
-      content: inspectionReport,
+      content: printableReport,
       metaLines: reportMetaLines(report),
       aiDraftPending: isAiDraftPending(report),
       signatureBlock: true,
