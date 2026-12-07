@@ -33,6 +33,24 @@ type Entry = MetadataRoute.Sitemap[number];
  * reason. Transactional routes (`/billing/*`, `/forgot-password`,
  * `/onboarding/*`, `/portal/login`) are absent because they are steps in a
  * flow, not destinations.
+ *
+ * Also absent, each because a crawler never reaches a page there:
+ *   - `/compliance`  the proxy sends it to /login (LOGIN_GATE_PREFIXES in
+ *                    proxy.ts), so it answers 307, not 200.
+ *   - `/faq`         next.config.mjs redirects it permanently to /help.
+ *   - `/contractors` the directory is filled in by the browser after load, so
+ *                    the HTML a crawler gets is a heading and a search box,
+ *                    and nothing on the marketing site links to it. It serves
+ *                    noindex (app/contractors/page.tsx). The individual
+ *                    profiles, which contractors opt in to, stay listed below.
+ *
+ * `/signup` stays: it is the conversion page, it declares index:true and its
+ * own canonical on purpose (RA-8542), and the sitemap must agree with the page.
+ *
+ * `lastModified` is a statement of fact, so a page with no dated source has
+ * none. The listing pages take the newest date of what they list; the rest are
+ * left undated rather than stamped with the time the sitemap was generated,
+ * which made every page look edited at every regeneration.
  */
 const STATIC_ROUTES: {
   path: string;
@@ -46,13 +64,10 @@ const STATIC_ROUTES: {
   { path: "/how-it-works", changeFrequency: "monthly", priority: 0.8 },
   { path: "/about", changeFrequency: "monthly", priority: 0.7 },
   { path: "/contact", changeFrequency: "monthly", priority: 0.7 },
-  { path: "/faq", changeFrequency: "monthly", priority: 0.8 },
   { path: "/blog", changeFrequency: "weekly", priority: 0.8 },
   { path: "/resources", changeFrequency: "weekly", priority: 0.7 },
-  { path: "/compliance", changeFrequency: "monthly", priority: 0.8 },
   { path: "/compliance-library", changeFrequency: "monthly", priority: 0.7 },
   { path: "/help", changeFrequency: "monthly", priority: 0.6 },
-  { path: "/contractors", changeFrequency: "weekly", priority: 0.8 },
   { path: "/support", changeFrequency: "monthly", priority: 0.6 },
   { path: "/privacy", changeFrequency: "yearly", priority: 0.3 },
   { path: "/terms", changeFrequency: "yearly", priority: 0.3 },
@@ -79,22 +94,36 @@ async function collect(
   }
 }
 
-/** Parse a source's date string, falling back to now if it is unusable. */
-function lastModified(value: string | Date | undefined): Date {
-  if (value instanceof Date) return value;
-  const parsed = value ? new Date(value) : new Date(NaN);
-  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+/**
+ * Parse a source's date. An unusable value yields no date at all: inventing
+ * "now" would claim the page changed when nobody knows that it did.
+ */
+function lastModified(value: string | Date | undefined): Date | undefined {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : value;
+  }
+  if (!value) return undefined;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
 }
+
+/** The newest date among a listing's entries, or undefined when none is dated. */
+function newest(entries: Entry[]): Date | undefined {
+  const times = entries.flatMap((entry) =>
+    entry.lastModified instanceof Date ? [entry.lastModified.getTime()] : [],
+  );
+  return times.length > 0 ? new Date(Math.max(...times)) : undefined;
+}
+
+/** Static pages that list a content source take that source's newest date. */
+const LISTING_PAGES = {
+  "/blog": "blog",
+  "/resources": "resources",
+  "/help": "help",
+} as const;
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const baseUrl = process.env.NEXTAUTH_URL || "https://restoreassist.app";
-
-  const staticEntries: Entry[] = STATIC_ROUTES.map((route) => ({
-    url: `${baseUrl}${route.path}`,
-    lastModified: new Date(),
-    changeFrequency: route.changeFrequency,
-    priority: route.priority,
-  }));
 
   const [blog, resources, help, contractors] = await Promise.all([
     collect("blog", async () =>
@@ -155,6 +184,21 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       }));
     }),
   ]);
+
+  const listed = { blog, resources, help };
+  const staticEntries: Entry[] = STATIC_ROUTES.map((route) => {
+    const source =
+      route.path in LISTING_PAGES
+        ? listed[LISTING_PAGES[route.path as keyof typeof LISTING_PAGES]]
+        : undefined;
+    const date = source ? newest(source) : undefined;
+    return {
+      url: `${baseUrl}${route.path}`,
+      ...(date ? { lastModified: date } : {}),
+      changeFrequency: route.changeFrequency,
+      priority: route.priority,
+    };
+  });
 
   return [...staticEntries, ...blog, ...resources, ...help, ...contractors];
 }

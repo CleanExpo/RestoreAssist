@@ -5,6 +5,7 @@ import { isIosShellUserAgent } from "@/lib/capacitor";
 import { Metadata } from "next";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { OG_SHARE_IMAGE } from "@/lib/og/constants";
+import { SoftwareApplicationSchema } from "@/components/seo/JsonLd";
 
 const allowance = PRICING_CONFIG.pricing.monthly.reportLimit;
 // The plan price was typed here while the allowance beside it was interpolated
@@ -53,6 +54,7 @@ export default async function PricingLayout({
   const isIosShell = isIosShellUserAgent((await headers()).get("user-agent"));
   return (
     <ShellPlatformProvider isIosShell={isIosShell}>
+      <SoftwareApplicationSchema />
       {/*
         The scroll-reveal animation renders its hidden state INTO the server
         HTML — the sections ship as style="opacity:0;transform:translateY(16px)"

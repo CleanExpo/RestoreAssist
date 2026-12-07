@@ -4,6 +4,11 @@ import { BRAND } from "@/lib/brand";
 import { HOME } from "@/components/landing/home/homeContent";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { OG_SHARE_IMAGE, OG_SHARE_PATH } from "@/lib/og/constants";
+import {
+  OrganizationSchema,
+  SoftwareApplicationSchema,
+  WebSiteSchema,
+} from "@/components/seo/JsonLd";
 
 const trialDays = PRICING_CONFIG.free.trialDays;
 
@@ -49,5 +54,12 @@ export const metadata: Metadata = {
 };
 
 export default function Home() {
-  return <HomePage />;
+  return (
+    <>
+      <OrganizationSchema />
+      <WebSiteSchema />
+      <SoftwareApplicationSchema />
+      <HomePage />
+    </>
+  );
 }

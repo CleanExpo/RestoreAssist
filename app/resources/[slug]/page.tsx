@@ -5,6 +5,7 @@ import { getAllResources, getResourceBySlug } from "@/lib/resources";
 import { MarketingShell } from "@/components/landing/home";
 import { CONTAINER } from "@/components/landing/home/motion";
 import { OG_SHARE_IMAGE } from "@/lib/og/constants";
+import { BreadcrumbSchema } from "@/components/seo/JsonLd";
 
 const CTA =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-brand-navy px-7 py-3.5 text-[15px] font-semibold tracking-tight text-white shadow-[0_1px_2px_rgba(11,31,58,0.1)] transition-colors hover:bg-brand-navy-hover";
@@ -59,6 +60,13 @@ export default async function ResourceArticlePage({
 
   return (
     <MarketingShell>
+      <BreadcrumbSchema
+        items={[
+          { name: "Home", path: "" },
+          { name: "Resources", path: "/resources" },
+          { name: resource.title, path: `/resources/${resource.slug}` },
+        ]}
+      />
       <div className="border-b border-slate-200/90 bg-white">
         <div className={`${CONTAINER} py-10 sm:py-14`}>
           <nav className="text-sm text-slate-500">
