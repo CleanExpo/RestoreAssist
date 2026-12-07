@@ -29,6 +29,7 @@ import {
 } from "@/lib/email";
 import {
   deliverEmailOnce,
+  ledgerRowIsFor,
   queueEmailDelivery,
 } from "@/lib/email-delivery-ledger";
 import {
@@ -187,8 +188,9 @@ export function reportEndedNoticeWithheld(
 
 /**
  * RA-8708: the subscription a "plan ended" message is about. Stripe's copy when
- * there is one; only its id when Stripe no longer knows it (the nightly check's
- * resource_missing branch), which is enough for an account holding that id.
+ * there is one; only its id when Stripe no longer knows it (resource_missing).
+ * The id is enough for an account holding it. An account with no id on file is
+ * then reached only through its own ledger row (see resendUnsentEndedNotices).
  */
 export type EndedSubscription = HeldSubscription;
 
@@ -235,10 +237,19 @@ type NotOwed =
   | "the account's plan is not cancelled"
   | "no stored end date";
 
-/** The one rule for whether this account is owed the email now. */
+/**
+ * The one rule for whether this account is owed the email now.
+ *
+ * `recordedHolderId` is set only by the retry job, when Stripe no longer knows
+ * the subscription and the owed row was written for this account. Rows are
+ * written only after the holder rule accepted the account (queueEndedNotice,
+ * and sendEndedNotice after this check), so the row carries that proof; the
+ * holder rule itself decides what it is worth.
+ */
 async function endedNoticeOwed(
   subscription: EndedSubscription,
   userId: string,
+  recordedHolderId: string | null = null,
 ) {
   const holder = await prisma.user.findUnique({
     where: { id: userId },
@@ -247,7 +258,7 @@ async function endedNoticeOwed(
   const no = (reason: NotOwed) => ({ owed: false as const, reason });
   if (!holder) return no("no such account");
   if (holder.lifetimeAccess) return no("the account has lifetime access");
-  if (!isProvenHolder(holder, subscription)) {
+  if (!isProvenHolder(holder, subscription, recordedHolderId)) {
     return no("the account is not proven to hold this subscription");
   }
   if (holder.subscriptionStatus !== "CANCELED") {
@@ -353,6 +364,9 @@ async function owedEndedRows() {
       take: RESEND_PAGE,
       select: {
         idempotencyKey: true,
+        kind: true,
+        recipient: true,
+        payloadHash: true,
         attemptCount: true,
         lastError: true,
         createdAt: true,
@@ -410,10 +424,12 @@ export async function resendUnsentEndedNotices(): Promise<number> {
       // subscription names, and the ledger does not store it.
       // A subscription Stripe no longer knows still has its id, which is all
       // the holder rule needs for the account that holds it.
+      let goneFromStripe = false;
       const subscription: EndedSubscription = await stripe.subscriptions
         .retrieve(subscriptionId)
         .catch((err: unknown) => {
           if ((err as { code?: string } | null)?.code === "resource_missing") {
+            goneFromStripe = true;
             return { id: subscriptionId, metadata: null };
           }
           throw err;
@@ -436,10 +452,19 @@ export async function resendUnsentEndedNotices(): Promise<number> {
               select: { id: true },
             })
           : null;
-      const userId =
+      // RA-8708: once Stripe has deleted the subscription it names no owner and
+      // no customer. An account with no id on file is then found by the row's
+      // own address, and only if the row was written for that account.
+      let userId =
         holding?.id ?? subscription.metadata?.userId ?? byCustomer?.id;
+      let recordedHolderId: string | null = null;
+      if (!userId && goneFromStripe) {
+        recordedHolderId =
+          (await accountTheRowWasFor(row, subscriptionId))?.id ?? null;
+        userId = recordedHolderId ?? undefined;
+      }
       const notice = userId
-        ? await endedNoticeOwed(subscription, userId)
+        ? await endedNoticeOwed(subscription, userId, recordedHolderId)
         : null;
       if (!notice?.owed) {
         await closeUnsent(
@@ -456,6 +481,33 @@ export async function resendUnsentEndedNotices(): Promise<number> {
     }
   }
   return tried;
+}
+
+/**
+ * The account an owed "plan ended" row was written for: the account at the
+ * row's address whose id the row's hash binds (at most one can). None when the
+ * address has changed since, or no account matches.
+ */
+async function accountTheRowWasFor(
+  row: {
+    idempotencyKey: string;
+    kind: string;
+    recipient: string;
+    payloadHash: string;
+  },
+  subscriptionId: string,
+): Promise<{ id: string } | null> {
+  const candidates = await prisma.user.findMany({
+    where: { email: { equals: row.recipient, mode: "insensitive" } },
+    select: { id: true },
+  });
+  const owner = candidates.find((account) =>
+    ledgerRowIsFor(
+      row,
+      endedMessage(account.id, subscriptionId).payloadIdentity,
+    ),
+  );
+  return owner ? { id: owner.id } : null;
 }
 
 /** Takes a row out of the retry job for good, and says so. */

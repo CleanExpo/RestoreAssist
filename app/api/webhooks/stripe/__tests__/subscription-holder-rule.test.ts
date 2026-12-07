@@ -299,6 +299,15 @@ describe("isProvenHolder (the one rule)", () => {
     ).toBe(false);
   });
 
+  it("RA-8708: a subscription Stripe has deleted is held only by the account its record names", () => {
+    const gone = { id: "sub_A", metadata: null };
+    expect(isProvenHolder(account(null), gone, "user_1")).toBe(true);
+    expect(isProvenHolder(account(null), gone, "user_2")).toBe(false);
+    expect(isProvenHolder(account(null), gone)).toBe(false);
+    // An id on file still decides alone.
+    expect(isProvenHolder(account("sub_B"), gone, "user_1")).toBe(false);
+  });
+
   it("a subscription that names another user is never the account's", () => {
     const named = { metadata: { userId: "user_2" } };
     expect(isProvenHolder(account("sub_A"), { id: "sub_A", ...named })).toBe(false);

@@ -55,6 +55,26 @@ function identityHash(
 }
 
 /**
+ * RA-8708: whether a ledger row was written for this payloadIdentity at the
+ * address it holds. The row keeps only a hash of the identity, so this is how a
+ * later reader proves which account a row belongs to.
+ */
+export function ledgerRowIsFor(
+  row: {
+    idempotencyKey: string;
+    kind: string;
+    recipient: string;
+    payloadHash: string;
+  },
+  payloadIdentity: string,
+): boolean {
+  return (
+    row.payloadHash ===
+    identityHash(row.idempotencyKey, row.kind, row.recipient, payloadIdentity)
+  );
+}
+
+/**
  * RA-8705: records that a message is owed, as a row proven not sent, so that it
  * is still on file if nothing ever starts the send. Pass the client of the
  * transaction that makes the change the message is about. deliverEmailOnce then

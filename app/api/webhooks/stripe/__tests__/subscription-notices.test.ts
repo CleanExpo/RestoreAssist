@@ -87,6 +87,13 @@ vi.mock("@/lib/prisma", () => {
   const client: any = {
       user: {
         findFirst: async ({ where }: any) => pick(where)[0] ?? null,
+        // RA-8708: the retry job finds an account by its address, any case.
+        findMany: async ({ where }: any) =>
+          mocks.users.filter(
+            (u) =>
+              String(u.email).toLowerCase() ===
+              String(where.email.equals).toLowerCase(),
+          ),
         findUnique: async ({ where }: any) => {
           if (mocks.failNextRead && !open) {
             mocks.failNextRead = false;
@@ -890,6 +897,72 @@ describe("a plan-ended email that did not go out is sent by the retry job", () =
     await runJob();
     expect(mocks.send).toHaveBeenCalledTimes(2);
     expect(row().status).toBe("SENT");
+  });
+
+  describe("a legacy holder (no id on file, matched by customer) once Stripe has deleted the subscription (RA-8708)", () => {
+    const gone = () =>
+      mocks.retrieveSubscription.mockRejectedValue(
+        Object.assign(new Error("No such subscription"), {
+          code: "resource_missing",
+        }),
+      );
+    const endLegacyRefused = async () => {
+      Object.assign(mocks.users[0], {
+        subscriptionId: null,
+        stripeCustomerId: "cus_1",
+      });
+      mocks.send.mockResolvedValueOnce(refused());
+      expect(
+        await deliver(subscriptionEvent("deleted", { metadata: {} })),
+      ).toEqual(OK);
+      expect(mocks.users[0].subscriptionStatus).toBe("CANCELED");
+      expect(row().status).toBe("FAILED");
+      mocks.reportError.mockClear();
+      gone();
+    };
+
+    it("is still sent the email, from the account its own record was written for", async () => {
+      await endLegacyRefused();
+      later(61);
+      await runJob();
+      expect(mocks.send).toHaveBeenCalledTimes(2);
+      expect(mail(1).to).toBe("owner@example.com");
+      expect(row().status).toBe("SENT");
+      expect(mocks.reportError).not.toHaveBeenCalled();
+    });
+
+    it("is not sent when the record was not written for that account", async () => {
+      await endLegacyRefused();
+      row().payloadHash = "0".repeat(64);
+      later(61);
+      await runJob();
+      expect(mocks.send).toHaveBeenCalledTimes(1);
+      expect(row().resolutionEvidence).toMatch(/^not re-sent: /);
+    });
+
+    it("is not reached through its record while Stripe still has the subscription and it is someone else's", async () => {
+      await endLegacyRefused();
+      mocks.retrieveSubscription.mockReset();
+      mocks.retrieveSubscription.mockResolvedValue({
+        id: "sub_1",
+        customer: "cus_9",
+        metadata: {},
+        items: { data: [{ price: { id: PRICING_CONFIG.prices.monthly } }] },
+      });
+      later(61);
+      await runJob();
+      expect(mocks.send).toHaveBeenCalledTimes(1);
+      expect(row().resolutionEvidence).toMatch(/^not re-sent: /);
+    });
+
+    it("is not sent to an account that now holds another subscription", async () => {
+      await endLegacyRefused();
+      mocks.users[0].subscriptionId = "sub_other";
+      later(61);
+      await runJob();
+      expect(mocks.send).toHaveBeenCalledTimes(1);
+      expect(row().resolutionEvidence).toMatch(/^not re-sent: /);
+    });
   });
 
   it.each([

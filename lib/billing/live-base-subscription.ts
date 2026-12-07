@@ -59,13 +59,19 @@ export type HeldSubscription = {
  *   proven to be the base plan that also names this account or belongs to
  *   its Stripe customer. An add-on, an unreadable subscription or someone
  *   else's plan is a no.
+ *   Once Stripe has deleted the subscription it names no owner, customer or
+ *   price; `recordedHolderId` is then the account a durable record proves this
+ *   rule already accepted for this subscription (the owed "plan ended" row,
+ *   bound to the account by its hash). Only that account is accepted.
  */
 export function isProvenHolder(
   account: HolderAccount,
   subscription: HeldSubscription,
+  recordedHolderId: string | null = null,
 ): boolean {
   if (!ownerAllows(subscription, account.id)) return false;
   if (account.subscriptionId) return account.subscriptionId === subscription.id;
+  if (recordedHolderId !== null) return recordedHolderId === account.id;
   if (!isBasePlanSubscription(subscription)) return false;
   const customer =
     typeof subscription.customer === "string"
