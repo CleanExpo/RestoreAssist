@@ -173,7 +173,9 @@ describe("sitemap", () => {
     const byUrl = new Map(entries.map((e) => [e.url, e]));
 
     // Pages with no dated source carry no lastModified at all.
-    for (const path of ["/pricing", "/features", "/about", "/privacy"]) {
+    // /resources shows fixed links (Help, Compliance Library, Contact, Blog),
+    // not the uploaded resources, so an upload must not change its date.
+    for (const path of ["/pricing", "/features", "/about", "/privacy", "/resources"]) {
       expect(byUrl.get(`${BASE}${path}`)?.lastModified).toBeUndefined();
     }
 
@@ -181,7 +183,8 @@ describe("sitemap", () => {
     expect(byUrl.get(`${BASE}/blog`)?.lastModified).toEqual(
       new Date("2026-07-09"),
     );
-    expect(byUrl.get(`${BASE}/resources`)?.lastModified).toEqual(
+    // Each resource keeps its own date on its detail entry.
+    expect(byUrl.get(`${BASE}/resources/a-resource`)?.lastModified).toEqual(
       new Date("2026-06-01T00:00:00+10:00"),
     );
     expect(byUrl.get(`${BASE}/help`)?.lastModified).toEqual(
