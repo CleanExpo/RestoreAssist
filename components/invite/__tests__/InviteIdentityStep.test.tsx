@@ -52,7 +52,7 @@ function setup(props: Partial<React.ComponentProps<typeof InviteIdentityStep>> =
   );
 }
 
-async function fillEverything(password = "a-long-unique-pass-1") {
+async function fillEverything(password = "not a real password") {
   fireEvent.change(screen.getByLabelText(/your name/i), {
     target: { value: "Jamie Tradie" },
   });
@@ -106,7 +106,7 @@ describe("InviteIdentityStep (RA-8962)", () => {
     fetchMock.mockImplementation(() => new Promise(() => {}));
     const { container } = setup();
     const box = screen.getByLabelText(/^set a password/i);
-    fireEvent.change(box, { target: { value: "a-long-unique-pass-1" } });
+    fireEvent.change(box, { target: { value: "not a real password" } });
     const inFlow = () => container.querySelectorAll("*:not(.sr-only)").length;
     const before = inFlow();
     fireEvent.blur(box);
@@ -157,7 +157,7 @@ describe("InviteIdentityStep (RA-8962)", () => {
     fetchMock.mockImplementation(async () => checkRefused());
     setup();
     const box = screen.getByLabelText(/^set a password/i);
-    fireEvent.change(box, { target: { value: "a-long-unique-pass-1" } });
+    fireEvent.change(box, { target: { value: "not a real password" } });
     fireEvent.blur(box);
     expect(await screen.findByRole("alert")).toHaveTextContent(/known data breaches/i);
   });
@@ -169,7 +169,7 @@ describe("InviteIdentityStep (RA-8962)", () => {
     fireEvent.click(screen.getByRole("button", { name: /^continue →/i }));
     await screen.findByRole("alert");
     fireEvent.change(screen.getByLabelText(/^set a password/i), {
-      target: { value: "another-unique-pass-2" },
+      target: { value: "another not real password" },
     });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -203,7 +203,7 @@ describe("InviteIdentityStep (RA-8962)", () => {
     await waitFor(() => expect(onContinue).toHaveBeenCalledTimes(1));
     expect(onContinue).toHaveBeenCalledWith({
       name: "Jamie Tradie",
-      password: "a-long-unique-pass-1",
+      password: "not a real password",
       phone: "0412345678",
       headshotDataUrl: "data:image/jpeg;base64,AAAA",
     });
@@ -222,7 +222,7 @@ describe("InviteIdentityStep (RA-8962)", () => {
     setup({
       initialValues: {
         name: "Jamie Tradie",
-        password: "a-long-unique-pass-1",
+        password: "not a real password",
         phone: "0412345678",
         headshotDataUrl: "data:image/jpeg;base64,AAAA",
       },
@@ -230,7 +230,7 @@ describe("InviteIdentityStep (RA-8962)", () => {
     });
     expect(screen.getByRole("alert")).toHaveTextContent(/known data breaches/i);
     expect(screen.getByLabelText(/your name/i)).toHaveValue("Jamie Tradie");
-    expect(screen.getByLabelText(/^set a password/i)).toHaveValue("a-long-unique-pass-1");
+    expect(screen.getByLabelText(/^set a password/i)).toHaveValue("not a real password");
     expect(screen.getByAltText(/headshot preview/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/^set a password/i)).toHaveFocus();
   });

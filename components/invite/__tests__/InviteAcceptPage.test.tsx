@@ -78,7 +78,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function completeStepOne(password = "a-long-unique-pass-1") {
+async function completeStepOne(password = "not a real password") {
   await screen.findByLabelText(/your name/i);
   fireEvent.change(screen.getByLabelText(/your name/i), { target: { value: "Jamie Tradie" } });
   fireEvent.change(screen.getByLabelText(/mobile/i), { target: { value: "0412 345 678" } });
@@ -148,7 +148,7 @@ describe("invitation page: one pass (RA-8962 defects 2 and 3)", () => {
     fireEvent.change(screen.getByLabelText(/your name/i), { target: { value: "Jamie" } });
     fireEvent.change(screen.getByLabelText(/mobile/i), { target: { value: "0412345678" } });
     fireEvent.change(screen.getByLabelText(/^set a password/i), {
-      target: { value: "a-long-unique-pass-1" },
+      target: { value: "not a real password" },
     });
     fireEvent.change(screen.getByLabelText(/headshot/i), {
       target: { files: [new File([new Uint8Array([1])], "me.jpg", { type: "image/jpeg" })] },

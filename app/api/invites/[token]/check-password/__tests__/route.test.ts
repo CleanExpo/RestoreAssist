@@ -52,14 +52,14 @@ beforeEach(() => {
 
 describe("POST /api/invites/[token]/check-password", () => {
   it("accepts a long, unbreached password", async () => {
-    const res = await POST(req({ password: "a-long-unique-pass-1" }), ctx());
+    const res = await POST(req({ password: "not a real password" }), ctx());
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
   });
 
   it("refuses a breached password with the breach message, naming the password field", async () => {
     rejectIfBreached.mockResolvedValueOnce(BREACH_MESSAGE);
-    const res = await POST(req({ password: "a-long-unique-pass-1" }), ctx());
+    const res = await POST(req({ password: "not a real password" }), ctx());
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error.code).toBe("VALIDATION");
@@ -82,7 +82,7 @@ describe("POST /api/invites/[token]/check-password", () => {
   });
 
   it("refuses a token that is not shaped like an invite token", async () => {
-    const res = await POST(req({ password: "a-long-unique-pass-1" }, "nope"), ctx("nope"));
+    const res = await POST(req({ password: "not a real password" }, "nope"), ctx("nope"));
     expect(res.status).toBe(404);
     expect(rejectIfBreached).not.toHaveBeenCalled();
   });
@@ -93,7 +93,7 @@ describe("POST /api/invites/[token]/check-password", () => {
     ["expired", { usedAt: null, expiresAt: new Date(Date.now() - 1000) }],
   ])("is not a free breach-lookup service for an %s invite", async (_n, invite) => {
     inviteFindUnique.mockResolvedValueOnce(invite);
-    const res = await POST(req({ password: "a-long-unique-pass-1" }), ctx());
+    const res = await POST(req({ password: "not a real password" }), ctx());
     expect([404, 410]).toContain(res.status);
     expect(rejectIfBreached).not.toHaveBeenCalled();
   });
