@@ -274,28 +274,28 @@ export default function EstimationEngine({
     prevLineItemsRef.current = currentLineItemsStr;
     prevParamsRef.current = currentParamsStr;
 
-    // RA-7650: the same calculation the save route runs.
-    const { lineItems: updatedLineItems, totals } = computeEstimateTotals(
-      estimateData.lineItems,
-      estimateData.rateTables,
-      estimateData.commercialParams,
-      estimateData.commercialParams.gstPercent,
-    );
-
-    // Update state only if values changed
+    // RA-7650: the same calculation the save route runs. Worked out from the
+    // state being updated, never from this render's copy: on opening a saved
+    // estimate that copy is still empty and would overwrite the loaded lines.
     setEstimateData((prev) => {
+      const { lineItems, totals } = computeEstimateTotals(
+        prev.lineItems,
+        prev.rateTables,
+        prev.commercialParams,
+        prev.commercialParams.gstPercent,
+      );
       const totalsChanged = Object.entries(totals).some(
         ([key, value]) => prev[key as keyof typeof totals] !== value,
       );
 
       if (
         !totalsChanged &&
-        JSON.stringify(prev.lineItems) === JSON.stringify(updatedLineItems)
+        JSON.stringify(prev.lineItems) === JSON.stringify(lineItems)
       ) {
         return prev; // No change, return previous state
       }
 
-      return { ...prev, lineItems: updatedLineItems, ...totals };
+      return { ...prev, lineItems, ...totals };
     });
   }, [estimateData]);
 
@@ -1110,7 +1110,7 @@ export default function EstimationEngine({
                 <span>${(estimateData.equipmentSubtotal || 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-slate-300">
-                <span>Chemicals &amp; materials:</span>
+                <span>Materials:</span>
                 <span>${(estimateData.chemicalsSubtotal || 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-slate-300">
