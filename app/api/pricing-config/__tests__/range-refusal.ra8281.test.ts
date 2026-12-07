@@ -108,6 +108,23 @@ describe("PUT /api/pricing-config: a rate outside its national range", () => {
   );
 });
 
+describe("PUT /api/pricing-config: AFD Unit (Large) daily rate", () => {
+  it("saves $100 a day and refuses anything above it", async () => {
+    const ok = await put({ ...inRangePriceList(), afdUnitLargeDailyRate: 100 });
+    expect(ok.status).toBe(200);
+    expect(writes.company).toHaveBeenCalledTimes(1);
+
+    writes.company.mockClear();
+    const over = await put({
+      ...inRangePriceList(),
+      afdUnitLargeDailyRate: 100.01,
+    });
+    expect(over.status).toBe(400);
+    expect((await over.json()).field).toBe("afdUnitLargeDailyRate");
+    expect(writes.company).not.toHaveBeenCalled();
+  });
+});
+
 describe("PUT /api/pricing-config: where the refusal starts is unchanged", () => {
   it.each(BASE_RATE_FIELDS.map((f) => [f]))(
     "%s is saved at its min and its max, and refused one cent outside",
