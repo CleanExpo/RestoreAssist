@@ -335,10 +335,7 @@ export default function TechnicianInputForm({
           className="w-full"
         >
           <TabsList className="grid w-full grid-cols-2 mb-6 bg-slate-800">
-            <TabsTrigger
-              value="qa"
-              className="data-[state=active]:bg-brand-harbour-600"
-            >
+            <TabsTrigger value="qa" className="data-[state=active]:bg-brand-harbour-600">
               <MessageCircle className="mr-2 h-4 w-4" />
               Client Q&A
             </TabsTrigger>

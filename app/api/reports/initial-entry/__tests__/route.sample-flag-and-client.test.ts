@@ -22,18 +22,15 @@ const reportCreate = vi.fn();
 const idemComplete = vi.fn(async () => ({ count: 1 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    $transaction: (callback: (tx: unknown) => Promise<unknown>) =>
-      callback({
-        report: { create: (...a: unknown[]) => reportCreate(...a) },
-        client: {
-          findFirst: (...a: unknown[]) => clientFindFirst(...a),
-          create: (...a: unknown[]) => clientCreate(...a),
-          update: (...a: unknown[]) => clientUpdate(...a),
-        },
-        idempotencyRecord: {
-          updateMany: (...a: unknown[]) => idemComplete(...a),
-        },
-      }),
+    $transaction: (callback: (tx: unknown) => Promise<unknown>) => callback({
+      report: { create: (...a: unknown[]) => reportCreate(...a) },
+      client: {
+        findFirst: (...a: unknown[]) => clientFindFirst(...a),
+        create: (...a: unknown[]) => clientCreate(...a),
+        update: (...a: unknown[]) => clientUpdate(...a),
+      },
+      idempotencyRecord: { updateMany: (...a: unknown[]) => idemComplete(...a) },
+    }),
     user: { findUnique: (...a: unknown[]) => userFindUnique(...a) },
     client: {
       findFirst: (...a: unknown[]) => clientFindFirst(...a),
@@ -45,13 +42,9 @@ vi.mock("@/lib/prisma", () => ({
 }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
 vi.mock("@/lib/idempotency", () => ({
-  getIdempotencyKey: (request: Request) => ({
-    ok: true,
-    key: request.headers.get("Idempotency-Key"),
-  }),
-  completeIdempotentSuccessInTransaction: async (args: {
-    tx: { idempotencyRecord: { updateMany: () => Promise<{ count: number }> } };
-  }) => (await args.tx.idempotencyRecord.updateMany()).count === 1,
+  getIdempotencyKey: (request: Request) => ({ ok: true, key: request.headers.get("Idempotency-Key") }),
+  completeIdempotentSuccessInTransaction: async (args: { tx: { idempotencyRecord: { updateMany: () => Promise<{ count: number }> } } }) =>
+    (await args.tx.idempotencyRecord.updateMany()).count === 1,
   withIdempotency: async (
     request: { text: () => Promise<string> },
     _userId: string,
@@ -88,21 +81,14 @@ function req(body: unknown) {
   return new NextRequest("http://localhost/api/reports/initial-entry", {
     method: "POST",
     body: JSON.stringify(body),
-    headers: {
-      "content-type": "application/json",
-      "Idempotency-Key": "report-initial-synthetic-key",
-    },
+    headers: { "content-type": "application/json", "Idempotency-Key": "report-initial-synthetic-key" },
   });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: "u1" } });
-  userFindUnique.mockResolvedValue({
-    id: "u1",
-    subscriptionStatus: "TRIAL",
-    trialEndsAt: new Date("2099-01-01"),
-  });
+  userFindUnique.mockResolvedValue({ id: "u1", subscriptionStatus: "TRIAL", trialEndsAt: new Date("2099-01-01") });
   clientFindFirst.mockResolvedValue(null);
   clientCreate.mockResolvedValue({ id: "c-new" });
   reportCreate.mockResolvedValue({ id: "r-new" });
@@ -153,14 +139,9 @@ describe("POST /api/reports/initial-entry keeps the whole client email (RA-8960)
   it.each([
     ["0401 987 654 - o'brien@example.com", "o'brien@example.com"],
     ["0401 987 654 - name+tag@example.com", "name+tag@example.com"],
-  ])(
-    "stores the whole address from %j on the new client",
-    async (details, expected) => {
-      const res = await POST(
-        req({ ...QUICK_FILL_BODY, clientContactDetails: details }),
-      );
-      expect(res.status).toBe(200);
-      expect(clientCreate.mock.calls[0][0].data.email).toBe(expected);
-    },
-  );
+  ])("stores the whole address from %j on the new client", async (details, expected) => {
+    const res = await POST(req({ ...QUICK_FILL_BODY, clientContactDetails: details }));
+    expect(res.status).toBe(200);
+    expect(clientCreate.mock.calls[0][0].data.email).toBe(expected);
+  });
 });
