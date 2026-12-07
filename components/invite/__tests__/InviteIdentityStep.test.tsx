@@ -110,7 +110,11 @@ describe("InviteIdentityStep (RA-8962)", () => {
     const inFlow = () => container.querySelectorAll("*:not(.sr-only)").length;
     const before = inFlow();
     fireEvent.blur(box);
-    expect(screen.getByRole("status")).toHaveTextContent(/checking your password/i);
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent(/checking your password/i);
+    // The status line is always in the tree, so the count below cannot see it
+    // become visible. It must stay out of the layout itself.
+    expect(status).toHaveClass("sr-only");
     expect(inFlow()).toBe(before);
   });
 
