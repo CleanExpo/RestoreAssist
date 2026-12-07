@@ -17,7 +17,16 @@
  * to this file. A new route is checked on the day it is added.
  *
  * Part 1 is DB-free (route files are parsed with the TypeScript compiler, never
- * imported), with planted trees proving it fires. Part 2 is behavioural, for
+ * imported), with planted trees proving it fires.
+ *
+ * Named limit: Part 1 is a tripwire for the route written in good faith, not a
+ * proof against source deliberately shaped to read as safe (dead branches,
+ * values laundered through helpers in other files). It reads what a handler
+ * does with the reach answer (stops on refusal, or runs its job query only on
+ * `ok`) and what it filters on (any `userId` or `user` key that names the
+ * caller, through any chain of local aliases). What a route returns to each
+ * role is proved by behaviour tests, not by this file: the export-data and
+ * insurer-profile read-reach tests, the money tests and the report tests. Part 2 is behavioural, for
  * the report GET: the read widens to the technician, but the cost estimate
  * (rates, subtotals, totals) is money and is withheld unless the caller has the
  * FINANCIAL reach (the job's owner, or a MANAGER / ADMIN of the organisation;
@@ -172,20 +181,36 @@ const NAMES_CALLER = /session!?\??\.user|\buserId\b/;
  */
 function creatorFilters(node: ts.Node): string[] {
   const hits: string[] = [];
-  // Names bound to the caller's id in this scope (`const uid = session.user.id`).
+  // Names bound to the caller's id in this scope, followed to a fixed point
+  // (`const caller = session.user.id; const owner = caller;` is two hops).
   const callerNames = new Set<string>(["userId"]);
-  const findAliases = (n: ts.Node) => {
-    if (
-      ts.isVariableDeclaration(n) &&
-      ts.isIdentifier(n.name) &&
-      n.initializer &&
-      SESSION_USER_ID.test(n.initializer.getText().replace(/\s/g, ""))
-    ) {
-      callerNames.add(n.name.text);
-    }
-    ts.forEachChild(n, findAliases);
-  };
-  findAliases(node);
+  const isCallerValue = (v: ts.Node): boolean =>
+    SESSION_USER_ID.test(v.getText().replace(/\s/g, "")) || (ts.isIdentifier(v) && callerNames.has(v.text));
+  let grew = true;
+  while (grew) {
+    grew = false;
+    const find = (n: ts.Node) => {
+      let name: string | undefined;
+      let value: ts.Node | undefined;
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
+        name = n.name.text;
+        value = n.initializer;
+      } else if (
+        ts.isBinaryExpression(n) &&
+        n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isIdentifier(n.left)
+      ) {
+        name = n.left.text;
+        value = n.right;
+      }
+      if (name && value && !callerNames.has(name) && isCallerValue(value)) {
+        callerNames.add(name);
+        grew = true;
+      }
+      ts.forEachChild(n, find);
+    };
+    find(node);
+  }
   const namesCaller = (value: ts.Node) =>
     SESSION_USER_ID.test(value.getText().replace(/\s/g, "")) ||
     NAMES_CALLER.test(value.getText()) ||
@@ -239,32 +264,78 @@ function reachCalls(node: ts.Node): ts.CallExpression[] {
 }
 
 /**
- * True when the handler reads the `.ok` of a reach result: directly on the
- * awaited call, on the variable it was bound to, or through a destructured
- * `ok`. A reach call whose answer is dropped opens nothing.
+ * True when the handler stops on a refused reach: an `if` whose condition
+ * contains `!<result>.ok` and whose branch returns or throws. Reading `.ok`
+ * and doing nothing with it opens nothing (RA-8734, repeated finding: the
+ * check is on what the handler DOES with the answer, not on a mention of it).
  */
-function reachResultChecked(call: ts.CallExpression, handler: ts.Node): boolean {
+function reachRefusalStops(call: ts.CallExpression, handler: ts.Node): boolean {
   let parent: ts.Node = call.parent;
   while (ts.isAwaitExpression(parent) || ts.isParenthesizedExpression(parent)) parent = parent.parent;
-  if (ts.isPropertyAccessExpression(parent)) return parent.name.text === "ok";
-  if (!ts.isVariableDeclaration(parent)) return false;
-  if (ts.isObjectBindingPattern(parent.name)) {
-    return parent.name.elements.some((e) => (e.propertyName ?? e.name).getText() === "ok");
+  let bound: string | undefined;
+  let direct = false;
+  if (ts.isPropertyAccessExpression(parent)) {
+    if (parent.name.text !== "ok") return false;
+    direct = true;
+  } else if (ts.isVariableDeclaration(parent)) {
+    if (ts.isObjectBindingPattern(parent.name)) {
+      const ok = parent.name.elements.find((e) => (e.propertyName ?? e.name).getText() === "ok");
+      if (!ok) return false;
+      bound = ok.name.getText();
+    } else {
+      bound = parent.name.getText();
+    }
+  } else {
+    return false;
   }
-  const bound = parent.name.getText();
-  let checked = false;
+  const exits = (n: ts.Node): boolean => {
+    let found = false;
+    const visit = (c: ts.Node) => {
+      if (ts.isReturnStatement(c) || ts.isThrowStatement(c)) found = true;
+      ts.forEachChild(c, visit);
+    };
+    visit(n);
+    return found;
+  };
+  const refusal = (c: ts.Node): boolean => {
+    const text = c.getText().replace(/\s/g, "");
+    if (direct) return false;
+    if (ts.isPrefixUnaryExpression(c) && c.operator === ts.SyntaxKind.ExclamationToken) {
+      const inner = c.operand.getText().replace(/[!?\s]/g, "");
+      return inner === `${bound}.ok` || inner === bound;
+    }
+    if (ts.isBinaryExpression(c) && c.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+      return refusal(c.left) || refusal(c.right);
+    }
+    if (ts.isParenthesizedExpression(c)) return refusal(c.expression);
+    return false;
+  };
+  if (direct) {
+    // `if (!(await owner(...)).ok) return ...`: the call sits in the condition.
+    let up: ts.Node = parent.parent;
+    if (!(ts.isPrefixUnaryExpression(up) && up.operator === ts.SyntaxKind.ExclamationToken)) return false;
+    while (up.parent && !ts.isIfStatement(up.parent) && !ts.isBlock(up.parent)) up = up.parent;
+    return !!up.parent && ts.isIfStatement(up.parent) && up.parent.expression === up && exits(up.parent.thenStatement);
+  }
+  let stops = false;
   const visit = (n: ts.Node) => {
-    if (
-      ts.isPropertyAccessExpression(n) &&
-      n.name.text === "ok" &&
-      n.expression.getText().replace(/[!?]/g, "") === bound
-    ) {
-      checked = true;
+    if (ts.isIfStatement(n) && refusal(n.expression) && exits(n.thenStatement)) stops = true;
+    // The dependent work lives only in the ok branch: `x.ok ? work : null`, `x.ok && work`.
+    const isOk = (c: ts.Node) => c.getText().replace(/[!?\s]/g, "") === `${bound}.ok` || (!direct && c.getText() === bound);
+    if (ts.isConditionalExpression(n) && isOk(n.condition)) stops = true;
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      const flat = (c: ts.Expression): ts.Expression[] =>
+        ts.isBinaryExpression(c) && c.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+          ? [...flat(c.left), ...flat(c.right)]
+          : [c];
+      const parts = flat(n);
+      const at = parts.findIndex((c) => isOk(c) && !c.getText().startsWith("!"));
+      if (at >= 0 && at < parts.length - 1) stops = true;
     }
     ts.forEachChild(n, visit);
   };
   visit(handler);
-  return checked;
+  return stops;
 }
 
 /** Problems with one file's GET; empty means it opens the job with the read reach. */
@@ -280,8 +351,8 @@ function readReachProblems(source: string, file = "planted.ts"): string[] {
     problems.push(`GET does not open the job with the read reach (${READ_REACH_OWNERS.join(", ")})`);
   }
   for (const call of reachCalls(get)) {
-    if (!reachResultChecked(call, get)) {
-      problems.push(`GET calls ${call.expression.getText()} but never checks its \`.ok\`, so a refusal opens nothing`);
+    if (!reachRefusalStops(call, get)) {
+      problems.push(`GET calls ${call.expression.getText()} but does not stop on its refusal (an if (!result.ok) that returns or throws), so a refusal opens nothing`);
     }
   }
   if (calls.has("resolveInspectionFinancialReach") && !MONEY_GATES.some((g) => calls.has(g))) {
@@ -548,7 +619,43 @@ describe("static guard: every GET under inspections/[id] opens the job with the 
           ${body}
           return Response.json(await prisma.inspection.findUnique({ where: { id } }));
         }`);
-      expect(p.join("\n"), body).toMatch(/never checks its/);
+      expect(p.join("\n"), body).toMatch(/does not stop on its refusal/);
+    }
+  });
+
+  it("PLANTED: a reach result that is read but does not stop the handler is caught", () => {
+    for (const body of [
+      "const t = await assertInspectionReadable(session, id); void t.ok; if (false) return null;",
+      "const t = await assertInspectionReadable(session, id); if (!t.ok) { console.log('no'); }",
+      "const t = await assertInspectionReadable(session, id); if (t.ok === 1) return null;",
+    ]) {
+      const p = readReachProblems(`
+        export async function GET(req) {
+          ${body}
+          return Response.json(await prisma.inspection.findUnique({ where: { id } }));
+        }`);
+      expect(p.join("\n"), body).toMatch(/does not stop on its refusal/);
+    }
+  });
+
+  it("PLANTED: a creator filter through two hops of local aliases is caught", () => {
+    const p = readReachProblems(`
+      export async function GET(req) {
+        const caller = session.user.id;
+        const ownerAlias = caller;
+        const t = await assertInspectionReadable(session, id);
+        if (!t.ok) return null;
+        await prisma.inspection.findFirst({ where: { id, userId: ownerAlias } });
+      }`);
+    expect(p.join("\n")).toMatch(/creator-only filter/);
+  });
+
+  it("PLANTED: a query that runs only in the ok branch counts as stopping on refusal", () => {
+    for (const body of [
+      "const t = await assertInspectionReadable(session, id); const i = t.ok ? await prisma.inspection.findUnique({ where: { id } }) : null;",
+      "const t = await assertInspectionReadable(session, id); const i = (await canSee(session)) && t.ok && (await prisma.inspection.findUnique({ where: { id } }));",
+    ]) {
+      expect(readReachProblems(`export async function GET(req) { ${body} }`), body).toEqual([]);
     }
   });
 
