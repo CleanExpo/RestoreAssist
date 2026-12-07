@@ -29,6 +29,13 @@ function parseStored(json: string | null | undefined) {
   }
 }
 
+/** A number whose cents can still be held exactly. */
+function isHoldableAmount(value: unknown): boolean {
+  return (
+    typeof value === "number" && Number.isSafeInteger(Math.round(value * 100))
+  );
+}
+
 /** The calculation reads these as text, so refuse anything else up front. */
 function isPriceableLine(item: any): boolean {
   if (!item || typeof item !== "object" || Array.isArray(item)) return false;
@@ -310,15 +317,18 @@ export async function POST(request: NextRequest) {
             gstRatePercent,
           );
 
-          // Beyond this, cents can no longer be held exactly.
-          const holdable = Object.values(totals).every((value) =>
-            Number.isSafeInteger(Math.round(value * 100)),
-          );
-          if (!holdable) {
+          // Every number about to be written, line by line as well as in total:
+          // two huge lines that cancel leave the totals looking ordinary.
+          const written = [
+            ...pricedLineItems.flatMap((li) => [li.qty, li.rate, li.subtotal]),
+            ...Object.values(totals),
+          ];
+          if (!written.every(isHoldableAmount)) {
             return {
               refused: {
                 code: "VALIDATION",
-                message: "The estimate's amounts are too large",
+                message:
+                  "A quantity, rate or amount on this estimate is missing or too large",
                 status: 400,
               },
             } as const;

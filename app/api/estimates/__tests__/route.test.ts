@@ -479,6 +479,30 @@ describe("POST /api/estimates totals", () => {
     expect(estimateCreate).not.toHaveBeenCalled();
   });
 
+  // One rule for every number a save writes, so a value cannot hide inside a
+  // total that happens to come out small.
+  const timber = { ...okLine, rate: 10 };
+  it.each([
+    [
+      "two huge lines that cancel each other",
+      [
+        { ...timber, rate: 1e308 },
+        { ...timber, rate: -1e308 },
+      ],
+    ],
+    ["a huge rate on no quantity", [{ ...timber, qty: 0, rate: 1e308 }]],
+    ["a huge quantity at no rate", [{ ...timber, qty: 1e308, rate: 0 }]],
+    ["a quantity sent as text", [{ ...timber, qty: "2" }]],
+    ["a line with no rate field", [okLine]],
+  ])("refuses %s and writes nothing", async (_name, items) => {
+    estimateFindFirst.mockResolvedValueOnce(null);
+
+    const res = await POST(makeRequest({ ...body, lineItems: items }));
+
+    await expectRefused(res, 400, /missing or too large/i);
+    expect(estimateCreate).not.toHaveBeenCalled();
+  });
+
   it("saves nothing when the business has no country to take GST from", async () => {
     resolveUserGstTreatment.mockRejectedValue(
       Object.assign(new Error("Organization locale is required"), {
