@@ -36,7 +36,13 @@ const MIGRATION_SQL = join(
 );
 
 const PARENTS = `
-CREATE TABLE "User" ("id" text PRIMARY KEY);
+CREATE TABLE "User" (
+  "id" text PRIMARY KEY,
+  "role" text NOT NULL DEFAULT 'USER',
+  "organizationId" text,
+  "organizationLeftAt" timestamp(3),
+  "organizationLeftId" text
+);
 CREATE TABLE "Client" (
   "id" text PRIMARY KEY,
   "userId" text NOT NULL REFERENCES "User"("id") ON DELETE CASCADE

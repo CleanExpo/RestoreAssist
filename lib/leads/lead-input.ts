@@ -211,13 +211,15 @@ export function parseLeadUpdate(
   const stage = hasStage ? oneOf(LEAD_STAGES, body.stage) : undefined;
   if (hasStage && !stage) fields.stage = MESSAGES.stage;
 
-  // A null here only clears, which every non-LOST or non-WON move does anyway,
-  // so it is accepted. That keeps this parser true of its own output: the
-  // service re-runs it on whatever it is handed (RA-8011 discovery, kind A).
-  if ("lostReason" in body && stage !== "LOST" && body.lostReason !== null) {
+  // Beside a stage move, a null only repeats the clear that every non-LOST or
+  // non-WON move makes, so it is accepted: that keeps this parser true of its
+  // own output, which the service re-parses (RA-8011 discovery, kind A).
+  // Without a stage nothing would be cleared, so it is refused as before.
+  const clearsWithStage = (value: unknown) => hasStage && value === null;
+  if ("lostReason" in body && stage !== "LOST" && !clearsWithStage(body.lostReason)) {
     fields.lostReason = MESSAGES.lostReasonNotLost;
   }
-  if ("inspectionId" in body && stage !== "WON" && body.inspectionId !== null) {
+  if ("inspectionId" in body && stage !== "WON" && !clearsWithStage(body.inspectionId)) {
     fields.inspectionId = MESSAGES.jobNotWon;
   }
 

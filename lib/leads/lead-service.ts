@@ -16,9 +16,11 @@
  *     and answered 404 with a field error when it is outside it.
  *
  * The access decision is in force when the effect happens (RA-8011 discovery,
- * kind B). Each write locks the rows that decision reads, then resolves reach,
- * then writes and returns the written row, all in one transaction: see
- * `holdAccessRows`.
+ * kind B). Reach is resolved before the transaction opens, so a write never
+ * borrows a second pool connection while it holds row locks. Inside the
+ * transaction the rows the decision read are locked and the caller's standing
+ * is confirmed unchanged; a change in between refuses the write with 409.
+ * See `holdAccessRows`.
  *
  * Every rule is checked here on what the service is handed, never only in the
  * route (kind A): input is re-parsed by the one parser, ids are validated, and
@@ -161,6 +163,16 @@ function storeFailure(err: unknown, stage: string): LeadFailure {
   if (code === "P2025") {
     return fail("NOT_FOUND", 404, stage, "Lead not found");
   }
+  if (code === "P2034") {
+    // A deadlock or write conflict, e.g. a client delete cascading into the
+    // lead this write holds. Nothing was written; the caller may retry.
+    return fail(
+      "CONFLICT",
+      409,
+      "write-conflict",
+      "This lead was being changed at the same time. Try again.",
+    );
+  }
   if (code === "P2003") {
     return fail(
       "CONFLICT",
@@ -185,31 +197,75 @@ function logOperator(
   console.warn(`[tenancy.lead_operator_${kind}]`, detail);
 }
 
+type QueryClient = Pick<Prisma.TransactionClient, "$queryRaw">;
+
 /**
- * Lock, for the rest of the transaction, the rows a write-reach decision reads:
- * the client, the client's owner and the caller. A demotion, a removal from the
- * business or a client moving owner then waits for this write to commit, so
- * reach resolved after this call still holds when the row is written and
- * returned. Shared locks: two lead writes on one client do not block each
- * other.
+ * The parts of the caller's own row that write reach is built from: role,
+ * organisation and leave. Read once before reach is resolved and again under
+ * lock inside the transaction; any difference means the decision is stale.
+ */
+async function readStanding(
+  db: QueryClient,
+  actorId: string,
+  lock: boolean,
+): Promise<string | null> {
+  const rows = await db.$queryRaw<
+    {
+      role: string;
+      organizationId: string | null;
+      organizationLeftAt: Date | null;
+      organizationLeftId: string | null;
+    }[]
+  >(
+    lock
+      ? Prisma.sql`SELECT "role"::text AS "role", "organizationId", "organizationLeftAt", "organizationLeftId" FROM "User" WHERE "id" = ${actorId} FOR SHARE`
+      : Prisma.sql`SELECT "role"::text AS "role", "organizationId", "organizationLeftAt", "organizationLeftId" FROM "User" WHERE "id" = ${actorId}`,
+  );
+  const row = rows[0];
+  return row
+    ? JSON.stringify([
+        row.role,
+        row.organizationId,
+        row.organizationLeftAt ? new Date(row.organizationLeftAt).toISOString() : null,
+        row.organizationLeftId,
+      ])
+    : null;
+}
+
+/**
+ * Lock, for the rest of the transaction, the rows the write-reach decision
+ * read: the client, the client's owner and the caller. Then confirm the
+ * caller's standing is the one reach was resolved from. A demotion or removal
+ * committed before this point refuses the write; one attempted after it waits
+ * for the write to commit. The client's ownership is not compared here: the
+ * reach filter is applied to the locked client row inside the transaction.
+ * Shared locks: two lead writes on one client do not block each other.
  *
- * Not covered: workspace membership and invite rows (a named limit, RA-8011
- * spec Amendment 2).
+ * Returns false when the standing changed. Not covered: workspace membership
+ * and invite rows (a named limit, RA-8011 spec A17).
  */
 async function holdAccessRows(
   tx: Prisma.TransactionClient,
   actorId: string,
   clientId: string | null,
-): Promise<void> {
+  standing: string | null,
+): Promise<boolean> {
   if (clientId) {
     await tx.$queryRaw(
       Prisma.sql`SELECT c."id" FROM "Client" c JOIN "User" u ON u."id" = c."userId" WHERE c."id" = ${clientId} FOR SHARE OF c, u`,
     );
   }
-  await tx.$queryRaw(
-    Prisma.sql`SELECT "id" FROM "User" WHERE "id" = ${actorId} FOR SHARE`,
-  );
+  const now = await readStanding(tx, actorId, true);
+  return standing !== null && now === standing;
 }
+
+const accessChanged = () =>
+  fail(
+    "CONFLICT",
+    409,
+    "access-changed",
+    "Your access changed while this was saving. Reload and try again.",
+  );
 
 /** Lock a lead for this write and return its client id, or null when absent. */
 async function lockLead(
@@ -225,14 +281,13 @@ async function lockLead(
 /**
  * A lead missing under write reach: read-only when the caller can see it under
  * read reach, otherwise not found. Runs inside the same transaction as the
- * write it explains.
+ * write it explains, with a read reach resolved before that transaction.
  */
 async function explainMiss(
   tx: Prisma.TransactionClient,
-  session: SessionLike,
+  readReach: LeadReach,
   id: string,
 ): Promise<LeadFailure> {
-  const readReach = await resolveLeadReach(session);
   if (readReach.ok) {
     const visible = await tx.lead.findFirst({
       where: { AND: [{ id }, readReach.data] },
@@ -295,10 +350,13 @@ export async function createLead(
 
   let result: CreateResult;
   try {
+    const standing = await readStanding(prisma, userId, false);
+    const reach = await resolveLeadWriteReach(session);
+    if (!reach.ok) return reachFailure(reach);
     result = await prisma.$transaction(async (tx): Promise<CreateResult> => {
-      await holdAccessRows(tx, userId, input.clientId);
-      const reach = await resolveLeadWriteReach(session);
-      if (!reach.ok) return { kind: "failed", failure: reachFailure(reach) };
+      if (!(await holdAccessRows(tx, userId, input.clientId, standing))) {
+        return { kind: "failed", failure: accessChanged() };
+      }
 
       // The client is resolved under the WRITE reach's client filter: a manager
       // may read a colleague's client but may not file a lead against it.
@@ -490,18 +548,27 @@ export async function updateLead(
 
   let result: UpdateResult;
   try {
+    // Every reach this write may need is resolved now, before any lock.
+    const standing = await readStanding(prisma, userId, false);
+    const reach = await resolveLeadWriteReach(session);
+    if (!reach.ok) return reachFailure(reach);
+    const readReach = await resolveLeadReach(session);
+    const inspectionReach =
+      typeof patch.inspectionId === "string"
+        ? await resolveInspectionReach(session)
+        : null;
     result = await prisma.$transaction(async (tx): Promise<UpdateResult> => {
       const clientId = await lockLead(tx, id);
-      await holdAccessRows(tx, userId, clientId);
-      const reach = await resolveLeadWriteReach(session);
-      if (!reach.ok) return { kind: "failed", failure: reachFailure(reach) };
+      if (!(await holdAccessRows(tx, userId, clientId, standing))) {
+        return { kind: "failed", failure: accessChanged() };
+      }
 
       const current = await tx.lead.findFirst({
         where: { AND: [{ id }, reach.data] },
         select: LEAD_DTO_SELECT,
       });
       if (!current) {
-        return { kind: "failed", failure: await explainMiss(tx, session, id) };
+        return { kind: "failed", failure: await explainMiss(tx, readReach, id) };
       }
 
       // A retry of a WON write that already landed: same job, already WON.
@@ -544,8 +611,7 @@ export async function updateLead(
         await tx.$queryRaw(
           Prisma.sql`SELECT "id" FROM "Inspection" WHERE "id" = ${nextJob} FOR SHARE`,
         );
-        const inspectionReach = await resolveInspectionReach(session);
-        const job = inspectionReach.ok
+        const job = inspectionReach?.ok
           ? await tx.inspection.findFirst({
               where: {
                 AND: [
@@ -596,7 +662,7 @@ export async function updateLead(
                 "cas-stale",
                 "This lead changed since you opened it. Reload and try again.",
               )
-            : await explainMiss(tx, session, id),
+            : await explainMiss(tx, readReach, id),
         };
       }
       return {
@@ -651,17 +717,21 @@ export async function deleteLead(
 
   let outcome: DeleteResult;
   try {
+    const standing = await readStanding(prisma, userId, false);
+    const reach = await resolveLeadWriteReach(session);
+    if (!reach.ok) return reachFailure(reach);
+    const readReach = await resolveLeadReach(session);
     outcome = await prisma.$transaction(async (tx): Promise<DeleteResult> => {
       const clientId = await lockLead(tx, id);
-      await holdAccessRows(tx, userId, clientId);
-      const reach = await resolveLeadWriteReach(session);
-      if (!reach.ok) return { failure: reachFailure(reach) };
+      if (!(await holdAccessRows(tx, userId, clientId, standing))) {
+        return { failure: accessChanged() };
+      }
       const removed = await tx.lead.deleteMany({
         where: { AND: [{ id }, reach.data] },
       });
       return removed.count === 1
         ? { failure: null, platform: isPlatformReach(reach) }
-        : { failure: await explainMiss(tx, session, id) };
+        : { failure: await explainMiss(tx, readReach, id) };
     });
   } catch (err) {
     return storeFailure(err, "delete");

@@ -794,54 +794,114 @@ describe("discovery kind A: the service enforces its own rules", () => {
   });
 });
 
-describe("discovery kind B: reach is decided inside the write's transaction", () => {
-  /** Demote admin-a to their own clients just before the next transaction opens. */
-  function demoteAtTransaction(): () => void {
-    const original = WHO["admin-a"].write;
+describe("discovery kind B: the access decision is confirmed inside the write's transaction", () => {
+  /**
+   * The seam: reach has been resolved, the transaction is about to open, and
+   * the caller is demoted by a committed SQL write to their own User row, as an
+   * owner changing their role mid-request would.
+   */
+  function demoteAtTransaction(): void {
     const real = db.prisma.$transaction.bind(db.prisma);
-    vi.spyOn(db.prisma, "$transaction").mockImplementation(((...args: unknown[]) => {
-      WHO["admin-a"].write = ["admin-a"];
+    vi.spyOn(db.prisma, "$transaction").mockImplementation((async (...args: unknown[]) => {
+      await db.sql.query(`UPDATE "User" SET "role" = 'MANAGER' WHERE "id" = 'admin-a'`);
       return (real as (...a: unknown[]) => unknown)(...args);
     }) as typeof db.prisma.$transaction);
-    return () => {
-      WHO["admin-a"].write = original;
-    };
   }
 
   it("a create does not land for a caller demoted before the insert", async () => {
-    const restore = demoteAtTransaction();
-    try {
-      const out = await createLead(as("admin-a"), { clientId: "c-m", ...CREATE });
-      expect(out).toMatchObject({ ok: false, status: 404, stage: "client-out-of-reach" });
-      expect(await leadCount()).toBe(0);
-    } finally {
-      restore();
-    }
+    demoteAtTransaction();
+    const out = await createLead(as("admin-a"), { clientId: "c-m", ...CREATE });
+    expect(out).toMatchObject({ ok: false, status: 409, stage: "access-changed" });
+    expect(await leadCount()).toBe(0);
   });
 
   it("an edit does not land, and returns nothing, for a caller demoted before the write", async () => {
     await seed("l-m", { clientId: "c-m", createdByUserId: "manager-a" });
     const ifMatch = await etagOf("l-m");
-    const restore = demoteAtTransaction();
-    try {
-      const out = await updateLead(as("admin-a"), "l-m", { summary: "Changed" }, ifMatch);
-      expect(out).toMatchObject({ ok: false, status: 403, code: "LEAD_READ_ONLY" });
-      expect((await stored("l-m"))!.summary).toBe("Burst pipe in the kitchen");
-    } finally {
-      restore();
-    }
+    demoteAtTransaction();
+    const out = await updateLead(as("admin-a"), "l-m", { summary: "Changed" }, ifMatch);
+    expect(out).toMatchObject({ ok: false, status: 409, stage: "access-changed" });
+    expect(out).not.toHaveProperty("data");
+    expect((await stored("l-m"))!.summary).toBe("Burst pipe in the kitchen");
   });
 
   it("a delete does not land for a caller demoted before it", async () => {
     await seed("l-m", { clientId: "c-m", createdByUserId: "manager-a" });
-    const restore = demoteAtTransaction();
-    try {
-      const out = await deleteLead(as("admin-a"), "l-m");
-      expect(out).toMatchObject({ ok: false, status: 403, code: "LEAD_READ_ONLY" });
-      expect(await stored("l-m")).not.toBeNull();
-    } finally {
-      restore();
-    }
+    demoteAtTransaction();
+    const out = await deleteLead(as("admin-a"), "l-m");
+    expect(out).toMatchObject({ ok: false, status: 409, stage: "access-changed" });
+    expect(await stored("l-m")).not.toBeNull();
+  });
+
+  it("control: with no demotion the same writes land", async () => {
+    await seed("l-m", { clientId: "c-m", createdByUserId: "manager-a" });
+    expect((await createLead(as("admin-a"), { clientId: "c-m", ...CREATE })).ok).toBe(true);
+    expect(
+      (await updateLead(as("admin-a"), "l-m", { summary: "Changed" }, await etagOf("l-m"))).ok,
+    ).toBe(true);
+    expect((await deleteLead(as("admin-a"), "l-m")).ok).toBe(true);
+  });
+
+  /**
+   * PGlite is one Postgres session, so a second writer cannot be made to wait
+   * on these locks here. This guard pins the statements instead: each write
+   * locks the lead for update and the client, its owner and the caller for
+   * share, on the transaction's own connection, before it writes. Deleting a
+   * lock turns it red. Concurrency itself is the named limit in spec A19.
+   */
+  it("takes its row locks on the transaction's connection before writing", async () => {
+    await seed("l-m", { clientId: "c-m", createdByUserId: "manager-a" });
+    const statements: string[] = [];
+    const real = db.prisma.$transaction.bind(db.prisma);
+    vi.spyOn(db.prisma, "$transaction").mockImplementation(((fn: (tx: unknown) => unknown) =>
+      (real as (f: (tx: unknown) => unknown) => unknown)(async (tx: unknown) => {
+        // A view of this transaction's client that records each raw query;
+        // the client itself is not modified.
+        const target = tx as Record<string | symbol, unknown>;
+        const recording = new Proxy(target, {
+          get(obj, prop) {
+            const value = Reflect.get(obj, prop);
+            if (prop !== "$queryRaw" || typeof value !== "function") return value;
+            return (q: { strings: readonly string[] }) => {
+              statements.push(q.strings.join("?"));
+              return (value as (x: unknown) => unknown).call(obj, q);
+            };
+          },
+        });
+        return fn(recording);
+      })) as typeof db.prisma.$transaction);
+
+    expect(
+      (await updateLead(as("admin-a"), "l-m", { summary: "Changed" }, await etagOf("l-m"))).ok,
+    ).toBe(true);
+    expect(statements.some((q) => /FROM "Lead" .*FOR UPDATE/.test(q))).toBe(true);
+    expect(statements.some((q) => /FROM "Client" .*FOR SHARE OF c, u/.test(q))).toBe(true);
+    expect(statements.some((q) => /FROM "User" .*FOR SHARE/.test(q))).toBe(true);
+
+    statements.length = 0;
+    expect((await createLead(as("admin-a"), { clientId: "c-m", ...CREATE })).ok).toBe(true);
+    expect(statements.some((q) => /FROM "Client" .*FOR SHARE OF c, u/.test(q))).toBe(true);
+    expect(statements.some((q) => /FROM "User" .*FOR SHARE/.test(q))).toBe(true);
+
+    statements.length = 0;
+    expect((await deleteLead(as("admin-a"), "l-m")).ok).toBe(true);
+    expect(statements.some((q) => /FROM "Lead" .*FOR UPDATE/.test(q))).toBe(true);
+    expect(statements.some((q) => /FROM "User" .*FOR SHARE/.test(q))).toBe(true);
+  });
+
+  it("a deadlock or write conflict answers 409 to retry, never a 500", async () => {
+    await seed("l-m", { clientId: "c-m", createdByUserId: "manager-a" });
+    vi.spyOn(db.prisma, "$transaction").mockRejectedValue(
+      Object.assign(new Error("Transaction failed due to a write conflict or a deadlock"), {
+        code: "P2034",
+      }),
+    );
+    expect(await deleteLead(as("admin-a"), "l-m")).toMatchObject({
+      ok: false,
+      status: 409,
+      code: "CONFLICT",
+      stage: "write-conflict",
+    });
   });
 
   it("a replay check answers 404 for a client the caller can no longer write for", async () => {
