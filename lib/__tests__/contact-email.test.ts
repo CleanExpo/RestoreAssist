@@ -19,7 +19,9 @@ describe("extractEmailFromText (RA-8960)", () => {
     ["first.last@sub.example.co.nz", "first.last@sub.example.co.nz"],
     ["contact <a_b-c@example.com>", "a_b-c@example.com"],
     ["reach me at someone@example.com.", "someone@example.com"],
-    ["'quoted@example.com'", "quoted@example.com"],
+    ['"quoted@example.com"', "quoted@example.com"],
+    ["write to alice@example.com!", "alice@example.com"],
+    ["is it alice@example.com?", "alice@example.com"],
     ["x!#$%&*/=?^`{|}~y@example.com", "x!#$%&*/=?^`{|}~y@example.com"],
   ])("keeps the whole address in %j", (text, expected) => {
     expect(extractEmailFromText(text)).toBe(expected);
@@ -55,6 +57,14 @@ describe("extractEmailFromText (RA-8960)", () => {
     [".a@example.com"],
     ["a@b@example.com"],
     ["name@example.c"],
+    ["a@example.com.-"],
+    ["a@example.com-."],
+    // A leading quote or backtick is legal in a local part, so "'alice@..."
+    // is either that address or "alice@..." in quotes. Guessing would pick
+    // one of two real mailboxes; no address is the safe answer.
+    ["'alice@example.com"],
+    ["`alice@example.com"],
+    ["'quoted@example.com'"],
   ])("returns null for the malformed address %j, not part of it", (text) => {
     expect(extractEmailFromText(text)).toBeNull();
   });
@@ -63,6 +73,53 @@ describe("extractEmailFromText (RA-8960)", () => {
     expect(
       extractEmailFromText("old name@example.com.au123, new b+c@example.org"),
     ).toBe("b+c@example.org");
+  });
+
+  // The class behind every defect found so far: returning part of a longer
+  // typed token. Whatever the input, a returned address must start where the
+  // typed run of address characters starts, and may only be followed by a
+  // character that is not part of the run or by sentence punctuation that no
+  // address can end in.
+  it("never returns part of a longer typed token (seeded fuzz)", () => {
+    const RUN_CHAR = /[A-Za-z0-9!#$%&'*+/=?^_`{|}~.@-]/;
+    const TRAILING = new Set([".", "!", "?", "'", "`"]);
+    const alphabet = "ab9'`.+-!?@@ ,<>";
+    let seed = 8960;
+    const next = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const pieces = ["a", "b.co", "x.com", "example.com.au", "@", "'", "`", "."];
+    let returned = 0;
+    for (let i = 0; i < 20000; i += 1) {
+      let text = "";
+      const len = 1 + Math.floor(next() * 12);
+      for (let j = 0; j < len; j += 1) {
+        text +=
+          next() < 0.5
+            ? pieces[Math.floor(next() * pieces.length)]
+            : alphabet[Math.floor(next() * alphabet.length)];
+      }
+      const email = extractEmailFromText(text);
+      if (email === null) continue;
+      returned += 1;
+      const at = text.indexOf(email);
+      expect(at, text).toBeGreaterThanOrEqual(0);
+      const before = at === 0 ? "" : text[at - 1];
+      expect(
+        RUN_CHAR.test(before),
+        `left edge in ${JSON.stringify(text)}`,
+      ).toBe(false);
+      let k = at + email.length;
+      while (k < text.length && TRAILING.has(text[k])) k += 1;
+      const after = k < text.length ? text[k] : "";
+      expect(
+        RUN_CHAR.test(after),
+        `right edge in ${JSON.stringify(text)}`,
+      ).toBe(false);
+    }
+    // The fuzz must actually exercise returned addresses.
+    expect(returned).toBeGreaterThan(500);
   });
 
   it("scans a long line with no address in linear time", () => {

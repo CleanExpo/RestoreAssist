@@ -59,32 +59,33 @@ export function isWholeEmail(value: string): boolean {
   return isDotAtom(value.slice(0, at)) && isDomain(value.slice(at + 1));
 }
 
-/**
- * Removes punctuation written around an address, not part of it: quotes or
- * backticks before it, and anything after its last letter or digit (a
- * sentence's full stop, a quote, "!"). A domain always ends in a letter.
- */
-function stripSurrounding(run: string): string {
-  let start = 0;
-  while (start < run.length && (run[start] === "'" || run[start] === "`")) {
-    start += 1;
-  }
-  let end = run.length;
-  while (end > start && !ALNUM.test(run[end - 1])) end -= 1;
-  return run.slice(start, end);
-}
+// Sentence punctuation that may follow an address inside one run. None of
+// these can end an address (a domain ends in a letter), so dropping them
+// from the right never changes which mailbox the address names.
+const TRAILING_PUNCTUATION = new Set([".", "!", "?", "'", "`"]);
 
 /**
  * The first whole email address in `text`, or null when there is none.
- * A malformed address is skipped, never shortened into a different one.
+ *
+ * The result always starts where a typed run of address characters starts:
+ * nothing is ever removed from the left, because every character there could
+ * belong to the address. From the right only TRAILING_PUNCTUATION is
+ * dropped. A run that is still not one whole address is skipped, never
+ * shortened into a different one. A run that begins with a quote or backtick
+ * is ambiguous ("'alice@..." is a legal address and also "alice@..." in
+ * quotes), so it gives no address rather than a guess.
  */
 export function extractEmailFromText(
   text: string | null | undefined,
 ): string | null {
   if (!text) return null;
   for (const match of text.matchAll(CANDIDATE_RUN)) {
-    if (!match[0].includes("@")) continue;
-    const candidate = stripSurrounding(match[0]);
+    const run = match[0];
+    if (!run.includes("@")) continue;
+    if (run[0] === "'" || run[0] === "`") continue;
+    let end = run.length;
+    while (end > 0 && TRAILING_PUNCTUATION.has(run[end - 1])) end -= 1;
+    const candidate = run.slice(0, end);
     if (isWholeEmail(candidate)) return candidate;
   }
   return null;

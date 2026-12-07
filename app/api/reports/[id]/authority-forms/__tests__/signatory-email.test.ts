@@ -149,18 +149,21 @@ describe("POST /api/reports/[id]/authority-forms client signatory email (RA-8960
     expect(args.include.client).toEqual({ select: { email: true } });
   });
 
-  it("stores no email, not part of it, when the free-text address is malformed", async () => {
-    mocks.reportFindUnique.mockResolvedValue(
-      report({ clientContactDetails: "name@example.com.au123" }),
-    );
+  it.each([["name@example.com.au123"], ["'alice@example.com"]])(
+    "stores no email, not part of it, for the free-text line %j",
+    async (details) => {
+      mocks.reportFindUnique.mockResolvedValue(
+        report({ clientContactDetails: details }),
+      );
 
-    const res = await POST(makeReq(), routeParams);
+      const res = await POST(makeReq(), routeParams);
 
-    expect(res.status).toBe(200);
-    expect(
-      mocks.signatureCreate.mock.calls[0][0].data.signatoryEmail,
-    ).toBeNull();
-  });
+      expect(res.status).toBe(200);
+      expect(
+        mocks.signatureCreate.mock.calls[0][0].data.signatoryEmail,
+      ).toBeNull();
+    },
+  );
 
   it("stores no email when neither source holds one", async () => {
     mocks.reportFindUnique.mockResolvedValue(
