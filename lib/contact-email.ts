@@ -9,18 +9,22 @@
  * `name+tag@...` was cut to `tag@...` and `o'brien@...` to `brien@...`: real,
  * different mailboxes.
  *
- * Design: one linear pass splits the text into maximal runs of characters an
- * address can hold, then each run is validated whole. A run that is not a
- * valid address is skipped, never trimmed to a valid-looking part of itself
- * (`name@example.com.au123` gives nothing, not `name@example.com`). No
- * pattern here can backtrack, so a long line costs linear time.
+ * Design: one linear pass splits the text on an explicit list of separators
+ * (whitespace and , ; : < > ( ) [ ] "), then each token is validated whole.
+ * A token that is not one valid address is skipped, never trimmed or
+ * rescanned from the middle, so the result can never be part of something
+ * longer that was typed (`name@example.com.au123` and `renée@example.com`
+ * give nothing, not `name@example.com` or `e@example.com`). No pattern here
+ * can backtrack, so a long line costs linear time.
  */
 
 // RFC 5322 atext: every character a dot-atom local part may hold besides ".".
 const ATEXT = "A-Za-z0-9!#$%&'*+/=?^_`{|}~-";
-// A maximal run of characters that can appear in an address. A single
-// character class with "+" under the global flag scans each character once.
-const CANDIDATE_RUN = new RegExp(`[.@${ATEXT}]+`, "g");
+// A token: a maximal run of characters that are not separators. A single
+// negated class with "+" under the global flag scans each character once.
+// Anything not listed here, including any non-ASCII letter, stays inside the
+// token, so a token holding it fails validation instead of being split.
+const TOKEN = /[^\s,;:<>()[\]"]+/g;
 const ATEXT_RUN = new RegExp(`^[${ATEXT}]+$`);
 const LABEL_CHARS = /^[A-Za-z0-9-]+$/;
 const ALNUM = /^[A-Za-z0-9]$/;
@@ -59,34 +63,42 @@ export function isWholeEmail(value: string): boolean {
   return isDotAtom(value.slice(0, at)) && isDomain(value.slice(at + 1));
 }
 
-// Sentence punctuation that may follow an address inside one run. None of
+// Sentence punctuation that may follow an address inside one token. None of
 // these can end an address (a domain ends in a letter), so dropping them
 // from the right never changes which mailbox the address names.
 const TRAILING_PUNCTUATION = new Set([".", "!", "?", "'", "`"]);
 
+// Legal local-part characters that, in free text, more often glue an address
+// to something before it ("0400 000 000/john@...", "email=john@..."). A token
+// holding one is ambiguous between two mailboxes, so it gives no address.
+const AMBIGUOUS_IN_TEXT = /[/|=]/;
+
 /**
  * The first whole email address in `text`, or null when there is none.
  *
- * The result always starts where a typed run of address characters starts:
- * nothing is ever removed from the left, because every character there could
- * belong to the address. From the right only TRAILING_PUNCTUATION is
- * dropped. A run that is still not one whole address is skipped, never
- * shortened into a different one. A run that begins with a quote or backtick
- * is ambiguous ("'alice@..." is a legal address and also "alice@..." in
- * quotes), so it gives no address rather than a guess.
+ * The result always starts at the start of a token: nothing is removed from
+ * the left. From the right only TRAILING_PUNCTUATION is dropped. A token
+ * that is then not one whole address is skipped, never shortened into a
+ * different one. Ambiguous tokens give no address rather than a guess: one
+ * that begins with a quote or backtick ("'alice@..." is a legal address and
+ * also "alice@..." in quotes), or one whose local part holds / | or =.
  */
 export function extractEmailFromText(
   text: string | null | undefined,
 ): string | null {
   if (!text) return null;
-  for (const match of text.matchAll(CANDIDATE_RUN)) {
-    const run = match[0];
-    if (!run.includes("@")) continue;
-    if (run[0] === "'" || run[0] === "`") continue;
-    let end = run.length;
-    while (end > 0 && TRAILING_PUNCTUATION.has(run[end - 1])) end -= 1;
-    const candidate = run.slice(0, end);
-    if (isWholeEmail(candidate)) return candidate;
+  for (const match of text.matchAll(TOKEN)) {
+    const token = match[0];
+    if (!token.includes("@")) continue;
+    if (token[0] === "'" || token[0] === "`") continue;
+    let end = token.length;
+    while (end > 0 && TRAILING_PUNCTUATION.has(token[end - 1])) end -= 1;
+    const candidate = token.slice(0, end);
+    if (!isWholeEmail(candidate)) continue;
+    if (AMBIGUOUS_IN_TEXT.test(candidate.slice(0, candidate.indexOf("@")))) {
+      continue;
+    }
+    return candidate;
   }
   return null;
 }

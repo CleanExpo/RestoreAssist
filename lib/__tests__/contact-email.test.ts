@@ -22,7 +22,8 @@ describe("extractEmailFromText (RA-8960)", () => {
     ['"quoted@example.com"', "quoted@example.com"],
     ["write to alice@example.com!", "alice@example.com"],
     ["is it alice@example.com?", "alice@example.com"],
-    ["x!#$%&*/=?^`{|}~y@example.com", "x!#$%&*/=?^`{|}~y@example.com"],
+    ["x!#$%&*?^`{}~y@example.com", "x!#$%&*?^`{}~y@example.com"],
+    ["(o'brien@example.com)", "o'brien@example.com"],
   ])("keeps the whole address in %j", (text, expected) => {
     expect(extractEmailFromText(text)).toBe(expected);
   });
@@ -65,8 +66,26 @@ describe("extractEmailFromText (RA-8960)", () => {
     ["'alice@example.com"],
     ["`alice@example.com"],
     ["'quoted@example.com'"],
+    // A character outside the address alphabet keeps the token whole and
+    // invalid; it never restarts the address after it.
+    ["renée@example.com"],
+    ["tāne@example.co.nz"],
+    // / | and = are legal in a local part but in free text usually glue an
+    // address to what came before it: two possible mailboxes, so none.
+    ["0400000000/john@example.com"],
+    ["000|john@example.com"],
+    ["email=john@example.com"],
   ])("returns null for the malformed address %j, not part of it", (text) => {
     expect(extractEmailFromText(text)).toBeNull();
+  });
+
+  // Named limit: a hyphen or digit is common inside real local parts, so a
+  // token glued that way is returned whole, never split. It is not a stranger's
+  // shortened mailbox; the user sees and can correct it.
+  it("returns a hyphen-glued token whole rather than splitting it", () => {
+    expect(extractEmailFromText("0400-john@example.com")).toBe(
+      "0400-john@example.com",
+    );
   });
 
   it("skips a malformed address and takes a later whole one", () => {
@@ -76,20 +95,47 @@ describe("extractEmailFromText (RA-8960)", () => {
   });
 
   // The class behind every defect found so far: returning part of a longer
-  // typed token. Whatever the input, a returned address must start where the
-  // typed run of address characters starts, and may only be followed by a
-  // character that is not part of the run or by sentence punctuation that no
-  // address can end in.
+  // typed token. The oracle is independent of the helper: an edge is the
+  // start or end of the text or one of the listed separators. After the
+  // address only sentence punctuation that no address can end in may come
+  // before that edge.
   it("never returns part of a longer typed token (seeded fuzz)", () => {
-    const RUN_CHAR = /[A-Za-z0-9!#$%&'*+/=?^_`{|}~.@-]/;
+    const SEPARATORS = new Set([
+      " ",
+      "\t",
+      "\n",
+      ",",
+      ";",
+      ":",
+      "<",
+      ">",
+      "(",
+      ")",
+      "[",
+      "]",
+      '"',
+    ]);
     const TRAILING = new Set([".", "!", "?", "'", "`"]);
-    const alphabet = "ab9'`.+-!?@@ ,<>";
+    const alphabet = "ab9'`.+-!?@@ ,<>é/=|ā";
     let seed = 8960;
     const next = () => {
       seed = (seed * 1103515245 + 12345) % 2147483648;
       return seed / 2147483648;
     };
-    const pieces = ["a", "b.co", "x.com", "example.com.au", "@", "'", "`", "."];
+    const pieces = [
+      "a",
+      "b.co",
+      "x.com",
+      "example.com.au",
+      "@",
+      "'",
+      "`",
+      ".",
+      "é",
+      " ",
+      " name+tag@example.com",
+      " o'b@x.co",
+    ];
     let returned = 0;
     for (let i = 0; i < 20000; i += 1) {
       let text = "";
@@ -103,20 +149,21 @@ describe("extractEmailFromText (RA-8960)", () => {
       const email = extractEmailFromText(text);
       if (email === null) continue;
       returned += 1;
-      const at = text.indexOf(email);
-      expect(at, text).toBeGreaterThanOrEqual(0);
-      const before = at === 0 ? "" : text[at - 1];
-      expect(
-        RUN_CHAR.test(before),
-        `left edge in ${JSON.stringify(text)}`,
-      ).toBe(false);
-      let k = at + email.length;
-      while (k < text.length && TRAILING.has(text[k])) k += 1;
-      const after = k < text.length ? text[k] : "";
-      expect(
-        RUN_CHAR.test(after),
-        `right edge in ${JSON.stringify(text)}`,
-      ).toBe(false);
+      // The address may occur more than once (an invalid glued copy, then a
+      // clean one); at least one occurrence must sit between clean edges.
+      let clean = false;
+      for (
+        let at = text.indexOf(email);
+        at >= 0;
+        at = text.indexOf(email, at + 1)
+      ) {
+        const leftOk = at === 0 || SEPARATORS.has(text[at - 1]);
+        let k = at + email.length;
+        while (k < text.length && TRAILING.has(text[k])) k += 1;
+        const rightOk = k === text.length || SEPARATORS.has(text[k]);
+        if (leftOk && rightOk) clean = true;
+      }
+      expect(clean, `edges in ${JSON.stringify(text)}`).toBe(true);
     }
     // The fuzz must actually exercise returned addresses.
     expect(returned).toBeGreaterThan(500);
