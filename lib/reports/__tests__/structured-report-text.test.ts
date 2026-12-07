@@ -453,6 +453,30 @@ describe("rule 4: no URL is printed", () => {
   });
 });
 
+describe("rule 4: no URL inside free text either", () => {
+  it("a link written inside the notes, a caption or a field is left out, the words around it kept", () => {
+    const report = build();
+    report.technicianNotes = "Mould behind the vanity. See https://example.com/private/a1 for the lab file.";
+    report.photos = [
+      { url: PHOTO_URL, caption: "Kitchen wall www.example.com/p/9 close up", location: null, category: null },
+    ];
+    report.property.accessNotes = "Key at http://example.com/k?x=1.";
+    const out = structuredReportToText(report) as string;
+    expect(out).not.toMatch(/https?:|www\./i);
+    expect(out).not.toContain("example.com");
+    expect(out).toContain("Mould behind the vanity. See (link left out) for the lab file.");
+    expect(out).toContain("- Kitchen wall (link left out) close up");
+    expect(out).toContain("Access Notes: Key at (link left out)");
+  });
+
+  it("control: ordinary words that look a little like an address are kept", () => {
+    const report = build();
+    report.technicianNotes = "Moisture data: 5 readings. Ratio 3:1 at 10:30 am.";
+    const out = structuredReportToText(report) as string;
+    expect(out).toContain("Moisture data: 5 readings. Ratio 3:1 at 10:30 am.");
+  });
+});
+
 describe("rule 5: the hazard era flags use the screen's wording", () => {
   const withFlags = (asbestosRisk: string | null, leadRisk: string | null) => {
     const report = build();

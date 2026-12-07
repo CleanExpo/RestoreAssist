@@ -45,20 +45,28 @@ const MARK_COLOUR = rgb(0.9, 0.9, 0.9);
 const INK = rgb(0, 0, 0);
 
 /**
- * True when stored report content is a JSON object (the Basic and Enhanced
- * formats), which must never be printed as text.
+ * True when stored report content is JSON (the Basic and Enhanced formats, or
+ * any other stored data), which must never be printed as text. The one owner
+ * of this test: the PDF renderer and the text routes all call it.
+ *
+ * Caught: a JSON object or array, and JSON cut short (it opens the way JSON
+ * does but does not parse). Left as text: words that only open with a
+ * bracket or brace, such as "[Draft] Wet hallway" or "{draft} ...".
  */
 export function isStructuredReportDocument(
   content: string | null | undefined,
 ): boolean {
   const text = (content ?? "").trim();
-  if (!text.startsWith("{")) return false;
+  if (!text.startsWith("{") && !text.startsWith("[")) return false;
   try {
     const parsed: unknown = JSON.parse(text);
-    return typeof parsed === "object" && parsed !== null;
+    if (typeof parsed === "object" && parsed !== null) return true;
   } catch {
-    return false;
+    // Not valid JSON: decide by how it opens.
   }
+  return text.startsWith("{")
+    ? /^\{\s*("|\}|$)/.test(text)
+    : /^\[\s*("|\{|\[|\]|-?\d|$)/.test(text);
 }
 
 /**

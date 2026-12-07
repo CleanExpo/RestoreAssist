@@ -64,9 +64,18 @@ const listOf = (value: unknown): unknown[] =>
 
 const recList = (value: unknown): Rec[] => listOf(value).filter(isRec);
 
+/** What a link written inside free text is printed as. */
+const LINK_LEFT_OUT = "(link left out)";
+
+/** A web, data or blob address anywhere in a piece of text. */
+const EMBEDDED_LINK =
+  /(?:\bhttps?:\/\/|\bwww\.|\bdata:[a-z]+\/[a-z0-9.+-]+[;,]|\bblob:)[^\s<>"]*?(?=[.,;:!?)\]]*(?:\s|$))/gi;
+
 /**
  * A printable value, or null. Left out: empty text, the words "null" and
- * "undefined", a non-finite number, and any value that is itself a URL.
+ * "undefined", a non-finite number, and any value that is itself a URL. A
+ * link inside free text is replaced and the words around it kept. Every
+ * printed string goes through here, so no URL reaches a customer document.
  */
 function str(value: unknown): string | null {
   if (typeof value === "number") {
@@ -75,8 +84,10 @@ function str(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const text = value.trim();
   if (!text || /^(null|undefined)$/i.test(text)) return null;
-  if (/^(https?:|data:|blob:)/i.test(text)) return null;
-  return text;
+  if (/^(https?:|www\.|data:|blob:)\S*$/i.test(text)) return null;
+  const cleaned = text.replace(EMBEDDED_LINK, LINK_LEFT_OUT).trim();
+  if (!cleaned || cleaned === LINK_LEFT_OUT) return null;
+  return cleaned;
 }
 
 const num = (value: unknown): number | null =>

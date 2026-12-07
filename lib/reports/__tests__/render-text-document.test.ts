@@ -207,4 +207,16 @@ describe("isStructuredReportDocument", () => {
     expect(isStructuredReportDocument("")).toBe(false);
     expect(isStructuredReportDocument(null)).toBe(false);
   });
+
+  it("a JSON array and JSON cut short are stored data too, never printable text", () => {
+    expect(isStructuredReportDocument('[{"type":"restoration_inspection_report"}]')).toBe(true);
+    expect(isStructuredReportDocument('  [ "a", "b" ]')).toBe(true);
+    expect(isStructuredReportDocument("[]")).toBe(true);
+    expect(isStructuredReportDocument('{"type":"restoration_inspection_report","header":{')).toBe(true);
+    expect(isStructuredReportDocument('[{"type":"restoration_')).toBe(true);
+    expect(isStructuredReportDocument("{ }")).toBe(true);
+    // Control: text that only opens with a bracket or brace stays text.
+    expect(isStructuredReportDocument("[Draft] Moisture found in the hallway.")).toBe(false);
+    expect(isStructuredReportDocument("{draft} Moisture found in the hallway.")).toBe(false);
+  });
 });

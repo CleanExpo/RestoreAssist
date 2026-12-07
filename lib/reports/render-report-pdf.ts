@@ -1,3 +1,4 @@
+import { isStructuredReportDocument } from "@/lib/reports/render-text-document";
 import { prisma } from "@/lib/prisma";
 import { generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
 import {
@@ -260,7 +261,7 @@ export async function renderReportPdf(
         // Structured Basic/Enhanced reports store JSON in detailedReport —
         // Section 7 renders a text narrative, so raw JSON must not leak into
         // the client PDF (RA-7003).
-        detailedReport: report.detailedReport?.trimStart().startsWith("{")
+        detailedReport: isStructuredReportDocument(report.detailedReport)
           ? null
           : report.detailedReport,
         moistureReadings: (() => {

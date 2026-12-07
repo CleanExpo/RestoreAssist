@@ -424,6 +424,19 @@ describe("RA-8775 / RA-8796 a structured report is printed, never as JSON", () =
     expect(response.headers.get("X-Package-Not-Included")).toBe("1");
   });
 
+  it("a stored JSON array or JSON cut short is never printed raw", async () => {
+    for (const stored of [
+      JSON.stringify([{ type: "restoration_inspection_report", rows: [1] }]),
+      '{"type":"restoration_inspection_report","header":{"reportNumber":"RPT-1"',
+    ]) {
+      h.report.detailedReport = stored;
+      expect((await call(inspectionGET)).status).toBe(422);
+      const response = await call(packageGET);
+      expect(response.headers.get("X-Package-Not-Included")).toBe("1");
+      expect(await pdfText(response)).not.toContain("restoration_inspection_report");
+    }
+  });
+
   it("control: a text report that merely starts with a brace still prints", async () => {
     h.report.detailedReport = "{draft} Moisture found in the hallway.";
     expect(await pdfText(await call(inspectionGET))).toContain("{draft} Moisture found in the hallway.");

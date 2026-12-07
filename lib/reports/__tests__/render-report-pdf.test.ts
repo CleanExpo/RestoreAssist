@@ -69,6 +69,24 @@ describe("renderReportPdf (RA-8773)", () => {
     expect(reportFindUnique.mock.calls[0][0].where).toEqual({ id: "r1" });
   });
 
+  it("stored JSON in the narrative (object, array or cut short) never reaches the PDF builder", async () => {
+    for (const stored of [
+      JSON.stringify({ type: "restoration_inspection_report" }),
+      JSON.stringify([{ type: "restoration_inspection_report" }]),
+      '{"type":"restoration_inspection_report","header":{',
+    ]) {
+      generateIICRCReportPDF.mockClear();
+      reportFindUnique.mockResolvedValue({ ...REPORT, detailedReport: stored });
+      await renderReportPdf("r1");
+      expect(generateIICRCReportPDF.mock.calls[0][0].detailedReport).toBeNull();
+    }
+    // Control: a written narrative is passed through.
+    generateIICRCReportPDF.mockClear();
+    reportFindUnique.mockResolvedValue({ ...REPORT, detailedReport: "[Draft] Wet hallway." });
+    await renderReportPdf("r1");
+    expect(generateIICRCReportPDF.mock.calls[0][0].detailedReport).toBe("[Draft] Wet hallway.");
+  });
+
   it("a report with no number", async () => {
     reportFindUnique.mockResolvedValue({ ...REPORT, reportNumber: null });
     expect(await renderReportPdf("r1")).toMatchObject({ ok: true, reportNumber: null });
