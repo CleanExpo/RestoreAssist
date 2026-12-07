@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error -- plain .mjs helper, no type declarations by design
-import { assertReferenceDataHealthPayload } from "../assert-reference-data-health.mjs";
+import { assertReferenceDataHealthPayload, judgeReferenceDataProbe } from "../assert-reference-data-health.mjs";
 
 const healthy = {
   status: "ok",
@@ -47,5 +47,49 @@ describe("assertReferenceDataHealthPayload (RA-8959)", () => {
     ["a null body", null, 200],
   ])("fails on %s", (_label, payload, status) => {
     expect(() => assertReferenceDataHealthPayload(payload, status)).toThrow();
+  });
+});
+
+describe("judgeReferenceDataProbe (RA-8959 round 1)", () => {
+  it("reports a 404 on a build not proven current as not deployed, not a failure", () => {
+    for (const freshness of ["stale", "unreported", null]) {
+      expect(
+        judgeReferenceDataProbe({ httpStatus: 404, payload: null, freshness }),
+      ).toMatchObject({ outcome: "not-deployed" });
+    }
+  });
+
+  it("fails a 404 when production is proven to be this revision", () => {
+    expect(() =>
+      judgeReferenceDataProbe({ httpStatus: 404, payload: null, freshness: "fresh" }),
+    ).toThrow();
+  });
+
+  it("fails zero active templates whatever the freshness", () => {
+    for (const freshness of ["fresh", "stale", "unreported", null]) {
+      expect(() =>
+        judgeReferenceDataProbe({
+          httpStatus: 503,
+          payload: { status: "missing", counts: { activeAuthorityFormTemplates: 0 } },
+          freshness,
+        }),
+      ).toThrow(/zero active authority form templates/);
+    }
+  });
+
+  it("fails a failed read (503 unknown) on a stale build", () => {
+    expect(() =>
+      judgeReferenceDataProbe({
+        httpStatus: 503,
+        payload: { status: "unknown", error: "x" },
+        freshness: "stale",
+      }),
+    ).toThrow();
+  });
+
+  it("passes a healthy answer", () => {
+    expect(
+      judgeReferenceDataProbe({ httpStatus: 200, payload: healthy, freshness: "stale" }),
+    ).toMatchObject({ outcome: "pass" });
   });
 });

@@ -65,7 +65,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertMigrationHealthPayload } from "./ci/assert-migration-health.mjs";
-import { assertReferenceDataHealthPayload } from "./ci/assert-reference-data-health.mjs";
+import { judgeReferenceDataProbe } from "./ci/assert-reference-data-health.mjs";
 import {
   classifyDeploymentFreshness,
   FRESH,
@@ -100,6 +100,9 @@ let degradedPreflight = null;
  * independent review, at P0 the second time.
  */
 let unverifiableBuild = null;
+// RA-8959: the freshness verdict, when it was checked. The reference-data
+// probe reads it to tell a build that predates its route from a broken one.
+let freshnessVerdict = null;
 
 /**
  * State the verdict where the run page shows it without opening logs. Silent
@@ -176,6 +179,7 @@ if (!isLocal && expectedSha) {
   }
 
   const { verdict, reason } = classifyDeploymentFreshness(probe);
+  freshnessVerdict = verdict;
 
   if (verdict === STALE) {
     console.error(`Production is STALE, not broken: ${reason}`);
@@ -342,10 +346,21 @@ if (isProduction) {
     ) {
       referencePayload = await referenceResponse.json();
     }
-    assertReferenceDataHealthPayload(referencePayload, referenceResponse.status);
-    console.log(
-      `Reference-data preflight passed: ${referencePayload.counts.activeAuthorityFormTemplates} active authority form templates`,
-    );
+    const judged = judgeReferenceDataProbe({
+      httpStatus: referenceResponse.status,
+      payload: referencePayload,
+      freshness: freshnessVerdict,
+    });
+    if (judged.outcome === "not-deployed") {
+      console.warn(`Reference-data preflight not run: ${judged.message}`);
+      reportToStepSummary(
+        "Reference-data check is not deployed yet",
+        `${judged.message}. Not an outage: production is not yet serving the ` +
+          `revision that added this check.`,
+      );
+    } else {
+      console.log(`Reference-data preflight passed: ${judged.message}`);
+    }
   } catch (error) {
     console.error(`Reference-data preflight failed: ${error}`);
     if (!flowsDespiteDegraded) {
