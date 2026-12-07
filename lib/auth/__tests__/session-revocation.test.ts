@@ -155,16 +155,85 @@ describe("liveSessionToken", () => {
 
 // The class, not the instances: a route or helper that decodes the session
 // cookie itself must go through liveSessionToken(), or it skips the revoke
-// check. This is an allow-list read from the TypeScript syntax tree, not a text
-// search: outside the owner and proxy.ts (edge page gates, no identity), a file
-// may take only `encode` (cookie writers) and the `JWT` type from
-// next-auth/jwt. Any other name under any alias, a namespace or default import,
-// a re-export, require() or a dynamic import() of the module is refused.
+// check. The scan reads the TypeScript syntax tree and works by allow-list in
+// two parts, so it never has to guess what a module name resolves to:
+//
+// 1. Every module load in app/, lib/ and components/ must name its module as a
+//    fixed string. A computed import() or require(), eval, new Function, a
+//    `.require(...)` call with a computed name, or createRequire outside the
+//    files listed below is refused outright, whatever it would load.
+// 2. With every module name fixed, a file outside the owner may take only
+//    `encode` (cookie writers) and the `JWT` type from next-auth/jwt. Any other
+//    name under any alias, a namespace or default import, a re-export or a
+//    side-effect import of the module is refused.
+//
+// proxy.ts (repo root, edge page gates, grants no identity) is not scanned.
+// Named limit: this is a guard on ordinary source. Reaching a loader through a
+// value the syntax tree cannot name (for example a property chain on
+// globalThis) is outside what any syntax scan can see; the runtime owner and
+// review cover that, not this test.
 const JWT_MODULE = /^next-auth\/jwt(\/|$)/;
 const ALLOWED_JWT_NAMES = new Set(["encode", "JWT"]);
+// createRequire loads pdf parsing in these two files; each call there names
+// its module as a fixed string (checked by the computed-require rule).
+const CREATE_REQUIRE_ALLOWED = new Set([
+  path.join("app", "api", "reports", "parse-pdf", "route.ts"),
+  path.join("lib", "file-extraction.ts"),
+]);
+
+// Both repository scans read every file; each file is parsed once.
+const parsedFiles = new Map<string, ts.SourceFile>();
+function parse(fileName: string, text: string): ts.SourceFile {
+  const key = `${fileName}\u0000${text}`;
+  let source = parsedFiles.get(key);
+  if (!source) {
+    source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
+    parsedFiles.set(key, source);
+  }
+  return source;
+}
+const REPO_SCAN_TIMEOUT_MS = 180_000;
+
+/** Module loads whose target the syntax tree cannot read as a fixed string. */
+function unreadableModuleLoads(fileName: string, text: string): string[] {
+  const source = parse(fileName, text);
+  const found: string[] = [];
+  const fixed = (node: ts.Node | undefined) => !!node && ts.isStringLiteralLike(node);
+
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const [first] = node.arguments;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword && !fixed(first)) {
+        found.push("import() with a computed name");
+      } else if (ts.isIdentifier(callee) && callee.text === "eval") {
+        found.push("eval");
+      } else if (ts.isIdentifier(callee) && callee.text === "require" && !fixed(first)) {
+        found.push("require() with a computed name");
+      } else if (
+        ts.isPropertyAccessExpression(callee) &&
+        callee.name.text === "require" &&
+        !fixed(first)
+      ) {
+        found.push(".require() with a computed name");
+      } else if (ts.isIdentifier(callee) && callee.text === "createRequire") {
+        found.push("createRequire");
+      }
+    } else if (
+      ts.isNewExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "Function"
+    ) {
+      found.push("new Function");
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
 
 function jwtModuleViolations(fileName: string, text: string): string[] {
-  const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
+  const source = parse(fileName, text);
   const found: string[] = [];
   const isJwtModule = (node: ts.Node | undefined) =>
     !!node && ts.isStringLiteralLike(node) && JWT_MODULE.test(node.text);
@@ -245,6 +314,45 @@ describe("one reader of the session cookie in app/ and lib/", () => {
     expect(jwtModuleViolations("planted.ts", planted)).not.toEqual([]);
   });
 
+  // A module name the scan cannot read is refused whatever it would load, so
+  // these are caught without knowing they reach next-auth/jwt.
+  it.each([
+    ["a constant module name", 'const moduleName = "next-auth/jwt"; const { getToken } = await import(moduleName);'],
+    ["a joined module name", 'const m = await import(["next-auth", "jwt"].join("/"));'],
+    ["a template with a substitution", "const p = 'jwt'; const m = await import(`next-auth/${p}`);"],
+    ["require() with a variable", "const n = 'next-auth/jwt'; const m = require(n);"],
+    ["module.require with a variable", "const n = 'next-auth/jwt'; const m = module.require(n);"],
+    ["createRequire", 'import { createRequire } from "node:module"; const r = createRequire(import.meta.url);'],
+    ["eval", "const m = eval(\"require('next-auth/jwt')\");"],
+    ["new Function", "const load = new Function('n', 'return import(n)');"],
+  ])("the scan refuses %s", (_label, planted) => {
+    expect(unreadableModuleLoads("planted.ts", planted)).not.toEqual([]);
+  });
+
+  it.each([
+    ['const m = await import("./local-module");'],
+    ["const m = await import(`./fixed-template`);"],
+    ['const m = require("fs");'],
+  ])("control: the scan allows a fixed module name: %s", (allowed) => {
+    expect(unreadableModuleLoads("allowed.ts", allowed)).toEqual([]);
+  });
+
+  it("every module load in app/, lib/ and components/ names a fixed module", () => {
+    const unreadable: string[] = [];
+    for (const file of [
+      ...sourceFiles(path.join(repoRoot, "app")),
+      ...sourceFiles(path.join(repoRoot, "lib")),
+      ...sourceFiles(path.join(repoRoot, "components")),
+    ]) {
+      const rel = path.relative(repoRoot, file);
+      const found = unreadableModuleLoads(file, readFileSync(file, "utf8")).filter(
+        (kind) => !(kind === "createRequire" && CREATE_REQUIRE_ALLOWED.has(rel)),
+      );
+      if (found.length) unreadable.push(`${rel}: ${found.join(", ")}`);
+    }
+    expect(unreadable).toEqual([]);
+  }, REPO_SCAN_TIMEOUT_MS);
+
   it.each([
     ['import { encode } from "next-auth/jwt";'],
     ['import { encode as encodeJwt } from "next-auth/jwt";'],
@@ -263,13 +371,13 @@ describe("one reader of the session cookie in app/ and lib/", () => {
     ]) {
       const rel = path.relative(repoRoot, file);
       if (ALLOWED_READERS.has(rel)) continue;
-      const text = readFileSync(file, "utf8");
-      if (!text.includes("next-auth/jwt")) continue;
-      const found = jwtModuleViolations(file, text);
+      // Every file is parsed: a fixed name can be spelt with escapes that a
+      // text prefilter would miss.
+      const found = jwtModuleViolations(file, readFileSync(file, "utf8"));
       if (found.length) readers.push(`${rel}: ${found.join(", ")}`);
     }
     expect(readers).toEqual([]);
-  });
+  }, REPO_SCAN_TIMEOUT_MS);
 });
 
 describe("GET /api/claims/google-drive-token", () => {
