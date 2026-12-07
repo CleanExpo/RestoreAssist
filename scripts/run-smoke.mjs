@@ -65,6 +65,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertMigrationHealthPayload } from "./ci/assert-migration-health.mjs";
+import { judgeReferenceDataProbe } from "./ci/assert-reference-data-health.mjs";
 import {
   classifyDeploymentFreshness,
   FRESH,
@@ -99,6 +100,9 @@ let degradedPreflight = null;
  * independent review, at P0 the second time.
  */
 let unverifiableBuild = null;
+// RA-8959: the freshness verdict, when it was checked. The reference-data
+// probe reads it to tell a build that predates its route from a broken one.
+let freshnessVerdict = null;
 
 /**
  * State the verdict where the run page shows it without opening logs. Silent
@@ -175,6 +179,7 @@ if (!isLocal && expectedSha) {
   }
 
   const { verdict, reason } = classifyDeploymentFreshness(probe);
+  freshnessVerdict = verdict;
 
   if (verdict === STALE) {
     console.error(`Production is STALE, not broken: ${reason}`);
@@ -314,6 +319,59 @@ if (isProduction) {
   if (!degradedPreflight) {
     console.log(
       `Migration-health preflight passed: ${payload.databaseFingerprint}`,
+    );
+  }
+
+  // RA-8959 -- production once had zero active authority form templates, so
+  // no business could create an authority form, and every check above stayed
+  // green: the database answered and the migration ledger was clean. An empty
+  // reference table fails here instead. Same deferred-exit rule as the
+  // migration probe: with --flows-despite-degraded the flows still run to say
+  // whether users are affected, and the run still ends non-zero.
+  try {
+    const referenceDataUrl = new URL("/api/health/reference-data", parsedBase);
+    const referenceResponse = await fetch(referenceDataUrl, {
+      headers: { accept: "application/json" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (referenceResponse.url !== referenceDataUrl.toString()) {
+      throw new Error(
+        `URL mismatch: expected ${referenceDataUrl}, observed ${referenceResponse.url}`,
+      );
+    }
+    let referencePayload = null;
+    if (
+      referenceResponse.headers.get("content-type")?.includes("application/json")
+    ) {
+      referencePayload = await referenceResponse.json();
+    }
+    const judged = judgeReferenceDataProbe({
+      httpStatus: referenceResponse.status,
+      payload: referencePayload,
+      freshness: freshnessVerdict,
+    });
+    if (judged.outcome === "not-deployed") {
+      console.warn(`Reference-data preflight not run: ${judged.message}`);
+      reportToStepSummary(
+        "Reference-data check is not deployed yet",
+        `${judged.message}. Not an outage: production is not yet serving the ` +
+          `revision that added this check.`,
+      );
+    } else {
+      console.log(`Reference-data preflight passed: ${judged.message}`);
+    }
+  } catch (error) {
+    console.error(`Reference-data preflight failed: ${error}`);
+    if (!flowsDespiteDegraded) {
+      process.exit(1);
+    }
+    degradedPreflight = degradedPreflight
+      ? `${degradedPreflight}; ${error}`
+      : String(error);
+    reportToStepSummary(
+      "Reference data is missing -- running the flows anyway",
+      `${error}\n\nThe user flows below ran despite this. **This run fails regardless of their result.**`,
     );
   }
 }

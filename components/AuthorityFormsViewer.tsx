@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import toast from "react-hot-toast";
 import { cn } from "@/lib/utils";
+import { BRAND } from "@/lib/brand";
 
 interface AuthorityFormsViewerProps {
   reportId: string;
@@ -54,6 +55,7 @@ export default function AuthorityFormsViewer({
   const [templates, setTemplates] = useState<
     Array<{ id: string; name: string; code: string; description?: string }>
   >([]);
+  const [templatesLoadFailed, setTemplatesLoadFailed] = useState(false);
   const [forms, setForms] = useState<FormInstance[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -64,6 +66,7 @@ export default function AuthorityFormsViewer({
   const [authorityDescription, setAuthorityDescription] = useState("");
 
   const fetchData = useCallback(async () => {
+    let templatesLoaded = false;
     try {
       setLoading(true);
 
@@ -76,7 +79,11 @@ export default function AuthorityFormsViewer({
           templatesData.templates?.length || 0,
         );
         setTemplates(templatesData.templates || []);
+        setTemplatesLoadFailed(false);
+        templatesLoaded = true;
       } else {
+        // A failed load is not "there are no templates": say so separately.
+        setTemplatesLoadFailed(true);
         const errorData = await templatesRes.json().catch(() => ({}));
         console.error(
           "[AuthorityFormsViewer] Failed to fetch templates:",
@@ -108,6 +115,7 @@ export default function AuthorityFormsViewer({
       }
     } catch (error) {
       console.error("Error fetching authority forms:", error);
+      if (!templatesLoaded) setTemplatesLoadFailed(true);
       toast.error("Failed to load authority forms");
     } finally {
       setLoading(false);
@@ -565,15 +573,18 @@ export default function AuthorityFormsViewer({
                 >
                   Select a form template to create:
                 </p>
-                {templates.length === 0 ? (
-                  <div className="text-center py-8">
+                {templatesLoadFailed ? (
+                  <div
+                    className="text-center py-8"
+                    data-testid="authority-templates-load-failed"
+                  >
                     <p
                       className={cn(
                         "mb-4",
                         "text-neutral-600 dark:text-slate-400",
                       )}
                     >
-                      No templates available
+                      We couldn&apos;t load the authority form templates.
                     </p>
                     <p
                       className={cn(
@@ -581,7 +592,45 @@ export default function AuthorityFormsViewer({
                         "text-neutral-500 dark:text-slate-500",
                       )}
                     >
-                      Please run the seed script to populate templates
+                      Check your connection and refresh the page. If it keeps
+                      happening, email{" "}
+                      <a
+                        href={`mailto:${BRAND.company.supportEmail}`}
+                        className="underline"
+                      >
+                        {BRAND.company.supportEmail}
+                      </a>
+                      .
+                    </p>
+                  </div>
+                ) : templates.length === 0 ? (
+                  <div
+                    className="text-center py-8"
+                    data-testid="authority-templates-empty"
+                  >
+                    <p
+                      className={cn(
+                        "mb-4",
+                        "text-neutral-600 dark:text-slate-400",
+                      )}
+                    >
+                      No authority form templates are available right now.
+                    </p>
+                    <p
+                      className={cn(
+                        "text-xs",
+                        "text-neutral-500 dark:text-slate-500",
+                      )}
+                    >
+                      This is a problem on our side, not something you need to
+                      fix. Email{" "}
+                      <a
+                        href={`mailto:${BRAND.company.supportEmail}`}
+                        className="underline"
+                      >
+                        {BRAND.company.supportEmail}
+                      </a>{" "}
+                      and we will restore them.
                     </p>
                   </div>
                 ) : (
