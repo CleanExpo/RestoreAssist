@@ -45,6 +45,9 @@ vi.mock("@/lib/idempotency", () => ({
   withIdempotency: (...args: unknown[]) => withIdempotency(...args),
 }));
 vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
+// RA-7650: the GST rate comes from the report owner's organisation.
+const resolveUserGstTreatment = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/gst/resolve-user-gst", () => ({ resolveUserGstTreatment }));
 // RA-8809: what freezes a job's pricing is read by one shared function whose
 // queries are proven against a real database (technician-job-pricing-refusals).
 const readPricingFreeze = vi.hoisted(() => vi.fn());
@@ -95,6 +98,8 @@ beforeEach(() => {
   estimateUpdate.mockReset();
   estimateLineItemFindMany.mockReset();
   prismaTransaction.mockReset();
+  resolveUserGstTreatment.mockReset();
+  resolveUserGstTreatment.mockResolvedValue({ ratePercent: 10 });
   readPricingFreeze.mockReset();
   readPricingFreeze.mockResolvedValue({
     scopeApproved: false,
@@ -281,5 +286,106 @@ describe("POST /api/estimates", () => {
     expect(res.status).toBe(409);
     expect(estimateUpdate).not.toHaveBeenCalled();
     expect(estimateCreate).not.toHaveBeenCalled();
+  });
+});
+
+// RA-7650 — the server works out the totals from the lines. The figures in the
+// request are what the browser happened to show and are ignored.
+describe("POST /api/estimates totals", () => {
+  const lineItems = [
+    { category: "Labour", description: "Call out", qty: 1, rate: 100 },
+    { category: "Materials", description: "Plasterboard", qty: 1, rate: 50 },
+    { category: "Uncategorised", description: "Sundry", qty: 1, rate: 25 },
+    {
+      code: "EQ-1",
+      category: "Mitigation/Drying",
+      description: "Air Mover - 2 units x 3 days",
+      qty: 6,
+      rate: 0,
+      subtotal: 0,
+      equipmentData: { type: "Air Mover", quantity: 2, duration: 3 },
+    },
+  ];
+  const body = {
+    reportId: "report-own",
+    lineItems,
+    rateTables: { equipment: { airMover: { day: 40, week: 160, month: 500 } } },
+    commercialParams: { gstPercent: 10 },
+    labourSubtotal: 1,
+    subtotalExGST: 1,
+    gst: 0.1,
+    totalIncGST: 1.1,
+  };
+  const saved = (data: Record<string, unknown>) => ({
+    id: "estimate-new",
+    version: 1,
+    ...data,
+    lineItems: [],
+  });
+
+  beforeEach(() => {
+    estimateCreate.mockImplementation(async ({ data }) => saved(data));
+    estimateUpdate.mockImplementation(async ({ data }) => saved(data));
+  });
+
+  it("saves a total that includes all four lines", async () => {
+    estimateFindFirst.mockResolvedValueOnce(null);
+
+    const res = await POST(makeRequest(body));
+
+    expect(res.status).toBe(200);
+    const { data } = estimateCreate.mock.calls[0][0];
+    expect(data).toMatchObject({
+      labourSubtotal: 100,
+      equipmentSubtotal: 240,
+      chemicalsSubtotal: 75,
+      subtotalExGST: 415,
+      gst: 41.5,
+      totalIncGST: 456.5,
+    });
+    expect(
+      data.lineItems.create.map((li: { subtotal: number }) => li.subtotal),
+    ).toEqual([100, 50, 25, 240]);
+  });
+
+  it("takes the GST rate from the report owner's organisation, not the request", async () => {
+    resolveUserGstTreatment.mockResolvedValue({ ratePercent: 15 });
+    estimateFindFirst.mockResolvedValueOnce(null);
+
+    await POST(makeRequest(body));
+
+    expect(resolveUserGstTreatment).toHaveBeenCalledWith("user-1");
+    const { data } = estimateCreate.mock.calls[0][0];
+    expect(data.gst).toBe(62.25);
+    expect(data.totalIncGST).toBe(477.25);
+    expect(JSON.parse(data.commercialParams).gstPercent).toBe(15);
+  });
+
+  it("keeps an equipment line's amount when a reloaded estimate is saved again", async () => {
+    estimateFindFirst.mockResolvedValueOnce({
+      id: "estimate-1",
+      status: "DRAFT",
+      version: 1,
+      rateTables: null,
+      commercialParams: JSON.stringify({ overheadsPercent: 10 }),
+    });
+    estimateLineItemFindMany.mockResolvedValueOnce([]);
+
+    // As the database returns it: no equipmentData, and a body with no
+    // commercial parameters keeps the stored ones.
+    await POST(
+      makeRequest({
+        reportId: "report-own",
+        lineItems: [
+          { ...lineItems[3], equipmentData: undefined, subtotal: 240 },
+        ],
+      }),
+    );
+
+    const { data } = estimateUpdate.mock.calls[0][0];
+    expect(data.equipmentSubtotal).toBe(240);
+    expect(data.overheads).toBe(24);
+    expect(data.totalIncGST).toBe(290.4);
+    expect(JSON.parse(data.commercialParams).overheadsPercent).toBe(10);
   });
 });

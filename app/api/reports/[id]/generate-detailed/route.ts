@@ -1406,7 +1406,7 @@ function _generateComprehensiveAssessment(
     if (estimate.equipmentSubtotal)
       totals.push(`Equipment: $${estimate.equipmentSubtotal.toFixed(2)}`);
     if (estimate.chemicalsSubtotal)
-      totals.push(`Chemicals: $${estimate.chemicalsSubtotal.toFixed(2)}`);
+      totals.push(`Chemicals & materials: $${estimate.chemicalsSubtotal.toFixed(2)}`);
     if (estimate.subcontractorSubtotal)
       totals.push(
         `Subcontractors: $${estimate.subcontractorSubtotal.toFixed(2)}`,

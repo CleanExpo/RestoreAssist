@@ -15,8 +15,19 @@ import {
 import { recordMutationAudit } from "@/lib/audit-log";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
+import { computeEstimateTotals } from "@/lib/estimate/totals";
+import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
 
 const MAX_ESTIMATE_LINE_ITEMS = 500;
+
+function parseStored(json: string | null | undefined) {
+  if (!json) return null;
+  try {
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -134,26 +145,13 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      // RA-7650: the tax rate belongs to the business, not to the request.
+      const { ratePercent: gstRatePercent } =
+        await resolveUserGstTreatment(reportOwnerId);
+
       const estimateFields = {
         reportId,
         scopeId: scopeId || null,
-        rateTables: rateTables ? JSON.stringify(rateTables) : null,
-        commercialParams: commercialParams
-          ? JSON.stringify(commercialParams)
-          : null,
-        labourSubtotal: body.labourSubtotal || 0,
-        equipmentSubtotal: body.equipmentSubtotal || 0,
-        chemicalsSubtotal: body.chemicalsSubtotal || 0,
-        subcontractorSubtotal: body.subcontractorSubtotal || 0,
-        travelSubtotal: body.travelSubtotal || 0,
-        wasteSubtotal: body.wasteSubtotal || 0,
-        overheads: body.overheads || 0,
-        profit: body.profit || 0,
-        contingency: body.contingency || 0,
-        escalation: body.escalation || 0,
-        subtotalExGST: body.subtotalExGST || 0,
-        gst: body.gst || 0,
-        totalIncGST: body.totalIncGST || 0,
         assumptions: assumptions ? sanitizeString(assumptions, 5000) : null,
         inclusions: inclusions ? sanitizeString(inclusions, 5000) : null,
         exclusions: exclusions ? sanitizeString(exclusions, 5000) : null,
@@ -207,7 +205,13 @@ export async function POST(request: NextRequest) {
               OR: [{ reportId }, ...(scopeId ? [{ scopeId }] : [])],
             },
             orderBy: { createdAt: "desc" },
-            select: { id: true, status: true, version: true },
+            select: {
+              id: true,
+              status: true,
+              version: true,
+              rateTables: true,
+              commercialParams: true,
+            },
           });
 
           if ((await readPricingFreeze(tx, reportId)).estimateFrozen) {
@@ -233,8 +237,26 @@ export async function POST(request: NextRequest) {
             } as const;
           }
 
+          // RA-7650: totals are worked out here from the lines; the totals in
+          // the request are ignored. A body without rate tables or markups
+          // keeps the stored ones.
+          const rates = rateTables ?? parseStored(existingEstimate?.rateTables);
+          const params =
+            commercialParams ?? parseStored(existingEstimate?.commercialParams);
+          const { lineItems: pricedLineItems, totals } = computeEstimateTotals(
+            incomingLineItems,
+            rates,
+            params,
+            gstRatePercent,
+          );
+
           const estimateData = {
             ...estimateFields,
+            ...totals,
+            rateTables: rates ? JSON.stringify(rates) : null,
+            commercialParams: params
+              ? JSON.stringify({ ...params, gstPercent: gstRatePercent })
+              : null,
             status: currentStatus,
             version: existingEstimate
               ? existingEstimate.version + 1
@@ -248,7 +270,7 @@ export async function POST(request: NextRequest) {
             unit: item.unit,
             rate: item.rate,
             formula: item.formula || null,
-            subtotal: item.subtotal || item.qty * item.rate,
+            subtotal: item.subtotal,
             isScopeLinked: item.isScopeLinked || false,
             isEstimatorAdded: item.isEstimatorAdded !== false,
             displayOrder: item.displayOrder || 0,
@@ -266,7 +288,7 @@ export async function POST(request: NextRequest) {
                   createdBy: userId,
                   userId: reportOwnerId,
                   lineItems: {
-                    create: incomingLineItems.map((item) => ({
+                    create: pricedLineItems.map((item) => ({
                       ...newLineItem(item),
                       modifiedBy: userId,
                     })),
@@ -309,7 +331,7 @@ export async function POST(request: NextRequest) {
             });
           }
 
-          for (const item of incomingLineItems) {
+          for (const item of pricedLineItems) {
             if (!storedIds.has(item.id)) continue;
             const { createdBy: _creator, ...changes } = newLineItem(item);
             await tx.estimateLineItem.update({
@@ -327,7 +349,7 @@ export async function POST(request: NextRequest) {
               data: {
                 ...estimateData,
                 lineItems: {
-                  create: incomingLineItems
+                  create: pricedLineItems
                     .filter((item) => !storedIds.has(item.id))
                     .map(newLineItem),
                 },

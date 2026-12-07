@@ -12,12 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Table,
   TableBody,
@@ -28,6 +23,10 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DEFAULT_GST_TREATMENT } from "@/lib/gst-rules";
+import {
+  computeEstimateTotals,
+  estimateLineSubtotal,
+} from "@/lib/estimate/totals";
 import {
   Save,
   FileText,
@@ -63,7 +62,6 @@ interface EstimationEngineProps {
   onEstimateComplete: (estimateData: any) => void;
   onCancel: () => void;
 }
-
 const LINE_ITEM_CATEGORIES = [
   "Prelims & Site Setup",
   "Mitigation/Drying",
@@ -248,6 +246,9 @@ export default function EstimationEngine({
         qty: item.qty,
         rate: item.rate,
         code: item.code,
+        category: item.category,
+        description: item.description,
+        subtotal: item.subtotal,
         equipmentData: item.equipmentData,
       })),
     );
@@ -259,6 +260,7 @@ export default function EstimationEngine({
       escalationPercent: estimateData.commercialParams.escalationPercent,
       gstPercent: estimateData.commercialParams.gstPercent,
       roundTo: estimateData.commercialParams.roundTo,
+      equipmentRates: estimateData.rateTables.equipment,
     });
 
     // Only calculate if values actually changed
@@ -272,191 +274,19 @@ export default function EstimationEngine({
     prevLineItemsRef.current = currentLineItemsStr;
     prevParamsRef.current = currentParamsStr;
 
-    // Calculate totals
-    const categoryTotals: Record<string, number> = {};
-    LINE_ITEM_CATEGORIES.forEach((cat) => (categoryTotals[cat] = 0));
-
-    let labourSubtotal = 0;
-    let equipmentSubtotal = 0;
-    let chemicalsSubtotal = 0;
-    let subcontractorSubtotal = 0;
-    let travelSubtotal = 0;
-    let wasteSubtotal = 0;
-
-    // Process line items without mutation
-    const updatedLineItems = estimateData.lineItems.map((item) => {
-      // Handle equipment items with rate calculation
-      let itemSubtotal = item.qty * item.rate;
-
-      if (item.equipmentData) {
-        const eq = item.equipmentData;
-        const equipmentKey =
-          eq.type?.toLowerCase().replace(/\s+/g, "") || "airMover";
-        const rates =
-          estimateData.rateTables.equipment[
-            equipmentKey as keyof typeof estimateData.rateTables.equipment
-          ] || estimateData.rateTables.equipment.airMover;
-
-        let cost = 0;
-        if (eq.duration <= 7) {
-          cost = rates.day * eq.quantity * eq.duration;
-        } else if (eq.duration <= 30) {
-          const weeks = Math.ceil(eq.duration / 7);
-          cost = rates.week * eq.quantity * weeks;
-        } else {
-          const months = Math.ceil(eq.duration / 30);
-          cost = rates.month * eq.quantity * months;
-        }
-
-        itemSubtotal = cost;
-      }
-
-      // Update category totals
-      if (!categoryTotals[item.category]) categoryTotals[item.category] = 0;
-      categoryTotals[item.category] += itemSubtotal;
-
-      // Update type subtotals based on code prefixes first, then category and description
-      const code = item.code?.toUpperCase() || "";
-      const descLower = item.description?.toLowerCase() || "";
-
-      // Labour: LAB-* codes OR descriptions with labour-related terms OR Project Management category
-      if (
-        code.startsWith("LAB-") ||
-        descLower.includes("tech") ||
-        descLower.includes("technician") ||
-        descLower.includes("supervisor") ||
-        descLower.includes("labourer") ||
-        descLower.includes("admin") ||
-        item.category === "Project Management/Admin"
-      ) {
-        labourSubtotal += itemSubtotal;
-      }
-      // Equipment: EQ-* codes OR has equipmentData OR descriptions with equipment terms
-      else if (
-        code.startsWith("EQ-") ||
-        item.equipmentData ||
-        descLower.includes("equipment") ||
-        descLower.includes("dehumidifier") ||
-        descLower.includes("air mover") ||
-        descLower.includes("air scrubber") ||
-        descLower.includes("moisture meter")
-      ) {
-        equipmentSubtotal += itemSubtotal;
-      }
-      // Chemicals: CHEM-* codes OR descriptions with chemical terms
-      else if (
-        code.startsWith("CHEM-") ||
-        descLower.includes("chemical") ||
-        descLower.includes("anti-microbial") ||
-        descLower.includes("bio-decontamination") ||
-        descLower.includes("mould remediation") ||
-        descLower.includes("odor control")
-      ) {
-        chemicalsSubtotal += itemSubtotal;
-      }
-      // Subcontractors: Specialist Services category OR descriptions with subcontractor terms
-      else if (
-        item.category === "Specialist Services" ||
-        descLower.includes("electrician") ||
-        descLower.includes("plumber") ||
-        descLower.includes("hygienist") ||
-        descLower.includes("asbestos") ||
-        descLower.includes("carpenter") ||
-        descLower.includes("roofer") ||
-        descLower.includes("subcontractor")
-      ) {
-        subcontractorSubtotal += itemSubtotal;
-      }
-      // Travel: Travel & Logistics category
-      else if (
-        item.category === "Travel & Logistics" ||
-        descLower.includes("travel") ||
-        descLower.includes("parking") ||
-        descLower.includes("tolls") ||
-        descLower.includes("km")
-      ) {
-        travelSubtotal += itemSubtotal;
-      }
-      // Waste: Demolition/Removal category with waste OR descriptions with waste terms
-      else if (
-        (item.category === "Demolition/Removal" &&
-          descLower.includes("waste")) ||
-        descLower.includes("disposal") ||
-        descLower.includes("tip fee")
-      ) {
-        wasteSubtotal += itemSubtotal;
-      }
-      // For items that don't match above, try to categorize by category name
-      else if (item.category === "Prelims & Site Setup") {
-        // Prelims usually include labour, so add to labour
-        labourSubtotal += itemSubtotal;
-      } else if (item.category === "Restoration/Build-Back") {
-        // Restoration might include both labour and materials - for now add to subcontractors
-        subcontractorSubtotal += itemSubtotal;
-      }
-
-      return {
-        ...item,
-        subtotal: itemSubtotal,
-      };
-    });
-
-    // Calculate total base cost (sum of all subtotals)
-    const totalBaseCost =
-      labourSubtotal +
-      equipmentSubtotal +
-      chemicalsSubtotal +
-      subcontractorSubtotal +
-      travelSubtotal +
-      wasteSubtotal;
-
-    // Apply overheads and profit
-    // Overheads base: labour + equipment + subcontractors (as per requirements)
-    const overheadsBase =
-      labourSubtotal + equipmentSubtotal + subcontractorSubtotal;
-    const overheads =
-      overheadsBase * (estimateData.commercialParams.overheadsPercent / 100);
-
-    const profitBase = estimateData.commercialParams.profitAppliedAfter
-      ? overheadsBase + overheads
-      : overheadsBase;
-    const profit =
-      profitBase * (estimateData.commercialParams.profitPercent / 100);
-
-    // Contingency (applied to labour + equipment as per requirements)
-    const contingency =
-      (labourSubtotal + equipmentSubtotal) *
-      (estimateData.commercialParams.contingencyPercent / 100);
-
-    // Escalation (applied to overheads base)
-    const escalation =
-      overheadsBase * (estimateData.commercialParams.escalationPercent / 100);
-
-    // Subtotal ex-GST: total base cost + all adjustments
-    const subtotalExGST =
-      totalBaseCost + overheads + profit + contingency + escalation;
-
-    // GST
-    const gst =
-      subtotalExGST * (estimateData.commercialParams.gstPercent / 100);
-
-    // Total inc-GST
-    let totalIncGST = subtotalExGST + gst;
-
-    // Round to nearest $5 if enabled
-    if (estimateData.commercialParams.roundTo === 5) {
-      totalIncGST = Math.round(totalIncGST / 5) * 5;
-    }
+    // RA-7650: the same calculation the save route runs.
+    const { lineItems: updatedLineItems, totals } = computeEstimateTotals(
+      estimateData.lineItems,
+      estimateData.rateTables,
+      estimateData.commercialParams,
+      estimateData.commercialParams.gstPercent,
+    );
 
     // Update state only if values changed
     setEstimateData((prev) => {
-      // Check if any totals actually changed
-      const totalsChanged =
-        prev.labourSubtotal !== labourSubtotal ||
-        prev.equipmentSubtotal !== equipmentSubtotal ||
-        prev.chemicalsSubtotal !== chemicalsSubtotal ||
-        prev.subtotalExGST !== subtotalExGST ||
-        prev.totalIncGST !== totalIncGST;
+      const totalsChanged = Object.entries(totals).some(
+        ([key, value]) => prev[key as keyof typeof totals] !== value,
+      );
 
       if (
         !totalsChanged &&
@@ -465,23 +295,7 @@ export default function EstimationEngine({
         return prev; // No change, return previous state
       }
 
-      return {
-        ...prev,
-        lineItems: updatedLineItems,
-        labourSubtotal,
-        equipmentSubtotal,
-        chemicalsSubtotal,
-        subcontractorSubtotal,
-        travelSubtotal,
-        wasteSubtotal,
-        overheads,
-        profit,
-        contingency,
-        escalation,
-        subtotalExGST,
-        gst,
-        totalIncGST,
-      };
+      return { ...prev, lineItems: updatedLineItems, ...totals };
     });
   }, [estimateData]);
 
@@ -556,6 +370,16 @@ export default function EstimationEngine({
     setEstimateData((prev) => ({ ...prev, lineItems: items }));
   };
 
+  // The server taxes at the business's own rate, so show that rate once known.
+  const showSavedGstRate = (saved: any) => {
+    const rate = saved?.commercialParams?.gstPercent;
+    if (typeof rate !== "number") return;
+    setEstimateData((prev) => ({
+      ...prev,
+      commercialParams: { ...prev.commercialParams, gstPercent: rate },
+    }));
+  };
+
   const handleSave = async () => {
     if (estimateIsImmutable) {
       toast.error(
@@ -581,6 +405,7 @@ export default function EstimationEngine({
       if (response.ok) {
         const savedEstimate = await response.json();
         if (savedEstimate?.id) setLastSavedEstimate(savedEstimate);
+        showSavedGstRate(savedEstimate);
         toast.success("Estimate saved successfully!");
         onEstimateComplete(savedEstimate);
       } else {
@@ -632,6 +457,7 @@ export default function EstimationEngine({
       if (response.ok) {
         const savedEstimate = await response.json();
         if (savedEstimate?.id) setLastSavedEstimate(savedEstimate);
+        showSavedGstRate(savedEstimate);
         toast.success("Progress saved!");
 
         if (nextTab) {
@@ -845,17 +671,16 @@ export default function EstimationEngine({
                 <Input
                   type="number"
                   value={estimateData.commercialParams.gstPercent}
-                  onChange={(e) =>
-                    setEstimateData((prev) => ({
-                      ...prev,
-                      commercialParams: {
-                        ...prev.commercialParams,
-                        gstPercent: parseFloat(e.target.value) || 10,
-                      },
-                    }))
-                  }
+                  readOnly
+                  aria-describedby="estimate-gst-source"
                   className="bg-slate-700 border-slate-600 text-white"
                 />
+                <p
+                  id="estimate-gst-source"
+                  className="mt-1 text-xs text-slate-400"
+                >
+                  Set by your organisation&apos;s country when you save.
+                </p>
               </div>
               <div>
                 <Label className="text-slate-300 mb-2">Round Total To</Label>
@@ -1127,31 +952,11 @@ export default function EstimationEngine({
                     onChange={(e) => {
                       const newItems = [...estimateData.lineItems];
                       newItems[index].qty = parseFloat(e.target.value) || 0;
-                      // Recalculate subtotal
-                      let newSubtotal =
-                        newItems[index].qty * newItems[index].rate;
-                      // Handle equipment items with special calculation
-                      if (newItems[index].equipmentData) {
-                        const eq = newItems[index].equipmentData;
-                        const equipmentKey =
-                          eq.type?.toLowerCase().replace(/\s+/g, "") ||
-                          "airMover";
-                        const rates =
-                          estimateData.rateTables.equipment[
-                            equipmentKey as keyof typeof estimateData.rateTables.equipment
-                          ] || estimateData.rateTables.equipment.airMover;
-
-                        if (eq.duration <= 7) {
-                          newSubtotal = rates.day * eq.quantity * eq.duration;
-                        } else if (eq.duration <= 30) {
-                          const weeks = Math.ceil(eq.duration / 7);
-                          newSubtotal = rates.week * eq.quantity * weeks;
-                        } else {
-                          const months = Math.ceil(eq.duration / 30);
-                          newSubtotal = rates.month * eq.quantity * months;
-                        }
-                      }
-                      newItems[index].subtotal = newSubtotal;
+                      // A changed qty or rate drops the old amount.
+                      newItems[index].subtotal = estimateLineSubtotal(
+                        { ...newItems[index], subtotal: 0 },
+                        estimateData.rateTables,
+                      );
                       setEstimateData((prev) => ({
                         ...prev,
                         lineItems: newItems,
@@ -1182,31 +987,11 @@ export default function EstimationEngine({
                     onChange={(e) => {
                       const newItems = [...estimateData.lineItems];
                       newItems[index].rate = parseFloat(e.target.value) || 0;
-                      // Recalculate subtotal
-                      let newSubtotal =
-                        newItems[index].qty * newItems[index].rate;
-                      // Handle equipment items with special calculation
-                      if (newItems[index].equipmentData) {
-                        const eq = newItems[index].equipmentData;
-                        const equipmentKey =
-                          eq.type?.toLowerCase().replace(/\s+/g, "") ||
-                          "airMover";
-                        const rates =
-                          estimateData.rateTables.equipment[
-                            equipmentKey as keyof typeof estimateData.rateTables.equipment
-                          ] || estimateData.rateTables.equipment.airMover;
-
-                        if (eq.duration <= 7) {
-                          newSubtotal = rates.day * eq.quantity * eq.duration;
-                        } else if (eq.duration <= 30) {
-                          const weeks = Math.ceil(eq.duration / 7);
-                          newSubtotal = rates.week * eq.quantity * weeks;
-                        } else {
-                          const months = Math.ceil(eq.duration / 30);
-                          newSubtotal = rates.month * eq.quantity * months;
-                        }
-                      }
-                      newItems[index].subtotal = newSubtotal;
+                      // A changed qty or rate drops the old amount.
+                      newItems[index].subtotal = estimateLineSubtotal(
+                        { ...newItems[index], subtotal: 0 },
+                        estimateData.rateTables,
+                      );
                       setEstimateData((prev) => ({
                         ...prev,
                         lineItems: newItems,
@@ -1216,7 +1001,10 @@ export default function EstimationEngine({
                   />
                 </TableCell>
                 <TableCell className="text-white font-medium">
-                  ${(item.subtotal || item.qty * item.rate).toFixed(2)}
+                  $
+                  {estimateLineSubtotal(item, estimateData.rateTables).toFixed(
+                    2,
+                  )}
                 </TableCell>
                 <TableCell>
                   <div className="flex space-x-2">
@@ -1318,7 +1106,7 @@ export default function EstimationEngine({
                 <span>${(estimateData.equipmentSubtotal || 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-slate-300">
-                <span>Chemicals:</span>
+                <span>Chemicals &amp; materials:</span>
                 <span>${(estimateData.chemicalsSubtotal || 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-slate-300">
