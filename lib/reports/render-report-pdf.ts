@@ -1,6 +1,9 @@
 import { prisma } from "@/lib/prisma";
 import { generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
-import { resolveOrgBrandTheme } from "@/lib/clients/brand";
+import {
+  resolveOrgBrandTheme,
+  type ClientBrandTheme,
+} from "@/lib/clients/brand";
 import { claimSketchesToFloors } from "@/lib/reports/claim-sketch-floors";
 import { appendSketchPages } from "@/lib/reports/append-sketch-pages";
 import { prepareReportPhotos } from "@/lib/reports/inspection-photos-to-images";
@@ -46,6 +49,11 @@ export type RenderReportPdfOptions = {
    * from the record. Floor plan pages are left out of it.
    */
   clientCopy?: boolean;
+  /**
+   * P1 #10: the handover package co-brands the report with the client's own
+   * logo and colour. When omitted the contractor's firm branding is used.
+   */
+  theme?: ClientBrandTheme;
 };
 
 export type RenderReportPdfResult =
@@ -290,7 +298,8 @@ export async function renderReportPdf(
 
   // Brand the report with the contractor's own firm identity (logo + accent
   // colour). Falls back to RestoreAssist defaults when the org has no branding.
-  const theme = resolveOrgBrandTheme(report.user?.organization);
+  const theme =
+    options.theme ?? resolveOrgBrandTheme(report.user?.organization);
   let pdfBytes = await generateIICRCReportPDF(reportData as any, {
     theme,
     showAiDraftWatermark: isAiDraftPending(report),
