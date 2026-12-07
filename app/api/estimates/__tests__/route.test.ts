@@ -445,6 +445,40 @@ describe("POST /api/estimates totals", () => {
     expect(estimateLineItemUpdate).not.toHaveBeenCalled();
   });
 
+  const okLine = { category: "Materials", description: "Timber", qty: 1 };
+
+  it.each([
+    ["a line that is not an object", null],
+    ["a numeric code", { ...okLine, code: 2, rate: 10 }],
+    ["a numeric description", { ...okLine, description: 7, rate: 10 }],
+    ["a numeric category", { ...okLine, category: 3, rate: 10 }],
+    [
+      "a numeric equipment type",
+      { ...okLine, equipmentData: { type: 2, quantity: 1, duration: 1 } },
+    ],
+  ])("refuses %s and writes nothing", async (_name, item) => {
+    estimateFindFirst.mockResolvedValueOnce(null);
+
+    const res = await POST(makeRequest({ ...body, lineItems: [item] }));
+
+    await expectRefused(res, 400, /line item/i);
+    expect(estimateCreate).not.toHaveBeenCalled();
+  });
+
+  it("refuses amounts too large to hold as money", async () => {
+    estimateFindFirst.mockResolvedValueOnce(null);
+
+    const res = await POST(
+      makeRequest({
+        ...body,
+        lineItems: [{ ...okLine, qty: 2, rate: 1e308 }],
+      }),
+    );
+
+    await expectRefused(res, 400, /too large/i);
+    expect(estimateCreate).not.toHaveBeenCalled();
+  });
+
   it("saves nothing when the business has no country to take GST from", async () => {
     resolveUserGstTreatment.mockRejectedValue(
       Object.assign(new Error("Organization locale is required"), {

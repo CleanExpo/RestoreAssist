@@ -29,6 +29,17 @@ function parseStored(json: string | null | undefined) {
   }
 }
 
+/** The calculation reads these as text, so refuse anything else up front. */
+function isPriceableLine(item: any): boolean {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  return [
+    item.code,
+    item.category,
+    item.description,
+    item.equipmentData?.type,
+  ].every((value) => value == null || typeof value === "string");
+}
+
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
 
@@ -137,6 +148,14 @@ export async function POST(request: NextRequest) {
       const incomingLineItems: any[] = Array.isArray(lineItems)
         ? lineItems
         : [];
+      if (!incomingLineItems.every(isPriceableLine)) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message:
+            "Each line item needs text for its code, category and description",
+          status: 400,
+        });
+      }
       if (incomingLineItems.length > MAX_ESTIMATE_LINE_ITEMS) {
         return apiError(request, {
           code: "VALIDATION",
@@ -290,6 +309,20 @@ export async function POST(request: NextRequest) {
             params,
             gstRatePercent,
           );
+
+          // Beyond this, cents can no longer be held exactly.
+          const holdable = Object.values(totals).every((value) =>
+            Number.isSafeInteger(Math.round(value * 100)),
+          );
+          if (!holdable) {
+            return {
+              refused: {
+                code: "VALIDATION",
+                message: "The estimate's amounts are too large",
+                status: 400,
+              },
+            } as const;
+          }
 
           const estimateData = {
             ...estimateFields,
