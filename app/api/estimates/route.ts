@@ -29,11 +29,42 @@ function parseStored(json: string | null | undefined) {
   }
 }
 
-/** A number whose cents can still be held exactly. */
-function isHoldableAmount(value: unknown): boolean {
-  return (
-    typeof value === "number" && Number.isSafeInteger(Math.round(value * 100))
+/**
+ * The one owner of "what amount gets saved" (RA-7650). Every line quantity, rate
+ * and amount, and every total, that POST writes comes out of here; nothing else
+ * may build them. Returns null when any of them cannot be held as money.
+ *
+ * A line with no rate keeps its stored amount, or nothing. The one thing the
+ * request's amount can say is a literal 0, "now zero"; the rest is ignored.
+ */
+function priceLinesForSave(
+  requestLines: any[],
+  storedAmounts: Map<string, number>,
+  rates: any,
+  params: any,
+  gstRatePercent: number,
+) {
+  const priced = computeEstimateTotals(
+    requestLines.map((item) => ({
+      ...item,
+      subtotal: item.subtotal === 0 ? 0 : (storedAmounts.get(item.id) ?? 0),
+    })),
+    rates,
+    params,
+    gstRatePercent,
   );
+  // Line by line as well as in total: two huge lines that cancel leave the
+  // totals looking ordinary. Cents must still be held exactly.
+  const written = [
+    ...priced.lineItems.flatMap((li) => [li.qty, li.rate, li.subtotal]),
+    ...Object.values(priced.totals),
+  ];
+  const holdable = written.every(
+    (value) =>
+      typeof value === "number" &&
+      Number.isSafeInteger(Math.round(value * 100)),
+  );
+  return holdable ? priced : null;
 }
 
 // What each column the request supplies may hold. Anything else is refused here
@@ -44,7 +75,7 @@ const optional = (value: unknown, is: (value: unknown) => boolean) =>
 const isOrder = (value: unknown) =>
   Number.isInteger(value) && Math.abs(value as number) < 2 ** 31;
 
-/** Quantity, rate and amount are checked after pricing, by isHoldableAmount. */
+/** Quantity, rate and amount are checked by priceLinesForSave. */
 function isSavableLine(item: any): boolean {
   if (!item || typeof item !== "object" || Array.isArray(item)) return false;
   return (
@@ -334,26 +365,14 @@ export async function POST(request: NextRequest) {
           const rates = rateTables ?? parseStored(existingEstimate?.rateTables);
           const params =
             commercialParams ?? parseStored(existingEstimate?.commercialParams);
-          // A line with no rate keeps its stored amount, or nothing. The one
-          // thing the request's amount can say is a literal 0: "now zero".
-          const { lineItems: pricedLineItems, totals } = computeEstimateTotals(
-            incomingLineItems.map((item) => ({
-              ...item,
-              subtotal:
-                item.subtotal === 0 ? 0 : (storedAmounts.get(item.id) ?? 0),
-            })),
+          const priced = priceLinesForSave(
+            incomingLineItems,
+            storedAmounts,
             rates,
             params,
             gstRatePercent,
           );
-
-          // Every number about to be written, line by line as well as in total:
-          // two huge lines that cancel leave the totals looking ordinary.
-          const written = [
-            ...pricedLineItems.flatMap((li) => [li.qty, li.rate, li.subtotal]),
-            ...Object.values(totals),
-          ];
-          if (!written.every(isHoldableAmount)) {
+          if (!priced) {
             return {
               refused: {
                 code: "VALIDATION",
@@ -363,6 +382,7 @@ export async function POST(request: NextRequest) {
               },
             } as const;
           }
+          const { lineItems: pricedLineItems, totals } = priced;
 
           const estimateData = {
             ...estimateFields,
