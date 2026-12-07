@@ -80,7 +80,10 @@ describe("buildForensicInvoice", () => {
   it("adds no adjustment when the subtotal already reaches $2,500", () => {
     const inv = buildForensicInvoice({
       ...base,
-      visits: [{ date: "2026-12-04", dayType: "weekday", hoursWorked: 40 }],
+      visits: [
+        { date: "2026-12-04", dayType: "weekday", hoursWorked: 24 },
+        { date: "2026-12-07", dayType: "weekday", hoursWorked: 24 },
+      ],
     });
     expect(line(inv, "MINIMUM_CHARGE_ADJUSTMENT")).toBeUndefined();
   });
@@ -122,7 +125,10 @@ describe("buildForensicInvoice", () => {
 });
 
 describe("buildForensicInvoice input validation (review round 1)", () => {
-  const visit = { date: "2026-12-04", dayType: "weekday" as const, hoursWorked: 40 };
+  const visit = { date: "2026-12-04", dayType: "weekday" as const, hoursWorked: 24 };
+  it("accepts the unaltered visit the refusal cases start from", () => {
+    expect(() => buildForensicInvoice({ ...base, visits: [visit] })).not.toThrow();
+  });
   it.each([
     ["negative rate", { visits: [visit], rates: { labourWeekdayPerHourCents: -10000 } }],
     ["NaN rate", { visits: [visit], rates: { labourWeekdayPerHourCents: Number.NaN } }],
@@ -180,5 +186,65 @@ describe("integer-only money (review round 2)", () => {
       rates: { labourWeekdayPerHourCents: 8502 },
     });
     expect(inv.lines.find((l) => l.code === "LABOUR_WEEKDAY")?.amountCents).toBe(36134);
+  });
+});
+
+describe("invoice limits (founder ruling on the pass rule, RA-8967)", () => {
+  const visit = { date: "2026-12-04", dayType: "weekday" as const, hoursWorked: 24 };
+  const millionDollarDays = (days: number) => ({
+    ...base,
+    afdDays: days,
+    rates: { afdDailyCents: 100_000_000 },
+  });
+
+  it("accepts 366 visits and refuses 367", () => {
+    const visits = (n: number) => Array.from({ length: n }, () => visit);
+    expect(
+      line(buildForensicInvoice({ ...base, visits: visits(366) }), "LABOUR_WEEKDAY")?.quantity,
+    ).toBe(366 * 24);
+    expect(() => buildForensicInvoice({ ...base, visits: visits(367) })).toThrow(/366 visits/);
+  });
+
+  it.each([
+    ["hoursWorked", { hoursWorked: 24.25 }],
+    ["afterHoursCallOutHours", { afterHoursCallOutHours: 24.25 }],
+  ])("refuses more than 24 %s on one visit", (field, extra) => {
+    expect(() =>
+      buildForensicInvoice({ ...base, visits: [{ ...visit, ...extra }] }),
+    ).toThrow(new RegExp(`${field} .*to 24`));
+  });
+
+  it("accepts 24 call-out hours on one visit", () => {
+    const inv = buildForensicInvoice({
+      ...base,
+      visits: [{ ...visit, afterHoursCallOutHours: 24 }],
+    });
+    expect(line(inv, "CALL_OUT")?.quantity).toBe(24);
+  });
+
+  it("accepts a subtotal of exactly $10,000,000 and refuses one cent more", () => {
+    expect(buildForensicInvoice(millionDollarDays(10)).subtotalExGstCents).toBe(1_000_000_000);
+    expect(() => buildForensicInvoice({ ...millionDollarDays(10), tipFeeCents: 1 })).toThrow(
+      /\$10,000,000/,
+    );
+    expect(() => buildForensicInvoice(millionDollarDays(11))).toThrow(/\$10,000,000/);
+  });
+
+  it.each([
+    ["AU", 99_999_995, 10n],
+    ["AU", 100_000_000, 10n],
+    ["NZ", 99_999_990, 15n],
+    ["NZ", 99_999_999, 15n],
+    ["NZ", 100_000_000, 15n],
+  ])("matches exact %s GST at the top of the range (tip %i)", (country, tip, rate) => {
+    const inv = buildForensicInvoice({
+      ...millionDollarDays(9),
+      tipFeeCents: tip,
+      country: country as "AU" | "NZ",
+    });
+    const subtotal = BigInt(900_000_000 + tip);
+    const gst = (subtotal * rate + 50n) / 100n;
+    expect(BigInt(inv.gstCents)).toBe(gst);
+    expect(BigInt(inv.totalIncGstCents)).toBe(subtotal + gst);
   });
 });

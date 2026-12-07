@@ -13,6 +13,9 @@
  *  - the minimum charge is $2,500 ex GST: one adjustment line reaches it;
  *  - default payment terms are 14 days.
  *
+ * Limits (founder ruling, 08/12/2026): an invoice is refused over $10,000,000
+ * ex GST, over 366 visits, or over 24 hours (worked, or call-out) on a visit.
+ *
  * Default rates are RA-8967's ex-GST price list. RA-8967 moves them into
  * CompanyPricingConfig; until then callers may pass `rates`.
  */
@@ -21,6 +24,10 @@ import { getGstTreatment, type Country } from "@/lib/gst-rules";
 export const FORENSIC_MIN_LABOUR_HOURS = 4;
 export const FORENSIC_MINIMUM_CHARGE_CENTS = 250_000;
 export const FORENSIC_DEFAULT_TERMS_DAYS = 14;
+export const FORENSIC_MAX_VISITS = 366;
+export const FORENSIC_MAX_HOURS_PER_VISIT = 24;
+/** $10,000,000 ex GST. */
+export const FORENSIC_MAX_SUBTOTAL_CENTS = 1_000_000_000;
 
 export interface ForensicRateCard {
   afterHoursCallOutPerHourCents: number;
@@ -104,8 +111,9 @@ export const TIP_FEE_DESCRIPTION =
  */
 const MAX_COUNT = 10_000;
 /**
- * $1,000,000. No forensic rate or tip fee comes near it. With MAX_COUNT it
- * keeps every product and sum below 2^53, so integer arithmetic is exact.
+ * $1,000,000. No forensic rate or tip fee comes near it. Together with
+ * MAX_COUNT and the visit limits it keeps every line below 2^53; the subtotal
+ * limit is checked before GST is multiplied, so that stays exact too.
  */
 const MAX_INPUT_CENTS = 100_000_000;
 
@@ -145,10 +153,12 @@ function quarterHours(name: string, value: unknown): number {
     typeof value !== "number" ||
     !Number.isFinite(value) ||
     value < 0 ||
-    value > MAX_COUNT ||
+    value > FORENSIC_MAX_HOURS_PER_VISIT ||
     !Number.isInteger(value * 4)
   ) {
-    throw new Error(`${name} must be hours in quarter-hour steps from 0 to ${MAX_COUNT}`);
+    throw new Error(
+      `${name} must be hours in quarter-hour steps from 0 to ${FORENSIC_MAX_HOURS_PER_VISIT}`,
+    );
   }
   return value;
 }
@@ -221,6 +231,9 @@ export function buildForensicInvoice(input: ForensicInvoiceInput): ForensicInvoi
   let callOutHours = 0;
   let weekdayHours = 0;
   let saturdayHours = 0;
+  if (input.visits.length > FORENSIC_MAX_VISITS) {
+    throw new Error(`An invoice cannot hold more than ${FORENSIC_MAX_VISITS} visits`);
+  }
   for (const v of input.visits) {
     validateVisit(v);
     const worked = quarterHours("hoursWorked", v.hoursWorked);
@@ -274,6 +287,9 @@ export function buildForensicInvoice(input: ForensicInvoiceInput): ForensicInvoi
 
   const gst = getGstTreatment(input.country ?? "AU");
   const subtotal = safeAmount("subtotal", chargeable + tip);
+  if (subtotal > FORENSIC_MAX_SUBTOTAL_CENTS) {
+    throw new Error("Invoice subtotal ex GST cannot exceed $10,000,000");
+  }
   const gstCents = safeAmount("GST", divideHalfUp(subtotal * gst.ratePercent, 100));
   const totalIncGstCents = safeAmount("total", subtotal + gstCents);
   return {
