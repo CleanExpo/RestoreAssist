@@ -32,7 +32,7 @@ describe("buildForensicInvoice", () => {
       ...base,
       visits: [
         { date: "2026-12-04", dayType: "weekday", hoursWorked: 1 },
-        { date: "2026-12-05", dayType: "weekday", hoursWorked: 6 },
+        { date: "2026-12-07", dayType: "weekday", hoursWorked: 6 },
       ],
     });
     expect(line(inv, "LABOUR_WEEKDAY")?.quantity).toBe(10);
@@ -41,7 +41,7 @@ describe("buildForensicInvoice", () => {
   it("charges Saturday labour at its own rate", () => {
     const inv = buildForensicInvoice({
       ...base,
-      visits: [{ date: "2026-12-06", dayType: "saturday", hoursWorked: 5 }],
+      visits: [{ date: "2026-12-05", dayType: "saturday", hoursWorked: 5 }],
     });
     expect(line(inv, "LABOUR_SATURDAY")?.amountCents).toBe(5 * 15000);
   });
@@ -118,5 +118,40 @@ describe("buildForensicInvoice", () => {
   it("is the single source of lines for both estimate and invoice", () => {
     const input = { ...base, afdDays: 1 };
     expect(buildForensicInvoice(input).lines).toEqual(buildForensicInvoice(input).lines);
+  });
+});
+
+describe("buildForensicInvoice input validation (review round 1)", () => {
+  const visit = { date: "2026-12-04", dayType: "weekday" as const, hoursWorked: 40 };
+  it.each([
+    ["negative rate", { visits: [visit], rates: { labourWeekdayPerHourCents: -10000 } }],
+    ["NaN rate", { visits: [visit], rates: { labourWeekdayPerHourCents: Number.NaN } }],
+    ["fractional-cent rate", { visits: [visit], rates: { afdDailyCents: 0.5 } }],
+    ["unsafe tip", { tipFeeCents: Number.MAX_SAFE_INTEGER + 1 }],
+    ["unsafe hours", { visits: [{ ...visit, hoursWorked: Number.MAX_SAFE_INTEGER }] }],
+    ["half an each item", { chemicalsQty: 0.5 }],
+    ["half a day of hire", { afdDays: 0.5 }],
+    ["Saturday date marked weekday", { visits: [{ date: "2026-12-05", dayType: "weekday" as const, hoursWorked: 4 }] }],
+    ["Sunday date marked Saturday", { visits: [{ date: "2026-12-06", dayType: "saturday" as const, hoursWorked: 4 }] }],
+    ["impossible date", { visits: [{ date: "2026-02-30", dayType: "weekday" as const, hoursWorked: 4 }] }],
+    ["unknown day type", { visits: [{ ...visit, dayType: "sunday" as never }] }],
+    ["unknown country", { country: "ZZ" as never }],
+    ["zero terms", { termsDays: 0 }],
+    ["odd hours step", { visits: [{ ...visit, hoursWorked: 4.1 }] }],
+  ])("refuses %s", (_name, extra) => {
+    expect(() => buildForensicInvoice({ ...base, ...extra })).toThrow();
+  });
+
+  it("accepts a Saturday date marked Saturday and quarter hours", () => {
+    const inv = buildForensicInvoice({
+      ...base,
+      visits: [{ date: "2026-12-05", dayType: "saturday", hoursWorked: 4.25 }],
+    });
+    expect(inv.lines.find((l) => l.code === "LABOUR_SATURDAY")?.amountCents).toBe(4.25 * 15000);
+  });
+
+  it("reports the currency that matches the country", () => {
+    expect(buildForensicInvoice({ ...base }).currency).toBe("AUD");
+    expect(buildForensicInvoice({ ...base, country: "NZ" }).currency).toBe("NZD");
   });
 });

@@ -90,28 +90,92 @@ export interface ForensicInvoice {
   gstCents: number;
   totalIncGstCents: number;
   gstRatePercent: number;
+  currency: "AUD" | "NZD";
   termsDays: number;
 }
 
 export const TIP_FEE_DESCRIPTION =
   "Tip and disposal fees, passed through at cost as charged by the Council";
 
-function nonNegative(name: string, value: number): number {
-  if (!Number.isFinite(value) || value < 0) {
-    throw new Error(`${name} must be zero or more`);
+/**
+ * The one validation gate (review round 1, RA-8967). Every number that can
+ * reach money passes through one of these before any arithmetic, and the
+ * result is checked again at the end. Nothing is rounded to make bad input fit.
+ */
+const MAX_COUNT = 10_000;
+
+function safeCents(name: string, value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${name} must be whole cents, zero or more, within the safe range`);
   }
   return value;
 }
 
-function wholeCents(name: string, value: number): number {
-  if (!Number.isInteger(value) || value < 0) {
-    throw new Error(`${name} must be whole cents, zero or more`);
+/** A whole number of items or days. */
+function wholeCount(name: string, value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_COUNT) {
+    throw new Error(`${name} must be a whole number from 0 to ${MAX_COUNT}`);
   }
   return value;
+}
+
+/** Hours in quarter-hour steps, so cents never need rounding. */
+function quarterHours(name: string, value: unknown): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > MAX_COUNT ||
+    !Number.isInteger(value * 4)
+  ) {
+    throw new Error(`${name} must be hours in quarter-hour steps from 0 to ${MAX_COUNT}`);
+  }
+  return value;
+}
+
+function safeAmount(name: string, value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${name} is not a safe whole-cent amount`);
+  }
+  return value;
+}
+
+/** Weekday of an ISO calendar date, or null when it is not a real date. */
+function weekdayOf(iso: unknown): number | null {
+  if (typeof iso !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const d = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== iso) return null;
+  return d.getUTCDay();
+}
+
+function validateVisit(v: ForensicVisit): void {
+  const day = weekdayOf(v.date);
+  if (day === null) throw new Error(`Visit date ${String(v.date)} is not a real date (YYYY-MM-DD)`);
+  if (v.dayType === "saturday") {
+    if (day !== 6) throw new Error(`Visit ${v.date} is not a Saturday`);
+  } else if (v.dayType === "weekday") {
+    if (day < 1 || day > 5) {
+      throw new Error(`Visit ${v.date} is not a weekday; Sunday has no rate yet`);
+    }
+  } else {
+    throw new Error("Visit dayType must be weekday or saturday");
+  }
+}
+
+function validateRates(rates: ForensicRateCard): void {
+  for (const [key, value] of Object.entries(rates)) safeCents(`rate ${key}`, value);
 }
 
 export function buildForensicInvoice(input: ForensicInvoiceInput): ForensicInvoice {
   const rates: ForensicRateCard = { ...DEFAULT_FORENSIC_RATES, ...input.rates };
+  validateRates(rates);
+  if (input.country !== undefined && input.country !== "AU" && input.country !== "NZ") {
+    throw new Error("country must be AU or NZ");
+  }
+  const termsDays = input.termsDays ?? FORENSIC_DEFAULT_TERMS_DAYS;
+  if (!Number.isInteger(termsDays) || termsDays < 1 || termsDays > 365) {
+    throw new Error("termsDays must be a whole number from 1 to 365");
+  }
   const lines: ForensicInvoiceLine[] = [];
   const add = (
     code: string,
@@ -128,7 +192,7 @@ export function buildForensicInvoice(input: ForensicInvoiceInput): ForensicInvoi
       quantity,
       unit,
       unitCents,
-      amountCents: Math.round(quantity * unitCents),
+      amountCents: safeAmount(`line ${code}`, Math.round(quantity * unitCents)),
       passThrough,
     });
   };
@@ -137,25 +201,29 @@ export function buildForensicInvoice(input: ForensicInvoiceInput): ForensicInvoi
   let weekdayHours = 0;
   let saturdayHours = 0;
   for (const v of input.visits) {
-    const worked = nonNegative("hoursWorked", v.hoursWorked);
+    validateVisit(v);
+    const worked = quarterHours("hoursWorked", v.hoursWorked);
     const billed = Math.max(FORENSIC_MIN_LABOUR_HOURS, worked);
     if (v.dayType === "saturday") saturdayHours += billed;
     else weekdayHours += billed;
-    callOutHours += nonNegative("afterHoursCallOutHours", v.afterHoursCallOutHours ?? 0);
+    callOutHours += quarterHours("afterHoursCallOutHours", v.afterHoursCallOutHours ?? 0);
   }
 
   add("CALL_OUT", "After-hours biohazard call-out", callOutHours, "hour", rates.afterHoursCallOutPerHourCents);
-  add("CHEMICALS", "Chemicals", nonNegative("chemicalsQty", input.chemicalsQty ?? 0), "each", rates.chemicalsCents);
-  add("FOGGER", "Fogger", nonNegative("foggerQty", input.foggerQty ?? 0), "each", rates.foggerCents);
-  add("OZONE", "Ozone treatment", nonNegative("ozoneQty", input.ozoneQty ?? 0), "each", rates.ozoneCents);
-  add("AFD_HIRE", "Air filtration device hire", nonNegative("afdDays", input.afdDays), "day", rates.afdDailyCents);
-  add("AFD_FILTER", "Air filtration device filter", nonNegative("afdFilterQty", input.afdFilterQty), "each", rates.afdFilterCents);
-  add("DEHUMIDIFIER_HIRE", "Dehumidifier hire", nonNegative("dehumidifierDays", input.dehumidifierDays), "day", rates.dehumidifierDailyCents);
-  add("MATERIALS", "Materials", nonNegative("materialsQty", input.materialsQty ?? 0), "each", rates.materialsCents);
+  add("CHEMICALS", "Chemicals", wholeCount("chemicalsQty", input.chemicalsQty ?? 0), "each", rates.chemicalsCents);
+  add("FOGGER", "Fogger", wholeCount("foggerQty", input.foggerQty ?? 0), "each", rates.foggerCents);
+  add("OZONE", "Ozone treatment", wholeCount("ozoneQty", input.ozoneQty ?? 0), "each", rates.ozoneCents);
+  add("AFD_HIRE", "Air filtration device hire", wholeCount("afdDays", input.afdDays), "day", rates.afdDailyCents);
+  add("AFD_FILTER", "Air filtration device filter", wholeCount("afdFilterQty", input.afdFilterQty), "each", rates.afdFilterCents);
+  add("DEHUMIDIFIER_HIRE", "Dehumidifier hire", wholeCount("dehumidifierDays", input.dehumidifierDays), "day", rates.dehumidifierDailyCents);
+  add("MATERIALS", "Materials", wholeCount("materialsQty", input.materialsQty ?? 0), "each", rates.materialsCents);
   add("LABOUR_WEEKDAY", "Labour, weekday", weekdayHours, "hour", rates.labourWeekdayPerHourCents);
   add("LABOUR_SATURDAY", "Labour, Saturday", saturdayHours, "hour", rates.labourSaturdayPerHourCents);
 
-  let chargeable = lines.reduce((sum, l) => sum + l.amountCents, 0);
+  let chargeable = safeAmount(
+    "chargeable subtotal",
+    lines.reduce((sum, l) => sum + l.amountCents, 0),
+  );
   if (chargeable < FORENSIC_MINIMUM_CHARGE_CENTS) {
     const gap = FORENSIC_MINIMUM_CHARGE_CENTS - chargeable;
     lines.push({
@@ -170,7 +238,7 @@ export function buildForensicInvoice(input: ForensicInvoiceInput): ForensicInvoi
     chargeable = FORENSIC_MINIMUM_CHARGE_CENTS;
   }
 
-  const tip = wholeCents("tipFeeCents", input.tipFeeCents ?? 0);
+  const tip = safeCents("tipFeeCents", input.tipFeeCents ?? 0);
   if (tip > 0) {
     lines.push({
       code: "TIP_FEE",
@@ -184,15 +252,17 @@ export function buildForensicInvoice(input: ForensicInvoiceInput): ForensicInvoi
   }
 
   const gst = getGstTreatment(input.country ?? "AU");
-  const subtotal = chargeable + tip;
-  const gstCents = Math.round(subtotal * gst.rate);
+  const subtotal = safeAmount("subtotal", chargeable + tip);
+  const gstCents = safeAmount("GST", Math.round(subtotal * gst.rate));
+  const totalIncGstCents = safeAmount("total", subtotal + gstCents);
   return {
     lines,
     chargeableSubtotalCents: chargeable,
     subtotalExGstCents: subtotal,
     gstCents,
-    totalIncGstCents: subtotal + gstCents,
+    totalIncGstCents,
     gstRatePercent: gst.ratePercent,
-    termsDays: input.termsDays ?? FORENSIC_DEFAULT_TERMS_DAYS,
+    currency: gst.currency,
+    termsDays,
   };
 }
