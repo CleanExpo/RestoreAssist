@@ -134,3 +134,26 @@ describe("POST /api/reports/initial-entry never binds a real job to a sample cli
     expect(reportCreate.mock.calls[0][0].data.clientId).toBe("c-new");
   });
 });
+
+describe("POST /api/reports/initial-entry keeps the whole client email (RA-8960)", () => {
+  it.each([
+    ["0401 987 654 - o'brien@example.com", "o'brien@example.com"],
+    ["0401 987 654 - name+tag@example.com", "name+tag@example.com"],
+  ])("stores the whole address from %j on the new client", async (details, expected) => {
+    const res = await POST(req({ ...QUICK_FILL_BODY, clientContactDetails: details }));
+    expect(res.status).toBe(200);
+    expect(clientCreate.mock.calls[0][0].data.email).toBe(expected);
+  });
+
+  it.each([
+    ["0401 987 654 - name@example.com.au123"],
+    ["0401 987 654 - 'alice@example.com"],
+  ])("stores no email, not part of it, for %j", async (details) => {
+    const res = await POST(req({ ...QUICK_FILL_BODY, clientContactDetails: details }));
+    expect(res.status).toBe(200);
+    // No address means no client record is made or matched; a shortened
+    // address would have created one under someone else's mailbox.
+    expect(clientFindFirst).not.toHaveBeenCalled();
+    expect(clientCreate).not.toHaveBeenCalled();
+  });
+});
