@@ -108,8 +108,15 @@ export function wrapPdfText(
   return lines;
 }
 
-interface FlowOptions {
-  preliminaryMark: boolean;
+/**
+ * The marks stamped at the top of every page the text renderer draws. Every
+ * caller states them; there is no default, so no page can be drawn without a
+ * decision about its marks (RA-8775).
+ */
+export interface PageMarks {
+  /** The PRELIMINARY ASSESSMENT mark. */
+  preliminary: boolean;
+  /** The AI ownership mark (an unconfirmed AI draft). */
   aiDraftPending: boolean;
 }
 
@@ -136,7 +143,7 @@ class Flow {
     private readonly pdfDoc: PDFDocument,
     readonly font: PDFFont,
     readonly bold: PDFFont,
-    private readonly options: FlowOptions,
+    private readonly marks: PageMarks,
   ) {
     this.newPage(true);
   }
@@ -144,7 +151,7 @@ class Flow {
   newPage(first = false): void {
     this.page = this.pdfDoc.addPage(A4);
     let top = this.height - (first ? 60 : 50);
-    if (this.options.preliminaryMark) {
+    if (this.marks.preliminary) {
       this.page.drawText(PRELIMINARY_MARK, {
         x: MARGIN,
         y: this.height - 30,
@@ -155,7 +162,7 @@ class Flow {
       });
       top = Math.min(top, this.height - 60);
     }
-    if (this.options.aiDraftPending) {
+    if (this.marks.aiDraftPending) {
       drawAiOwnershipWatermark(this.page, this.bold);
       this.page.drawText(AI_OWNERSHIP_WATERMARK, {
         x: MARGIN,
@@ -224,11 +231,11 @@ class Flow {
 
 async function openFlow(
   pdfDoc: PDFDocument,
-  options: FlowOptions,
+  marks: PageMarks,
 ): Promise<Flow> {
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  return new Flow(pdfDoc, font, bold, options);
+  return new Flow(pdfDoc, font, bold, marks);
 }
 
 /** The inspection report keeps simple HTML line tags in its stored text. */
@@ -269,10 +276,8 @@ export interface TextDocumentOptions {
   content: string;
   /** Lines printed under the title (claim reference, date, version). */
   metaLines?: string[];
-  /** Stamp the PRELIMINARY mark on every page. Default true. */
-  preliminaryMark?: boolean;
-  /** Stamp the AI ownership mark on every page (an unconfirmed AI draft). */
-  aiDraftPending?: boolean;
+  /** The marks stamped on every page of this document. */
+  marks: PageMarks;
   /** Lift a "## SIGNATURE" section into a right-aligned block at the end. */
   signatureBlock?: boolean;
 }
@@ -286,10 +291,7 @@ export async function addTextDocumentToPdf(
   pdfDoc: PDFDocument,
   options: TextDocumentOptions,
 ): Promise<void> {
-  const flow = await openFlow(pdfDoc, {
-    preliminaryMark: options.preliminaryMark !== false,
-    aiDraftPending: options.aiDraftPending === true,
-  });
+  const flow = await openFlow(pdfDoc, options.marks);
 
   flow.draw(options.title, {
     font: flow.bold,
@@ -361,11 +363,9 @@ function historyField(entry: unknown, key: string): unknown {
 export async function addVersionHistoryToPdf(
   pdfDoc: PDFDocument,
   versionHistory: unknown[],
+  marks: PageMarks,
 ): Promise<void> {
-  const flow = await openFlow(pdfDoc, {
-    preliminaryMark: false,
-    aiDraftPending: false,
-  });
+  const flow = await openFlow(pdfDoc, marks);
   flow.draw("Version History", {
     font: flow.bold,
     size: 18,

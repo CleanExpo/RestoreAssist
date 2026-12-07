@@ -19,12 +19,14 @@ async function render(
   options: Partial<Parameters<typeof addTextDocumentToPdf>[1]> & { content: string },
 ) {
   const doc = await PDFDocument.create();
-  await addTextDocumentToPdf(doc, { title: "Scope of Works", ...options });
+  await addTextDocumentToPdf(doc, { title: "Scope of Works", marks: MARKS, ...options });
   const bytes = await doc.save();
   return { bytes, pages: doc.getPageCount(), text: pdfDrawnText(bytes) };
 }
 
 const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+
+const MARKS = { preliminary: true, aiDraftPending: false };
 
 describe("addTextDocumentToPdf", () => {
   it("prints every word of a 1,000 character line", async () => {
@@ -39,7 +41,7 @@ describe("addTextDocumentToPdf", () => {
   it("prints every character of a single 300 character word, inside the page", async () => {
     const word = Array.from({ length: 300 }, (_, i) => "ABCDEFGHIJ"[i % 10]).join("");
     const doc = await PDFDocument.create();
-    await addTextDocumentToPdf(doc, { title: "T", content: word });
+    await addTextDocumentToPdf(doc, { title: "T", content: word, marks: MARKS });
     const bytes = await doc.save();
     const strings = pdfDrawnStrings(bytes);
     expect(strings.join("")).toContain(word);
@@ -65,6 +67,7 @@ describe("addTextDocumentToPdf", () => {
     // Each was split over lines: no single drawn string holds all 40 parts.
     const doc = await PDFDocument.create();
     await addTextDocumentToPdf(doc, {
+      marks: MARKS,
       title: `Title ${long}`,
       content: `## Heading ${long}\n**Bold ${long}**\n- Bullet ${long}\n### Small ${long}`,
     });
@@ -99,6 +102,7 @@ describe("addTextDocumentToPdf", () => {
   it("keeps every kind of line break as a line break", async () => {
     const doc = await PDFDocument.create();
     await addTextDocumentToPdf(doc, {
+      marks: MARKS,
       title: "T",
       content: "alpha one\rbravo two\r\ncharlie three\ndelta four",
     });
@@ -119,7 +123,7 @@ describe("addTextDocumentToPdf", () => {
 
   it("stamps the AI ownership mark on every page of an unconfirmed AI draft, and on none otherwise", async () => {
     const content = Array.from({ length: 200 }, (_, i) => `Line ${i}`).join("\n");
-    const pending = await render({ content, aiDraftPending: true });
+    const pending = await render({ content, marks: { preliminary: true, aiDraftPending: true } });
     // Two per page: the diagonal watermark and the header line.
     expect(count(pending.text, AI_OWNERSHIP_WATERMARK)).toBe(pending.pages * 2);
     expect(count(pending.text, PRELIMINARY_MARK)).toBe(pending.pages);
@@ -127,8 +131,8 @@ describe("addTextDocumentToPdf", () => {
     expect(count(confirmed.text, AI_OWNERSHIP_WATERMARK)).toBe(0);
   });
 
-  it("can leave the PRELIMINARY mark off (a notice page)", async () => {
-    const { text } = await render({ content: "Note", preliminaryMark: false });
+  it("draws no mark when the caller asks for none", async () => {
+    const { text } = await render({ content: "Note", marks: { preliminary: false, aiDraftPending: false } });
     expect(text).not.toContain("PRELIMINARY");
   });
 
@@ -159,7 +163,7 @@ describe("addVersionHistoryToPdf", () => {
       date: "2026-11-01T00:00:00Z",
       changedBy: i === 29 ? "Nguy\u1EC5n \u2192 QA" : undefined,
     }));
-    await addVersionHistoryToPdf(doc, history);
+    await addVersionHistoryToPdf(doc, history, MARKS);
     const text = pdfDrawnText(await doc.save());
     expect(doc.getPageCount()).toBeGreaterThan(1);
     for (let i = 1; i <= 30; i++) expect(text).toContain(`Version ${i}: Edit ${i}`);
@@ -169,15 +173,32 @@ describe("addVersionHistoryToPdf", () => {
 
   it("prints a plain note for a missing or bad date and survives odd entries", async () => {
     const doc = await PDFDocument.create();
-    await addVersionHistoryToPdf(doc, [
+    await addVersionHistoryToPdf(
+      doc,
+      [
       { version: 1, action: "Initial creation" },
       { version: 2, action: "Edit", date: "not a date" },
       null,
-      "text entry",
-    ]);
+        "text entry",
+      ],
+      MARKS,
+    );
     const text = pdfDrawnText(await doc.save());
     expect(count(text, "Date: not recorded")).toBe(4);
     expect(text).not.toContain("Invalid Date");
+  });
+});
+
+describe("addVersionHistoryToPdf marks", () => {
+  it("stamps the PRELIMINARY and AI-draft marks on every history page (RA-8775)", async () => {
+    const doc = await PDFDocument.create();
+    const history = Array.from({ length: 30 }, (_, i) => ({ version: i + 1, action: "Edit" }));
+    await addVersionHistoryToPdf(doc, history, { preliminary: true, aiDraftPending: true });
+    const text = pdfDrawnText(await doc.save());
+    const pages = doc.getPageCount();
+    expect(pages).toBeGreaterThan(1);
+    expect(count(text, PRELIMINARY_MARK)).toBe(pages);
+    expect(count(text, AI_OWNERSHIP_WATERMARK)).toBe(pages * 2);
   });
 });
 

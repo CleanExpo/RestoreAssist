@@ -24,6 +24,7 @@ import {
   STRUCTURED_REPORT_NOT_PRINTED,
   addTextDocumentToPdf,
   addVersionHistoryToPdf,
+  type PageMarks,
   isStructuredReportDocument,
 } from "@/lib/reports/render-text-document";
 import { storedReportToPrintableText } from "@/lib/reports/structured-report-text";
@@ -202,11 +203,14 @@ async function buildPackagePdf(
   notPrinted: string[],
   aiDraftPending: boolean,
 ): Promise<{ bytes: Uint8Array; notIncluded: string[] }> {
+  // One set of marks for every text page of the package: the documents, the
+  // version history and the notice (RA-8775).
+  const marks: PageMarks = { preliminary: true, aiDraftPending };
   const pdfDoc = await PDFDocument.create();
   for (const document of documents) {
-    await addTextDocumentToPdf(pdfDoc, { ...document, aiDraftPending });
+    await addTextDocumentToPdf(pdfDoc, { ...document, marks });
   }
-  await addVersionHistoryToPdf(pdfDoc, versionHistory);
+  await addVersionHistoryToPdf(pdfDoc, versionHistory, marks);
 
   const { bytes, missing } = await appendArtifactsToPackage(
     await pdfDoc.save(),
@@ -220,7 +224,7 @@ async function buildPackagePdf(
   await addTextDocumentToPdf(withNotice, {
     title: "Not included in this package",
     content: notIncluded.map((line) => `- ${line}`).join("\n"),
-    preliminaryMark: false,
+    marks,
   });
   const source = await PDFDocument.load(bytes);
   const pages = await withNotice.copyPages(source, source.getPageIndices());

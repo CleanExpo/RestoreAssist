@@ -79,7 +79,7 @@ export async function GET(
       title: "Cost Estimation",
       content: costEstimation,
       metaLines: reportMetaLines(report),
-      aiDraftPending: isAiDraftPending(report),
+      marks: { preliminary: true, aiDraftPending: isAiDraftPending(report) },
     });
 
     const pdfBytes = await pdfDoc.save();

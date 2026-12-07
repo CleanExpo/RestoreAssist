@@ -159,6 +159,9 @@ const ODD_TEXT = [
   "Step 1 \u2192 Step 2",
 ];
 const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+/** The first thing printed on the first page, after the page marks. */
+const firstContent = (strings: string[]) =>
+  strings.find((line) => !/PRELIMINARY ASSESSMENT|AI-ASSISTED DRAFT/.test(line));
 
 const ROUTES: Array<{ name: string; handler: Handler; field: string }> = [
   { name: "export-package", handler: packageGET, field: "detailedReport" },
@@ -306,7 +309,7 @@ describe("RA-8775 / RA-8796 a structured report is printed, never as JSON", () =
     const strings = pdfDrawnStrings(bytes);
     const text = pdfDrawnText(bytes);
     noJson(text);
-    expect(strings[0]).not.toBe("Not included in this package");
+    expect(firstContent(strings)).not.toBe("Not included in this package");
     expect(text).toContain("Professional Inspection Report");
     expect(text).not.toContain("Not included in this package");
     expect(text).not.toContain("structured format");
@@ -382,7 +385,7 @@ describe("RA-8775 / RA-8796 a structured report is printed, never as JSON", () =
     const text = pdfDrawnText(bytes);
     expect(text).not.toContain("summaryMetrics");
     expect(text).not.toContain('{"');
-    expect(strings[0]).toBe("Not included in this package");
+    expect(firstContent(strings)).toBe("Not included in this package");
     expect(text).toContain("Professional Inspection Report: The inspection report for this job is saved in the structured format");
     expect(count(text, LONG)).toBe(2);
   });
@@ -446,13 +449,22 @@ describe("RA-8775 / RA-8796 a structured report is printed, never as JSON", () =
 describe("RA-8775 marks and version history", () => {
   const manyLines = Array.from({ length: 200 }, (_, i) => `Line ${i}`).join("\n");
 
-  it("export-package: the PRELIMINARY mark is on every content page", async () => {
-    h.report = { ...h.report, detailedReport: manyLines, scopeOfWorksDocument: null, costEstimationDocument: null };
+  const longHistory = JSON.stringify(
+    Array.from({ length: 30 }, (_, i) => ({ version: i + 1, action: `Edit ${i + 1}`, date: "2026-11-01" })),
+  );
+
+  it("export-package: the PRELIMINARY mark is on every page, the version history included", async () => {
+    h.report = {
+      ...h.report,
+      detailedReport: manyLines,
+      scopeOfWorksDocument: null,
+      costEstimationDocument: null,
+      versionHistory: longHistory,
+    };
     const bytes = await (await call(packageGET)).arrayBuffer();
     const pages = (await PDFDocument.load(bytes)).getPageCount();
-    expect(pages).toBeGreaterThanOrEqual(5);
-    // Every page but the one version history page.
-    expect(count(pdfDrawnText(bytes), "PRELIMINARY ASSESSMENT")).toBe(pages - 1);
+    expect(pages).toBeGreaterThanOrEqual(6);
+    expect(count(pdfDrawnText(bytes), "PRELIMINARY ASSESSMENT")).toBe(pages);
   });
 
   it("export-package: an unconfirmed AI draft carries the ownership mark on every content page", async () => {
@@ -463,10 +475,12 @@ describe("RA-8775 marks and version history", () => {
       costEstimationDocument: null,
       aiDraftGeneratedAt: new Date("2026-11-01"),
       reportOwnershipAcknowledgedAt: null,
+      versionHistory: longHistory,
     };
     const bytes = await (await call(packageGET)).arrayBuffer();
     const pages = (await PDFDocument.load(bytes)).getPageCount();
-    expect(count(pdfDrawnText(bytes), "AI-ASSISTED DRAFT")).toBe((pages - 1) * 2);
+    // Two per page: the diagonal watermark and the header line.
+    expect(count(pdfDrawnText(bytes), "AI-ASSISTED DRAFT")).toBe(pages * 2);
   });
 
   it("control: a confirmed report carries no ownership mark", async () => {
@@ -507,12 +521,32 @@ describe("RA-8775 the package names what is missing", () => {
     const bytes = await response.arrayBuffer();
     const strings = pdfDrawnStrings(bytes);
     const text = pdfDrawnText(bytes);
-    expect(strings[0]).toBe("Not included in this package");
+    expect(firstContent(strings)).toBe("Not included in this package");
     expect(text).toContain("Floor plans: could not be added to this package.");
     expect(text).toContain("Photos: could not be added to this package.");
     expect(text).toContain("Signed authority forms: 2 of 2 could not be added to this package.");
     // The documents still print after the notice.
     expect(count(text, LONG)).toBe(3);
+  });
+
+  it("the notice page carries the PRELIMINARY and AI-draft marks like every other text page", async () => {
+    h.inspection = null;
+    h.forms = [];
+    h.sketch.fail = true;
+    h.report = {
+      ...h.report,
+      detailedReport: LEGACY_VISUAL,
+      aiDraftGeneratedAt: new Date("2026-11-01"),
+      reportOwnershipAcknowledgedAt: null,
+    };
+    const bytes = await (await call(packageGET)).arrayBuffer();
+    const doc = await PDFDocument.load(bytes);
+    expect(pdfDrawnStrings(bytes)).toContain("Not included in this package");
+    // No floor plan, photo or form page here: every page is a text page.
+    const pages = doc.getPageCount();
+    const text = pdfDrawnText(bytes);
+    expect(count(text, "PRELIMINARY ASSESSMENT")).toBe(pages);
+    expect(count(text, "AI-ASSISTED DRAFT")).toBe(pages * 2);
   });
 
   it("names every signed form when the merge itself fails", async () => {

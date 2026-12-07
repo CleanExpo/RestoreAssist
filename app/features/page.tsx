@@ -56,7 +56,7 @@ type FeatureGroup = {
  *   - electrical + equipment .......... lib/equipment-power.ts, lib/equipment-matrix.ts
  *   - drying maths .................... lib/psychrometric-calculations.ts, lib/iicrc-dry-standards.ts
  *   - exports ......................... lib/excel-export.ts, lib/exports/report-docx.ts,
- *                                       lib/zip-archive.ts, lib/portal-token.ts
+ *                                       lib/exports/create-zip-archive.ts, lib/portal-token.ts
  *   - AI ownership .................... lib/reports/ai-ownership.ts
  * If a capability cannot be pointed at in the repository, it does not belong on
  * this page. Do not add a number here to make a group look fuller.

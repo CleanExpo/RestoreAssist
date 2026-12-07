@@ -79,7 +79,7 @@ export async function GET(
       title: "Scope of Works",
       content: scopeOfWorks,
       metaLines: reportMetaLines(report),
-      aiDraftPending: isAiDraftPending(report),
+      marks: { preliminary: true, aiDraftPending: isAiDraftPending(report) },
     });
 
     const pdfBytes = await pdfDoc.save();

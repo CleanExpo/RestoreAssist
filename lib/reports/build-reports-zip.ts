@@ -90,6 +90,13 @@ export async function buildReportsZip(
     archive.on("end", () => resolve(Buffer.concat(chunks)));
     archive.on("error", (err: Error) => reject(err));
   });
+  // A writer error can arrive while a PDF is still being drawn. Mark it
+  // handled now so it cannot crash the process; it is still thrown to the
+  // caller by the await below, and no more PDFs are drawn once it happens.
+  let writerError: Error | null = null;
+  finished.catch((err: Error) => {
+    writerError = err;
+  });
 
   const usedNames = new Set<string>([BULK_ZIP_MISSING_FILE.toLowerCase()]);
   const failed: BulkZipFailure[] = [];
@@ -99,6 +106,7 @@ export async function buildReportsZip(
   const sizeLimitReason = `not included: the PDFs in one ZIP may total ${mb(maxTotalBytes)} MB, and this one would pass that. Download it on its own, or in a smaller selection.`;
 
   for (let i = 0; i < reports.length; i += concurrency) {
+    if (writerError) throw writerError;
     const batch = reports.slice(i, i + concurrency);
 
     if (sizeLimitReached) {
@@ -122,7 +130,8 @@ export async function buildReportsZip(
       }),
     );
 
-    // In the order asked for, so the same selection gives the same names.
+    // In the order of the rows (oldest report first), so the same selection
+    // gives the same names.
     batch.forEach((report, index) => {
       const result = results[index];
       const label = labelOf(report);

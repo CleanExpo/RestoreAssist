@@ -100,7 +100,7 @@ export async function GET(
       title: "Professional Inspection Report",
       content: printableReport,
       metaLines: reportMetaLines(report),
-      aiDraftPending: isAiDraftPending(report),
+      marks: { preliminary: true, aiDraftPending: isAiDraftPending(report) },
       signatureBlock: true,
     });
 
