@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { resolveInspectionReach } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveAreaSqm } from "@/lib/units";
 import type { InspectionReportData } from "@/lib/pdf-export";
@@ -25,8 +26,19 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     const { id } = await context.params;
 
+    // D-023: everyone in the business reads the business's jobs. The reach is
+    // the caller's organisation, not the caller (RA-8734).
+    const reach = await resolveInspectionReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: reach.status === 401 ? "UNAUTHORIZED" : "NOT_FOUND",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
+
     const inspection = await prisma.inspection.findFirst({
-      where: { id, userId: session.user.id },
+      where: { AND: [{ id }, reach.data] },
       include: {
         affectedAreas: {
           orderBy: { createdAt: "asc" },

@@ -13,7 +13,7 @@ import { NextRequest } from "next/server";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 const getServerSession = vi.hoisted(() => vi.fn());
-const assertInspectionTenancy = vi.hoisted(() => vi.fn());
+const assertInspectionReadable = vi.hoisted(() => vi.fn());
 const findFirst = vi.hoisted(() => vi.fn());
 const inspectionFindUnique = vi.hoisted(() => vi.fn());
 
@@ -22,7 +22,7 @@ vi.mock("next-auth", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
-  assertInspectionTenancy: (...a: unknown[]) => assertInspectionTenancy(...a),
+  assertInspectionReadable: (...a: unknown[]) => assertInspectionReadable(...a),
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -106,7 +106,7 @@ async function renderFor(
 beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: "u_1" } });
-  assertInspectionTenancy.mockResolvedValue({ ok: true });
+  assertInspectionReadable.mockResolvedValue({ ok: true });
 });
 
 describe("assessment PDF GST follows the organisation's country", () => {

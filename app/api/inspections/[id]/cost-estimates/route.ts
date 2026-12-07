@@ -21,6 +21,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { z } from "zod";
 import { notifyClientStepChange } from "@/lib/pulse/notify-client-change";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { resolveInspectionFinancialReach } from "@/lib/auth/assert-tenancy";
 
 const postSchema = z.object({
   /** When true, regenerate even if estimates already exist (default true). */
@@ -51,8 +52,18 @@ export async function GET(
     }
 
     const { id } = await params;
+    // D-023: prices are read with the financial reach (the owner, or a manager
+    // of the organisation) on top of the money gate above (RA-8734).
+    const reach = await resolveInspectionFinancialReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: reach.status === 401 ? "UNAUTHORIZED" : "NOT_FOUND",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
     const inspection = await prisma.inspection.findFirst({
-      where: { id, userId: session.user.id },
+      where: { AND: [{ id }, reach.data] },
       select: { id: true },
     });
     if (!inspection) {

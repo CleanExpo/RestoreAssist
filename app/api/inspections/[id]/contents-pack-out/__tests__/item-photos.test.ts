@@ -23,6 +23,8 @@ const itemUpdateMany = vi.fn();
 const itemCreate = vi.fn();
 const resolveInspectionWrite = vi.fn();
 const assertInspectionTenancy = vi.fn();
+// RA-8734: the GET opens the job with the organisation read reach.
+const assertInspectionReadable = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: vi.fn(async () => ({ user: { id: "owner-1" } })),
@@ -53,6 +55,7 @@ vi.mock("@/lib/idempotency", () => ({
 }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertInspectionTenancy: (...a: unknown[]) => assertInspectionTenancy(...a),
+  assertInspectionReadable: (...a: unknown[]) => assertInspectionReadable(...a),
   resolveInspectionWrite: (...a: unknown[]) => resolveInspectionWrite(...a),
   writeWithinInspectionScope: (
     _w: unknown,
@@ -138,6 +141,7 @@ beforeEach(() => {
     },
   });
   assertInspectionTenancy.mockResolvedValue({ ok: true });
+  assertInspectionReadable.mockResolvedValue({ ok: true });
   // Photos on this job: one Supabase (private bucket), one Cloudinary.
   photoFindMany.mockImplementation(
     async ({ where }: { where: { inspectionId: string } }) =>

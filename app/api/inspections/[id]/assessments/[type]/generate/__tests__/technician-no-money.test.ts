@@ -84,6 +84,11 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
     ok: true,
     data: { id: "i1", userId: "tech", workspaceId: "ws1" },
   }),
+  // RA-8734: the GET opens the job with the organisation read reach.
+  assertInspectionReadable: async () => ({
+    ok: true,
+    data: { id: "i1", userId: "tech", workspaceId: "ws1" },
+  }),
 }));
 vi.mock("@/lib/assessments/generate", () => ({
   generateAssessment: (...a: unknown[]) => h.generateAssessment(...a),

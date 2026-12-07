@@ -1,22 +1,37 @@
 /**
- * C3 — the assigned technician can read back the field data they record.
+ * Read reach for every GET under `app/api/inspections/[id]/` (D-023, RA-8734).
  *
- * D-028 lets the job's assigned technician (Role USER, same organisation)
- * create and update field data, but several GET handlers still opened the job
- * with the creator-only filter `where: { id, userId: session.user.id }` or the
- * narrower write gate `assertInspectionTenancy`, so the technician could write
- * records they could not read back (D-028 "Known limits": a read-reach
- * follow-up under D-023). Every GET listed below opens the job with
- * `assertInspectionReadable`, the D-023 read reach.
+ * D-023 lets everyone in a business SEE the business's jobs; D-028 lets the
+ * assigned technician write field data. Both were fixed one route at a time,
+ * six times (RA-7582, RA-7641, RA-7769, RA-7755, RA-8531, RA-8724), and each
+ * time the guard was a hand-typed list of route files. A route nobody added to
+ * the list was never checked, which is how nine kept the creator-only filter
+ * `where: { id, userId: session.user.id }` and answered a colleague with 404.
  *
- * Part 1 is a DB-free static guard (route files are parsed with the TypeScript
- * compiler, never imported), with planted sources proving it fires.
- * Part 2 is behavioural, for the report GET: the read widens to the
- * technician, but the cost estimate (rates, subtotals, totals) is money and is
- * withheld unless the caller has the FINANCIAL reach (the job's owner, or a
- * MANAGER / ADMIN of the organisation; D-023 / RA-7771).
+ * Part 1 therefore finds the routes itself. It walks every `route.ts` under
+ * this folder, and every one that exports a GET must open the job with the
+ * read reach (`assertInspectionReadable`, `resolveInspectionReach`, or
+ * `resolveInspectionFinancialReach` paired with the money gate). The only other
+ * way through is a named entry in EXCEPTIONS below, with a one-line reason; the
+ * list is counted, so it can shrink but cannot grow without a visible change
+ * to this file. A new route is checked on the day it is added.
+ *
+ * Part 1 is DB-free (route files are parsed with the TypeScript compiler, never
+ * imported), with planted trees proving it fires. Part 2 is behavioural, for
+ * the report GET: the read widens to the technician, but the cost estimate
+ * (rates, subtotals, totals) is money and is withheld unless the caller has the
+ * FINANCIAL reach (the job's owner, or a MANAGER / ADMIN of the organisation;
+ * D-023 / RA-7771).
  */
-import { readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ts from "typescript";
@@ -26,26 +41,47 @@ import { NextRequest } from "next/server";
 
 const ROUTE_ROOT = path.resolve(__dirname, "..");
 
-const READ_GETS = [
-  "sketches/[sketchId]/evidence-pins/route.ts",
-  "monitoring-report/route.ts",
-  "contents-manifest/route.ts",
-  "sketches/estimate/route.ts",
-  "biohazard-assessment/route.ts",
-  "carpet-restoration/route.ts",
-  "circuit-assessment/route.ts",
-  "fire-smoke-assessment/route.ts",
-  "hvac-assessment/route.ts",
-  "mould-remediation/route.ts",
-  "storm-damage/route.ts",
-  "water-damage-classification/route.ts",
-  "psychrometric/route.ts",
-  "drying-goal/route.ts",
-  "drying-status/route.ts",
-  "report/route.ts",
-  // RA-8531: a manager opening the owner's job got 404 here.
-  "next-service/route.ts",
+/**
+ * GETs that do not open the job with the read reach, and why. Keyed by the path
+ * under `app/api/inspections/[id]/`. One line per entry. The count is pinned:
+ * adding an entry means changing EXPECTED_EXCEPTION_COUNT too, in the diff.
+ */
+const EXCEPTIONS: Record<string, string> = {
+  "australian-compliance/route.ts":
+    "carries an asbestos removal quote (money) that the money filter does not cover; D-028 leaves it owner-only until decided",
+  "generate-invoice/route.ts":
+    "money: opens the job with resolveInvoiceableJob, the one owner of a job's invoice (RA-8066), behind assertMoneyViewer",
+  "guidewire/route.ts":
+    "builds the insurer payload under the caller's own technician name and licence, so it stays on the write reach",
+  "make-safe/route.ts":
+    "reads through its own authorise(..., \"read\") helper, which calls assertInspectionReadable; the check cannot see through a helper",
+  "report-prefill/route.ts":
+    "prefills the form for the caller who is about to generate a report, with the law taken from the caller's own organisation; left on the write gate",
+  "similar-jobs/route.ts":
+    "spends the caller's own AI key and subscription on each call, so it stays on the write reach",
+  "voice/fire-walkthrough/route.ts":
+    "the walkthrough state belongs to the assigned technician (D-028), read through the assigned-write gate",
+};
+const EXPECTED_EXCEPTION_COUNT = 7;
+
+/** The functions that decide whether the caller may read a job. */
+const READ_REACH_OWNERS = [
+  "assertInspectionReadable",
+  "resolveInspectionReach",
+  "resolveInspectionFinancialReach",
 ];
+/** The financial reach is only the job's reach: money still needs its own gate. */
+const MONEY_GATES = ["assertMoneyViewer", "canSeeMoney", "moneySafe"];
+const WRITE_GATES = [
+  "assertInspectionTenancy",
+  "resolveInspectionWrite",
+  "assertInspectionAssignedWrite",
+];
+
+type GetHandler =
+  | { kind: "none" }
+  | { kind: "unverifiable"; why: string }
+  | { kind: "handler"; node: ts.Node };
 
 function exportedHandler(sf: ts.SourceFile, name: string): ts.Node | null {
   for (const stmt of sf.statements) {
@@ -63,6 +99,50 @@ function exportedHandler(sf: ts.SourceFile, name: string): ts.Node | null {
     }
   }
   return null;
+}
+
+/** Top-level functions and bindings of one file, by name. */
+function localFunctions(sf: ts.SourceFile): Map<string, ts.Node> {
+  const fns = new Map<string, ts.Node>();
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) fns.set(stmt.name.text, stmt);
+    if (ts.isVariableStatement(stmt)) {
+      for (const d of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(d.name) && d.initializer) fns.set(d.name.text, d.initializer);
+      }
+    }
+  }
+  return fns;
+}
+
+/**
+ * What the file exports as GET. A GET that arrives through `export { GET } from`
+ * or `export *` cannot be read here, so it is reported, never silently passed.
+ */
+function getHandler(sf: ts.SourceFile): GetHandler {
+  const direct = exportedHandler(sf, "GET");
+  if (direct) return { kind: "handler", node: direct };
+  for (const stmt of sf.statements) {
+    if (!ts.isExportDeclaration(stmt)) continue;
+    if (!stmt.exportClause) {
+      if (stmt.moduleSpecifier) {
+        return { kind: "unverifiable", why: "re-exports everything from another module" };
+      }
+      continue;
+    }
+    if (!ts.isNamedExports(stmt.exportClause)) continue;
+    for (const el of stmt.exportClause.elements) {
+      if (el.name.text !== "GET") continue;
+      if (stmt.moduleSpecifier) {
+        return { kind: "unverifiable", why: "GET is re-exported from another module" };
+      }
+      const local = localFunctions(sf).get((el.propertyName ?? el.name).text);
+      return local
+        ? { kind: "handler", node: local }
+        : { kind: "unverifiable", why: "GET is exported by name and its body was not found" };
+    }
+  }
+  return { kind: "none" };
 }
 
 function calledNames(node: ts.Node): Set<string> {
@@ -123,31 +203,207 @@ function creatorFilters(node: ts.Node): string[] {
 /** Problems with one file's GET; empty means it opens the job with the read reach. */
 function readReachProblems(source: string, file = "planted.ts"): string[] {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const get = exportedHandler(sf, "GET");
-  if (!get) return ["no exported GET handler"];
+  const found = getHandler(sf);
+  if (found.kind === "none") return ["no exported GET handler"];
+  if (found.kind === "unverifiable") return [`GET cannot be checked: ${found.why}`];
+  const get = found.node;
   const problems: string[] = [];
   const calls = calledNames(get);
-  if (!calls.has("assertInspectionReadable")) {
-    problems.push("GET does not call assertInspectionReadable");
+  if (!READ_REACH_OWNERS.some((owner) => calls.has(owner))) {
+    problems.push(`GET does not open the job with the read reach (${READ_REACH_OWNERS.join(", ")})`);
   }
-  for (const gate of ["assertInspectionTenancy", "resolveInspectionWrite", "assertInspectionAssignedWrite"]) {
+  if (calls.has("resolveInspectionFinancialReach") && !MONEY_GATES.some((g) => calls.has(g))) {
+    problems.push("GET uses the financial reach without a money gate (assertMoneyViewer, canSeeMoney or moneySafe)");
+  }
+  for (const gate of WRITE_GATES) {
     if (calls.has(gate)) problems.push(`GET calls the write gate ${gate}`);
   }
   for (const hit of creatorFilters(get)) {
     problems.push(`GET keeps a creator-only filter (${hit})`);
   }
+  // A creator-only filter one call away is still the GET's filter: follow the
+  // functions this file defines, however deep.
+  const local = localFunctions(sf);
+  const seen = new Set<string>();
+  const queue = [...calls];
+  while (queue.length > 0) {
+    const name = queue.pop() as string;
+    const body = local.get(name);
+    if (!body || seen.has(name)) continue;
+    seen.add(name);
+    for (const hit of creatorFilters(body)) {
+      problems.push(`GET reaches a creator-only filter through ${name} (${hit})`);
+    }
+    queue.push(...calledNames(body));
+  }
   return problems;
 }
 
-describe("C3 static guard: field-data GETs open the job with assertInspectionReadable", () => {
-  for (const rel of READ_GETS) {
+/** Every `route.ts` below `root`, as a path relative to it, tests excluded. */
+function walkRoutes(root: string, rel = ""): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(path.join(root, rel), { withFileTypes: true })) {
+    const next = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (entry.name === "__tests__") continue;
+      out.push(...walkRoutes(root, next));
+    } else if (entry.name === "route.ts") {
+      out.push(next);
+    }
+  }
+  return out.sort();
+}
+
+function hasGet(root: string, rel: string): boolean {
+  const sf = ts.createSourceFile(
+    rel,
+    readFileSync(path.join(root, rel), "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  return getHandler(sf).kind !== "none";
+}
+
+/** The GET routes under `root`, found by walking it. */
+function discoverGetRoutes(root: string): string[] {
+  return walkRoutes(root).filter((rel) => hasGet(root, rel));
+}
+
+/** Everything wrong with `root`'s GET routes, given an exception list. */
+function auditRoutes(root: string, exceptions: Record<string, string>): string[] {
+  const failures: string[] = [];
+  const routes = discoverGetRoutes(root);
+  for (const rel of routes) {
+    const problems = readReachProblems(readFileSync(path.join(root, rel), "utf8"), rel);
+    const excepted = rel in exceptions;
+    if (problems.length > 0 && !excepted) failures.push(`${rel}: ${problems.join("; ")}`);
+    if (problems.length === 0 && excepted) {
+      failures.push(`${rel}: is on the exception list but now passes; remove the entry`);
+    }
+  }
+  for (const [rel, reason] of Object.entries(exceptions)) {
+    if (!routes.includes(rel)) failures.push(`${rel}: is on the exception list but is not a GET route`);
+    if (reason.trim().length < 20 || /[\r\n]/.test(reason)) {
+      failures.push(`${rel}: the reason must be one line of at least 20 characters`);
+    }
+  }
+  return failures;
+}
+
+/** Writes a throwaway `[id]` tree and runs `run` against its root. */
+function withTree(files: Record<string, string>, run: (root: string) => void): void {
+  const root = mkdtempSync(path.join(os.tmpdir(), "read-reach-"));
+  try {
+    for (const [rel, source] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      writeFileSync(path.join(root, rel), source);
+    }
+    run(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const CLEAN_GET = `
+  export async function GET(req, { params }) {
+    const t = await assertInspectionReadable(session, id);
+    return Response.json(await prisma.inspection.findUnique({ where: { id } }));
+  }`;
+const CREATOR_ONLY_GET = `
+  export async function GET(req, { params }) {
+    const i = await prisma.inspection.findFirst({ where: { id, userId: session.user.id } });
+    return Response.json(i);
+  }`;
+
+const GET_ROUTES = discoverGetRoutes(ROUTE_ROOT);
+
+describe("static guard: every GET under inspections/[id] opens the job with the read reach", () => {
+  it("finds the routes by walking the folder", () => {
+    // Positive control: a nested route, a top-level one and the folder's own
+    // route.ts are all seen. The floor can only be missed by a walker that broke.
+    expect(GET_ROUTES).toContain("report/route.ts");
+    expect(GET_ROUTES).toContain("sketches/[sketchId]/evidence-pins/route.ts");
+    expect(GET_ROUTES).toContain("route.ts");
+    expect(GET_ROUTES.length).toBeGreaterThanOrEqual(50);
+  });
+
+  for (const rel of GET_ROUTES.filter((r) => !(r in EXCEPTIONS))) {
     it(rel, () => {
       const source = readFileSync(path.join(ROUTE_ROOT, rel), "utf8");
       expect(readReachProblems(source, rel)).toEqual([]);
     });
   }
 
-  it("PLANTED: a creator-only filter is caught", () => {
+  it("the exception list is honest, one line each, and its size is pinned", () => {
+    expect(
+      auditRoutes(ROUTE_ROOT, EXCEPTIONS).filter((f) => f.includes("exception list") || f.includes("reason")),
+    ).toEqual([]);
+    expect(Object.keys(EXCEPTIONS).length).toBe(EXPECTED_EXCEPTION_COUNT);
+  });
+
+  it("PLANTED: a new route with a creator-only GET fails the folder audit", () => {
+    withTree(
+      { "report/route.ts": CLEAN_GET, "brand-new-thing/route.ts": CREATOR_ONLY_GET },
+      (root) => {
+        const failures = auditRoutes(root, {});
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).toMatch(/^brand-new-thing\/route\.ts: .*creator-only filter/);
+      },
+    );
+  });
+
+  it("PLANTED: a new route in a deep folder is found too", () => {
+    withTree({ "a/b/[c]/route.ts": CREATOR_ONLY_GET }, (root) => {
+      expect(auditRoutes(root, {}).join("\n")).toMatch(/a\/b\/\[c\]\/route\.ts/);
+    });
+  });
+
+  it("PLANTED: only the exception list lets a failing GET through", () => {
+    withTree({ "x/route.ts": CREATOR_ONLY_GET }, (root) => {
+      expect(auditRoutes(root, { "x/route.ts": "kept on purpose for this planted test" })).toEqual([]);
+    });
+  });
+
+  it("PLANTED: an exception that now passes, or names no GET route, is reported", () => {
+    withTree({ "x/route.ts": CLEAN_GET }, (root) => {
+      const failures = auditRoutes(root, {
+        "x/route.ts": "kept on purpose for this planted test",
+        "gone/route.ts": "kept on purpose for this planted test",
+      });
+      expect(failures.join("\n")).toMatch(/x\/route\.ts: is on the exception list but now passes/);
+      expect(failures.join("\n")).toMatch(/gone\/route\.ts: is on the exception list but is not a GET route/);
+    });
+  });
+
+  it("PLANTED: a reason that is empty or spans lines is reported", () => {
+    withTree({ "x/route.ts": CREATOR_ONLY_GET }, (root) => {
+      expect(auditRoutes(root, { "x/route.ts": "todo" }).join("\n")).toMatch(/one line/);
+      expect(auditRoutes(root, { "x/route.ts": "first line of the reason\nsecond line" }).join("\n")).toMatch(
+        /one line/,
+      );
+    });
+  });
+
+  it("PLANTED: a GET that arrives by re-export is reported, not passed", () => {
+    withTree({ "x/route.ts": `export { GET } from "../shared";` }, (root) => {
+      expect(auditRoutes(root, {}).join("\n")).toMatch(/GET cannot be checked/);
+    });
+  });
+
+  it("PLANTED: a creator-only filter one helper away is caught", () => {
+    const p = readReachProblems(`
+      async function loadOwned(id, userId) {
+        return prisma.inspection.findFirst({ where: { id, userId } });
+      }
+      export async function GET(req) {
+        await assertInspectionReadable(session, id);
+        return Response.json(await loadOwned(id, session.user.id));
+      }`);
+    expect(p.join("\n")).toMatch(/through loadOwned/);
+  });
+
+  it("PLANTED: a creator-only filter in the GET itself is caught", () => {
     const p = readReachProblems(`
       export async function GET(req, { params }) {
         const session = await getServerSession(authOptions);
@@ -172,8 +428,23 @@ describe("C3 static guard: field-data GETs open the job with assertInspectionRea
       export async function GET(req) {
         const tenancy = await assertInspectionTenancy(session, id);
       }`);
-    expect(p).toContain("GET does not call assertInspectionReadable");
+    expect(p.join("\n")).toMatch(/does not open the job with the read reach/);
     expect(p).toContain("GET calls the write gate assertInspectionTenancy");
+  });
+
+  it("PLANTED: the financial reach without a money gate is caught, and with one passes", () => {
+    const bare = readReachProblems(`
+      export async function GET(req) {
+        const reach = await resolveInspectionFinancialReach(session);
+      }`);
+    expect(bare.join("\n")).toMatch(/without a money gate/);
+    expect(
+      readReachProblems(`
+        export async function GET(req) {
+          await assertMoneyViewer(session);
+          const reach = await resolveInspectionFinancialReach(session);
+        }`),
+    ).toEqual([]);
   });
 
   it("PLANTED: a clean GET passes, and a POST's creator filter is not the GET's problem", () => {
@@ -188,10 +459,11 @@ describe("C3 static guard: field-data GETs open the job with assertInspectionRea
     expect(p).toEqual([]);
   });
 
-  it("PLANTED: a file with no GET is reported, not silently passed", () => {
-    expect(readReachProblems(`export async function POST() {}`)).toEqual([
-      "no exported GET handler",
-    ]);
+  it("PLANTED: a file with no GET is reported by the checker and skipped by the walker", () => {
+    expect(readReachProblems(`export async function POST() {}`)).toEqual(["no exported GET handler"]);
+    withTree({ "x/route.ts": `export async function POST() {}` }, (root) => {
+      expect(discoverGetRoutes(root)).toEqual([]);
+    });
   });
 });
 

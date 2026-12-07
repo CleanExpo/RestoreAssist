@@ -14,7 +14,7 @@ import {
   scoreInspectionEvidence,
   type EvidenceItemForQA,
 } from "@/lib/evidence/qa-scorer";
-import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import { assertInspectionReadable } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 
 export async function GET(
@@ -34,7 +34,7 @@ export async function GET(
 
   try {
     // RA-1711 batch 4 — adopt shared tenancy helper.
-    const tenancy = await assertInspectionTenancy(session, inspectionId);
+    const tenancy = await assertInspectionReadable(session, inspectionId);
     if (!tenancy.ok) {
       return NextResponse.json(
         { error: tenancy.reason },
