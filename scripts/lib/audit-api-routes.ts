@@ -147,9 +147,13 @@ export function reviewedContentHash(content: string): string {
     .digest("hex");
 }
 
-function isReviewedGate(file: string, content: string): boolean {
+// The one answer to "is this route gated?". A pinned path is decided by its pin
+// alone: it never falls back to the name matches in hasAuth(), so a comment
+// naming another gate cannot stand in for the reviewed bytes.
+function isGated(file: string, content: string): boolean {
   const pin = REVIEWED_ROUTE_GATES.get(file);
-  return pin !== undefined && reviewedContentHash(content) === pin;
+  if (pin !== undefined) return reviewedContentHash(content) === pin;
+  return hasAuth(content);
 }
 
 function hasTestHelperEnvGuard(content: string): boolean {
@@ -294,8 +298,7 @@ export function auditApiRoute(
     !isExempt &&
     !publicTokenRoute &&
     !isGuardedTestHelper &&
-    !hasAuth(content) &&
-    !isReviewedGate(normalized, content)
+    !isGated(normalized, content)
   ) {
     addFinding(
       findings,
@@ -359,7 +362,7 @@ export function auditApiRoute(
     );
   }
 
-  if (publicTokenRoute && !hasAuth(content)) {
+  if (publicTokenRoute && !isGated(normalized, content)) {
     addFinding(
       findings,
       normalized,

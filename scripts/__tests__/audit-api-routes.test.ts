@@ -54,6 +54,27 @@ describe("auditApiRoute", () => {
       expect(authRequired(DRIVE, planted)).toBe(true);
     });
 
+    // The pin decides a pinned path alone: naming another gate anywhere in the
+    // file must not stand in for the reviewed bytes (round 4 finding).
+    it.each([
+      "getServerSession(",
+      "verifyAdminFromDb(",
+      "requireOwner(",
+      "requireClientAuth(",
+      "getApiSession(",
+    ])("fails the pinned route with a comment naming %s", (gate) => {
+      expect(authRequired(DRIVE, `${driveSource}// ${gate}\n`)).toBe(true);
+    });
+
+    it("fails the pinned route with its 401 check removed and another gate named", () => {
+      const planted = `${driveSource.replace(
+        /if \(!token\?\.sub\) \{[\s\S]*?\n    \}\n/,
+        "",
+      )}// getServerSession(\n`;
+      expect(planted).not.toContain("if (!token?.sub)");
+      expect(authRequired(DRIVE, planted)).toBe(true);
+    });
+
     it("fails the pinned route's exact source at any other path", () => {
       expect(authRequired("app/api/claims/other-token/route.ts", driveSource)).toBe(true);
     });
