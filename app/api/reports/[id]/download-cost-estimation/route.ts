@@ -10,6 +10,8 @@ import { isAiDraftPending } from "@/lib/reports/ai-ownership";
 import { safeFileNamePart } from "@/lib/reports/pdf-safe-text";
 import {
   addTextDocumentToPdf,
+  isStructuredReportDocument,
+  STRUCTURED_REPORT_NOT_PRINTED,
   reportMetaLines,
 } from "@/lib/reports/render-text-document";
 
@@ -70,6 +72,16 @@ export async function GET(
         code: "VALIDATION",
         message: "Cost estimation document not found. Please generate it first.",
         status: 400,
+      });
+    }
+
+    // RA-8775 / RA-8796: a document stored as data is never printed as raw
+    // JSON; it is refused with the reason (the renderer refuses it too).
+    if (isStructuredReportDocument(costEstimation)) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: STRUCTURED_REPORT_NOT_PRINTED,
+        status: 422,
       });
     }
 

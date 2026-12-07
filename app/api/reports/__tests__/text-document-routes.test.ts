@@ -386,7 +386,7 @@ describe("RA-8775 / RA-8796 a structured report is printed, never as JSON", () =
     expect(text).not.toContain("summaryMetrics");
     expect(text).not.toContain('{"');
     expect(firstContent(strings)).toBe("Not included in this package");
-    expect(text).toContain("Professional Inspection Report: The inspection report for this job is saved in the structured format");
+    expect(text).toContain("Professional Inspection Report: This document is saved in the structured format");
     expect(count(text, LONG)).toBe(2);
   });
 
@@ -438,6 +438,54 @@ describe("RA-8775 / RA-8796 a structured report is printed, never as JSON", () =
       expect(response.headers.get("X-Package-Not-Included")).toBe("1");
       expect(await pdfText(response)).not.toContain("restoration_inspection_report");
     }
+  });
+
+  it("download-scope and download-cost-estimation refuse stored JSON with the reason, never print it", async () => {
+    for (const stored of [
+      JSON.stringify({ type: "something_else", rows: [1, 2] }),
+      JSON.stringify([{ rows: [1] }]),
+      '{"type":"something_else","rows":[1,',
+    ]) {
+      h.report.scopeOfWorksDocument = stored;
+      h.report.costEstimationDocument = stored;
+      for (const handler of [scopeGET, costGET]) {
+        const response = await call(handler);
+        expect(response.status).toBe(422);
+        expect(JSON.stringify(await response.json())).toContain("structured format");
+      }
+    }
+  });
+
+  it("control: a scope or cost text that merely starts with a brace still prints", async () => {
+    h.report.scopeOfWorksDocument = "{draft} Remove wet carpet.";
+    h.report.costEstimationDocument = "[Draft] Labour 4 hours.";
+    expect(await pdfText(await call(scopeGET))).toContain("{draft} Remove wet carpet.");
+    expect(await pdfText(await call(costGET))).toContain("[Draft] Labour 4 hours.");
+  });
+
+  it("an inspection cost line with no rate prints Rate not set from builder to PDF, never $0.00", async () => {
+    h.report.detailedReport = JSON.stringify(
+      buildStructuredBasicReport({
+        report: { id: "r1", reportNumber: "R-1", clientName: "Jordan Example", propertyAddress: "12 Smith St" },
+        analysis: null,
+        stateInfo: null,
+        equipmentSelection: [],
+        pricingConfig: {},
+        inspectionData: {
+          costEstimates: [
+            { description: "Unpriced repair", quantity: 1, unit: "job", rate: null, total: null },
+            { description: "Priced repair", quantity: 2, unit: "hr", rate: 50, total: 100 },
+          ],
+        },
+      } as unknown as Parameters<typeof buildStructuredBasicReport>[0]),
+    );
+    const text = await pdfText(await call(inspectionGET));
+    expect(text).toContain("Unpriced repair; Quantity: 1 job; Rate: Rate not set; Total: Rate not set");
+    expect(text).toContain("Priced repair; Quantity: 2 hr; Rate: $50.00; Total: $100.00");
+    expect(text).not.toContain("$0.00");
+    // The job total is blocked, not a sum that leaves the unpriced line out.
+    expect(text).not.toContain("remediation works is $100.00");
+    expect(text).toContain("Preliminary cost estimate: Rate not set.");
   });
 
   it("control: a text report that merely starts with a brace still prints", async () => {

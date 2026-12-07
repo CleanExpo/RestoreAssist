@@ -82,6 +82,19 @@ export function deriveHazardProfile(
   };
 }
 
+/**
+ * A money amount that was actually set: a finite number, or a numeric string.
+ * Null, undefined, an empty string or anything unreadable is "not set".
+ */
+function setAmount(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 export function buildStructuredBasicReport(data: {
   report: any;
   analysis: any;
@@ -563,9 +576,12 @@ export function buildStructuredBasicReport(data: {
   ) {
     inspectionData.costEstimates.forEach((cost: any) => {
       const quantity = Number(cost.quantity) || 1;
-      const rate = Number(cost.rate) || 0;
-      const subtotal = Number(cost.subtotal) || quantity * rate;
-      const total = Number(cost.total) || subtotal;
+      // An unset rate stays null ("Rate not set"), never 0 (printed $0.00).
+      // A stored total or subtotal still counts when the rate is missing.
+      const rate = setAmount(cost.rate);
+      const subtotal =
+        setAmount(cost.subtotal) ?? (rate === null ? null : quantity * rate);
+      const total = setAmount(cost.total) ?? subtotal;
 
       costEstimates.push({
         description: cost.description || "Cost Item",
@@ -649,7 +665,10 @@ export function buildStructuredBasicReport(data: {
 
   // RA-8281 B1 class fix: a blocked equipment line blocks the total (null),
   // and the cached report.equipmentCostTotal is never read back as money.
-  const totalCost = equipmentTotalBlocked
+  // A cost line with no amount blocks the total too: a sum that leaves it out
+  // is never shown as the job's estimate.
+  const costLineUnpriced = costEstimates.some((c) => c.total === null);
+  const totalCost = equipmentTotalBlocked || costLineUnpriced
     ? null
     : estimatesAreEquipmentOnly
       ? // Only equipment rows: the reader's job total, summed in whole cents.

@@ -33,7 +33,20 @@ export const PRELIMINARY_MARK =
 
 /** Shown instead of a report that is stored as structured data, not text. */
 export const STRUCTURED_REPORT_NOT_PRINTED =
-  "The inspection report for this job is saved in the structured format, which this export cannot print yet. Open the report on the report page to read or print it.";
+  "This document is saved in the structured format, which this export cannot print yet. Open the report on the report page to read or print it.";
+
+/**
+ * Thrown by addTextDocumentToPdf when it is handed stored data (JSON) instead
+ * of text. The renderer itself refuses, so no caller can print raw data; a
+ * route checks isStructuredReportDocument first and answers 422 with
+ * STRUCTURED_REPORT_NOT_PRINTED.
+ */
+export class StoredDataNotPrintableError extends Error {
+  constructor(title: string) {
+    super(`${title}: ${STRUCTURED_REPORT_NOT_PRINTED}`);
+    this.name = "StoredDataNotPrintableError";
+  }
+}
 
 const A4: [number, number] = [595.28, 841.89];
 const MARGIN = 50;
@@ -291,6 +304,9 @@ export async function addTextDocumentToPdf(
   pdfDoc: PDFDocument,
   options: TextDocumentOptions,
 ): Promise<void> {
+  if (isStructuredReportDocument(options.content)) {
+    throw new StoredDataNotPrintableError(options.title);
+  }
   const flow = await openFlow(pdfDoc, options.marks);
 
   flow.draw(options.title, {

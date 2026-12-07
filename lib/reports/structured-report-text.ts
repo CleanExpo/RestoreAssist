@@ -223,14 +223,17 @@ function executiveSummary(
   }
 
   // The estimate total: a number only when it is a real number. A null total
-  // is a blocked one (an equipment rate is not set), and says so.
+  // is a blocked one (an equipment or cost line rate is not set), and says so.
   const equipmentLines = listOf(r.equipment);
   const total = num(summary.totalCost);
   if (total !== null && total > 0) {
     body.push(
       `The preliminary cost estimate for remediation works is ${money(total, country)}, inclusive of equipment, labour, and materials required for ${viewerCostStandardsPhrase(jurisdiction)}.`,
     );
-  } else if (summary.totalCost === null && equipmentLines.length > 0) {
+  } else if (
+    summary.totalCost === null &&
+    (equipmentLines.length > 0 || listOf(r.costEstimates).length > 0)
+  ) {
     body.push(`Preliminary cost estimate: ${RATE_NOT_SET_LABEL}.`);
   }
 

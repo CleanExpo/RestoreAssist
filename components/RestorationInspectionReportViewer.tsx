@@ -187,9 +187,10 @@ interface RestorationInspectionReportData {
     description: string;
     quantity: number;
     unit: string;
-    rate: number;
-    subtotal: number;
-    total: number;
+    /** Null when the rate was not set: shown as "Rate not set", never $0.00. */
+    rate: number | null;
+    subtotal: number | null;
+    total: number | null;
   }>;
   equipment: Array<{
     name: string;

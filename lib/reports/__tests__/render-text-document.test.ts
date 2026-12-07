@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import {
   PRELIMINARY_MARK,
+  StoredDataNotPrintableError,
   addTextDocumentToPdf,
   addVersionHistoryToPdf,
   isStructuredReportDocument,
@@ -212,6 +213,23 @@ describe("wrapPdfText", () => {
     for (const line of lines) {
       expect(font.widthOfTextAtSize(line, 10)).toBeLessThanOrEqual(200);
     }
+  });
+});
+
+describe("addTextDocumentToPdf never prints stored data (round 4)", () => {
+  it("refuses stored JSON itself, so no caller can print it", async () => {
+    for (const content of [
+      JSON.stringify({ type: "something_else", rows: [1, 2] }),
+      JSON.stringify([1, 2]),
+      '{"type":"restoration_inspection_report","header":{',
+    ]) {
+      await expect(render({ content })).rejects.toThrow(StoredDataNotPrintableError);
+    }
+  });
+
+  it("control: text that merely opens with a brace or bracket still prints", async () => {
+    const { text } = await render({ content: "{draft} Moisture found. [Draft] Wet hallway." });
+    expect(text).toContain("{draft} Moisture found. [Draft] Wet hallway.");
   });
 });
 
