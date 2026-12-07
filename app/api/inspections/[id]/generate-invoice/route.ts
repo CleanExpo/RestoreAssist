@@ -19,7 +19,7 @@ import { loadActorProgressRole } from "@/lib/progress/actor-role";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   ROUNDING_LINE_CATEGORY,
-  roundingLineAmounts,
+  roundingLines,
 } from "@/lib/invoices/rounding-line";
 import {
   invoiceableJobStillHeld,
@@ -708,18 +708,20 @@ export async function POST(
         estimate.totalIncGST !== null && Number.isFinite(estimate.totalIncGST)
           ? toCents(estimate.totalIncGST) - (subtotalExGST + gstAmount)
           : 0;
-      if (difference !== 0) {
-        const ratePercent = gstAmount === 0 ? 0 : gstTreatment.ratePercent;
-        const rounding = roundingLineAmounts(difference, ratePercent);
+      // The job is taxable if any line is: a small line's GST can round to nothing.
+      const roundingRate = lineItemsData.some((l) => (l.gstRate ?? 0) > 0)
+        ? gstTreatment.ratePercent
+        : 0;
+      for (const rounding of roundingLines(difference, roundingRate)) {
         subtotalExGST += rounding.subtotal;
         gstAmount += rounding.gstAmount;
         lineItemsData.push({
           description: "Rounding",
           category: ROUNDING_LINE_CATEGORY,
           quantity: 1,
-          unitPrice: rounding.subtotal,
+          unitPrice: rounding.unitPrice,
           subtotal: rounding.subtotal,
-          gstRate: ratePercent,
+          gstRate: rounding.gstRate,
           gstAmount: rounding.gstAmount,
           total: rounding.total,
           sortOrder: lineItemsData.length,
@@ -727,7 +729,8 @@ export async function POST(
           code: null,
           unit: "item",
           isPassThrough: false,
-          taxType: ratePercent === 0 ? "EXEMPTOUTPUT" : gstTreatment.xeroTaxType,
+          taxType:
+            rounding.gstRate === 0 ? "EXEMPTOUTPUT" : gstTreatment.xeroTaxType,
           xeroAccountCode: null,
         });
       }

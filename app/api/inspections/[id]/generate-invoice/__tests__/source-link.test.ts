@@ -795,7 +795,7 @@ describe("inspection generate-invoice source link", () => {
     unit: string;
     rate: number;
     subtotal: number | null;
-  }) {
+  }, approvedTotal: number | null = null, extraLines: object[] = []) {
     inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       status: "SUBMITTED",
@@ -826,7 +826,7 @@ describe("inspection generate-invoice source link", () => {
       profit: 0,
       contingency: 0,
       escalation: 0,
-      totalIncGST: null,
+      totalIncGST: approvedTotal,
       lineItems: [
         {
           id: "line_1",
@@ -837,6 +837,7 @@ describe("inspection generate-invoice source link", () => {
           xeroAccountCode: null,
           ...line,
         },
+        ...extraLines,
       ],
     });
     txInvoiceCreate.mockImplementation(async ({ data }: any) => ({
@@ -1061,6 +1062,58 @@ describe("inspection generate-invoice source link", () => {
       );
     },
   );
+
+  // RA-7650: the rounding line must obey the invoice's own line rule, or saving
+  // the draft unchanged moves the total away from what was approved.
+  it("RA-7650: every cent of difference survives an unchanged re-save", async () => {
+    const line = { description: "Work", qty: 1, unit: "item", rate: 111.77, subtotal: 111.77 };
+    const linesTotal = 12_295;
+    const moved: string[] = [];
+    for (let difference = -66; difference <= 66; difference++) {
+      txInvoiceCreate.mockClear();
+      txInvoiceUpdate.mockClear();
+      const approved = linesTotal + difference;
+      const created = await generateFromEstimateLine(line, approved / 100);
+      const saved = await resaveUnchanged(created);
+      if (
+        created.totalIncGST !== approved ||
+        saved.totalIncGST !== approved ||
+        saved.gstAmount !== created.gstAmount
+      ) {
+        moved.push(`${difference}: ${created.totalIncGST} -> ${saved.totalIncGST}`);
+      }
+    }
+    expect(moved).toEqual([]);
+  });
+
+  // A 1c taxable line has 0c GST. The job is still taxable.
+  it("RA-7650: a job with taxable lines stays taxable when their GST rounds to nothing", async () => {
+    const created = await generateFromEstimateLine(
+      { description: "Sundry", qty: 1, unit: "item", rate: 0.01, subtotal: 0.01 },
+      100,
+      [
+        {
+          id: "line_2",
+          code: null,
+          category: "Fees",
+          description: "Council fee",
+          qty: 1,
+          unit: "item",
+          rate: 101.98,
+          subtotal: 101.98,
+          isPassThrough: false,
+          taxType: "EXEMPT",
+          xeroAccountCode: null,
+        },
+      ],
+    );
+    expect(
+      created.lineItems.create.filter((l: any) => l.category === "Rounding"),
+    ).toEqual([
+      expect.objectContaining({ gstRate: 10, subtotal: -181, gstAmount: -18, total: -199 }),
+    ]);
+    expect(created.totalIncGST).toBe(10_000);
+  });
 
   it("rejects a report client outside the inspection tenant", async () => {
     inspectionFindFirst.mockResolvedValue({
