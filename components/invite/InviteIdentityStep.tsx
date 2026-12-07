@@ -319,11 +319,12 @@ export function InviteIdentityStep({
           Use at least {INVITE_PASSWORD_MIN_LENGTH} characters. A password
           that has appeared in a data breach is not accepted.
         </p>
-        {checking && (
-          <p className={HINT_CLASS} role="status">
-            Checking your password…
-          </p>
-        )}
+        {/* Out of the layout on purpose: pressing Continue blurs the box, and a
+            visible line appearing then would move the button mid-click. The
+            button itself reads "Checking…" for sighted users. */}
+        <p className="sr-only" role="status">
+          {checking ? "Checking your password…" : ""}
+        </p>
         {fieldError("password")}
       </div>
 

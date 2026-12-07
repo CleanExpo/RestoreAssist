@@ -100,6 +100,20 @@ describe("InviteIdentityStep (RA-8962)", () => {
     ).toHaveAttribute("id", "password");
   });
 
+  it("adds nothing to the page layout when leaving the password box starts a check", () => {
+    // Pressing Continue blurs the box first. A line that appears then moves the
+    // button before the click lands, and the click is lost.
+    fetchMock.mockImplementation(() => new Promise(() => {}));
+    const { container } = setup();
+    const box = screen.getByLabelText(/^set a password/i);
+    fireEvent.change(box, { target: { value: "a-long-unique-pass-1" } });
+    const inFlow = () => container.querySelectorAll("*:not(.sr-only)").length;
+    const before = inFlow();
+    fireEvent.blur(box);
+    expect(screen.getByRole("status")).toHaveTextContent(/checking your password/i);
+    expect(inFlow()).toBe(before);
+  });
+
   it("marks the headshot as required up front, in words and for assistive tech", () => {
     setup();
     const headshot = screen.getByLabelText(/headshot/i) as HTMLInputElement;
