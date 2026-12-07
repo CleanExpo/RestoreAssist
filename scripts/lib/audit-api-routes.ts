@@ -121,7 +121,11 @@ function hasAuth(content: string): boolean {
     content.includes("requireClientAuth(") ||
     // getApiSession() (lib/auth/get-api-session.ts) resolves to getServerSession
     // with a getToken fallback. Behaviour-based, same as the two above.
-    content.includes("getApiSession(")
+    content.includes("getApiSession(") ||
+    // liveSessionToken() (lib/auth/session-revocation.ts) decodes the session
+    // cookie and refuses it when expired or revoked (RA-8858). It is the only
+    // sanctioned reader of the raw cookie, so a route that calls it is gated.
+    content.includes("liveSessionToken(")
   );
 }
 

@@ -18,6 +18,15 @@ describe("auditApiRoute", () => {
     );
   });
 
+  it("accepts a route gated by liveSessionToken (RA-8858)", () => {
+    const findings = auditApiRoute(
+      "app/api/claims/google-drive-token/route.ts",
+      "export async function GET(request) { const token = await liveSessionToken(request); if (!token?.sub) return new Response(null, { status: 401 }); return Response.json({ ok: true }); }",
+    );
+
+    expect(findings.map((f) => f.rule)).not.toContain("api-auth-required");
+  });
+
   it("requires database role revalidation on admin routes", () => {
     const findings = auditApiRoute(
       "app/api/admin/users/route.ts",
