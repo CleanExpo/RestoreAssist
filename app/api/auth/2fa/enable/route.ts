@@ -9,6 +9,9 @@
  * RA-8776 — the only writer of `twoFactorSecret` (bar /disable, which clears
  * it), and it only ever writes to an account whose 2FA is off.
  *
+ * RA-8813 - and only to an account with a password. The write itself carries
+ * that condition, so a password removed after the check cannot slip through.
+ *
  * Body: { code: string, pending: string }
  */
 
@@ -26,6 +29,11 @@ import {
 } from "@/lib/auth/two-factor";
 import { openPendingSecret } from "@/lib/auth/two-factor-pending";
 import { logTwoFactorEvent } from "@/lib/auth/two-factor-proof";
+import {
+  hasPasswordOnFile,
+  NO_PASSWORD_MESSAGE,
+  PASSWORD_ON_FILE_WHERE,
+} from "@/lib/auth/two-factor-no-password";
 import { apiError } from "@/lib/api-errors";
 
 export async function POST(req: NextRequest) {
@@ -92,10 +100,12 @@ export async function POST(req: NextRequest) {
       "Two-factor authentication is already on. To change device, turn it off first.",
       409,
     );
+  const refuseNoPassword = () =>
+    refuse("no_password", NO_PASSWORD_MESSAGE, 409);
 
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { twoFactorEnabled: true },
+    select: { twoFactorEnabled: true, password: true },
   });
   if (!user) {
     return apiError(req, {
@@ -105,6 +115,7 @@ export async function POST(req: NextRequest) {
     });
   }
   if (user.twoFactorEnabled) return refuseAlreadyOn();
+  if (!hasPasswordOnFile(user.password)) return refuseNoPassword();
 
   const opened = openPendingSecret(userId, body?.pending);
   if (!opened.ok) {
@@ -131,9 +142,10 @@ export async function POST(req: NextRequest) {
   // single-use and spliced out on consumption.
   const { plain: recoveryCodes, hashed } = await generateRecoveryCodes();
 
-  // Conditional on "off": of two requests at once, only one can win.
+  // Conditional on "off": of two requests at once, only one can win. And on a
+  // password still being on file (RA-8813).
   const enabled = await prisma.user.updateMany({
-    where: { id: userId, twoFactorEnabled: false },
+    where: { id: userId, twoFactorEnabled: false, ...PASSWORD_ON_FILE_WHERE },
     data: {
       twoFactorEnabled: true,
       twoFactorSecret: encryptTotpSecret(opened.secretBase32),
@@ -141,7 +153,13 @@ export async function POST(req: NextRequest) {
       twoFactorRecoveryCodes: serializeRecoveryCodes(hashed),
     },
   });
-  if (enabled.count !== 1) return refuseAlreadyOn();
+  if (enabled.count !== 1) {
+    const now = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { twoFactorEnabled: true },
+    });
+    return now?.twoFactorEnabled ? refuseAlreadyOn() : refuseNoPassword();
+  }
 
   await logTwoFactorEvent(req, userId, "TWO_FACTOR_ENABLED", {
     action: "enable",

@@ -79,6 +79,7 @@ describe("POST /api/auth/2fa/setup", () => {
     userFindUnique.mockResolvedValue({
       id: "u1",
       email: "tech@example.com",
+      password: "hash",
       twoFactorEnabled: false,
     });
 
@@ -102,4 +103,24 @@ describe("POST /api/auth/2fa/setup", () => {
       secretBase32: json.manualEntryKey,
     });
   });
+
+  it.each([[null], [""]])(
+    "RA-8813: 409, no key and no write when the account has no password (%j)",
+    async (password) => {
+      userFindUnique.mockResolvedValue({
+        id: "u1",
+        email: "tech@example.com",
+        password,
+        twoFactorEnabled: false,
+      });
+
+      const res = await POST(makeRequest());
+      const json = await res.json();
+
+      expect(res.status).toBe(409);
+      expect(json.manualEntryKey).toBeUndefined();
+      expect(json.pending).toBeUndefined();
+      expect(userUpdate).not.toHaveBeenCalled();
+    },
+  );
 });

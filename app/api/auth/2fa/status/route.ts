@@ -11,6 +11,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { parseRecoveryCodes } from "@/lib/auth/two-factor";
+import { hasPasswordOnFile } from "@/lib/auth/two-factor-no-password";
 import { apiError, fromException } from "@/lib/api-errors";
 
 export async function GET(req: NextRequest) {
@@ -43,7 +44,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         enabled: user.twoFactorEnabled,
-        hasPassword: Boolean(user.password),
+        hasPassword: hasPasswordOnFile(user.password),
         recoveryCodesLeft: parseRecoveryCodes(user.twoFactorRecoveryCodes)
           .length,
       },

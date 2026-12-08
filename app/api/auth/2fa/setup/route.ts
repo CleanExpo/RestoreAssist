@@ -8,6 +8,9 @@
  *
  * RA-8776 — this route writes nothing to the account, and refuses when 2FA is
  * already on. To move to a new device, turn 2FA off first (which needs proof).
+ *
+ * RA-8813 - also refuses an account with no password (Google or Apple only):
+ * with 2FA on, that account would have no way to sign in.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -20,6 +23,10 @@ import { applyRateLimit } from "@/lib/rate-limiter";
 import { generateSecret } from "@/lib/auth/two-factor";
 import { sealPendingSecret } from "@/lib/auth/two-factor-pending";
 import { logTwoFactorEvent } from "@/lib/auth/two-factor-proof";
+import {
+  hasPasswordOnFile,
+  NO_PASSWORD_MESSAGE,
+} from "@/lib/auth/two-factor-no-password";
 import { apiError, fromException } from "@/lib/api-errors";
 
 export async function POST(req: NextRequest) {
@@ -46,7 +53,7 @@ export async function POST(req: NextRequest) {
 
   const user = await prisma.user.findUnique({
     where: { id: session.user.id },
-    select: { id: true, email: true, twoFactorEnabled: true },
+    select: { id: true, email: true, password: true, twoFactorEnabled: true },
   });
   if (!user) {
     return apiError(req, {
@@ -64,6 +71,17 @@ export async function POST(req: NextRequest) {
       code: "CONFLICT",
       message:
         "Two-factor authentication is already on. To change device, turn it off first.",
+      status: 409,
+    });
+  }
+  if (!hasPasswordOnFile(user.password)) {
+    await logTwoFactorEvent(req, user.id, "TWO_FACTOR_REFUSED", {
+      action: "setup",
+      reason: "no_password",
+    });
+    return apiError(req, {
+      code: "CONFLICT",
+      message: NO_PASSWORD_MESSAGE,
       status: 409,
     });
   }

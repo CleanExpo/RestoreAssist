@@ -105,6 +105,19 @@ describe("three states", () => {
     expect(button("Make new recovery codes")).toBeNull();
   });
 
+  it("RA-8813 off with no password: the reason, and no set up", async () => {
+    answers.status = {
+      json: { enabled: false, hasPassword: false, recoveryCodesLeft: 0 },
+    };
+    render(<SecurityPage />);
+    await screen.findByText("Two-factor authentication is off");
+    expect(
+      screen.getByText(/can only be turned on for an account that signs in with a password/),
+    ).toBeTruthy();
+    expect(button("Set up 2FA")).toBeNull();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+
   it("a tab left open: a 409 from set up shows the real state", async () => {
     render(<SecurityPage />);
     const start = await screen.findByText("Set up 2FA");

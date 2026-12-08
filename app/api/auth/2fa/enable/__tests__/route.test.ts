@@ -97,7 +97,7 @@ describe("POST /api/auth/2fa/enable", () => {
   });
 
   it("rate-limits per user (session.user.id), not per IP", async () => {
-    userFindUnique.mockResolvedValue({ twoFactorEnabled: false });
+    userFindUnique.mockResolvedValue({ twoFactorEnabled: false, password: "hash" });
 
     await POST(makeRequest({ code: "123456" }));
 
@@ -107,7 +107,7 @@ describe("POST /api/auth/2fa/enable", () => {
   });
 
   it("400 on a malformed code (not 6 digits)", async () => {
-    userFindUnique.mockResolvedValue({ twoFactorEnabled: false });
+    userFindUnique.mockResolvedValue({ twoFactorEnabled: false, password: "hash" });
 
     const res = await POST(makeRequest({ code: "abc" }));
 
@@ -116,7 +116,7 @@ describe("POST /api/auth/2fa/enable", () => {
   });
 
   it("400 when no secret has been generated yet (setup not run)", async () => {
-    userFindUnique.mockResolvedValue({ twoFactorEnabled: false });
+    userFindUnique.mockResolvedValue({ twoFactorEnabled: false, password: "hash" });
 
     const res = await POST(makeRequest({ code: "123456" }));
 
@@ -125,7 +125,7 @@ describe("POST /api/auth/2fa/enable", () => {
   });
 
   it("400 on a wrong 6-digit code (real verifyToken rejects it)", async () => {
-    userFindUnique.mockResolvedValue({ twoFactorEnabled: false });
+    userFindUnique.mockResolvedValue({ twoFactorEnabled: false, password: "hash" });
     // 10 minutes away is outside the verify window — a genuinely wrong code.
     const wrongCode = totpFor(secretBase32).generate({
       timestamp: Date.now() + 10 * 60 * 1000,
@@ -140,7 +140,7 @@ describe("POST /api/auth/2fa/enable", () => {
   });
 
   it("200 on the correct code: enables 2FA and returns single-use recovery codes", async () => {
-    userFindUnique.mockResolvedValue({ twoFactorEnabled: false });
+    userFindUnique.mockResolvedValue({ twoFactorEnabled: false, password: "hash" });
     const validCode = totpFor(secretBase32).generate();
 
     const res = await POST(makeRequest({ code: validCode, pending: pending() }));
@@ -161,7 +161,12 @@ describe("POST /api/auth/2fa/enable", () => {
         twoFactorRecoveryCodes: string;
       };
     };
-    expect(updateArg.where).toEqual({ id: "u1", twoFactorEnabled: false });
+    // RA-8813: the write is also conditional on a password being on file.
+    expect(updateArg.where).toEqual({
+      id: "u1",
+      twoFactorEnabled: false,
+      AND: [{ password: { not: null } }, { password: { not: "" } }],
+    });
     // M3 (moved here from setup): the persisted secret is encrypted at rest,
     // never the plaintext, and decrypts back to the key the user scanned.
     const persisted = updateArg.data.twoFactorSecret;
@@ -178,4 +183,17 @@ describe("POST /api/auth/2fa/enable", () => {
       expect(json.recoveryCodes).not.toContain(hash);
     }
   });
+
+  it.each([[null], [""]])(
+    "RA-8813: 409 and no write when the account has no password (%j)",
+    async (password) => {
+      userFindUnique.mockResolvedValue({ twoFactorEnabled: false, password });
+      const validCode = totpFor(secretBase32).generate();
+
+      const res = await POST(makeRequest({ code: validCode, pending: pending() }));
+
+      expect(res.status).toBe(409);
+      expect(userUpdate).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -22,6 +22,26 @@ const h = vi.hoisted(() => ({
   limits: [] as Record<string, unknown>[],
   limited: null as unknown,
   beforeWrite: null as null | (() => void),
+  /**
+   * Plain values must be equal; `{ not: x }` must differ; `AND` must all hold.
+   * Any other shape throws, so a `where` the stand-in cannot honour fails the
+   * test instead of passing it.
+   */
+  matches(where: Record<string, unknown>): boolean {
+    return Object.entries(where).every(([k, v]) => {
+      if (k === "AND") {
+        return (v as Record<string, unknown>[]).every((w) => this.matches(w));
+      }
+      if (v !== null && typeof v === "object") {
+        const ops = Object.keys(v);
+        if (ops.length !== 1 || ops[0] !== "not") {
+          throw new Error(`stand-in cannot honour where.${k}: ${JSON.stringify(v)}`);
+        }
+        return this.row[k] !== (v as { not: unknown }).not;
+      }
+      return v === this.row[k];
+    });
+  },
 }));
 
 vi.mock("@/lib/prisma", () => ({
@@ -32,7 +52,7 @@ vi.mock("@/lib/prisma", () => ({
       updateMany: async ({ where, data }: { where: Row; data: Row }) => {
         h.beforeWrite?.();
         h.beforeWrite = null;
-        if (Object.keys(where).some((k) => where[k] !== h.row[k])) {
+        if (!h.matches(where)) {
           return { count: 0 };
         }
         Object.assign(h.row, data);
@@ -502,5 +522,76 @@ describe("events and status", () => {
       recoveryCodesLeft: 10,
     });
     expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+});
+
+describe("RA-8813: an account with no password can never reach two-factor on with no way in", () => {
+  const oauthSignIn = () =>
+    (authOptions.callbacks!.signIn as any)({
+      user: { id: "u1", email: "a@example.com" },
+      account: { provider: "google", type: "oauth" },
+    });
+
+  it.each([["null", null], ["empty", ""]])(
+    "password %s: setup and enable answer 409, the row is byte-identical, and Google still lets them in",
+    async (_label, password) => {
+      h.row.password = password;
+      const before = JSON.stringify(h.row);
+
+      const started = await call(setup);
+      expect(started.status).toBe(409);
+      expect(started.json.error.message).toMatch(/Google or Apple/);
+      expect(started.json.manualEntryKey).toBeUndefined();
+      expect(started.json.pending).toBeUndefined();
+
+      const done = await call(enable, {
+        code: codeFor(key),
+        pending: sealPendingSecret("u1", key),
+      });
+      expect(done.status).toBe(409);
+      expect(done.json.error.message).toMatch(/Google or Apple/);
+      expect(done.json.recoveryCodes).toBeUndefined();
+
+      expect(JSON.stringify(h.row)).toBe(before);
+      expect(await oauthSignIn()).toBe(true);
+      expect(
+        h.events.filter((e) => e.eventType === "TWO_FACTOR_REFUSED").map((e) => e.details.reason),
+      ).toEqual(["no_password", "no_password"]);
+    },
+  );
+
+  it("a password removed between the check and the write: enable writes nothing", async () => {
+    const started = await call(setup);
+    expect(started.status).toBe(200);
+    h.beforeWrite = () => {
+      h.row.password = null;
+    };
+    const done = await call(enable, {
+      code: codeFor(started.json.manualEntryKey),
+      pending: started.json.pending,
+    });
+    expect(done.status).toBe(409);
+    expect(done.json.recoveryCodes).toBeUndefined();
+    expect(h.row.twoFactorEnabled).toBe(false);
+    expect(h.row.twoFactorSecret).toBeNull();
+    expect(h.row.twoFactorRecoveryCodes).toBeNull();
+    expect(await oauthSignIn()).toBe(true);
+  });
+
+  it("with a password, two-factor on still leaves a way in: password and code", async () => {
+    const started = await call(setup);
+    const done = await call(enable, {
+      code: codeFor(started.json.manualEntryKey),
+      pending: started.json.pending,
+    });
+    expect(done.status).toBe(200);
+    expect(await oauthSignIn()).toBe("/login?error=2FA_REQUIRED");
+    expect(await signIn(codeFor(started.json.manualEntryKey))).toBe("IN");
+  });
+
+  it("status reports an empty password as no password", async () => {
+    h.row.password = "";
+    const res = await call(status);
+    expect(res.json.hasPassword).toBe(false);
   });
 });
