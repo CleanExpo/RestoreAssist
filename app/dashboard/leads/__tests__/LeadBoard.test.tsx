@@ -73,6 +73,7 @@ function fakeApi(initial: BoardLead[]) {
   let failPatch = false;
   let jobs: Response | (() => Response) = json(200, { jobs: [] });
   let orphans: () => Response = () => json(200, { report: CLEAR });
+  let history: () => Response | Promise<Response> = () => json(200, { history: [] });
 
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost");
@@ -98,7 +99,7 @@ function fakeApi(initial: BoardLead[]) {
     if (path === "/api/leads/orphans") return orphans();
     const [, id, sub] = path.match(/^\/api\/leads\/([^/]+)(?:\/(\w+))?$/) ?? [];
     if (sub === "jobs") return typeof jobs === "function" ? jobs() : jobs.clone();
-    if (sub === "history") return json(200, { history: [] });
+    if (sub === "history") return history();
     const current = leads.get(decodeURIComponent(id ?? ""));
     if (!current) return refusal(404, "NOT_FOUND", "Lead not found");
     if (init?.method === "PATCH") {
@@ -111,6 +112,9 @@ function fakeApi(initial: BoardLead[]) {
       }
       if (current.stage === "WON") return refusal(409, "LEAD_WON_FINAL", "Won leads cannot be moved.");
       if (body.stage === "WON" && !body.inspectionId) return refusal(400, "VALIDATION", "Choose a job.");
+      if (body.stage === "WON" && [...leads.values()].some((l) => l.id !== current.id && l.inspectionId === body.inspectionId)) {
+        return refusal(409, "INSPECTION_ALREADY_WON", "That job is already linked to another lead.");
+      }
       if (body.stage === "LOST" && !body.lostReason) return refusal(400, "VALIDATION", "Give a reason.");
       clock += 1000;
       const at = new Date(clock).toISOString();
@@ -138,6 +142,7 @@ function fakeApi(initial: BoardLead[]) {
     failPatches: () => (failPatch = true),
     setJobs: (r: Response | (() => Response)) => (jobs = r),
     setOrphans: (r: () => Response) => (orphans = r),
+    setHistory: (r: () => Response | Promise<Response>) => (history = r),
     /** Someone else edits a lead behind the board's back. */
     touch(id: string) {
       clock += 1000;
@@ -302,6 +307,80 @@ describe("LeadBoard moves", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Reload$/ }));
     expect(await within(card("Lead 1")).findByRole("button", { name: /Show history/ })).toBeInTheDocument();
+  });
+
+  const OLD_ROW = { fromStage: "NEW", toStage: "CONTACTED", changedAt: T0, changedBy: { id: "u-old", name: "Old" }, viaPlatformOperator: false };
+
+  it("a history answer that arrives after Reload does not reopen the panel", async () => {
+    setup([lead("1")]);
+    await screen.findByText("Lead 1");
+    const late = gate();
+    api.setHistory(() => late.promise.then(() => json(200, { history: [OLD_ROW] })));
+    fireEvent.click(within(card("Lead 1")).getByRole("button", { name: /Show history/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Reload$/ }));
+    await within(card("Lead 1")).findByRole("button", { name: /Show history/ });
+
+    await act(async () => late.release());
+    expect(within(card("Lead 1")).getByRole("button", { name: /Show history/ })).toBeInTheDocument();
+    expect(within(card("Lead 1")).queryByText(/by Old/)).toBeNull();
+  });
+
+  it("a history answer that arrives after the person closed the panel does not reopen it", async () => {
+    setup([lead("1")]);
+    await screen.findByText("Lead 1");
+    const late = gate();
+    api.setHistory(() => late.promise.then(() => json(200, { history: [OLD_ROW] })));
+    fireEvent.click(within(card("Lead 1")).getByRole("button", { name: /Show history/ }));
+    fireEvent.click(within(card("Lead 1")).getByRole("button", { name: /Hide history/ }));
+
+    await act(async () => late.release());
+    expect(within(card("Lead 1")).getByRole("button", { name: /Show history/ })).toBeInTheDocument();
+    expect(within(card("Lead 1")).queryByText(/by Old/)).toBeNull();
+  });
+
+  it("a job list that arrives after Reload is not the one offered next", async () => {
+    setup([lead("1")]);
+    await screen.findByText("Lead 1");
+    const late = gate();
+    const oldJob = { id: "job-old", inspectionNumber: "INS-OLD", propertyAddress: "Old St", createdAt: T0 };
+    const newJob = { id: "job-new", inspectionNumber: "INS-NEW", propertyAddress: "New St", createdAt: T0 };
+    api.setJobs(() => late.promise.then(() => json(200, { jobs: [oldJob] })) as unknown as Response);
+    await chooseStage("Lead 1", "WON");
+    fireEvent.click(screen.getByRole("button", { name: /^Reload$/ }));
+    await waitFor(() => expect(within(card("Lead 1")).queryByLabelText("Job this lead became")).toBeNull());
+
+    await act(async () => late.release());
+    api.setJobs(json(200, { jobs: [newJob] }));
+    await chooseStage("Lead 1", "WON");
+    const picker = await within(card("Lead 1")).findByLabelText("Job this lead became");
+    await within(picker).findByText(/INS-NEW/);
+    expect(within(picker).queryByText(/INS-OLD/)).toBeNull();
+  });
+
+  it("still shows the outcome of the person's own move when a Reload happened while it was in flight", async () => {
+    setup([lead("1")]);
+    await screen.findByText("Lead 1");
+    api.holdPatches();
+    api.failPatches();
+    await chooseStage("Lead 1", "CONTACTED");
+    fireEvent.click(within(card("Lead 1")).getByRole("button", { name: /^Move$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Reload$/ }));
+    await act(async () => api.releasePatches());
+
+    const alert = await within(card("Lead 1")).findByRole("alert");
+    expect(alert).toHaveTextContent("We could not confirm the move. Reload the board. Error ID evt-500.");
+  });
+
+  it("a job another card has just won is refused by the server and the lead stays put", async () => {
+    setup([lead("1"), lead("2", { stage: "WON", inspectionId: "job-9" })]);
+    api.setJobs(json(200, { jobs: [{ id: "job-9", inspectionNumber: "INS-9", propertyAddress: "1 Main St", createdAt: T0 }] }));
+    await screen.findByText("Lead 1");
+    await chooseStage("Lead 1", "WON");
+    fireEvent.change(await within(card("Lead 1")).findByLabelText("Job this lead became"), { target: { value: "job-9" } });
+    await move("Lead 1");
+
+    expect(await within(card("Lead 1")).findByRole("alert")).toHaveTextContent("That job is already linked to another lead.");
+    expect(within(column("New")).getByText("Lead 1")).toBeInTheDocument();
   });
 
   it("offers no move out of Won", async () => {

@@ -71,6 +71,14 @@ export function LeadCard({ lead, reloads, onMove, onReload }: Props) {
   const [readOnly, setReadOnly] = useState(false);
   const [history, setHistory] = useState<HistoryState>({ kind: "closed" });
   const messageRef = useRef<HTMLParagraphElement>(null);
+  // One guard for every read this card starts. Each view keeps a counter: a
+  // newer read of that view, closing it, or a reset (a new copy of the lead or
+  // a reload) moves the counter on, and an answer is accepted only while its
+  // own counter value is still current. So no late answer can bring back a
+  // view the person or a reload has moved past.
+  const reads = useRef({ history: 0, jobs: 0 });
+  const beginRead = (view: "history" | "jobs") => ++reads.current[view];
+  const isCurrent = (view: "history" | "jobs", token: number) => reads.current[view] === token;
 
   // A new copy of the lead, or a reload the person asked for, starts a fresh
   // choice: nothing read before it (jobs, history, a failed-move message) is
@@ -83,21 +91,28 @@ export function LeadCard({ lead, reloads, onMove, onReload }: Props) {
     setOtherReason("");
     setFailure(null);
     setHistory({ kind: "closed" });
+    beginRead("history");
+    beginRead("jobs");
   }, [lead.id, lead.updatedAt, reloads]);
 
   async function loadJobs() {
+    const token = beginRead("jobs");
     setJobs({ kind: "loading" });
     const out = await fetchJobChoices(lead.id);
+    if (!isCurrent("jobs", token)) return;
     setJobs(out.ok ? { kind: "ok", jobs: out.data } : { kind: "error", failure: out });
   }
 
   async function toggleHistory() {
     if (history.kind !== "closed") {
+      beginRead("history");
       setHistory({ kind: "closed" });
       return;
     }
+    const token = beginRead("history");
     setHistory({ kind: "loading" });
     const out = await fetchHistory(lead.id);
+    if (!isCurrent("history", token)) return;
     setHistory(out.ok ? { kind: "ok", rows: out.data } : { kind: "error", failure: out });
   }
 
