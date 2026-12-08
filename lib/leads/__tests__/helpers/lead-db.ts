@@ -123,10 +123,52 @@ const PARENTS = [
   ]),
 ].join("\n");
 
+export type LeadSql = {
+  exec: (text: string) => Promise<void>;
+  query: <R = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<{ rows: R[] }>;
+};
+
+/** How long test SQL waits for the engine to leave a transaction before it fails. */
+export const ENGINE_IDLE_WAIT_MS = 5000;
+
+/** Test SQL that runs only once the engine is outside any transaction. */
+export function engineSql(engine: PGlite, waitMs = ENGINE_IDLE_WAIT_MS): LeadSql {
+  const idle = async () => {
+    const until = Date.now() + waitMs;
+    while (engine.isInTransaction()) {
+      if (Date.now() > until) {
+        throw new Error(
+          `test database still inside a transaction after ${waitMs} ms; test SQL not run`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
+  return {
+    exec: async (text) => {
+      await idle();
+      await engine.exec(text);
+    },
+    query: async <R,>(text: string, params?: unknown[]) => {
+      await idle();
+      const out = await engine.query<R>(text, params);
+      return { rows: out.rows };
+    },
+  };
+}
+
 export type LeadDb = {
   prisma: PrismaClient;
-  /** Raw SQL against the same database, for seeding and for reading back. */
-  sql: PGlite;
+  /**
+   * Raw SQL against the same database, for seeding and for reading back.
+   *
+   * It waits until the engine has left any transaction first. Under load the
+   * socket bridge can tell Prisma a failed transaction's ROLLBACK is done before
+   * the engine has run it, so SQL sent straight in landed inside the aborted
+   * transaction ("current transaction is aborted") and failed every later test
+   * in the file. The engine's own flag is the ground truth; the wait is bounded.
+   */
+  sql: LeadSql;
   /** Empties every table and reseeds the fixture. */
   reset: () => Promise<void>;
   stop: () => Promise<void>;
@@ -171,15 +213,16 @@ export async function startLeadDb(): Promise<LeadDb> {
     max: 1,
   });
   const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+  const tested = engineSql(sql);
 
   return {
     prisma,
-    sql,
+    sql: tested,
     reset: async () => {
-      await sql.exec(
+      await tested.exec(
         `TRUNCATE "LeadStageHistory", "Lead", "Inspection", "Client", "WorkspaceMember", "Workspace", "User" RESTART IDENTITY CASCADE;`,
       );
-      await sql.exec(FIXTURE);
+      await tested.exec(FIXTURE);
     },
     stop: async () => {
       await prisma.$disconnect();
