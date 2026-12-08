@@ -141,6 +141,30 @@ describe("EstimationEngine price-list fill", () => {
     expect(row("Minimum charge adjustment:")).toBe("Minimum charge adjustment:$2160.00");
   });
 
+  it("regroups an estimate saved before the fix when it is opened", () => {
+    const saved = (code: string, category: string, description: string, qty: number, rate: number) => ({
+      id: code, code, category, description, qty, unit: "each", rate, subtotal: qty * rate,
+    });
+    const view = open(biohazard, {
+      id: "e1",
+      status: "DRAFT",
+      lineItems: [
+        saved("FORENSIC_LABOUR_WEEKDAY", "Mitigation/Drying", "Labour, weekday", 4, 85),
+        saved("FORENSIC_MINIMUM_CHARGE_ADJUSTMENT", "Project Management/Admin", "Minimum charge adjustment", 1, 2160),
+      ],
+      labourSubtotal: 2160,
+      chemicalsSubtotal: 340,
+    });
+    const tab = view.getByRole("tab", { name: /Summary/i });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+
+    const row = (label: string) => view.getByText(label).parentElement?.textContent;
+    expect(row("Labour:")).toBe("Labour:$340.00");
+    expect(row("Materials:")).toBe("Materials:$0.00");
+    expect(row("Minimum charge adjustment:")).toBe("Minimum charge adjustment:$2160.00");
+  });
+
   it.each([
     [0, "This adds the price-list lines to the estimate, and sets overheads"],
     [1, "This replaces all 1 line on the estimate, and sets overheads"],

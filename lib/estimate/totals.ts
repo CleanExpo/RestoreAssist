@@ -128,7 +128,7 @@ export function minimumChargeSubtotal(
 ): number {
   return cents(
     lineItems
-      .filter((item) => item.code === MINIMUM_CHARGE_CODE)
+      .filter((item) => item.code?.toUpperCase() === MINIMUM_CHARGE_CODE)
       .reduce((sum, item) => sum + estimateLineSubtotal(item, rateTables), 0),
   );
 }
