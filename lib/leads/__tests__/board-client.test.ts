@@ -113,16 +113,80 @@ describe("moveLead: the stale check is always on", () => {
   });
 });
 
+/** The PATCH reaches the server and lands, then its reply is lost. */
+function landsThenLost(server: ReturnType<typeof fakeServer>) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PATCH") {
+      await server.fetcher(input, init);
+      throw new TypeError("Failed to fetch");
+    }
+    return server.fetcher(input, init);
+  }) as unknown as typeof fetch;
+}
+
+/** The PATCH never leaves; meanwhile another writer changed the lead. */
+function lostBeforeDispatch(server: ReturnType<typeof fakeServer>, other: Partial<BoardLead> & Record<string, unknown>) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PATCH") {
+      const id = decodeURIComponent(String(input).split("/api/leads/")[1] ?? "");
+      const current = server.leads.get(id)!;
+      server.leads.set(id, { ...current, ...other, updatedAt: "2026-12-07T02:00:00.000Z" });
+      throw new TypeError("Failed to fetch");
+    }
+    return server.fetcher(input, init);
+  }) as unknown as typeof fetch;
+}
+
 describe("moveLead: a lost reply is read back, never guessed", () => {
   it("a network failure whose move did land counts as done", async () => {
+    const server = fakeServer([lead("l-1")]);
+    const out = await moveLead(lead("l-1"), { stage: "CONTACTED" }, { fetcher: landsThenLost(server) });
+    expect(out).toMatchObject({ ok: true, lead: { stage: "CONTACTED" } });
+    if (!out.ok) throw new Error("move should have counted");
+    expect(out.lead.updatedAt).not.toBe(T0);
+    expect(reported).toHaveBeenCalledWith(expect.any(TypeError), expect.objectContaining({ stage: "leads-board-move" }));
+  });
+
+  it("a lost Won move is confirmed only by its own job", async () => {
+    const landed = fakeServer([lead("l-1")]);
+    const ok = await moveLead(lead("l-1"), { stage: "WON", inspectionId: "job-a" }, { fetcher: landsThenLost(landed) });
+    expect(ok).toMatchObject({ ok: true, lead: { stage: "WON", inspectionId: "job-a" } });
+
+    const other = fakeServer([lead("l-1")]);
+    const out = await moveLead(lead("l-1"), { stage: "WON", inspectionId: "job-a" }, {
+      fetcher: lostBeforeDispatch(other, { stage: "WON", inspectionId: "job-b" }),
+    });
+    expect(out).toMatchObject({ ok: false, message: MESSAGES.unconfirmed, reload: true });
+  });
+
+  it("a lost Lost move is confirmed only by its own reason", async () => {
+    const landed = fakeServer([lead("l-1")]);
+    const ok = await moveLead(lead("l-1"), { stage: "LOST", lostReason: "Timing" }, { fetcher: landsThenLost(landed) });
+    expect(ok).toMatchObject({ ok: true, lead: { stage: "LOST" } });
+
+    const other = fakeServer([lead("l-1")]);
+    const out = await moveLead(lead("l-1"), { stage: "LOST", lostReason: "Timing" }, {
+      fetcher: lostBeforeDispatch(other, { stage: "LOST", lostReason: "Price" }),
+    });
+    expect(out).toMatchObject({ ok: false, message: MESSAGES.unconfirmed, reload: true });
+  });
+
+  it("a lead already in the target stage, unchanged since the board read it, is not a landed move", async () => {
     const server = fakeServer([lead("l-1", { stage: "CONTACTED" })]);
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "PATCH") throw new TypeError("Failed to fetch");
       return server.fetcher(input, init);
     }) as unknown as typeof fetch;
-    const out = await moveLead(lead("l-1"), { stage: "CONTACTED" }, { fetcher });
-    expect(out).toMatchObject({ ok: true, lead: { stage: "CONTACTED" } });
-    expect(reported).toHaveBeenCalledWith(expect.any(TypeError), expect.objectContaining({ stage: "leads-board-move" }));
+    const out = await moveLead(lead("l-1", { stage: "CONTACTED" }), { stage: "CONTACTED" }, { fetcher });
+    expect(out).toMatchObject({ ok: false, message: MESSAGES.unconfirmed, reload: true });
+  });
+
+  it("a confirmed lead keeps the board's shape: no loss reason or notes reach the card", async () => {
+    const server = fakeServer([lead("l-1")]);
+    const out = await moveLead(lead("l-1"), { stage: "LOST", lostReason: "Timing" }, { fetcher: landsThenLost(server) });
+    if (!out.ok) throw new Error("move should have counted");
+    expect(out.lead).not.toHaveProperty("lostReason");
+    expect(out.lead).not.toHaveProperty("notes");
   });
 
   it("a 5xx whose move did not land says it could not confirm, with a reload", async () => {

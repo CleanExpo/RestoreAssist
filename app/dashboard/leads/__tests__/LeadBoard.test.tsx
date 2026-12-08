@@ -281,6 +281,19 @@ describe("LeadBoard moves", () => {
     expect(within(card("Lead 1")).getByRole("button", { name: /Reload the board/ })).toBeInTheDocument();
   });
 
+  it("clears a card's failed-move message once the board is reloaded, even when the lead did not change", async () => {
+    setup([lead("1")]);
+    await screen.findByText("Lead 1");
+    api.failPatches();
+    await chooseStage("Lead 1", "CONTACTED");
+    await move("Lead 1");
+    await within(card("Lead 1")).findByRole("alert");
+
+    fireEvent.click(within(card("Lead 1")).getByRole("button", { name: /Reload the board/ }));
+    await waitFor(() => expect(within(card("Lead 1")).queryByText(/could not confirm/)).not.toBeInTheDocument());
+    expect(within(column("New")).getByText("Lead 1")).toBeInTheDocument();
+  });
+
   it("offers no move out of Won", async () => {
     setup([lead("1", { stage: "WON", inspectionId: "job-1" })]);
     await within(column("Won")).findByText("Lead 1");
@@ -391,6 +404,38 @@ describe("LeadBoard needs-attention panel", () => {
     api.setOrphans(() => json(200, { report: CLEAR }));
     fireEvent.click(within(panel()).getByRole("button", { name: /Retry/ }));
     expect(await within(panel()).findByText(/Nothing needs attention/)).toBeInTheDocument();
+  });
+
+  it("lists many open leads of one client as one line with a count, not one line each", async () => {
+    api = fakeApi([]);
+    const items = Array.from({ length: 50 }, (_, i) => ({ leadId: `l-${i}`, stage: "NEW", clientId: "c-a", inspectionId: null }));
+    items.push({ leadId: "l-x", stage: "QUOTED", clientId: "c-a", inspectionId: null });
+    items.push({ leadId: "l-y", stage: "NEW", clientId: "c-b", inspectionId: null });
+    api.setOrphans(() =>
+      json(200, {
+        report: { kinds: { ...CLEAR.kinds, CLIENT_ARCHIVED: { items, count: 60, truncated: false } } },
+      }),
+    );
+    vi.stubGlobal("fetch", api.fetcher);
+    render(<LeadBoard />);
+    await within(panel()).findByText("Showing 52 of 60");
+    const rows = within(panel()).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual(["50 New leads, client", "Quoted lead, client", "New lead, client"]);
+  });
+
+  it("keeps a row per job, so each job link stays its own line", async () => {
+    api = fakeApi([]);
+    const items = [
+      { leadId: "l-1", stage: "NEW", clientId: "c-a", inspectionId: "j-1" },
+      { leadId: "l-1", stage: "NEW", clientId: "c-a", inspectionId: "j-2" },
+    ];
+    api.setOrphans(() =>
+      json(200, { report: { kinds: { ...CLEAR.kinds, JOB_WITHOUT_LEAD: { items, count: 2, truncated: false } } } }),
+    );
+    vi.stubGlobal("fetch", api.fetcher);
+    render(<LeadBoard />);
+    await within(panel()).findByText("Showing 2 of 2");
+    expect(within(panel()).getAllByRole("link", { name: "job" })).toHaveLength(2);
   });
 
   it("explains won leads whose job was deleted", async () => {

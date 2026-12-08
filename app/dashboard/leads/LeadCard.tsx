@@ -39,6 +39,8 @@ export function timeInStage(stageChangedAt: string, now: Date = new Date()): str
 
 type Props = {
   lead: BoardLead;
+  /** Reloads the person asked for; each one clears a message it answered. */
+  reloads: number;
   onMove: (lead: BoardLead, patch: MovePatch) => Promise<MoveResult>;
   onReload: () => void;
 };
@@ -55,7 +57,7 @@ type HistoryState =
   | { kind: "ok"; rows: LeadStageHistoryItem[] }
   | { kind: "error"; failure: BoardFailure };
 
-export function LeadCard({ lead, onMove, onReload }: Props) {
+export function LeadCard({ lead, reloads, onMove, onReload }: Props) {
   const ids = useId();
   const targets = BOARD_STAGES.filter((s) => s.stage !== lead.stage);
   const [target, setTarget] = useState<LeadStage | "">("");
@@ -78,7 +80,7 @@ export function LeadCard({ lead, onMove, onReload }: Props) {
     setReason("");
     setOtherReason("");
     setFailure(null);
-  }, [lead.id, lead.updatedAt]);
+  }, [lead.id, lead.updatedAt, reloads]);
 
   async function loadJobs() {
     setJobs({ kind: "loading" });

@@ -13,7 +13,7 @@
 import { leadEtag } from "./lead-dto";
 import type { LeadDto } from "./lead-dto";
 import type { LeadJobChoice } from "./lead-job-choices";
-import type { LeadOrphanReport } from "./lead-orphans";
+import type { LeadOrphanItem, LeadOrphanReport } from "./lead-orphans";
 import type { LeadStageHistoryItem } from "./lead-history";
 import { reportClientError } from "@/lib/observability";
 
@@ -180,6 +180,32 @@ export async function fetchColumn(
   return { ok: true, leads: data.leads, total: data.pagination.total };
 }
 
+/**
+ * Rows of one needs-attention kind as shown: leads of the same client and stage
+ * become one line with a count, so 50 leads of one archived client read as one
+ * line, not 50 identical ones. A row with a job stays its own line, because
+ * each job has its own link. Order is first appearance.
+ */
+export function groupOrphanRows(items: LeadOrphanItem[]): { item: LeadOrphanItem; count: number }[] {
+  const rows: { item: LeadOrphanItem; count: number }[] = [];
+  const byKey = new Map<string, { item: LeadOrphanItem; count: number }>();
+  for (const item of items) {
+    if (item.inspectionId) {
+      rows.push({ item, count: 1 });
+      continue;
+    }
+    const key = `${item.clientId}\u0000${item.stage}`;
+    const row = byKey.get(key);
+    if (row) row.count += 1;
+    else {
+      const next = { item, count: 1 };
+      byKey.set(key, next);
+      rows.push(next);
+    }
+  }
+  return rows;
+}
+
 /** Add a page to what is shown, keeping each lead once, in arrival order. */
 export function mergeById(shown: BoardLead[], next: BoardLead[]): BoardLead[] {
   const seen = new Set(shown.map((l) => l.id));
@@ -193,6 +219,34 @@ export type MovePatch =
 
 export type MoveResult = { ok: true; lead: BoardLead } | BoardFailure;
 
+/** Keep only the fields the board shows: a single read also carries notes and a loss reason. */
+function toBoardLead(l: BoardLead): BoardLead {
+  return {
+    id: l.id,
+    clientId: l.clientId,
+    stage: l.stage,
+    source: l.source,
+    summary: l.summary,
+    inspectionId: l.inspectionId,
+    stageChangedAt: l.stageChangedAt,
+    createdAt: l.createdAt,
+    updatedAt: l.updatedAt,
+  };
+}
+
+/**
+ * Whether a lead read back after a lost reply shows this move landed: it has
+ * changed since the board sent the move, and it now holds exactly what was
+ * asked for (the stage, and for Won the job, for Lost the reason). Another
+ * writer's different job or reason is not this move.
+ */
+function showsMove(before: BoardLead, after: BoardLead & { lostReason?: string | null }, patch: MovePatch): boolean {
+  if (after.updatedAt === before.updatedAt || after.stage !== patch.stage) return false;
+  if (patch.stage === "WON") return after.inspectionId === patch.inspectionId;
+  if (patch.stage === "LOST") return after.lostReason === patch.lostReason;
+  return true;
+}
+
 async function readBack(
   lead: BoardLead,
   patch: MovePatch,
@@ -202,8 +256,8 @@ async function readBack(
   try {
     const res = await fetcher(`/api/leads/${encodeURIComponent(lead.id)}`, { cache: "no-store" });
     if (res.ok) {
-      const body = (await readJson(res)) as { lead?: BoardLead } | null;
-      if (body?.lead && body.lead.stage === patch.stage) return { ok: true, lead: body.lead };
+      const body = (await readJson(res)) as { lead?: BoardLead & { lostReason?: string | null } } | null;
+      if (body?.lead && showsMove(lead, body.lead, patch)) return { ok: true, lead: toBoardLead(body.lead) };
     }
   } catch (err) {
     void reportClientError(err, { route: "/dashboard/leads", stage: "leads-board-confirm" });
@@ -242,7 +296,7 @@ export async function moveLead(
   if (!res.ok) return describeFailure(res.status, body);
   const moved = (body as { lead?: BoardLead } | null)?.lead;
   if (!moved) return readBack(lead, patch, fetcher);
-  return { ok: true, lead: moved };
+  return { ok: true, lead: toBoardLead(moved) };
 }
 
 async function getJson<T>(

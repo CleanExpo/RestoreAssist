@@ -10,6 +10,7 @@ import {
   failureText,
   fetchColumn,
   fetchOrphans,
+  groupOrphanRows,
   mergeById,
   moveLead,
   orphanReportIsClear,
@@ -88,6 +89,9 @@ export function LeadBoard() {
   const [columns, setColumns] = useState<Columns>(initialColumns);
   const [status, setStatus] = useState("");
   const [focusId, setFocusId] = useState<string | null>(null);
+  // Counts reloads the person asked for, so each card can drop a message the
+  // reload has answered, even when its lead came back unchanged.
+  const [reloads, setReloads] = useState(0);
   const generation = useRef<Record<string, number>>({});
   const controllers = useRef<Record<string, AbortController>>({});
   const columnsRef = useRef(columns);
@@ -161,6 +165,7 @@ export function LeadBoard() {
   );
 
   const reloadAll = useCallback(() => {
+    setReloads((n) => n + 1);
     for (const { stage } of BOARD_STAGES) void loadColumn(stage, columnsRef.current[stage].pages);
   }, [loadColumn]);
 
@@ -269,7 +274,7 @@ export function LeadBoard() {
                 )}
                 {column.status === "ok" &&
                   column.leads.map((lead) => (
-                    <LeadCard key={lead.id} lead={lead} onMove={onMove} onReload={reloadAll} />
+                    <LeadCard key={lead.id} lead={lead} reloads={reloads} onMove={onMove} onReload={reloadAll} />
                   ))}
                 {column.status === "ok" && column.leads.length > 0 && (
                   <p className="text-xs text-neutral-600 dark:text-slate-400">
@@ -358,9 +363,9 @@ function NeedsAttention() {
                 <p className="text-xs font-medium text-amber-700 dark:text-amber-400">This list may be incomplete.</p>
               )}
               <ul className="space-y-1 text-xs">
-                {result.items.map((item) => (
+                {groupOrphanRows(result.items).map(({ item, count }) => (
                   <li key={`${kind}-${item.leadId}-${item.inspectionId ?? ""}`}>
-                    {stageLabel(item.stage)} lead,{" "}
+                    {count > 1 ? `${count} ${stageLabel(item.stage)} leads` : `${stageLabel(item.stage)} lead`},{" "}
                     <Link href={`/dashboard/clients/${encodeURIComponent(item.clientId)}`} className="text-primary underline">
                       client
                     </Link>
