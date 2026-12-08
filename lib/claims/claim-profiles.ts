@@ -183,7 +183,11 @@ export function claimTypeChangeRefusal(
   return CLAIM_TYPE_FIXED_MESSAGE;
 }
 
-function profileFromHazardType(
+/**
+ * The profile the creation-time pick names, or null. Logs nothing, so a screen
+ * may call it on every render.
+ */
+export function profileFromHazardType(
   hazardType: string | null | undefined,
 ): ClaimProfile | null {
   const id = deriveIicrcClaimTypeFromHazardType(hazardType?.trim());
