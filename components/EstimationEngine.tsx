@@ -25,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DEFAULT_GST_TREATMENT } from "@/lib/gst-rules";
 import {
   computeEstimateTotals,
+  minimumChargeSubtotal,
   estimateLineSubtotal,
 } from "@/lib/estimate/totals";
 import {
@@ -801,9 +802,9 @@ export default function EstimationEngine({
 
   const renderLineItemsTab = () => (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap justify-between items-center gap-2">
         <h3 className="text-lg font-semibold text-white">Line Items</h3>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <ImportRoomsFromFloorPlanButton
             inspectionId={linkedInspectionId}
             reportId={reportId}
@@ -1135,11 +1136,16 @@ export default function EstimationEngine({
     </div>
   );
 
+  const minimumCharge = minimumChargeSubtotal(
+    estimateData.lineItems,
+    estimateData.rateTables,
+  );
+
   const renderSummaryTab = () => (
     <div className="space-y-6">
       <div>
         <h3 className="text-lg font-semibold text-white mb-4">Cost Summary</h3>
-        <div className="grid grid-cols-2 gap-4 mb-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
           <Card className="bg-slate-800 border-slate-700">
             <CardHeader>
               <CardTitle className="text-white">Subtotals</CardTitle>
@@ -1155,7 +1161,12 @@ export default function EstimationEngine({
               </div>
               <div className="flex justify-between text-slate-300">
                 <span>Materials:</span>
-                <span>${(estimateData.chemicalsSubtotal || 0).toFixed(2)}</span>
+                <span>
+                  $
+                  {(
+                    (estimateData.chemicalsSubtotal || 0) - minimumCharge
+                  ).toFixed(2)}
+                </span>
               </div>
               <div className="flex justify-between text-slate-300">
                 <span>Subcontractors:</span>
@@ -1171,6 +1182,12 @@ export default function EstimationEngine({
                 <span>Waste:</span>
                 <span>${(estimateData.wasteSubtotal || 0).toFixed(2)}</span>
               </div>
+              {minimumCharge !== 0 && (
+                <div className="flex justify-between text-slate-300">
+                  <span>Minimum charge adjustment:</span>
+                  <span>${minimumCharge.toFixed(2)}</span>
+                </div>
+              )}
             </CardContent>
           </Card>
 

@@ -125,6 +125,35 @@ describe("EstimationEngine price-list fill", () => {
     expect(tip.subtotal).toBe(145.45);
   });
 
+  it("shows labour as labour and the minimum charge on its own in the Cost Summary", () => {
+    const view = open(biohazard);
+    fireEvent.click(view.getByRole("button", { name: button }));
+    fireEvent.change(view.getByLabelText("Visit 1 date"), { target: { value: "2026-12-07" } });
+    fireEvent.change(view.getByLabelText("Visit 1 hours worked"), { target: { value: "4" } });
+    fireEvent.click(view.getByRole("button", { name: "Replace estimate lines" }));
+    const tab = view.getByRole("tab", { name: /Summary/i });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+
+    const row = (label: string) => view.getByText(label).parentElement?.textContent;
+    expect(row("Labour:")).toBe("Labour:$340.00");
+    expect(row("Materials:")).toBe("Materials:$0.00");
+    expect(row("Minimum charge adjustment:")).toBe("Minimum charge adjustment:$2160.00");
+  });
+
+  it.each([
+    [0, "This adds the price-list lines to the estimate, and sets overheads"],
+    [1, "This replaces all 1 line on the estimate, and sets overheads"],
+    [2, "This replaces all 2 lines on the estimate, and sets overheads"],
+  ])("reads as one sentence with %i lines already on the estimate", (count, sentence) => {
+    const lineItems = Array.from({ length: count }, (_, i) => ({
+      id: `l${i}`, category: "Contents", description: "Old line", qty: 1, unit: "each", rate: 1, subtotal: 1,
+    }));
+    const view = open(biohazard, { id: "e1", status: "DRAFT", lineItems });
+    fireEvent.click(view.getByRole("button", { name: button }));
+    expect(view.getByRole("dialog").textContent).toContain(sentence);
+  });
+
   it("shows why a fill was refused and changes nothing", () => {
     const view = open(biohazard);
     fireEvent.click(view.getByRole("button", { name: button }));
