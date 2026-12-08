@@ -37,6 +37,11 @@ export const JOB_TYPES = [
   "COMMERCIAL",
   "STRATA",
   "RESIDENTIAL",
+  // RA-9008: not "BIOHAZARD", which is a Prisma ClaimType. normalizeClaimType
+  // would then map every biohazard inspection to a template and switch on the
+  // evidence gate in submit, validate and completeness. A distinct key keeps
+  // this type to jobs where a technician picks it.
+  "TRAUMA_BIOHAZARD",
 ] as const;
 
 export type JobType = (typeof JOB_TYPES)[number];
@@ -56,6 +61,7 @@ export const JOB_TYPE_LABELS: Record<JobType, string> = {
   COMMERCIAL: "Commercial",
   STRATA: "Strata / Body Corporate",
   RESIDENTIAL: "Residential",
+  TRAUMA_BIOHAZARD: "Trauma & Biohazard",
 };
 
 /** A single step definition within a workflow template */
@@ -558,7 +564,93 @@ const STEP_STRATA_COMMON_AREAS: WorkflowStepDefinition = {
 };
 
 // ============================================
-// WORKFLOW TEMPLATES — 13 JOB TYPES
+// RA-9008: TRAUMA AND BIOHAZARD STEP VARIANTS
+// ============================================
+// These reuse existing stepKeys, as the fire steps do, so anything keyed by
+// stepKey keeps working. They replace the water wording (categories, moisture
+// readings, drying goals) that the shared steps carry. Clause numbers come
+// from the brain-1 S540 clause map; the wording is ours.
+
+const STEP_TRAUMA_CONTAMINATION_ASSESSMENT: WorkflowStepDefinition = {
+  stepKey: "contamination_assessment",
+  stepTitle: "Contamination & Penetration Assessment",
+  stepDescription:
+    "Map every area where blood, body fluids or other contamination is present, " +
+    "including what is not obvious at first look. For each material, record how far " +
+    "the contamination has gone in. Mark porous items that will be removed rather " +
+    "than cleaned. Record the PPE level for each work zone.",
+  stepDescriptionShort:
+    "Affected areas + how far it went in + items to remove + PPE.",
+  requiredEvidenceClasses: ["PHOTO_DAMAGE", "TECHNICIAN_NOTE"],
+  optionalEvidenceClasses: ["VIDEO_WALKTHROUGH", "LAB_RESULT"],
+  minimumEvidenceCount: 2,
+  isMandatory: true,
+  riskTier: 3,
+  escalationNote:
+    "Critical: missed contamination is an infection risk to the occupants.",
+  standardRefs: [{ std: "S540", section: "8.1" }],
+};
+
+const STEP_TRAUMA_FLOOR_PLAN_SKETCH: WorkflowStepDefinition = {
+  stepKey: "floor_plan_sketch",
+  stepTitle: "Floor Plan & Work Zones",
+  stepDescription:
+    "Create or annotate a floor plan showing every affected area and the work " +
+    "zones: where the crew puts on and takes off PPE, the contaminated zone and " +
+    "the clean areas. Mark room dimensions if creating from scratch.",
+  stepDescriptionShort: "Floor plan with affected areas + work zones.",
+  requiredEvidenceClasses: ["FLOOR_PLAN"],
+  optionalEvidenceClasses: ["TECHNICIAN_NOTE"],
+  minimumEvidenceCount: 1,
+  isMandatory: true,
+  riskTier: 1,
+  standardRefs: [{ std: "S540", section: "5.6" }],
+};
+
+const STEP_TRAUMA_SCOPE_OF_WORKS: WorkflowStepDefinition = {
+  stepKey: "scope_of_works",
+  stepTitle: "Scope of Works",
+  stepDescription:
+    "Write the scope: items and materials to remove, surfaces to clean and " +
+    "disinfect, the order of work, how waste leaves the site, and how the result " +
+    "will be checked before the area is handed back.",
+  stepDescriptionShort: "Removals + cleaning order + waste + how it is checked.",
+  requiredEvidenceClasses: ["SCOPE_DOCUMENT"],
+  optionalEvidenceClasses: ["TECHNICIAN_NOTE"],
+  minimumEvidenceCount: 1,
+  isMandatory: true,
+  riskTier: 2,
+  standardRefs: [
+    { std: "S540", section: "8.10" },
+    { std: "S540", section: "8.11" },
+  ],
+};
+
+const STEP_TRAUMA_COMPLETION_VERIFICATION: WorkflowStepDefinition = {
+  stepKey: "completion_verification",
+  stepTitle: "Verification & Sign-Off",
+  stepDescription:
+    "Check the cleaned areas against the scope before handing them back. Record " +
+    "how the result was checked and what was found. Photograph each area. " +
+    "Obtain sign-off from the person who authorised the work.",
+  stepDescriptionShort:
+    "Result checked + how + completion photos + sign-off.",
+  requiredEvidenceClasses: [
+    "PHOTO_COMPLETION",
+    "TECHNICIAN_NOTE",
+    "AUTHORITY_FORM",
+  ],
+  optionalEvidenceClasses: ["LAB_RESULT", "THIRD_PARTY_REPORT"],
+  minimumEvidenceCount: 3,
+  isMandatory: true,
+  riskTier: 2,
+  escalationNote:
+    "Elevated: handing back an area that has not been checked is a health risk.",
+  standardRefs: [{ std: "S540", section: "8.12" }],
+};
+
+// ============================================
+// WORKFLOW TEMPLATES — 14 JOB TYPES
 // ============================================
 
 const WORKFLOW_WATER_DAMAGE: WorkflowTemplate = {
@@ -868,6 +960,28 @@ const WORKFLOW_RESIDENTIAL: WorkflowTemplate = {
   ],
 };
 
+const WORKFLOW_TRAUMA_BIOHAZARD: WorkflowTemplate = {
+  jobType: "TRAUMA_BIOHAZARD",
+  label: "Trauma & Biohazard",
+  description:
+    "Trauma, crime scene, unattended death and blood or body fluid cleanup (IICRC S540).",
+  steps: [
+    STEP_SITE_ARRIVAL,
+    STEP_CLIENT_AUTHORITY,
+    STEP_HAZMAT_ASSESSMENT,
+    STEP_TRAUMA_CONTAMINATION_ASSESSMENT,
+    STEP_INITIAL_DAMAGE_DOCUMENTATION,
+    STEP_TRAUMA_FLOOR_PLAN_SKETCH,
+    STEP_TRAUMA_SCOPE_OF_WORKS,
+    STEP_TRAUMA_COMPLETION_VERIFICATION,
+  ],
+  riskEscalationTriggers: [
+    "Scene not yet released by police or the coroner — do not start",
+    "Signs of a clandestine drug laboratory — stop, leave, and refer to a licensed assessor",
+    "Needlestick or splash exposure — follow the exposure incident procedure",
+  ],
+};
+
 // ============================================
 // EXPORTED LOOKUP & UTILITY FUNCTIONS
 // ============================================
@@ -887,6 +1001,7 @@ export const WORKFLOW_TEMPLATES: Record<JobType, WorkflowTemplate> = {
   COMMERCIAL: WORKFLOW_COMMERCIAL,
   STRATA: WORKFLOW_STRATA,
   RESIDENTIAL: WORKFLOW_RESIDENTIAL,
+  TRAUMA_BIOHAZARD: WORKFLOW_TRAUMA_BIOHAZARD,
 };
 
 /** Get the workflow template for a given job type */
@@ -977,17 +1092,19 @@ export function getRequiredEvidenceClasses(jobType: JobType): EvidenceClass[] {
 // ============================================
 
 const s500 = (section: string): StandardRef => ({ std: "S500", section });
+const s540 = (section: string): StandardRef => ({ std: "S540", section });
 
 /**
  * Advisory checks per job type, keyed by an EXISTING stepKey. They sit
  * outside `steps[]` on purpose: step rows are copied once when a workflow
  * starts and the submission gate reads `steps[]` live, so a new step would
  * miss existing jobs and could change what blocks submission. Looked up live
- * by stepKey, these reach every water job and block nothing.
+ * by stepKey, these reach every job of the type and block nothing.
  *
- * Wording is ours; only clause numbers come from the S500 clause maps
- * (brain-1, grade A1, 2021 numbering). Water only for now; other job types
- * follow in later RA-9006 slices.
+ * Wording is ours; only clause numbers come from the brain-1 clause maps
+ * (grade A1): S500 in 2021 numbering for water (RA-9007), the 2023 S540 for
+ * trauma and biohazard (RA-9008). The S540 map is a draft that covers
+ * recognition and safe response, so the checks stay at the clauses it names.
  */
 const STAGE_CHECKS: Partial<
   Record<JobType, Readonly<Record<string, readonly StageCheck[]>>>
@@ -1203,6 +1320,142 @@ const STAGE_CHECKS: Partial<
       },
     ],
   },
+  TRAUMA_BIOHAZARD: {
+    site_arrival: [
+      {
+        checkKey: "scene_released",
+        title: "Scene released before work starts",
+        detail:
+          "Confirm police or the coroner has released the scene, and record " +
+          "who released it and when. Nothing starts during an active " +
+          "investigation.",
+        ref: s540("A.1"),
+      },
+      {
+        checkKey: "work_zones_set",
+        title: "Work zones set up",
+        detail:
+          "Divide the site into work zones so contamination does not travel " +
+          "into clean areas.",
+        ref: s540("5.6"),
+      },
+      {
+        checkKey: "tear_gas_residue",
+        title: "Check for tear gas residue",
+        detail:
+          "If police used tear gas or a similar agent, treat the residue as a " +
+          "separate hazard with its own controls.",
+        ref: s540("7.3"),
+      },
+    ],
+    client_authority: [
+      {
+        checkKey: "first_call_facts",
+        title: "First call sets facts and expectations",
+        detail:
+          "Record what happened, who is responsible for the property and what " +
+          "the family or owner has been told to expect.",
+        ref: s540("5.4"),
+      },
+      {
+        checkKey: "release_and_wishes_resolved",
+        title: "Release and owner wishes agree",
+        detail:
+          "If the release conditions and what the owner or family wants " +
+          "conflict, resolve it in writing before work starts.",
+        ref: s540("7.4"),
+      },
+      {
+        checkKey: "dignity_and_privacy",
+        title: "Dignity and privacy",
+        detail:
+          "Treat the people affected with care. Keep details of the event and " +
+          "the people private, including in photos and notes.",
+        ref: s540("5.3.2"),
+      },
+    ],
+    hazmat_assessment: [
+      {
+        checkKey: "fluids_treated_infectious",
+        title: "All blood and body fluids treated as infectious",
+        detail:
+          "Use universal precautions for every crew member, whatever is known " +
+          "about the people involved.",
+        ref: s540("2.3.2"),
+      },
+      {
+        checkKey: "exposure_control_plan",
+        title: "Written exposure control plan on site",
+        detail:
+          "The crew works to a written exposure control plan, alongside the " +
+          "business's work health and safety duties.",
+        ref: s540("2.13"),
+      },
+      {
+        checkKey: "decomposition_planned",
+        title: "Decomposition planned for",
+        detail:
+          "Where there was decomposition, plan for odour, insects and pests, " +
+          "and how far fluids may have spread.",
+        ref: s540("8.3"),
+      },
+    ],
+    contamination_assessment: [
+      {
+        checkKey: "penetration_by_material",
+        title: "How far it went in, material by material",
+        detail:
+          "Sort each affected material by how deeply fluids have soaked in. " +
+          "Porous materials that are soaked through are removed, not cleaned.",
+        ref: s540("8.1"),
+      },
+    ],
+    scope_of_works: [
+      {
+        checkKey: "removal_before_cleaning",
+        title: "Removal comes first",
+        detail:
+          "Remove contaminated items and materials before cleaning the " +
+          "surfaces left behind.",
+        ref: s540("8.10"),
+      },
+      {
+        checkKey: "clean_then_disinfect",
+        title: "Clean, then disinfect, in order",
+        detail:
+          "Clean surfaces before disinfecting them, with a product suited to " +
+          "the job. Leave it wet for the contact time on the product label and " +
+          "record the product and time used.",
+        ref: s540("8.11"),
+      },
+      {
+        checkKey: "sharps_containers",
+        title: "Sharps in proper containers",
+        detail:
+          "Needles and other sharps go into a sharps container. They are " +
+          "never picked up by hand.",
+        ref: s540("11.3.2"),
+      },
+      {
+        checkKey: "exposure_incident_procedure",
+        title: "Exposure incident procedure ready",
+        detail:
+          "A needlestick or splash has a set response and a written report. " +
+          "The crew knows the steps before work starts.",
+        ref: s540("8.9"),
+      },
+    ],
+    completion_verification: [
+      {
+        checkKey: "result_evaluated",
+        title: "Result checked before hand-back",
+        detail:
+          "Check every cleaned area against the scope before it is handed " +
+          "back, and record how it was checked and what was found.",
+        ref: s540("8.12"),
+      },
+    ],
+  },
 };
 
 /** Advisory checks for one step of a job type; empty when there are none. */
@@ -1211,6 +1464,15 @@ export function getStageChecks(
   stepKey: string,
 ): readonly StageCheck[] {
   return STAGE_CHECKS[jobType]?.[stepKey] ?? [];
+}
+
+/**
+ * RA-9008: the stepKeys that carry checks for a job type. A check keyed to a
+ * stepKey the template does not have is never shown; tests compare this
+ * with the template so that mistake fails.
+ */
+export function stageCheckStepKeys(jobType: JobType): string[] {
+  return Object.keys(STAGE_CHECKS[jobType] ?? {});
 }
 
 /**

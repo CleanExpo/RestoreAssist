@@ -31,10 +31,17 @@ beforeEach(() => {
   p.evidenceItem.findMany.mockResolvedValue([]);
 });
 
+/**
+ * The 13 job types captured on main (55ab2a41). Job types added later
+ * (RA-9008 TRAUMA_BIOHAZARD) are pinned in their own tests, so this snapshot
+ * still proves the original 13 are untouched.
+ */
+const PINNED_JOB_TYPES = JOB_TYPES.filter((t) => t !== "TRAUMA_BIOHAZARD");
+
 /** What the gate and the step rows are built from, per job type. */
 function gateShape() {
   return Object.fromEntries(
-    JOB_TYPES.map((jobType) => [
+    PINNED_JOB_TYPES.map((jobType) => [
       jobType,
       {
         mandatoryCount: getMandatoryEvidenceCount(jobType),
@@ -1657,7 +1664,8 @@ describe("RA-9007: advisory water stage checks", () => {
 
   it("other job types get no checks yet", () => {
     for (const jobType of JOB_TYPES) {
-      if (jobType === "WATER_DAMAGE") continue;
+      // RA-9008 adds S540 checks to TRAUMA_BIOHAZARD (own tests).
+      if (jobType === "WATER_DAMAGE" || jobType === "TRAUMA_BIOHAZARD") continue;
       for (const step of getWorkflowTemplate(jobType).steps) {
         expect(getStageChecks(jobType, step.stepKey)).toEqual([]);
       }

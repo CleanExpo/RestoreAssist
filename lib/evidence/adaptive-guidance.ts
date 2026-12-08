@@ -726,19 +726,164 @@ const DEFAULT_GUIDANCE: StepGuidance = {
 // UTILITY FUNCTIONS
 // ============================================
 
+// ============================================
+// RA-9008: GUIDANCE FOR JOB TYPES THAT REUSE WATER STEP KEYS
+// ============================================
+
 /**
- * Get guidance for a workflow step by its stepKey.
- * Returns default empty guidance if no specific guidance is defined.
+ * Job types whose steps reuse stepKeys from the water list but must never
+ * show the water guidance above (categories 1/2/3, moisture, drying). For
+ * these, a step with no entry here gets no guidance, not the water entry.
+ * Apprentice mode gates "Mark Complete" on the required questions, so a
+ * water question on a trauma step would block the technician.
  */
-export function getStepGuidance(stepKey: string): StepGuidance {
+const JOB_TYPE_GUIDANCE: Readonly<
+  Record<string, Readonly<Record<string, StepGuidance>>>
+> = {
+  TRAUMA_BIOHAZARD: {
+    site_arrival: {
+      subSteps: [
+        {
+          id: "tb_sa_1",
+          label: "Confirm the scene has been released",
+          detail:
+            "Ask who released the scene (police or the coroner) and when. Record both. Do not enter an active investigation.",
+        },
+        {
+          id: "tb_sa_2",
+          label: "Photograph the property from the street",
+          detail:
+            "Exterior only. Keep house numbers and people out of frame where you can.",
+        },
+        {
+          id: "tb_sa_3",
+          label: "Check hazards before entry",
+          detail:
+            "Sharps, structural damage, electrical hazards, odour and any residue from police agents such as tear gas.",
+        },
+      ],
+      confirmingQuestions: [
+        {
+          id: "tb_sa_q1",
+          question:
+            "Have you recorded who released the scene and when?",
+          required: true,
+        },
+      ],
+      tips: [
+        "Keep vehicles and signage discreet; neighbours do not need to know why you are there.",
+      ],
+      commonMistakes: [
+        "Starting work before the scene is released, which can disturb an investigation.",
+      ],
+      experiencedAlerts: [
+        "Scene release recorded (who and when) before entry.",
+      ],
+    },
+    client_authority: {
+      subSteps: [
+        {
+          id: "tb_ca_1",
+          label: "Introduce yourself with care",
+          detail:
+            "State your name and company and that you are here to clean and restore the property. Speak plainly and gently; the people you meet may be grieving.",
+        },
+        {
+          id: "tb_ca_2",
+          label: "Explain what will happen",
+          detail:
+            "Tell them which areas you will work in, roughly how long it will take, and what may need to be removed.",
+        },
+        {
+          id: "tb_ca_3",
+          label: "Obtain signed authority to proceed",
+          detail:
+            "From the owner or their authorised representative, before any work starts.",
+        },
+      ],
+      confirmingQuestions: [
+        {
+          id: "tb_ca_q1",
+          question:
+            "Has the owner or authorised representative signed the authority form?",
+          required: true,
+        },
+      ],
+      tips: [
+        "Keep details of the event and the people involved private, including in photos and notes.",
+      ],
+      commonMistakes: [
+        "Discussing the event with neighbours or anyone not entitled to know.",
+      ],
+      experiencedAlerts: [],
+    },
+    contamination_assessment: {
+      subSteps: [
+        {
+          id: "tb_ct_1",
+          label: "Map every affected area",
+          detail:
+            "Include areas that are not obvious at first look: under flooring, behind skirting, inside furniture.",
+        },
+        {
+          id: "tb_ct_2",
+          label: "Record how far it went in, material by material",
+          detail:
+            "Porous items soaked through are removed, not cleaned. Note each one.",
+        },
+        {
+          id: "tb_ct_3",
+          label: "Record the PPE level for each work zone",
+        },
+      ],
+      confirmingQuestions: [
+        {
+          id: "tb_ct_q1",
+          question:
+            "Have you recorded which materials will be removed rather than cleaned?",
+          required: true,
+        },
+        {
+          id: "tb_ct_q2",
+          question: "Is the PPE right for each work zone?",
+          required: true,
+        },
+      ],
+      tips: [
+        "Treat all blood and body fluids as infectious, whatever is known about the people involved.",
+      ],
+      commonMistakes: [
+        "Missing contamination that has run under flooring or into wall cavities.",
+      ],
+      experiencedAlerts: [
+        "Porous materials soaked through are removed, not cleaned.",
+      ],
+    },
+  },
+};
+
+/**
+ * Get guidance for a workflow step by its stepKey. Pass the workflow's job
+ * type: a job type listed in JOB_TYPE_GUIDANCE never falls back to the water
+ * entries (RA-9008). Returns empty guidance if none is defined.
+ */
+export function getStepGuidance(
+  stepKey: string,
+  jobType: string | null,
+): StepGuidance {
+  const own = jobType ? JOB_TYPE_GUIDANCE[jobType] : undefined;
+  if (own) return own[stepKey] ?? DEFAULT_GUIDANCE;
   return STEP_GUIDANCE[stepKey] ?? DEFAULT_GUIDANCE;
 }
 
 /**
  * Check if a step has any apprentice-specific guidance content.
  */
-export function hasApprenticeGuidance(stepKey: string): boolean {
-  const g = getStepGuidance(stepKey);
+export function hasApprenticeGuidance(
+  stepKey: string,
+  jobType: string | null,
+): boolean {
+  const g = getStepGuidance(stepKey, jobType);
   return (
     g.subSteps.length > 0 ||
     g.confirmingQuestions.length > 0 ||
@@ -750,8 +895,11 @@ export function hasApprenticeGuidance(stepKey: string): boolean {
 /**
  * Check if a step has experienced-mode alerts (exception-only prompts).
  */
-export function hasExperiencedAlerts(stepKey: string): boolean {
-  const g = getStepGuidance(stepKey);
+export function hasExperiencedAlerts(
+  stepKey: string,
+  jobType: string | null,
+): boolean {
+  const g = getStepGuidance(stepKey, jobType);
   return g.experiencedAlerts.length > 0;
 }
 
@@ -761,8 +909,9 @@ export function hasExperiencedAlerts(stepKey: string): boolean {
  */
 export function getRequiredConfirmations(
   stepKey: string,
+  jobType: string | null,
 ): ConfirmingQuestion[] {
-  const g = getStepGuidance(stepKey);
+  const g = getStepGuidance(stepKey, jobType);
   return g.confirmingQuestions.filter((q) => q.required);
 }
 
@@ -773,6 +922,7 @@ export function getRequiredConfirmations(
 export function needsExperiencedAttention(
   stepKey: string,
   riskTier: number,
+  jobType: string | null,
 ): boolean {
-  return riskTier >= 2 || hasExperiencedAlerts(stepKey);
+  return riskTier >= 2 || hasExperiencedAlerts(stepKey, jobType);
 }

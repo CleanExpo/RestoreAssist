@@ -418,6 +418,12 @@ export default function CaptureWorkflowPage({
           setActiveStepIndex(currentIdx >= 0 ? currentIdx : 0);
         }
       } else {
+        // RA-9008: starting a workflow fixes its job type for good, so a
+        // biohazard job opens on the trauma list rather than on water. The
+        // technician can still change it before starting.
+        if (inspData.inspection.claimType === "BIOHAZARD") {
+          setSelectedJobType("TRAUMA_BIOHAZARD");
+        }
         setSetupMode(true);
       }
     } catch (error) {
@@ -1415,6 +1421,7 @@ export default function CaptureWorkflowPage({
           {/* Step description — adaptive guidance (RA-400) */}
           <AdaptiveGuidancePanel
             stepKey={activeStep.stepKey}
+            jobType={workflow.jobType}
             stepTitle={activeStep.stepTitle}
             stepDescription={
               workflow.standardsGuide?.[activeStep.stepKey]?.stepDescription ??
