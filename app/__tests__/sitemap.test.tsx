@@ -96,7 +96,11 @@ describe("sitemap", () => {
     // /login by name, scan the route tree so any future noindex route is
     // caught too.
     const appDir = join(process.cwd(), "app");
-    const noindexRoutes: string[] = [];
+    // A layout's robots apply to its whole subtree. A page's apply to that one
+    // route only: /contractors is noindex while /contractors/<slug> profiles
+    // are opted in and listed, so a page-level noindex must not be read as
+    // covering its children.
+    const noindexRoutes: { route: string; subtree: boolean }[] = [];
 
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -111,9 +115,10 @@ describe("sitemap", () => {
           if (!existsSync(file)) continue;
           const source = readFileSync(file, "utf8");
           if (/index:\s*false/.test(source)) {
-            noindexRoutes.push(
-              "/" + relative(appDir, full).split(sep).join("/"),
-            );
+            noindexRoutes.push({
+              route: "/" + relative(appDir, full).split(sep).join("/"),
+              subtree: base === "layout.tsx",
+            });
             break;
           }
         }
@@ -123,17 +128,85 @@ describe("sitemap", () => {
     walk(appDir);
 
     // Guard against a broken scanner passing vacuously.
-    expect(noindexRoutes).toContain("/login");
+    expect(noindexRoutes.map((r) => r.route)).toContain("/login");
+    expect(noindexRoutes.map((r) => r.route)).toContain("/contractors");
 
     const urls = (await runSitemap()).map((e) => e.url);
-    for (const route of noindexRoutes) {
+    for (const { route, subtree } of noindexRoutes) {
       const offenders = urls.filter(
-        (u) => u === `${BASE}${route}` || u.startsWith(`${BASE}${route}/`),
+        (u) =>
+          u === `${BASE}${route}` ||
+          (subtree && u.startsWith(`${BASE}${route}/`)),
       );
       expect(
         offenders,
         `${route} declares noindex but is in the sitemap`,
       ).toEqual([]);
     }
+  });
+  it("lists no route that does not answer 200 for a crawler", async () => {
+    // /compliance is sent to /login by the proxy (307) and /faq is redirected
+    // to /help by next.config.mjs (308). A sitemap URL must be the final URL.
+    const urls = (await runSitemap()).map((e) => e.url);
+    for (const path of ["/compliance", "/faq", "/contractors"]) {
+      expect(urls).not.toContain(`${BASE}${path}`);
+    }
+    const { default: nextConfig } = await import("../../next.config.mjs");
+    const redirects = await nextConfig.redirects();
+    const redirected = redirects
+      .filter((r: { has?: unknown }) => !r.has)
+      .map((r: { source: string }) => r.source);
+    for (const url of urls) {
+      expect(redirected, `${url} is redirected by next.config.mjs`).not.toContain(
+        url.slice(BASE.length) || "/",
+      );
+    }
+  });
+
+  it("keeps /signup, which declares index:true and its own canonical", async () => {
+    const urls = (await runSitemap()).map((e) => e.url);
+    expect(urls).toContain(`${BASE}/signup`);
+  });
+
+  it("dates a page only from a real source, never from the time it ran", async () => {
+    const entries = await runSitemap();
+    const byUrl = new Map(entries.map((e) => [e.url, e]));
+
+    // Pages with no dated source carry no lastModified at all.
+    // /resources shows fixed links (Help, Compliance Library, Contact, Blog),
+    // not the uploaded resources, so an upload must not change its date.
+    for (const path of ["/pricing", "/features", "/about", "/privacy", "/resources"]) {
+      expect(byUrl.get(`${BASE}${path}`)?.lastModified).toBeUndefined();
+    }
+
+    // Listing pages carry the newest date of what they list.
+    expect(byUrl.get(`${BASE}/blog`)?.lastModified).toEqual(
+      new Date("2026-07-09"),
+    );
+    // Each resource keeps its own date on its detail entry.
+    expect(byUrl.get(`${BASE}/resources/a-resource`)?.lastModified).toEqual(
+      new Date("2026-06-01T00:00:00+10:00"),
+    );
+    expect(byUrl.get(`${BASE}/help`)?.lastModified).toEqual(
+      new Date("2026-05-01"),
+    );
+
+    // Content entries keep their own recorded dates.
+    expect(byUrl.get(`${BASE}/blog/published-one`)?.lastModified).toEqual(
+      new Date("2026-07-09"),
+    );
+  });
+
+  it("gives a content entry with an unusable date no date, not today's", async () => {
+    vi.doMock("@/lib/blog/articles", () => ({
+      getAllArticles: () => [
+        { slug: "bad-date", isoDate: "not a date", published: true },
+      ],
+    }));
+    const entries = await runSitemap();
+    const entry = entries.find((e) => e.url === `${BASE}/blog/bad-date`);
+    expect(entry).toBeDefined();
+    expect(entry?.lastModified).toBeUndefined();
+    vi.doUnmock("@/lib/blog/articles");
   });
 });

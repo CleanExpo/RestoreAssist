@@ -4,6 +4,11 @@ import { BRAND } from "@/lib/brand";
 import { HOME } from "@/components/landing/home/homeContent";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { OG_SHARE_IMAGE, OG_SHARE_PATH } from "@/lib/og/constants";
+import {
+  OrganizationSchema,
+  SoftwareApplicationSchema,
+  WebSiteSchema,
+} from "@/components/seo/JsonLd";
 
 const trialDays = PRICING_CONFIG.free.trialDays;
 
@@ -49,5 +54,16 @@ export const metadata: Metadata = {
 };
 
 export default function Home() {
-  return <HomePage />;
+  return (
+    <>
+      {/* HomePage stays the first element: its root carries the page canvas,
+          and app/__tests__/funnel-launch-assets.test.tsx reads it as
+          container.firstElementChild. The blocks are scripts, so their place
+          in the body does not affect search engines. */}
+      <HomePage />
+      <OrganizationSchema />
+      <WebSiteSchema />
+      <SoftwareApplicationSchema />
+    </>
+  );
 }

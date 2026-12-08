@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getArticleBySlug, getPublishedSlugs } from "@/lib/blog/articles";
 import BlogArticle from "./BlogArticle";
-import { OG_SHARE_IMAGE } from "@/lib/og/constants";
+import { OG_SHARE_IMAGE, OG_SHARE_PATH } from "@/lib/og/constants";
+import { ArticleSchema, BreadcrumbSchema } from "@/components/seo/JsonLd";
 
 /**
  * Statically pre-render one route per published article. Any slug not in this
@@ -52,5 +53,25 @@ export default async function BlogArticlePage({
     notFound();
   }
 
-  return <BlogArticle article={article} />;
+  const path = `/blog/${article.slug}`;
+  return (
+    <>
+      <BreadcrumbSchema
+        items={[
+          { name: "Home", path: "" },
+          { name: "Blog", path: "/blog" },
+          { name: article.title, path },
+        ]}
+      />
+      <ArticleSchema
+        title={article.title}
+        description={article.description}
+        path={path}
+        datePublished={article.isoDate}
+        authorName={article.author}
+        imagePath={OG_SHARE_PATH}
+      />
+      <BlogArticle article={article} />
+    </>
+  );
 }

@@ -1,5 +1,6 @@
 import { Metadata } from "next";
 import { OG_SHARE_IMAGE } from "@/lib/og/constants";
+import { SoftwareApplicationSchema } from "@/components/seo/JsonLd";
 
 export const metadata: Metadata = {
   title: "Features - AI-Assisted Damage Assessment & IICRC S500 Alignment",
@@ -32,5 +33,10 @@ export default function FeaturesLayout({
 }: {
   children: React.ReactNode;
 }) {
-  return <>{children}</>;
+  return (
+    <>
+      <SoftwareApplicationSchema />
+      {children}
+    </>
+  );
 }

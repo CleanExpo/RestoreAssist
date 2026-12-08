@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { getAllArticles } from "@/lib/blog/articles";
+import { BreadcrumbSchema } from "@/components/seo/JsonLd";
 
 export default function BlogPage() {
   const darkMode = false;
@@ -38,6 +39,12 @@ export default function BlogPage() {
     <div
       className={`min-h-screen transition-colors duration-300 ${darkMode ? "bg-brand-navy" : "bg-brand-cloud"}`}
     >
+      <BreadcrumbSchema
+        items={[
+          { name: "Home", path: "" },
+          { name: "Blog", path: "/blog" },
+        ]}
+      />
       {/* Hero Section */}
       <section className="pt-48 pb-20 px-6 relative z-10 min-h-[60vh] flex items-center bg-brand-mist/30 overflow-hidden">
         {/* Golden Decorative Shapes */}

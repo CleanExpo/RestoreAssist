@@ -53,6 +53,18 @@ const nextConfig = {
     // RA-7540: /auth/signup 404'd while /signup works; same alias class as
     // /register and /auth/signin.
     return [
+      // The www host serves the same app as the apex with a 200, so every page
+      // existed at two URLs and the session cookie at two origins. The apex is
+      // the canonical host (metadataBase, the sitemap and all schema use it).
+      // Matches the www host only, so the apex, localhost and preview hosts
+      // are never redirected. 308 keeps the method and body. Next.js reads the
+      // value as an anchored regular expression, so each dot is escaped.
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "www\\.restoreassist\\.app" }],
+        destination: "https://restoreassist.app/:path*",
+        permanent: true,
+      },
       { source: "/signin", destination: "/login", permanent: true },
       { source: "/auth/signin", destination: "/login", permanent: true },
       { source: "/register", destination: "/signup", permanent: true },

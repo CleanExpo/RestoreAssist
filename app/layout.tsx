@@ -7,10 +7,6 @@ import SessionProvider from "@/components/providers/SessionProvider";
 import { CapacitorProvider } from "@/components/providers/CapacitorProvider";
 import { AppThemeProvider } from "@/components/app-theme-provider";
 import { SafeToaster } from "@/components/providers/SafeToaster";
-import {
-  OrganizationSchema,
-  SoftwareApplicationSchema,
-} from "@/components/seo/JsonLd";
 import { NirOfflineProvider } from "@/components/nir-offline-provider";
 import { PwaInstallPrompt } from "@/components/pwa-install-prompt";
 // RA-1572 adoption — mount the announcer once at the root so any
@@ -91,7 +87,10 @@ export const metadata: Metadata = {
       OG_SHARE_IMAGE,
     ],
   },
-  alternates: { canonical: "/" },
+  // No canonical here. A canonical set on the root layout is inherited by every
+  // route that does not declare its own, which told search engines that
+  // /login, /sign and /portal duplicate the home page. Each indexable page
+  // declares its own; a noindex route declares none.
   twitter: {
     card: "summary_large_image",
     title: BRAND.meta.title,
@@ -153,8 +152,10 @@ export default function RootLayout({
         ) : null}
       </head>
       <body className={geistSans.className}>
-        <OrganizationSchema />
-        <SoftwareApplicationSchema />
+        {/* Structured data is deliberately NOT emitted here: this layout wraps
+            /login, /portal and every token route. Each public marketing page
+            renders its own blocks; see lib/seo/structured-data.ts and the
+            allow-list in lib/__tests__/structured-data-placement.test.ts. */}
         {/* RA-8305: the dashboard honours the Appearance setting (default
             dark); public pages stay dark. next-themes applies the stored
             choice before paint — never add the dark class here directly. */}
