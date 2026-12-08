@@ -10,7 +10,7 @@ import { lookupAbn } from '@/lib/integrations/abr/client';
 import { scrapeWebsite } from '@/lib/branding/scrape';
 import { isPublicHttpUrl } from '@/lib/branding/url-validator';
 import { extractColors } from '@/lib/branding/extract-colors';
-import { loadLogo } from '@/lib/documents/kit/logo';
+import { LOGO_MAX_BYTES_CEILING, loadLogo } from '@/lib/documents/kit/logo';
 import { getDefaultPricing, type AuState } from '@/lib/pricing/defaults-au';
 import type { AbrEntityType, AbrLookupResult } from '@/lib/integrations/abr/parse';
 
@@ -91,7 +91,7 @@ export async function runWebsiteJob(orgId: string, url: string): Promise<void> {
       const logo = await loadLogo(scrape.data.logoUrl, {
         requirePngOrJpeg: false,
         // A scraped og:image is often a hero photo, larger than a logo.
-        maxBytes: 5 * 1024 * 1024,
+        maxBytes: LOGO_MAX_BYTES_CEILING,
       });
       if (logo.bytes) {
         const colors = await extractColors(Buffer.from(logo.bytes));

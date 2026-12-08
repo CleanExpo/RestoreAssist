@@ -29,6 +29,8 @@ import { isSafePublicHttpsUrl } from "@/lib/security/safe-external-url";
 export const LOGO_TIMEOUT_MS = 3000;
 export const LOGO_MAX_BYTES = 1024 * 1024;
 export const LOGO_MAX_REDIRECTS = 3;
+/** The most any caller may raise the size cap to (the setup colour job uses it). */
+export const LOGO_MAX_BYTES_CEILING = 5 * 1024 * 1024;
 
 export type LogoOutcome =
   | "ok"
@@ -137,12 +139,17 @@ async function readCapped(
   return out;
 }
 
-function positiveIntOr(value: number | undefined, fallback: number): number {
-  return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fallback;
-}
-
-function nonNegativeIntOr(value: number | undefined, fallback: number): number {
-  return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : fallback;
+/**
+ * A caller may only tighten a limit, never loosen or switch it off: an
+ * override is used when it is an integer inside [min, ceiling], otherwise the
+ * default applies. Every limit goes through this one function, so no value
+ * (NaN, negative, fractional, huge) can reach AbortSignal.timeout or a
+ * comparison unchecked.
+ */
+function limit(value: number | undefined, min: number, ceiling: number, fallback: number): number {
+  return Number.isInteger(value) && (value as number) >= min && (value as number) <= ceiling
+    ? (value as number)
+    : fallback;
 }
 
 function hostOf(url: string): string {
@@ -168,14 +175,9 @@ export async function loadLogo(
 ): Promise<LogoResult> {
   if (!url) return { outcome: "blocked", bytes: null, kind: null };
 
-  // An override that is not a usable number falls back to the default, so a
-  // bad option can never switch a limit off or make the loader throw.
-  const timeoutMs = positiveIntOr(options.timeoutMs, LOGO_TIMEOUT_MS);
-  const maxBytes = positiveIntOr(options.maxBytes, LOGO_MAX_BYTES);
-  const maxRedirects = Math.min(
-    nonNegativeIntOr(options.maxRedirects, LOGO_MAX_REDIRECTS),
-    LOGO_MAX_REDIRECTS,
-  );
+  const timeoutMs = limit(options.timeoutMs, 1, LOGO_TIMEOUT_MS, LOGO_TIMEOUT_MS);
+  const maxBytes = limit(options.maxBytes, 1, LOGO_MAX_BYTES_CEILING, LOGO_MAX_BYTES);
+  const maxRedirects = limit(options.maxRedirects, 0, LOGO_MAX_REDIRECTS, LOGO_MAX_REDIRECTS);
   const requirePngOrJpeg = options.requirePngOrJpeg ?? true;
   const fetchImpl = options.fetchImpl ?? fetch;
   const isSafe = options.isSafe ?? isSafePublicHttpsUrl;

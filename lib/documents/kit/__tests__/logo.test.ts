@@ -196,7 +196,7 @@ describe("loadLogo", () => {
   });
 
   describe("an unusable numeric option falls back to the default limit", () => {
-    it.each([Number.NaN, -1, 0, 1.5, Number.POSITIVE_INFINITY])(
+    it.each([Number.NaN, -1, 0, 1.5, Number.POSITIVE_INFINITY, 2147483647, 2147483648, 4294967296])(
       "timeoutMs %s does not throw",
       async (timeoutMs) => {
         const result = await loadLogo("https://cdn.example.com/logo.png", {
@@ -208,7 +208,7 @@ describe("loadLogo", () => {
       },
     );
 
-    it.each([Number.NaN, -1, 0, Number.POSITIVE_INFINITY])(
+    it.each([Number.NaN, -1, 0, Number.POSITIVE_INFINITY, 10 * 1024 * 1024])(
       "maxBytes %s keeps the 1 MB cap",
       async (maxBytes) => {
         const big = new Uint8Array(1024 * 1024 + 1);
@@ -221,6 +221,17 @@ describe("loadLogo", () => {
         expect(result.outcome).toBe("too-large");
       },
     );
+
+    it("a timeoutMs above 3 s cannot loosen the deadline", async () => {
+      const started = Date.now();
+      const result = await loadLogo("https://cdn.example.com/slow.png", {
+        isSafe: allowAll,
+        timeoutMs: 60_000,
+        fetchImpl: hangingFetch(),
+      });
+      expect(result.outcome).toBe("timeout");
+      expect(Date.now() - started).toBeLessThan(5000);
+    }, 10_000);
 
     it.each([Number.NaN, -1, 10, Number.POSITIVE_INFINITY])(
       "maxRedirects %s keeps at most 3 hops",
