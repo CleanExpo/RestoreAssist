@@ -4,6 +4,13 @@
  * Handles OAuth callback and token exchange
  */
 
+import {
+  classifyOAuthCallbackFailure,
+  oauthRedirectQuery,
+  providerErrorCode,
+  type OAuthErrorCode,
+  type OAuthSuccessCode,
+} from "@/lib/integrations/oauth-callback-failure";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
@@ -36,7 +43,7 @@ export async function GET(
 
     // Validate provider
     if (!PROVIDER_CONFIG[provider]) {
-      return redirectWithError("Invalid provider", providerParam);
+      return redirectWithError(request, "invalid_provider", providerParam);
     }
 
     const { searchParams } = new URL(request.url);
@@ -48,22 +55,22 @@ export async function GET(
     // Handle OAuth errors
     if (error) {
       console.error("OAuth error:", error, errorDescription);
-      return redirectWithError(errorDescription || error, providerParam);
+      return redirectWithError(request, providerErrorCode(error), providerParam);
     }
 
     if (!code || !state) {
-      return redirectWithError("Missing code or state", providerParam);
+      return redirectWithError(request, "missing_code_or_state", providerParam);
     }
 
     // Validate state (RA-1285: now async — DB-backed one-time-use nonce)
     const stateData = await validateOAuthState(state);
     if (!stateData) {
-      return redirectWithError("Invalid or expired state", providerParam);
+      return redirectWithError(request, "invalid_state", providerParam);
     }
 
     // Verify state provider matches URL provider (RA-6967: state/provider mismatch)
     if (stateData.provider !== provider) {
-      return redirectWithError("State/provider mismatch", providerParam);
+      return redirectWithError(request, "state_provider_mismatch", providerParam);
     }
 
     // Find the exact integration bound to this one-time state. The fallback
@@ -75,7 +82,7 @@ export async function GET(
     const integration = selection.ok ? selection.data : null;
 
     if (!integration) {
-      return redirectWithError("Integration not found", providerParam);
+      return redirectWithError(request, "integration_not_found", providerParam);
     }
 
     // Handle mock auth code in development mode
@@ -121,13 +128,7 @@ export async function GET(
       }
 
       // Redirect to integrations page with success
-      const baseUrl = process.env.NEXTAUTH_URL || request.nextUrl.origin;
-      return NextResponse.redirect(
-        new URL(
-          `/dashboard/integrations?success=${encodeURIComponent(`${PROVIDER_CONFIG[provider].name} connected (dev mode)`)}`,
-          baseUrl,
-        ),
-      );
+      return redirectToIntegrations(request, { success: "connected_dev" }, providerParam);
     }
 
     // Parse stored config for redirect URI and code verifier
@@ -180,7 +181,7 @@ export async function GET(
       prisma, userId: stateData.userId, provider, integrationId: integration.id, requireReady: true,
     });
     if (!ready.ok) {
-      return redirectWithError("Connection needs valid credentials and an authorised organisation", providerParam);
+      return redirectWithError(request, "connection_not_ready", providerParam);
     }
 
     // Clear config (remove stored state and code verifier)
@@ -197,25 +198,33 @@ export async function GET(
     }
 
     // Redirect to integrations page with success
-    return NextResponse.redirect(
-      new URL(
-        `/dashboard/integrations?success=${encodeURIComponent(`${PROVIDER_CONFIG[provider].name} connected successfully`)}`,
-        process.env.NEXTAUTH_URL || request.nextUrl.origin,
-      ),
-    );
+    return redirectToIntegrations(request, { success: "connected" }, providerParam);
   } catch (error) {
-    console.error("OAuth callback error:", error);
+    const failure = classifyOAuthCallbackFailure(error);
+    console.error("OAuth callback error:", failure.kind, error);
     const { provider: providerParam } = await params;
-    return redirectWithError("Token exchange failed", providerParam);
+    return redirectWithError(request, failure.kind, providerParam);
   }
 }
 
-function redirectWithError(error: string, provider: string): NextResponse {
-  const baseUrl = process.env.NEXTAUTH_URL || "http://localhost:3000";
+/** The only place this route builds a redirect; it takes codes, never text. */
+function redirectToIntegrations(
+  request: NextRequest,
+  outcome: { error: OAuthErrorCode } | { success: OAuthSuccessCode },
+  providerSegment: string,
+): NextResponse {
   return NextResponse.redirect(
     new URL(
-      `/dashboard/integrations?error=${encodeURIComponent(error)}&provider=${provider}`,
-      baseUrl,
+      `/dashboard/integrations?${oauthRedirectQuery(outcome, providerSegment)}`,
+      process.env.NEXTAUTH_URL || request.nextUrl.origin,
     ),
   );
+}
+
+function redirectWithError(
+  request: NextRequest,
+  error: OAuthErrorCode,
+  providerSegment: string,
+): NextResponse {
+  return redirectToIntegrations(request, { error }, providerSegment);
 }
