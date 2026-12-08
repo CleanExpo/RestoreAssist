@@ -22,7 +22,7 @@ const form: ForensicFillForm = {
   afdDays: "2",
   afdFilterQty: "1",
   dehumidifierDays: "2",
-  tipFee: "145.45",
+  tipFee: "160.00",
 };
 
 const input = () => parseForensicFill(form);
@@ -81,6 +81,23 @@ describe("forensic estimate fill", () => {
     const totals = saveTotals(forensicEstimateLines(input()));
     expect(totals.subtotalExGST).toBe(built.subtotalExGstCents / 100);
     expect([totals.overheads, totals.profit, totals.contingency, totals.escalation]).toEqual([0, 0, 0, 0]);
+  });
+
+  // The receipt shows GST included, and the estimate adds GST to every line.
+  it.each([
+    ["160", 160],
+    ["160.00", 160],
+    ["1", 1],
+    ["0.05", 0.05],
+    ["99.99", 99.99],
+  ])("charges a tip fee paid as $%s once for GST, not twice", (tipFee, paid) => {
+    const tip = forensicEstimateLines(parseForensicFill({ ...form, tipFee })).find(
+      (l) => l.code === "FORENSIC_TIP_FEE",
+    )!;
+    const cents = Math.round(tip.subtotal * 100);
+    // The invoice's own line rule: GST rounded on each line.
+    const charged = cents + Math.round(cents * 0.1);
+    expect(Math.abs(charged - Math.round(paid * 100))).toBeLessThanOrEqual(1);
   });
 
   it("holds the minimum charge through the save calculation", () => {

@@ -41,7 +41,7 @@ const QUANTITIES: [Exclude<keyof ForensicFillForm, "visits">, string][] = [
   ["afdDays", "Air filtration device days"],
   ["afdFilterQty", "Air filtration device filters"],
   ["dehumidifierDays", "Dehumidifier days"],
-  ["tipFee", "Tip fee in dollars, ex GST"],
+  ["tipFee", "Tip fee as paid, including GST"],
 ];
 
 interface Props {

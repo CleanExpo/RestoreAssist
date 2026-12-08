@@ -4,6 +4,7 @@
  * lines and says when a filled estimate has since drifted from the rules.
  * Totals and GST stay with lib/estimate/totals.ts. Runs in the browser.
  */
+import { getGstTreatment } from "@/lib/gst-rules";
 import {
   estimateLineSubtotal,
   type EstimateCommercialParams,
@@ -54,7 +55,7 @@ export interface ForensicFillForm {
   afdDays: string;
   afdFilterQty: string;
   dehumidifierDays: string;
-  /** Dollars ex GST. */
+  /** Dollars as paid, GST included. */
   tipFee: string;
 }
 
@@ -73,13 +74,20 @@ function hours(label: string, text: string): number {
   return Number(value);
 }
 
-function tipCents(text: string): number {
+/**
+ * Staff type what the tip receipt shows, GST included. The GST comes out here,
+ * at the Australian rate the list is priced in, because the estimate and the
+ * invoice add GST to every line.
+ */
+function tipCentsExGst(text: string): number {
   const value = text.trim();
   if (value === "") return 0;
   if (!/^\d+(\.\d{1,2})?$/.test(value)) {
-    throw new Error("Tip fee must be dollars ex GST, for example 145.45");
+    throw new Error("Tip fee must be the dollars paid including GST, for example 160.00");
   }
-  return Math.round(Number(value) * 100);
+  const paidCents = Math.round(Number(value) * 100);
+  const { ratePercent } = getGstTreatment("AU");
+  return Math.round((paidCents * 100) / (100 + ratePercent));
 }
 
 export function parseForensicFill(form: ForensicFillForm): ForensicInvoiceInput {
@@ -106,7 +114,7 @@ export function parseForensicFill(form: ForensicFillForm): ForensicInvoiceInput 
     afdDays: count("Air filtration device days", form.afdDays),
     afdFilterQty: count("Air filtration device filters", form.afdFilterQty),
     dehumidifierDays: count("Dehumidifier days", form.dehumidifierDays),
-    tipFeeCents: tipCents(form.tipFee),
+    tipFeeCents: tipCentsExGst(form.tipFee),
   };
 }
 

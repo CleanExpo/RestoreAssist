@@ -105,6 +105,26 @@ describe("EstimationEngine price-list fill", () => {
     expect(sent.subtotalExGST).toBe(2500);
   });
 
+  it("asks for the tip fee as paid and saves it with the GST taken out", async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ id: "e1" }) }));
+    vi.stubGlobal("fetch", fetchMock);
+    const view = open(biohazard);
+    fireEvent.click(view.getByRole("button", { name: button }));
+    fireEvent.change(view.getByLabelText("Visit 1 date"), { target: { value: "2026-12-07" } });
+    fireEvent.change(view.getByLabelText("Visit 1 hours worked"), { target: { value: "4" } });
+    fireEvent.change(view.getByLabelText("Tip fee as paid, including GST"), {
+      target: { value: "160" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Replace estimate lines" }));
+    fireEvent.click(view.getByRole("button", { name: /Save Estimate/ }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, { body: string }];
+    const sent = JSON.parse(init.body);
+    const tip = sent.lineItems.find((l: { code: string }) => l.code === "FORENSIC_TIP_FEE");
+    expect(tip.subtotal).toBe(145.45);
+  });
+
   it("shows why a fill was refused and changes nothing", () => {
     const view = open(biohazard);
     fireEvent.click(view.getByRole("button", { name: button }));
