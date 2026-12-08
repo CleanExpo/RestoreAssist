@@ -88,7 +88,11 @@ export async function runWebsiteJob(orgId: string, url: string): Promise<void> {
       // RA-9025: og:image / icon href can be a private URL even when the page
       // itself was public. The one logo loader applies the SSRF guard, a
       // deadline and a size cap; any image type is accepted for colours.
-      const logo = await loadLogo(scrape.data.logoUrl, { requirePngOrJpeg: false });
+      const logo = await loadLogo(scrape.data.logoUrl, {
+        requirePngOrJpeg: false,
+        // A scraped og:image is often a hero photo, larger than a logo.
+        maxBytes: 5 * 1024 * 1024,
+      });
       if (logo.bytes) {
         const colors = await extractColors(Buffer.from(logo.bytes));
         primaryColor = colors.primary;

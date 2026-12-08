@@ -114,19 +114,27 @@ describe("loadLogo", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
-  it("refuses a body whose Content-Length is over the cap", async () => {
+  it("refuses a body whose Content-Length is over the cap, before reading it", async () => {
+    // The body itself fits under the cap, so only the header check can refuse it.
     const result = await loadLogo("https://cdn.example.com/big.png", {
       isSafe: allowAll,
-      maxBytes: 10,
+      maxBytes: PNG_1PX.byteLength + 10,
       fetchImpl: respond(PNG_1PX, { headers: { "content-length": "999999" } }),
     });
     expect(result.outcome).toBe("too-large");
   });
 
   it("refuses a streamed body that grows past the cap with no Content-Length", async () => {
+    // A finite body (2 KB of PNG-signed bytes) so a missing count fails fast
+    // with outcome "ok" instead of hanging.
+    const body = new Uint8Array(2048);
+    body.set(PNG_1PX.subarray(0, 8));
+    let sent = 0;
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {
-        controller.enqueue(new Uint8Array(64).fill(0x89));
+        if (sent >= body.length) return controller.close();
+        controller.enqueue(body.subarray(sent, sent + 64));
+        sent += 64;
       },
     });
     const result = await loadLogo("https://cdn.example.com/endless.png", {
