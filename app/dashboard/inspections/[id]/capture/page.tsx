@@ -105,6 +105,8 @@ import {
   type SubmitRefusal,
 } from "@/lib/evidence/submit-refusal";
 import { FieldEvidenceChecklistPanel } from "@/components/inspections/field-evidence-checklist-panel";
+import { StageChecksPanel } from "@/components/inspections/stage-checks-panel";
+import type { StepStandardsGuide } from "@/lib/evidence/workflow-definitions";
 import {
   EVIDENCE_CLASS_LABELS,
   EVIDENCE_S500_REFS,
@@ -189,6 +191,12 @@ interface Workflow {
   isReadyToSubmit: boolean;
   submissionScore: number | null;
   steps: WorkflowStep[];
+  /**
+   * RA-9007: live step wording, citations and advisory checks for this job,
+   * keyed by stepKey. Null when the server could not resolve it; the page
+   * then shows the step text stored when the workflow started.
+   */
+  standardsGuide?: Record<string, StepStandardsGuide> | null;
 }
 
 // ============================================
@@ -1409,13 +1417,24 @@ export default function CaptureWorkflowPage({
           <AdaptiveGuidancePanel
             stepKey={activeStep.stepKey}
             stepTitle={activeStep.stepTitle}
-            stepDescription={activeStep.stepDescription}
-            stepDescriptionShort={activeStep.stepDescriptionShort}
+            stepDescription={
+              workflow.standardsGuide?.[activeStep.stepKey]?.stepDescription ??
+              activeStep.stepDescription
+            }
+            stepDescriptionShort={
+              workflow.standardsGuide?.[activeStep.stepKey]
+                ?.stepDescriptionShort ?? activeStep.stepDescriptionShort
+            }
             escalationNote={activeStep.escalationNote}
             riskTier={activeStep.riskTier}
             isApprentice={isApprentice}
             stepStatus={activeStep.status}
             onConfirmationsComplete={setConfirmationsComplete}
+          />
+
+          {/* RA-9007: advisory standards checks; never block the step. */}
+          <StageChecksPanel
+            guide={workflow.standardsGuide?.[activeStep.stepKey]}
           />
 
           {isNative && offlineCount > 0 && (
