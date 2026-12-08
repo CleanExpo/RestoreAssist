@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
-import { History, Loader2, MoveRight, RefreshCw } from "lucide-react";
 import {
   BOARD_STAGES,
   LOST_REASONS,
@@ -211,7 +210,6 @@ export function LeadCard({ lead, reloads, onMove, onReload }: Props) {
                     onClick={() => void loadJobs()}
                     className="inline-flex min-h-11 items-center gap-1 text-xs font-medium text-primary"
                   >
-                    <RefreshCw className="h-3 w-3" aria-hidden />
                     Retry
                   </button>
                 </div>
@@ -295,9 +293,9 @@ export function LeadCard({ lead, reloads, onMove, onReload }: Props) {
             type="button"
             onClick={() => void submit()}
             disabled={!ready || busy || readOnly}
+            aria-busy={busy}
             className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-3 text-sm font-semibold text-primary-foreground disabled:opacity-50"
           >
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <MoveRight className="h-4 w-4" aria-hidden />}
             Move
           </button>
         </div>
@@ -322,7 +320,6 @@ export function LeadCard({ lead, reloads, onMove, onReload }: Props) {
               onClick={onReload}
               className="inline-flex min-h-11 items-center gap-1 text-xs font-medium text-primary"
             >
-              <RefreshCw className="h-3 w-3" aria-hidden />
               Reload the board
             </button>
           )}
@@ -336,7 +333,6 @@ export function LeadCard({ lead, reloads, onMove, onReload }: Props) {
           onClick={() => void toggleHistory()}
           className="inline-flex min-h-11 items-center gap-1 text-xs font-medium text-neutral-700 dark:text-slate-300"
         >
-          <History className="h-3 w-3" aria-hidden />
           {history.kind === "closed" ? "Show history" : "Hide history"}
         </button>
         {history.kind === "loading" && <p className="text-xs">Loading history…</p>}

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, KanbanSquare, RefreshCw } from "lucide-react";
+import { RAIcon } from "@/components/brand/RAIcon";
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
 import { SimpleDashboardPageFrame } from "@/app/dashboard/components/SimpleDashboardPageFrame";
 import {
@@ -224,14 +224,12 @@ export function LeadBoard() {
         eyebrow="Leads"
         title="Pipeline"
         description="Every lead by stage. Move a lead when it changes; each move is recorded."
-        icon={<KanbanSquare className="h-7 w-7 text-brand-harbour-500" aria-hidden />}
         primaryAction={
           <button
             type="button"
             onClick={reloadAll}
             className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground hover:opacity-95"
           >
-            <RefreshCw className="h-4 w-4" aria-hidden />
             Reload
           </button>
         }
@@ -270,7 +268,6 @@ export function LeadBoard() {
                       onClick={() => void loadColumn(stage, column.pages)}
                       className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-primary"
                     >
-                      <RefreshCw className="h-4 w-4" aria-hidden />
                       Retry
                     </button>
                   </div>
@@ -336,7 +333,7 @@ function NeedsAttention({ refresh }: { refresh: number }) {
   return (
     <section aria-labelledby="needs-attention" className="space-y-3 rounded-xl border border-neutral-200 p-4 dark:border-slate-700">
       <h2 id="needs-attention" className="flex items-center gap-2 text-sm font-semibold">
-        <AlertTriangle className="h-4 w-4 text-amber-600" aria-hidden />
+        <RAIcon name="warning" size={16} decorative />
         Needs attention
       </h2>
       {state.kind === "loading" && <p className="text-sm">Checking…</p>}
@@ -350,7 +347,6 @@ function NeedsAttention({ refresh }: { refresh: number }) {
             onClick={() => void load()}
             className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-primary"
           >
-            <RefreshCw className="h-4 w-4" aria-hidden />
             Retry
           </button>
         </div>
