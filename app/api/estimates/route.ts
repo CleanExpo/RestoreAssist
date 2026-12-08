@@ -15,8 +15,82 @@ import {
 import { recordMutationAudit } from "@/lib/audit-log";
 import { lockReportForPricing } from "@/lib/estimate/report-pricing-lock";
 import { readPricingFreeze } from "@/lib/estimate/pricing-freeze";
+import { computeEstimateTotals } from "@/lib/estimate/totals";
+import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
 
 const MAX_ESTIMATE_LINE_ITEMS = 500;
+
+function parseStored(json: string | null | undefined) {
+  if (!json) return null;
+  try {
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The one owner of "what amount gets saved" (RA-7650). Every line quantity, rate
+ * and amount, and every total, that POST writes comes out of here; nothing else
+ * may build them. Returns null when any of them cannot be held as money.
+ *
+ * A line with no rate keeps its stored amount, or nothing. The one thing the
+ * request's amount can say is a literal 0, "now zero"; the rest is ignored.
+ */
+function priceLinesForSave(
+  requestLines: any[],
+  storedAmounts: Map<string, number>,
+  rates: any,
+  params: any,
+  gstRatePercent: number,
+) {
+  const priced = computeEstimateTotals(
+    requestLines.map((item) => ({
+      ...item,
+      subtotal: item.subtotal === 0 ? 0 : (storedAmounts.get(item.id) ?? 0),
+    })),
+    rates,
+    params,
+    gstRatePercent,
+  );
+  // Line by line as well as in total: two huge lines that cancel leave the
+  // totals looking ordinary. Cents must still be held exactly.
+  const written = [
+    ...priced.lineItems.flatMap((li) => [li.qty, li.rate, li.subtotal]),
+    ...Object.values(priced.totals),
+  ];
+  const holdable = written.every(
+    (value) =>
+      typeof value === "number" &&
+      Number.isSafeInteger(Math.round(value * 100)),
+  );
+  return holdable ? priced : null;
+}
+
+// What each column the request supplies may hold. Anything else is refused here
+// rather than thrown by the calculation or the database.
+const isText = (value: unknown) => typeof value === "string";
+const optional = (value: unknown, is: (value: unknown) => boolean) =>
+  value === undefined || value === null || is(value);
+const isOrder = (value: unknown) =>
+  Number.isInteger(value) && Math.abs(value as number) < 2 ** 31;
+
+/** Quantity, rate and amount are checked by priceLinesForSave. */
+function isSavableLine(item: any): boolean {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  return (
+    [item.category, item.description, item.unit].every(isText) &&
+    [
+      item.code,
+      item.formula,
+      item.changeReason,
+      item.sourceCostItemId,
+      item.equipmentData?.type,
+    ].every((value) => optional(value, isText)) &&
+    optional(item.isScopeLinked, (value) => typeof value === "boolean") &&
+    optional(item.displayOrder, isOrder)
+  );
+}
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -134,26 +208,26 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      // An empty value means "not given" for these three, as it is saved below.
+      if (
+        (scopeId && !isText(scopeId)) ||
+        (version && !isOrder(version)) ||
+        (body.estimatedDuration && !Number.isFinite(body.estimatedDuration))
+      ) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "An estimate field is not in the expected format",
+          status: 400,
+        });
+      }
+
+      // RA-7650: the tax rate belongs to the business, not to the request.
+      const { ratePercent: gstRatePercent } =
+        await resolveUserGstTreatment(reportOwnerId);
+
       const estimateFields = {
         reportId,
         scopeId: scopeId || null,
-        rateTables: rateTables ? JSON.stringify(rateTables) : null,
-        commercialParams: commercialParams
-          ? JSON.stringify(commercialParams)
-          : null,
-        labourSubtotal: body.labourSubtotal || 0,
-        equipmentSubtotal: body.equipmentSubtotal || 0,
-        chemicalsSubtotal: body.chemicalsSubtotal || 0,
-        subcontractorSubtotal: body.subcontractorSubtotal || 0,
-        travelSubtotal: body.travelSubtotal || 0,
-        wasteSubtotal: body.wasteSubtotal || 0,
-        overheads: body.overheads || 0,
-        profit: body.profit || 0,
-        contingency: body.contingency || 0,
-        escalation: body.escalation || 0,
-        subtotalExGST: body.subtotalExGST || 0,
-        gst: body.gst || 0,
-        totalIncGST: body.totalIncGST || 0,
         assumptions: assumptions ? sanitizeString(assumptions, 5000) : null,
         inclusions: inclusions ? sanitizeString(inclusions, 5000) : null,
         exclusions: exclusions ? sanitizeString(exclusions, 5000) : null,
@@ -207,7 +281,13 @@ export async function POST(request: NextRequest) {
               OR: [{ reportId }, ...(scopeId ? [{ scopeId }] : [])],
             },
             orderBy: { createdAt: "desc" },
-            select: { id: true, status: true, version: true },
+            select: {
+              id: true,
+              status: true,
+              version: true,
+              rateTables: true,
+              commercialParams: true,
+            },
           });
 
           if ((await readPricingFreeze(tx, reportId)).estimateFrozen) {
@@ -233,8 +313,84 @@ export async function POST(request: NextRequest) {
             } as const;
           }
 
+          // After the freeze and status answers, which hold whatever is sent.
+          if (!incomingLineItems.every(isSavableLine)) {
+            return {
+              refused: {
+                code: "VALIDATION",
+                message:
+                  "Each line item needs a category, description and unit, in the expected format",
+                status: 400,
+              },
+            } as const;
+          }
+
+          const existingLineItems = existingEstimate
+            ? await tx.estimateLineItem.findMany({
+                where: { estimateId: existingEstimate.id },
+                select: { id: true, subtotal: true },
+                orderBy: { displayOrder: "asc" },
+                take: MAX_ESTIMATE_LINE_ITEMS + 1,
+              })
+            : [];
+          if (existingLineItems.length > MAX_ESTIMATE_LINE_ITEMS) {
+            return {
+              refused: {
+                code: "VALIDATION",
+                message: `Estimate cannot exceed ${MAX_ESTIMATE_LINE_ITEMS} line items`,
+                status: 409,
+              },
+            } as const;
+          }
+          const storedAmounts = new Map(
+            existingLineItems.map((li) => [li.id, li.subtotal]),
+          );
+          const storedIds = new Set(storedAmounts.keys());
+          const sentStoredIds = incomingLineItems
+            .map((item) => item.id)
+            .filter((id) => storedIds.has(id));
+          if (new Set(sentStoredIds).size !== sentStoredIds.length) {
+            return {
+              refused: {
+                code: "VALIDATION",
+                message: "The same line was sent more than once",
+                status: 400,
+              },
+            } as const;
+          }
+
+          // RA-7650: totals are worked out here from the lines; the totals in
+          // the request are ignored. A body without rate tables or markups
+          // keeps the stored ones.
+          const rates = rateTables ?? parseStored(existingEstimate?.rateTables);
+          const params =
+            commercialParams ?? parseStored(existingEstimate?.commercialParams);
+          const priced = priceLinesForSave(
+            incomingLineItems,
+            storedAmounts,
+            rates,
+            params,
+            gstRatePercent,
+          );
+          if (!priced) {
+            return {
+              refused: {
+                code: "VALIDATION",
+                message:
+                  "A quantity, rate or amount on this estimate is missing or too large",
+                status: 400,
+              },
+            } as const;
+          }
+          const { lineItems: pricedLineItems, totals } = priced;
+
           const estimateData = {
             ...estimateFields,
+            ...totals,
+            rateTables: rates ? JSON.stringify(rates) : null,
+            commercialParams: params
+              ? JSON.stringify({ ...params, gstPercent: gstRatePercent })
+              : null,
             status: currentStatus,
             version: existingEstimate
               ? existingEstimate.version + 1
@@ -248,7 +404,7 @@ export async function POST(request: NextRequest) {
             unit: item.unit,
             rate: item.rate,
             formula: item.formula || null,
-            subtotal: item.subtotal || item.qty * item.rate,
+            subtotal: item.subtotal,
             isScopeLinked: item.isScopeLinked || false,
             isEstimatorAdded: item.isEstimatorAdded !== false,
             displayOrder: item.displayOrder || 0,
@@ -266,7 +422,7 @@ export async function POST(request: NextRequest) {
                   createdBy: userId,
                   userId: reportOwnerId,
                   lineItems: {
-                    create: incomingLineItems.map((item) => ({
+                    create: pricedLineItems.map((item) => ({
                       ...newLineItem(item),
                       modifiedBy: userId,
                     })),
@@ -282,23 +438,6 @@ export async function POST(request: NextRequest) {
           // destroying the line-item audit trail the billing-dispute evidence
           // story depends on. A matching id is updated, an unknown or missing
           // id is created, and a row the caller dropped is deleted.
-          const existingLineItems = await tx.estimateLineItem.findMany({
-            where: { estimateId: existingEstimate.id },
-            select: { id: true },
-            orderBy: { displayOrder: "asc" },
-            take: MAX_ESTIMATE_LINE_ITEMS + 1,
-          });
-          if (existingLineItems.length > MAX_ESTIMATE_LINE_ITEMS) {
-            return {
-              refused: {
-                code: "VALIDATION",
-                message: `Estimate cannot exceed ${MAX_ESTIMATE_LINE_ITEMS} line items`,
-                status: 409,
-              },
-            } as const;
-          }
-
-          const storedIds = new Set(existingLineItems.map((li) => li.id));
           const keptIds = new Set(
             incomingLineItems.map((item) => item.id).filter(Boolean),
           );
@@ -309,7 +448,7 @@ export async function POST(request: NextRequest) {
             });
           }
 
-          for (const item of incomingLineItems) {
+          for (const item of pricedLineItems) {
             if (!storedIds.has(item.id)) continue;
             const { createdBy: _creator, ...changes } = newLineItem(item);
             await tx.estimateLineItem.update({
@@ -327,7 +466,7 @@ export async function POST(request: NextRequest) {
               data: {
                 ...estimateData,
                 lineItems: {
-                  create: incomingLineItems
+                  create: pricedLineItems
                     .filter((item) => !storedIds.has(item.id))
                     .map(newLineItem),
                 },
