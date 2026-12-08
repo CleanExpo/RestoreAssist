@@ -37,7 +37,7 @@ const GUARDED = [
  */
 const CALL_SITES: Record<string, string[]> = {
   queueEndedNotice: [
-    "app/api/webhooks/stripe/route.ts > handleSubscriptionDeleted.recordAndApply()",
+    "app/api/webhooks/stripe/route.ts > endBasePlan.end",
   ],
   resendUnsentEndedNotices: [
     "app/api/cron/retry-failed-webhooks/route.ts > GET.runCronJob()",
@@ -78,7 +78,7 @@ const CALL_SITES: Record<string, string[]> = {
   sendWinbackEmail: ["lib/cron/winback.ts > sendWinback.{send}"],
   tellHolderPaymentFailed: ["app/api/webhooks/stripe/route.ts > POST"],
   tellHolderSubscriptionEnded: [
-    "app/api/webhooks/stripe/route.ts > handleSubscriptionDeleted",
+    "app/api/webhooks/stripe/route.ts > endBasePlan",
   ],
 };
 

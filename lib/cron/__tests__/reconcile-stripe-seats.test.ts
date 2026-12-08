@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/api/webhooks/stripe/route", () => ({
-  downgradeUserToCanceled: vi.fn(),
+  endBasePlan: vi.fn(),
 }));
 const stripeMock = vi.hoisted(() => ({
   subscriptions: { retrieve: vi.fn(), list: vi.fn() },
