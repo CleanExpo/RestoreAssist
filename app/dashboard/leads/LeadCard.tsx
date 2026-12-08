@@ -72,7 +72,9 @@ export function LeadCard({ lead, reloads, onMove, onReload }: Props) {
   const [history, setHistory] = useState<HistoryState>({ kind: "closed" });
   const messageRef = useRef<HTMLParagraphElement>(null);
 
-  // A new copy of the lead (after a move or a reload) starts a fresh choice.
+  // A new copy of the lead, or a reload the person asked for, starts a fresh
+  // choice: nothing read before it (jobs, history, a failed-move message) is
+  // kept, so the card never shows something the reload has made stale.
   useEffect(() => {
     setTarget("");
     setJobId("");
@@ -80,6 +82,7 @@ export function LeadCard({ lead, reloads, onMove, onReload }: Props) {
     setReason("");
     setOtherReason("");
     setFailure(null);
+    setHistory({ kind: "closed" });
   }, [lead.id, lead.updatedAt, reloads]);
 
   async function loadJobs() {

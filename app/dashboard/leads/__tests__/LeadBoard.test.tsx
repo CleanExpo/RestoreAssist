@@ -294,6 +294,16 @@ describe("LeadBoard moves", () => {
     expect(within(column("New")).getByText("Lead 1")).toBeInTheDocument();
   });
 
+  it("closes an open history on Reload, so it is never shown out of date", async () => {
+    setup([lead("1")]);
+    await screen.findByText("Lead 1");
+    fireEvent.click(within(card("Lead 1")).getByRole("button", { name: /Show history/ }));
+    await within(card("Lead 1")).findByRole("button", { name: /Hide history/ });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Reload$/ }));
+    expect(await within(card("Lead 1")).findByRole("button", { name: /Show history/ })).toBeInTheDocument();
+  });
+
   it("offers no move out of Won", async () => {
     setup([lead("1", { stage: "WON", inspectionId: "job-1" })]);
     await within(column("Won")).findByText("Lead 1");
@@ -404,6 +414,60 @@ describe("LeadBoard needs-attention panel", () => {
     api.setOrphans(() => json(200, { report: CLEAR }));
     fireEvent.click(within(panel()).getByRole("button", { name: /Retry/ }));
     expect(await within(panel()).findByText(/Nothing needs attention/)).toBeInTheDocument();
+  });
+
+  const ONE_JOB_WITHOUT_LEAD = () =>
+    json(200, {
+      report: {
+        kinds: {
+          ...CLEAR.kinds,
+          JOB_WITHOUT_LEAD: {
+            items: [{ leadId: "1", stage: "NEW", clientId: "c-a", inspectionId: "j-1" }],
+            count: 1,
+            truncated: false,
+          },
+        },
+      },
+    });
+
+  it("re-reads the report after a move, so a resolved warning goes away", async () => {
+    api = fakeApi([lead("1")]);
+    api.setOrphans(ONE_JOB_WITHOUT_LEAD);
+    vi.stubGlobal("fetch", api.fetcher);
+    render(<LeadBoard />);
+    await within(panel()).findByText("Showing 1 of 1");
+
+    api.setOrphans(() => json(200, { report: CLEAR }));
+    await chooseStage("Lead 1", "CONTACTED");
+    await move("Lead 1");
+    expect(await within(panel()).findByText(/Nothing needs attention/)).toBeInTheDocument();
+    expect(within(panel()).queryByText("Showing 1 of 1")).toBeNull();
+  });
+
+  it("re-reads the report on Reload, so a new warning is not hidden behind an old all-clear", async () => {
+    setup([lead("1")]);
+    await within(panel()).findByText(/Nothing needs attention/);
+
+    api.setOrphans(ONE_JOB_WITHOUT_LEAD);
+    fireEvent.click(screen.getByRole("button", { name: /^Reload$/ }));
+    expect(await within(panel()).findByText("Showing 1 of 1")).toBeInTheDocument();
+  });
+
+  it("does not let an older report that answers late replace a newer one", async () => {
+    api = fakeApi([lead("1")]);
+    const late = gate();
+    api.setOrphans(() => late.promise.then(() => ONE_JOB_WITHOUT_LEAD()) as unknown as Response);
+    vi.stubGlobal("fetch", api.fetcher);
+    render(<LeadBoard />);
+    await screen.findByText("Lead 1");
+
+    api.setOrphans(() => json(200, { report: CLEAR }));
+    fireEvent.click(screen.getByRole("button", { name: /^Reload$/ }));
+    await within(panel()).findByText(/Nothing needs attention/);
+
+    await act(async () => late.release());
+    expect(within(panel()).getByText(/Nothing needs attention/)).toBeInTheDocument();
+    expect(within(panel()).queryByText("Showing 1 of 1")).toBeNull();
   });
 
   it("lists many open leads of one client as one line with a count, not one line each", async () => {

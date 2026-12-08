@@ -89,9 +89,14 @@ export function LeadBoard() {
   const [columns, setColumns] = useState<Columns>(initialColumns);
   const [status, setStatus] = useState("");
   const [focusId, setFocusId] = useState<string | null>(null);
-  // Counts reloads the person asked for, so each card can drop a message the
-  // reload has answered, even when its lead came back unchanged.
+  // The board owns when its views are refreshed, so no view keeps state a
+  // reload or a move has made stale. `reloads` counts reloads the person asked
+  // for (a card drops a message the reload answered, even when its lead came
+  // back unchanged). `refresh` also counts successful moves: the needs-attention
+  // report depends on every lead, so it is re-read after either.
   const [reloads, setReloads] = useState(0);
+  const [moves, setMoves] = useState(0);
+  const refresh = reloads + moves;
   const generation = useRef<Record<string, number>>({});
   const controllers = useRef<Record<string, AbortController>>({});
   const columnsRef = useRef(columns);
@@ -203,6 +208,7 @@ export function LeadBoard() {
       }));
       setStatus(`Moved to ${stageLabel(to)}.`);
       setFocusId(lead.id);
+      setMoves((n) => n + 1);
       // Then re-read the pages already shown, so Load more continues from
       // where the server now is (named limit L-C2-1 covers other users' moves).
       void loadColumn(from, columnsRef.current[from].pages);
@@ -235,7 +241,7 @@ export function LeadBoard() {
         {status}
       </p>
 
-      <NeedsAttention />
+      <NeedsAttention refresh={refresh} />
 
       <div className="flex snap-x gap-4 overflow-x-auto pb-4">
         {BOARD_STAGES.map(({ stage, label }) => {
@@ -310,18 +316,22 @@ type OrphanState =
   | { kind: "ok"; report: LeadOrphanReport }
   | { kind: "error"; failure: BoardFailure };
 
-function NeedsAttention() {
+function NeedsAttention({ refresh }: { refresh: number }) {
   const [state, setState] = useState<OrphanState>({ kind: "loading" });
+  const generation = useRef(0);
 
+  /** Read the report. A newer read discards the answer of an older one. */
   const load = useCallback(async () => {
+    const gen = ++generation.current;
     setState({ kind: "loading" });
     const out = await fetchOrphans();
+    if (generation.current !== gen) return;
     setState(out.ok ? { kind: "ok", report: out.data } : { kind: "error", failure: out });
   }, []);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refresh]);
 
   return (
     <section aria-labelledby="needs-attention" className="space-y-3 rounded-xl border border-neutral-200 p-4 dark:border-slate-700">
