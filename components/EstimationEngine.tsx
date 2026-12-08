@@ -51,6 +51,12 @@ import {
   type LibraryPickItem,
 } from "@/components/estimation/LineItemLibraryPicker";
 import { ImportRoomsFromFloorPlanButton } from "@/components/estimation/ImportRoomsFromFloorPlanButton";
+import { ForensicPriceListFill } from "@/components/estimation/ForensicPriceListFill";
+import { profileFromHazardType } from "@/lib/claims/claim-profiles";
+import {
+  FORENSIC_ESTIMATE_PARAMS,
+  forensicEstimateWarnings,
+} from "@/lib/forensic-pathway/estimate-fill";
 
 interface EstimationEngineProps {
   reportId: string;
@@ -172,6 +178,16 @@ export default function EstimationEngine({
     reportData?.inspection?.id ||
     reportData?.inspectionId ||
     null;
+
+  // RA-8967: the bio price list is in Australian dollars.
+  const offersBioPriceList =
+    profileFromHazardType(reportData?.hazardType)?.id === "BIOHAZARD" &&
+    reportData?.user?.organization?.country !== "NZ";
+  const bioPriceWarnings = forensicEstimateWarnings(
+    estimateData.lineItems,
+    estimateData.rateTables,
+    estimateData.commercialParams,
+  );
 
   // Refs to track previous values and prevent infinite loops
   const prevLineItemsRef = useRef<string>("");
@@ -850,6 +866,23 @@ export default function EstimationEngine({
               toast.success(`Added "${picked.description}" from library`);
             }}
           />
+          {offersBioPriceList && (
+            <ForensicPriceListFill
+              disabled={estimateIsImmutable}
+              existingLineCount={estimateData.lineItems.length}
+              onFill={(lines) => {
+                setEstimateData((prev) => ({
+                  ...prev,
+                  lineItems: lines,
+                  commercialParams: {
+                    ...prev.commercialParams,
+                    ...FORENSIC_ESTIMATE_PARAMS,
+                  },
+                }));
+                toast.success("Estimate filled from the bio price list. Save to keep it.");
+              }}
+            />
+          )}
           <Button
             onClick={() => {
               const newItem = {
@@ -877,6 +910,17 @@ export default function EstimationEngine({
           </Button>
         </div>
       </div>
+
+      {bioPriceWarnings.length > 0 && (
+        <ul
+          role="status"
+          className="space-y-1 rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-200"
+        >
+          {bioPriceWarnings.map((warning) => (
+            <li key={warning}>{warning}</li>
+          ))}
+        </ul>
+      )}
 
       <div className="border border-slate-700 rounded-lg overflow-hidden">
         <Table>

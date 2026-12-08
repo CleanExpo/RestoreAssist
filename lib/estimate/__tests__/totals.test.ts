@@ -33,6 +33,22 @@ const base = (t: ReturnType<typeof computeEstimateTotals>["totals"]) =>
   t.wasteSubtotal;
 
 describe("computeEstimateTotals", () => {
+  // RA-8967: quarter hours at $85 leave 5 cents on a subtotal, so GST lands on
+  // a half cent. A floating-point multiply rounded some of those down.
+  it.each([
+    [2560.85, 10, 256.09, 2816.94],
+    [2561.25, 10, 256.13, 2817.38],
+    [1000.1, 15, 150.02, 1150.12],
+  ])("rounds a half cent of GST up: %s at %s%%", (rate, gstRate, gst, total) => {
+    const { totals } = computeEstimateTotals(
+      [line({ rate })],
+      rateTables,
+      noMarkups,
+      gstRate,
+    );
+    expect([totals.gst, totals.totalIncGST]).toEqual([gst, total]);
+  });
+
   it("counts a Labour, a Materials, an Uncategorised and an equipment line", () => {
     const { totals } = computeEstimateTotals(
       [

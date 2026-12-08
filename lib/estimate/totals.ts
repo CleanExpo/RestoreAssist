@@ -215,7 +215,10 @@ export function computeEstimateTotals<T extends EstimateLineInput>(
       contingency +
       escalation,
   );
-  const gst = cents(subtotalExGST * (gstRatePercent / 100));
+  // Worked out on whole cents: multiplying dollars by 0.1 rounds some half
+  // cents down.
+  const gst =
+    Math.round((Math.round(subtotalExGST * 100) * gstRatePercent) / 100) / 100;
   let totalIncGST = cents(subtotalExGST + gst);
   if (Number(params.roundTo) === 5) {
     totalIncGST = Math.round(totalIncGST / 5) * 5;
