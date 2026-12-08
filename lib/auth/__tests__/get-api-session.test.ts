@@ -1,14 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 
-const { getServerSession, getToken } = vi.hoisted(() => ({
+const { getServerSession, getToken, findFirst } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   getToken: vi.fn(),
+  findFirst: vi.fn(),
 }));
 
 vi.mock("next-auth", () => ({ getServerSession }));
 vi.mock("next-auth/jwt", () => ({ getToken }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+// No revoke on record; the revoke cases live in session-revocation.test.ts.
+vi.mock("@/lib/prisma", () => ({ prisma: { securityEvent: { findFirst } } }));
 
 import { getApiSession } from "@/lib/auth/get-api-session";
 
@@ -17,6 +20,8 @@ const req = { headers: new Headers() } as NextRequest;
 beforeEach(() => {
   getServerSession.mockReset();
   getToken.mockReset();
+  findFirst.mockReset();
+  findFirst.mockResolvedValue(null);
 });
 
 describe("getApiSession", () => {
@@ -35,6 +40,7 @@ describe("getApiSession", () => {
       sub: "u2",
       email: "a@b.c",
       role: "ADMIN",
+      mintedAt: Math.floor(Date.now() / 1000) - 60,
       customExp: Math.floor(Date.now() / 1000) + 3600,
     });
 
@@ -52,7 +58,12 @@ describe("getApiSession", () => {
     ["revoked", { customExp: Math.floor(Date.now() / 1000) + 3600, revoked: true }],
   ])("does not fall back to a JWT that is %s", async (_label, extra) => {
     getServerSession.mockResolvedValue({ user: { email: "a@b.c" } });
-    getToken.mockResolvedValue({ sub: "u3", email: "a@b.c", ...extra });
+    getToken.mockResolvedValue({
+      sub: "u3",
+      email: "a@b.c",
+      mintedAt: Math.floor(Date.now() / 1000) - 60,
+      ...extra,
+    });
 
     await expect(getApiSession(req)).resolves.toEqual({
       user: { email: "a@b.c" },
