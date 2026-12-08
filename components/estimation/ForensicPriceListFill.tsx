@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { ListChecks, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -81,7 +80,6 @@ export function ForensicPriceListFill({
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button type="button" variant="outline" disabled={disabled}>
-          <ListChecks className="mr-2" size={16} />
           Fill from bio price list
         </Button>
       </DialogTrigger>
@@ -141,7 +139,7 @@ export function ForensicPriceListFill({
                   }))
                 }
               >
-                <Trash2 size={16} />
+                Remove
               </Button>
             </div>
           ))}
@@ -152,7 +150,6 @@ export function ForensicPriceListFill({
               setForm((prev) => ({ ...prev, visits: [...prev.visits, emptyVisit] }))
             }
           >
-            <Plus className="mr-2" size={16} />
             Add visit
           </Button>
         </div>
