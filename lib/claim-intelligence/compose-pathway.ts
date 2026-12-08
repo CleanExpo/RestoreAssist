@@ -714,7 +714,7 @@ export function composePathway(facts: ClaimFacts): ClaimPathway {
   if (mould) borrow("MOULD", "mould_sampling");
 
   for (const step of steps) {
-    const g = getStepGuidance(step.stepKey);
+    const g = getStepGuidance(step.stepKey, claimType);
     // Shared steps written for water jobs (floor plan with moisture
     // boundaries, scope with drying, completion at drying goal) get dry
     // wording on a job with no water, and lose the moisture reading.
