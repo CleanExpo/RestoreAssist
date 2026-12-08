@@ -100,6 +100,31 @@ describe("forensic estimate fill", () => {
     expect(Math.abs(charged - Math.round(paid * 100))).toBeLessThanOrEqual(1);
   });
 
+  // Founder ruling 08/12/2026: until RA-9003, the saved estimate may differ from
+  // "total without the tip, plus the receipt" by one cent, never more.
+  it.each([
+    ["at the minimum charge", [{ date: "2026-12-07", hours: "4", callOutHours: "" }]],
+    [
+      "above it, on part cents",
+      [
+        { date: "2026-12-07", hours: "23.75", callOutHours: "" },
+        { date: "2026-12-08", hours: "24", callOutHours: "" },
+      ],
+    ],
+  ])("keeps the saved total within a cent of the tip receipt %s", (_name, visits) => {
+    const savedCents = (tipFee: string) =>
+      Math.round(
+        saveTotals(forensicEstimateLines(parseForensicFill({ ...form, visits, tipFee })))
+          .totalIncGST * 100,
+      );
+    const withoutTip = savedCents("");
+    const receipts = [...Array.from({ length: 2000 }, (_, i) => i + 1), 16000, 16010, 99999];
+    const misses = receipts.filter(
+      (paid) => Math.abs(savedCents((paid / 100).toFixed(2)) - withoutTip - paid) > 1,
+    );
+    expect(misses).toEqual([]);
+  });
+
   it("holds the minimum charge through the save calculation", () => {
     const small = parseForensicFill({
       visits: [{ date: "2026-12-07", hours: "1", callOutHours: "" }],
