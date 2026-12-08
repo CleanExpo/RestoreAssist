@@ -6,7 +6,7 @@ import {
   AUTHORITY_FORM_RENDER_INCLUDE,
   renderAuthorityFormPdf,
 } from "@/lib/documents/render-authority-form";
-import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
+import { PDFDocument } from "pdf-lib";
 import { apiError, fromException } from "@/lib/api-errors";
 import { claimSketchesToFloors } from "@/lib/reports/claim-sketch-floors";
 import { appendSketchPages } from "@/lib/reports/append-sketch-pages";
@@ -14,20 +14,29 @@ import { prepareReportPhotos } from "@/lib/reports/inspection-photos-to-images";
 import { appendPhotoPages } from "@/lib/reports/append-photo-pages";
 import { buildReportPackageZip } from "@/lib/exports/report-package-zip";
 import { buildReportDocx } from "@/lib/exports/report-docx";
-import {
-  AI_OWNERSHIP_WATERMARK,
-  isAiDraftPending,
-} from "@/lib/reports/ai-ownership";
-import { drawAiOwnershipWatermark } from "@/lib/reports/ai-ownership-watermark";
+import { isAiDraftPending } from "@/lib/reports/ai-ownership";
 import { aiOwnershipExportMeta } from "@/lib/reports/ai-ownership-export-meta";
 import { versionHistoryForExport } from "@/lib/reports/version-history-export";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
+import { pdfSafeLine } from "@/lib/reports/pdf-safe-text";
+import {
+  STRUCTURED_REPORT_NOT_PRINTED,
+  addTextDocumentToPdf,
+  addVersionHistoryToPdf,
+  type PageMarks,
+  isStructuredReportDocument,
+} from "@/lib/reports/render-text-document";
+import { storedReportToPrintableText } from "@/lib/reports/structured-report-text";
 
 /**
  * RA-7003: the "complete package" previously contained only the three text
  * documents + version history — no floor plans, no photos, no signed
  * authorisations. This appends all three artifact classes; every step is
  * best-effort so a broken image or form never blocks the export.
+ *
+ * RA-8775: best-effort no longer means silent. Each part that could not be
+ * added is returned in `missing`, and the package prints that list.
  */
 async function appendArtifactsToPackage(
   pdfBytes: Uint8Array,
@@ -36,11 +45,14 @@ async function appendArtifactsToPackage(
     reportNumber: string | null;
     propertyAddress: string | null;
   },
-): Promise<Uint8Array> {
+): Promise<{ bytes: Uint8Array; missing: string[] }> {
   let bytes = pdfBytes;
+  const missing: string[] = [];
+  // RA-8775: the same cleaner as the text pages, so an address or report
+  // number with a character outside the PDF font cannot fail these pages.
   const pageOpts = {
-    propertyAddress: report.propertyAddress ?? undefined,
-    reportNumber: report.reportNumber ?? undefined,
+    propertyAddress: pdfSafeLine(report.propertyAddress) || undefined,
+    reportNumber: pdfSafeLine(report.reportNumber) || undefined,
   };
 
   const inspection = await prisma.inspection.findFirst({
@@ -98,19 +110,24 @@ async function appendArtifactsToPackage(
       });
       bytes = await appendSketchPages(bytes, floors, pageOpts);
     } catch (err) {
+      missing.push("Floor plans: could not be added to this package.");
       console.error("[export-package] sketch pages skipped:", err);
     }
     try {
-      const { photos, missing } = await prepareReportPhotos(inspection.photos, {
-        inspectionId: inspection.id,
-        reportId: report.id,
-        totalCount: inspection._count?.photos,
-      });
+      const { photos, missing: missingPhotos } = await prepareReportPhotos(
+        inspection.photos,
+        {
+          inspectionId: inspection.id,
+          reportId: report.id,
+          totalCount: inspection._count?.photos,
+        },
+      );
       bytes = await appendPhotoPages(bytes, photos, {
         ...pageOpts,
-        missingCount: missing,
+        missingCount: missingPhotos,
       });
     } catch (err) {
+      missing.push("Photos: could not be added to this package.");
       console.error("[export-package] photo pages skipped:", {
         reportId: report.id,
         error: err instanceof Error ? err.message : String(err),
@@ -131,6 +148,7 @@ async function appendArtifactsToPackage(
     take: 50,
   });
   if (signedForms.length > 0) {
+    let failedForms = 0;
     try {
       const target = await PDFDocument.load(bytes);
       for (const form of signedForms) {
@@ -141,6 +159,7 @@ async function appendArtifactsToPackage(
           pages.forEach((page) => target.addPage(page));
         } catch (err) {
           // One unrenderable form must not cost the whole package.
+          failedForms++;
           console.error(
             `[export-package] authority form ${form.id} skipped:`,
             err,
@@ -149,11 +168,68 @@ async function appendArtifactsToPackage(
       }
       bytes = await target.save();
     } catch (err) {
+      failedForms = signedForms.length;
       console.error("[export-package] authority-form merge skipped:", err);
+    }
+    if (failedForms > 0) {
+      missing.push(
+        `Signed authority forms: ${failedForms} of ${signedForms.length} could not be added to this package.`,
+      );
     }
   }
 
-  return bytes;
+  return { bytes, missing };
+}
+
+interface PackageDocument {
+  title: string;
+  content: string;
+  signatureBlock?: boolean;
+}
+
+/**
+ * The package PDF: the text documents, the version history, then the floor
+ * plans, photos and signed forms. When any part is not in the package, a
+ * first page names it.
+ */
+async function buildPackagePdf(
+  report: {
+    id: string;
+    reportNumber: string | null;
+    propertyAddress: string | null;
+  },
+  documents: PackageDocument[],
+  versionHistory: unknown[],
+  notPrinted: string[],
+  aiDraftPending: boolean,
+): Promise<{ bytes: Uint8Array; notIncluded: string[] }> {
+  // One set of marks for every text page of the package: the documents, the
+  // version history and the notice (RA-8775).
+  const marks: PageMarks = { preliminary: true, aiDraftPending };
+  const pdfDoc = await PDFDocument.create();
+  for (const document of documents) {
+    await addTextDocumentToPdf(pdfDoc, { ...document, marks });
+  }
+  await addVersionHistoryToPdf(pdfDoc, versionHistory, marks);
+
+  const { bytes, missing } = await appendArtifactsToPackage(
+    await pdfDoc.save(),
+    report,
+  );
+  const notIncluded = [...notPrinted, ...missing];
+  if (notIncluded.length === 0) return { bytes, notIncluded };
+
+  // The notice goes first, where the reader cannot miss it.
+  const withNotice = await PDFDocument.create();
+  await addTextDocumentToPdf(withNotice, {
+    title: "Not included in this package",
+    content: notIncluded.map((line) => `- ${line}`).join("\n"),
+    marks,
+  });
+  const source = await PDFDocument.load(bytes);
+  const pages = await withNotice.copyPages(source, source.getPageIndices());
+  pages.forEach((page) => withNotice.addPage(page));
+  return { bytes: await withNotice.save(), notIncluded };
 }
 
 // GET - Export complete document package (PDF, Word, JSON)
@@ -181,15 +257,14 @@ export async function GET(
       });
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
-    });
-
-    if (!user) {
+    // RA-8775 / D-023: the package carries prices, so it follows the financial
+    // reach: an owner or manager reads a colleague's report, as on the pdf route.
+    const reach = await resolveReportFinancialReach(session);
+    if (!reach.ok) {
       return apiError(request, {
-        code: "NOT_FOUND",
-        message: "User not found",
-        status: 404,
+        code: "UNAUTHORIZED",
+        message: reach.reason,
+        status: reach.status,
       });
     }
 
@@ -199,7 +274,7 @@ export async function GET(
 
     // Get the complete report
     const report = await prisma.report.findFirst({
-      where: { id, userId: user.id },
+      where: { AND: [{ id }, reach.data] },
     });
 
     if (!report) {
@@ -279,15 +354,57 @@ export async function GET(
       });
     }
 
+    // RA-8775: a document stored as data is never printed as raw JSON.
+    // RA-8796: a Basic or Enhanced inspection report (stored as a structured
+    // restoration_inspection_report object) is printed as text by the one
+    // structured-report printer. Any other stored JSON is left out and the
+    // package says so.
+    const documents: PackageDocument[] = [];
+    const notPrinted: string[] = [];
+    for (const candidate of [
+      {
+        title: "Professional Inspection Report",
+        content: inspectionReport,
+        signatureBlock: true,
+      },
+      { title: "Scope of Works", content: scopeOfWorks },
+      { title: "Cost Estimation", content: costEstimation },
+    ]) {
+      if (!candidate.content) continue;
+      if (!isStructuredReportDocument(candidate.content)) {
+        documents.push(candidate);
+        continue;
+      }
+      const structuredText =
+        candidate.title === "Professional Inspection Report"
+          ? storedReportToPrintableText(candidate.content)
+          : null;
+      if (structuredText) {
+        documents.push({ ...candidate, content: structuredText });
+      } else {
+        notPrinted.push(`${candidate.title}: ${STRUCTURED_REPORT_NOT_PRINTED}`);
+      }
+    }
+    if (documents.length === 0) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: `No printable documents to export. ${STRUCTURED_REPORT_NOT_PRINTED}`,
+        status: 422,
+      });
+    }
+    const textOf = (title: string) =>
+      documents.find((document) => document.title === title)?.content;
+
     if (format === "word") {
       const claimReference =
         report.claimReferenceNumber || report.reportNumber || report.id;
       const docxBuffer = await buildReportDocx({
         claimReference,
-        inspectionReport: inspectionReport || undefined,
-        scopeOfWorks: scopeOfWorks || undefined,
-        costEstimation: costEstimation || undefined,
+        inspectionReport: textOf("Professional Inspection Report"),
+        scopeOfWorks: textOf("Scope of Works"),
+        costEstimation: textOf("Cost Estimation"),
         showAiDraftDisclaimer: showAiDraftWatermark,
+        notIncluded: notPrinted,
       });
       return new NextResponse(new Uint8Array(docxBuffer), {
         headers: {
@@ -298,33 +415,16 @@ export async function GET(
       });
     }
 
+    // One builder for the PDF and for the PDF inside the ZIP.
+    const { bytes: pdfBytes, notIncluded } = await buildPackagePdf(
+      report,
+      documents,
+      versionHistory,
+      notPrinted,
+      showAiDraftWatermark,
+    );
+
     if (format === "zip") {
-      const pdfDoc = await PDFDocument.create();
-
-      if (inspectionReport) {
-        await addDocumentToPDF(
-          pdfDoc,
-          "Professional Inspection Report",
-          inspectionReport,
-          report,
-        );
-      }
-      if (scopeOfWorks) {
-        await addDocumentToPDF(pdfDoc, "Scope of Works", scopeOfWorks, report);
-      }
-      if (costEstimation) {
-        await addDocumentToPDF(
-          pdfDoc,
-          "Cost Estimation",
-          costEstimation,
-          report,
-        );
-      }
-      await addVersionHistoryToPDF(pdfDoc, versionHistory, report);
-
-      let pdfBytes: Uint8Array = await pdfDoc.save();
-      pdfBytes = await appendArtifactsToPackage(pdfBytes, report);
-
       const zipBuffer = await buildReportPackageZip([
         {
           name: `RestoreAssist-Package-${report.id}.pdf`,
@@ -340,266 +440,20 @@ export async function GET(
         headers: {
           "Content-Type": "application/zip",
           "Content-Disposition": `attachment; filename="RestoreAssist-Complete-Package-${report.id}.zip"`,
+          "X-Package-Not-Included": String(notIncluded.length),
         },
       });
     }
 
     // Single PDF format (default)
-    const pdfDoc = await PDFDocument.create();
-
-    // Add all three documents to one PDF
-    if (inspectionReport) {
-      await addDocumentToPDF(
-        pdfDoc,
-        "Professional Inspection Report",
-        inspectionReport,
-        report,
-      );
-    }
-    if (scopeOfWorks) {
-      await addDocumentToPDF(pdfDoc, "Scope of Works", scopeOfWorks, report);
-    }
-    if (costEstimation) {
-      await addDocumentToPDF(pdfDoc, "Cost Estimation", costEstimation, report);
-    }
-
-    // Add version history page
-    await addVersionHistoryToPDF(pdfDoc, versionHistory, report);
-
-    let pdfBytes: Uint8Array = await pdfDoc.save();
-    pdfBytes = await appendArtifactsToPackage(pdfBytes, report);
-
     return new NextResponse(Buffer.from(pdfBytes), {
       headers: {
         "Content-Type": "application/pdf",
         "Content-Disposition": `attachment; filename="RestoreAssist-Complete-Package-${report.id}.pdf"`,
+        "X-Package-Not-Included": String(notIncluded.length),
       },
     });
   } catch (error) {
     return fromException(request, error, { stage: "export-package" });
   }
-}
-
-async function _generatePDFDocument(
-  title: string,
-  content: string,
-  report: any,
-): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.create();
-  const page = pdfDoc.addPage([595.28, 841.89]); // A4
-  const { width: _width, height } = page.getSize();
-
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-
-  const headerColor = rgb(0.0, 0.63, 0.8); // Cyan
-  const watermarkColor = rgb(0.9, 0.9, 0.9); // Light gray
-  let yPosition = height - 60;
-
-  // Add watermark
-  page.drawText("PRELIMINARY ASSESSMENT — NOT FINAL ESTIMATE", {
-    x: 50,
-    y: height - 30,
-    size: 12,
-    font: boldFont,
-    color: watermarkColor,
-    opacity: 0.3,
-  });
-
-  // Add title
-  page.drawText(title, {
-    x: 50,
-    y: yPosition,
-    size: 18,
-    font: boldFont,
-    color: headerColor,
-  });
-  yPosition -= 30;
-
-  // Add metadata
-  page.drawText(
-    `Claim Reference: ${report.claimReferenceNumber || report.reportNumber || "N/A"}`,
-    {
-      x: 50,
-      y: yPosition,
-      size: 10,
-      font: font,
-    },
-  );
-  yPosition -= 20;
-
-  page.drawText(`Date Generated: ${new Date().toLocaleString("en-AU")}`, {
-    x: 50,
-    y: yPosition,
-    size: 10,
-    font: font,
-  });
-  yPosition -= 20;
-
-  page.drawText(`Version: ${report.reportVersion || 1}`, {
-    x: 50,
-    y: yPosition,
-    size: 10,
-    font: font,
-  });
-  yPosition -= 40;
-
-  // Add content (simplified - would need proper text wrapping in production)
-  const lines = content.split("\n");
-  for (const line of lines) {
-    if (yPosition < 50) {
-      const _newPage = pdfDoc.addPage([595.28, 841.89]);
-      yPosition = height - 50;
-    }
-
-    if (line.startsWith("##")) {
-      page.drawText(line.replace("##", "").trim(), {
-        x: 50,
-        y: yPosition,
-        size: 14,
-        font: boldFont,
-        color: headerColor,
-      });
-      yPosition -= 20;
-    } else if (line.trim()) {
-      page.drawText(line.substring(0, 80), {
-        x: 50,
-        y: yPosition,
-        size: 10,
-        font: font,
-      });
-      yPosition -= 15;
-    } else {
-      yPosition -= 10;
-    }
-  }
-
-  return await pdfDoc.save();
-}
-
-async function addDocumentToPDF(
-  pdfDoc: PDFDocument,
-  title: string,
-  content: string,
-  report: any,
-) {
-  let page = pdfDoc.addPage([595.28, 841.89]);
-  const { width: _width, height } = page.getSize();
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const headerColor = rgb(0.0, 0.63, 0.8);
-  const watermarkColor = rgb(0.9, 0.9, 0.9);
-  let yPosition = height - 60;
-
-  // Add watermark
-  page.drawText("PRELIMINARY ASSESSMENT — NOT FINAL ESTIMATE", {
-    x: 50,
-    y: height - 30,
-    size: 12,
-    font: boldFont,
-    color: watermarkColor,
-    opacity: 0.3,
-  });
-
-  if (isAiDraftPending(report)) {
-    drawAiOwnershipWatermark(page, boldFont);
-    page.drawText(AI_OWNERSHIP_WATERMARK.slice(0, 72), {
-      x: 50,
-      y: height - 45,
-      size: 8,
-      font: boldFont,
-      color: rgb(0.7, 0.2, 0.2),
-      opacity: 0.55,
-    });
-  }
-
-  // Add title
-  page.drawText(title, {
-    x: 50,
-    y: yPosition,
-    size: 18,
-    font: boldFont,
-    color: headerColor,
-  });
-  yPosition -= 30;
-
-  // Add content (simplified)
-  const lines = content.split("\n");
-  for (const line of lines) {
-    if (yPosition < 50) {
-      page = pdfDoc.addPage([595.28, 841.89]);
-      yPosition = height - 50;
-    }
-    if (line.startsWith("##")) {
-      page.drawText(line.replace("##", "").trim(), {
-        x: 50,
-        y: yPosition,
-        size: 14,
-        font: boldFont,
-        color: headerColor,
-      });
-      yPosition -= 20;
-    } else if (line.trim()) {
-      const text = line.substring(0, 80);
-      page.drawText(text, {
-        x: 50,
-        y: yPosition,
-        size: 10,
-        font: font,
-      });
-      yPosition -= 15;
-    } else {
-      yPosition -= 10;
-    }
-  }
-}
-
-async function addVersionHistoryToPDF(
-  pdfDoc: PDFDocument,
-  versionHistory: any[],
-  _report: any,
-) {
-  const page = pdfDoc.addPage([595.28, 841.89]);
-  const { width: _width, height } = page.getSize();
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const headerColor = rgb(0.0, 0.63, 0.8);
-  let yPosition = height - 60;
-
-  page.drawText("Version History", {
-    x: 50,
-    y: yPosition,
-    size: 18,
-    font: boldFont,
-    color: headerColor,
-  });
-  yPosition -= 30;
-
-  versionHistory.forEach((entry: any) => {
-    if (yPosition < 50) return;
-    page.drawText(`Version ${entry.version}: ${entry.action}`, {
-      x: 50,
-      y: yPosition,
-      size: 12,
-      font: boldFont,
-    });
-    yPosition -= 20;
-    page.drawText(`Date: ${new Date(entry.date).toLocaleString("en-AU")}`, {
-      x: 50,
-      y: yPosition,
-      size: 10,
-      font: font,
-    });
-    yPosition -= 20;
-    if (entry.changedBy) {
-      page.drawText(`Changed by: ${entry.changedBy}`, {
-        x: 50,
-        y: yPosition,
-        size: 10,
-        font: font,
-      });
-      yPosition -= 20;
-    }
-    yPosition -= 10;
-  });
 }

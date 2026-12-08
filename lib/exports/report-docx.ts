@@ -17,6 +17,8 @@ export interface ReportDocxInput {
   scopeOfWorks?: string;
   costEstimation?: string;
   showAiDraftDisclaimer?: boolean;
+  /** RA-8775: parts the package does not contain, named near the top. */
+  notIncluded?: string[];
 }
 
 function textToParagraphs(text: string): Paragraph[] {
@@ -92,6 +94,23 @@ export async function buildReportDocx(input: ReportDocxInput): Promise<Buffer> {
       spacing: { after: 400 },
     }),
   );
+
+  if (input.notIncluded?.length) {
+    children.push(
+      new Paragraph({
+        text: "Not included in this package",
+        heading: HeadingLevel.HEADING_1,
+        spacing: { before: 240, after: 200 },
+      }),
+      ...input.notIncluded.map(
+        (line) =>
+          new Paragraph({
+            children: [new TextRun({ text: `- ${line}`, size: 22 })],
+            spacing: { after: 120 },
+          }),
+      ),
+    );
+  }
 
   if (input.inspectionReport?.trim()) {
     children.push(...section("Professional Inspection Report", input.inspectionReport));

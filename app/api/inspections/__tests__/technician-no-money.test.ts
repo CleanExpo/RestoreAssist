@@ -1079,6 +1079,8 @@ const MONEY_ROUTES: MoneyRoute[] = [
   { name: "report scope PDF GET", load: () => import("../../reports/[id]/download-scope/route"), method: "GET", path: "/api/reports/rep_1/download-scope", params: { id: "rep_1" } },
   { name: "report inspection PDF GET", load: () => import("../../reports/[id]/download-inspection-report/route"), method: "GET", path: "/api/reports/rep_1/download-inspection-report", params: { id: "rep_1" } },
   { name: "report enhanced PDF GET", load: () => import("../../reports/[id]/download-enhanced/route"), method: "GET", path: "/api/reports/rep_1/download-enhanced", params: { id: "rep_1" } },
+  // RA-8773: the ZIP now renders the priced PDFs itself, so it carries the rule.
+  { name: "reports bulk ZIP POST", load: () => import("../../reports/bulk-export-zip/route"), method: "POST", path: "/api/reports/bulk-export-zip", body: { ids: ["rep_1"] } },
   { name: "scope GET", load: () => import("../../scopes/[id]/route"), method: "GET", path: "/api/scopes/sc_1", params: { id: "sc_1" } },
   { name: "scope PATCH", load: () => import("../../scopes/[id]/route"), method: "PATCH", path: "/api/scopes/sc_1", params: { id: "sc_1" }, body: { summary: "x" } },
   { name: "scope DELETE", load: () => import("../../scopes/[id]/route"), method: "DELETE", path: "/api/scopes/sc_1", params: { id: "sc_1" } },

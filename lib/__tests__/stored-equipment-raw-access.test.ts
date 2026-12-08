@@ -46,6 +46,11 @@ const EXCEPTIONS: Record<string, Exception> = {
     receivers: ["line"],
     reason: "reads PricedEquipmentLine values returned by priceStoredEquipment",
   },
+  "lib/reports/structured-report-text.ts": {
+    receivers: ["line"],
+    reason:
+      "prints the equipment lines of a stored structured report, which build-structured-report.ts wrote from PricedEquipmentLine values; an unset rate prints Rate not set (RA-8796)",
+  },
   "lib/excel-export.ts": {
     receivers: ["line"],
     reason: "reads PricedEquipmentLine values returned by priceStoredEquipment",

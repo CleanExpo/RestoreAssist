@@ -28,6 +28,15 @@ import {
   viewerOpeningStatement,
 } from "@/lib/reports/viewer-compliance-prose";
 import {
+  HAZARD_PANEL_ASBESTOS_ADVICE,
+  HAZARD_PANEL_LEAD_ADVICE,
+  LEAD_ERA_QUALIFIER,
+  hazardEraObservations,
+  hazardEraYear,
+  isPresumedHazard,
+  leadNotPresumedSentence,
+} from "@/lib/reports/hazard-era-wording";
+import {
   RATE_NOT_SET_LABEL,
   sumOrNull,
 } from "@/lib/reports/stored-equipment-pricing";
@@ -178,9 +187,10 @@ interface RestorationInspectionReportData {
     description: string;
     quantity: number;
     unit: string;
-    rate: number;
-    subtotal: number;
-    total: number;
+    /** Null when the rate was not set: shown as "Rate not set", never $0.00. */
+    rate: number | null;
+    subtotal: number | null;
+    total: number | null;
   }>;
   equipment: Array<{
     name: string;
@@ -265,57 +275,6 @@ interface RestorationInspectionReportViewerProps {
   data: RestorationInspectionReportData;
 }
 
-
-/**
- * Turn a hazard-era flag into prose for a reader.
- *
- * The flag is produced by lib/reports/build-structured-report.ts and carries the
- * year it was decided by ("PRE-2004_BUILDING"), precisely so that this sentence
- * does not have to hold a copy of the threshold. It previously said
- * "(pre-1990 building)" unconditionally, which was the wrong year and would
- * have kept asserting it after the flag was corrected.
- *
- * Unrecognised values are passed through rather than guessed at.
- */
-function describeHazardEra(flag: string): string {
-  const pre = /^PRE-(\d{4})_BUILDING$/.exec(flag);
-  if (pre) return `pre-${pre[1]} building`;
-  const post = /^POST-(\d{4})_NOT_CLEARED$/.exec(flag);
-  if (post) return `built after ${post[1]}, which is not a clearance`;
-  return flag;
-}
-
-/** True when the flag means the presumption applies, rather than merely not being a clearance. */
-function isPresumedHazard(flag: string | null): boolean {
-  return flag !== null && /^PRE-\d{4}_BUILDING$/.test(flag);
-}
-
-/** The bare year from a hazard-era flag, for sentences that read "pre-YYYY". */
-function hazardEraYear(flag: string): string {
-  const m = /^(?:PRE|POST)-(\d{4})(?:_BUILDING|_NOT_CLEARED)$/.exec(flag);
-  return m ? m[1] : "the presumption year";
-}
-
-/**
- * What the lead year does NOT mean, said where the reader will see it.
- *
- * This qualifier used to say the year was borrowed from asbestos, which was
- * true: leadRisk was derived from the asbestos presumption year because the
- * registry held no lead domain. It now reads lead.presumption-year.au, so that
- * warning is retired.
- *
- * The caveat that replaces it matters more, and comes from the cited guidance
- * itself, which says a home built after its own presumption year may still
- * carry lead paint where old, industrial or marine paints were used. Other
- * Australian bodies state a later threshold again. Those divergent years are
- * deliberately NOT repeated here -- they live in the requirement text of
- * lead.presumption-year.au, and a copy in a component is a copy that goes stale
- * without anyone noticing. A reader holding a report on a building just after
- * the threshold must not read the absence of this flag as a clearance, and the
- * code comment in lib/compliance/lead-era.ts is invisible to them.
- */
-const LEAD_ERA_QUALIFIER =
-  "a presumption year, not a clearance line: other Australian guidance sets a later threshold, and newer buildings can still carry lead paint on earlier layers or repainted joinery";
 
 export default function RestorationInspectionReportViewer({
   data,
@@ -405,25 +364,9 @@ export default function RestorationInspectionReportViewer({
       );
     }
 
-    // The basis comes from the flag itself. These sentences hardcoded
-    // "(pre-1990 building)", which was the wrong threshold and would have gone
-    // on asserting it to a reader even after the flag behind it was corrected --
-    // the flag now carries the year it was decided by.
-    if (data.hazards.asbestosRisk) {
-      observations.push(
-        `Potential asbestos risk identified (${describeHazardEra(data.hazards.asbestosRisk)})`,
-      );
-    }
-
-    if (isPresumedHazard(data.hazards.leadRisk)) {
-      observations.push(
-        `Potential lead risk identified (${describeHazardEra(data.hazards.leadRisk!)}; ${LEAD_ERA_QUALIFIER})`,
-      );
-    } else if (data.hazards.leadRisk) {
-      observations.push(
-        `Lead not presumed from building age (${describeHazardEra(data.hazards.leadRisk)}) — test before disturbing coatings`,
-      );
-    }
+    // The wording lives in lib/reports/hazard-era-wording.ts, shared with the
+    // printed text, so the two cannot drift.
+    observations.push(...hazardEraObservations(data.hazards));
 
     if (data.summary.estimatedDuration) {
       observations.push(
@@ -532,9 +475,7 @@ export default function RestorationInspectionReportViewer({
         viewerLeadComplianceProse(data.hazards.leadRisk!, jurisdiction),
       );
     } else if (data.hazards.leadRisk) {
-      summaryParts.push(
-        `This structure was built after ${hazardEraYear(data.hazards.leadRisk)}, so lead-based paint is not presumed from its age alone. That is not a clearance: the guidance is explicit that later buildings can carry lead paint on earlier layers or repainted joinery, so test before disturbing coatings.`,
-      );
+      summaryParts.push(leadNotPresumedSentence(data.hazards.leadRisk));
     }
 
     // Equipment and remediation
@@ -2000,8 +1941,7 @@ export default function RestorationInspectionReportViewer({
                             data.hazards.asbestosRisk,
                             jurisdiction,
                           )}{" "}
-                          Licensed asbestos assessor consultation recommended
-                          before any demolition or structural work.
+                          {HAZARD_PANEL_ASBESTOS_ADVICE}
                         </p>
                       </div>
                     </div>
@@ -2023,7 +1963,7 @@ export default function RestorationInspectionReportViewer({
                           {jurisdiction === "AU"
                             ? ` This is ${LEAD_ERA_QUALIFIER}.`
                             : ""}{" "}
-                          Appropriate PPE and containment measures required.
+                          {HAZARD_PANEL_LEAD_ADVICE}
                         </p>
                       </div>
                     </div>

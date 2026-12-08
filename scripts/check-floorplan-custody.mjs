@@ -19,6 +19,8 @@ function forbidText(path, text, reason) {
 const reportRoutes = [
   "app/api/inspections/[id]/report/route.ts",
   "app/api/reports/[id]/pdf/route.ts",
+  // RA-8773: the PDF route's rendering moved into this one renderer.
+  "lib/reports/render-report-pdf.ts",
   "app/api/reports/generate-inspection-report/route.ts",
 ];
 for (const path of reportRoutes) {
