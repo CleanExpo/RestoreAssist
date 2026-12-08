@@ -10,7 +10,9 @@
  *   - every string is cleaned by `pdfSafeText` before it is measured or drawn;
  *   - every line wraps by measured width, and a word wider than the line is
  *     split, so no text is cut;
- *   - every page this renderer opens carries the marks;
+ *   - every page this renderer opens carries the marks, and the package
+ *     stamps the same PRELIMINARY mark on the pages other drawers append
+ *     (RA-9004);
  *   - a list runs over as many pages as it needs.
  *
  * `lib/reports/__tests__/one-text-pdf-renderer.test.ts` fails if a route
@@ -54,7 +56,8 @@ const BOTTOM = 60;
 const BODY_SIZE = 10;
 const LINE_HEIGHT = 15;
 const HEADER_COLOUR = rgb(0.0, 0.63, 0.8);
-const MARK_COLOUR = rgb(0.9, 0.9, 0.9);
+// RA-9004: solid dark red. The earlier pale grey at 0.3 could not be read.
+const MARK_COLOUR = rgb(0.7, 0.1, 0.1);
 const INK = rgb(0, 0, 0);
 
 /**
@@ -145,6 +148,39 @@ interface DrawOptions {
   rightBlockWidth?: number;
 }
 
+/**
+ * The one drawing of the PRELIMINARY mark: in the top margin of the page, at
+ * the same distance from the top on portrait and landscape pages, above the
+ * page heading.
+ */
+function drawPreliminaryMark(page: PDFPage, bold: PDFFont): void {
+  page.drawText(PRELIMINARY_MARK, {
+    x: MARGIN,
+    y: page.getSize().height - 24,
+    size: 12,
+    font: bold,
+    color: MARK_COLOUR,
+  });
+}
+
+/**
+ * RA-9004: stamp the PRELIMINARY mark on every page from `firstPage` (counted
+ * from 0) to the end. For pages this renderer did not draw, such as floor
+ * plans, photographs and signed forms. It throws rather than return a PDF with
+ * an unmarked page.
+ */
+export async function stampPreliminaryMark(
+  pdfBytes: Uint8Array,
+  firstPage: number,
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.load(pdfBytes);
+  const pages = pdfDoc.getPages().slice(firstPage);
+  if (pages.length === 0) return pdfBytes;
+  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  for (const page of pages) drawPreliminaryMark(page, bold);
+  return pdfDoc.save();
+}
+
 /** A cursor that opens pages as needed and stamps the marks on each one. */
 class Flow {
   page!: PDFPage;
@@ -165,14 +201,7 @@ class Flow {
     this.page = this.pdfDoc.addPage(A4);
     let top = this.height - (first ? 60 : 50);
     if (this.marks.preliminary) {
-      this.page.drawText(PRELIMINARY_MARK, {
-        x: MARGIN,
-        y: this.height - 30,
-        size: 12,
-        font: this.bold,
-        color: MARK_COLOUR,
-        opacity: 0.3,
-      });
+      drawPreliminaryMark(this.page, this.bold);
       top = Math.min(top, this.height - 60);
     }
     if (this.marks.aiDraftPending) {

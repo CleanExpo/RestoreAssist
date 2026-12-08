@@ -177,6 +177,7 @@ describe("structuredReportToText: a full report from the real builder", () => {
     const order = headings(text());
     const expected = [
       "Professional Restoration Inspection Report",
+      "The Following Observations are noted:",
       "Executive Summary",
       "Residential Restoration Inspection Form",
       "Inspector Information",

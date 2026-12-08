@@ -161,14 +161,15 @@ function coverSection(r: Rec, country: Country): string[] {
       dateText(incident.technicianAttendanceDate ?? header.dateGenerated, country),
     ),
     ...field("Instructions", r.reportInstructions),
+    ...observationsSection(r),
   ]);
 }
 
-function executiveSummary(
-  r: Rec,
-  jurisdiction: ViewerJurisdiction,
-  country: Country,
-): string[] {
+/**
+ * RA-9004: the screen's observations box. It sits at the foot of the cover,
+ * just above the Executive Summary, and so does this.
+ */
+function observationsSection(r: Rec): string[] {
   const incident = recOf(r.incident);
   const summary = recOf(r.summary);
   const hazards = recOf(r.hazards);
@@ -206,6 +207,21 @@ function executiveSummary(
   const dryingStatus = str(psychrometric.dryingStatus) ?? str(summary.dryingStatus);
   if (dryingStatus) observations.push(`Drying status: ${dryingStatus}`);
 
+  return section(
+    3,
+    "The Following Observations are noted:",
+    observations.flatMap((line) => bullet(line)),
+  );
+}
+
+function executiveSummary(
+  r: Rec,
+  jurisdiction: ViewerJurisdiction,
+  country: Country,
+): string[] {
+  const incident = recOf(r.incident);
+  const summary = recOf(r.summary);
+
   const body: string[] = [viewerOpeningStatement(jurisdiction)];
   const dateOfLoss = dateText(incident.dateOfLoss, country);
   if (dateOfLoss) {
@@ -217,11 +233,6 @@ function executiveSummary(
       `The source of water ingress has been identified as ${source.toLowerCase()}.`,
     );
   }
-  if (observations.length > 0) {
-    body.push("The following observations are noted:");
-    body.push(...observations.flatMap((line) => bullet(line)));
-  }
-
   // The estimate total: a number only when it is a real number. A null total
   // is a blocked one (an equipment or cost line rate is not set), and says so.
   const equipmentLines = listOf(r.equipment);
