@@ -98,6 +98,71 @@ describe("PUT /api/invoices/[id] line-item numeric validation", () => {
     expect(p.$transaction).not.toHaveBeenCalled();
   });
 
+  // RA-7650: a generated invoice can carry a negative "Rounding" line, and the
+  // draft must still save.
+  it("saves a draft carrying a negative Rounding line", async () => {
+    let captured: any;
+    txInvoiceUpdate.mockImplementation(async (arg: any) => {
+      captured = arg;
+      return { id: "inv_1", ...arg.data, lineItems: [] };
+    });
+
+    const res = await PUT(
+      putReq({
+        lineItems: [
+          { description: "Drying", quantity: 1, unitPrice: 11177 },
+          {
+            description: "Rounding",
+            category: "Rounding",
+            quantity: 1,
+            unitPrice: -268,
+          },
+        ],
+      }),
+      { params },
+    );
+
+    expect(res.status).toBe(200);
+    expect(captured.data.subtotalExGST).toBe(10909);
+    expect(captured.data.gstAmount).toBe(1091);
+    expect(captured.data.totalIncGST).toBe(12000);
+  });
+
+  it("still rejects a negative price on any other line", async () => {
+    const res = await PUT(
+      putReq({
+        lineItems: [
+          { description: "Drying", quantity: 1, unitPrice: 11177 },
+          { description: "Credit", quantity: 1, unitPrice: -268 },
+        ],
+      }),
+      { params },
+    );
+
+    expect(res.status).toBe(400);
+    expect(p.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("rejects Rounding lines that take the invoice below zero", async () => {
+    const res = await PUT(
+      putReq({
+        lineItems: [
+          { description: "Drying", quantity: 1, unitPrice: 100 },
+          {
+            description: "Rounding",
+            category: "Rounding",
+            quantity: 1,
+            unitPrice: -268,
+          },
+        ],
+      }),
+      { params },
+    );
+
+    expect(res.status).toBe(400);
+    expect(p.$transaction).not.toHaveBeenCalled();
+  });
+
   it("accepts valid line items and persists correct, finite totals", async () => {
     let captured: any;
     txInvoiceUpdate.mockImplementation(async (arg: any) => {

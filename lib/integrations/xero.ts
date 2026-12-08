@@ -9,6 +9,7 @@ import { Integration } from "@prisma/client";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { type Country, getGstTreatment } from "../gst-rules";
 import { getGSTTreatment } from "../gst-treatment-rules";
+import { ROUNDING_LINE_CATEGORY } from "../invoices/rounding-line";
 import { isOAuthIntegration } from "./identity";
 
 async function getInvoiceAccessToken(integration: Integration): Promise<string> {
@@ -112,8 +113,14 @@ export async function syncInvoiceToXero(
       // RA-875: Category-based GST treatment per ATO GSTR 2000/10.
       // OUTPUT classes use country-specific Xero tax type; EXEMPT/INPUT/NONE use ATO rule.
       const treatment = getGSTTreatment(item.category);
+      // RA-7650: a Rounding line follows the job, so a GST-free one says so on
+      // the line itself; its category cannot.
       const taxType =
-        treatment.taxType === "OUTPUT" ? gst.xeroTaxType : treatment.taxType;
+        item.category === ROUNDING_LINE_CATEGORY && item.gstRate === 0
+          ? "NONE"
+          : treatment.taxType === "OUTPUT"
+            ? gst.xeroTaxType
+            : treatment.taxType;
       // RA-855: Tracking categories let Xero reports slice by Damage Type + State
       const tracking: Array<{ Name: string; Option: string }> = [];
       if (invoice.damageType)
