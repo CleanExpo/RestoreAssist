@@ -237,6 +237,19 @@ describe("recovery codes after turning on", () => {
     expect(button("Make new recovery codes")).not.toBeNull();
   });
 
+  it("RA-8813 a 409 for no password closes the open set up and shows the reason", async () => {
+    await startSetup();
+    answers.enable = { status: 409, json: { error: { message: "no password" } } };
+    answers.status = {
+      json: { enabled: false, hasPassword: false, recoveryCodesLeft: 0 },
+    };
+    fireEvent.click(button("Verify & turn on")!);
+    await screen.findByText(/can only be turned on for an account that signs in with a password/);
+    expect(button("Verify & turn on")).toBeNull();
+    expect(screen.queryByText("shown-key")).toBeNull();
+    expect(button("Set up 2FA")).toBeNull();
+  });
+
   it("a wrong code keeps the same set up open", async () => {
     await startSetup();
     answers.enable = { status: 400, json: { error: { message: "no match" } } };

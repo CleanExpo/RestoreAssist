@@ -158,7 +158,14 @@ export async function POST(req: NextRequest) {
       where: { id: userId },
       select: { twoFactorEnabled: true },
     });
-    return now?.twoFactorEnabled ? refuseAlreadyOn() : refuseNoPassword();
+    if (!now) {
+      return apiError(req, {
+        code: "NOT_FOUND",
+        message: "User not found",
+        status: 404,
+      });
+    }
+    return now.twoFactorEnabled ? refuseAlreadyOn() : refuseNoPassword();
   }
 
   await logTwoFactorEvent(req, userId, "TWO_FACTOR_ENABLED", {

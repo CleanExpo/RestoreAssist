@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   limits: [] as Record<string, unknown>[],
   limited: null as unknown,
   beforeWrite: null as null | (() => void),
+  gone: false,
   /**
    * Plain values must be equal; `{ not: x }` must differ; `AND` must all hold.
    * Any other shape throws, so a `where` the stand-in cannot honour fails the
@@ -47,12 +48,12 @@ const h = vi.hoisted(() => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: {
-      findUnique: async () => ({ ...h.row }),
+      findUnique: async () => (h.gone ? null : { ...h.row }),
       update: async ({ data }: { data: Row }) => Object.assign(h.row, data),
       updateMany: async ({ where, data }: { where: Row; data: Row }) => {
         h.beforeWrite?.();
         h.beforeWrite = null;
-        if (!h.matches(where)) {
+        if (h.gone || !h.matches(where)) {
           return { count: 0 };
         }
         Object.assign(h.row, data);
@@ -162,6 +163,7 @@ beforeEach(async () => {
   h.limits.length = 0;
   h.limited = null;
   h.beforeWrite = null;
+  h.gone = false;
   h.row = {
     id: "u1",
     email: "a@example.com",
@@ -576,6 +578,19 @@ describe("RA-8813: an account with no password can never reach two-factor on wit
     expect(h.row.twoFactorSecret).toBeNull();
     expect(h.row.twoFactorRecoveryCodes).toBeNull();
     expect(await oauthSignIn()).toBe(true);
+  });
+
+  it("an account deleted between the check and the write gets 404, not the no-password reason", async () => {
+    const started = await call(setup);
+    h.beforeWrite = () => {
+      h.gone = true;
+    };
+    const done = await call(enable, {
+      code: codeFor(started.json.manualEntryKey),
+      pending: started.json.pending,
+    });
+    expect(done.status).toBe(404);
+    expect(done.json.recoveryCodes).toBeUndefined();
   });
 
   it("with a password, two-factor on still leaves a way in: password and code", async () => {
