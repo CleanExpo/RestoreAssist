@@ -30,6 +30,16 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const stage = searchParams.get("stage");
     const clientId = searchParams.get("clientId");
+    const scope = searchParams.get("scope");
+    if (scope !== null && scope !== "own") {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Scope can only be own.",
+        status: 400,
+        stage: "list-scope",
+        fields: { scope: "Scope can only be own." },
+      });
+    }
     if (stage && !(LEAD_STAGES as readonly string[]).includes(stage)) {
       return apiError(request, {
         code: "VALIDATION",
@@ -53,6 +63,7 @@ export async function GET(request: NextRequest) {
       limit,
       ...(stage ? { stage: stage as (typeof LEAD_STAGES)[number] } : {}),
       ...(clientId ? { clientId } : {}),
+      ...(scope === "own" ? { scope: "own" as const } : {}),
     });
     if (!result.ok) return leadFailureResponse(request, result);
     return NextResponse.json(result.data);

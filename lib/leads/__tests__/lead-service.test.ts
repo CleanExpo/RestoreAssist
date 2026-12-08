@@ -19,7 +19,6 @@
  * allowlisted support operator whose reach spans everyone.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Prisma } from "@prisma/client";
 import { startLeadDb, type LeadDb } from "./helpers/lead-db";
 
 const holder = vi.hoisted(() => ({ prisma: null as unknown }));
@@ -36,45 +35,9 @@ vi.mock("@/lib/idempotency", () => ({
   completeIdempotentSuccessInTransaction: complete,
 }));
 
-type Who = { read: string[] | null; write: string[] | null; platform?: boolean };
-const ORG_A = ["admin-a", "manager-a", "tech-a"];
-const WHO: Record<string, Who> = {
-  "admin-a": { read: ORG_A, write: ORG_A },
-  "manager-a": { read: ORG_A, write: ["manager-a"] },
-  "tech-a": { read: ["tech-a"], write: ["tech-a"] },
-  "admin-b": { read: ["admin-b"], write: ["admin-b"] },
-  operator: { read: null, write: null, platform: true },
-};
-
-function ownersWhere(owners: string[] | null): Prisma.ClientWhereInput {
-  return owners === null ? {} : { userId: { in: owners } };
-}
-
-vi.mock("@/lib/auth/assert-tenancy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/auth/assert-tenancy")>();
-  const reach = (kind: "read" | "write") => async (session: { user?: { id?: string | null } | null } | null) => {
-    const who = session?.user?.id ? WHO[session.user.id] : undefined;
-    if (!who) return { ok: false as const, status: 401 as const, reason: "Unauthorized" };
-    return {
-      ok: true as const,
-      data: { client: ownersWhere(who[kind]) },
-      platform: who.platform === true,
-    };
-  };
-  return {
-    ...actual,
-    resolveLeadReach: reach("read"),
-    resolveLeadWriteReach: reach("write"),
-    resolveInspectionReach: async (session: { user?: { id?: string | null } | null } | null) => {
-      const who = session?.user?.id ? WHO[session.user.id] : undefined;
-      if (!who) return { ok: false as const, status: 401 as const, reason: "Unauthorized" };
-      return {
-        ok: true as const,
-        data: who.read === null ? {} : { userId: { in: who.read } },
-      };
-    },
-  };
-});
+vi.mock("@/lib/auth/assert-tenancy", async (orig) =>
+  (await import("./helpers/who-reach")).withWhoReach(await orig()),
+);
 
 import {
   checkLeadClientWritable,
@@ -375,6 +338,20 @@ describe("listLeads", () => {
     expect(tenancyLines()).toEqual([
       ["[tenancy.lead_operator_read]", { userId: "operator", count: 2, action: "list" }],
     ]);
+  });
+
+  it("scope own keeps an operator to its own organisation, with no operator line (RA-8011 Slice C, D3)", async () => {
+    await seed("l-a");
+    await seed("l-b", { clientId: "c-b" });
+    const own = await listLeads(as("operator"), { page: 1, limit: 20, scope: "own" });
+    if (!own.ok) throw new Error("own list failed");
+    expect(own.data.leads).toEqual([]);
+    expect(own.data.pagination.total).toBe(0);
+    expect(tenancyLines()).toHaveLength(0);
+
+    const tenant = await listLeads(as("admin-a"), { page: 1, limit: 20, scope: "own" });
+    if (!tenant.ok) throw new Error("tenant list failed");
+    expect(tenant.data.leads.map((l) => l.id)).toEqual(["l-a"]);
   });
 });
 

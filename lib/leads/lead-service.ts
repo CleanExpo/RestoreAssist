@@ -95,6 +95,11 @@ export type LeadListQuery = {
   limit: number;
   stage?: LeadDto["stage"];
   clientId?: string;
+  /**
+   * "own": the caller's own organisation only (RA-8011 Slice C, D3). The board
+   * lists with it, so a platform operator's board never spans tenants.
+   */
+  scope?: "own";
 };
 
 export type LeadPage = {
@@ -127,14 +132,14 @@ function validation(stage: string, fields: Record<string, string>): LeadFailure 
   return fail("VALIDATION", 400, stage, "Check the lead details.", { fields });
 }
 
-const leadNotFound = () => fail("NOT_FOUND", 404, "lead-not-found", "Lead not found");
+export const leadNotFound = () => fail("NOT_FOUND", 404, "lead-not-found", "Lead not found");
 
 const clientNotFound = () =>
   fail("NOT_FOUND", 404, "client-out-of-reach", "Client not found", {
     fields: { clientId: "Choose a client." },
   });
 
-function reachFailure(reach: Extract<LeadReach, { ok: false }>): LeadFailure {
+export function reachFailure(reach: Extract<LeadReach, { ok: false }>): LeadFailure {
   const code: ApiErrorCode =
     reach.status === 401
       ? "UNAUTHORIZED"
@@ -170,7 +175,7 @@ function isLockConflict(err: unknown): boolean {
  * and notes, so the original error never leaves this file: the failure carries
  * a new error with the original's class name and Prisma code only.
  */
-function storeFailure(err: unknown, stage: string): LeadFailure {
+export function storeFailure(err: unknown, stage: string): LeadFailure {
   const code = prismaCodeOf(err);
   if (code === "P2025") {
     return fail("NOT_FOUND", 404, stage, "Lead not found");
@@ -492,7 +497,9 @@ export async function listLeads(
   session: SessionLike | null,
   query: LeadListQuery,
 ): Promise<LeadOutcome<LeadPage>> {
-  const reach = await resolveLeadReach(session);
+  const reach = await resolveLeadReach(session, {
+    singleTenant: query.scope === "own",
+  });
   if (!reach.ok) return reachFailure(reach);
 
   const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(query.limit) || 1));

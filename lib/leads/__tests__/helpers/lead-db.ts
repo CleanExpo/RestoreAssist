@@ -189,3 +189,34 @@ export async function startLeadDb(): Promise<LeadDb> {
     },
   };
 }
+
+/**
+ * Insert one lead row directly, for a test's starting state. Defaults: client
+ * c-a, created by admin-a, stage NEW, all times 2026-12-07T01:00Z. Any column
+ * can be overridden by its database name.
+ */
+export async function seedLead(
+  db: LeadDb,
+  id: string,
+  fields: Record<string, string | null> = {},
+): Promise<void> {
+  const at = "2026-12-07T01:00:00.000Z";
+  const row: Record<string, string | null> = {
+    id,
+    clientId: "c-a",
+    createdByUserId: "admin-a",
+    source: "PHONE",
+    summary: "Burst pipe in the kitchen",
+    createdAt: at,
+    updatedAt: at,
+    stageChangedAt: at,
+    ...fields,
+  };
+  const cols = Object.keys(row);
+  await db.sql.query(
+    `INSERT INTO "Lead" (${cols.map((c) => `"${c}"`).join(", ")}) VALUES (${cols
+      .map((_, i) => `$${i + 1}`)
+      .join(", ")})`,
+    Object.values(row),
+  );
+}

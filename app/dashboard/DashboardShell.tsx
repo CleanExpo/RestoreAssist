@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   FileText,
   Users,
+  KanbanSquare,
   DollarSign,
   Plug,
   BarChart3,
@@ -367,6 +368,7 @@ export default function DashboardShell({
         }))
       : []),
     { icon: Users, label: "Clients", href: "/dashboard/clients" },
+    { icon: KanbanSquare, label: "Pipeline", href: "/dashboard/leads" },
     { icon: Receipt, label: "Invoices", href: "/dashboard/invoices" },
     {
       icon: FileText,
