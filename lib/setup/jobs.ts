@@ -10,6 +10,7 @@ import { lookupAbn } from '@/lib/integrations/abr/client';
 import { scrapeWebsite } from '@/lib/branding/scrape';
 import { isPublicHttpUrl } from '@/lib/branding/url-validator';
 import { extractColors } from '@/lib/branding/extract-colors';
+import { loadLogo } from '@/lib/documents/kit/logo';
 import { getDefaultPricing, type AuState } from '@/lib/pricing/defaults-au';
 import type { AbrEntityType, AbrLookupResult } from '@/lib/integrations/abr/parse';
 
@@ -84,14 +85,12 @@ export async function runWebsiteJob(orgId: string, url: string): Promise<void> {
   let accentColor: string | null = null;
   if (scrape.data.logoUrl) {
     try {
-      // SSRF guard on the secondary logo fetch — og:image / icon href can be
-      // a private URL even when the page itself was public.
-      const logoCheck = isPublicHttpUrl(scrape.data.logoUrl);
-      if (!logoCheck.ok) throw new Error('FETCH_FAILED');
-      const res = await fetch(scrape.data.logoUrl);
-      if (res.ok) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        const colors = await extractColors(buf);
+      // RA-9025: og:image / icon href can be a private URL even when the page
+      // itself was public. The one logo loader applies the SSRF guard, a
+      // deadline and a size cap; any image type is accepted for colours.
+      const logo = await loadLogo(scrape.data.logoUrl, { requirePngOrJpeg: false });
+      if (logo.bytes) {
+        const colors = await extractColors(Buffer.from(logo.bytes));
         primaryColor = colors.primary;
         accentColor = colors.accent;
       }

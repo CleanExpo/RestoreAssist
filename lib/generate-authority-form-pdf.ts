@@ -1,5 +1,5 @@
 import { PDFDocument, rgb, StandardFonts, PDFImage, type PDFFont } from "pdf-lib";
-import { isPublicHttpUrl } from "@/lib/branding/url-validator";
+import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import type { ProvenanceBlock } from "@/lib/documents/provenance";
 import { decodeSignatureForPdf } from "@/lib/signatures/signature-format";
 
@@ -73,32 +73,10 @@ export async function generateAuthorityFormPDF(
   const contentWidth = width - margin * 2;
 
   // Load logo if available
-  let logoImage: PDFImage | null = null;
-  if (data.companyLogo) {
-    try {
-      // SSRF guard — companyLogo is user-controlled; block non-http(s),
-      // loopback, link-local and RFC1918 targets before fetching.
-      if (!isPublicHttpUrl(data.companyLogo).ok) {
-        throw new Error("Company logo URL failed SSRF validation");
-      }
-      const logoResponse = await fetch(data.companyLogo);
-      const logoBuffer = await logoResponse.arrayBuffer();
-      const logoUrl = data.companyLogo.toLowerCase();
-      if (logoUrl.includes(".png")) {
-        logoImage = await pdfDoc.embedPng(logoBuffer);
-      } else if (logoUrl.includes(".jpg") || logoUrl.includes(".jpeg")) {
-        logoImage = await pdfDoc.embedJpg(logoBuffer);
-      } else {
-        try {
-          logoImage = await pdfDoc.embedPng(logoBuffer);
-        } catch {
-          logoImage = await pdfDoc.embedJpg(logoBuffer);
-        }
-      }
-    } catch (error) {
-      console.warn("Failed to load company logo:", error);
-    }
-  }
+  // RA-9025: companyLogo is user-controlled. The one logo loader applies the
+  // SSRF guard (https only, every resolved address public), a deadline and a
+  // size cap; on failure the form is drawn without the logo.
+  const logoImage: PDFImage | null = await loadAndEmbedLogo(pdfDoc, data.companyLogo);
 
   let yPosition = height - margin;
 

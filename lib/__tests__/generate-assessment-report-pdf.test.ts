@@ -62,7 +62,7 @@ describe("generateAssessmentReportPDF — logo SSRF guard", () => {
     );
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(fetchSpy).toHaveBeenCalledWith("https://cdn.example.com/logo.png");
+    expect(fetchSpy).toHaveBeenCalledWith("https://cdn.example.com/logo.png", expect.objectContaining({ redirect: "manual" }));
     expect(bytes).toBeInstanceOf(Uint8Array);
   });
 });

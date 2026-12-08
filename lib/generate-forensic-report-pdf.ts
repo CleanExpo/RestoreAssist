@@ -20,7 +20,7 @@ import {
   presumeAsbestosFromEra,
 } from "@/lib/compliance/asbestos-era";
 import { standardDesignation } from "./nir-standards-mapping";
-import { isSafePublicHttpsUrl } from "./security/safe-external-url";
+import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import { extractWaterCategory } from "@/lib/reports/extract-report-data";
 import {
   buildForensicReadings,
@@ -212,35 +212,12 @@ export async function generateForensicReportPDF(
   );
 
   // Load business logo if available
-  let logoImage: PDFImage | null = null;
-  if (businessInfo?.businessLogo) {
-    try {
-      // SSRF guard: businessLogo is user-controlled — require https and a host
-      // that resolves to a public address (defeats DNS rebinding) before
-      // fetching server-side.
-      if (!(await isSafePublicHttpsUrl(businessInfo.businessLogo))) {
-        throw new Error("Business logo URL failed public-host validation");
-      }
-      const logoResponse = await fetch(businessInfo.businessLogo);
-      const logoBuffer = await logoResponse.arrayBuffer();
-      const logoUrl = businessInfo.businessLogo.toLowerCase();
-      // Try PNG first, then JPG
-      if (logoUrl.includes(".png")) {
-        logoImage = await pdfDoc.embedPng(logoBuffer);
-      } else if (logoUrl.includes(".jpg") || logoUrl.includes(".jpeg")) {
-        logoImage = await pdfDoc.embedJpg(logoBuffer);
-      } else {
-        // Default to PNG
-        try {
-          logoImage = await pdfDoc.embedPng(logoBuffer);
-        } catch {
-          logoImage = await pdfDoc.embedJpg(logoBuffer);
-        }
-      }
-    } catch (error) {
-      console.warn("Failed to load business logo:", error);
-    }
-  }
+  // RA-9025: businessLogo is user-controlled. The one logo loader applies the
+  // SSRF guard, a deadline and a size cap; on failure the logo is skipped.
+  const logoImage: PDFImage | null = await loadAndEmbedLogo(
+    pdfDoc,
+    businessInfo?.businessLogo,
+  );
 
   // PAGE 1: Forensic Investigation Summary & Benefits
   const page1 = pdfDoc.addPage([595.28, 841.89]); // A4

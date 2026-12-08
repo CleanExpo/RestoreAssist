@@ -13,6 +13,7 @@ import {
   PDFPage,
   PDFImage,
 } from "pdf-lib";
+import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 
 interface BusinessInfo {
   businessName?: string | null;
@@ -124,27 +125,13 @@ export async function generateInvoicePDF(
   };
 
   // Load business logo if available
-  let logoImage: PDFImage | null = null;
-  if (data.businessInfo?.businessLogo) {
-    try {
-      const logoResponse = await fetch(data.businessInfo.businessLogo);
-      const logoBuffer = await logoResponse.arrayBuffer();
-      const logoUrl = data.businessInfo.businessLogo.toLowerCase();
-      if (logoUrl.includes(".png")) {
-        logoImage = await pdfDoc.embedPng(logoBuffer);
-      } else if (logoUrl.includes(".jpg") || logoUrl.includes(".jpeg")) {
-        logoImage = await pdfDoc.embedJpg(logoBuffer);
-      } else {
-        try {
-          logoImage = await pdfDoc.embedPng(logoBuffer);
-        } catch {
-          logoImage = await pdfDoc.embedJpg(logoBuffer);
-        }
-      }
-    } catch (error) {
-      console.warn("Failed to load business logo:", error);
-    }
-  }
+  // RA-9025: businessLogo is tenant-controlled. The one logo loader applies
+  // the SSRF guard, a deadline and a size cap; on failure the invoice is
+  // drawn without the logo.
+  const logoImage: PDFImage | null = await loadAndEmbedLogo(
+    pdfDoc,
+    data.businessInfo?.businessLogo,
+  );
 
   // Create invoice page
   const page = pdfDoc.addPage([595.28, 841.89]); // A4

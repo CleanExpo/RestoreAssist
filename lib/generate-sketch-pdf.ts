@@ -16,7 +16,7 @@ import {
   type ScopeDryingPlan,
 } from "@/lib/restoration/scope-drying-plan";
 import type { PowerAssessment } from "@/lib/restoration/equipment-planner";
-import { isSafePublicHttpsUrl } from "@/lib/security/safe-external-url";
+import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import {
   DEFAULT_BAND_RGB,
   headerTextColours,
@@ -1282,28 +1282,9 @@ async function embedBrandLogo(
   doc: PDFDocument,
   logoUrl: string | null,
 ): Promise<Awaited<ReturnType<PDFDocument["embedPng"]>> | null> {
-  if (!logoUrl) return null;
-  // SSRF guard: require https and a host that resolves to a public address
-  // (defeats DNS rebinding to loopback / RFC1918 / 169.254.169.254 metadata)
-  // before any server-side fetch of this tenant-controlled URL.
-  if (!(await isSafePublicHttpsUrl(logoUrl))) return null;
-  // Bound the fetch: a tenant-controlled URL must not hang the export or pull an
-  // oversized asset. Cap wall-clock at 5s and payload at 5 MB.
-  const MAX_LOGO_BYTES = 5 * 1024 * 1024;
-  try {
-    const res = await fetch(logoUrl, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
-    const declared = Number(res.headers.get("content-length"));
-    if (Number.isFinite(declared) && declared > MAX_LOGO_BYTES) return null;
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.byteLength > MAX_LOGO_BYTES) return null;
-    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
-    return ct.includes("png")
-      ? await doc.embedPng(bytes)
-      : await doc.embedJpg(bytes);
-  } catch {
-    return null;
-  }
+  // RA-9025: the one logo loader applies the SSRF guard, a deadline and a
+  // size cap to this tenant-controlled URL.
+  return loadAndEmbedLogo(doc, logoUrl);
 }
 
 /**

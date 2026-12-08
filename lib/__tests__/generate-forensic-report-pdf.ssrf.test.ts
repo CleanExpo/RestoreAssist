@@ -53,7 +53,7 @@ describe("generateForensicReportPDF — logo SSRF guard", () => {
       baseData("https://res.cloudinary.com/x/acme.png"),
     );
     expect(fetchSpy).toHaveBeenCalledWith(
-      "https://res.cloudinary.com/x/acme.png",
+      "https://res.cloudinary.com/x/acme.png", expect.objectContaining({ redirect: "manual" }),
     );
   });
 });
