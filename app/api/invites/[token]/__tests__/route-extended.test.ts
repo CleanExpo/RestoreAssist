@@ -484,6 +484,39 @@ describe("POST /api/invites/[token] (extended)", () => {
     expect(inviteUpdateMany).not.toHaveBeenCalled();
   });
 
+  // RA-8962: the page must send the user back to the field that needs changing,
+  // so every refusal names its field in the envelope (`error.fields`).
+  it("names the password field when the breach check refuses it", async () => {
+    inviteFindUnique.mockResolvedValueOnce({
+      id: "inv_1",
+      token: INVITE_TOKEN,
+      email: "jamie@example.com",
+      role: "USER",
+      organizationId: "org_1",
+      expiresAt: new Date(Date.now() + 86400000),
+      usedAt: null,
+    });
+    rejectIfBreached.mockResolvedValueOnce("This password is known to be breached");
+    const res = await POST(makeReq(baseBody), await ctx());
+    const body = await res.json();
+    expect(body.error.fields).toEqual({
+      password: "This password is known to be breached",
+    });
+  });
+
+  it.each([
+    ["name", { name: "" }],
+    ["password", { password: "short" }],
+    ["phone", { phone: "+1 415 555 1234" }],
+    ["headshot", { headshotDataUrl: undefined }],
+  ])("names the %s field when it is refused", async (field, patch) => {
+    const res = await POST(makeReq({ ...baseBody, ...patch }), await ctx());
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(Object.keys(body.error.fields)).toEqual([field]);
+    expect(body.error.fields[field]).toBe(body.error.message);
+  });
+
   it("detects an existing account case-insensitively before password acceptance", async () => {
     inviteFindUnique.mockResolvedValueOnce({
       id: "inv_1",

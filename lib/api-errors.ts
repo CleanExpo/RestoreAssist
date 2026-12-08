@@ -103,10 +103,42 @@ function newEventId(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
+/**
+ * RA-8962: a bearer token in the URL path (an invitation or portal link) must
+ * never reach a log line or an error report. This is the one owner: both
+ * `logRefusal` and `reportError` take their route from here, so a route that
+ * calls `apiError` is covered without remembering to redact.
+ *
+ * Allow-list, not deny-list. A first version recognised token shapes and was
+ * walked around by an escaped token (`%61bc...`). Now a segment is kept only
+ * when it is a plain route word (lower-case letters joined by hyphens, up to
+ * 40 characters, as the static segments under app/api are) or a short
+ * identifier (letters, digits, `_` and `-`, up to 24 characters, such as a
+ * record id in a test or a version marker). Every other segment, whatever its
+ * encoding or shape (48-character invite tokens, 25-character cuids, escaped
+ * or upper-case forms), is logged as `:param`. Logs still group by endpoint.
+ */
+const ROUTE_WORD = /^[a-z]+(?:-[a-z]+)*$/;
+const SHORT_IDENTIFIER = /^[A-Za-z0-9_-]{1,24}$/;
+const MAX_ROUTE_WORD_LENGTH = 40;
+
+export function redactPathParams(pathname: string): string {
+  return pathname
+    .split("/")
+    .map((segment) =>
+      segment === "" ||
+      SHORT_IDENTIFIER.test(segment) ||
+      (segment.length <= MAX_ROUTE_WORD_LENGTH && ROUTE_WORD.test(segment))
+        ? segment
+        : ":param",
+    )
+    .join("/");
+}
+
 function routeFromRequest(req?: NextRequest): string | undefined {
   if (!req) return undefined;
   try {
-    return new URL(req.url).pathname;
+    return redactPathParams(new URL(req.url).pathname);
   } catch {
     return undefined;
   }
@@ -134,7 +166,10 @@ export function logRefusal(
     JSON.stringify({
       code: refusal.code,
       status: refusal.status,
-      route: typeof request === "string" ? request : routeFromRequest(request),
+      route:
+        typeof request === "string"
+          ? redactPathParams(request)
+          : routeFromRequest(request),
       stage: refusal.stage,
       eventId,
     }),

@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   InviteIdentityStep,
+  type IdentityServerError,
   type IdentityValues,
 } from "@/components/invite/InviteIdentityStep";
 import { InviteTermsStep } from "@/components/invite/InviteTermsStep";
@@ -38,6 +39,7 @@ import {
   squareCropToDataUrl,
 } from "@/components/invite/headshot-utils";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { INVITE_FIELDS, type InviteField } from "@/lib/invites/password-rules";
 
 /**
  * Codes /api/invites/oauth-complete redirects back with. `mismatch` and
@@ -57,6 +59,28 @@ const INVITE_ERROR_MESSAGES: Record<string, string> = {
   invalid:
     "This invitation link is not valid. Check the link, or ask for a new invitation.",
 };
+
+const NETWORK_ERROR_MESSAGE =
+  "Could not reach the server. Check your connection and try again.";
+
+/**
+ * The first form box the server named in `error.fields`, with its message.
+ * The server names the box (RA-8962), so the page never guesses from wording.
+ */
+function refusedField(
+  data: unknown,
+): { field: InviteField; message: string } | null {
+  const fields = (data as { error?: { fields?: unknown } } | null)?.error
+    ?.fields;
+  if (!fields || typeof fields !== "object") return null;
+  for (const field of INVITE_FIELDS) {
+    const message = (fields as Record<string, unknown>)[field];
+    if (typeof message === "string" && message.trim()) {
+      return { field, message };
+    }
+  }
+  return null;
+}
 
 interface InvitePreview {
   email: string;
@@ -90,6 +114,11 @@ export default function InviteAcceptPage() {
   const [step, setStep] = useState<"identity" | "terms">(initialStep);
   const [identity, setIdentity] = useState<IdentityValues | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // RA-8962: why the last attempt failed. Shown on the page, never only in a
+  // toast, and `identityError` sends the user back to the box that needs it.
+  const [acceptError, setAcceptError] = useState<string | null>(null);
+  const [identityError, setIdentityError] =
+    useState<IdentityServerError | null>(null);
 
   // Google-OAuth path: when the user lands on Step 2 directly (no identity
   // collected on Step 1) they still need to supply phone + headshot before
@@ -147,8 +176,8 @@ export default function InviteAcceptPage() {
 
   if (loadingPreview) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 p-4">
-        <div className="flex items-center gap-3 text-slate-300">
+      <div className="min-h-screen flex items-center justify-center bg-muted p-4">
+        <div className="flex items-center gap-3 text-foreground">
           <Loader2 className="h-5 w-5 animate-spin" />
           Loading invite…
         </div>
@@ -158,7 +187,7 @@ export default function InviteAcceptPage() {
 
   if (previewError || !preview || !token) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 p-4">
+      <div className="min-h-screen flex items-center justify-center bg-muted p-4">
         <div className="w-full max-w-md space-y-4">
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
@@ -168,9 +197,9 @@ export default function InviteAcceptPage() {
                 "This invite is no longer available."}
             </AlertDescription>
           </Alert>
-          <div className="text-center text-sm text-slate-400">
+          <div className="text-center text-sm text-muted-foreground">
             Already have an account?{" "}
-            <Link href="/login" className="text-brand-harbour-400 hover:underline">
+            <Link href="/login" className="text-primary underline">
               Login
             </Link>
           </div>
@@ -181,6 +210,8 @@ export default function InviteAcceptPage() {
 
   function handleIdentityContinue(values: IdentityValues) {
     setIdentity(values);
+    setIdentityError(null);
+    setAcceptError(null);
     setStep("terms");
   }
 
@@ -204,6 +235,7 @@ export default function InviteAcceptPage() {
     }
 
     setSubmitting(true);
+    setAcceptError(null);
     try {
       const body = identity
         ? {
@@ -230,7 +262,23 @@ export default function InviteAcceptPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(apiErrorMessage(data) ?? "Failed to accept invite");
+        const message = apiErrorMessage(data) ?? "Failed to accept invite";
+        const refused = refusedField(data);
+        if (identity && refused) {
+          // Back to step 1, beside the box that needs changing.
+          setIdentityError({
+            field: refused.field,
+            message: refused.message,
+            nonce: Date.now(),
+          });
+          setStep("identity");
+        } else if (!identity && refused?.field === "phone") {
+          setGoogleExtrasError(refused.message);
+        } else if (!identity && refused?.field === "headshot") {
+          setGoogleExtrasError(refused.message);
+        } else {
+          setAcceptError(message);
+        }
         return;
       }
 
@@ -278,16 +326,16 @@ export default function InviteAcceptPage() {
         preview.role === "USER" ? "/dashboard/field" : "/dashboard?firstRun=tech",
       );
     } catch {
-      toast.error("Network error. Please try again.");
+      setAcceptError(NETWORK_ERROR_MESSAGE);
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-950 p-4">
+    <div className="min-h-screen flex items-center justify-center bg-muted p-4">
       <div className="w-full max-w-md">
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 sm:p-8 shadow-xl">
+        <div data-testid="invite-card" className="rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-xl sm:p-8">
           {inviteErrorMessage && (
             <Alert variant="destructive" className="mb-4">
               <AlertCircle className="h-4 w-4" />
@@ -300,12 +348,14 @@ export default function InviteAcceptPage() {
               inviteeEmail={preview.email}
               organizationName={preview.organizationName}
               onContinue={handleIdentityContinue}
+              initialValues={identity}
+              serverError={identityError}
             />
           ) : (
             <>
               {isGooglePath && (
                 <div
-                  className="space-y-4 pb-4 mb-4 border-b border-slate-800"
+                  className="space-y-4 pb-4 mb-4 border-b border-border"
                   data-testid="google-extras"
                 >
                   <div>
@@ -330,7 +380,7 @@ export default function InviteAcceptPage() {
 
                   <div className="space-y-2">
                     <Label htmlFor="google-headshot">
-                      Headshot · used on your evidence photos
+                      Headshot (required) · used on your evidence photos
                     </Label>
                     <Input
                       id="google-headshot"
@@ -349,7 +399,7 @@ export default function InviteAcceptPage() {
                   </div>
 
                   {googleExtrasError && (
-                    <p className="text-sm text-destructive">
+                    <p role="alert" className="text-sm text-destructive">
                       {googleExtrasError}
                     </p>
                   )}
@@ -361,14 +411,15 @@ export default function InviteAcceptPage() {
                 roleLabel={preview.roleLabel}
                 submitting={submitting}
                 disabled={isGooglePath && !googleExtrasValid}
+                error={acceptError}
                 onSubmit={handleSubmit}
               />
             </>
           )}
 
-          <div className="mt-6 text-center text-xs text-slate-500">
+          <div className="mt-6 text-center text-xs text-muted-foreground">
             Already have an account?{" "}
-            <Link href="/login" className="text-brand-harbour-400 hover:underline">
+            <Link href="/login" className="text-primary underline">
               Sign in
             </Link>
           </div>
