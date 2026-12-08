@@ -846,48 +846,109 @@ describe("discovery kind B: the access decision is confirmed inside the write's 
   /**
    * PGlite is one Postgres session, so a second writer cannot be made to wait
    * on these locks here. This guard pins the statements instead: each write
-   * locks the lead for update and the client, its owner and the caller for
-   * share, on the transaction's own connection, before it writes. Deleting a
-   * lock turns it red. Concurrency itself is the named limit in spec A19.
+   * first bounds its lock waits, then locks the lead for update and the
+   * client, its owner, the caller's workspace membership and the caller for
+   * share, on the transaction's own connection, before it writes. A job link
+   * also holds the job and the job's owner. Deleting a lock turns it red.
+   * Concurrency itself is the named limit in spec A19.
    */
-  it("takes its row locks on the transaction's connection before writing", async () => {
-    await seed("l-m", { clientId: "c-m", createdByUserId: "manager-a" });
-    const statements: string[] = [];
+  type Recorded = { sql: string; rows: unknown };
+  function recordStatements(): Recorded[] {
+    const statements: Recorded[] = [];
     const real = db.prisma.$transaction.bind(db.prisma);
     vi.spyOn(db.prisma, "$transaction").mockImplementation(((fn: (tx: unknown) => unknown) =>
       (real as (f: (tx: unknown) => unknown) => unknown)(async (tx: unknown) => {
-        // A view of this transaction's client that records each raw query;
-        // the client itself is not modified.
+        // A view of this transaction's client that records each raw statement
+        // and what it returned; the client itself is not modified.
         const target = tx as Record<string | symbol, unknown>;
         const recording = new Proxy(target, {
           get(obj, prop) {
             const value = Reflect.get(obj, prop);
-            if (prop !== "$queryRaw" || typeof value !== "function") return value;
-            return (q: { strings: readonly string[] }) => {
-              statements.push(q.strings.join("?"));
-              return (value as (x: unknown) => unknown).call(obj, q);
+            if ((prop !== "$queryRaw" && prop !== "$executeRaw") || typeof value !== "function") {
+              return value;
+            }
+            return async (q: unknown, ...rest: unknown[]) => {
+              const strings = Array.isArray(q)
+                ? (q as readonly string[])
+                : (q as { strings: readonly string[] }).strings;
+              const entry: Recorded = { sql: strings.join("?"), rows: undefined };
+              statements.push(entry);
+              entry.rows = await (value as (...x: unknown[]) => unknown).call(obj, q, ...rest);
+              return entry.rows;
             };
           },
         });
         return fn(recording);
       })) as typeof db.prisma.$transaction);
+    return statements;
+  }
+  const has = (list: Recorded[], re: RegExp) => list.some((q) => re.test(q.sql));
+  const firstIsLockTimeout = (list: Recorded[]) =>
+    /^SET LOCAL lock_timeout = '2s'$/.test(list[0]?.sql ?? "");
+
+  it("takes its row locks on the transaction's connection before writing", async () => {
+    await seed("l-m", { clientId: "c-m", createdByUserId: "manager-a" });
+    const statements = recordStatements();
 
     expect(
       (await updateLead(as("admin-a"), "l-m", { summary: "Changed" }, await etagOf("l-m"))).ok,
     ).toBe(true);
-    expect(statements.some((q) => /FROM "Lead" .*FOR UPDATE/.test(q))).toBe(true);
-    expect(statements.some((q) => /FROM "Client" .*FOR SHARE OF c, u/.test(q))).toBe(true);
-    expect(statements.some((q) => /FROM "User" .*FOR SHARE/.test(q))).toBe(true);
+    expect(firstIsLockTimeout(statements)).toBe(true);
+    expect(has(statements, /FROM "Lead" .*FOR UPDATE/)).toBe(true);
+    expect(has(statements, /FROM "Client" .*FOR SHARE OF c, u/)).toBe(true);
+    expect(has(statements, /FROM "WorkspaceMember" .*FOR SHARE OF wm/)).toBe(true);
+    expect(has(statements, /FROM "User" .*FOR SHARE/)).toBe(true);
 
     statements.length = 0;
     expect((await createLead(as("admin-a"), { clientId: "c-m", ...CREATE })).ok).toBe(true);
-    expect(statements.some((q) => /FROM "Client" .*FOR SHARE OF c, u/.test(q))).toBe(true);
-    expect(statements.some((q) => /FROM "User" .*FOR SHARE/.test(q))).toBe(true);
+    expect(firstIsLockTimeout(statements)).toBe(true);
+    expect(has(statements, /FROM "Client" .*FOR SHARE OF c, u/)).toBe(true);
+    expect(has(statements, /FROM "WorkspaceMember" .*FOR SHARE OF wm/)).toBe(true);
+    expect(has(statements, /FROM "User" .*FOR SHARE/)).toBe(true);
 
     statements.length = 0;
     expect((await deleteLead(as("admin-a"), "l-m")).ok).toBe(true);
-    expect(statements.some((q) => /FROM "Lead" .*FOR UPDATE/.test(q))).toBe(true);
-    expect(statements.some((q) => /FROM "User" .*FOR SHARE/.test(q))).toBe(true);
+    expect(firstIsLockTimeout(statements)).toBe(true);
+    expect(has(statements, /FROM "Lead" .*FOR UPDATE/)).toBe(true);
+    expect(has(statements, /FROM "WorkspaceMember" .*FOR SHARE OF wm/)).toBe(true);
+    expect(has(statements, /FROM "User" .*FOR SHARE/)).toBe(true);
+  });
+
+  it("the membership lock holds the caller's own member row of the client's workspace", async () => {
+    // c-a is in workspace w-a, where manager-a is an ACTIVE member. Whether
+    // the write is then allowed is reach's answer; the lock comes first.
+    await seed("l-a");
+    const statements = recordStatements();
+    await updateLead(as("manager-a"), "l-a", { summary: "Changed" }, await etagOf("l-a"));
+    const member = statements.find((q) => /FROM "WorkspaceMember" .*FOR SHARE OF wm/.test(q.sql));
+    expect(member?.rows).toEqual([{ id: "wm-manager-a" }]);
+
+    // A caller with no membership of that workspace holds nothing there.
+    statements.length = 0;
+    await updateLead(as("admin-a"), "l-a", { summary: "Again" }, await etagOf("l-a"));
+    const none = statements.find((q) => /FROM "WorkspaceMember" .*FOR SHARE OF wm/.test(q.sql));
+    expect(none?.rows).toEqual([]);
+  });
+
+  it("linking a job holds the job and the job's owner before checking reach", async () => {
+    await seed("l-a", { stage: "QUOTED" });
+    const statements = recordStatements();
+    expect(
+      (
+        await updateLead(
+          as("admin-a"),
+          "l-a",
+          { stage: "WON", inspectionId: "j-a" },
+          await etagOf("l-a"),
+        )
+      ).ok,
+    ).toBe(true);
+    expect(firstIsLockTimeout(statements)).toBe(true);
+    expect(has(statements, /FROM "Inspection" WHERE "id" = \? FOR SHARE/)).toBe(true);
+    const owner = statements.find((q) =>
+      /FROM "User" u JOIN "Inspection" i ON i\."userId" = u\."id" .*FOR SHARE OF u/.test(q.sql),
+    );
+    expect(owner?.rows).toEqual([{ id: "admin-a" }]);
   });
 
   it("a deadlock or write conflict answers 409 to retry, never a 500", async () => {
