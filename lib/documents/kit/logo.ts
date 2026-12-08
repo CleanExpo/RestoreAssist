@@ -137,6 +137,14 @@ async function readCapped(
   return out;
 }
 
+function positiveIntOr(value: number | undefined, fallback: number): number {
+  return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fallback;
+}
+
+function nonNegativeIntOr(value: number | undefined, fallback: number): number {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : fallback;
+}
+
 function hostOf(url: string): string {
   try {
     return new URL(url).host;
@@ -160,9 +168,14 @@ export async function loadLogo(
 ): Promise<LogoResult> {
   if (!url) return { outcome: "blocked", bytes: null, kind: null };
 
-  const timeoutMs = options.timeoutMs ?? LOGO_TIMEOUT_MS;
-  const maxBytes = options.maxBytes ?? LOGO_MAX_BYTES;
-  const maxRedirects = options.maxRedirects ?? LOGO_MAX_REDIRECTS;
+  // An override that is not a usable number falls back to the default, so a
+  // bad option can never switch a limit off or make the loader throw.
+  const timeoutMs = positiveIntOr(options.timeoutMs, LOGO_TIMEOUT_MS);
+  const maxBytes = positiveIntOr(options.maxBytes, LOGO_MAX_BYTES);
+  const maxRedirects = Math.min(
+    nonNegativeIntOr(options.maxRedirects, LOGO_MAX_REDIRECTS),
+    LOGO_MAX_REDIRECTS,
+  );
   const requirePngOrJpeg = options.requirePngOrJpeg ?? true;
   const fetchImpl = options.fetchImpl ?? fetch;
   const isSafe = options.isSafe ?? isSafePublicHttpsUrl;

@@ -195,6 +195,55 @@ describe("loadLogo", () => {
     expect(result.outcome).toBe("timeout");
   });
 
+  describe("an unusable numeric option falls back to the default limit", () => {
+    it.each([Number.NaN, -1, 0, 1.5, Number.POSITIVE_INFINITY])(
+      "timeoutMs %s does not throw",
+      async (timeoutMs) => {
+        const result = await loadLogo("https://cdn.example.com/logo.png", {
+          isSafe: allowAll,
+          timeoutMs,
+          fetchImpl: respond(PNG_1PX),
+        });
+        expect(result.outcome).toBe("ok");
+      },
+    );
+
+    it.each([Number.NaN, -1, 0, Number.POSITIVE_INFINITY])(
+      "maxBytes %s keeps the 1 MB cap",
+      async (maxBytes) => {
+        const big = new Uint8Array(1024 * 1024 + 1);
+        big.set(PNG_1PX.subarray(0, 8));
+        const result = await loadLogo("https://cdn.example.com/big.png", {
+          isSafe: allowAll,
+          maxBytes,
+          fetchImpl: respond(big),
+        });
+        expect(result.outcome).toBe("too-large");
+      },
+    );
+
+    it.each([Number.NaN, -1, 10, Number.POSITIVE_INFINITY])(
+      "maxRedirects %s keeps at most 3 hops",
+      async (maxRedirects) => {
+        // Redirects six times, then serves an image: a loader without the
+        // 3-hop limit returns "ok" here instead of looping forever.
+        let calls = 0;
+        const fetchImpl = vi.fn(async () =>
+          ++calls <= 6
+            ? new Response(null, { status: 302, headers: { location: "/again" } })
+            : new Response(PNG_1PX),
+        ) as unknown as typeof fetch;
+        const result = await loadLogo("https://cdn.example.com/x", {
+          isSafe: allowAll,
+          maxRedirects,
+          fetchImpl,
+        });
+        expect(result.outcome).toBe("blocked");
+        expect(fetchImpl).toHaveBeenCalledTimes(4);
+      },
+    );
+  });
+
   it("logs the outcome and host only, never the path or query", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await loadLogo("https://cdn.example.com/private/logo.png?token=s3cr3t", {
