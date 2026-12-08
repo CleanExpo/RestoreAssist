@@ -1,7 +1,9 @@
 /**
  * Sprint G: Job-Type Workflow Definitions
  * Required evidence per claim type for 13 job types
- * Workflow configurations aligned to IICRC S500:2021
+ * Workflow configurations aligned to IICRC S500. Steps carry structured
+ * clause references (`standardRefs`); the edition is named per job through
+ * `formatStandardRef()` and `applicableStandard()`, never typed here (RA-8956).
  *
  * Each job type defines a sequence of workflow steps.
  * Each step specifies required and optional evidence classes,
@@ -9,7 +11,12 @@
  */
 
 import type { EvidenceClass } from "@/lib/types/evidence";
-import { standardCite } from "@/lib/nir-standards-mapping";
+import {
+  applicableStandard,
+  standardCite,
+  type StandardKey,
+  type StandardsJurisdiction,
+} from "@/lib/nir-standards-mapping";
 import { ASBESTOS_PRESUMPTION_YEAR } from "@/lib/compliance/asbestos-era";
 
 /** RA-8327: the asbestos years come from the registry, never a copy here. */
@@ -69,6 +76,34 @@ export interface WorkflowStepDefinition {
    * leaves these out of a pathway with no water.
    */
   waterOnly?: boolean;
+  /**
+   * RA-9007: the standard clauses this step implements. Display only. The
+   * edition is added per job by `formatStandardRef()`, because a template has
+   * no country and an AU job is governed by the Australian adoption.
+   */
+  standardRefs?: StandardRef[];
+}
+
+/**
+ * RA-9007: a clause of an IICRC standard, numbered as in the clause maps
+ * (brain-1 Wiki/knowledge/remediation-restoration/standards). The section is
+ * a number or range only; no standard text is copied.
+ */
+export interface StandardRef {
+  std: StandardKey;
+  section: string;
+}
+
+/**
+ * RA-9007: an advisory check a step should satisfy under the standard. Our
+ * own words plus a clause reference. Never read by the submission gate,
+ * the mandatory evidence count or the step rows: it blocks nothing.
+ */
+export interface StageCheck {
+  checkKey: string;
+  title: string;
+  detail: string;
+  ref: StandardRef;
 }
 
 /** Full workflow template for a job type */
@@ -137,7 +172,7 @@ const STEP_ENVIRONMENTAL_READINGS: WorkflowStepDefinition = {
     "Record ambient temperature, relative humidity, and dew point for each affected room " +
     "and at least one unaffected reference room. Use a calibrated hygrometer. " +
     "Note air circulation status (HVAC, windows). These readings establish the " +
-    "psychrometric baseline per IICRC S500:2021 §7.3.",
+    "psychrometric baseline.",
   stepDescriptionShort: "Temp/RH/dew point per room + reference room.",
   requiredEvidenceClasses: ["AMBIENT_ENVIRONMENTAL"],
   optionalEvidenceClasses: ["TECHNICIAN_NOTE"],
@@ -145,6 +180,7 @@ const STEP_ENVIRONMENTAL_READINGS: WorkflowStepDefinition = {
   isMandatory: true,
   riskTier: 1,
   waterOnly: true,
+  standardRefs: [{ std: "S500", section: "9.2.3" }],
 };
 
 const STEP_MOISTURE_SURVEY: WorkflowStepDefinition = {
@@ -154,8 +190,7 @@ const STEP_MOISTURE_SURVEY: WorkflowStepDefinition = {
     "Conduct a systematic moisture survey of all affected and adjacent areas. " +
     "Use both pin-type and pinless moisture meters. Record readings on " +
     "walls (at 150mm, 600mm, and 1200mm heights), floors, and ceilings. " +
-    "Map the moisture boundary — the line between wet and dry. " +
-    "Per IICRC S500:2021 §10.2.",
+    "Map the moisture boundary — the line between wet and dry.",
   stepDescriptionShort: "Pin + pinless readings. Map moisture boundary.",
   requiredEvidenceClasses: ["MOISTURE_READING"],
   optionalEvidenceClasses: ["THERMAL_IMAGE", "FLOOR_PLAN"],
@@ -165,6 +200,10 @@ const STEP_MOISTURE_SURVEY: WorkflowStepDefinition = {
   escalationNote:
     "Elevated: Accurate moisture mapping is critical for drying scope.",
   waterOnly: true,
+  standardRefs: [
+    { std: "S500", section: "10.6.3" },
+    { std: "S500", section: "10.6.8" },
+  ],
 };
 
 const STEP_THERMAL_IMAGING: WorkflowStepDefinition = {
@@ -173,8 +212,7 @@ const STEP_THERMAL_IMAGING: WorkflowStepDefinition = {
   stepDescription:
     "Use an infrared camera to identify hidden moisture behind walls, ceilings, " +
     "and under floors. Capture thermal images of each affected area alongside " +
-    "a standard photo of the same view for comparison. " +
-    "Per IICRC S500:2021 §10.2.4.",
+    "a standard photo of the same view for comparison.",
   stepDescriptionShort:
     "IR camera scan of all affected areas + comparison photos.",
   requiredEvidenceClasses: ["THERMAL_IMAGE"],
@@ -183,6 +221,7 @@ const STEP_THERMAL_IMAGING: WorkflowStepDefinition = {
   isMandatory: false,
   riskTier: 1,
   waterOnly: true,
+  standardRefs: [{ std: "S500", section: "10.6.8" }],
 };
 
 const STEP_FLOOR_PLAN_SKETCH: WorkflowStepDefinition = {
@@ -206,8 +245,7 @@ const STEP_EQUIPMENT_DEPLOYMENT: WorkflowStepDefinition = {
   stepDescription:
     "Deploy drying equipment (dehumidifiers, air movers, HEPA units). " +
     "Photograph each piece of equipment in position showing serial number/asset tag. " +
-    "Record equipment type, serial number, and placement location. " +
-    "Per IICRC S500:2021 §11.1.",
+    "Record equipment type, serial number, and placement location.",
   stepDescriptionShort: "Deploy + photo each unit with serial visible.",
   requiredEvidenceClasses: ["PHOTO_EQUIPMENT", "EQUIPMENT_LOG"],
   optionalEvidenceClasses: ["FLOOR_PLAN"],
@@ -216,6 +254,7 @@ const STEP_EQUIPMENT_DEPLOYMENT: WorkflowStepDefinition = {
   riskTier: 1,
   // RA-8276: drying equipment; the Claim Pathway leaves it out with no water.
   waterOnly: true,
+  standardRefs: [{ std: "S500", section: "12.5.1–12.5.3" }],
 };
 
 const STEP_SCOPE_OF_WORKS: WorkflowStepDefinition = {
@@ -239,8 +278,7 @@ const STEP_COMPLETION_VERIFICATION: WorkflowStepDefinition = {
   stepDescription:
     "Final moisture readings confirming materials have reached target drying goals. " +
     "Photograph restored areas showing completion standard. " +
-    "Obtain client sign-off on completed works. " +
-    "Per IICRC S500:2021 §12.6.",
+    "Obtain client sign-off on completed works.",
   stepDescriptionShort:
     "Final readings at goal + completion photos + client sign-off.",
   requiredEvidenceClasses: [
@@ -254,6 +292,10 @@ const STEP_COMPLETION_VERIFICATION: WorkflowStepDefinition = {
   riskTier: 2,
   escalationNote:
     "Elevated: Completion verification is insurance audit trigger.",
+  standardRefs: [
+    { std: "S500", section: "12.5.7" },
+    { std: "S500", section: "12.6" },
+  ],
 };
 
 /**
@@ -288,6 +330,8 @@ const STEP_FIRE_EQUIPMENT_DEPLOYMENT: WorkflowStepDefinition = {
     `Per IICRC ${standardCite("S700")}.`,
   // Air filtration is fire work, needed with or without water.
   waterOnly: false,
+  // RA-9007: cites S700 in its own wording; it must not inherit S500 drying refs.
+  standardRefs: undefined,
 };
 
 const STEP_FIRE_SCOPE_OF_WORKS: WorkflowStepDefinition = {
@@ -319,6 +363,8 @@ const STEP_FIRE_ENVIRONMENTAL_READINGS: WorkflowStepDefinition = {
     "readings record the site conditions the cleaning was carried out in.",
   stepDescriptionShort: "Temp/RH per room + reference room.",
   waterOnly: false,
+  // RA-9007: not the S500 psychrometric baseline, so no S500 reference.
+  standardRefs: undefined,
 };
 
 /**
@@ -357,8 +403,7 @@ const STEP_CONTAMINATION_ASSESSMENT: WorkflowStepDefinition = {
   stepDescription:
     "Assess contamination level. For Category 2 (grey water) or Category 3 (black water), " +
     "document the contamination source, affected materials, and required PPE level. " +
-    "Take samples for lab analysis if contamination type is uncertain. " +
-    "Per IICRC S500:2021 §7.3.",
+    "Take samples for lab analysis if contamination type is uncertain.",
   stepDescriptionShort: "Contamination source + PPE level + samples if needed.",
   requiredEvidenceClasses: ["PHOTO_DAMAGE", "TECHNICIAN_NOTE"],
   optionalEvidenceClasses: ["LAB_RESULT", "VIDEO_WALKTHROUGH"],
@@ -367,6 +412,10 @@ const STEP_CONTAMINATION_ASSESSMENT: WorkflowStepDefinition = {
   riskTier: 3,
   escalationNote:
     "Critical: Contamination misclassification is a health/liability risk.",
+  standardRefs: [
+    { std: "S500", section: "10.6.7" },
+    { std: "S500", section: "12.3" },
+  ],
 };
 
 const STEP_MOULD_SAMPLING: WorkflowStepDefinition = {
@@ -481,8 +530,7 @@ const STEP_PROGRESS_MONITORING: WorkflowStepDefinition = {
   stepDescription:
     "Record daily moisture readings at all mapped points. " +
     "Check equipment is running and positioned correctly. " +
-    "Photograph any changes in conditions. Record environmental readings. " +
-    "Per IICRC S500:2021 §12.4.",
+    "Photograph any changes in conditions. Record environmental readings.",
   stepDescriptionShort:
     "Daily moisture + environmental readings + equipment check.",
   requiredEvidenceClasses: ["MOISTURE_READING", "AMBIENT_ENVIRONMENTAL"],
@@ -491,6 +539,7 @@ const STEP_PROGRESS_MONITORING: WorkflowStepDefinition = {
   isMandatory: true,
   riskTier: 1,
   waterOnly: true,
+  standardRefs: [{ std: "S500", section: "12.5.6" }],
 };
 
 const STEP_STRATA_COMMON_AREAS: WorkflowStepDefinition = {
@@ -921,4 +970,306 @@ export function getRequiredEvidenceClasses(jobType: JobType): EvidenceClass[] {
     }
   }
   return Array.from(classes);
+}
+
+// ============================================
+// RA-9007: ADVISORY STAGE CHECKS AND CITATIONS
+// ============================================
+
+const s500 = (section: string): StandardRef => ({ std: "S500", section });
+
+/**
+ * Advisory checks per job type, keyed by an EXISTING stepKey. They sit
+ * outside `steps[]` on purpose: step rows are copied once when a workflow
+ * starts and the submission gate reads `steps[]` live, so a new step would
+ * miss existing jobs and could change what blocks submission. Looked up live
+ * by stepKey, these reach every water job and block nothing.
+ *
+ * Wording is ours; only clause numbers come from the S500 clause maps
+ * (brain-1, grade A1, 2021 numbering). Water only for now; other job types
+ * follow in later RA-9006 slices.
+ */
+const STAGE_CHECKS: Partial<
+  Record<JobType, Readonly<Record<string, readonly StageCheck[]>>>
+> = {
+  WATER_DAMAGE: {
+    site_arrival: [
+      {
+        checkKey: "safety_survey_before_entry",
+        title: "Safety survey before entry",
+        detail:
+          "Check structure, power and gas before anyone goes in. Remove or " +
+          "manage each hazard before restoration starts.",
+        ref: s500("12.2.4"),
+      },
+    ],
+    client_authority: [
+      {
+        checkKey: "signed_authority",
+        title: "Signed authority before any work",
+        detail:
+          "Written authority from the owner or their agent, signed before " +
+          "any service starts.",
+        ref: s500("9.1.1"),
+      },
+      {
+        checkKey: "contract_names_goals",
+        title: "Contract names the work and the drying goals",
+        detail:
+          "The written contract names the parties, the work, the known " +
+          "limitations and the drying goals.",
+        ref: s500("9.1.2"),
+      },
+    ],
+    initial_damage_documentation: [
+      {
+        checkKey: "source_stopped",
+        title: "Water source stopped",
+        detail:
+          "Find the source and stop, repair or contain it before " +
+          "restoration. Extraction may start earlier to limit spread.",
+        ref: s500("12.2.5"),
+      },
+      {
+        checkKey: "pre_existing_damage",
+        title: "Pre-existing damage recorded",
+        detail:
+          "Separate old damage (wear, earlier leaks, staining) from this " +
+          "loss, record it and tell the client.",
+        ref: s500("10.6.4"),
+      },
+    ],
+    environmental_readings: [
+      {
+        checkKey: "unaffected_reference",
+        title: "Unaffected area logged as well",
+        detail:
+          "Log temperature and RH in an unaffected area as well as the " +
+          "affected rooms, with the instrument used.",
+        ref: s500("9.2.3"),
+      },
+    ],
+    moisture_survey: [
+      {
+        checkKey: "dry_edge_reached",
+        title: "Survey reaches dry material",
+        detail:
+          "Work outward from the source in every direction, including the " +
+          "rooms beside, above and below, until readings are dry.",
+        ref: s500("10.6.3"),
+      },
+      {
+        checkKey: "dry_standard_set",
+        title: "Dry standard and drying goal set",
+        detail:
+          "Read the same material in an unaffected area for the dry " +
+          "standard, and record the drying goal for each material.",
+        ref: s500("10.6.6"),
+      },
+    ],
+    thermal_imaging: [
+      {
+        checkKey: "meter_confirms_thermal",
+        title: "Meter confirms the thermal image",
+        detail:
+          "A thermal image only suggests moisture. Confirm each suspect " +
+          "area with a moisture meter and record the reading.",
+        ref: s500("10.6.8"),
+      },
+    ],
+    contamination_assessment: [
+      {
+        checkKey: "determinations_with_reasons",
+        title: "Category, Class and restorability, with reasons",
+        detail:
+          "Record the Category (allowing for time and temperature), the " +
+          "Class and which materials can be restored, and why.",
+        ref: s500("12.2.6–12.2.9"),
+      },
+      {
+        checkKey: "iep_triggers_checked",
+        title: "Independent expert triggers checked",
+        detail:
+          "High-risk occupants, a public-health building, likely health " +
+          "effects or an unknown contaminant call for an independent expert.",
+        ref: s500("10.6.7"),
+      },
+      {
+        checkKey: "remediate_before_drying",
+        title: "Category 2 or 3: remediate before drying",
+        detail:
+          "PPE, containment and bulk removal come before restorative " +
+          "drying, with humidity controlled meanwhile.",
+        ref: s500("12.3"),
+      },
+      {
+        checkKey: "biocide_consent",
+        title: "Written consent before any biocide",
+        detail:
+          "Written informed consent, the safety data sheet on site, label " +
+          "directions followed and each application recorded.",
+        ref: s500("12.3.10"),
+      },
+      {
+        checkKey: "post_remediation_evaluation",
+        title: "Post-remediation evaluation",
+        detail:
+          "After remediation, surfaces are visibly free of dust and debris " +
+          "with no malodour before drying continues.",
+        ref: s500("12.3.10.4"),
+      },
+    ],
+    floor_plan_sketch: [
+      {
+        checkKey: "extent_on_plan",
+        title: "Extent of migration on the plan",
+        detail:
+          "The plan shows how far the water went in every direction, " +
+          "including wall bases and the spaces above and below.",
+        ref: s500("10.6.3"),
+      },
+    ],
+    equipment_deployment: [
+      {
+        checkKey: "written_drying_plan",
+        title: "Written drying plan",
+        detail:
+          "Record the target conditions, the drying system (open, closed or " +
+          "combination), the equipment and why it was sized that way.",
+        ref: s500("12.2.2"),
+      },
+      {
+        checkKey: "equipment_sized",
+        title: "Equipment sized from the job",
+        detail:
+          "Size dehumidifiers and air movers from Class, wet area, build-out " +
+          "and weather, then adjust from the readings.",
+        ref: s500("12.5.1–12.5.3"),
+      },
+    ],
+    scope_of_works: [
+      {
+        checkKey: "lccc_recorded",
+        title: "Limitations, complexities, complications and conflicts",
+        detail:
+          "Record each one, agree limitations in writing before work, and " +
+          "tell the owner in writing of any complication found later.",
+        ref: s500("11"),
+      },
+      {
+        checkKey: "departures_recorded",
+        title: "Departures from the standard recorded",
+        detail:
+          "Where a client choice prevents compliance, record the reasons, " +
+          "warn in writing and tell the parties.",
+        ref: s500("9.2.6"),
+      },
+    ],
+    progress_monitoring: [
+      {
+        checkKey: "same_meter_same_spots",
+        title: "Same meter, same spots, at least daily",
+        detail:
+          "Read the same points with the same meter (or one checked against " +
+          "it), and log air outside, in affected and unaffected areas and at " +
+          "each dehumidifier.",
+        ref: s500("12.5.6"),
+      },
+      {
+        checkKey: "stalled_reading_acted_on",
+        title: "A stalled reading changes the plan",
+        detail:
+          "If readings stop falling, change the drying set-up and record " +
+          "what changed.",
+        ref: s500("12.5.6"),
+      },
+    ],
+    completion_verification: [
+      {
+        checkKey: "goals_proven_before_removal",
+        title: "Equipment stays until the goals are proven",
+        detail:
+          "Remove drying equipment only once the readings meet the drying " +
+          "goals recorded at the start.",
+        ref: s500("12.5.7"),
+      },
+      {
+        checkKey: "completion_sequence",
+        title: "Repairs, final clean, then contents back",
+        detail:
+          "Licensed trades do the repairs, a final clean follows, and " +
+          "contents go back last.",
+        ref: s500("12.6"),
+      },
+    ],
+  },
+};
+
+/** Advisory checks for one step of a job type; empty when there are none. */
+export function getStageChecks(
+  jobType: JobType,
+  stepKey: string,
+): readonly StageCheck[] {
+  return STAGE_CHECKS[jobType]?.[stepKey] ?? [];
+}
+
+/**
+ * The citation for a clause on a specific job. The edition comes from
+ * `applicableStandard()` (RA-8956): an AU job names the Australian adoption, an
+ * NZ job the ANSI publication. With no recorded country the edition is left
+ * out rather than assuming Australia (see `citedStandards()`).
+ */
+export function formatStandardRef(
+  ref: StandardRef,
+  jurisdiction: StandardsJurisdiction | null,
+): string {
+  const designation =
+    jurisdiction === null
+      ? `IICRC ${ref.std}`
+      : applicableStandard(ref.std, jurisdiction);
+  return `${designation} §${ref.section}`;
+}
+
+/** A step's live wording, citations and advisory checks for one job. */
+export interface StepStandardsGuide {
+  stepDescription: string;
+  stepDescriptionShort: string;
+  citations: string[];
+  checks: Array<{
+    checkKey: string;
+    title: string;
+    detail: string;
+    citation: string;
+  }>;
+}
+
+/**
+ * RA-9007: the current template wording, citations and advisory checks for
+ * each step of a job type, keyed by stepKey. Step rows keep the text copied
+ * when the workflow started; this is how an existing job sees the corrected
+ * wording and the edition that governs it. Null for an unknown job type.
+ */
+export function buildStepStandardsGuide(
+  jobType: string,
+  jurisdiction: StandardsJurisdiction | null,
+): Record<string, StepStandardsGuide> | null {
+  if (!(JOB_TYPES as readonly string[]).includes(jobType)) return null;
+  const template = getWorkflowTemplate(jobType as JobType);
+  const guide: Record<string, StepStandardsGuide> = {};
+  for (const step of template.steps) {
+    guide[step.stepKey] = {
+      stepDescription: step.stepDescription,
+      stepDescriptionShort: step.stepDescriptionShort,
+      citations: (step.standardRefs ?? []).map((r) =>
+        formatStandardRef(r, jurisdiction),
+      ),
+      checks: getStageChecks(jobType as JobType, step.stepKey).map((c) => ({
+        checkKey: c.checkKey,
+        title: c.title,
+        detail: c.detail,
+        citation: formatStandardRef(c.ref, jurisdiction),
+      })),
+    };
+  }
+  return guide;
 }

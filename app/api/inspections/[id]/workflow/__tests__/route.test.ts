@@ -210,3 +210,68 @@ describe("workflow routes: a body that is not a JSON object is a 400", () => {
     }
   }
 });
+
+// RA-9007: the capture page shows advisory standards checks with the edition
+// that governs the job's country. Old step rows keep the text copied when the
+// workflow started, so the GET returns the live wording beside them.
+describe("GET /api/inspections/[id]/workflow — standards guide (RA-9007)", () => {
+  async function guideFor(propertyCountry: string | null) {
+    vi.mocked(assertInspectionReadable).mockResolvedValue({
+      ok: true,
+      data: {},
+    } as never);
+    const pg = prisma as unknown as {
+      inspection: { findFirst: ReturnType<typeof vi.fn> };
+      inspectionWorkflow: { findUnique: ReturnType<typeof vi.fn> };
+      evidenceItem: { findMany: ReturnType<typeof vi.fn> };
+      exceptionReason: { findMany: ReturnType<typeof vi.fn> };
+    };
+    pg.inspection.findFirst.mockResolvedValue(
+      propertyCountry === null ? null : { propertyCountry },
+    );
+    pg.inspectionWorkflow.findUnique.mockResolvedValue({
+      id: "wf_1",
+      jobType: "WATER_DAMAGE",
+      steps: [],
+    });
+    pg.evidenceItem.findMany.mockResolvedValue([]);
+    pg.exceptionReason.findMany.mockResolvedValue([]);
+
+    const res = await GET(
+      new NextRequest("http://localhost/api/inspections/insp_1/workflow"),
+      { params: Promise.resolve({ id: "insp_1" }) },
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    return body.workflow.standardsGuide;
+  }
+
+  it("names the Australian adoption on an AU job", async () => {
+    const guide = await guideFor("AU");
+    const source = guide.initial_damage_documentation.checks.find(
+      (c: { checkKey: string }) => c.checkKey === "source_stopped",
+    );
+    expect(source.citation).toBe("AS-IICRC S500:2025 §12.2.5");
+    expect(guide.moisture_survey.citations).toEqual([
+      "AS-IICRC S500:2025 §10.6.3",
+      "AS-IICRC S500:2025 §10.6.8",
+    ]);
+  });
+
+  it("names the ANSI publication on an NZ job", async () => {
+    const guide = await guideFor("NZ");
+    expect(guide.moisture_survey.citations[0]).toBe(
+      "ANSI/IICRC S500-2021 §10.6.3",
+    );
+  });
+
+  it("names no edition when no country is recorded", async () => {
+    const guide = await guideFor(null);
+    expect(guide.moisture_survey.citations[0]).toBe("IICRC S500 §10.6.3");
+  });
+
+  it("returns the live step wording, with no hand-typed edition", async () => {
+    const guide = await guideFor("AU");
+    expect(guide.equipment_deployment.stepDescription).not.toMatch(/S500/);
+  });
+});

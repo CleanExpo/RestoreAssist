@@ -17,6 +17,38 @@ import {
   assertInspectionAssignedWrite,
   assertInspectionReadable,
 } from "@/lib/auth/assert-tenancy";
+import {
+  buildStepStandardsGuide,
+  type StepStandardsGuide,
+} from "@/lib/evidence/workflow-definitions";
+import { resolveJobJurisdiction } from "@/lib/documents/job-jurisdiction";
+
+/**
+ * RA-9007: the live step wording, edition-correct citations and advisory
+ * stage checks for this job, keyed by stepKey. Read-only and advisory: it
+ * changes no step row and nothing that blocks submission. The edition
+ * follows the job's country; with no country recorded it is left out.
+ * Any failure here returns null and the page keeps the stored step text.
+ */
+async function loadStandardsGuide(
+  inspectionId: string,
+  jobType: string,
+): Promise<Record<string, StepStandardsGuide> | null> {
+  try {
+    const inspection = await prisma.inspection.findFirst({
+      where: { id: inspectionId },
+      select: { propertyCountry: true },
+    });
+    const { jurisdiction } = resolveJobJurisdiction({
+      inspectionPropertyCountry: inspection?.propertyCountry ?? null,
+    });
+    const standardsJurisdiction =
+      jurisdiction === null ? null : jurisdiction === "NZ" ? "NZ" : "AU";
+    return buildStepStandardsGuide(jobType, standardsJurisdiction);
+  } catch {
+    return null;
+  }
+}
 
 // RA-7721 / D6: keep the apiError envelope for tenancy refusals.
 function tenancyError(
@@ -111,6 +143,7 @@ export async function GET(
         ...workflow,
         evidenceItems,
         exceptions,
+        standardsGuide: await loadStandardsGuide(inspectionId, workflow.jobType),
       },
     });
   } catch (error) {
@@ -212,7 +245,15 @@ export async function POST(
       return tenancyError(request, { status: 404, reason: "Inspection not found" });
     }
 
-    return NextResponse.json({ workflow }, { status: 201 });
+    return NextResponse.json(
+      {
+        workflow: {
+          ...workflow,
+          standardsGuide: await loadStandardsGuide(inspectionId, workflow.jobType),
+        },
+      },
+      { status: 201 },
+    );
   } catch (error) {
     return fromException(request, error, { stage: "create" });
   }
@@ -376,7 +417,12 @@ export async function PATCH(
       },
     });
 
-    return NextResponse.json({ workflow: updated });
+    return NextResponse.json({
+      workflow: updated && {
+        ...updated,
+        standardsGuide: await loadStandardsGuide(inspectionId, updated.jobType),
+      },
+    });
   } catch (error) {
     return fromException(request, error, { stage: "update" });
   }
