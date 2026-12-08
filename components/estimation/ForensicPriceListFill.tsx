@@ -91,7 +91,7 @@ export function ForensicPriceListFill({
             the job at least $2,500 before the tip fee.{" "}
             {existingLineCount > 0
               ? `This replaces all ${existingLineCount} line${existingLineCount === 1 ? "" : "s"} on the estimate`
-              : "The lines are added to this estimate"}
+              : "This adds the price-list lines to the estimate"}
             , and sets overheads, profit, contingency, escalation and rounding to
             zero. Nothing is saved until you save the estimate.
           </DialogDescription>

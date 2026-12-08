@@ -99,6 +99,40 @@ export function estimateLineSubtotal(
   return rate !== 0 ? figure(item.qty) * rate : figure(item.subtotal);
 }
 
+const MINIMUM_CHARGE_CODE = "FORENSIC_MINIMUM_CHARGE_ADJUSTMENT";
+
+/**
+ * RA-9013: lines filled from the bio price list are placed by their code, not
+ * guessed from their wording. The minimum charge top-up is held with materials,
+ * so no markup is added to it; the screen shows it on its own row.
+ */
+const PRICE_LIST_BUCKETS = new Map<string, Bucket>([
+  ["FORENSIC_CALL_OUT", "labour"],
+  ["FORENSIC_LABOUR_WEEKDAY", "labour"],
+  ["FORENSIC_LABOUR_SATURDAY", "labour"],
+  ["FORENSIC_AFD_HIRE", "equipment"],
+  ["FORENSIC_DEHUMIDIFIER_HIRE", "equipment"],
+  ["FORENSIC_FOGGER", "equipment"],
+  ["FORENSIC_OZONE", "equipment"],
+  ["FORENSIC_CHEMICALS", "chemicals"],
+  ["FORENSIC_MATERIALS", "chemicals"],
+  ["FORENSIC_AFD_FILTER", "chemicals"],
+  [MINIMUM_CHARGE_CODE, "chemicals"],
+  ["FORENSIC_TIP_FEE", "waste"],
+]);
+
+/** The part of the materials subtotal that is the minimum charge top-up. */
+export function minimumChargeSubtotal(
+  lineItems: EstimateLineInput[],
+  rateTables: EstimateRateTables | null | undefined,
+): number {
+  return cents(
+    lineItems
+      .filter((item) => item.code?.toUpperCase() === MINIMUM_CHARGE_CODE)
+      .reduce((sum, item) => sum + estimateLineSubtotal(item, rateTables), 0),
+  );
+}
+
 /**
  * Which total a line belongs to. Every line lands somewhere. A line nothing
  * else claims is materials, which carries no overheads, profit, contingency or
@@ -110,6 +144,9 @@ function bucketFor(item: EstimateLineInput): Bucket {
   const category = item.category ?? "";
   const mentions = (...words: string[]) =>
     words.some((word) => desc.includes(word));
+
+  const listed = PRICE_LIST_BUCKETS.get(code);
+  if (listed) return listed;
 
   if (
     code.startsWith("LAB-") ||
