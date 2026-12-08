@@ -1230,6 +1230,22 @@ export function formatStandardRef(
   return `${designation} §${ref.section}`;
 }
 
+/**
+ * RA-9020: the one citation line for a step, for every screen that names a
+ * clause beside it. Undefined when the job type or step carries no reference.
+ */
+export function formatStepRefs(
+  jobType: string,
+  stepKey: string,
+  jurisdiction: StandardsJurisdiction | null,
+): string | undefined {
+  if (!(JOB_TYPES as readonly string[]).includes(jobType)) return undefined;
+  const refs = getWorkflowTemplate(jobType as JobType).steps.find(
+    (s) => s.stepKey === stepKey,
+  )?.standardRefs;
+  return refs?.map((r) => formatStandardRef(r, jurisdiction)).join("; ");
+}
+
 /** A step's live wording, citations and advisory checks for one job. */
 export interface StepStandardsGuide {
   stepDescription: string;

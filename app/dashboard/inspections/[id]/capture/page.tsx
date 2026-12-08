@@ -109,7 +109,6 @@ import { StageChecksPanel } from "@/components/inspections/stage-checks-panel";
 import type { StepStandardsGuide } from "@/lib/evidence/workflow-definitions";
 import {
   EVIDENCE_CLASS_LABELS,
-  EVIDENCE_S500_REFS,
   EVIDENCE_CATEGORIES,
   EXCEPTION_REASON_CODES,
   EXCEPTION_REASON_LABELS,
@@ -1479,7 +1478,6 @@ export default function CaptureWorkflowPage({
                   (e) => e.evidenceClass === cls,
                 );
                 const hasCaptured = captured.length > 0;
-                const s500Ref = EVIDENCE_S500_REFS[cls];
 
                 return (
                   <div
@@ -1507,11 +1505,6 @@ export default function CaptureWorkflowPage({
                           <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
                             {EVIDENCE_CLASS_LABELS[cls]}
                           </div>
-                          {s500Ref && isApprentice && (
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                              {s500Ref}
-                            </div>
-                          )}
                         </div>
                       </div>
                       {/* RA-8388 AMENDMENT 03 §N: the Capture control STAYS.

@@ -15,6 +15,8 @@ import {
   type EvidenceItemForQA,
   type InspectionQAResult,
 } from "./qa-scorer";
+import { formatStepRefs } from "./workflow-definitions";
+import type { StandardsJurisdiction } from "@/lib/nir-standards-mapping";
 
 // ============================================
 // TYPES
@@ -26,7 +28,7 @@ export interface EvidenceGap {
   riskTier: number;
   issue: "missing_evidence" | "missing_exception_reason" | "below_minimum";
   detail: string;
-  /** S500:2021 clause reference if applicable */
+  /** Clause references of the step, worded for the job's country (RA-9020) */
   s500Ref?: string;
 }
 
@@ -73,25 +75,6 @@ export interface WorkflowForValidation {
 }
 
 // ============================================
-// S500:2021 EVIDENCE CLAUSE REFERENCES
-// ============================================
-
-const STEP_S500_REFS: Record<string, string> = {
-  site_arrival: "S500:2021 §5.2 — Initial response documentation",
-  client_authority: "S500:2021 §5.3 — Authority and communication",
-  damage_documentation: "S500:2021 §7.1 — Damage assessment documentation",
-  environmental_readings: "S500:2021 §7.3 — Psychrometric documentation",
-  moisture_mapping: "S500:2021 §10.2 — Moisture mapping requirements",
-  affected_area_mapping: "S500:2021 §7.2 — Affected area documentation",
-  equipment_deployment: "S500:2021 §12.1 — Equipment documentation",
-  scope_documentation: "S500:2021 §11.1 — Scope of work documentation",
-  monitoring_review: "S500:2021 §12.4 — Monitoring documentation",
-  contamination_assessment: "S500:2021 §3 — Water damage categories",
-  mould_assessment: "S500:2021 §8.4 — Mould documentation",
-  fire_smoke_assessment: "S500:2021 §15 — Fire and smoke documentation",
-};
-
-// ============================================
 // CORE VALIDATION
 // ============================================
 
@@ -101,6 +84,7 @@ const STEP_S500_REFS: Record<string, string> = {
  */
 export function validateWorkflowEvidence(
   workflow: WorkflowForValidation,
+  jurisdiction: StandardsJurisdiction | null = null,
 ): SubmissionValidationResult {
   const blockingGaps: EvidenceGap[] = [];
   const warningGaps: EvidenceGap[] = [];
@@ -111,7 +95,11 @@ export function validateWorkflowEvidence(
   let incompleteMandatorySteps = 0;
 
   for (const step of workflow.steps) {
-    const s500Ref = STEP_S500_REFS[step.stepKey];
+    const s500Ref = formatStepRefs(
+      workflow.jobType,
+      step.stepKey,
+      jurisdiction,
+    );
 
     // Count by status
     if (step.status === "COMPLETED") {
