@@ -222,3 +222,36 @@ describe("parseLeadUpdate", () => {
     expect(text).not.toContain("0400 000 000");
   });
 });
+
+describe("parseLeadUpdate is true of its own output (RA-8011 discovery, kind A)", () => {
+  // The service re-parses what it is handed, so every accepted body's output
+  // must itself be accepted, unchanged.
+  const accepted: unknown[] = [
+    { summary: "Burst pipe" },
+    { source: "PHONE", notes: null },
+    { stage: "CONTACTED" },
+    { stage: "QUOTED", lostReason: null, inspectionId: null },
+    { stage: "LOST", lostReason: "Went with another firm" },
+    { stage: "WON", inspectionId: "j-1" },
+    { stage: "WON", inspectionId: "j-1", lostReason: null, summary: "Won it" },
+  ];
+  for (const body of accepted) {
+    it(`re-parses ${JSON.stringify(body)} to the same patch`, () => {
+      const first = parseLeadUpdate(body);
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect(parseLeadUpdate(first.data)).toStrictEqual(first);
+    });
+  }
+
+  it("refuses a null with no stage, since it would clear nothing and still answer success", () => {
+    expect(parseLeadUpdate({ summary: "x", lostReason: null })).toMatchObject({
+      ok: false,
+      fields: { lostReason: expect.any(String) },
+    });
+    expect(parseLeadUpdate({ inspectionId: null })).toMatchObject({
+      ok: false,
+      fields: { inspectionId: expect.any(String) },
+    });
+  });
+});

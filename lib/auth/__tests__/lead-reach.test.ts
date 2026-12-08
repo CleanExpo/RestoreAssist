@@ -13,13 +13,14 @@
  *     the technician-read case reaches every lead in the business.
  */
 import type { Prisma } from "@prisma/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/prisma", async () => ({
   prisma: (await import("./helpers/fake-tenant-db")).fakePrisma,
 }));
 
 import {
+  isPlatformReach,
   resolveLeadReach,
   resolveLeadWriteReach,
 } from "@/lib/auth/assert-tenancy";
@@ -95,5 +96,38 @@ describe("resolveLeadWriteReach (RA-8011)", () => {
 
   it("refuses no session", async () => {
     expect(await resolveLeadWriteReach(null)).toMatchObject({ ok: false, status: 401 });
+  });
+});
+
+describe("isPlatformReach (RA-8011 A3)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is true for an allowlisted ADMIN on a read and on a write", async () => {
+    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "admin-a");
+    expect(isPlatformReach(await resolveLeadReach(sessionFor("admin-a")))).toBe(true);
+    expect(isPlatformReach(await resolveLeadWriteReach(sessionFor("admin-a")))).toBe(true);
+  });
+
+  it("is false for a tenant ADMIN who is not on the allowlist", async () => {
+    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "someone-else");
+    expect(isPlatformReach(await resolveLeadReach(sessionFor("admin-a")))).toBe(false);
+    expect(isPlatformReach(await resolveLeadWriteReach(sessionFor("admin-a")))).toBe(false);
+  });
+
+  it("is false for a MANAGER and a technician even when named on the allowlist", async () => {
+    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "manager-a,tech-a");
+    expect(isPlatformReach(await resolveLeadReach(sessionFor("manager-a")))).toBe(false);
+    expect(isPlatformReach(await resolveLeadReach(sessionFor("tech-a")))).toBe(false);
+  });
+
+  it("is false for a refused reach", async () => {
+    expect(isPlatformReach(await resolveLeadReach(null))).toBe(false);
+  });
+
+  it("an operator's filter spans every tenant while a tenant admin's does not", async () => {
+    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "admin-a");
+    expect(await readable("admin-a")).toEqual(["l-a", "l-m", "l-t", "l-b"]);
+    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "");
+    expect(await readable("admin-a")).toEqual(["l-a", "l-m", "l-t"]);
   });
 });

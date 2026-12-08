@@ -616,18 +616,39 @@ async function resolveReach(
   intent: ScopeIntent,
   options?: { singleTenant?: boolean },
 ): Promise<TenancyResult<object>> {
+  return (await resolveReachWithKind(session, intent, options)).result;
+}
+
+/**
+ * `resolveReach` plus whether the scope was the platform one. A platform
+ * operator's filter is `{}`, and a caller must never learn that by testing a
+ * filter for emptiness (RA-8011): this is the one place that knows the kind.
+ */
+async function resolveReachWithKind(
+  session: SessionLike | null,
+  intent: ScopeIntent,
+  options?: { singleTenant?: boolean },
+): Promise<{ result: TenancyResult<object>; platform: boolean }> {
   if (!session?.user?.id) {
-    return { ok: false, status: 401, reason: "Unauthorized" };
+    return {
+      result: { ok: false, status: 401, reason: "Unauthorized" },
+      platform: false,
+    };
   }
   const scope = await resolveTenantScope(session, intent, options);
-  if (scope.kind === "platform") return { ok: true, data: {} };
+  if (scope.kind === "platform") {
+    return { result: { ok: true, data: {} }, platform: true };
+  }
   // Returned pre-wrapped in `AND`. A caller who later writes
   // `where.OR = [...]` for a search box then cannot erase the tenancy filter,
   // because it does not live on `OR`. The merge rule stops being something a
   // reviewer has to remember.
   return {
-    ok: true,
-    data: { AND: [{ OR: ownershipClauses(session.user.id, scope) }] },
+    result: {
+      ok: true,
+      data: { AND: [{ OR: ownershipClauses(session.user.id, scope) }] },
+    },
+    platform: false,
   };
 }
 
@@ -673,6 +694,23 @@ export async function resolveClientReach(
 }
 
 /**
+ * RA-8011: a lead reach. `platform` is true only for an allowlisted support
+ * operator, whose filter spans every tenant; read it through `isPlatformReach`.
+ */
+export type LeadReach =
+  | {
+      ok: true;
+      data: Prisma.LeadWhereInput & { client: Prisma.ClientWhereInput };
+      platform: boolean;
+    }
+  | { ok: false; status: 401 | 403 | 404; reason: string };
+
+/** RA-8011 A3: whether a lead reach is the cross-tenant operator one. */
+export function isPlatformReach(reach: LeadReach): boolean {
+  return reach.ok && reach.platform;
+}
+
+/**
  * RA-8011: the leads a caller may read. A lead has no owner column; it is
  * reached through its client, so this is the client reach passed through
  * unchanged under `client`. Same scope as clients: the organisation widening
@@ -680,10 +718,17 @@ export async function resolveClientReach(
  */
 export async function resolveLeadReach(
   session: SessionLike | null,
-): Promise<TenancyResult<Prisma.LeadWhereInput>> {
-  const reach = await resolveClientReach(session);
-  if (!reach.ok) return reach;
-  return { ok: true, data: { client: reach.data } };
+): Promise<LeadReach> {
+  const { result, platform } = await resolveReachWithKind(
+    session,
+    "read-financial",
+  );
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    data: { client: result.data as Prisma.ClientWhereInput },
+    platform,
+  };
 }
 
 /**
@@ -693,12 +738,14 @@ export async function resolveLeadReach(
  */
 export async function resolveLeadWriteReach(
   session: SessionLike | null,
-): Promise<TenancyResult<Prisma.LeadWhereInput>> {
-  const reach = (await resolveReach(session, "write")) as TenancyResult<
-    Prisma.ClientWhereInput
-  >;
-  if (!reach.ok) return reach;
-  return { ok: true, data: { client: reach.data } };
+): Promise<LeadReach> {
+  const { result, platform } = await resolveReachWithKind(session, "write");
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    data: { client: result.data as Prisma.ClientWhereInput },
+    platform,
+  };
 }
 
 export async function resolveInvoiceReach(
