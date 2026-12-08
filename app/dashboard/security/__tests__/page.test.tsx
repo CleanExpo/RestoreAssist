@@ -105,6 +105,19 @@ describe("three states", () => {
     expect(button("Make new recovery codes")).toBeNull();
   });
 
+  it("RA-8813 off with no password: the reason, and no set up", async () => {
+    answers.status = {
+      json: { enabled: false, hasPassword: false, recoveryCodesLeft: 0 },
+    };
+    render(<SecurityPage />);
+    await screen.findByText("Two-factor authentication is off");
+    expect(
+      screen.getByText(/can only be turned on for an account that signs in with a password/),
+    ).toBeTruthy();
+    expect(button("Set up 2FA")).toBeNull();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+
   it("a tab left open: a 409 from set up shows the real state", async () => {
     render(<SecurityPage />);
     const start = await screen.findByText("Set up 2FA");
@@ -222,6 +235,19 @@ describe("recovery codes after turning on", () => {
     await screen.findByText("Two-factor authentication is on");
     expect(toast.error).toHaveBeenCalled();
     expect(button("Make new recovery codes")).not.toBeNull();
+  });
+
+  it("RA-8813 a 409 for no password closes the open set up and shows the reason", async () => {
+    await startSetup();
+    answers.enable = { status: 409, json: { error: { message: "no password" } } };
+    answers.status = {
+      json: { enabled: false, hasPassword: false, recoveryCodesLeft: 0 },
+    };
+    fireEvent.click(button("Verify & turn on")!);
+    await screen.findByText(/can only be turned on for an account that signs in with a password/);
+    expect(button("Verify & turn on")).toBeNull();
+    expect(screen.queryByText("shown-key")).toBeNull();
+    expect(button("Set up 2FA")).toBeNull();
   });
 
   it("a wrong code keeps the same set up open", async () => {

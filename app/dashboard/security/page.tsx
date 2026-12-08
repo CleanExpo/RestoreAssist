@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { NO_PASSWORD_MESSAGE } from "@/lib/auth/two-factor-no-password";
 import { RecoveryCodesPanel } from "./RecoveryCodesPanel";
 
 interface SetupResponse {
@@ -73,7 +74,8 @@ export default function SecurityPage() {
   const reload = useCallback(async () => {
     const next = await readStatus();
     setStatus(next);
-    if (next?.enabled !== false) setSetupData(null);
+    // RA-8813: an account with no password cannot finish set up either.
+    if (next?.enabled !== false || !next.hasPassword) setSetupData(null);
     setLoadingStatus(false);
   }, []);
 
@@ -306,23 +308,32 @@ export default function SecurityPage() {
           </div>
         )}
 
-        {!newCodes && status?.enabled === false && !setupData && (
-          <Button
-            onClick={handleStartSetup}
-            disabled={startingSetup}
-            className="bg-gradient-to-r from-blue-600 to-brand-harbour-600 text-white hover:from-blue-700 hover:to-brand-harbour-700"
-          >
-            {startingSetup ? (
-              <>
-                <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Preparing…
-              </>
-            ) : (
-              "Set up 2FA"
-            )}
-          </Button>
+        {!newCodes && status?.enabled === false && !status.hasPassword && (
+          <p className="text-sm text-brand-slate dark:text-slate-400">
+            {NO_PASSWORD_MESSAGE}
+          </p>
         )}
 
-        {!newCodes && status?.enabled === false && setupData && (
+        {!newCodes &&
+          status?.enabled === false &&
+          status.hasPassword &&
+          !setupData && (
+            <Button
+              onClick={handleStartSetup}
+              disabled={startingSetup}
+              className="bg-gradient-to-r from-blue-600 to-brand-harbour-600 text-white hover:from-blue-700 hover:to-brand-harbour-700"
+            >
+              {startingSetup ? (
+                <>
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Preparing…
+                </>
+              ) : (
+                "Set up 2FA"
+              )}
+            </Button>
+          )}
+
+        {!newCodes && status?.enabled === false && status.hasPassword && setupData && (
           <div className="space-y-4 rounded-lg bg-white dark:bg-slate-800/50 p-4">
             <div className="space-y-2">
               <p className="text-sm text-brand-slate dark:text-slate-300">
@@ -448,7 +459,11 @@ export default function SecurityPage() {
               >
                 Make new recovery codes
               </Button>
-              <Button type="submit" variant="destructive" disabled={disabling || makingCodes}>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={disabling || makingCodes}
+              >
                 {disabling ? (
                   <>
                     <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Disabling…
@@ -461,7 +476,6 @@ export default function SecurityPage() {
           </form>
         )}
       </div>
-
     </div>
   );
 }
