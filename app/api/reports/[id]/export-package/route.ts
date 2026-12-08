@@ -26,6 +26,7 @@ import {
   addVersionHistoryToPdf,
   type PageMarks,
   isStructuredReportDocument,
+  stampPreliminaryMark,
 } from "@/lib/reports/render-text-document";
 import { storedReportToPrintableText } from "@/lib/reports/structured-report-text";
 
@@ -190,7 +191,7 @@ interface PackageDocument {
 /**
  * The package PDF: the text documents, the version history, then the floor
  * plans, photos and signed forms. When any part is not in the package, a
- * first page names it.
+ * first page names it. Every page carries the PRELIMINARY mark (RA-9004).
  */
 async function buildPackagePdf(
   report: {
@@ -212,10 +213,13 @@ async function buildPackagePdf(
   }
   await addVersionHistoryToPdf(pdfDoc, versionHistory, marks);
 
-  const { bytes, missing } = await appendArtifactsToPackage(
+  const textPageCount = pdfDoc.getPageCount();
+  const { bytes: assembled, missing } = await appendArtifactsToPackage(
     await pdfDoc.save(),
     report,
   );
+  // RA-9004: every page after the text pages, whichever drawer added it.
+  const bytes = await stampPreliminaryMark(assembled, textPageCount);
   const notIncluded = [...notPrinted, ...missing];
   if (notIncluded.length === 0) return { bytes, notIncluded };
 
