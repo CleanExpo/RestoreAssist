@@ -132,6 +132,9 @@ describe("moveLead: a lost reply is read back, never guessed", () => {
     ) as unknown as typeof fetch;
     const out = await moveLead(lead("l-1"), { stage: "QUOTED" }, { fetcher });
     expect(out).toMatchObject({ ok: false, message: MESSAGES.unconfirmed, reload: true });
+    expect(out).toMatchObject({ eventId: "evt-123" });
+    if (out.ok) throw new Error("move should have failed");
+    expect(failureText(out)).toBe(`${MESSAGES.unconfirmed} Error ID evt-123.`);
   });
 
   it("a timed-out move is read back", async () => {

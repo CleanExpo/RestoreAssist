@@ -70,6 +70,7 @@ function fakeApi(initial: BoardLead[]) {
   const holdList = new Map<string, Gate>();
   const failList = new Set<string>();
   let holdPatch: Gate | null = null;
+  let failPatch = false;
   let jobs: Response | (() => Response) = json(200, { jobs: [] });
   let orphans: () => Response = () => json(200, { report: CLEAR });
 
@@ -104,6 +105,7 @@ function fakeApi(initial: BoardLead[]) {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       patches.push({ id: current.id, body });
       if (holdPatch) await holdPatch.promise;
+      if (failPatch) return json(500, { error: { code: "INTERNAL", message: "Something went wrong", eventId: "evt-500" } });
       if (new Headers(init.headers).get("if-match") !== leadEtag(new Date(current.updatedAt))) {
         return refusal(409, "CONFLICT", "This lead changed since you opened it. Reload and try again.");
       }
@@ -133,6 +135,7 @@ function fakeApi(initial: BoardLead[]) {
     failList,
     holdPatches: () => (holdPatch = gate()),
     releasePatches: () => holdPatch?.release(),
+    failPatches: () => (failPatch = true),
     setJobs: (r: Response | (() => Response)) => (jobs = r),
     setOrphans: (r: () => Response) => (orphans = r),
     /** Someone else edits a lead behind the board's back. */
@@ -263,6 +266,19 @@ describe("LeadBoard moves", () => {
     await move("Lead 1");
     expect(await within(column("Lost")).findByText("Lead 1")).toBeInTheDocument();
     expect(api.patches).toEqual([{ id: "1", body: { stage: "LOST", lostReason: "Price" } }]);
+  });
+
+  it("shows the error reference when a move fails on the server and did not land", async () => {
+    setup([lead("1")]);
+    await screen.findByText("Lead 1");
+    api.failPatches();
+    await chooseStage("Lead 1", "CONTACTED");
+    await move("Lead 1");
+
+    const alert = await within(card("Lead 1")).findByRole("alert");
+    expect(alert).toHaveTextContent("We could not confirm the move. Reload the board. Error ID evt-500.");
+    expect(within(column("New")).getByText("Lead 1")).toBeInTheDocument();
+    expect(within(card("Lead 1")).getByRole("button", { name: /Reload the board/ })).toBeInTheDocument();
   });
 
   it("offers no move out of Won", async () => {

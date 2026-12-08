@@ -12,7 +12,6 @@ import {
   ScrollText,
   Inbox,
   Package,
-  KanbanSquare,
 } from "lucide-react";
 
 /**
@@ -86,7 +85,6 @@ export const simpleNavItems: NavItem[] = [
   },
   { icon: FileText, label: "My Reports", href: "/dashboard/reports" },
   { icon: Users, label: "My Clients", href: "/dashboard/clients" },
-  { icon: KanbanSquare, label: "Pipeline", href: "/dashboard/leads" },
   {
     icon: CalendarDays,
     label: "Job schedule",
@@ -257,7 +255,6 @@ export function buildAdvancedNavGroups(flatItems: NavItem[]): NavGroup[] {
     "/dashboard/inspections/schedule": "Jobs",
     "/dashboard/operations/completeness-inbox": "Jobs",
     "/dashboard/clients": "Jobs",
-    "/dashboard/leads": "Jobs",
     "/dashboard/field": "Jobs",
     // Documents & Billing — Invoices, Restoration Documents, Quote Generator,
     // Subscription/Upgrade (+ Media Library)

@@ -197,6 +197,7 @@ async function readBack(
   lead: BoardLead,
   patch: MovePatch,
   fetcher: Fetcher,
+  eventId: string | null = null,
 ): Promise<MoveResult> {
   try {
     const res = await fetcher(`/api/leads/${encodeURIComponent(lead.id)}`, { cache: "no-store" });
@@ -207,7 +208,8 @@ async function readBack(
   } catch (err) {
     void reportClientError(err, { route: "/dashboard/leads", stage: "leads-board-confirm" });
   }
-  return { ...describeFailure(0, null, MESSAGES.unconfirmed), reload: true };
+  // A 5xx carries the server's error reference; keep it so support can find the log line.
+  return { ...describeFailure(0, null, MESSAGES.unconfirmed), eventId, reload: true };
 }
 
 /** Move a lead. Always sends If-Match from the lead as the board last saw it. */
@@ -232,7 +234,10 @@ export async function moveLead(
     void reportClientError(err, { route: "/dashboard/leads", stage: "leads-board-move" });
     return readBack(lead, patch, fetcher);
   }
-  if (res.status >= 500) return readBack(lead, patch, fetcher);
+  if (res.status >= 500) {
+    const failed = (await readJson(res)) as ErrorBody | null;
+    return readBack(lead, patch, fetcher, failed?.error?.eventId ?? null);
+  }
   const body = await readJson(res);
   if (!res.ok) return describeFailure(res.status, body);
   const moved = (body as { lead?: BoardLead } | null)?.lead;
