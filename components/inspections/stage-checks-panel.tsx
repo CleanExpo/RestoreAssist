@@ -9,7 +9,6 @@
  * country (see buildStepStandardsGuide in lib/evidence/workflow-definitions).
  */
 
-import { BookOpen } from "lucide-react";
 import type { StepStandardsGuide } from "@/lib/evidence/workflow-definitions";
 
 interface StageChecksPanelProps {
@@ -26,15 +25,12 @@ export function StageChecksPanel({ guide }: StageChecksPanelProps) {
       aria-labelledby="stage-checks-heading"
       className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 mb-6"
     >
-      <div className="flex items-center gap-2 mb-1">
-        <BookOpen className="h-4 w-4 text-slate-500" aria-hidden="true" />
-        <h3
-          id="stage-checks-heading"
-          className="text-sm font-semibold text-slate-900 dark:text-slate-100"
-        >
-          Standards checks (advisory)
-        </h3>
-      </div>
+      <h3
+        id="stage-checks-heading"
+        className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1"
+      >
+        Standards checks (advisory)
+      </h3>
       <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
         What the standard expects at this step. These do not block the step.
       </p>
