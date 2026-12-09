@@ -11,6 +11,41 @@ import {
   isExpiredTrialWindow,
   trialExpiredRefusal,
 } from "@/lib/billing/trial-expired-pay-route";
+import { hasTrialFullPlan } from "@/lib/billing/trial-full-plan";
+import type { WorkspaceAiKeySource } from "@/lib/ai/resolve-workspace-ai-key";
+
+/**
+ * What a report charge did. `charged: false` means a business on its current
+ * trial had no credits left and the report went ahead uncharged (trial full
+ * plan, founder ruling 30/11/2026). A refund is owed only for a charge that
+ * was made: pass this back to refundCreditsAndTrackUsage.
+ *
+ * `counter` records which owner counter the charge moved: a trial credit, a
+ * paid monthly slot, or neither. The refund reverses exactly that counter, so
+ * an owner who moves from TRIAL to ACTIVE between the charge and a failed
+ * create is never refunded against the wrong one. Every charge from
+ * deductCreditsAndTrackUsage sets it; when it is absent the refund falls back
+ * to the owner's plan at refund time, as before.
+ */
+export type ReportChargeCounter = "trial" | "monthly" | null;
+
+export interface ReportCharge {
+  charged: boolean;
+  counter?: ReportChargeCounter;
+}
+
+export interface ReportChargeOptions {
+  /**
+   * Whose AI key the work will run on, when the caller resolved it before
+   * charging. "platform" (RestoreAssist's own hosted model, such as the
+   * adjuster pilot) is never used uncharged: a trial with no credits left is
+   * refused exactly as before. Since RA-8908 resolveWorkspaceAiKey returns
+   * only the business's own key ("byok"), so no resolved key is "platform".
+   * Omit only when the work makes no AI call, or runs only on the business's
+   * own key.
+   */
+  aiKeySource?: WorkspaceAiKeySource;
+}
 
 /**
  * F3 (RA-6929/6930/6931) — stable, self-contained base report limits keyed on
@@ -245,10 +280,15 @@ export async function canCreateReport(
     ) {
       return trialExpiredRefusal();
     }
-    // Trial report cap — exhausted credits block further reports even while
-    // the trial window is still open, so the "50 report credits" promise is
-    // enforced rather than unlimited.
-    if ((effectiveSub.creditsRemaining ?? 0) <= 0) {
+    // Trial full plan (founder ruling 30/11/2026): a current trial is never
+    // refused for running out of credits. AI work runs on the business's own
+    // key only (RA-8908); the hosted adjuster is still refused at zero credits
+    // by deductCreditsAndTrackUsage. A TRIAL without a valid end date still falls
+    // through to the old refusal, because hasTrialFullPlan fails closed.
+    if (
+      (effectiveSub.creditsRemaining ?? 0) <= 0 &&
+      !hasTrialFullPlan(effectiveSub)
+    ) {
       return {
         allowed: false,
         reason:
@@ -315,7 +355,8 @@ export async function canCreateBulkReports(
       return trialExpiredRefusal();
     }
     const trialCreditsRemaining = effectiveSub.creditsRemaining ?? 0;
-    if (trialCreditsRemaining < count) {
+    // Trial full plan: see canCreateReport.
+    if (trialCreditsRemaining < count && !hasTrialFullPlan(effectiveSub)) {
       return {
         allowed: false,
         reason: `Insufficient trial report credits. You need ${count} reports but only have ${trialCreditsRemaining} trial credit${trialCreditsRemaining === 1 ? "" : "s"} remaining. Please subscribe to create more reports.`,
@@ -414,7 +455,8 @@ export async function incrementReportUsage(userId: string): Promise<void> {
 export async function deductCreditsAndTrackUsage(
   creatorUserId: string,
   transactionClient?: Prisma.TransactionClient,
-): Promise<void> {
+  options: ReportChargeOptions = {},
+): Promise<ReportCharge> {
   const db = transactionClient ?? prisma;
   // Get the organization owner (Admin) - they own the subscription
   const ownerId = await getOrganizationOwner(creatorUserId);
@@ -439,6 +481,7 @@ export async function deductCreditsAndTrackUsage(
     where: { id: adminId },
     select: {
       subscriptionStatus: true,
+      trialEndsAt: true,
       subscriptionPlan: true,
       addonReports: true,
       creditsRemaining: true,
@@ -452,6 +495,8 @@ export async function deductCreditsAndTrackUsage(
     throw new Error("Admin user not found");
   }
 
+  let charged = true;
+  let counter: ReportChargeCounter = null;
   // Handle trial users - atomically check-and-deduct credits from admin.
   // Using updateMany with creditsRemaining >= 1 as a WHERE condition makes the
   // check and deduct a single atomic operation, preventing the TOCTOU race where
@@ -465,7 +510,16 @@ export async function deductCreditsAndTrackUsage(
       },
     });
     if (result.count === 0) {
-      throw new Error("INSUFFICIENT_CREDITS");
+      // Trial full plan (founder ruling 30/11/2026): a current trial with no
+      // credits left goes ahead uncharged, on its own key only. An ended or
+      // dateless trial is still refused (hasTrialFullPlan fails closed), and
+      // so is work that would run on the platform's key.
+      if (!hasTrialFullPlan(admin) || options.aiKeySource === "platform") {
+        throw new Error("INSUFFICIENT_CREDITS");
+      }
+      charged = false;
+    } else {
+      counter = "trial";
     }
   } else if (admin.subscriptionStatus === "ACTIVE") {
     // RA-6968 — the paid monthly cap is enforced ATOMICALLY here, not by the
@@ -528,6 +582,7 @@ export async function deductCreditsAndTrackUsage(
         throw new Error("INSUFFICIENT_CREDITS");
       }
     }
+    counter = "monthly";
   }
 
   // Track usage for manager (if technician is creating and has a manager)
@@ -554,6 +609,8 @@ export async function deductCreditsAndTrackUsage(
       },
     });
   }
+
+  return { charged, counter };
 }
 
 /**
@@ -587,6 +644,7 @@ export async function deductCreditsAndTrackUsage(
  */
 export async function refundCreditsAndTrackUsage(
   creatorUserId: string,
+  charge: ReportCharge = { charged: true },
 ): Promise<{ refunded: boolean }> {
   let allOk = true;
 
@@ -638,7 +696,23 @@ export async function refundCreditsAndTrackUsage(
   // increment can no longer be clobbered by an absolute write, and a refund
   // racing the monthly rollover can't stamp a stale prior-month value over the
   // freshly-reset counter.
-  if (admin.subscriptionStatus === "TRIAL") {
+  // Reverse exactly the counter the charge moved (charge.counter), not the
+  // owner's plan now: the owner may have moved TRIAL -> ACTIVE in between. A
+  // trial report that went ahead uncharged (trial full plan) has counter null
+  // and is owed no credit back; only the usage-tracking legs below are
+  // inverted. A charge without a counter (older callers) falls back to the
+  // owner's plan at refund time.
+  const refundCounter: ReportChargeCounter =
+    charge.counter !== undefined
+      ? charge.counter
+      : admin.subscriptionStatus === "TRIAL"
+        ? charge.charged
+          ? "trial"
+          : null
+        : admin.subscriptionStatus === "ACTIVE"
+          ? "monthly"
+          : null;
+  if (refundCounter === "trial") {
     // Inverse of the trial charge: creditsRemaining +1, totalCreditsUsed -1.
     // Both live in one guarded write so a stray double-refund (totalCreditsUsed
     // already at the 0 floor) is a clean no-op — it can neither drive
@@ -652,7 +726,7 @@ export async function refundCreditsAndTrackUsage(
         },
       }),
     );
-  } else if (admin.subscriptionStatus === "ACTIVE") {
+  } else if (refundCounter === "monthly") {
     // Inverse of the monthly-usage increment — worth exactly one slot. The
     // `gte: 1` guard never decrements a freshly-reset 0 into the negatives.
     await safe("active-admin", () =>

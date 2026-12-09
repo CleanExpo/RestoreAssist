@@ -18,6 +18,8 @@ import {
 } from "@/lib/ai/resolve-workspace-ai-key";
 import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 import { aiDraftResetOnGenerate } from "@/lib/reports/ai-ownership";
+import type { ReportCharge } from "@/lib/report-limits";
+import type { WorkspaceAiKeySource } from "@/lib/ai/resolve-workspace-ai-key";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 import { requirePaidBasePlan } from "@/lib/billing/paid-base-plan";
@@ -185,9 +187,11 @@ export async function POST(request: NextRequest) {
       // Never falls through to the platform ANTHROPIC_API_KEY — a workspace
       // without a configured key gets a hard 402 PAYMENT_REQUIRED.
       let anthropicApiKey: string;
+      let aiKeySource: WorkspaceAiKeySource;
       try {
-        anthropicApiKey = (await resolveWorkspaceAiKey(userId, "ANTHROPIC"))
-          .apiKey;
+        const resolved = await resolveWorkspaceAiKey(userId, "ANTHROPIC");
+        anthropicApiKey = resolved.apiKey;
+        aiKeySource = resolved.source;
       } catch (error) {
         if (error instanceof NoWorkspaceKeyError) {
           return apiError(request, {
@@ -381,8 +385,11 @@ export async function POST(request: NextRequest) {
         // post-charge create failure is compensated with a single refund.
         const { deductCreditsAndTrackUsage, refundCreditsAndTrackUsage } =
           await import("@/lib/report-limits");
+        let charge: ReportCharge;
         try {
-          await deductCreditsAndTrackUsage(userId);
+          charge = await deductCreditsAndTrackUsage(userId, undefined, {
+            aiKeySource,
+          });
         } catch (creditError) {
           if (
             creditError instanceof Error &&
@@ -425,7 +432,7 @@ export async function POST(request: NextRequest) {
         } catch (createError) {
           // Charged but the report never persisted — refund the slot
           // (best-effort, never throws) before re-raising.
-          await refundCreditsAndTrackUsage(userId);
+          await refundCreditsAndTrackUsage(userId, charge);
           throw createError;
         }
 

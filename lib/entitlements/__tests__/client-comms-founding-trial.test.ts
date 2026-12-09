@@ -4,7 +4,18 @@ import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
 const findUnique = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/prisma", () => ({
-  prisma: { featureEntitlement: { findUnique } },
+  prisma: {
+    featureEntitlement: { findUnique },
+    // Trial full plan (founder ruling 30/11/2026): with no row the gate also
+    // reads the workspace owner's plan. A paid (non-trial) owner keeps the
+    // refusal below about the row alone.
+    workspace: {
+      findUnique: async () => ({
+        status: "READY",
+        owner: { subscriptionStatus: "ACTIVE", trialEndsAt: null },
+      }),
+    },
+  },
 }));
 
 import { requireAddonForWorkspace } from "../require-addon";

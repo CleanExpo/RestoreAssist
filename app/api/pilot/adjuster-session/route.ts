@@ -23,6 +23,7 @@ import { runAdjusterAgent } from "@/lib/ai/adjuster-agent";
 import {
   deductCreditsAndTrackUsage,
   refundCreditsAndTrackUsage,
+  type ReportCharge,
 } from "@/lib/report-limits";
 import { apiError } from "@/lib/api-errors";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
@@ -120,8 +121,14 @@ export async function POST(request: NextRequest) {
     }
 
     // ── 5. Atomic credit deduction (rule 9) ───────────────────────────────────
+    let charge: ReportCharge;
     try {
-      await deductCreditsAndTrackUsage(userId);
+      // The adjuster runs on RestoreAssist's own hosted model, so a trial
+      // with no credits left is still refused (trial full plan stops at the
+      // platform's AI).
+      charge = await deductCreditsAndTrackUsage(userId, undefined, {
+        aiKeySource: "platform",
+      });
     } catch (creditError) {
       if (
         creditError instanceof Error &&
@@ -146,7 +153,7 @@ export async function POST(request: NextRequest) {
     try {
       recommendation = await runAdjusterAgent(inspectionId);
     } catch (agentError) {
-      await refundCreditsAndTrackUsage(userId);
+      await refundCreditsAndTrackUsage(userId, charge);
       throw agentError;
     }
 

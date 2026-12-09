@@ -64,6 +64,19 @@ vi.mock("@/lib/prisma", () => ({
         );
         return w ? { id: w.id, name: w.name } : null;
       },
+      // Trial full plan (founder ruling 30/11/2026): with no active row the
+      // gate reads the workspace owner's plan. Owners here hold no
+      // subscription (null), so they are not on a trial.
+      findUnique: async ({ where }: { where: { id: string } }) => {
+        const w = db.workspaces.find((x) => x.id === where.id);
+        if (!w) return null;
+        return {
+          status: w.status,
+          owner: db.users[w.ownerId]
+            ? { subscriptionStatus: null, trialEndsAt: null }
+            : null,
+        };
+      },
     },
     workspaceMember: {
       findFirst: async ({

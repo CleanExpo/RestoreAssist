@@ -22,6 +22,15 @@ const directInvoiceAuditLogCreate = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // D-030: dispatch asks the connection owner's integration access; every
+    // connection here belongs to a paying owner.
+    user: {
+      findUnique: async ({ where }: { where: { id: string } }) => ({
+        id: where.id, role: "ADMIN", organization: null,
+        subscriptionStatus: "ACTIVE", subscriptionPlan: null,
+        subscriptionEndsAt: null, trialEndsAt: null, lifetimeAccess: false,
+      }),
+    },
     webhookEvent: {
       findUnique: vi.fn(),
       findMany: vi.fn(),
@@ -126,9 +135,14 @@ describe("queued webhook provider identity boundary", () => {
   ])("rejects a Xero event bound to $name before dispatch or invoice mutation", async identity => {
     mockFindUniqueEvent.mockResolvedValue({ id: "synthetic-event", integrationId: "synthetic-id", provider: "XERO", eventType: "payment.created", integration: identity });
     await processWebhookEvent("synthetic-event");
-    expect(prisma.webhookEvent.updateMany).not.toHaveBeenCalled();
+    // The one write is the refusal: nothing claimed the event.
+    expect(prisma.webhookEvent.updateMany).toHaveBeenCalledTimes(1);
     expect(mockFindManyEvent).not.toHaveBeenCalled(); expect(mockTransaction).not.toHaveBeenCalled(); expect(mockUpdateInvoice).not.toHaveBeenCalled();
-    expect(mockUpdateEvent).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "SKIPPED" }) }));
+    expect(prisma.webhookEvent.updateMany).toHaveBeenCalledWith({
+      where: { id: "synthetic-event", status: { notIn: ["PROCESSING", "COMPLETED"] } },
+      data: expect.objectContaining({ status: "SKIPPED" }),
+    });
+    expect(mockUpdateEvent).not.toHaveBeenCalled();
   });
 });
 

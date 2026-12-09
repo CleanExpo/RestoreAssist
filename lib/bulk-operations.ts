@@ -3,6 +3,7 @@ import {
   getEffectiveSubscription,
   getOrganizationOwner,
 } from "@/lib/organization-credits";
+import { hasTrialFullPlan } from "@/lib/billing/trial-full-plan";
 
 // In-memory rate limiting store
 // Structure: Map<userId, { count: number, resetTime: number }>
@@ -123,12 +124,21 @@ export async function checkBulkCreateCredits(
  * a deduct that would overdraw fails (`success: false`) and the caller must NOT
  * proceed. Callers should reserve BEFORE creating so a failed reservation never
  * leaves orphaned reports.
+ *
+ * Trial full plan (founder ruling 30/11/2026, D-030): when the balance cannot
+ * cover `count` and the owner is on a current trial, the reservation succeeds
+ * and charges the credits that remain, `min(balance, count)`, so credits still
+ * count down. That partial charge is a compare-and-set on the observed balance
+ * (never read-then-write), retried a bounded number of times if a concurrent
+ * job moves the balance; if it still cannot land, the reservation fails closed
+ * with nothing charged. Callers refund exactly `charged`. An ended, dateless
+ * or non-trial plan keeps the all-or-nothing refusal.
  */
 export async function deductBulkCredits(
   userId: string,
   count: number,
   _reason: string,
-): Promise<{ success: boolean; creditsRemaining: number }> {
+): Promise<{ success: boolean; creditsRemaining: number; charged: number }> {
   try {
     // Get the organization owner (Admin) - they own the credits
     const ownerId = await getOrganizationOwner(userId);
@@ -145,15 +155,9 @@ export async function deductBulkCredits(
 
     if (result.count === 0) {
       // Insufficient credits (or concurrent job won the reservation first).
-      // Do not over-issue — report the current balance and fail.
-      const current = await prisma.user.findUnique({
-        where: { id: targetUserId },
-        select: { creditsRemaining: true },
-      });
-      return {
-        success: false,
-        creditsRemaining: current?.creditsRemaining ?? 0,
-      };
+      // Do not over-issue: only a current trial may go ahead, charged what
+      // remains.
+      return await reservePartialTrialCredits(targetUserId, count);
     }
 
     const user = await prisma.user.findUnique({
@@ -164,14 +168,67 @@ export async function deductBulkCredits(
     return {
       success: true,
       creditsRemaining: user?.creditsRemaining ?? 0,
+      charged: count,
     };
   } catch (error) {
     console.error(`Error deducting credits for user ${userId}:`, error);
     return {
       success: false,
       creditsRemaining: 0,
+      charged: 0,
     };
   }
+}
+
+/** Bounded compare-and-set attempts for a trial's partial bulk charge. */
+const PARTIAL_CHARGE_ATTEMPTS = 5;
+
+/**
+ * Trial full plan partial charge: take `min(balance, count)` credits with a
+ * compare-and-set on the balance just observed. A miss means a concurrent job
+ * moved the balance, so re-read and re-check the trial before trying again.
+ */
+async function reservePartialTrialCredits(
+  targetUserId: string,
+  count: number,
+): Promise<{ success: boolean; creditsRemaining: number; charged: number }> {
+  let creditsRemaining = 0;
+  for (let attempt = 0; attempt < PARTIAL_CHARGE_ATTEMPTS; attempt++) {
+    const current = await prisma.user.findUnique({
+      where: { id: targetUserId },
+      select: {
+        creditsRemaining: true,
+        subscriptionStatus: true,
+        trialEndsAt: true,
+      },
+    });
+    creditsRemaining = current?.creditsRemaining ?? 0;
+    if (!current || !hasTrialFullPlan(current)) {
+      return { success: false, creditsRemaining, charged: 0 };
+    }
+    const take = Math.max(0, Math.min(creditsRemaining, count));
+    if (take === 0) {
+      return { success: true, creditsRemaining, charged: 0 };
+    }
+    const cas = await prisma.user.updateMany({
+      where: { id: targetUserId, creditsRemaining },
+      data: {
+        creditsRemaining: { decrement: take },
+        totalCreditsUsed: { increment: take },
+      },
+    });
+    if (cas.count === 1) {
+      return {
+        success: true,
+        creditsRemaining: creditsRemaining - take,
+        charged: take,
+      };
+    }
+  }
+  console.error(
+    `[deductBulkCredits] partial trial charge did not settle after ${PARTIAL_CHARGE_ATTEMPTS} attempts for owner ${targetUserId}`,
+  );
+  return { success: false, creditsRemaining, charged: 0 };
 }
 
 /**

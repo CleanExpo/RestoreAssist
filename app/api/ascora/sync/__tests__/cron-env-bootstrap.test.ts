@@ -134,7 +134,9 @@ describe("RA-7026 — cron-path env bootstrap on /api/ascora/sync", () => {
   it("imports accounting invoice lines and seeds the rate card end-to-end", async () => {
     process.env.ASCORA_API_KEY = "test-key";
     process.env.ASCORA_SYNC_USER_EMAIL = "owner@example.com";
-    p.user.findUnique.mockResolvedValue({ id: "u_owner" });
+    // D-030: the CRON path asks the sync account's paid history. The
+    // system sync user is created ACTIVE (scripts/create-system-user.ts).
+    p.user.findUnique.mockResolvedValue({ id: "u_owner", subscriptionStatus: "ACTIVE" });
     p.ascoraIntegration.findUnique.mockResolvedValue(null);
     p.ascoraIntegration.create.mockImplementation(async ({ data }: any) => ({
       id: "int_1",
@@ -256,7 +258,9 @@ describe("RA-7026 — cron-path env bootstrap on /api/ascora/sync", () => {
   it("bootstraps the integration from env and completes a sync end-to-end", async () => {
     process.env.ASCORA_API_KEY = "test-key";
     process.env.ASCORA_SYNC_USER_EMAIL = "owner@example.com";
-    p.user.findUnique.mockResolvedValue({ id: "u_owner" });
+    // D-030: the CRON path asks the sync account's paid history. The
+    // system sync user is created ACTIVE (scripts/create-system-user.ts).
+    p.user.findUnique.mockResolvedValue({ id: "u_owner", subscriptionStatus: "ACTIVE" });
     p.ascoraIntegration.findUnique.mockResolvedValue(null); // no row yet
     p.ascoraIntegration.create.mockImplementation(async ({ data }: any) => ({
       id: "int_1",

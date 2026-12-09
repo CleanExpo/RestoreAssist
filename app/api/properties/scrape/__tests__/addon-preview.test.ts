@@ -33,7 +33,16 @@ vi.mock("@/lib/idempotency", () => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: vi.fn() },
-    workspace: { findFirst: vi.fn() },
+    // Trial full plan (founder ruling 30/11/2026): the add-on gate also reads
+    // the workspace owner's plan. A paying, non-trial owner keeps "a customer
+    // without the pack" meaning what it did.
+    workspace: {
+      findFirst: vi.fn(),
+      findUnique: vi.fn(async () => ({
+        status: "READY",
+        owner: { subscriptionStatus: "ACTIVE", trialEndsAt: null },
+      })),
+    },
     featureEntitlement: { findFirst: vi.fn(), findUnique: vi.fn() },
     propertyLookup: { findFirst: vi.fn(), upsert: vi.fn() },
   },

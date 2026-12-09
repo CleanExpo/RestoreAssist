@@ -240,7 +240,7 @@ const GROUPS: readonly ComparisonGroup[] = [
         // service CRM and payments are each a SEPARATE recurring subscription
         // in lib/billing/addon-registry.ts, on top of the $99 plan.
         capability: "Integrations",
-        free: { included: false, label: "Subscription required" },
+        free: { included: true, label: "Available to switch on during your trial, no extra charge" },
         paid: {
           included: true,
           label: "Available to switch on, priced separately",

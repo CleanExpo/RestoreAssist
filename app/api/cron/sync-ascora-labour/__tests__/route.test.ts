@@ -34,7 +34,7 @@ vi.mock("@/lib/prisma", () => ({
     $transaction(claim: (tx: unknown) => unknown) {
       return claim(this);
     },
-    ascoraIntegration: { findFirst: vi.fn(), findUnique: vi.fn() },
+    ascoraIntegration: { findMany: vi.fn(), findUnique: vi.fn() },
     ascoraJob: { findMany: vi.fn(), update: vi.fn(), count: vi.fn() },
     ascoraLineItem: { deleteMany: vi.fn(), create: vi.fn() },
     scopePricingDatabase: { upsert: vi.fn() },
@@ -64,11 +64,26 @@ beforeEach(() => {
   p.cronJobRun.findFirst.mockResolvedValue(null);
   p.cronJobRun.create.mockResolvedValue({ id: "run_1" });
   p.cronJobRun.update.mockResolvedValue({});
-  p.ascoraIntegration.findFirst.mockResolvedValue({
-    id: "int_1",
-    apiKey: "enc:test-key",
-    baseUrl: "https://api.ascora.com.au",
-    isActive: true,
+  // D-030: the cron reads every active integration and asks each owner's
+  // Service CRM access (ascoraOwnerMayDispatch). This connection belongs to a
+  // business with a Stripe subscription (paid history), so it is dispatched
+  // as before; jobs carry their integrationId because each is now fetched
+  // with its own integration's key.
+  p.ascoraIntegration.findMany.mockResolvedValue([
+    {
+      id: "int_1",
+      userId: "owner_1",
+      apiKey: "enc:test-key",
+      baseUrl: "https://api.ascora.com.au",
+      isActive: true,
+    },
+  ]);
+  p.user.findUnique.mockResolvedValue({
+    id: "owner_1",
+    role: "ADMIN",
+    organization: null,
+    lifetimeAccess: false,
+    subscriptionId: "sub_1",
   });
   p.ascoraJob.findMany.mockResolvedValue([]);
   p.ascoraJob.count.mockResolvedValue(0);
@@ -89,7 +104,7 @@ describe("RA-7026 — batched labour importer", () => {
   });
 
   it("is a soft no-op (not an error) when no integration exists yet", async () => {
-    p.ascoraIntegration.findFirst.mockResolvedValue(null);
+    p.ascoraIntegration.findMany.mockResolvedValue([]);
     const res = await GET(makeGet());
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -99,8 +114,8 @@ describe("RA-7026 — batched labour importer", () => {
 
   it("imports chargeable labour as LABOUR-<ROLE> lines and advances the cursor", async () => {
     p.ascoraJob.findMany.mockResolvedValue([
-      { id: "db_1", ascoraJobId: "aj_1", ascoraJobNumber: "DRQ100", claimType: "water" },
-      { id: "db_2", ascoraJobId: "aj_2", ascoraJobNumber: "DRQ101", claimType: "mould" },
+      { id: "db_1", integrationId: "int_1", ascoraJobId: "aj_1", ascoraJobNumber: "DRQ100", claimType: "water" },
+      { id: "db_2", integrationId: "int_1", ascoraJobId: "aj_2", ascoraJobNumber: "DRQ101", claimType: "mould" },
     ]);
     p.ascoraJob.count.mockResolvedValue(5);
     mockFetch.mockImplementation(async (url: string) => ({
@@ -169,8 +184,8 @@ describe("RA-7026 — batched labour importer", () => {
 
   it("leaves the cursor unset on fetch failure so the job retries next run", async () => {
     p.ascoraJob.findMany.mockResolvedValue([
-      { id: "db_1", ascoraJobId: "aj_1", ascoraJobNumber: "DRQ100", claimType: "water" },
-      { id: "db_2", ascoraJobId: "aj_2", ascoraJobNumber: "DRQ101", claimType: "water" },
+      { id: "db_1", integrationId: "int_1", ascoraJobId: "aj_1", ascoraJobNumber: "DRQ100", claimType: "water" },
+      { id: "db_2", integrationId: "int_1", ascoraJobId: "aj_2", ascoraJobNumber: "DRQ101", claimType: "water" },
     ]);
     mockFetch.mockImplementation(async (url: string) => {
       if (url.endsWith("/DRQ100")) throw new Error("Ascora 500");
@@ -190,7 +205,7 @@ describe("RA-7026 — batched labour importer", () => {
 
   it("marks jobs without a job number as synced without calling Ascora", async () => {
     p.ascoraJob.findMany.mockResolvedValue([
-      { id: "db_1", ascoraJobId: "aj_1", ascoraJobNumber: null, claimType: null },
+      { id: "db_1", integrationId: "int_1", ascoraJobId: "aj_1", ascoraJobNumber: null, claimType: null },
     ]);
     const res = await GET(makeGet());
     expect(res.status).toBe(200);

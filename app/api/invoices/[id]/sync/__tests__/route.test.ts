@@ -34,6 +34,15 @@ vi.mock("@/lib/prisma", () => ({
     },
     invoiceAuditLog: { create: async () => ({}) },
     integrationSyncLog: { create: async () => ({}) },
+    // D-030: the route asks checkIntegrationAccess before pushing. The caller
+    // here owns a paying business, so readiness alone decides, as before.
+    user: {
+      findUnique: async ({ where }: { where: { id: string } }) => ({
+        id: where.id, role: "ADMIN", organization: null,
+        subscriptionStatus: "ACTIVE", subscriptionPlan: null,
+        subscriptionEndsAt: null, trialEndsAt: null, lifetimeAccess: false,
+      }),
+    },
   },
 }));
 vi.mock("@/lib/integrations/xero", () => ({ syncInvoiceToXero: (...a: unknown[]) => syncInvoiceToXero(...a) }));

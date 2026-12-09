@@ -201,7 +201,17 @@ describe("a granted Founding Trial business can take on technicians", () => {
       featureEntitlement: {
         findUnique: async () => ({ active: seatRow.active, seats: seatRow.seats }),
       },
-      user: { count: async () => 5 },
+      user: {
+        count: async () => 5,
+        // Trial full plan (founder ruling 30/11/2026): the seat counter reads
+        // the owner's plan. A non-trial owner keeps this about granted seats,
+        // not the trial's unlimited seats.
+        findUnique: async () => ({
+          subscriptionStatus: "ACTIVE",
+          trialEndsAt: null,
+          createdAt: new Date("2026-01-01"),
+        }),
+      },
       userInvite: { count: async () => 2 },
     } as never;
 

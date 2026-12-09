@@ -24,6 +24,15 @@ const txInvoicePaymentFindFirst = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // D-030: dispatch asks the connection owner's integration access; every
+    // connection here belongs to a paying owner.
+    user: {
+      findUnique: async ({ where }: { where: { id: string } }) => ({
+        id: where.id, role: "ADMIN", organization: null,
+        subscriptionStatus: "ACTIVE", subscriptionPlan: null,
+        subscriptionEndsAt: null, trialEndsAt: null, lifetimeAccess: false,
+      }),
+    },
     webhookEvent: {
       findMany: (...a: unknown[]) => webhookEventFindMany(...a),
       updateMany: (...a: unknown[]) => webhookEventUpdateMany(...a),
@@ -97,10 +106,17 @@ describe("processQboMyobPendingPayments", () => {
     integrationFindUnique.mockResolvedValue(identity);
     webhookEventFindMany.mockResolvedValue([{ id: "synthetic-event", provider: "QUICKBOOKS", integrationId: "synthetic-id", eventType: "payment.created", payload: { id: "synthetic-payment" }, retryCount: 0 }]);
     expect(await processQboMyobPendingPayments()).toEqual({ processed: 0, failed: 0, skipped: 1 });
-    // No claim on this event. (The RA-8426 stale-claim expiry runs first and
-    // touches only PROCESSING rows by age, never a row by id.)
-    expect(webhookEventUpdateMany).not.toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: "synthetic-event" }) }));
-    expect(webhookEventUpdateMany.mock.calls.every(([arg]) => arg.where.status === "PROCESSING" && "updatedAt" in arg.where)).toBe(true);
+    // No claim on this event: the one write that names it closes it as SKIPPED,
+    // and only while it is unclaimed and unfinished. Every other write is the
+    // RA-8426 stale-claim expiry, which picks PROCESSING rows by age.
+    const writes = webhookEventUpdateMany.mock.calls.map(([arg]) => arg);
+    expect(writes.filter((arg) => arg.where.id === "synthetic-event")).toEqual([
+      {
+        where: { id: "synthetic-event", status: { notIn: ["PROCESSING", "COMPLETED"] } },
+        data: expect.objectContaining({ status: "SKIPPED" }),
+      },
+    ]);
+    expect(writes.filter((arg) => arg.where.id !== "synthetic-event").every((arg) => arg.where.status === "PROCESSING" && "updatedAt" in arg.where)).toBe(true);
     expect(qboGetPayment).not.toHaveBeenCalled(); expect(invoiceFindFirst).not.toHaveBeenCalled();
   });
   it("queries PENDING QUICKBOOKS/MYOB payment events with explicit select + take", async () => {
@@ -212,9 +228,9 @@ describe("processQboMyobPendingPayments", () => {
     const result = await processQboMyobPendingPayments(50);
 
     expect(invoiceFindFirst).not.toHaveBeenCalled();
-    expect(webhookEventUpdate).toHaveBeenCalledWith(
+    expect(webhookEventUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "evt-gone" },
+        where: { id: "evt-gone", status: { notIn: ["PROCESSING", "COMPLETED"] } },
         data: expect.objectContaining({
           status: "SKIPPED",
           errorMessage: expect.stringContaining("deleted"),
@@ -387,16 +403,16 @@ describe("retryUnresolvedQboMyobPayments", () => {
     const result = await retryUnresolvedQboMyobPayments(50);
 
     expect(invoiceFindFirst).not.toHaveBeenCalled();
-    expect(webhookEventUpdate).toHaveBeenCalledWith(
+    expect(webhookEventUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "evt-skip-gone" },
+        where: { id: "evt-skip-gone", status: { notIn: ["PROCESSING", "COMPLETED"] } },
         data: expect.objectContaining({
           status: "SKIPPED",
           errorMessage: expect.stringContaining("deleted"),
         }),
       }),
     );
-    const call = webhookEventUpdate.mock.calls.find(
+    const call = webhookEventUpdateMany.mock.calls.find(
       (c) => (c[0] as { where?: { id?: string } })?.where?.id === "evt-skip-gone",
     );
     expect(
