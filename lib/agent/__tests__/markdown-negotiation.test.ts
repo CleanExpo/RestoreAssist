@@ -23,6 +23,8 @@ describe("prefersMarkdown", () => {
       ),
     ).toBe(false);
     expect(prefersMarkdown("text/html, text/markdown;q=0.1")).toBe(false);
+    expect(prefersMarkdown("text/markdown;q=0.5, text/*;q=1")).toBe(false);
+    expect(prefersMarkdown("text/markdown, */*;q=0.8")).toBe(true);
   });
 });
 
@@ -61,6 +63,15 @@ describe("markdown negotiation", () => {
     expect(result?.headers["Content-Type"]).toContain("text/markdown");
     expect(result?.body).toContain("https://restoreassist.app/llms.txt");
     expect(result?.body.length).toBeGreaterThan(20);
+  });
+
+  it("lets policies and campaign rewrites keep their HTML", () => {
+    for (const pathname of ["/privacy", "/terms", "/features-gallery", "/cost-calculator", "/30-in-30", "/teardown"]) {
+      expect(
+        negotiatePublicMarkdown({ method: "GET", accept: "text/markdown", pathname }),
+        pathname,
+      ).toBeNull();
+    }
   });
 
   it("does not replace an API or a signed-in page", () => {
@@ -117,6 +128,7 @@ describe("proxy markdown response", () => {
       }),
     );
     expect(html.headers.get("content-type") ?? "").not.toContain("text/markdown");
+    expect(html.headers.get("vary")?.toLowerCase()).toContain("accept");
     expect(html.headers.get("location")).toBeNull();
   });
 });

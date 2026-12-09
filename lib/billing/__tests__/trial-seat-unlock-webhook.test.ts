@@ -12,9 +12,11 @@ const db = vi.hoisted(() => ({
   organization: { findUnique: vi.fn(async () => ({ ownerId: "owner" })) },
   workspace: { findFirst: vi.fn(async () => ({ id: "ws" })) },
   user: {
+    // Trial full plan (founder ruling 30/11/2026): a running trial never
+    // locks, so the owner's trial here has already ended when day 15 arrives.
     findUnique: vi.fn(async () => ({
       subscriptionStatus: "TRIAL",
-      trialEndsAt: new Date("2026-12-20T00:00:00Z"),
+      trialEndsAt: new Date("2026-11-15T00:00:00Z"),
       createdAt: new Date("2026-11-01T00:00:00Z"),
     })),
   },
@@ -95,7 +97,14 @@ describe("paying after the lock", () => {
     db.row = { active: false, seats: 0, stripePriceId: TRIAL_SEAT_PRICE_ID };
   });
 
-  it("is locked on day 15, and the seat payment event unlocks it", async () => {
+  it("is locked on day 15 once the trial has ended, and the seat payment event unlocks it", async () => {
+    // While a trial still runs, the marker locks nothing.
+    db.user.findUnique.mockResolvedValueOnce({
+      subscriptionStatus: "TRIAL",
+      trialEndsAt: new Date("2026-12-20T00:00:00Z"),
+      createdAt: new Date("2026-11-01T00:00:00Z"),
+    });
+    expect(await isTrialSeatLocked(prisma as never, "org")).toBe(false);
     expect(await isTrialSeatLocked(prisma as never, "org")).toBe(true);
     expect(await handleRecurringAddonSubscription(seatSubscription("active"))).toBe(true);
     expect(db.row).toMatchObject({ active: true, seats: 1, stripePriceId: "price_seat" });

@@ -2,12 +2,17 @@ import { prisma } from "@/lib/prisma";
 import {
   IntegrationProvider,
   InvoiceStatus,
+  Prisma,
   WebhookEventStatus,
 } from "@prisma/client";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
 import { createQuickBooksClient } from "@/lib/integrations/quickbooks/client";
 import { createMYOBClient } from "@/lib/integrations/myob/client";
 import { isOAuthIntegration } from "./identity";
+import {
+  OWNER_NO_INTEGRATION_ACCESS_MESSAGE,
+  ownerMayDispatchIntegrationWork,
+} from "./subscription-guard";
 import {
   reclaimStaleWebhookEvents,
   WEBHOOK_MAX_RETRIES,
@@ -16,17 +21,32 @@ import {
 const WEBHOOK_INTEGRATION_IDENTITY_SELECT = {
   provider: true, name: true, icon: true, config: true,
   tenantId: true, realmId: true, companyId: true, tokenExpiresAt: true,
+  userId: true, workspaceId: true,
 } as const;
 
-async function canDispatchWebhook(event: { id: string; integrationId: string; provider: string }, integration?: Parameters<typeof isOAuthIntegration>[0] | null): Promise<boolean> {
+type WebhookIntegrationIdentity = Prisma.IntegrationGetPayload<{ select: typeof WEBHOOK_INTEGRATION_IDENTITY_SELECT }>;
+
+async function canDispatchWebhook(event: { id: string; integrationId: string; provider: string }, integration?: WebhookIntegrationIdentity | null): Promise<boolean> {
   const row = integration === undefined ? await prisma.integration.findUnique({
     where: { id: event.integrationId }, select: WEBHOOK_INTEGRATION_IDENTITY_SELECT,
   }) : integration;
-  if (row && isOAuthIntegration(row, event.provider)) return true;
-  await prisma.webhookEvent.update({ where: { id: event.id }, data: {
-    status: "SKIPPED", processedAt: new Date(),
-    errorMessage: row ? "Invalid integration identity or webhook provider" : new IntegrationDeletedError(event.integrationId).message,
-  } });
+  let errorMessage: string;
+  if (row && isOAuthIntegration(row, event.provider)) {
+    // D-030: a connection made during a trial stays CONNECTED after it ends.
+    // Close the event as SKIPPED (never leave it PENDING at the head of the
+    // queue) and leave the Integration row alone.
+    if (await ownerMayDispatchIntegrationWork({ ...row, id: event.integrationId }, "Webhook Processor")) return true;
+    errorMessage = OWNER_NO_INTEGRATION_ACCESS_MESSAGE;
+  } else {
+    errorMessage = row ? "Invalid integration identity or webhook provider" : new IntegrationDeletedError(event.integrationId).message;
+  }
+  // The pending drain asks before it claims, so another worker may by now hold
+  // this event or have finished it. Close only an unclaimed, unfinished row: a
+  // claimed row turned SKIPPED would never be reclaimed if that worker died.
+  await prisma.webhookEvent.updateMany({
+    where: { id: event.id, status: { notIn: ["PROCESSING", "COMPLETED"] } },
+    data: { status: "SKIPPED", processedAt: new Date(), errorMessage },
+  });
   return false;
 }
 

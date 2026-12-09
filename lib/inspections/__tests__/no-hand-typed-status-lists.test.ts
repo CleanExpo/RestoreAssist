@@ -46,6 +46,8 @@ const ALLOWED: Record<string, string> = {
     "Reopenable terminal states, mirrors the lifecycle edges in lib/lifecycle/inspection-state-machine.ts.",
   "app/dashboard/inspections/[id]/page.tsx DRAFT,SUBMITTED,PROCESSING,CLASSIFIED,SCOPED,ESTIMATED,IN_BILLING,CLOSED,ARCHIVED,COMPLETED":
     "STATUS_STEPS display order for the progress bar; names every state.",
+  "lib/integrations/webhook-processor.ts PROCESSING,COMPLETED":
+    "WebhookEvent status (claimed or finished), not InspectionStatus; the values only coincide.",
 };
 
 const ELEMENT = String.raw`(?:"([A-Z_]+)"|'([A-Z_]+)'|InspectionStatus\.([A-Z_]+))(?:\s+as\s+const)?`;

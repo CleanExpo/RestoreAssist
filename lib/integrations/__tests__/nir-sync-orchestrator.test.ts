@@ -11,6 +11,16 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     integration: { findFirst, findMany },
     report: { findFirst: reportFindFirst },
+    // D-030: the dispatcher asks checkIntegrationAccess before calling a
+    // provider. owner-user runs a paying business, so the tenant and
+    // readiness rules tested here decide, as before.
+    user: {
+      findUnique: async ({ where }: { where: { id: string } }) => ({
+        id: where.id, role: "ADMIN", organization: null,
+        subscriptionStatus: "ACTIVE", subscriptionPlan: null,
+        subscriptionEndsAt: null, trialEndsAt: null, lifetimeAccess: false,
+      }),
+    },
   },
 }));
 vi.mock("../xero/nir-sync", () => ({ syncNIRJobToXero: syncXero }));

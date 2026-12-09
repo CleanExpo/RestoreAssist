@@ -305,18 +305,31 @@ describe("RA-7747 — pinned behaviour that must NOT change", () => {
     expect(await canCreateReport("trial")).toEqual({ allowed: true });
   });
 
-  it("TRIAL with no credits left is still refused", async () => {
+  // Trial full plan (founder ruling 30/11/2026): a current trial is no longer
+  // refused at zero credits. The refusal still holds for a TRIAL with no valid
+  // end date (the rule fails closed).
+  it("a dateless TRIAL with no credits left is still refused; a current trial is not", async () => {
     seed(
       "trial-empty",
       ownerRow({
         subscriptionStatus: "TRIAL",
         creditsRemaining: 0,
-        trialEndsAt: FUTURE_TRIAL_END,
+        trialEndsAt: null,
       }),
     );
 
     const res = await canCreateReport("trial-empty");
     expect(res.allowed).toBe(false);
     expect(res.reason).toMatch(/trial report limit reached/i);
+
+    seed(
+      "trial-current-empty",
+      ownerRow({
+        subscriptionStatus: "TRIAL",
+        creditsRemaining: 0,
+        trialEndsAt: FUTURE_TRIAL_END,
+      }),
+    );
+    expect(await canCreateReport("trial-current-empty")).toEqual({ allowed: true });
   });
 });

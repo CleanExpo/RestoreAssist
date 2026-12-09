@@ -345,7 +345,7 @@ export function getHomeFaqs() {
     {
       cat: "Team",
       q: "How do I add my team?",
-      a: `Each field technician needs a paid seat, ${money(RECURRING_ADDONS.TECHNICIAN_SEATS.amount)} a month per seat. The plan comes with no technician seats, so you buy one for each technician you add. Roles and shared jobs keep owners, office managers, and field technicians on the same claim — from first visit to final invoice.`,
+      a: `During the free trial you can add field technicians without buying seats. On the paid plan, each field technician needs a seat, ${money(RECURRING_ADDONS.TECHNICIAN_SEATS.amount)} a month per seat. The plan comes with no technician seats, so you buy one for each technician you add. Roles and shared jobs keep owners, office managers, and field technicians on the same claim — from first visit to final invoice.`,
     },
     {
       cat: "Reports",

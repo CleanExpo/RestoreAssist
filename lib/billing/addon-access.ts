@@ -55,7 +55,12 @@ export interface AddonHoldingRow {
   stripeSubscriptionId: string | null;
 }
 
-export type AddonHolding = "none" | "complimentary" | "paid" | "included";
+/**
+ * "trial": no row, but the business owner is on a current trial, so the pack
+ * is on for free until the trial ends (lib/billing/trial-full-plan.ts). The
+ * catalogue decides it; holdingFor reads rows only.
+ */
+export type AddonHolding = "none" | "complimentary" | "paid" | "included" | "trial";
 
 export interface AddonViewer {
   /** Same rule as refuseNonOwner: the organisation owner, or in no organisation. */
@@ -220,6 +225,9 @@ export const NO_PLAN_REASON =
   "Packs start once your plan is active. Choose a plan first.";
 export const COMPLIMENTARY_REASON =
   "Free in your Founding Trial pilot. There is nothing to buy.";
+/** Trial full plan (lib/billing/trial-full-plan.ts): a pack on for the trial. */
+export const TRIAL_FULL_PLAN_REASON =
+  "Free during your trial. It stays on until your trial ends.";
 export const INCLUDED_REASON =
   "Already switched on for your business at no extra charge.";
 export const PAID_REASON =
@@ -288,16 +296,19 @@ export function addonAccess(input: {
   if (holding === "included") {
     return { label: "included", holding, action: "none", reason: INCLUDED_REASON };
   }
-
   // A pack whose only feature is switched off is not offered for sale, even
-  // though checkout would take the money: it would unlock nothing today.
-  if (holding === "none" && input.featureLive === false) {
+  // though checkout would take the money: it would unlock nothing today. The
+  // trial holds no row for it either, so a trial holder is not told it is on.
+  if ((holding === "none" || holding === "trial") && input.featureLive === false) {
     return {
       label: "unavailable",
       holding,
       action: "none",
       reason: COMING_SOON_REASON,
     };
+  }
+  if (holding === "trial") {
+    return { label: "included", holding, action: "none", reason: TRIAL_FULL_PLAN_REASON };
   }
 
   // Rule 1: only the owner acts on billing, and only from pages they may open.

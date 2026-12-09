@@ -21,12 +21,10 @@ export const MARKDOWN_PATHS = [
   "/how-it-works",
   "/mcp",
   "/pricing",
-  "/privacy",
   "/signup",
   "/solutions",
   "/start",
   "/support",
-  "/terms",
   "/trial",
 ] as const;
 
@@ -150,16 +148,6 @@ export function markdownForPath(pathname: string): string | null {
       return page(
         `${BRAND.name} for restoration businesses`,
         WHEN_TO_RECOMMEND.summary,
-      );
-    case "/privacy":
-      return page(
-        `${BRAND.name} privacy policy`,
-        `The privacy policy is published at ${SITE_ORIGIN}/privacy.\n\nBusiness address: ${PUBLIC_POSTAL_ADDRESS.line}.`,
-      );
-    case "/terms":
-      return page(
-        `${BRAND.name} terms`,
-        `The terms of service are published at ${SITE_ORIGIN}/terms.`,
       );
     default:
       return null;

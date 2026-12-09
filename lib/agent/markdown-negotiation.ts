@@ -66,6 +66,17 @@ export const KNOWN_APP_ROOTS = new Set([
 ]);
 
 /**
+ * Public campaign URLs rewritten to static HTML in next.config.mjs.
+ * They are not app directories, so they are not part of KNOWN_APP_ROOTS.
+ */
+const REWRITE_ROOTS = new Set([
+  "30-in-30",
+  "cost-calculator",
+  "features-gallery",
+  "teardown",
+]);
+
+/**
  * Paths whose response the app must own: authenticated surfaces, token
  * links, and APIs. Markdown negotiation never replaces them.
  */
@@ -123,14 +134,30 @@ export function parseAccept(header: string): AcceptItem[] {
  * prefer text/html. A browser Accept of text/html plus a wildcard is not
  * a markdown request.
  */
+/** Quality of the most specific range that matches type, including wildcards. */
+function qualityFor(items: AcceptItem[], type: string): number {
+  const major = type.slice(0, type.indexOf("/"));
+  let best = 0;
+  let specificity = 0;
+  for (const item of items) {
+    const spec =
+      item.type === type ? 3 : item.type === `${major}/*` ? 2 : item.type === "*/*" ? 1 : 0;
+    if (spec > specificity) {
+      specificity = spec;
+      best = item.q;
+    } else if (spec === specificity && spec > 0) {
+      best = Math.max(best, item.q);
+    }
+  }
+  return specificity === 0 ? 0 : best;
+}
+
 export function prefersMarkdown(accept: string | null): boolean {
   if (!accept) return false;
   const items = parseAccept(accept);
   const markdown = items.find((item) => item.type === "text/markdown");
   if (!markdown || markdown.q <= 0) return false;
-  const html = items.find((item) => item.type === "text/html");
-  const htmlQ = html ? html.q : 0;
-  return markdown.q >= htmlQ;
+  return markdown.q >= qualityFor(items, "text/html");
 }
 
 function firstSegment(pathname: string): string {
@@ -170,7 +197,7 @@ export function negotiatePublicMarkdown(input: {
   }
 
   const root = firstSegment(path);
-  if (root && KNOWN_APP_ROOTS.has(root)) return null;
+  if (root && (KNOWN_APP_ROOTS.has(root) || REWRITE_ROOTS.has(root))) return null;
 
   return {
     status: 404,

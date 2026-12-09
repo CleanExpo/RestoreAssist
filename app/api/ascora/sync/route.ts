@@ -35,6 +35,7 @@ import { requireAddon } from "@/lib/entitlements";
 import { sanitizeForPostgresText } from "@/lib/sanitize";
 import { SERVICE_CRM_SKU } from "@/lib/billing/service-crm-addon";
 import { fetchAscoraWithRetry } from "@/lib/integrations/ascora/fetch-with-retry";
+import { ascoraOwnerMayDispatch } from "@/lib/integrations/ascora/dispatch-gate";
 import { mapAscoraUpstreamError } from "@/lib/integrations/ascora/upstream-errors";
 import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
 
@@ -588,12 +589,18 @@ export async function POST(request: NextRequest) {
     // ── Dual auth: NextAuth session OR CRON_SECRET bearer token ──────────
     const session = await getServerSession(authOptions);
     let userId = session?.user?.id;
+    // The CRON_SECRET path loads its AscoraIntegration row once, checks that
+    // row and uses that same row (RA-8728 exact-row rule); the session path
+    // loads it below.
+    let integration: any = null;
 
     // RA-6920 B1: a user-triggered sync (session auth) is gated by the
     // recurring SERVICE_CRM add-on. The CRON_SECRET path below is an
-    // automated system-level sync, not a user action, so it is intentionally
-    // left ungated. Existing users who connected before this gate shipped
-    // are grandfathered (scripts/backfill-grandfather-service-crm-addon.ts).
+    // automated sync, not a user action; since D-030 it asks the background
+    // dispatch check (ascoraOwnerMayDispatch) instead, which keeps the sync
+    // for a business that has paid (the system-level sync account is ACTIVE).
+    // Existing users who connected before this gate shipped are grandfathered
+    // (scripts/backfill-grandfather-service-crm-addon.ts).
     if (userId) {
       const addonGate = await requireAddon(userId, SERVICE_CRM_SKU);
       if (!addonGate.allowed) return addonGate.response;
@@ -627,15 +634,10 @@ export async function POST(request: NextRequest) {
           { status: 503 },
         );
       }
-      const firstIntegration = await (
-        prisma as any
-      ).ascoraIntegration.findFirst({
+      integration = await (prisma as any).ascoraIntegration.findFirst({
         where: { isActive: true },
-        select: { userId: true },
       });
-      if (firstIntegration) {
-        userId = firstIntegration.userId;
-      } else {
+      if (!integration) {
         // RA-7026 — with zero integration rows this path used to 404 before
         // the env fallback below could run, so a cron-only deployment could
         // never bootstrap itself (the session path is gated by the
@@ -643,7 +645,8 @@ export async function POST(request: NextRequest) {
         // system-level sync attaches jobs to; with it + ASCORA_API_KEY set,
         // the fallback below provisions the integration record from env.
         const syncEmail = process.env.ASCORA_SYNC_USER_EMAIL?.trim();
-        if (!process.env.ASCORA_API_KEY || !syncEmail) {
+        const bootstrapKey = process.env.ASCORA_API_KEY;
+        if (!bootstrapKey || !syncEmail) {
           return apiError(request, {
             code: "NOT_FOUND",
             message:
@@ -667,13 +670,48 @@ export async function POST(request: NextRequest) {
             status: 404,
           });
         }
-        userId = syncUser.id;
+        // The bootstrap account's own row if it has one (it may be inactive,
+        // which the 403 below reports), else one created from env. Either
+        // way it is created first and checked next, so the row checked is
+        // the row used.
+        integration =
+          (await (prisma as any).ascoraIntegration.findUnique({
+            where: { userId: syncUser.id },
+          })) ??
+          (await (prisma as any).ascoraIntegration.create({
+            data: {
+              userId: syncUser.id,
+              apiKey: encrypt(bootstrapKey),
+              baseUrl: (
+                process.env.ASCORA_BASE_URL ?? "https://api.ascora.com.au"
+              ).replace(/\/$/, ""),
+              isActive: true,
+            },
+          }));
+      }
+      userId = integration.userId;
+
+      // D-030: a connection made during a trial stays active when it ends.
+      // Skip (200, nothing imported, so the cron wrapper records no failure)
+      // while its owner may not use Service CRM; a failed check throws to the
+      // route's error path below. The check takes the row whose key the sync
+      // uses; nothing reads the row again before the Ascora calls.
+      if (!userId) throw new Error("Ascora sync user could not be resolved");
+      if (!(await ascoraOwnerMayDispatch(integration, "Ascora Sync Cron"))) {
+        return NextResponse.json({
+          success: true,
+          skipped: true,
+          jobsImported: 0,
+          reason: "The Ascora integration's owner has no Service CRM access",
+        });
       }
     }
 
-    let integration = await (prisma as any).ascoraIntegration.findUnique({
-      where: { userId },
-    });
+    if (!integration) {
+      integration = await (prisma as any).ascoraIntegration.findUnique({
+        where: { userId },
+      });
+    }
 
     // ── System-level env var fallback for automated LLM training syncs ──────
     // When no per-user integration record exists, auto-provision one from the

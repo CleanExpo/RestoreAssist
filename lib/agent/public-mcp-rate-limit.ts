@@ -13,10 +13,24 @@ export function publicMcpRateLimitMax(): number {
   return MAX_REQUESTS;
 }
 
+export function publicMcpRateLimitEntriesForTests(): number {
+  return hits.size;
+}
+
+function pruneExpired(now: number): void {
+  if (hits.size < 64) return;
+  for (const [key, stamps] of hits) {
+    const recent = stamps.filter((stamp) => now - stamp < WINDOW_MS);
+    if (recent.length === 0) hits.delete(key);
+    else if (recent.length !== stamps.length) hits.set(key, recent);
+  }
+}
+
 export function takePublicMcpRateLimit(
   ip: string,
   now = Date.now(),
 ): { ok: true; remaining: number } | { ok: false; retryAfterSec: number } {
+  pruneExpired(now);
   const recent = (hits.get(ip) ?? []).filter((stamp) => now - stamp < WINDOW_MS);
   if (recent.length >= MAX_REQUESTS) {
     const retryAfterSec = Math.max(1, Math.ceil((WINDOW_MS - (now - recent[0])) / 1000));
