@@ -41,6 +41,47 @@ if (RED === "keep-type") {
   DOWN = DOWN.replace(drop, "");
 }
 
+// Slice C1: the stage-history migration, applied on top of Slice A.
+const HISTORY = "20261208120000_ra_8011_lead_stage_history";
+const HISTORY_DIR = join(__dirname, "..", "..", "..", "prisma", "migrations", HISTORY);
+let HISTORY_FORWARD = readFileSync(join(HISTORY_DIR, "migration.sql"), "utf8");
+let HISTORY_DOWN = readFileSync(join(HISTORY_DIR, "down.sql"), "utf8");
+
+function plant(text: string, from: string, to: string): string {
+  if (!text.includes(from)) throw new Error("red control found nothing to plant");
+  return text.replace(from, to);
+}
+if (RED === "history-restrict") {
+  HISTORY_FORWARD = plant(
+    HISTORY_FORWARD,
+    'REFERENCES "Lead"("id") ON DELETE CASCADE',
+    'REFERENCES "Lead"("id") ON DELETE RESTRICT',
+  );
+}
+if (RED === "history-user-cascade") {
+  HISTORY_FORWARD = plant(
+    HISTORY_FORWARD,
+    'REFERENCES "User"("id") ON DELETE SET NULL',
+    'REFERENCES "User"("id") ON DELETE CASCADE',
+  );
+}
+if (RED === "history-no-check") {
+  HISTORY_FORWARD = plant(
+    HISTORY_FORWARD,
+    ',\n    CONSTRAINT "LeadStageHistory_change_check" CHECK ("fromStage" <> "toStage")',
+    "",
+  );
+}
+if (RED === "history-no-rls") {
+  HISTORY_FORWARD = plant(HISTORY_FORWARD, 'ALTER TABLE "LeadStageHistory" ENABLE ROW LEVEL SECURITY;', "");
+}
+if (RED === "history-keep-ledger") {
+  HISTORY_DOWN = plant(HISTORY_DOWN, `DELETE FROM "_prisma_migrations" WHERE "migration_name" = '${HISTORY}';`, "");
+}
+if (RED === "a-down-no-txn") {
+  DOWN = plant(plant(DOWN, "BEGIN;", ""), "COMMIT;", "");
+}
+
 const PARENTS = `
 CREATE TABLE "User" ("id" text PRIMARY KEY);
 CREATE TABLE "Client" (
@@ -239,5 +280,184 @@ describe("RA-8011 lead migration: down.sql", () => {
     await db.exec(FORWARD);
     await lead("lead-1");
     expect(await leadRow("lead-1")).toMatchObject({ stage: "NEW" });
+  });
+});
+
+/**
+ * Slice C1. Watching it fail (each must turn a case below red):
+ *   history-restrict      the history's lead foreign key as ON DELETE RESTRICT
+ *   history-user-cascade  the history's staff foreign key as ON DELETE CASCADE
+ *   history-no-check      no CHECK ("fromStage" <> "toStage")
+ *   history-no-rls        no ENABLE ROW LEVEL SECURITY
+ *   history-keep-ledger   C1 down.sql without its ledger DELETE
+ *   a-down-no-txn         Slice A down.sql without BEGIN and COMMIT
+ */
+describe("RA-8011 C1 stage-history migration", () => {
+  beforeEach(async () => {
+    await db.query(`INSERT INTO "_prisma_migrations" VALUES ('a', '${MIGRATION}')`);
+    await db.exec(HISTORY_FORWARD);
+    await db.query(`INSERT INTO "_prisma_migrations" VALUES ('c1', '${HISTORY}')`);
+  });
+
+  async function move(id: string, leadId: string, by: string | null = "staff") {
+    await db.query(
+      `INSERT INTO "LeadStageHistory" ("id", "leadId", "fromStage", "toStage", "changedByUserId") VALUES ($1, $2, 'NEW', 'CONTACTED', $3)`,
+      [id, leadId, by],
+    );
+  }
+
+  async function historyRows() {
+    const { rows } = await db.query<{ id: string; changedByUserId: string | null }>(
+      `SELECT "id", "changedByUserId" FROM "LeadStageHistory" ORDER BY "id"`,
+    );
+    return rows;
+  }
+
+  async function constraintsOf(table: string) {
+    const { rows } = await db.query<{ conname: string; confdeltype: string }>(
+      `SELECT conname, confdeltype FROM pg_constraint WHERE conrelid = $1::regclass ORDER BY conname`,
+      [`"${table}"`],
+    );
+    return rows;
+  }
+
+  async function objects() {
+    const { rows } = await db.query<{ name: string }>(
+      `SELECT relname AS name FROM pg_class WHERE relname LIKE 'Lead%' ORDER BY 1`,
+    );
+    return rows.map((r) => r.name);
+  }
+
+  async function ledger() {
+    const { rows } = await db.query<{ migration_name: string }>(
+      `SELECT "migration_name" FROM "_prisma_migrations" ORDER BY 1`,
+    );
+    return rows.map((r) => r.migration_name);
+  }
+
+  /**
+   * Run a file the way `psql -f` does without ON_ERROR_STOP: one statement at
+   * a time, carrying on after an error. This is what tells a file wrapped in
+   * one transaction from one that is not: without BEGIN, the statements before
+   * the failing one stay applied.
+   */
+  async function runLikePsql(sql: string): Promise<string[]> {
+    const body = sql
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("--"))
+      .join("\n");
+    const errors: string[] = [];
+    for (const statement of body.split(";").map((s) => s.trim()).filter(Boolean)) {
+      try {
+        await db.exec(`${statement};`);
+      } catch (err) {
+        errors.push((err as Error).message);
+      }
+    }
+    return errors;
+  }
+
+  it("creates the table, its key, check, two indexes and two foreign keys", async () => {
+    expect(await objects()).toEqual(
+      expect.arrayContaining([
+        "LeadStageHistory",
+        "LeadStageHistory_pkey",
+        "LeadStageHistory_leadId_changedAt_idx",
+        "LeadStageHistory_changedByUserId_idx",
+      ]),
+    );
+    expect(await constraintsOf("LeadStageHistory")).toEqual([
+      { conname: "LeadStageHistory_change_check", confdeltype: " " },
+      { conname: "LeadStageHistory_changedByUserId_fkey", confdeltype: "n" },
+      { conname: "LeadStageHistory_leadId_fkey", confdeltype: "c" },
+      { conname: "LeadStageHistory_pkey", confdeltype: " " },
+    ]);
+  });
+
+  it("turns row-level security on for the table", async () => {
+    const { rows } = await db.query<{ relrowsecurity: boolean }>(
+      `SELECT relrowsecurity FROM pg_class WHERE relname = 'LeadStageHistory'`,
+    );
+    expect(rows).toEqual([{ relrowsecurity: true }]);
+  });
+
+  it("deleting a lead deletes its history, and only its history", async () => {
+    await lead("lead-1");
+    await lead("lead-2");
+    await move("h-1", "lead-1");
+    await move("h-2", "lead-2");
+    await db.query(`DELETE FROM "Lead" WHERE "id" = 'lead-1'`);
+    expect((await historyRows()).map((r) => r.id)).toEqual(["h-2"]);
+  });
+
+  it("deleting a client (a destruction request) deletes its leads' history", async () => {
+    await lead("lead-1");
+    await lead("lead-2", { clientId: "client-2", createdByUserId: "other-owner" });
+    await move("h-1", "lead-1");
+    await move("h-2", "lead-2");
+    await db.query(`DELETE FROM "Client" WHERE "id" = 'client-1'`);
+    expect((await historyRows()).map((r) => r.id)).toEqual(["h-2"]);
+  });
+
+  it("deleting the staff member keeps the row and blanks only who moved it", async () => {
+    await lead("lead-1", { createdByUserId: "owner" });
+    await move("h-1", "lead-1", "staff");
+    await db.query(`DELETE FROM "User" WHERE "id" = 'staff'`);
+    expect(await historyRows()).toEqual([{ id: "h-1", changedByUserId: null }]);
+  });
+
+  it("refuses a row whose from and to stages are the same", async () => {
+    await lead("lead-1");
+    await expect(
+      db.query(
+        `INSERT INTO "LeadStageHistory" ("id", "leadId", "fromStage", "toStage") VALUES ('h-1', 'lead-1', 'QUOTED', 'QUOTED')`,
+      ),
+    ).rejects.toThrow("LeadStageHistory_change_check");
+  });
+
+  it("Slice A's down.sql alone is refused and changes nothing while the history exists", async () => {
+    await lead("lead-1", { stage: "WON", inspectionId: "job-1" });
+    const before = await constraintsOf("Lead");
+    expect(before.map((c) => c.conname)).toEqual(
+      expect.arrayContaining(["Lead_clientId_fkey", "Lead_createdByUserId_fkey", "Lead_inspectionId_fkey"]),
+    );
+
+    const errors = await runLikePsql(DOWN);
+    expect(errors.length).toBeGreaterThan(0);
+
+    expect(await constraintsOf("Lead")).toEqual(before);
+    expect(await objects()).toEqual(expect.arrayContaining(["Lead", "Lead_inspectionId_key"]));
+    expect(await leadRow("lead-1")).toMatchObject({ stage: "WON", inspectionId: "job-1" });
+    expect(await ledger()).toEqual([
+      "20261123130000_ra_8501_contents_item_room",
+      MIGRATION,
+      HISTORY,
+    ]);
+  });
+
+  it("C1's down.sql, then Slice A's, removes every lead object and both ledger rows", async () => {
+    await lead("lead-1");
+    await move("h-1", "lead-1");
+    await db.exec(HISTORY_DOWN);
+    expect(await objects()).toEqual(expect.not.arrayContaining(["LeadStageHistory"]));
+    expect(await ledger()).toEqual(["20261123130000_ra_8501_contents_item_room", MIGRATION]);
+
+    await db.exec(DOWN);
+    expect(await objects()).toEqual([]);
+    expect(await ledger()).toEqual(["20261123130000_ra_8501_contents_item_room"]);
+  });
+
+  it("C1's down.sql can be run twice", async () => {
+    await db.exec(HISTORY_DOWN);
+    await db.exec(HISTORY_DOWN);
+    expect((await objects()).filter((n) => n.startsWith("LeadStageHistory"))).toEqual([]);
+  });
+
+  it("lets C1's forward migration apply cleanly again afterwards", async () => {
+    await db.exec(HISTORY_DOWN);
+    await db.exec(HISTORY_FORWARD);
+    await lead("lead-1");
+    await move("h-1", "lead-1");
+    expect(await historyRows()).toEqual([{ id: "h-1", changedByUserId: "staff" }]);
   });
 });

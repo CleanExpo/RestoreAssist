@@ -2,6 +2,10 @@
 --
 -- This DISCARDS data: every lead, with its stage, source, notes and lost
 -- reason. Run it only in this order:
+--   0. If migration 20261208120000_ra_8011_lead_stage_history is applied, run
+--      its down.sql first (after exporting its rows). "LeadStageHistory"
+--      depends on "Lead" and "LeadStage", so this file refuses to run while it
+--      exists, and changes nothing when it does.
 --   1. Revert and deploy the application code that reads "Lead" (Slices C,
 --      then B, then A).
 --   2. Confirm /api/health "deploymentSha" no longer contains Slice B.
@@ -15,11 +19,15 @@
 -- reporting a migration whose table no longer exists. Nothing that existed
 -- before is touched.
 --
+-- One transaction: a statement that fails changes nothing (before Slice C1 this
+-- file had none, and a failed drop left "Lead" without its foreign keys).
 -- A statement that cannot get its lock within 5 seconds fails instead of making
 -- every other query on those tables wait behind it. Every drop is IF EXISTS, so
 -- the file can be run again after a failure.
 
-SET lock_timeout = '5s';
+BEGIN;
+
+SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE IF EXISTS "Lead" DROP CONSTRAINT IF EXISTS "Lead_inspectionId_fkey";
 
@@ -40,3 +48,5 @@ DROP TYPE IF EXISTS "LeadSource";
 DROP TYPE IF EXISTS "LeadStage";
 
 DELETE FROM "_prisma_migrations" WHERE "migration_name" = '20261207120000_ra_8011_lead_pipeline';
+
+COMMIT;

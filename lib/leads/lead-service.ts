@@ -32,8 +32,9 @@
  * the arguments of a failed call, which for a lead include its notes (A14).
  *
  * Log lines name fields, never values, and are written only after the commit
- * (A3, A12). They are a diagnostic trail, not an audit: there is no lead
- * history table in this slice.
+ * (A3, A12). They are a diagnostic trail, not an audit. The audit of stage
+ * moves is the LeadStageHistory table (RA-8011 C1), written in updateLead's
+ * transaction by this file alone.
  */
 import { Prisma } from "@prisma/client";
 import type { ApiErrorCode } from "@/lib/api-errors";
@@ -94,6 +95,11 @@ export type LeadListQuery = {
   limit: number;
   stage?: LeadDto["stage"];
   clientId?: string;
+  /**
+   * "own": the caller's own organisation only (RA-8011 Slice C, D3). The board
+   * lists with it, so a platform operator's board never spans tenants.
+   */
+  scope?: "own";
 };
 
 export type LeadPage = {
@@ -126,14 +132,14 @@ function validation(stage: string, fields: Record<string, string>): LeadFailure 
   return fail("VALIDATION", 400, stage, "Check the lead details.", { fields });
 }
 
-const leadNotFound = () => fail("NOT_FOUND", 404, "lead-not-found", "Lead not found");
+export const leadNotFound = () => fail("NOT_FOUND", 404, "lead-not-found", "Lead not found");
 
 const clientNotFound = () =>
   fail("NOT_FOUND", 404, "client-out-of-reach", "Client not found", {
     fields: { clientId: "Choose a client." },
   });
 
-function reachFailure(reach: Extract<LeadReach, { ok: false }>): LeadFailure {
+export function reachFailure(reach: Extract<LeadReach, { ok: false }>): LeadFailure {
   const code: ApiErrorCode =
     reach.status === 401
       ? "UNAUTHORIZED"
@@ -152,13 +158,24 @@ function prismaCodeOf(err: unknown): string | undefined {
     : undefined;
 }
 
+/** Postgres codes for a lost lock race: deadlock, serialisation, lock timeout. */
+const LOCK_CONFLICT_CODES = new Set(["40P01", "40001", "55P03"]);
+
+function isLockConflict(err: unknown): boolean {
+  const meta =
+    typeof err === "object" && err !== null && "meta" in err
+      ? (err as { meta?: { code?: unknown } }).meta
+      : undefined;
+  return typeof meta?.code === "string" && LOCK_CONFLICT_CODES.has(meta.code);
+}
+
 /**
  * An unexpected store error as a failure. Prisma's message quotes the
  * arguments of the call that failed, and a lead's arguments are its summary
  * and notes, so the original error never leaves this file: the failure carries
  * a new error with the original's class name and Prisma code only.
  */
-function storeFailure(err: unknown, stage: string): LeadFailure {
+export function storeFailure(err: unknown, stage: string): LeadFailure {
   const code = prismaCodeOf(err);
   if (code === "P2025") {
     return fail("NOT_FOUND", 404, stage, "Lead not found");
@@ -181,6 +198,18 @@ function storeFailure(err: unknown, stage: string): LeadFailure {
       "A linked record changed; reload and try again.",
     );
   }
+  if (code === "P2010" && isLockConflict(err)) {
+    // A raw lock statement hit a deadlock, a serialisation failure or the
+    // transaction's lock_timeout. Nothing was written; the caller may retry.
+    // Named limit L-C1-4: this error shape is not observable in the PGlite
+    // suite (one session), so the mapping is coded but not proven there.
+    return fail(
+      "CONFLICT",
+      409,
+      "write-conflict",
+      "This lead was being changed at the same time. Try again.",
+    );
+  }
   const safe = new Error(`lead store failure${code ? ` (${code})` : ""}`);
   safe.name = err instanceof Error ? err.name : "UnknownError";
   return fail("INTERNAL", 500, stage, "Internal server error", { err: safe });
@@ -196,7 +225,7 @@ function userIdOf(session: SessionLike | null): string | null {
  * retry, ends in exactly one call (RA-8011 verdict round 1, kind: operator
  * access without its line).
  */
-function logOperator(
+export function logOperator(
   kind: "read" | "write",
   detail: Record<string, string | number>,
 ): void {
@@ -247,8 +276,20 @@ async function readStanding(
  * reach filter is applied to the locked client row inside the transaction.
  * Shared locks: two lead writes on one client do not block each other.
  *
- * Returns false when the standing changed. Not covered: workspace membership
- * and invite rows (a named limit, RA-8011 spec A17).
+ * The caller's membership of the client's workspace is held too (RA-8011
+ * A17, membership half): the reach filter read later in this transaction then
+ * sees the member status as committed. A removal committed before this lock
+ * refuses the write; one attempted after it waits for the write to commit.
+ * Not covered: invite rows (named limit, RA-8011 spec A17), which feed only
+ * the removed-member windows read before the transaction.
+ *
+ * Lock order, the same in every lead write: Lead (FOR UPDATE), Client and its
+ * owner, the caller's WorkspaceMember row, the caller's User row, then on a job
+ * link the Inspection and its owner. Any future writer of WorkspaceMember rows
+ * that also touches Client or User rows must take them in this order, or a
+ * deadlock becomes possible (answered as a 409 write-conflict, L-C1-4).
+ *
+ * Returns false when the standing changed.
  */
 async function holdAccessRows(
   tx: Prisma.TransactionClient,
@@ -259,6 +300,9 @@ async function holdAccessRows(
   if (clientId) {
     await tx.$queryRaw(
       Prisma.sql`SELECT c."id" FROM "Client" c JOIN "User" u ON u."id" = c."userId" WHERE c."id" = ${clientId} FOR SHARE OF c, u`,
+    );
+    await tx.$queryRaw(
+      Prisma.sql`SELECT wm."id" FROM "WorkspaceMember" wm JOIN "Client" c ON c."workspaceId" = wm."workspaceId" WHERE c."id" = ${clientId} AND wm."userId" = ${actorId} FOR SHARE OF wm`,
     );
   }
   const now = await readStanding(tx, actorId, true);
@@ -272,6 +316,15 @@ const accessChanged = () =>
     "access-changed",
     "Your access changed while this was saving. Reload and try again.",
   );
+
+/**
+ * The first statement of every lead write transaction: no lock in it waits
+ * longer than 2 s. A wait that runs out is answered as a 409 write-conflict
+ * (storeFailure), so a held row never pins a request open.
+ */
+async function boundLockWait(tx: Prisma.TransactionClient): Promise<void> {
+  await tx.$executeRaw`SET LOCAL lock_timeout = '2s'`;
+}
 
 /** Lock a lead for this write and return its client id, or null when absent. */
 async function lockLead(
@@ -375,6 +428,7 @@ export async function createLead(
     const reach = await resolveLeadWriteReach(session);
     if (!reach.ok) return reachFailure(reach);
     result = await prisma.$transaction(async (tx): Promise<CreateResult> => {
+      await boundLockWait(tx);
       if (!(await holdAccessRows(tx, userId, input.clientId, standing))) {
         return { kind: "failed", failure: accessChanged() };
       }
@@ -443,7 +497,9 @@ export async function listLeads(
   session: SessionLike | null,
   query: LeadListQuery,
 ): Promise<LeadOutcome<LeadPage>> {
-  const reach = await resolveLeadReach(session);
+  const reach = await resolveLeadReach(session, {
+    singleTenant: query.scope === "own",
+  });
   if (!reach.ok) return reachFailure(reach);
 
   const limit = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(query.limit) || 1));
@@ -530,6 +586,7 @@ type UpdateResult =
       fromStage: LeadDto["stage"];
       fields: string[];
       platform: boolean;
+      at: Date;
     };
 
 /** The columns a patch writes, copied by name: never a spread of the input. */
@@ -579,6 +636,7 @@ export async function updateLead(
         ? await resolveInspectionReach(session)
         : null;
     result = await prisma.$transaction(async (tx): Promise<UpdateResult> => {
+      await boundLockWait(tx);
       const clientId = await lockLead(tx, id);
       if (!(await holdAccessRows(tx, userId, clientId, standing))) {
         return { kind: "failed", failure: accessChanged() };
@@ -631,6 +689,10 @@ export async function updateLead(
       if (nextJob && nextJob !== current.inspectionId) {
         await tx.$queryRaw(
           Prisma.sql`SELECT "id" FROM "Inspection" WHERE "id" = ${nextJob} FOR SHARE`,
+        );
+        // The job's owner is what inspection reach reads; hold it too.
+        await tx.$queryRaw(
+          Prisma.sql`SELECT u."id" FROM "User" u JOIN "Inspection" i ON i."userId" = u."id" WHERE i."id" = ${nextJob} FOR SHARE OF u`,
         );
         const job = inspectionReach?.ok
           ? await tx.inspection.findFirst({
@@ -686,12 +748,30 @@ export async function updateLead(
             : await explainMiss(tx, readReach, id),
         };
       }
+      const platform = isPlatformReach(reach);
+      if (stageChanged) {
+        // The one writer of stage history (RA-8011 C1). Same transaction as
+        // the lead, same time as stageChangedAt: a failed insert rolls the
+        // move back. A move to LOST starts the 24-month retention clock.
+        await tx.leadStageHistory.create({
+          data: {
+            leadId: id,
+            fromStage: current.stage,
+            toStage: written[0].stage,
+            changedByUserId: userId,
+            viaPlatformOperator: platform,
+            changedAt: now,
+          },
+          select: { id: true },
+        });
+      }
       return {
         kind: "changed",
         lead: toLeadDto(written[0]),
         fromStage: current.stage,
         fields: Object.keys(patch),
-        platform: isPlatformReach(reach),
+        platform,
+        at: now,
       };
     });
   } catch (err) {
@@ -722,7 +802,7 @@ export async function updateLead(
     fields: result.fields,
     fromStage: result.fromStage,
     toStage: result.lead.stage,
-    at: new Date().toISOString(),
+    at: result.at.toISOString(),
   });
   return { ok: true, data: result.lead };
 }
@@ -746,6 +826,7 @@ export async function deleteLead(
     if (!reach.ok) return reachFailure(reach);
     const readReach = await resolveLeadReach(session);
     outcome = await prisma.$transaction(async (tx): Promise<DeleteResult> => {
+      await boundLockWait(tx);
       const clientId = await lockLead(tx, id);
       if (!(await holdAccessRows(tx, userId, clientId, standing))) {
         return { failure: accessChanged() };

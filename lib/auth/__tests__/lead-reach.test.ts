@@ -131,3 +131,36 @@ describe("isPlatformReach (RA-8011 A3)", () => {
     expect(await readable("admin-a")).toEqual(["l-a", "l-m", "l-t"]);
   });
 });
+
+describe("resolveLeadReach singleTenant (RA-8011 Slice C, D3)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function readableSingle(userId: string) {
+    const reach = await resolveLeadReach(sessionFor(userId), { singleTenant: true });
+    if (!reach.ok) throw new Error(reach.reason);
+    return {
+      ids: LEADS.filter((l) => matches(l, reach.data as object)).map((l) => l.id),
+      platform: isPlatformReach(reach),
+    };
+  }
+
+  it("keeps an operator to their own organisation, not every tenant", async () => {
+    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "admin-a");
+    expect(await readableSingle("admin-a")).toEqual({
+      ids: ["l-a", "l-m", "l-t"],
+      platform: false,
+    });
+  });
+
+  it("changes nothing for a tenant caller", async () => {
+    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "");
+    for (const [userId, ids] of [
+      ["admin-a", ["l-a", "l-m", "l-t"]],
+      ["manager-a", ["l-a", "l-m", "l-t"]],
+      ["tech-a", ["l-t"]],
+      ["admin-b", ["l-b"]],
+    ] as const) {
+      expect(await readableSingle(userId)).toEqual({ ids, platform: false });
+    }
+  });
+});

@@ -715,13 +715,20 @@ export function isPlatformReach(reach: LeadReach): boolean {
  * reached through its client, so this is the client reach passed through
  * unchanged under `client`. Same scope as clients: the organisation widening
  * stops at MANAGER, and a technician reads only their own clients' leads.
+ *
+ * `singleTenant` (RA-8011 Slice C, D3): for the board and the orphan report,
+ * which list rather than open one lead. A platform operator is then the ADMIN
+ * of their own organisation, as for dashboard totals, so `platform` is false
+ * and no operator line is owed. Cross-tenant support stays on reads by id.
  */
 export async function resolveLeadReach(
   session: SessionLike | null,
+  options?: { singleTenant?: boolean },
 ): Promise<LeadReach> {
   const { result, platform } = await resolveReachWithKind(
     session,
     "read-financial",
+    options,
   );
   if (!result.ok) return result;
   return {

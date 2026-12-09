@@ -275,6 +275,25 @@ describe("GET /api/leads", () => {
     );
   });
 
+  it("passes scope=own through to the service (RA-8011 Slice C, D3)", async () => {
+    await GET(get("?stage=NEW&scope=own"));
+    expect(service.listLeads).toHaveBeenLastCalledWith(expect.anything(), {
+      page: 1,
+      limit: 20,
+      stage: "NEW",
+      scope: "own",
+    });
+  });
+
+  it("refuses any other scope with 400 VALIDATION and the field", async () => {
+    const res = await GET(get("?scope=all"));
+    const body = (await expectRefused(res, 400, /Scope can only be own/)) as {
+      error: { fields: Record<string, string> };
+    };
+    expect(Object.keys(body.error.fields)).toEqual(["scope"]);
+    expect(service.listLeads).not.toHaveBeenCalled();
+  });
+
   it("refuses an unknown stage with 400 VALIDATION and the field", async () => {
     const res = await GET(get("?stage=ARCHIVED"));
     const body = (await expectRefused(res, 400, /VALIDATION/)) as {

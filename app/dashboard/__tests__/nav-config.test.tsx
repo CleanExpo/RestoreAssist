@@ -117,3 +117,18 @@ describe("buildSimpleNavItems — manager landing", () => {
     },
   );
 });
+
+/**
+ * RA-8011 Slice C: the pipeline board ships without a nav link. No screen can
+ * create a lead yet, so a link would open a board nobody can add to. The link
+ * arrives with the "New lead" slice; until then the route exists for testing.
+ */
+describe("dashboard nav — pipeline board stays unlinked", () => {
+  it("has no nav entry for /dashboard/leads in Simple or Advanced mode", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    expect(simpleNavItems.map((i) => i.href)).not.toContain("/dashboard/leads");
+    const shell = readFileSync(join(__dirname, "..", "DashboardShell.tsx"), "utf8");
+    expect(shell).not.toContain('"/dashboard/leads"');
+  });
+});
