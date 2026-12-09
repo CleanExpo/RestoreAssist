@@ -52,7 +52,7 @@ import {
   RA_DEFAULT_PRIMARY_COLOR,
   type ClientBrandTheme,
 } from "@/lib/clients/brand";
-import { isSafePublicHttpsUrl } from "@/lib/security/safe-external-url";
+import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import { drawAiOwnershipWatermark } from "@/lib/reports/ai-ownership-watermark";
 import {
   reportStandard,
@@ -549,27 +549,11 @@ export async function generateIICRCReportPDF(
     }
   })();
 
-  // Optional client logo — fetched once, embedded on the cover header.
-  // isSafePublicHttpsUrl is an SSRF guard: requires https and a host that
-  // resolves to a public address; a loopback / link-local / RFC1918 / metadata
-  // host (including via DNS rebinding) is rejected so a crafted logoUrl can't
-  // reach an internal service. An unreachable / non-PNG/JPG URL silently falls
-  // back to the text-only header so a broken brand asset never blocks a handover.
-  let clientLogoImage: Awaited<ReturnType<PDFDocument["embedPng"]>> | null = null;
-  if (options.theme?.logoUrl && (await isSafePublicHttpsUrl(options.theme.logoUrl))) {
-    try {
-      const res = await fetch(options.theme.logoUrl);
-      if (res.ok) {
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        const ct = (res.headers.get("content-type") ?? "").toLowerCase();
-        clientLogoImage = ct.includes("png")
-          ? await doc.embedPng(bytes)
-          : await doc.embedJpg(bytes);
-      }
-    } catch {
-      clientLogoImage = null;
-    }
-  }
+  // Optional client logo, embedded on the cover header. RA-9025: the one
+  // logo loader applies the SSRF guard, a deadline and a size cap; an
+  // unreachable or unusable logo falls back to the text-only header so a
+  // broken brand asset never blocks a handover.
+  const clientLogoImage = await loadAndEmbedLogo(doc, options.theme?.logoUrl);
 
   const w = new PDFWriter(doc, bold, regular);
   w.newPage();

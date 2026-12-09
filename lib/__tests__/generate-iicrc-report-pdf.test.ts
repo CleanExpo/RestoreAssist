@@ -163,6 +163,6 @@ describe("generateIICRCReportPDF — logo SSRF gate", () => {
       },
     );
 
-    expect(fetchSpy).toHaveBeenCalledWith("https://cdn.example.com/logo.png");
+    expect(fetchSpy).toHaveBeenCalledWith("https://cdn.example.com/logo.png", expect.objectContaining({ redirect: "manual" }));
   });
 });
