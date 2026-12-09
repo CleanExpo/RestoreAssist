@@ -79,6 +79,42 @@ The dev database is Supabase PostgreSQL. Connection details in `.env.local`:
 
 No seed script exists. Create test data via the dashboard UI or API routes.
 
+## Local walk database (RA-8946)
+
+A recorded job-flow walk ([`JOB-FLOW-WALK.md`](JOB-FLOW-WALK.md)) runs against a
+throwaway local database, never the Supabase database in `.env.local`. Build it with
+the one launcher the Supabase write gate permits for migrations:
+
+```bash
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py up --dir <folder>
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py run --dir <folder> -- npx --no-install prisma migrate deploy
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py url --dir <folder>
+/opt/homebrew/bin/python3 -I -S ~/.claude/skills/supabase-write-gate/scripts/throwaway_db.py down --dir <folder>
+```
+
+`<folder>` is a literal path outside the repo, for example
+`/Volumes/Mini Mini 2T Storage/hot/walk-db-ra-9019`. Its parent must already exist and
+the folder itself must not: `up` creates only that last folder. Type the path on every
+line. A `D=...` assignment in the same command makes the gate refuse it, and a separate
+command does not keep the variable.
+
+`up` prints `postgresql://walk:walk@127.0.0.1:<port>/walk`; `url` prints it again at any
+time; `down`, once the walk is recorded, removes the container and the launcher's files.
+Write the interpreter and launcher path in full, as above: the gate reads the command
+text, so `python3`, `$L` or a missing `-I -S` is refused. `/usr/bin/python3` works too.
+
+Run `run` from the worktree root. `up` starts its own `pgvector/pgvector:pg16` container,
+the image CI uses, published on 127.0.0.1 only. `run` sets `DATABASE_URL` and `DIRECT_URL`
+to that container and removes every other database variable. It also points `.env`
+loading at an empty file, then runs the migration under macOS `sandbox-exec`. The
+sandbox lets the migration connect only to that container's port.
+
+Do not run `prisma migrate deploy` any other way, even with a loopback `DATABASE_URL`.
+`prisma.config.ts` prefers `DIRECT_URL` from `.env`, so the inline URL does not decide
+where the migration lands. The gate refuses that form.
+
+The launcher needs macOS and a running Docker; elsewhere it refuses.
+
 ## E2E Test Structure
 
 ```
