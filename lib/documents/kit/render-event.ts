@@ -21,7 +21,7 @@ import { createHash } from "node:crypto";
 import type { LogoOutcome } from "./logo";
 import { KIT_DOC_TYPES, type KitDocType } from "./rollout";
 
-export type DegradedPart = "logo" | "colour";
+export type DegradedPart = "logo" | "colour" | "photo" | "signature" | "text";
 
 /** The only reasons a degradation may carry. Anything else is logged as "other". */
 export const DEGRADE_REASONS = [
@@ -32,6 +32,9 @@ export const DEGRADE_REASONS = [
   "unavailable",
   "low-contrast",
   "unparseable",
+  "absent",
+  "dropped-glyphs",
+  "broken-token",
   "other",
 ] as const;
 
@@ -74,7 +77,7 @@ const LOGO_OUTCOMES: ReadonlySet<string> = new Set([
   "unavailable",
   "none",
 ]);
-const PARTS: ReadonlySet<string> = new Set(["logo", "colour"]);
+const PARTS: ReadonlySet<string> = new Set(["logo", "colour", "photo", "signature", "text"]);
 const REASONS: ReadonlySet<string> = new Set(DEGRADE_REASONS);
 const DOC_TYPES: ReadonlySet<string> = new Set(KIT_DOC_TYPES);
 /**

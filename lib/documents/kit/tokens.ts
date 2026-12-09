@@ -15,6 +15,20 @@ export const PALETTE_HEX = {
   cobalt: "#1638C8",
 } as const;
 
+/**
+ * Supporting tones from the canvas specimens (RA-9032). `muted` is secondary
+ * text, `rule` draws hairlines and not-yet-reached thread steps (never text),
+ * `panel` fills table heads and empty photo frames, `white` is the page.
+ */
+export const TONE_HEX = {
+  muted: "#5A574E",
+  rule: "#DEDBD2",
+  panel: "#EFECE4",
+  white: "#FFFFFF",
+} as const;
+
+export type ToneName = keyof typeof TONE_HEX;
+
 export type PaletteName = keyof typeof PALETTE_HEX;
 
 /** The colour used when a contractor has not set one (or set an unusable one). */
@@ -27,11 +41,17 @@ export const AA_TEXT_RATIO = 4.5;
  * Text pairs the kit draws. Every pair must meet AA; the token test checks
  * each one so a later palette change cannot ship an unreadable pair.
  */
-export const TEXT_PAIRS: ReadonlyArray<{ fg: PaletteName; bg: PaletteName }> = [
+export const TEXT_PAIRS: ReadonlyArray<{ fg: PaletteName | ToneName; bg: PaletteName | ToneName }> = [
   { fg: "ink", bg: "paper" },
   { fg: "cobalt", bg: "paper" },
   { fg: "paper", bg: "ink" },
   { fg: "paper", bg: "cobalt" },
+  { fg: "ink", bg: "white" },
+  { fg: "ink", bg: "panel" },
+  { fg: "cobalt", bg: "white" },
+  { fg: "muted", bg: "white" },
+  { fg: "muted", bg: "paper" },
+  { fg: "muted", bg: "panel" },
 ];
 
 /** Type scale in PDF points. */
@@ -75,7 +95,7 @@ export function parseHex(value: string | null | undefined): Rgb | null {
   };
 }
 
-/** Palette B as RGB channels, derived from the hex above (never re-typed). */
-export const PALETTE: Readonly<Record<PaletteName, Rgb>> = Object.fromEntries(
-  Object.entries(PALETTE_HEX).map(([k, v]) => [k, parseHex(v) as Rgb]),
-) as Record<PaletteName, Rgb>;
+/** Palette B and its tones as RGB channels, derived from the hex above (never re-typed). */
+export const PALETTE: Readonly<Record<PaletteName | ToneName, Rgb>> = Object.fromEntries(
+  Object.entries({ ...PALETTE_HEX, ...TONE_HEX }).map(([k, v]) => [k, parseHex(v) as Rgb]),
+) as Record<PaletteName | ToneName, Rgb>;
