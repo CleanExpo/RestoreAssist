@@ -37,10 +37,12 @@ export interface ReportCharge {
 export interface ReportChargeOptions {
   /**
    * Whose AI key the work will run on, when the caller resolved it before
-   * charging. "platform" (the funded-trial key, or RestoreAssist's own hosted
-   * model) is never used uncharged: a trial with no credits left is refused
-   * exactly as before. Omit only when the work makes no AI call, or resolves
-   * its key after the charge (by then a zero balance rules the platform out).
+   * charging. "platform" (RestoreAssist's own hosted model, such as the
+   * adjuster pilot) is never used uncharged: a trial with no credits left is
+   * refused exactly as before. Since RA-8908 resolveWorkspaceAiKey returns
+   * only the business's own key ("byok"), so no resolved key is "platform".
+   * Omit only when the work makes no AI call, or runs only on the business's
+   * own key.
    */
   aiKeySource?: WorkspaceAiKeySource;
 }
@@ -279,9 +281,9 @@ export async function canCreateReport(
       return trialExpiredRefusal();
     }
     // Trial full plan (founder ruling 30/11/2026): a current trial is never
-    // refused for running out of credits. The work runs on the business's own
-    // AI key; at zero credits the platform-key fallback stops by itself
-    // (isFundedTrialAccount). A TRIAL without a valid end date still falls
+    // refused for running out of credits. AI work runs on the business's own
+    // key only (RA-8908); the hosted adjuster is still refused at zero credits
+    // by deductCreditsAndTrackUsage. A TRIAL without a valid end date still falls
     // through to the old refusal, because hasTrialFullPlan fails closed.
     if (
       (effectiveSub.creditsRemaining ?? 0) <= 0 &&
