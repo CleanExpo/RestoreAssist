@@ -220,6 +220,7 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/pricing-config/route.ts#PUT": "verifyTenantAdmin: the business owner only (ADMIN read from the database who owns the organisation)",
   "api/setup/pricing/route.ts#PATCH": "verifyTenantAdmin: the business owner only; answers the names of the updated fields",
   "dashboard/inspections/[id]/assessments/page.tsx#default": "selects id, assessmentType, generatedAt and modelUsed only; no estimate column is read",
+  "onboarding/first-report/page.tsx#default": "selects id and title of the caller's sample report only; no money column is read",
   // RA-8680: the helper is the gate. Proven in lib/ai/lifecycle/__tests__/on-close.ra8680.test.ts.
   "api/inspections/[id]/close-summary/route.ts#POST": "buildCloseSummary calls canSeeMoney itself before it reads the invoice; a technician's draft carries no dollar figure",
 };
