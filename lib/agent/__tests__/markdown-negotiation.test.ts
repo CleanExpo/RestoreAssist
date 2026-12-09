@@ -1,0 +1,122 @@
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { NextRequest } from "next/server";
+import {
+  KNOWN_APP_ROOTS,
+  negotiatePublicMarkdown,
+  prefersMarkdown,
+} from "@/lib/agent/markdown-negotiation";
+import { markdownForPath } from "@/lib/agent/public-markdown";
+
+describe("prefersMarkdown", () => {
+  it("is true for an explicit markdown request", () => {
+    expect(prefersMarkdown("text/markdown")).toBe(true);
+    expect(prefersMarkdown("text/markdown, text/html;q=0.8")).toBe(true);
+  });
+
+  it("is false for a browser and for a client that prefers HTML", () => {
+    expect(prefersMarkdown(null)).toBe(false);
+    expect(
+      prefersMarkdown(
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      ),
+    ).toBe(false);
+    expect(prefersMarkdown("text/html, text/markdown;q=0.1")).toBe(false);
+  });
+});
+
+describe("markdown negotiation", () => {
+  it("serves the homepage as markdown with Vary: Accept", () => {
+    const result = negotiatePublicMarkdown({
+      method: "GET",
+      accept: "text/markdown",
+      pathname: "/",
+    });
+    expect(result?.status).toBe(200);
+    expect(result?.headers["Content-Type"]).toContain("text/markdown");
+    expect(result?.headers.Vary).toBe("Accept");
+    expect(result?.body.length).toBeGreaterThan(20);
+    expect(result?.body).toContain("When to use RestoreAssist");
+    expect(result?.body).toContain("https://restoreassist.app/start");
+  });
+
+  it("leaves an HTML request alone", () => {
+    expect(
+      negotiatePublicMarkdown({
+        method: "GET",
+        accept: "text/html",
+        pathname: "/",
+      }),
+    ).toBeNull();
+  });
+
+  it("answers an unknown path with a markdown 404 that links to the agent guide", () => {
+    const result = negotiatePublicMarkdown({
+      method: "GET",
+      accept: "text/markdown",
+      pathname: "/__ora-404-probe-ymojdhwv",
+    });
+    expect(result?.status).toBe(404);
+    expect(result?.headers["Content-Type"]).toContain("text/markdown");
+    expect(result?.body).toContain("https://restoreassist.app/llms.txt");
+    expect(result?.body.length).toBeGreaterThan(20);
+  });
+
+  it("does not replace an API or a signed-in page", () => {
+    expect(
+      negotiatePublicMarkdown({
+        method: "POST",
+        accept: "text/markdown",
+        pathname: "/api/mcp",
+      }),
+    ).toBeNull();
+    expect(
+      negotiatePublicMarkdown({
+        method: "GET",
+        accept: "text/markdown",
+        pathname: "/dashboard",
+      }),
+    ).toBeNull();
+  });
+
+  it("has a document for every key public page", () => {
+    for (const path of ["/", "/pricing", "/faq", "/about", "/mcp", "/start"]) {
+      expect(markdownForPath(path), path).toContain("#");
+    }
+  });
+
+  it("names every app route root, so a real page is not reported missing", () => {
+    const appDir = join(process.cwd(), "app");
+    const dirs = readdirSync(appDir).filter((name) => {
+      if (name === "__tests__") return false;
+      return statSync(join(appDir, name)).isDirectory();
+    });
+    for (const dir of dirs) {
+      expect(KNOWN_APP_ROOTS.has(dir), dir).toBe(true);
+    }
+  });
+});
+
+describe("proxy markdown response", () => {
+  it("returns markdown for the homepage and passes HTML through", async () => {
+    const { proxy } = await import("@/proxy");
+    const markdown = await proxy(
+      new NextRequest("https://restoreassist.app/", {
+        headers: { accept: "text/markdown" },
+      }),
+    );
+    expect(markdown.status).toBe(200);
+    expect(markdown.headers.get("content-type")).toContain("text/markdown");
+    expect(markdown.headers.get("vary")).toBe("Accept");
+    expect(await markdown.text()).toContain("When to use RestoreAssist");
+
+    const html = await proxy(
+      new NextRequest("https://restoreassist.app/", {
+        headers: { accept: "text/html" },
+      }),
+    );
+    expect(html.headers.get("content-type") ?? "").not.toContain("text/markdown");
+    expect(html.headers.get("location")).toBeNull();
+  });
+});

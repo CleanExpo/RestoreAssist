@@ -65,16 +65,22 @@ describe("service worker precache list", () => {
   });
 });
 
-/** proxy.ts matchers are plain paths or `<prefix>/:path*`; mirror that shape. */
+/**
+ * proxy.ts matchers are plain paths, `<prefix>/:path*`, or the one
+ * negative-lookahead catch-all used for markdown 404s.
+ */
 function matcherRegex(pattern: string): RegExp {
-  if (!/^\/[\w\-/]*(\/:path\*)?$/.test(pattern)) {
-    throw new Error(`Unrecognised matcher shape: ${pattern}`);
+  if (/^\/[\w\-/]*(\/:path\*)?$/.test(pattern)) {
+    const base = pattern.replace(/\/:path\*$/, "");
+    const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return pattern.endsWith("/:path*")
+      ? new RegExp(`^${escaped}/.+$`)
+      : new RegExp(`^${escaped}$`);
   }
-  const base = pattern.replace(/\/:path\*$/, "");
-  const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return pattern.endsWith("/:path*")
-    ? new RegExp(`^${escaped}/.+$`)
-    : new RegExp(`^${escaped}$`);
+  if (pattern.startsWith("/") && pattern.includes("(?!")) {
+    return new RegExp(`^${pattern}$`);
+  }
+  throw new Error(`Unrecognised matcher shape: ${pattern}`);
 }
 
 describe("proxy does not gate the precached public pages", () => {

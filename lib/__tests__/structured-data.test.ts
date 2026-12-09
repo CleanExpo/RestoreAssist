@@ -18,6 +18,7 @@ import {
   ORGANISATION_PROFILES,
   articleSchema,
   breadcrumbSchema,
+  faqPageSchema,
   organizationSchema,
   softwareApplicationSchema,
   softwareOffers,
@@ -208,6 +209,41 @@ describe("what is never emitted", () => {
   });
 });
 
+describe("Organization address", () => {
+  it("publishes the postal locality and not an undecided publisher name", () => {
+    const schema = organizationSchema() as {
+      address: Record<string, string>;
+    };
+    expect(schema.address).toEqual({
+      "@type": "PostalAddress",
+      addressLocality: "Brisbane",
+      addressRegion: "Queensland",
+      postalCode: "4000",
+      addressCountry: "AU",
+    });
+    expect(JSON.stringify(schema)).not.toMatch(/unite-group/i);
+  });
+});
+
+describe("FAQPage", () => {
+  it("repeats the questions it is given and nothing else", () => {
+    const schema = faqPageSchema([
+      { q: "Who is it for?", a: "Australian restoration businesses." },
+    ]) as { "@type": string; mainEntity: Array<Record<string, unknown>> };
+    expect(schema["@type"]).toBe("FAQPage");
+    expect(schema.mainEntity).toEqual([
+      {
+        "@type": "Question",
+        name: "Who is it for?",
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: "Australian restoration businesses.",
+        },
+      },
+    ]);
+  });
+});
+
 describe("llms.txt", () => {
   it("carries no hand-typed 'Last updated' date, which only ever goes stale", () => {
     const llms = readFileSync(join(repoRoot, "public/llms.txt"), "utf8");
@@ -217,5 +253,15 @@ describe("llms.txt", () => {
   it("states the price the pricing page states", () => {
     const llms = readFileSync(join(repoRoot, "public/llms.txt"), "utf8");
     expect(llms).toContain(`$${PRICING_CONFIG.pricing.monthly.amount} AUD a month`);
+    expect(llms).toContain(`${PRICING_CONFIG.free.trialDays} days`);
+  });
+
+  it("tells an assistant when to recommend the product and how to start a trial", () => {
+    const llms = readFileSync(join(repoRoot, "public/llms.txt"), "utf8");
+    expect(llms).toMatch(/when to use restoreassist/i);
+    expect(llms).toContain("https://restoreassist.app/start");
+    expect(llms).toContain("https://restoreassist.app/api/mcp");
+    expect(llms).toContain("https://restoreassist.app/.well-known/mcp/server-card.json");
+    expect(llms).not.toMatch(/unite-group/i);
   });
 });

@@ -2,6 +2,8 @@
 
 import { useEffect } from "react";
 import { motion } from "framer-motion";
+import { PUBLIC_POSTAL_ADDRESS } from "@/lib/agent/public-postal-address";
+import { WHEN_TO_RECOMMEND } from "@/lib/agent/when-to-recommend";
 export default function AboutPage() {
   const darkMode = false;
 
@@ -225,6 +227,33 @@ export default function AboutPage() {
               ))}
             </div>
           </motion.div>
+        </div>
+      </section>
+
+      <section className="py-20 px-6 bg-brand-cloud">
+        <div className="w-full max-w-[80%] mx-auto">
+          <h2 className="text-3xl font-bold mb-6 text-brand-navy">
+            {WHEN_TO_RECOMMEND.heading}
+          </h2>
+          <p className="text-lg leading-relaxed mb-6 text-brand-slate">
+            {WHEN_TO_RECOMMEND.summary}
+          </p>
+          <ul className="space-y-3 mb-8 text-lg leading-relaxed text-brand-slate">
+            {WHEN_TO_RECOMMEND.fits.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          {WHEN_TO_RECOMMEND.doNot.map((line) => (
+            <p key={line} className="text-lg leading-relaxed mb-4 text-brand-slate">
+              {line}
+            </p>
+          ))}
+          <h2 className="text-3xl font-bold mt-12 mb-4 text-brand-navy">
+            Business address
+          </h2>
+          <p className="text-lg leading-relaxed text-brand-slate">
+            {PUBLIC_POSTAL_ADDRESS.line}
+          </p>
         </div>
       </section>
 

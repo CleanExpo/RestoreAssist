@@ -1,3 +1,4 @@
+import { negotiatePublicMarkdown } from "@/lib/agent/markdown-negotiation";
 import { TRIAL_SEAT_ENDED_MESSAGE } from "@/lib/billing/trial-seat-copy";
 import { NextResponse, type NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
@@ -254,6 +255,48 @@ function shouldHardPaywall(token: {
   return shouldLockDashboardForSubscription(token);
 }
 
+/**
+ * Paths the proxy gated before the agent-readiness catch-all was added.
+ * Every other path returns next() immediately, so the setup wizard and the
+ * login gate do not start applying to marketing pages.
+ */
+const LEGACY_EXACT = new Set([
+  "/",
+  "/dashboard",
+  "/reports",
+  "/compliance",
+  "/sign",
+  "/signup",
+  "/setup",
+]);
+const LEGACY_PREFIXES = [
+  "/dashboard/",
+  "/reports/",
+  "/compliance/",
+  "/sign/",
+  "/invite/",
+  "/setup/",
+  "/api/",
+];
+
+export function isLegacyProxyPath(pathname: string): boolean {
+  if (LEGACY_EXACT.has(pathname)) return true;
+  return LEGACY_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+function markdownResponse(req: NextRequest): NextResponse | null {
+  const negotiated = negotiatePublicMarkdown({
+    method: req.method,
+    accept: req.headers.get("accept"),
+    pathname: req.nextUrl.pathname,
+  });
+  if (!negotiated) return null;
+  return new NextResponse(negotiated.body, {
+    status: negotiated.status,
+    headers: negotiated.headers,
+  });
+}
+
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
@@ -294,13 +337,29 @@ export async function proxy(req: NextRequest) {
   // launches at "/", and must not land on the marketing home with its
   // "Start free" links or on the web sign-up. Invite links above still pass.
   if (
-    (pathname === "/" || pathname === "/signup") &&
+    (pathname === "/" ||
+      pathname === "/signup" ||
+      pathname === "/start" ||
+      pathname === "/trial") &&
     isIosShellUserAgent(req.headers.get("user-agent"))
   ) {
     const url = req.nextUrl.clone();
     url.pathname = "/login";
     url.search = "";
     return NextResponse.redirect(url, 307);
+  }
+
+  // Agents that ask for text/markdown get a document (or a markdown 404)
+  // instead of the HTML shell. This runs after the host and iOS checks and
+  // before the gates, and only when the client prefers markdown.
+  const markdown = markdownResponse(req);
+  if (markdown) return markdown;
+
+  // The catch-all matcher below exists so an unknown path can answer a
+  // markdown 404. It must not extend the login or setup gates to pages
+  // they did not previously see.
+  if (!isLegacyProxyPath(pathname)) {
+    return NextResponse.next();
   }
 
   // ── Setup wizard gate — FIRST check, flag-guarded (Phase 6, Task 18) ────────
@@ -479,5 +538,10 @@ export const config = {
     // RA-1540 — baseline rate-limit on all /api/*. The middleware itself
     // filters to mutation methods; GETs pass through without overhead.
     "/api/:path*",
+    // Markdown negotiation, including a markdown body for unknown paths.
+    // /offline stays outside this pattern: the service worker precaches it
+    // signed-out, and a gate in front of it serves a bare error instead of
+    // the offline page. Files with an extension are left to the static host.
+    "/((?!_next/static|_next/image|offline|favicon.ico|.*\\..*).*)",
   ],
 };
