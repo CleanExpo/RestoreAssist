@@ -7,6 +7,12 @@ import {
   type RenderEventLogger,
 } from "../render-event";
 
+/** A Prisma cuid()-shaped id: "c" plus 24 lowercase base-36 characters. */
+const cuid = (n: number | string) => `c${String(n).padStart(24, "0")}`;
+const ORG_1 = cuid(1);
+const ORG_2 = cuid(2);
+const USER_1 = cuid("u1");
+
 function capture() {
   const info: Array<[string, Record<string, unknown>]> = [];
   const warn: Array<[string, Record<string, unknown>]> = [];
@@ -23,8 +29,8 @@ function capture() {
 
 const base: RenderEvent = {
   docType: "report",
-  organisationId: "org_1",
-  actorUserId: "user_1",
+  organisationId: ORG_1,
+  actorUserId: USER_1,
   pages: 4,
   bytes: 120_000,
   durationMs: 850,
@@ -45,7 +51,7 @@ describe("RA-9029 render event (AC-8)", () => {
     expect(Object.keys(info[0][1]).sort()).toEqual(
       ["actorUserId", "bytes", "degraded", "docType", "durationMs", "logoOutcome", "organisationId", "pages"].sort(),
     );
-    expect(info[0][1]).toMatchObject({ docType: "report", organisationId: "org_1", actorUserId: "user_1", pages: 4 });
+    expect(info[0][1]).toMatchObject({ docType: "report", organisationId: ORG_1, actorUserId: USER_1, pages: 4 });
     expect(warn).toHaveLength(0);
   });
 
@@ -62,11 +68,11 @@ describe("RA-9029 render event (AC-8)", () => {
     const { logger, info, warn } = capture();
     const degradedEvent: RenderEvent = { ...base, logoOutcome: "timeout", degraded: [{ part: "logo", reason: "timeout" }] };
     for (let i = 0; i < 5; i++) emitRenderEvent(degradedEvent, logger);
-    emitRenderEvent({ ...degradedEvent, organisationId: "org_2" }, logger);
+    emitRenderEvent({ ...degradedEvent, organisationId: ORG_2 }, logger);
     expect(info).toHaveLength(6);
     expect(warn).toHaveLength(2);
-    expect(warn.map(([, p]) => p.organisationId)).toEqual(["org_1", "org_2"]);
-    expect(warn[0][1]).toEqual({ docType: "report", organisationId: "org_1", part: "logo", reason: "timeout" });
+    expect(warn.map(([, p]) => p.organisationId)).toEqual([ORG_1, ORG_2]);
+    expect(warn[0][1]).toEqual({ docType: "report", organisationId: ORG_1, part: "logo", reason: "timeout" });
   });
 
   it("a second kind of degradation for the same organisation still warns", () => {
@@ -117,13 +123,40 @@ describe("RA-9029 render event (AC-8)", () => {
     const all = JSON.stringify([info, warn]);
     expect(all).not.toContain("Alex");
     expect(info[0][1]).toMatchObject({
-      organisationId: "invalid",
-      actorUserId: "invalid",
+      organisationId: expect.stringMatching(/^digest:[0-9a-f]{12}$/),
+      actorUserId: expect.stringMatching(/^digest:[0-9a-f]{12}$/),
       docType: "unknown",
       logoOutcome: "unknown",
       degraded: [{ part: "logo", reason: "other" }],
     });
     expect(warn).toHaveLength(1);
+  });
+
+  it("an id that is not a real cuid never reaches either log, even a name with no spaces", () => {
+    const { logger, info, warn } = capture();
+    emitRenderEvent(
+      { ...base, organisationId: "AlexExample", actorUserId: "JaneDoe", degraded: [{ part: "logo", reason: "timeout" }] },
+      logger,
+    );
+    const all = JSON.stringify([info, warn]);
+    expect(all).not.toContain("AlexExample");
+    expect(all).not.toContain("JaneDoe");
+    expect(info[0][1].organisationId).toMatch(/^digest:[0-9a-f]{12}$/);
+    expect(info[0][1].actorUserId).toMatch(/^digest:[0-9a-f]{12}$/);
+    // Uppercase, wrong length or wrong first letter are not cuids either.
+    for (const bad of [cuid(1).toUpperCase(), `${cuid(1)}x`, cuid(1).slice(1), `d${cuid(1).slice(1)}`]) {
+      const c = capture();
+      emitRenderEvent({ ...base, organisationId: bad }, c.logger);
+      expect(c.info[0][1].organisationId).toMatch(/^digest:/);
+    }
+  });
+
+  it("system is accepted as the actor, never as the organisation; a missing actor is invalid", () => {
+    const { logger, info } = capture();
+    emitRenderEvent({ ...base, actorUserId: "system", organisationId: "system" }, logger);
+    emitRenderEvent({ ...base, actorUserId: undefined as unknown as string, organisationId: null }, logger);
+    expect(info[0][1]).toMatchObject({ actorUserId: "system", organisationId: expect.stringMatching(/^digest:/) });
+    expect(info[1][1]).toMatchObject({ actorUserId: "invalid", organisationId: null });
   });
 
   it("a failing info sink does not stop the degradation warning", () => {
@@ -143,12 +176,12 @@ describe("RA-9029 render event (AC-8)", () => {
   it("dedupes within a bounded window, then restarts it", () => {
     const { logger, warn } = capture();
     const degraded = [{ part: "logo" as const, reason: "timeout" as const }];
-    emitRenderEvent({ ...base, organisationId: "org_first", degraded }, logger);
-    for (let i = 0; i < WARNED_WINDOW - 1; i++) emitRenderEvent({ ...base, organisationId: `org_${i}`, degraded }, logger);
-    emitRenderEvent({ ...base, organisationId: "org_first", degraded }, logger);
+    emitRenderEvent({ ...base, organisationId: cuid("first"), degraded }, logger);
+    for (let i = 0; i < WARNED_WINDOW - 1; i++) emitRenderEvent({ ...base, organisationId: cuid(i), degraded }, logger);
+    emitRenderEvent({ ...base, organisationId: cuid("first"), degraded }, logger);
     expect(warn).toHaveLength(WARNED_WINDOW);
-    emitRenderEvent({ ...base, organisationId: "org_extra", degraded }, logger);
-    emitRenderEvent({ ...base, organisationId: "org_first", degraded }, logger);
-    expect(warn.filter((p) => p[1].organisationId === "org_first")).toHaveLength(2);
+    emitRenderEvent({ ...base, organisationId: cuid("extra"), degraded }, logger);
+    emitRenderEvent({ ...base, organisationId: cuid("first"), degraded }, logger);
+    expect(warn.filter((p) => p[1].organisationId === cuid("first"))).toHaveLength(2);
   });
 });

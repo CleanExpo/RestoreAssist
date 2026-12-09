@@ -17,6 +17,7 @@
  * retention beyond DigitalOcean's runtime log window.
  */
 
+import { createHash } from "node:crypto";
 import type { LogoOutcome } from "./logo";
 import { KIT_DOC_TYPES, type KitDocType } from "./rollout";
 
@@ -76,8 +77,12 @@ const LOGO_OUTCOMES: ReadonlySet<string> = new Set([
 const PARTS: ReadonlySet<string> = new Set(["logo", "colour"]);
 const REASONS: ReadonlySet<string> = new Set(DEGRADE_REASONS);
 const DOC_TYPES: ReadonlySet<string> = new Set(KIT_DOC_TYPES);
-/** Ids are cuid/uuid-shaped or "system"; anything else is replaced, never echoed. */
-const ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
+/**
+ * User and organisation ids are Prisma `cuid()` values: "c" plus 24 lowercase
+ * base-36 characters. Only that exact shape (or "system" for the actor) is
+ * logged as given.
+ */
+const CUID = /^c[a-z0-9]{24}$/;
 
 /** Warned keys (organisation + part + reason), bounded; see the file comment. */
 const warned = new Set<string>();
@@ -100,8 +105,15 @@ function duration(n: unknown): number {
   return Number.isSafeInteger(ms) ? ms : -1;
 }
 
-function idOrMarker(id: unknown, marker: string): string {
-  return typeof id === "string" && ID_SHAPE.test(id) ? id : marker;
+/**
+ * Every other value is replaced by a one-way digest, so caller text (a name,
+ * an email) can never reach the log, while repeats of the same bad value can
+ * still be correlated. A missing or non-string value becomes "invalid".
+ */
+function loggableId(id: unknown, allowSystem: boolean): string {
+  if (typeof id !== "string") return "invalid";
+  if (CUID.test(id) || (allowSystem && id === "system")) return id;
+  return `digest:${createHash("sha256").update(id).digest("hex").slice(0, 12)}`;
 }
 
 function safely(call: () => void): void {
@@ -134,8 +146,8 @@ export function emitRenderEvent(
     }));
     payload = {
       docType: DOC_TYPES.has(event.docType) ? event.docType : "unknown",
-      organisationId: event.organisationId == null ? null : idOrMarker(event.organisationId, "invalid"),
-      actorUserId: idOrMarker(event.actorUserId, "invalid"),
+      organisationId: event.organisationId == null ? null : loggableId(event.organisationId, false),
+      actorUserId: loggableId(event.actorUserId, true),
       pages: wholeCount(event.pages),
       bytes: wholeCount(event.bytes),
       durationMs: duration(event.durationMs),
