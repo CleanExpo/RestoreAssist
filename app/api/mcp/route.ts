@@ -35,6 +35,37 @@ function acceptsJson(accept: string | null): boolean {
   );
 }
 
+/**
+ * Stops once the body exceeds maxBytes of UTF-8. A declared Content-Length
+ * over the cap is rejected before any byte is buffered.
+ */
+async function readBodyWithinLimit(req: NextRequest, maxBytes: number): Promise<string | null> {
+  const declared = Number(req.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) return null;
+  const reader = req.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 function wantsEventStreamOnly(accept: string | null): boolean {
   if (!accept) return false;
   const value = accept.toLowerCase();
@@ -89,8 +120,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     );
   }
 
-  const raw = await req.text();
-  if (raw.length > MAX_BODY_BYTES) {
+  const raw = await readBodyWithinLimit(req, MAX_BODY_BYTES);
+  if (raw === null) {
     return json(
       { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request body is too large." } },
       413,

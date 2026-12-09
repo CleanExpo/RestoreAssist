@@ -46,6 +46,37 @@ describe("POST /api/mcp", () => {
     );
   });
 
+  it("rejects a body whose UTF-8 size exceeds 32 KB", async () => {
+    const { POST } = await import("../route");
+    const wide = "é".repeat(20_000);
+    expect(wide.length).toBeLessThan(32_768);
+    const response = await POST(
+      new NextRequest("https://restoreassist.app/api/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          "x-forwarded-for": "203.0.113.9",
+        },
+        body: wide,
+      }),
+    );
+    expect(response.status).toBe(413);
+  });
+
+  it("forgets expired addresses without resetting an active budget", async () => {
+    const {
+      publicMcpRateLimitEntriesForTests,
+      takePublicMcpRateLimit,
+    } = await import("@/lib/agent/public-mcp-rate-limit");
+    for (let i = 0; i < 70; i++) takePublicMcpRateLimit(`old-${i}`, 0);
+    for (let i = 0; i < 5; i++) {
+      expect(takePublicMcpRateLimit("active", 70_000).ok).toBe(true);
+    }
+    expect(publicMcpRateLimitEntriesForTests()).toBeLessThan(10);
+    expect(takePublicMcpRateLimit("active", 70_000).ok).toBe(true);
+  });
+
   it("rate-limits a noisy caller", async () => {
     const { publicMcpRateLimitMax } = await import("@/lib/agent/public-mcp-rate-limit");
     let last: Response | null = null;

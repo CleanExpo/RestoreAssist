@@ -284,6 +284,21 @@ export function isLegacyProxyPath(pathname: string): boolean {
   return LEGACY_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 }
 
+/** HTML for a URL that can also be markdown must vary on Accept. */
+function continueHtml(): NextResponse {
+  const response = NextResponse.next();
+  const existing = response.headers.get("Vary");
+  const parts = (existing ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (!parts.some((part) => part.toLowerCase() === "accept")) {
+    parts.push("Accept");
+  }
+  response.headers.set("Vary", parts.join(", "));
+  return response;
+}
+
 function markdownResponse(req: NextRequest): NextResponse | null {
   const negotiated = negotiatePublicMarkdown({
     method: req.method,
@@ -359,7 +374,7 @@ export async function proxy(req: NextRequest) {
   // markdown 404. It must not extend the login or setup gates to pages
   // they did not previously see.
   if (!isLegacyProxyPath(pathname)) {
-    return NextResponse.next();
+    return continueHtml();
   }
 
   // ── Setup wizard gate — FIRST check, flag-guarded (Phase 6, Task 18) ────────
@@ -507,7 +522,7 @@ export async function proxy(req: NextRequest) {
     }
   }
 
-  return NextResponse.next();
+  return continueHtml();
 }
 
 export const config = {

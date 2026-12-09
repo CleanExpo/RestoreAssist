@@ -269,9 +269,8 @@ describe("funnel launch assets — render smoke (PR #1303)", () => {
         // The visible text is the numeral ("01"). The accessible name has to
         // be the section title as well, both as aria-label and as text a
         // reader can find inside the link.
-        expect(name).toBeTruthy();
-        expect(name).not.toMatch(/^\d+$/);
-        expect(link.textContent).toContain(name!.replace(/^\d+\s/, ""));
+        expect(name).toMatch(/^\d{2}\s+\S/);
+        expect(link.textContent).toContain(name!.replace(/^\d+\s+/, ""));
       }
       unmount();
     });
