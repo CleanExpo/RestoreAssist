@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
+import { assertInspectionReadable } from "@/lib/auth/assert-tenancy";
 import { validateSubmission } from "@/lib/evidence/submission-gate";
 import { normalizeClaimType } from "@/lib/evidence/claim-type";
 import { JOB_TYPES } from "@/lib/evidence/workflow-definitions";
@@ -25,15 +25,10 @@ export async function GET(
 
     const { id } = await params;
 
-    // Validate inspection exists and belongs to user
-    const inspection = await prisma.inspection.findFirst({
-      where: {
-        id,
-        userId: session.user.id,
-      },
-    });
+    // D-023: the organisation read reach, not the creator-only filter.
+    const readable = await assertInspectionReadable(session, id);
 
-    if (!inspection) {
+    if (!readable.ok) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Inspection not found",

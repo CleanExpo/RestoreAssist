@@ -15,7 +15,7 @@ vi.mock("@/lib/organization-credits", () => ({ getOrganizationOwner: mocks.owner
 vi.mock("@/lib/services/integrations/ai-readiness", () => ({ hasConfiguredAi: mocks.configured }));
 vi.mock("@/lib/workspace/provider-connections", () => ({ getFailedOperatingProviderConnection: mocks.failed, hasActiveOperatingProviderConnection: mocks.active }));
 vi.mock("@/lib/pricing/effective-pricing", () => ({ isPricingConfigured: mocks.pricing }));
-vi.mock("@/lib/ai/platform-trial-credential", () => ({ describePlatformTrialCoverage: mocks.trial }));
+vi.mock("@/lib/ai/platform-trial-credential", () => ({ describeFundedTrial: mocks.trial }));
 vi.mock("@/lib/observability", () => ({ reportError: vi.fn() }));
 
 import { GET } from "../status/route";
@@ -33,12 +33,12 @@ beforeEach(() => {
   mocks.configured.mockResolvedValue(false);
   mocks.failed.mockResolvedValue(null);
   mocks.active.mockResolvedValue(false);
-  mocks.trial.mockResolvedValue({ canUsePlatformTrial: false, fundedTrial: false });
+  mocks.trial.mockResolvedValue({ fundedTrial: false });
 });
 
 describe("onboarding AI readiness", () => {
   it("passes explicit disconnect state to the trial display", async () => {
-    mocks.trial.mockResolvedValue({ fundedTrial: true, platformKeyPresent: true, canUsePlatformTrial: false, platformProviderStatus: "DISABLED" });
+    mocks.trial.mockResolvedValue({ fundedTrial: true, anthropicStatus: "DISABLED" });
     const body = await (await GET(request())).json();
     expect(body.steps.ai_provider.completed).toBe(false);
     expect(body.steps.ai_provider.description).toMatch(/disabled/i);

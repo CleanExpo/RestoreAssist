@@ -9,6 +9,7 @@ import { isAllowlistedPlatformSupportOperator } from "@/lib/auth/assert-tenancy"
 import { isIosShellUserAgent } from "@/lib/capacitor";
 
 import DashboardShell from "./DashboardShell";
+import { PlatformOperatorProvider } from "./PlatformOperatorContext";
 
 /**
  * Thin SERVER layout over the client dashboard shell.
@@ -65,7 +66,11 @@ export default async function DashboardLayout({
           ) : null
         }
       >
-        <AccountScope>{children}</AccountScope>
+        <AccountScope>
+          <PlatformOperatorProvider value={isPlatformOperator}>
+            {children}
+          </PlatformOperatorProvider>
+        </AccountScope>
       </DashboardShell>
     </ShellPlatformProvider>
   );

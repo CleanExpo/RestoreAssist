@@ -4,7 +4,7 @@
  * Streams a single archive containing the four artefacts that constitute
  * a closed-job evidence package:
  *
- *   /report.pdf            — IICRC S500-formatted PDF (incl. floor-plan pages)
+ *   /report.pdf            — the Reports page report PDF (RA-8800)
  *   /invoice.pdf           — tax invoice PDF
  *   /photos/<filename>     — every InspectionPhoto attached to the job
  *   /authority-forms/*.pdf — every COMPLETED signed authority form (RA-7003)
@@ -23,10 +23,12 @@ import {
   AUTHORITY_FORM_RENDER_INCLUDE,
   renderAuthorityFormPdf,
 } from "@/lib/documents/render-authority-form";
-import { generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
+import {
+  MAX_REPORT_PDF_BYTES,
+  renderReportPdf,
+} from "@/lib/reports/render-report-pdf";
 import type { ClientBrandTheme } from "@/lib/clients/brand";
 import {
-  photoOwnerFolders,
   photoSourceFetchUrl,
   resolvePhotoSource,
 } from "@/lib/reports/inspection-photos-to-images";
@@ -92,9 +94,6 @@ export async function buildJobPackageStream(
         orderBy: { timestamp: "asc" },
         take: 1000,
       },
-      report: {
-        select: { id: true, reportNumber: true },
-      },
     },
   });
 
@@ -114,76 +113,39 @@ export async function buildJobPackageStream(
   archive.pipe(sink);
 
   // ── /report.pdf ────────────────────────────────────────────────────────
+  // RA-8800: the packaged report is the same report the Reports page
+  // downloads, from the one renderer (lib/reports/render-report-pdf.ts):
+  // moisture readings, scope areas, mould, storm and room sections, the
+  // business header, the AI-draft watermark, floor plans and photos. This
+  // file used to print a bare database row, so most of the report was lost.
   if (inspection.reportId) {
+    let missingReason: string | null = null;
     try {
-      const fullReport = await prisma.report.findUnique({
-        where: { id: inspection.reportId },
+      const rendered = await renderReportPdf(inspection.reportId, {
+        theme: options.theme,
       });
-      if (fullReport) {
-        let pdfBytes = await generateIICRCReportPDF(
-          fullReport as unknown as Parameters<typeof generateIICRCReportPDF>[0],
-          { theme: options.theme },
-        );
-        // RA-7003: floor-plan pages belong in the packaged report too — the
-        // photos travel as separate files, but sketches only exist as pages.
-        try {
-          const sketches = await prisma.claimSketch.findMany({
-            where: { inspectionId: inspection.id },
-            select: {
-              floorNumber: true,
-              floorLabel: true,
-              renderedPngUrl: true,
-              sketchData: true,
-              moisturePoints: true,
-              underlayReferences: {
-                select: { verifiedAt: true, verificationJson: true },
-                orderBy: { createdAt: "desc" },
-                take: 1,
-              },
-              inspection: {
-                select: {
-                  sketchUnderlayReferences: {
-                    select: {
-                      floorNumber: true,
-                      verifiedAt: true,
-                      verificationJson: true,
-                    },
-                  },
-                },
-              },
-            },
-            orderBy: { floorNumber: "asc" },
-            take: 20,
-          });
-          const { claimSketchesToFloors } =
-            await import("@/lib/reports/claim-sketch-floors");
-          const { appendSketchPages } =
-            await import("@/lib/reports/append-sketch-pages");
-          const floors = await claimSketchesToFloors(sketches);
-          pdfBytes = await appendSketchPages(pdfBytes, floors, {
-            propertyAddress: undefined,
-            reportNumber: inspection.report?.reportNumber ?? undefined,
-          });
-        } catch (err) {
-          console.error(
-            `[Job Package] sketch pages skipped for ${inspectionId}:`,
-            err,
-          );
-        }
-        archive.append(Buffer.from(pdfBytes), { name: "report.pdf" });
+      if (rendered.ok) {
+        archive.append(Buffer.from(rendered.bytes), { name: "report.pdf" });
+      } else if (rendered.reason === "too-large") {
+        missingReason =
+          `The report PDF is larger than ${Math.round(MAX_REPORT_PDF_BYTES / 1024 / 1024)} MB, ` +
+          "so it was not added. Download it from the Reports page.";
+      } else {
+        missingReason = "The report linked to this job was not found.";
       }
     } catch (err) {
       console.error(
         `[Job Package] report PDF generation failed for ${inspectionId}:`,
         err,
       );
-      // Don't fail the whole bundle — append a stub explaining the gap.
-      archive.append(
-        Buffer.from(
-          `Report PDF could not be generated. See server logs for cause.`,
-        ),
-        { name: "report.MISSING.txt" },
-      );
+      missingReason =
+        "Report PDF could not be generated. See server logs for cause.";
+    }
+    // Don't fail the whole bundle — append a stub explaining the gap.
+    if (missingReason) {
+      archive.append(Buffer.from(missingReason), {
+        name: "report.MISSING.txt",
+      });
     }
   }
 
@@ -222,11 +184,9 @@ export async function buildJobPackageStream(
   // ── /photos/<filename> ─────────────────────────────────────────────────
   // RA-7879: the same photo URL guard as reports. A refused URL is left out
   // and logged, never fetched; private storage objects are signed first.
-  const ownerFolders = photoOwnerFolders(inspection);
   for (const photo of inspection.photos) {
     const source = resolvePhotoSource(photo.url?.trim() ?? "", {
       inspectionId: inspection.id,
-      ownerFolders,
     });
     if (source.kind === "refused") {
       console.error("[Job Package] refused a photo URL", {

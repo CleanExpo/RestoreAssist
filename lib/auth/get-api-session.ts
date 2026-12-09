@@ -1,6 +1,5 @@
 import { getServerSession } from "next-auth";
-import { getToken } from "next-auth/jwt";
-import { sessionCookieName } from "@/lib/auth/session-cookie";
+import { liveSessionToken } from "@/lib/auth/session-revocation";
 import type { NextRequest } from "next/server";
 import { authOptions } from "@/lib/auth";
 
@@ -30,27 +29,21 @@ export async function getApiSession(
   if (session?.user?.id) return session;
   if (!req) return session;
 
-  const token = await getToken({
-    req,
-    secret: process.env.NEXTAUTH_SECRET,
-    cookieName: sessionCookieName(),
-  });
-  if (!token?.sub) return session;
-
-  // Apply the same limits as the session() callback in lib/auth.ts, which
-  // strips the user past customExp or after a revoke. Without this, the
-  // fallback would bring back a session the callback just ended. A token
-  // with no customExp has no absolute lifetime, so it is refused here too:
+  // liveSessionToken applies the session() callback's limits (customExp, the
+  // revoked flag) and the user's latest revoke to the cookie as sent. The
+  // callback's revoke verdict never reaches a replayed copy of the original
+  // cookie, so without the lookup this fallback would bring back a session
+  // that was ended (RA-8858). A token with no customExp is refused too:
   // GET /api/user/profile relies on every accepted token expiring within
   // 90 days, before the cleanup cron purges the ACCOUNT_DELETED tombstone.
-  const customExp = (token as { customExp?: unknown }).customExp;
-  if (
-    (token as { revoked?: unknown }).revoked ||
-    typeof customExp !== "number" ||
-    Math.floor(Date.now() / 1000) > customExp
-  ) {
+  // A failed lookup grants nothing: this path only adds identity.
+  let token: Awaited<ReturnType<typeof liveSessionToken>>;
+  try {
+    token = await liveSessionToken(req);
+  } catch {
     return session;
   }
+  if (!token?.sub) return session;
 
   return {
     ...session,

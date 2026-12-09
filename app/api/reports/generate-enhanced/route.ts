@@ -1,3 +1,5 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
+import { claimProfileById, generateReportNumber } from "@/lib/claims/claim-profiles";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -14,6 +16,7 @@ import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
 } from "@/lib/ai/resolve-workspace-ai-key";
+import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 import { aiDraftResetOnGenerate } from "@/lib/reports/ai-ownership";
 import type { ReportCharge } from "@/lib/report-limits";
 import type { WorkspaceAiKeySource } from "@/lib/ai/resolve-workspace-ai-key";
@@ -91,7 +94,7 @@ export async function POST(request: NextRequest) {
         });
       }
       const {
-        reportId,
+        reportId: rawReportId,
         technicianNotes,
         dateOfAttendance,
         clientContacted,
@@ -102,6 +105,21 @@ export async function POST(request: NextRequest) {
         photos,
         conversationHistory,
       } = body;
+
+      // RA-8899 spec §27.2: validate reportId once, here, and use this one
+      // value for the lookup, the claim writer guard, the credit decision,
+      // the model call and the save. Absent, null or "" means a new report.
+      let reportId: string | undefined;
+      if (rawReportId !== undefined && rawReportId !== null && rawReportId !== "") {
+        if (typeof rawReportId !== "string" || !rawReportId.trim()) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: "reportId must be a report id",
+            status: 400,
+          });
+        }
+        reportId = rawReportId.trim();
+      }
 
       if (!technicianNotes || !technicianNotes.trim()) {
         return apiError(request, {
@@ -178,7 +196,7 @@ export async function POST(request: NextRequest) {
         if (error instanceof NoWorkspaceKeyError) {
           return apiError(request, {
             code: "PAYMENT_REQUIRED",
-            message: error.message,
+            message: REPORT_AI_KEY_REQUIRED_BODY,
             status: 402,
           });
         }
@@ -191,17 +209,42 @@ export async function POST(request: NextRequest) {
       let storedAddress: string | null = null;
       let inspectionCountry: string | null = null;
       let inspectionPostcode: string | null = null;
-      if (typeof reportId === "string" && reportId.trim()) {
+      if (reportId) {
         const existingReport = await prisma.report.findUnique({
           where: { id: reportId, userId },
           select: {
             propertyPostcode: true,
             propertyAddress: true,
+            hazardType: true,
             inspection: {
-              select: { propertyCountry: true, propertyPostcode: true },
+              select: {
+                propertyCountry: true,
+                propertyPostcode: true,
+                claimType: true,
+              },
             },
           },
         });
+        // RA-8899: the enhanced report prompt is water-only. Checked before
+        // the model call; credit is deducted only for a new report, which is
+        // always water.
+        // A supplied reportId that does not exist is a 404 before the model.
+        if (!existingReport) {
+          return apiError(request, {
+            code: "NOT_FOUND",
+            message: "Report not found",
+            status: 404,
+          });
+        }
+        const claimWriterRefusal = refuseUnavailableClaimWriter(
+          request,
+          "reports/generate-enhanced",
+          {
+            hazardType: existingReport.hazardType,
+            claimType: existingReport.inspection?.claimType,
+          },
+        );
+        if (claimWriterRefusal) return claimWriterRefusal;
         storedPostcode = existingReport?.propertyPostcode ?? null;
         storedAddress = existingReport?.propertyAddress ?? null;
         inspectionCountry =
@@ -366,10 +409,10 @@ export async function POST(request: NextRequest) {
         try {
           savedReport = await prisma.report.create({
             data: {
-              title: `WD-${new Date().getFullYear()}-${Date.now().toString().slice(-6)}`,
+              title: generateReportNumber(claimProfileById("WATER").reportPrefix),
               clientName: clientName || "To be completed",
               propertyAddress: propertyAddress || "To be completed",
-              hazardType: "Water",
+              hazardType: claimProfileById("WATER").hazardType,
               insuranceType: "Building and Contents Insurance",
               status: "DRAFT",
               userId: userId,

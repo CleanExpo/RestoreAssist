@@ -30,6 +30,7 @@ scripts/ci/__tests__/assert-production-smoke-origin.test.mjs      run
 scripts/ci/__tests__/check-release-bootstrap.test.mjs             run
 scripts/ci/__tests__/check-migration-ledger-parity.test.mjs     run
 scripts/ci/__tests__/data-source-ssot.test.mjs                    run
+scripts/ci/__tests__/deepsec-weekly-issue.test.mjs                run
 scripts/ci/__tests__/dependabot-capacitor-group.test.mjs          run
 scripts/ci/__tests__/expected-migration-ledger.test.mjs           run
 scripts/ci/__tests__/migration-ledger-issue.test.mjs              run
@@ -61,3 +62,4 @@ scripts/test-programme/__tests__/evidence-records.test.mjs      run
 scripts/test-programme/__tests__/evidence-stress.test.mjs       run
 scripts/ci/nexus-receipt/sandbox.test.mjs                          run
 scripts/ci/nexus-receipt/fake-model.test.mjs                       run
+scripts/ci/__tests__/secrets-scan-tracked-tree.test.mjs            run

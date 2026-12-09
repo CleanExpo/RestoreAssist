@@ -17,6 +17,7 @@ import { Upload, FileText, Sparkles, MessageCircle } from "lucide-react";
 import toast from "react-hot-toast";
 import ClientQnA from "./ClientQnA";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { extractEmailFromText } from "@/lib/contact-email";
 
 interface TechnicianInputFormProps {
   reportId?: string;
@@ -191,9 +192,9 @@ export default function TechnicianInputForm({
           !extractedEmail
         ) {
           // Extract email - look for @ symbol
-          const emailMatch = clientContent.match(/[\w.-]+@[\w.-]+\.\w+/i);
-          if (emailMatch) {
-            extractedEmail = emailMatch[0];
+          const email = extractEmailFromText(clientContent);
+          if (email) {
+            extractedEmail = email;
           } else if (clientContent.includes("@")) {
             extractedEmail = clientContent.trim();
           }
@@ -269,9 +270,9 @@ export default function TechnicianInputForm({
         }
 
         if (!extractedEmail && message.includes("@")) {
-          const emailMatch = message.match(/[\w.-]+@[\w.-]+\.\w+/i);
-          if (emailMatch) {
-            extractedEmail = emailMatch[0];
+          const email = extractEmailFromText(message);
+          if (email) {
+            extractedEmail = email;
           }
         }
 

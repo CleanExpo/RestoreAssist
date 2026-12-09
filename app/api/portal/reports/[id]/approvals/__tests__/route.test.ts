@@ -32,10 +32,13 @@ vi.mock("@/lib/api-errors", () => ({
 const reportFindFirst = vi.fn();
 const approvalFindFirst = vi.fn();
 const approvalCreate = vi.fn();
-const approvalUpdate = vi.fn();
+const approvalUpdateMany = vi.fn();
+const approvalFindUnique = vi.fn();
 const clientUserFindUnique = vi.fn();
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $queryRaw: async () => [],
+    $transaction: (fn: (tx: unknown) => unknown) => fn(prisma),
     clientUser: {
       findUnique: (...a: unknown[]) => clientUserFindUnique(...a),
     },
@@ -43,10 +46,12 @@ vi.mock("@/lib/prisma", () => ({
     reportApproval: {
       findFirst: (...a: unknown[]) => approvalFindFirst(...a),
       create: (...a: unknown[]) => approvalCreate(...a),
-      update: (...a: unknown[]) => approvalUpdate(...a),
+      updateMany: (...a: unknown[]) => approvalUpdateMany(...a),
+      findUnique: (...a: unknown[]) => approvalFindUnique(...a),
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
 import { POST } from "../route";
 import { credentialFingerprint } from "@/lib/portal/credential-fingerprint";
@@ -77,7 +82,8 @@ beforeEach(() => {
   reportFindFirst.mockReset();
   approvalFindFirst.mockReset();
   approvalCreate.mockReset();
-  approvalUpdate.mockReset();
+  approvalUpdateMany.mockReset();
+  approvalFindUnique.mockReset();
   clientUserFindUnique.mockReset();
   authenticateClientRequest.mockResolvedValue(clientClaims);
   clientUserFindUnique.mockResolvedValue({
@@ -131,20 +137,27 @@ describe("POST /api/portal/reports/[id]/approvals", () => {
       approvalType: "SCOPE_OF_WORK",
       status: "APPROVED",
     });
-    expect(approvalUpdate).not.toHaveBeenCalled();
+    expect(approvalUpdateMany).not.toHaveBeenCalled();
   });
 
   it("updates the existing pending approval instead of duplicating it", async () => {
     reportFindFirst.mockResolvedValueOnce({ id: "r_1", clientId: "c_1" });
-    approvalFindFirst.mockResolvedValueOnce({ id: "ap_old" });
-    approvalUpdate.mockResolvedValueOnce({ id: "ap_old", status: "REJECTED" });
+    approvalFindFirst.mockResolvedValueOnce({ id: "ap_old", amount: null });
+    approvalUpdateMany.mockResolvedValueOnce({ count: 1 });
+    approvalFindUnique.mockResolvedValueOnce({
+      id: "ap_old",
+      status: "REJECTED",
+    });
 
     const res = await POST(
       postReq({ approvalType: "SCOPE_OF_WORK", status: "REJECTED" }),
       ctx,
     );
     expect(res.status).toBe(201);
-    expect(approvalUpdate.mock.calls[0][0].where).toEqual({ id: "ap_old" });
+    expect(approvalUpdateMany.mock.calls[0][0].where).toEqual({
+      id: "ap_old",
+      status: "PENDING",
+    });
     expect(approvalCreate).not.toHaveBeenCalled();
   });
 });

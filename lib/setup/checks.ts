@@ -2,7 +2,6 @@ import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import { decrypt } from "@/lib/credential-vault";
-import { routeBasic } from "@/lib/ai/model-router";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { getValidQuickBooksAccessToken } from "@/lib/services/quickbooks/credentials";
 import { getValidMYOBAccessToken } from "@/lib/services/myob/credentials";
@@ -16,10 +15,10 @@ import {
 import { generateIICRCReportPDF } from "@/lib/generate-iicrc-report-pdf";
 import { validateOrganizationLocaleProfile } from "@/lib/locale/validate-organization-profile";
 import {
-  describePlatformTrialCoverage,
-  type PlatformTrialCoverage,
+  describeFundedTrial,
+  type FundedTrialCoverage,
 } from "@/lib/ai/platform-trial-credential";
-import { PLATFORM_KEY_MISSING_BODY } from "@/lib/signup-pricing-honesty";
+import { TRIAL_AI_KEY_BODY } from "@/lib/signup-pricing-honesty";
 
 /**
  * New-client startup readiness checks.
@@ -46,12 +45,11 @@ import { PLATFORM_KEY_MISSING_BODY } from "@/lib/signup-pricing-honesty";
  *   - cloud_storage, accounting, welcome_email
  *   - branding               (the wizard labels the step OPTIONAL; PDFs fall
  *                            back to the default brand)
- *   - ai_generation          (a platform service the tenant cannot fix; a
- *                            report can still be written by hand)
  *
- * Prelaunch audit J-02: branding, welcome_email and ai_generation used to be
- * red, so a blank optional step, or platform email/AI settings the tenant
- * cannot see, refused "Generate your first report" for every new business.
+ * Prelaunch audit J-02: branding, welcome_email and a platform AI probe (since
+ * removed, RA-8908) used to be red, so a blank optional step, or platform
+ * settings the tenant cannot see, refused "Generate your first report" for
+ * every new business.
  */
 export type CheckStatus = "green" | "yellow" | "red";
 
@@ -149,27 +147,6 @@ export const pricingCheck: Check = async (orgId) => {
     status: ready ? "green" : "red",
     note: ready ? undefined : "Set labour rates and admin fee",
   };
-};
-
-const aiGenerationCheck: Check = async () => {
-  try {
-    const result = await routeBasic('Reply with the word "ok".', {
-      bypassCreditGate: true,
-    });
-    return {
-      capability: "ai_generation",
-      label: "System AI service (Gemma)",
-      status: result ? "green" : "yellow",
-      note: result ? undefined : "AI assistance unavailable right now",
-    };
-  } catch {
-    return {
-      capability: "ai_generation",
-      label: "System AI service (Gemma)",
-      status: "yellow",
-      note: "AI assistance unavailable right now",
-    };
-  }
 };
 
 // Renders a minimal IICRC PDF in-memory using the hydrated organization profile.
@@ -482,32 +459,26 @@ export const accountingCheck: Check = async (orgId) => {
 //          only GOOGLE/GEMMA present, or all operating keys fail validation)
 //
 // GOOGLE and GEMMA connections are ignored here — Google is for Drive storage,
-// Gemma is the platform's own inference service checked by ai_generation.
-const TRIAL_CREDITS_NOTE =
-  "Platform trial credits will power report generation. Add your own key anytime as an optional upgrade.";
-
+// Gemma is the platform's own inference service. Setup no longer probes it
+// (RA-8908): the probe was a model call on our account for every new business.
 function trialByokResult(
-  coverage: PlatformTrialCoverage | null | undefined,
+  trial: FundedTrialCoverage | null | undefined,
 ): CheckResult | null {
   // Missing / undefined coverage is the paid path: hard-require BYOK.
   // Live-probe mocks and a failed describe() must not throw here.
-  if (!coverage?.fundedTrial) return null;
-  const providerNote = coverage.platformProviderStatus === "DISABLED"
-    ? "Anthropic connection disabled — review the connection before generating reports. Trial eligibility is unchanged."
-    : coverage.platformProviderStatus === "FAILED"
-      ? "Anthropic connection failed validation — review the connection before generating reports. Trial eligibility is unchanged."
-      : coverage.platformProviderStatus === "ACTIVE"
-        ? "Anthropic connection configured — platform trial credentials are not used as a fallback."
-        : null;
+  if (!trial?.fundedTrial) return null;
+  const connectionNote = trial.anthropicStatus === "DISABLED"
+    ? "Anthropic connection disabled — review the connection before generating AI reports."
+    : trial.anthropicStatus === "FAILED"
+      ? "Anthropic connection failed validation — review the connection before generating AI reports."
+      : null;
   return {
     capability: "byok_keys",
     label: "BYOK AI keys",
+    // Yellow: a funded trial can finish setup without a key. AI reports
+    // stay refused until it adds one (RA-8908).
     status: "yellow",
-    // RA-7569: missing platform key is still yellow — activation must not
-    // hard-block a funded trial. Report gen stays fail-closed on the key.
-    note: providerNote ?? (coverage.canUsePlatformTrial
-      ? TRIAL_CREDITS_NOTE
-      : PLATFORM_KEY_MISSING_BODY),
+    note: connectionNote ?? TRIAL_AI_KEY_BODY,
   };
 }
 
@@ -530,8 +501,7 @@ export const byokKeysCheck: Check = async (orgId) => {
     };
   }
 
-  const trialCoverage = await describePlatformTrialCoverage(org.ownerId);
-  const trialResult = trialByokResult(trialCoverage);
+  const trialResult = trialByokResult(await describeFundedTrial(org.ownerId));
 
   const workspace = await getWorkspaceForUser(org.ownerId);
   if (!workspace) {
@@ -556,11 +526,9 @@ export const byokKeysCheck: Check = async (orgId) => {
   );
 
   if (operatingActive.length === 0) {
-    // RA-6801: a funded trial does not need BYOK to activate — platform
-    // credits power the first report. Paid / expired / zero-credit orgs
-    // still red-block here.
-    // RA-7569: a funded trial with no platform key is still yellow so
-    // Skip is not the only way out of the wizard.
+    // RA-6801 / RA-8908: a funded trial may activate without a key, so Skip
+    // is not the only way out of the wizard. Paid / expired / zero-credit
+    // orgs still red-block here.
     if (trialResult) return trialResult;
     return {
       capability,
@@ -639,7 +607,6 @@ export const CHECKS: Check[] = [
   businessProfileCheck,
   brandingCheck,
   pricingCheck,
-  aiGenerationCheck,
   sampleReportRenderCheck,
   chainOfCustodyCheck,
   cloudStorageCheck,

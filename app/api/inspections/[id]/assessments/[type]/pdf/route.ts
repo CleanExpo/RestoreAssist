@@ -6,14 +6,15 @@
  * already stored. If the caller wants a fresh artefact, they POST to
  * /generate first.
  *
- * Tenancy: assertInspectionTenancy (owner / workspace member / admin).
+ * Reach: assertInspectionReadable, the organisation read reach (D-023); the
+ * price gate below still keeps it to an owner or manager.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import { assertInspectionReadable } from "@/lib/auth/assert-tenancy";
 import { isRegisteredDomain } from "@/lib/assessments/registry";
 import { generateAssessmentPdf } from "@/lib/assessments/generate-assessment-pdf";
 import { isBlockingLine } from "@/lib/assessments/estimate-status";
@@ -63,7 +64,7 @@ export async function GET(
       });
     }
 
-    const tenancy = await assertInspectionTenancy(session, inspectionId);
+    const tenancy = await assertInspectionReadable(session, inspectionId);
     if (!tenancy.ok) {
       return NextResponse.json(
         { error: tenancy.reason },

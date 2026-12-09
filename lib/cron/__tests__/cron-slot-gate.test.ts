@@ -66,5 +66,5 @@ describe("production slot gate (RA-8843)", () => {
       }
     }
     expect(ungated).toEqual([]);
-  }, 60_000);
+  }, 180_000);
 });

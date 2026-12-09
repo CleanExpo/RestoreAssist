@@ -1,3 +1,4 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -125,6 +126,7 @@ export async function POST(request: NextRequest) {
         include: {
           inspection: {
             select: {
+              claimType: true,
               scopeItems: {
                 where: { isSelected: true },
                 select: {
@@ -155,6 +157,14 @@ export async function POST(request: NextRequest) {
           status: 404,
         });
       }
+
+      // RA-8899: the scope of works wording is water-only.
+      const claimWriterRefusal = refuseUnavailableClaimWriter(
+        request,
+        "reports/generate-scope-of-works",
+        { hazardType: report.hazardType, claimType: report.inspection?.claimType },
+      );
+      if (claimWriterRefusal) return claimWriterRefusal;
 
       const analysis = report.technicianReportAnalysis
         ? JSON.parse(report.technicianReportAnalysis)

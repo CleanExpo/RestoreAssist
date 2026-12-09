@@ -9,16 +9,31 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findFirst: vi.fn(), update: vi.fn() } },
+vi.mock("@/lib/prisma", () => {
+  const client: Record<string, unknown> = {
+    user: { findFirst: vi.fn(), update: vi.fn() },
+  };
+  client.$transaction = (work: (tx: unknown) => unknown) => work(client);
+  return { prisma: client };
+});
+vi.mock("@/lib/stripe", () => ({
+  stripe: { subscriptions: { retrieve: vi.fn() } },
 }));
-vi.mock("@/lib/stripe", () => ({ stripe: {} }));
 vi.mock("@/lib/billing/subscription-event", () => ({
   recordSubscriptionEvent: vi.fn(async () => ({ kind: "recorded" })),
 }));
 
 import { handleSubscriptionUpdated } from "../route";
 import { prisma } from "@/lib/prisma";
+import { stripe } from "@/lib/stripe";
+
+/** Handles the event while Stripe holds the subscription as it shows it. */
+function handle(event: ReturnType<typeof updated>) {
+  vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue(
+    event.data.object as never,
+  );
+  return handleSubscriptionUpdated(event as never);
+}
 
 function updated(status: string, metadata: Record<string, string>) {
   return {
@@ -38,13 +53,13 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
   });
 
   it("does not activate a holder the subscription names another owner for", async () => {
-    await handleSubscriptionUpdated(updated("active", { userId: "u2" }) as never);
+    await handle(updated("active", { userId: "u2" }));
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
   it("still activates the named owner, and a subscription naming nobody", async () => {
-    await handleSubscriptionUpdated(updated("active", { userId: "u1" }) as never);
-    await handleSubscriptionUpdated(updated("active", {}) as never);
+    await handle(updated("active", { userId: "u1" }));
+    await handle(updated("active", {}));
     expect(prisma.user.update).toHaveBeenCalledTimes(2);
   });
 
@@ -56,9 +71,9 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
     } as never);
     const ev = updated("active", { userId: "u1" }) as any;
     ev.data.object.items = { data: [{ current_period_end: 2_000_000_000 }] };
-    await handleSubscriptionUpdated(ev);
+    await handle(ev);
     expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: "u1" },
+      where: { id: "u1", AND: [{ subscriptionId: "sub_x" }] },
       data: { subscriptionEndsAt: new Date(2_000_000_000 * 1000), nextBillingDate: new Date(2_000_000_000 * 1000) },
     });
 
@@ -66,13 +81,13 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
     vi.mocked(prisma.user.update).mockClear();
     const other = updated("active", { userId: "u2" }) as any;
     other.data.object.items = { data: [{ current_period_end: 2_000_000_000 }] };
-    await handleSubscriptionUpdated(other);
+    await handle(other);
     vi.mocked(prisma.user.findFirst).mockResolvedValue({
       id: "u1",
       subscriptionStatus: "ACTIVE",
       subscriptionEndsAt: new Date(2_000_000_000 * 1000),
     } as never);
-    await handleSubscriptionUpdated(ev);
+    await handle(ev);
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
@@ -81,7 +96,7 @@ describe("handleSubscriptionUpdated — explicit owner", () => {
       id: "u1",
       subscriptionStatus: "ACTIVE",
     } as never);
-    await handleSubscriptionUpdated(updated("past_due", { userId: "u2" }) as never);
+    await handle(updated("past_due", { userId: "u2" }));
     expect(prisma.user.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ subscriptionStatus: "PAST_DUE" }) }),
     );

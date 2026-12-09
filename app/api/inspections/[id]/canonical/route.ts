@@ -3,8 +3,12 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
+import { readOptionalBodyId } from "@/lib/auth/body-id";
 import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
-import { linkInspectionToReport } from "@/lib/canonical/link-report-inspection";
+import {
+  linkInspectionToReport,
+  userOwnsClient,
+} from "@/lib/canonical/link-report-inspection";
 import { isValidInsurerId } from "@/lib/insurer-profiles";
 import { sanitizeString } from "@/lib/sanitize";
 
@@ -38,40 +42,43 @@ export async function PATCH(
       unknown
     >;
 
-    if (typeof body.reportId === "string" && body.reportId.trim()) {
-      const linked = await linkInspectionToReport(prisma, {
-        inspectionId: id,
-        reportId: body.reportId.trim(),
-        userId,
-        clientId:
-          typeof body.clientId === "string" ? body.clientId.trim() : undefined,
-      });
-      if (!linked.linked) {
+    // RA-8886: validate every body-supplied id BEFORE any write, then write
+    // once inside one transaction. A client the caller does not own, or an
+    // invalid insurer template, must leave nothing saved, the report link
+    // included.
+    // A malformed id (a number, boolean or object) is refused, never read
+    // as "no link". null or "" clears the client; an absent field leaves it.
+    const reportRef = readOptionalBodyId(body.reportId, "reportId");
+    const clientRef = readOptionalBodyId(body.clientId, "clientId");
+    for (const ref of [reportRef, clientRef]) {
+      if (!ref.ok) {
         return apiError(request, {
           code: "VALIDATION",
-          message: "Could not link report — check ownership",
-          status: 422,
+          message: ref.message,
+          status: 400,
         });
       }
     }
+    const reportId = (reportRef.ok && reportRef.id) || "";
+    const requestedClientId = !clientRef.ok
+      ? undefined
+      : clientRef.id === null
+        ? ""
+        : clientRef.id;
 
     const data: Record<string, unknown> = {};
 
-    if (typeof body.clientId === "string") {
-      const cid = body.clientId.trim();
-      if (cid) {
-        const client = await prisma.client.findFirst({
-          where: { id: cid, userId },
-          select: { id: true },
-        });
-        if (!client) {
+    if (requestedClientId !== undefined) {
+      if (requestedClientId) {
+        // The same rule linkInspectionToReport applies inside the transaction.
+        if (!(await userOwnsClient(prisma, userId, requestedClientId))) {
           return apiError(request, {
             code: "NOT_FOUND",
             message: "Client not found",
             status: 404,
           });
         }
-        data.clientId = cid;
+        data.clientId = requestedClientId;
       } else {
         data.clientId = null;
       }
@@ -102,10 +109,29 @@ export async function PATCH(
       }
     }
 
-    if (Object.keys(data).length > 0) {
-      await prisma.inspection.updateMany({
-        where: { id, userId },
-        data,
+    const writeOutcome = await prisma.$transaction(async (tx) => {
+      if (reportId) {
+        const linked = await linkInspectionToReport(tx, {
+          inspectionId: id,
+          reportId,
+          userId,
+          clientId: requestedClientId,
+        });
+        if (!linked.linked) return { refused: true as const };
+      }
+      if (Object.keys(data).length > 0) {
+        await tx.inspection.updateMany({
+          where: { id, userId },
+          data,
+        });
+      }
+      return { refused: false as const };
+    });
+    if (writeOutcome.refused) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Could not link report — check ownership",
+        status: 422,
       });
     }
 

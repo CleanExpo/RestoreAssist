@@ -17,8 +17,18 @@ export function importSketchUserMessage(
       : typeof record.error === "string"
         ? record.error
         : "";
+  // RA-8908: the standard error envelope nests the message, and on a 402 it is
+  // the instruction the person needs.
+  const envelope =
+    record.error && typeof record.error === "object"
+      ? (record.error as Record<string, unknown>)
+      : null;
   const message =
-    typeof record.message === "string" ? record.message : undefined;
+    typeof record.message === "string"
+      ? record.message
+      : status === 402 && typeof envelope?.message === "string"
+        ? envelope.message
+        : undefined;
 
   if (status === 402 || code === "KEY_MISSING" || code === "SUBSCRIPTION_REQUIRED") {
     return (

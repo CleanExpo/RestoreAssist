@@ -16,6 +16,7 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { startVisit, visitRefusalResponse } from "@/lib/site-visits/visit-writes";
 import { signStoredMediaUrl } from "@/lib/storage/sign-stored-url";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 import {
   assertInspectionAssignedWrite,
   assertInspectionReadable,
@@ -65,15 +66,19 @@ export async function GET(
     });
 
     // The optimised bucket is private: sign the front photo's stored URLs,
-    // as the photos route does.
+    // as the photos route does. RA-8929: only this job's objects are signed.
+    const owner = await loadMediaOwner(id);
     const data = await Promise.all(
       [...visits].reverse().map(async (v) => ({
         ...v,
         frontPhoto: v.frontPhoto
           ? {
               id: v.frontPhoto.id,
-              url: await signStoredMediaUrl(v.frontPhoto.url),
-              thumbnailUrl: await signStoredMediaUrl(v.frontPhoto.thumbnailUrl),
+              url: await signStoredMediaUrl(v.frontPhoto.url, owner),
+              thumbnailUrl: await signStoredMediaUrl(
+                v.frontPhoto.thumbnailUrl,
+                owner,
+              ),
             }
           : null,
         minutesOnSite: minutesOnSite(v.arrivedAt, v.departedAt),

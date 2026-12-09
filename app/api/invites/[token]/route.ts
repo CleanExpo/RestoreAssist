@@ -9,7 +9,8 @@
  *   Body: { name: string, password: string }
  *   - Creates the User in the invite's organization
  *   - Marks invite used
- *   - 400 on weak password (<12 chars) or missing name
+ *   - 400 on weak password (<12 chars) or missing name; `error.fields` names
+ *     the form box to send the user back to (name, phone, password, headshot)
  *   - 410 on expired
  *   - 409 if email already has an account (shouldn't happen — team/invites POST guards against this)
  *   - RA-7574: headshot upload failure is a warning, not a 502 — account still joins
@@ -32,6 +33,10 @@ import {
   TECHNICIAN_SEAT_REQUIRED_MESSAGE,
 } from "@/lib/billing/technician-seats";
 import { rejectIfBreached } from "@/lib/auth/password-breach";
+import {
+  INVITE_PASSWORD_MIN_LENGTH,
+  INVITE_PASSWORD_TOO_SHORT_MESSAGE,
+} from "@/lib/invites/password-rules";
 import { canonicalEmail } from "@/lib/email-identity";
 import { reportError } from "@/lib/observability";
 import crypto from "node:crypto";
@@ -361,6 +366,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
       code: "VALIDATION",
       message: "Name is required",
       status: 400,
+      fields: { name: "Name is required" },
     });
   }
 
@@ -368,11 +374,12 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
   const isGoogle = body.provider === "google";
 
   // RA-1258 / RA-1342 — align with register + change-password min length.
-  if (!isGoogle && password.length < 12) {
+  if (!isGoogle && password.length < INVITE_PASSWORD_MIN_LENGTH) {
     return apiError(req, {
       code: "VALIDATION",
-      message: "Password must be at least 12 characters",
+      message: INVITE_PASSWORD_TOO_SHORT_MESSAGE,
       status: 400,
+      fields: { password: INVITE_PASSWORD_TOO_SHORT_MESSAGE },
     });
   }
 
@@ -393,6 +400,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
       code: "VALIDATION",
       message: "Enter a 10-digit Australian mobile (04…)",
       status: 400,
+      fields: { phone: "Enter a 10-digit Australian mobile (04…)" },
     });
   }
   const phone = normaliseAuMobile(rawPhone);
@@ -408,6 +416,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
       code: "VALIDATION",
       message: headshotCheck.error ?? "Invalid headshot image",
       status: 400,
+      fields: { headshot: headshotCheck.error ?? "Invalid headshot image" },
     });
   }
   // Narrow for the rest of the function — the helper just confirmed it's a string.
@@ -516,6 +525,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
         code: "VALIDATION",
         message: breachMessage,
         status: 400,
+        fields: { password: breachMessage },
       });
     }
   }

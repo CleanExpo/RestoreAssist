@@ -19,7 +19,10 @@ import {
 import { useRouter } from "next/navigation";
 import { resolveClientRecipient } from "@/lib/client-recipient";
 import {
-  reportAlignedStandard,
+  reportStandard,
+  resolveClaimProfile,
+} from "@/lib/claims/claim-profiles";
+import {
   standardCite,
   type StandardKey,
 } from "@/lib/nir-standards-mapping";
@@ -259,6 +262,14 @@ export default function ReportDetailPage({
     }
   };
 
+  // RA-8899: one claim profile for the whole page. Each writer control
+  // (viewers, weakness check, client summary) asks claimWritersNotice()
+  // itself, so no host page has to remember to.
+  const claimProfile = resolveClaimProfile({
+    hazardType: report?.hazardType,
+    claimType: report?.inspection?.claimType,
+  }).profile;
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -288,6 +299,7 @@ export default function ReportDetailPage({
       {reportId && (
         <WeaknessFindingsPanel
           reportId={reportId}
+          hazardType={report.hazardType}
           acknowledged={p0Acknowledged}
           onGateChange={setWeaknessGate}
           onRunStart={() => setP0Acknowledged(false)}
@@ -322,10 +334,10 @@ export default function ReportDetailPage({
         <button
           onClick={() => requestExport(handleDownloadPDF)}
           title={pdfButtonTitle(
-            reportAlignedStandard(
-              report?.inspection?.claimType,
-              report?.hazardType,
-            ),
+            reportStandard({
+              hazardType: report?.hazardType,
+              claimType: report?.inspection?.claimType,
+            }),
           )}
           className="flex items-center gap-2 px-3 py-2 bg-brand-cream dark:bg-slate-700 text-brand-navy dark:text-slate-200 rounded-lg font-medium hover:bg-slate-600 transition-colors text-sm"
         >
@@ -381,27 +393,30 @@ export default function ReportDetailPage({
           <Receipt size={18} />
           Restoration Invoice
         </button>
-        <button
-          onClick={() => {
-            const jobType =
-              report.hazardType === "Fire"
-                ? "FIRE_DAMAGE"
-                : report.hazardType === "Storm"
-                  ? "STORM_DAMAGE"
-                  : report.hazardType === "Mould"
-                    ? "MOULD_REMEDIATION"
-                    : "WATER_DAMAGE";
-            const params = new URLSearchParams({ reportId: reportId! });
-            if (jobType) params.set("jobType", jobType);
-            if (report.propertyPostcode)
-              params.set("postcode", report.propertyPostcode);
-            router.push(`/dashboard/interviews/new?${params.toString()}`);
-          }}
-          className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-brand-harbour-600 text-white rounded-lg font-medium hover:shadow-lg hover:shadow-blue-500/50 hover:scale-[1.02] active:scale-[0.98] transition-all duration-200"
-        >
-          <MessageSquare size={18} />
-          Start Interview
-        </button>
+        {/* RA-8899: the interview flow has no Trauma / Biohazard interview. */}
+        {claimProfile.interviewJobType !== null && (
+          <button
+            onClick={() => {
+              const jobType =
+                report.hazardType === "Fire"
+                  ? "FIRE_DAMAGE"
+                  : report.hazardType === "Storm"
+                    ? "STORM_DAMAGE"
+                    : report.hazardType === "Mould"
+                      ? "MOULD_REMEDIATION"
+                      : "WATER_DAMAGE";
+              const params = new URLSearchParams({ reportId: reportId! });
+              if (jobType) params.set("jobType", jobType);
+              if (report.propertyPostcode)
+                params.set("postcode", report.propertyPostcode);
+              router.push(`/dashboard/interviews/new?${params.toString()}`);
+            }}
+            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-brand-harbour-600 text-white rounded-lg font-medium hover:shadow-lg hover:shadow-blue-500/50 hover:scale-[1.02] active:scale-[0.98] transition-all duration-200"
+          >
+            <MessageSquare size={18} />
+            Start Interview
+          </button>
+        )}
         {/* RA-8081: report pages that had no link anywhere */}
         <Link
           href={`/dashboard/reports/${reportId}/preview`}
@@ -551,7 +566,10 @@ export default function ReportDetailPage({
             no UI entry anywhere in the app. */}
         {activeTab === "package" && (
           <div className="space-y-6">
-            <ClientSummaryWidget reportId={reportId!} />
+            <ClientSummaryWidget
+              reportId={reportId!}
+              hazardType={report.hazardType}
+            />
             <DocumentExportPackage reportId={reportId!} />
           </div>
         )}

@@ -44,14 +44,23 @@ vi.mock("@/components/invite/InviteIdentityStep", () => ({
 }));
 
 vi.mock("@/components/invite/InviteTermsStep", () => ({
-  InviteTermsStep: ({ onSubmit }: { onSubmit: (value: unknown) => void }) => (
-    <button
-      onClick={() =>
-        onSubmit({ acceptedTerms: true, acceptedChainOfCustody: true })
-      }
-    >
-      Accept invitation
-    </button>
+  InviteTermsStep: ({
+    onSubmit,
+    error,
+  }: {
+    onSubmit: (value: unknown) => void;
+    error?: string | null;
+  }) => (
+    <div>
+      {error && <p role="alert">{error}</p>}
+      <button
+        onClick={() =>
+          onSubmit({ acceptedTerms: true, acceptedChainOfCustody: true })
+        }
+      >
+        Accept invitation
+      </button>
+    </div>
   ),
 }));
 
@@ -196,7 +205,7 @@ describe("InviteAcceptPage session claims", () => {
     expect(signIn).toHaveBeenCalled();
   });
 
-  it("toasts a structured acceptance error message instead of an object", async () => {
+  it("shows a structured acceptance error message on the page instead of an object (RA-8962)", async () => {
     vi.stubGlobal(
       "fetch",
       vi
@@ -224,9 +233,9 @@ describe("InviteAcceptPage session claims", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Continue identity" }));
     fireEvent.click(screen.getByRole("button", { name: "Accept invitation" }));
 
-    await waitFor(() =>
-      expect(toastError).toHaveBeenCalledWith("This invitation was already used"),
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This invitation was already used",
     );
-    expect(toastError).not.toHaveBeenCalledWith("[object Object]");
+    expect(document.body.textContent).not.toContain("[object Object]");
   });
 });

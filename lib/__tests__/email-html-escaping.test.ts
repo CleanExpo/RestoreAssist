@@ -10,7 +10,6 @@ vi.mock("@/lib/observability", () => ({ reportError: vi.fn() }));
 import {
   sendInviteEmail,
   sendPaymentFailedEmail,
-  sendReportCompletedEmail,
   sendSignedFormEmail,
   sendSubscriptionActivatedEmail,
   sendSubscriptionCancelledEmail,
@@ -60,21 +59,6 @@ describe("email HTML injection (rule 10 — escapeHtml on user-controlled fields
     expect(html).toContain(ESCAPED);
   });
 
-  it("escapes recipientName, completedByName, reportJobNumber and reportType in sendReportCompletedEmail", async () => {
-    await sendReportCompletedEmail({
-      recipientEmail: "manager@example.com",
-      recipientName: XSS,
-      reportJobNumber: XSS,
-      reportType: XSS,
-      completedByName: XSS,
-      viewReportUrl: "https://app.restoreassist.app/reports/1",
-    });
-
-    const html = lastHtml();
-    expect(html).not.toContain(XSS);
-    expect(html).toContain(ESCAPED);
-  });
-
   it("escapes planName and recipientName in sendSubscriptionActivatedEmail", async () => {
     await sendSubscriptionActivatedEmail({
       recipientEmail: "customer@example.com",
@@ -98,6 +82,7 @@ describe("email HTML injection (rule 10 — escapeHtml on user-controlled fields
       amount: XSS,
       currency: XSS,
       failureReason: XSS,
+      nextAttemptOn: XSS,
       updatePaymentUrl: "https://app.restoreassist.app/billing",
     });
 
@@ -131,12 +116,12 @@ describe("email HTML injection (rule 10 — escapeHtml on user-controlled fields
     expect(html).not.toContain("fully signed");
   });
 
-  it("escapes recipientName, subscriptionPlan and expiresAt in sendSubscriptionCancelledEmail", async () => {
+  it("escapes recipientName, subscriptionPlan and endedOn in sendSubscriptionCancelledEmail", async () => {
     await sendSubscriptionCancelledEmail({
       recipientEmail: "customer@example.com",
       recipientName: XSS,
       subscriptionPlan: XSS,
-      expiresAt: XSS,
+      endedOn: XSS,
       resubscribeUrl: "https://app.restoreassist.app/billing",
     });
 

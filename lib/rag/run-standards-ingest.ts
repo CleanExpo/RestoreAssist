@@ -3,6 +3,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { platformStaffEmbeddingKey } from "@/lib/ai/platform-trial-credential";
 import {
   chunkText,
   extractSection,
@@ -37,7 +38,10 @@ export async function runStandardsIngest(body: RagIngestBody): Promise<{
     const chunks = chunkText(file.text);
     for (let i = 0; i < chunks.length; i += BATCH) {
       const batch = chunks.slice(i, i + BATCH);
-      const embeddings = await embedBatch(batch);
+      const embeddings = await embedBatch(
+        batch,
+        platformStaffEmbeddingKey() ?? "",
+      );
       assertEmbeddingShape(embeddings, batch.length);
 
       for (let j = 0; j < batch.length; j++) {

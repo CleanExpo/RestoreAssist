@@ -17,6 +17,7 @@ import { prisma } from "@/lib/prisma";
 import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 import { packOutItemPhotosSchema } from "@/lib/contents/pack-out-item-schema";
 import {
   resolvePackOutPhotos,
@@ -74,6 +75,10 @@ export async function PATCH(
       });
     }
 
+    // RA-8929: read the owner before writing, so a failed read stops the
+    // request before anything is saved and a keyed retry cannot duplicate it.
+    const owner = await loadMediaOwner(id);
+
     // Scoped at write time (RA-6800): 0 rows if the caller lost the job or
     // the item is not on it.
     const updated = await prisma.contentsPackOutItem.updateMany({
@@ -106,7 +111,10 @@ export async function PATCH(
     }
     // RA-8494: the item carries replacement values and cost estimates.
     return NextResponse.json(
-      await moneySafe(session, await signPackOutItemPhotos(item)),
+      await moneySafe(
+        session,
+        await signPackOutItemPhotos(item, owner),
+      ),
     );
   } catch (err) {
     return fromException(req, err, { stage: "contents-pack-out:photos" });

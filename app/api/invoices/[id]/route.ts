@@ -12,6 +12,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
 import { lineSubtotalCents } from "@/lib/invoices/calc";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
+import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
 import {
   getGstTreatmentForCurrency,
   resolveLineGstRatePercent,
@@ -359,7 +360,11 @@ export async function PUT(
             fields: { [`lineItems.${index}.quantity`]: "Must be a non-negative number" },
           });
         }
-        if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+        // RA-7650: only the Rounding line of a generated invoice may be negative.
+        if (
+          !Number.isFinite(unitPrice) ||
+          (unitPrice < 0 && item.category !== ROUNDING_LINE_CATEGORY)
+        ) {
           return apiError(request, {
             code: "VALIDATION",
             message: `Line item ${index + 1} has an invalid unit price — must be a non-negative number`,
@@ -401,6 +406,15 @@ export async function PUT(
           estimateLineItemId: item.estimateLineItemId,
         };
       });
+
+      // RA-7650: a negative Rounding line may never take the invoice below zero.
+      if (subtotalExGST < 0) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Line items cannot total less than zero",
+          status: 400,
+        });
+      }
 
       // Validate adjustment fields before they touch the computed totals.
       // Unbounded / non-finite discounts or shipping would corrupt the

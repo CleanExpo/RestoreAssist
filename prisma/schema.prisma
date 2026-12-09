@@ -189,6 +189,10 @@ model User {
   claimAnalysisBatches    ClaimAnalysisBatch[]
   standardTemplates       StandardTemplate[]
   inspections             Inspection[]
+  /// RA-8011: leads this user entered. SetNull on Lead keeps the business's leads when a staff account is deleted.
+  leadsCreated            Lead[]         @relation("LeadCreatedBy")
+  /// RA-8011 Slice C1: stage moves this user made. Never read directly: history carries no tenant column.
+  leadStageChanges        LeadStageHistory[] @relation("LeadStageChangedBy")
   jobAppointmentsCreated  JobAppointment[]      @relation("JobAppointmentCreator")
   jobAppointmentsAssigned JobAppointment[]      @relation("JobAppointmentAssignee")
   siteVisitsStarted       SiteVisit[]           @relation("SiteVisitTechnician")
@@ -421,12 +425,73 @@ model Client {
   invoices          Invoice[]          @relation("ClientInvoices")
   recurringInvoices RecurringInvoice[] @relation("ClientRecurringInvoices")
   inspections       Inspection[]       @relation("InspectionClient")
+  // RA-8011: sales pipeline. A lead is owned by its client and is deleted with it.
+  leads             Lead[]
 
   @@unique([userId, email])
   @@index([search_vector], type: Gin)
   @@index([userId, name])
   @@index([userId, createdAt])
   @@index([workspaceId])
+}
+
+/// RA-8011: a sales lead in the CRM pipeline.
+/// The client is the only owner: tenancy reaches a lead through `client`, never
+/// through a column on the lead (resolveLeadReach / resolveLeadWriteReach).
+/// Row checks in the migration: only a WON lead links a job; LOST always has a
+/// reason and no other stage has one; summary 1..500, notes <= 5000,
+/// lostReason 1..500. WON with a null inspectionId means the job was later
+/// deleted (SetNull).
+model Lead {
+  id              String      @id @default(cuid())
+  clientId        String
+  client          Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  createdByUserId String?
+  createdBy       User?       @relation("LeadCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  stage           LeadStage   @default(NEW)
+  source          LeadSource
+  summary         String
+  notes           String?
+  lostReason      String?
+  inspectionId    String?     @unique
+  inspection      Inspection? @relation("LeadInspection", fields: [inspectionId], references: [id], onDelete: SetNull)
+  /// Time in the current stage: set on every real stage change. For a lead that
+  /// reached LOST before LeadStageHistory existed, this is also its LOST date.
+  stageChangedAt  DateTime    @default(now())
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  /// RA-8011 Slice C1: one row per real stage change. Written only by updateLead.
+  stageHistory    LeadStageHistory[]
+
+  @@index([clientId, stage])
+  @@index([createdByUserId])
+}
+
+/// RA-8011 Slice C1: one row per committed real stage change, written by
+/// updateLead inside the same transaction as the lead (lib/leads/lead-service.ts).
+/// Append-only: nothing updates or deletes a row except the lead's own cascade
+/// and the staff account's SetNull (a static check in the build contract holds it).
+/// A working record, not evidence: deleting the lead deletes its history.
+/// The trail is the from/to chain; changedAt is the app's clock and orders rows
+/// only together with id. The latest row with toStage LOST is the 24-month LOST
+/// retention clock (Phill, 08/12/2026); Lead.stageChangedAt is the fallback for
+/// leads that entered LOST before this table existed.
+/// viaPlatformOperator marks a move made by a RestoreAssist support operator, so
+/// the tenant's screen shows "RestoreAssist support", never the operator's name.
+/// History has no tenant column: read it only through a Lead filtered by reach.
+model LeadStageHistory {
+  id                  String    @id @default(cuid())
+  leadId              String
+  lead                Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  fromStage           LeadStage
+  toStage             LeadStage
+  changedByUserId     String?
+  changedBy           User?     @relation("LeadStageChangedBy", fields: [changedByUserId], references: [id], onDelete: SetNull)
+  viaPlatformOperator Boolean   @default(false)
+  changedAt           DateTime  @default(now())
+
+  @@index([leadId, changedAt])
+  @@index([changedByUserId])
 }
 
 model ClientUser {
@@ -1188,6 +1253,26 @@ enum ClientStatus {
   INACTIVE
   PROSPECT
   ARCHIVED
+}
+
+/// RA-8011: where a lead sits in the sales pipeline.
+enum LeadStage {
+  NEW
+  CONTACTED
+  INSPECTION_BOOKED
+  QUOTED
+  WON
+  LOST
+}
+
+/// RA-8011: how a lead reached the business.
+enum LeadSource {
+  INSURER_WORK_ORDER
+  HIPAGES
+  WEB
+  EMAIL
+  PHONE
+  REFERRAL
 }
 
 enum ReportStatus {
@@ -2209,6 +2294,8 @@ model Inspection {
   captureTokens             CaptureToken[]
   // Client-portal evidence submissions (quarantined until staff promote).
   clientEvidenceSubmissions ClientEvidenceSubmission[]
+  // RA-8011: the lead this job was won from, if any.
+  lead                      Lead?                      @relation("LeadInspection")
 
   // RA-6996 — schema-drift reconciliation (verified against prod 2026-07-05).
   propertyCountry   String             @default("AU")
@@ -3123,10 +3210,18 @@ model ContentsPackOutItem {
   afterPhotoUrl   String?
   claimType       ClaimType?
 
+  // RA-8501 (DRC S8): the room the item was found in. SketchRoom is the one
+  // room identity (D-009). SetNull like the other evidence links; a sketch
+  // save detaches a room that holds items instead of deleting it
+  // (partitionStaleRooms).
+  sketchRoomId String?
+  sketchRoom   SketchRoom? @relation(fields: [sketchRoomId], references: [id], onDelete: SetNull)
+
   createdAt DateTime @default(now()) @db.Timestamptz
   updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz
 
   @@index([inspectionId])
+  @@index([sketchRoomId])
   @@index([packOutDecision])
   @@index([claimType])
 }
@@ -7370,6 +7465,7 @@ model SketchRoom {
   scopeItems           ScopeItem[]             @relation("ScopeItemSketchRoom")
   hazards              Hazard[]
   roomObservations     RoomObservation[]
+  contentsPackOutItems ContentsPackOutItem[]
   createdAt            DateTime                @default(now())
   updatedAt            DateTime                @updatedAt
 

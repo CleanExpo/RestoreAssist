@@ -16,6 +16,7 @@ import { Sparkles, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import toast from "react-hot-toast";
+import { apiErrorMessage } from "@/lib/api-error-message";
 
 export type ClassifySuggestion = {
   waterCategory: "CATEGORY_1" | "CATEGORY_2" | "CATEGORY_3";
@@ -64,7 +65,7 @@ export default function AutoClassifyPanel({ inspectionId, onApply }: Props) {
       });
       const data = await res.json();
       if (!res.ok) {
-        toast.error(data.error ?? "Auto-classify failed");
+        toast.error(apiErrorMessage(data) ?? "Auto-classify failed");
         return;
       }
       setSuggestion(data as ClassifySuggestion);

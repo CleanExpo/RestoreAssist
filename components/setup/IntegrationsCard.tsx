@@ -282,7 +282,7 @@ export function IntegrationsCard() {
           {byokOpen && (
             <div id="byok-section" className="mt-3 space-y-2 text-sm">
               <p className="text-muted-foreground">
-                Add your own OpenAI / Anthropic / Gemini key to use premium models. We&apos;ll keep using our default Gemma if you skip this.
+                AI reports need your own AI key: add your Anthropic API key in AI Providers. Basic reports use no AI and need no key.
               </p>
               <Button
                 variant="outline"

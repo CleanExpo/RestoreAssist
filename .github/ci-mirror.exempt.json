@@ -28,6 +28,27 @@
       "step": "Fetch the PR head commit",
       "test_gap": true,
       "reason": "RA-8757: the same token-only fetch as the merge gate's step above. It fetches the PR head with the job's own read-only ${{ github.token }}, which the local copy cannot and must not resolve. Locally the PR head is already in the worktree, so the next step (the additive-only check) still runs. That step's logic is covered by scripts/ci/__tests__/migration-additive-check.test.mjs, which runs its exact bash text against temporary git repositories. This workflow runs on pull_request_target, from the base branch's copy, so a pull request cannot prove its own change to the fetch: a change to this step is first proved on GitHub by the next pull request after it reaches main, which is why the owner should watch one run after each change here."
+    },
+    {
+      "workflow": "pr-checks.yml",
+      "job": "quality",
+      "step": "TypeScript Check",
+      "test_gap": true,
+      "reason": "RA-8943, owner ruling 06/12/2026: GitHub's \"Quality Checks\" runs this step and is required to merge into main, so the local copy no longer repeats it. The release gate still runs the type check once, through the `--test 'npm run type-check'` command the releasing session passes. Local gap: the type check on a clean checkout, and on the branch merged with current main, is now proved only by GitHub."
+    },
+    {
+      "workflow": "pr-checks.yml",
+      "job": "quality",
+      "step": "Lint",
+      "test_gap": true,
+      "reason": "RA-8943, owner ruling 06/12/2026: GitHub's \"Quality Checks\" runs this step and is required to merge into main, so the local copy no longer repeats it. The release gate still runs lint, with the static guard tests it starts with, once through the `--test 'npm run lint'` command the releasing session passes. Local gap: lint on a clean checkout, and on the branch merged with current main, is now proved only by GitHub."
+    },
+    {
+      "workflow": "pr-checks.yml",
+      "job": "quality",
+      "step": "Build",
+      "test_gap": true,
+      "reason": "RA-8943, owner ruling 06/12/2026: GitHub's \"Quality Checks\" runs `npm run build` and is required to merge into main, so the local copy no longer repeats it. No later step of this job reads the build output. Local gap: no local run builds the app, so a build break now shows first on GitHub. The production image build in build-production-image.yml is not exempted, because its later entrypoint check runs the built image."
     }
   ]
 }

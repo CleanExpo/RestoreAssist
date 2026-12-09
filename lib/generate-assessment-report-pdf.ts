@@ -15,7 +15,7 @@ import {
   PDFPage,
   PDFImage,
 } from "pdf-lib";
-import { isSafePublicHttpsUrl } from "@/lib/security/safe-external-url";
+import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import { extractWaterCategory } from "@/lib/reports/extract-report-data";
 
 interface BusinessInfo {
@@ -171,33 +171,12 @@ export async function generateAssessmentReportPDF(
   const psychrometricData = buildPsychrometricData(data);
 
   // Load business logo if available
-  let logoImage: PDFImage | null = null;
-  // SSRF guard: businessLogo is tenant-controlled — only fetch public https
-  // URLs whose host resolves to a public address (defeats DNS rebinding). On
-  // failure, skip the logo (logoImage stays null) rather than throw.
-  if (
-    businessInfo?.businessLogo &&
-    (await isSafePublicHttpsUrl(businessInfo.businessLogo))
-  ) {
-    try {
-      const logoResponse = await fetch(businessInfo.businessLogo);
-      const logoBuffer = await logoResponse.arrayBuffer();
-      const logoUrl = businessInfo.businessLogo.toLowerCase();
-      if (logoUrl.includes(".png")) {
-        logoImage = await pdfDoc.embedPng(logoBuffer);
-      } else if (logoUrl.includes(".jpg") || logoUrl.includes(".jpeg")) {
-        logoImage = await pdfDoc.embedJpg(logoBuffer);
-      } else {
-        try {
-          logoImage = await pdfDoc.embedPng(logoBuffer);
-        } catch {
-          logoImage = await pdfDoc.embedJpg(logoBuffer);
-        }
-      }
-    } catch (error) {
-      console.warn("Failed to load business logo:", error);
-    }
-  }
+  // RA-9025: businessLogo is tenant-controlled. The one logo loader applies
+  // the SSRF guard, a deadline and a size cap; on failure the logo is skipped.
+  const logoImage: PDFImage | null = await loadAndEmbedLogo(
+    pdfDoc,
+    businessInfo?.businessLogo,
+  );
 
   const colors = {
     darkBlue,

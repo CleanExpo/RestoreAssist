@@ -103,3 +103,5 @@ repo's grain differs from the obvious default.
   from the current environment rather than reporting a confident zero.
 - **Read before you assume.** 221 models and ~3,200 files mean the helper you
   are about to write probably exists under a different name.
+- **A ticket on one of the ten job-flow steps** has an extra finish line, the recorded
+  walk: [`.claude/JOB-FLOW-WALK.md`](JOB-FLOW-WALK.md).

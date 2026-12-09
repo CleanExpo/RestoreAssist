@@ -20,6 +20,7 @@ vi.mock("@/lib/capacitor", () => ({ isCapacitorIOS: () => false }));
 import InitialDataEntryForm from "@/components/InitialDataEntryForm";
 import InspectionReportViewer from "@/components/InspectionReportViewer";
 import { FormNavigation } from "@/components/initial-data-entry/FormNavigation";
+import { chooseWaterAndContinue } from "@/components/__tests__/helpers/choose-job-type";
 
 const entryBodies: Record<string, unknown>[] = [];
 const entryKeys: string[] = [];
@@ -75,8 +76,9 @@ describe("initial entry requires an explicit save and generation action", () => 
   it("saves a pre-inspection draft with no technician report", async () => {
     render(<InitialDataEntryForm initialData={{
       clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000",
+      jobType: "WATER",
     }} />);
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 11; i++) {
       await act(async () => fireEvent.click(screen.getByRole("button", { name: "Next" })));
     }
     await act(async () => fireEvent.click(screen.getByRole("button", { name: /Save & Continue/ })));
@@ -89,6 +91,7 @@ describe("initial entry requires an explicit save and generation action", () => 
     const toast = (await import("react-hot-toast")).default;
     const { container } = render(<InitialDataEntryForm initialData={{
       clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000",
+      jobType: "WATER",
     }} />);
     await act(async () => fireEvent.submit(container.querySelector("form")!));
     expect(entryBodies).toHaveLength(1);
@@ -100,6 +103,7 @@ describe("initial entry requires an explicit save and generation action", () => 
     saveFailures = 1;
     const { container } = render(<InitialDataEntryForm initialData={{
       clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000",
+      jobType: "WATER",
     }} />);
     await act(async () => fireEvent.submit(container.querySelector("form")!));
     await act(async () => fireEvent.submit(container.querySelector("form")!));
@@ -127,6 +131,7 @@ describe("initial entry requires an explicit save and generation action", () => 
     const toast = (await import("react-hot-toast")).default;
     const { container } = render(<InitialDataEntryForm initialData={{
       clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000",
+      jobType: "WATER",
     }} />);
     await act(async () => fireEvent.submit(container.querySelector("form")!));
     await act(async () => fireEvent.submit(container.querySelector("form")!));
@@ -155,6 +160,7 @@ describe("initial entry requires an explicit save and generation action", () => 
   it("keeps missing screens and calculator examples out of an explicit save", async () => {
     const { container } = render(<InitialDataEntryForm initialData={{
       clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000",
+      jobType: "WATER",
       technicianFieldReport: "Synthetic intake notes", scopeAreas: [{
         name: "Test room", length: 4, width: 4, height: 2.7, wetPercentage: 100,
       }],
@@ -170,6 +176,7 @@ describe("initial entry requires an explicit save and generation action", () => 
 
   it("starts a blank claim with meth screening unassessed", async () => {
     const { container } = render(<InitialDataEntryForm />);
+    await chooseWaterAndContinue();
     fireEvent.change(screen.getByPlaceholderText("Enter client's full name"), {
       target: { value: "Synthetic Client" },
     });
@@ -194,11 +201,12 @@ describe("initial entry requires an explicit save and generation action", () => 
   it("includes supplied calculator inputs only after the explicit choice", async () => {
     const { container } = render(<InitialDataEntryForm initialData={{
       clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000",
+      jobType: "WATER",
       technicianFieldReport: "Synthetic intake notes", psychrometricWaterClass: 3,
       psychrometricTemperature: 21, psychrometricHumidity: 67,
       scopeAreas: [{ name: "Test room", length: 4, width: 4, height: 2.7, wetPercentage: 50 }],
     }} />);
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 11; i++) {
       await act(async () => fireEvent.click(screen.getByRole("button", { name: "Next" })));
     }
     fireEvent.click(screen.getByRole("checkbox", {
@@ -214,6 +222,7 @@ describe("initial entry requires an explicit save and generation action", () => 
   it("keeps explicitly supplied positive findings", async () => {
     const { container } = render(<InitialDataEntryForm initialData={{
       clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000",
+      jobType: "WATER",
       technicianFieldReport: "Synthetic intake notes", methamphetamineScreen: "POSITIVE",
       biologicalMouldDetected: true, biologicalMouldCategory: "CAT 2",
     }} />);
@@ -236,6 +245,7 @@ describe("initial entry requires an explicit save and generation action", () => 
   it("saves an unknown-hazard draft and opens it without generating a report", async () => {
     const { container, unmount } = render(<InitialDataEntryForm initialData={{
       clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000",
+      jobType: "WATER",
     }} />);
     await act(async () => fireEvent.submit(container.querySelector("form")!));
     expect(entryBodies).toHaveLength(1);
@@ -254,6 +264,7 @@ describe("RA-8281 B1 round 13 review 8: a saved equipment line the form cannot r
   it("is named on the equipment step and on the review, and the form never writes the saved list back", async () => {
     const { container } = render(<InitialDataEntryForm initialReportId="r9" initialData={{
       clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000",
+      jobType: "WATER",
     }} />);
     await waitFor(() => expect(calls).toContain("/api/reports/r9/equipment"));
     let include: HTMLElement | null = null;
@@ -283,7 +294,7 @@ describe("RA-8281 B1 round 13 review 8: a saved equipment line the form cannot r
 
 describe("RA-8281 B1 (CodeRabbit on #2533): the unreadable count never outlives the report it came from", () => {
   it("a later load with no saved equipment clears the notice", async () => {
-    const initialData = { clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000" };
+    const initialData = { clientName: "Synthetic Client", propertyAddress: "1 Test Street", propertyPostcode: "4000", jobType: "WATER" };
     const { rerender } = render(<InitialDataEntryForm initialReportId="r9" initialData={initialData} />);
     await waitFor(() => expect(calls).toContain("/api/reports/r9/equipment"));
     let include: HTMLElement | null = null;

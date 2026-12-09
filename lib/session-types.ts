@@ -93,6 +93,10 @@ export interface ReportWithSessionData {
   aiSynopsis?: string | null;
   aiSynopsisAt?: string | null;
 
+  // RA-8899 PR2: the creation-time claim type, so the list can withhold the
+  // AI summary control from a claim type with no AI writers.
+  hazardType?: string | null;
+
   // Wave 7 / Workstream A — ownership stamps for list badges (no report body).
   aiDraftGeneratedAt?: string | Date | null;
   aiDraftHumanEditedAt?: string | Date | null;

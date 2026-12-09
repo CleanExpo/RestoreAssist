@@ -21,8 +21,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma: Record<string, unknown> = {
     stripeWebhookEvent: {
       create: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -32,7 +32,19 @@ vi.mock("@/lib/prisma", () => ({
       update: vi.fn().mockResolvedValue({}),
       findFirst: vi.fn().mockResolvedValue({ id: "user_1" }),
     },
-  },
+  };
+  // RA-8708: the downgrade and the owed notice commit together.
+  prisma.$transaction = vi.fn(async (work: (tx: unknown) => unknown) =>
+    work(prisma),
+  );
+  return { prisma };
+});
+// RA-8708: who is told, and what, is tested in end-base-plan.test.ts.
+vi.mock("@/lib/billing/subscription-notice", () => ({
+  tellHolderPaymentFailed: vi.fn(async () => {}),
+  tellHolderSubscriptionEnded: vi.fn(async () => {}),
+  queueEndedNotice: vi.fn(async () => {}),
+  reportEndedNoticeWithheld: vi.fn(),
 }));
 vi.mock("@/lib/stripe", async () => {
   const { eventsAsDelivered } = await import(
@@ -44,6 +56,17 @@ vi.mock("@/lib/stripe", async () => {
       webhooks: { constructEvent },
       invoices: { retrieve: vi.fn() },
       invoicePayments: { list: vi.fn() },
+      // RA-8709 / RA-8713: a subscription refund reads the subscription and,
+      // when it ends the plan, ends it in Stripe (end-base-plan.test.ts).
+      subscriptions: {
+        retrieve: vi.fn(async (id: string) => ({
+          id,
+          status: "active",
+          metadata: {},
+          items: { data: [] },
+        })),
+        cancel: vi.fn(async (id: string) => ({ id, status: "canceled" })),
+      },
       events: eventsAsDelivered(constructEvent),
     },
   };
@@ -174,9 +197,10 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
     expect(res.status).toBe(200);
     expect(invoicesRetrieve).toHaveBeenCalledWith("in_123");
     // downgradeUserToCanceled → prisma.user.update on the resolved user.
+    // RA-8707: the write is conditional on the subscription the user holds.
     expect(userUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "user_1" },
+        where: { id: "user_1", AND: [{ subscriptionId: "sub_1" }] },
         data: expect.objectContaining({ subscriptionStatus: "CANCELED" }),
       }),
     );
@@ -232,7 +256,7 @@ describe("charge.refunded — scoped revocation (RA-6965/RA-6939)", () => {
     expect(res.status).toBe(200);
     expect(userUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "user_1" },
+        where: { id: "user_1", AND: [{ subscriptionId: "sub_current" }] },
         data: expect.objectContaining({ subscriptionStatus: "CANCELED" }),
       }),
     );

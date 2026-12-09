@@ -1,18 +1,19 @@
 /**
- * RA-6801 — platform-managed trial credential.
+ * RA-6801 / RA-8908 — funded trials and the platform's own AI keys.
  *
- * A TRIAL account with remaining report credits may generate reports on the
- * platform Anthropic key until they upgrade or add BYOK. Paid / expired /
- * zero-credit accounts must not reach that key (D-006 / D-022).
+ * A TRIAL account with remaining report credits makes AI reports on its own AI
+ * key only (founder ruling of 05/12: own key only). `resolveWorkspaceAiKey`
+ * returns the business's own key or throws, and nothing in this module hands a
+ * platform key to a customer request. Basic reports use no AI and need no key.
  *
- * This module is the single owner of that predicate. Gates (onboarding,
- * check-credits, setup byok_keys) and `resolveWorkspaceAiKey` must call
- * here — do not re-derive "is this a funded trial?" at the call site.
+ * This module is the single owner of "is this a funded trial?" — gates
+ * (onboarding, check-credits, setup byok_keys) call here and do not re-derive
+ * it — and of the platform keys that RestoreAssist's own work uses.
  */
 
 import { getEffectiveSubscription, getOrganizationOwner } from "@/lib/organization-credits";
 import { hasActiveOperatingProviderConnection } from "@/lib/workspace/provider-connections";
-import type { AiProvider, ProviderConnectionStatus } from "@/lib/workspace/provider-connections";
+import type { ProviderConnectionStatus } from "@/lib/workspace/provider-connections";
 import { listConfiguredAiConnections } from "@/lib/services/integrations/ai-connections";
 
 export interface FundedTrialAccountInput {
@@ -22,24 +23,15 @@ export interface FundedTrialAccountInput {
   now?: Date;
 }
 
-export interface PlatformTrialEligibilityInput extends FundedTrialAccountInput {
-  platformKeyPresent: boolean;
-}
-
-export interface PlatformTrialCoverage {
-  /** Account eligibility only; independent of provider configuration. */
+export interface FundedTrialCoverage {
   fundedTrial: boolean;
-  platformKeyPresent: boolean;
-  /** A configured Anthropic connection is authoritative over platform fallback. */
-  platformProviderStatus?: ProviderConnectionStatus;
-  /** Funded trial, platform key present, and no configured Anthropic override. */
-  canUsePlatformTrial: boolean;
+  /** Status of the business's own Anthropic connection, when one is configured. */
+  anthropicStatus?: ProviderConnectionStatus;
 }
 
 /**
- * Account shape only — no credential. A funded trial is the D-022 audience:
- * platform should power Basic reports. Missing env must not be rewritten as
- * "this owner must paste a key" (RA-7569).
+ * Account shape only — no credential. A funded trial is not blocked from
+ * finishing setup for want of a key: it can add one later.
  */
 export function isFundedTrialAccount(input: FundedTrialAccountInput): boolean {
   if (input.subscriptionStatus !== "TRIAL") return false;
@@ -57,28 +49,48 @@ export function isFundedTrialAccount(input: FundedTrialAccountInput): boolean {
 }
 
 /**
- * Pure eligibility check — no I/O. Used by the async wrappers and by unit
- * tests that must prove both the pass and the fail-closed cases.
+ * Whether this user (or their org owner) is on a funded trial, and how its own
+ * Anthropic connection stands. Presence metadata only: no decryption,
+ * provisioning or provider probe.
  */
-export function isPlatformTrialEligible(
-  input: PlatformTrialEligibilityInput,
-): boolean {
-  if (!input.platformKeyPresent) return false;
-  return isFundedTrialAccount(input);
+export async function describeFundedTrial(
+  userId: string,
+): Promise<FundedTrialCoverage> {
+  const ownerId = (await getOrganizationOwner(userId)) || userId;
+  const sub = await getEffectiveSubscription(ownerId);
+  if (
+    !sub ||
+    !isFundedTrialAccount({
+      subscriptionStatus: sub.subscriptionStatus,
+      creditsRemaining: sub.creditsRemaining,
+      trialEndsAt: sub.trialEndsAt,
+    })
+  ) {
+    return { fundedTrial: false };
+  }
+
+  const canonical = await listConfiguredAiConnections(ownerId);
+  const anthropic = canonical.connections.find(
+    (connection) => connection.provider === "ANTHROPIC",
+  );
+  return {
+    fundedTrial: true,
+    ...(anthropic ? { anthropicStatus: anthropic.status } : {}),
+  };
 }
 
 /**
- * Fail-closed: missing, blank, or non-Anthropic env values are not a
- * platform trial key. Prefix matches `providerForKey` in lib/ai-provider.ts
- * (sk-ant-…) so a mis-set OPENAI/OpenRouter secret cannot green the gate.
+ * Gate used by check-credits / Make a Report: only the business's own operating
+ * connection counts, trials included.
  */
-export function isPlatformTrialApiKeyConfigured(
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  return readPlatformTrialApiKey(env) !== null;
+export async function hasReportGenerationCredential(
+  userId: string,
+): Promise<boolean> {
+  const ownerId = (await getOrganizationOwner(userId)) || userId;
+  return hasActiveOperatingProviderConnection(ownerId);
 }
 
-export function readPlatformTrialApiKey(
+function readPlatformAnthropicKey(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   const key = env.ANTHROPIC_API_KEY?.trim();
@@ -87,83 +99,16 @@ export function readPlatformTrialApiKey(
   return key;
 }
 
-/**
- * Split funded-trial eligibility from usable platform fallback. A configured
- * Anthropic connection remains authoritative, without changing trial funding.
- * Wizard / onboarding copy must use this — `canUsePlatformTrialCredential`
- * is fail-closed on a missing env key and must not decide the BYOK hard gate.
- */
-export async function describePlatformTrialCoverage(
-  userId: string,
-): Promise<PlatformTrialCoverage> {
-  const platformKeyPresent = isPlatformTrialApiKeyConfigured();
-  const ownerId = (await getOrganizationOwner(userId)) || userId;
-  const sub = await getEffectiveSubscription(ownerId);
-  if (!sub) {
-    return {
-      fundedTrial: false,
-      platformKeyPresent,
-      canUsePlatformTrial: false,
-    };
-  }
-
-  const fundedTrial = isFundedTrialAccount({
-    subscriptionStatus: sub.subscriptionStatus,
-    creditsRemaining: sub.creditsRemaining,
-    trialEndsAt: sub.trialEndsAt,
-  });
-
-  // Presence metadata only: no decryption, provisioning or provider probe.
-  // The resolver never substitutes platform credentials for a configured
-  // Anthropic key, including one that is disabled, failed or unreadable.
-  const canonical = fundedTrial
-    ? await listConfiguredAiConnections(ownerId)
-    : null;
-  const platformProvider = canonical?.connections.find(
-    (connection) => connection.provider === "ANTHROPIC",
-  );
-
-  return {
-    fundedTrial,
-    platformKeyPresent,
-    ...(platformProvider ? { platformProviderStatus: platformProvider.status } : {}),
-    canUsePlatformTrial: fundedTrial && platformKeyPresent && !platformProvider,
-  };
+/** True when `apiKey` is the platform's own Anthropic key. */
+export function isPlatformTrialKey(apiKey: string): boolean {
+  return apiKey === readPlatformAnthropicKey();
 }
 
 /**
- * True when this user (or their org owner) is on an in-date TRIAL with at
- * least one report credit, the platform key is present, and no configured
- * Anthropic connection overrides platform fallback.
+ * The platform's OpenAI key for standards embeddings in RestoreAssist's own
+ * work: platform support tools and scheduled ingestion. Never for a customer
+ * request.
  */
-export async function canUsePlatformTrialCredential(
-  userId: string,
-): Promise<boolean> {
-  return (await describePlatformTrialCoverage(userId)).canUsePlatformTrial;
-}
-
-/**
- * Gate used by check-credits / Make a Report: BYOK wins; otherwise a funded
- * trial may proceed on the platform key.
- */
-export async function hasReportGenerationCredential(
-  userId: string,
-): Promise<boolean> {
-  const ownerId = (await getOrganizationOwner(userId)) || userId;
-  if (await hasActiveOperatingProviderConnection(ownerId)) return true;
-  return canUsePlatformTrialCredential(ownerId);
-}
-
-/**
- * Resolve the platform Anthropic key for a funded trial. Returns null when
- * the caller asked for a different provider, or the account is not eligible —
- * callers must then throw `NoWorkspaceKeyError` rather than read env themselves.
- */
-export async function tryPlatformTrialApiKey(
-  userId: string,
-  provider: AiProvider,
-): Promise<string | null> {
-  if (provider !== "ANTHROPIC") return null;
-  if (!(await canUsePlatformTrialCredential(userId))) return null;
-  return readPlatformTrialApiKey();
+export function platformStaffEmbeddingKey(): string | null {
+  return process.env.OPENAI_API_KEY?.trim() || null;
 }

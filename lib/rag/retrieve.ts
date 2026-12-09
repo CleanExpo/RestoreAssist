@@ -21,8 +21,8 @@
  * `standard`/`edition`/`section`/`heading`, so a consumer can both cite
  * correctly (edition + section) and emit the right AU/NZ jurisdiction.
  *
- * The legacy `retrieveChunks()` is unchanged in signature and behaviour (it
- * returns all tiers) and is kept for existing consumers; new consumers should
+ * The legacy `retrieveChunks()` still returns all tiers (it now takes the
+ * paying key first, RA-8908) and is kept for existing consumers; new consumers should
  * pick `retrieveForCitation` or `retrieveForReasoning` explicitly.
  */
 import { prisma } from "@/lib/prisma";
@@ -46,6 +46,11 @@ export interface ChunkResult {
 }
 
 export interface RetrieveOptions {
+  /**
+   * RA-8908: the OpenAI key that pays for embedding the query. Required, so a
+   * caller has to say whose it is; null means no lookup and no results.
+   */
+  apiKey: string | null;
   /** Number of results to return (default 5). */
   k?: number;
   /** Optional — restrict to a single standard, e.g. "S500". */
@@ -71,10 +76,11 @@ export interface RetrieveOptions {
  */
 async function queryChunks(
   query: string,
-  opts: RetrieveOptions & { provenance?: ChunkProvenance } = {},
+  opts: RetrieveOptions & { provenance?: ChunkProvenance },
 ): Promise<ChunkResult[]> {
-  const { k = 5, standard, jurisdiction, provenance } = opts;
-  const embedding = await embedText(query);
+  const { apiKey, k = 5, standard, jurisdiction, provenance } = opts;
+  if (!apiKey) return [];
+  const embedding = await embedText(query, apiKey);
   const vectorLiteral = `[${embedding.join(",")}]`;
 
   const values: unknown[] = [vectorLiteral];
@@ -128,7 +134,7 @@ async function queryChunks(
  */
 export async function retrieveForCitation(
   query: string,
-  opts: RetrieveOptions = {},
+  opts: RetrieveOptions,
 ): Promise<ChunkResult[]> {
   return queryChunks(query, { ...opts, provenance: "AUTHORITATIVE_STANDARD" });
 }
@@ -142,7 +148,7 @@ export async function retrieveForCitation(
  */
 export async function retrieveForReasoning(
   query: string,
-  opts: RetrieveOptions = {},
+  opts: RetrieveOptions,
 ): Promise<ChunkResult[]> {
   const { excludeKnowledge, ...rest } = opts;
   return queryChunks(
@@ -158,15 +164,17 @@ export async function retrieveForReasoning(
  * all provenance tiers). Kept for existing consumers; new consumers should
  * use `retrieveForCitation` or `retrieveForReasoning`.
  * @param query     Natural language question or keyword phrase
+ * @param apiKey    OpenAI key that pays for the lookup; null returns nothing
  * @param k         Number of results to return (default 5)
  * @param standard  Optional — filter to a specific standard e.g. "S500"
  */
 export async function retrieveChunks(
   query: string,
+  apiKey: string | null,
   k = 5,
   standard?: string,
 ): Promise<ChunkResult[]> {
-  return queryChunks(query, { k, standard });
+  return queryChunks(query, { apiKey, k, standard });
 }
 
 /**

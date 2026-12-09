@@ -6,8 +6,11 @@
 # Type check (fastest verification — run after every change)
 npm run type-check
 
-# Lint
+# Lint (runs the static guard tests first)
 npm run lint
+
+# Static guard tests only
+npm run check:static-guards
 
 # E2E tests (all)
 npx --no-install playwright test
@@ -24,9 +27,25 @@ npm run test:unit
 # Interview-engine slice only
 npx --no-install vitest run --config config/vitest.config.js lib/interview/__tests__/
 
-# Build check (full production build)
+# Build check (full production build; not needed before a push, see below)
 npm run build
 ```
+
+Before a push, do not run the app build locally just to prove it builds. GitHub's
+"Quality Checks" runs it and is required to merge into `main`, and the release
+gate's local copy of CI skips its type check, lint and build steps
+(`.github/ci-mirror.exempt.json`, RA-8943). Pass `npm run type-check` and
+`npm run lint` to the release gate as `--test` commands so each still runs once
+on this machine. The local copy of CI still builds the production image when a
+change touches that workflow's listed paths.
+
+Static guard tests (`*.guard.test.ts(x)` and the tests under
+`app/api/__tests__/`) read source files from disk, so choosing tests by imports
+misses them. `npm run lint` runs them first, which puts them in front of every
+review: the release gate runs `lint` before it calls a reviewer (RA-8910). Name
+a new test of this kind `*.guard.test.ts` so it is picked up. This run allows each
+test 120 s, because these tests read many files and a loaded machine can push one
+that takes 3 s past the 20 s default.
 
 `npm run test:unit` is `vitest run --config config/vitest.config.js`. Files run
 one at a time (`maxWorkers: 1`) so DB-touching fixtures cannot race. Expect
@@ -48,6 +67,8 @@ fails rather than hanging the file.
 4. If you changed UI components: check responsive at mobile (375px) and desktop (1280px)
 5. If you changed integration logic: verify fire-and-forget pattern (no `await` in request handler)
 6. Provide a verification checklist per `.claude/rules/verification-gate.md`
+7. If the ticket changes one of the ten job-flow steps, it also needs the recorded walk:
+   [`.claude/JOB-FLOW-WALK.md`](JOB-FLOW-WALK.md).
 
 ## Test Data Setup
 

@@ -7,9 +7,21 @@
  * write on cancellation.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { prisma } from "@/lib/prisma";
 import { handleSubscriptionUpdated, handleSubscriptionDeleted } from "../route";
+import { stripe } from "@/lib/stripe";
+
+vi.mock("@/lib/stripe", () => ({
+  stripe: { subscriptions: { retrieve: vi.fn() } },
+}));
+
+/** RA-8431: the updated handler reads the status Stripe holds. */
+function stripeHolds(event: { data: { object: unknown } }) {
+  vi.mocked(stripe.subscriptions.retrieve).mockResolvedValue(
+    event.data.object as never,
+  );
+}
 
 describe.skipIf(!process.env.DATABASE_URL)("subscription.updated handler", () => {
   it("flips to PAST_DUE on status=past_due", async () => {
@@ -26,6 +38,7 @@ describe.skipIf(!process.env.DATABASE_URL)("subscription.updated handler", () =>
       type: "customer.subscription.updated",
       data: { object: { id: user.subscriptionId, status: "past_due" } },
     };
+    stripeHolds(event);
     await handleSubscriptionUpdated(event as never);
     const u = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
     expect(u.subscriptionStatus).toBe("PAST_DUE");
@@ -45,6 +58,7 @@ describe.skipIf(!process.env.DATABASE_URL)("subscription.updated handler", () =>
       type: "customer.subscription.updated",
       data: { object: { id: user.subscriptionId, status: "active" } },
     };
+    stripeHolds(event);
     await handleSubscriptionUpdated(event as never);
     const u = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
     expect(u.subscriptionStatus).toBe("ACTIVE");

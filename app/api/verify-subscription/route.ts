@@ -7,6 +7,8 @@ import { withIdempotency } from "@/lib/idempotency";
 import { fulfillLifetimeFromSession } from "@/lib/billing/fulfill-one-time";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isLiveBaseSubscription, ownerAllows } from "@/lib/billing/live-base-subscription";
+import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
+import { maySubscriptionTakeAccount } from "@/lib/billing/subscription-takes-account";
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -159,7 +161,7 @@ export async function POST(request: NextRequest) {
         // resurrect a cancelled/incomplete subscription or re-gift usage.
         // "trialing" is live too: a Founding Trial customer who subscribes early
         // starts trialing until day 60 (create-checkout-session trial_end), and
-        // the webhook already maps trialing -> ACTIVE (stripeStatusToOurs).
+        // the webhook maps a trialing base plan to ACTIVE (lib/billing/stripe-status.ts).
         if (!isLiveBaseSubscription(stripeSubscription)) {
           return apiError(request, {
             code: "VALIDATION",
@@ -206,62 +208,46 @@ export async function POST(request: NextRequest) {
           where: { id: session.user.id },
           select: {
             subscriptionId: true,
+            subscriptionStatus: true,
           },
         });
 
         const incomingSubscriptionId = subscriptionId as string;
         const storedSubscriptionId = userBefore?.subscriptionId ?? null;
 
-        // RA-6972: never regress subscriptionId to an older subscription. When
-        // the user already has a DIFFERENT stored subscription, only advance
-        // when the session's subscription is at least as recent as the stored
-        // one. Replaying an old paid session for a since-changed subscription
-        // must not overwrite the current subscriptionId nor re-open the monthly
-        // usage window. The "current live sub" is the most recently created of
-        // the two active subscriptions.
-        if (
-          storedSubscriptionId &&
-          storedSubscriptionId !== incomingSubscriptionId
-        ) {
-          let storedIsCurrent = false;
-          try {
-            const storedSubscription = await stripe.subscriptions.retrieve(
-              storedSubscriptionId,
-            );
-            storedIsCurrent =
-              isLiveBaseSubscription(storedSubscription) &&
-              (storedSubscription.created ?? 0) >
-                (stripeSubscription.created ?? 0);
-          } catch (storedLookupError: unknown) {
-            // Only a genuinely missing resource means the stored subscription
-            // is deleted -- safe to allow the advance. A transient failure
-            // (5xx/network/rate-limit) must fail closed so an old-but-still
-            // -active subscription cannot be resurrected by a replay during
-            // a Stripe outage.
-            const isMissing =
-              typeof storedLookupError === "object" &&
-              storedLookupError !== null &&
-              "code" in storedLookupError &&
-              (storedLookupError as { code?: string }).code ===
-                "resource_missing";
-            if (!isMissing) {
-              return apiError(request, {
-                code: "INTERNAL",
-                message: "Failed to verify subscription",
-                status: 500,
-                err: storedLookupError,
-                stage: "verify-subscription:stored-lookup",
-              });
-            }
-            storedIsCurrent = false;
-          }
-          if (storedIsCurrent) {
-            return apiError(request, {
-              code: "CONFLICT",
-              message: "Subscription is no longer current",
-              status: 409,
-            });
-          }
+        // RA-6972 / RA-8431: never regress subscriptionId to an older
+        // subscription. Replaying an old paid session for a since-changed
+        // subscription must not overwrite the current subscriptionId nor
+        // re-open the monthly usage window. The one owner decides (the session's
+        // subscription is running: the live-base gate above). A failed read of
+        // the stored subscription fails closed, so an old-but-still-active
+        // subscription cannot be resurrected during a Stripe outage.
+        let decision: Awaited<ReturnType<typeof maySubscriptionTakeAccount>>;
+        try {
+          decision = await maySubscriptionTakeAccount(
+            {
+              subscriptionId: storedSubscriptionId,
+              subscriptionStatus: userBefore?.subscriptionStatus ?? null,
+            },
+            stripeSubscription,
+            true,
+            (id) => stripe.subscriptions.retrieve(id),
+          );
+        } catch (storedLookupError: unknown) {
+          return apiError(request, {
+            code: "INTERNAL",
+            message: "Failed to verify subscription",
+            status: 500,
+            err: storedLookupError,
+            stage: "verify-subscription:stored-lookup",
+          });
+        }
+        if (!decision.take) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message: "Subscription is no longer current",
+            status: 409,
+          });
         }
 
         const isNewSubscription =
@@ -278,7 +264,8 @@ export async function POST(request: NextRequest) {
         // checkout.session.completed webhook (atomic, guarded on
         // signupBonusApplied) — this browser path no longer grants it.
         const updateData: any = {
-          subscriptionStatus: "ACTIVE",
+          // RA-8431: the owner's reading; the live-base gate above makes it ACTIVE.
+          subscriptionStatus: subscriptionStatusFromStripe(stripeSubscription),
           subscriptionPlan: subscriptionPlan,
           stripeCustomerId: checkoutSession.customer as string,
           subscriptionId: subscriptionId as string,

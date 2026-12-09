@@ -17,6 +17,9 @@ import {
 } from "../claim-sketch-floors";
 import type { SketchFloor } from "@/lib/generate-sketch-pdf";
 
+/** RA-8929: the job the report is for; every fixture render is under it. */
+const OWNER = { inspectionId: "i1" };
+
 /** Minimal stand-in PNG bytes — content is irrelevant to the mapper. */
 function pngBytes(marker: number): Uint8Array {
   return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, marker]);
@@ -111,7 +114,7 @@ describe("claimSketchesToFloors", () => {
       [canonicalRender(0)]: pngBytes(0),
     });
 
-    const floors = await claimSketchesToFloors(sketches, fetchImpl as never);
+    const floors = await claimSketchesToFloors(sketches, OWNER, fetchImpl as never);
 
     expect(floors.map((f) => f.label)).toEqual(["Ground Floor", "Level 1"]);
     expect(floors[0].pngDataUrl.startsWith("data:image/png;base64,")).toBe(true);
@@ -137,7 +140,7 @@ describe("claimSketchesToFloors", () => {
       [canonicalRender(1)]: pngBytes(1),
     });
 
-    const floors = await claimSketchesToFloors(sketches, fetchImpl as never);
+    const floors = await claimSketchesToFloors(sketches, OWNER, fetchImpl as never);
 
     expect(floors).toHaveLength(1);
     expect(floors[0].label).toBe("Level 1");
@@ -164,13 +167,13 @@ describe("claimSketchesToFloors", () => {
       [canonicalRender(1, "b".repeat(64))]: "fail",
     });
 
-    const floors = await claimSketchesToFloors(sketches, fetchImpl as never);
+    const floors = await claimSketchesToFloors(sketches, OWNER, fetchImpl as never);
 
     expect(floors.map((f) => f.label)).toEqual(["Ground Floor"]);
   });
 
   it("returns [] for empty input", async () => {
-    const floors = await claimSketchesToFloors([], fakeFetch({}) as never);
+    const floors = await claimSketchesToFloors([], OWNER, fakeFetch({}) as never);
     expect(floors).toEqual([]);
   });
 
@@ -193,7 +196,7 @@ describe("claimSketchesToFloors", () => {
       [canonicalRender(0)]: pngBytes(0),
     });
 
-    const floors = await claimSketchesToFloors(sketches, fetchImpl as never);
+    const floors = await claimSketchesToFloors(sketches, OWNER, fetchImpl as never);
 
     expect(floors[0].moisturePins).toHaveLength(1);
     expect(floors[0].moisturePinsNotShown).toBe(1);
@@ -218,7 +221,7 @@ describe("claimSketchesToFloors", () => {
       [canonicalRender(0)]: pngBytes(0),
     });
 
-    const floors = await claimSketchesToFloors(sketches, fetchImpl as never);
+    const floors = await claimSketchesToFloors(sketches, OWNER, fetchImpl as never);
 
     expect(floors[0].moisturePins).toEqual([]);
   });
@@ -245,7 +248,7 @@ describe("claimSketchesToFloors", () => {
       [canonicalRender(0)]: pngBytes(0),
     });
 
-    const floors = await claimSketchesToFloors(sketches, fetchImpl as never);
+    const floors = await claimSketchesToFloors(sketches, OWNER, fetchImpl as never);
 
     expect(floors[0].evidencePins).toEqual([
       {
@@ -286,7 +289,7 @@ describe("claimSketchesToFloors", () => {
       [canonicalRender(0)]: pngBytes(0),
     });
 
-    const floors = await claimSketchesToFloors(sketches, fetchImpl as never);
+    const floors = await claimSketchesToFloors(sketches, OWNER, fetchImpl as never);
 
     expect(floors[0].damageMarkers).toEqual([
       expect.objectContaining({
@@ -323,6 +326,7 @@ describe("claimSketchesToFloors", () => {
             ],
           },
         ],
+        OWNER,
         fetchImpl as never,
       ),
     ).resolves.toEqual([]);
@@ -339,6 +343,7 @@ describe("claimSketchesToFloors", () => {
           ],
         },
       ],
+      OWNER,
       fetchImpl as never,
     );
     expect(floors).toHaveLength(1);
@@ -365,6 +370,7 @@ describe("claimSketchesToFloors", () => {
           },
         },
       ],
+      OWNER,
       fakeFetch({ [renderedPngUrl]: pngBytes(0) }) as never,
     );
     expect(floors).toEqual([]);
@@ -400,6 +406,7 @@ describe("claimSketchesToFloors", () => {
           },
         },
       ],
+      OWNER,
       fakeFetch({ [renderedPngUrl]: pngBytes(0) }) as never,
     );
     expect(floors).toHaveLength(1);

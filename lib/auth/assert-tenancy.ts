@@ -22,7 +22,11 @@
  */
 
 import { prisma } from "@/lib/prisma";
-import { getMembershipStart } from "@/lib/organization-credits";
+import {
+  getMembershipStart,
+  getResourceTenantOwner,
+  resourceBillsToCaller,
+} from "@/lib/organization-credits";
 import type { Prisma } from "@prisma/client";
 
 export type TenancyResult<T> =
@@ -612,18 +616,39 @@ async function resolveReach(
   intent: ScopeIntent,
   options?: { singleTenant?: boolean },
 ): Promise<TenancyResult<object>> {
+  return (await resolveReachWithKind(session, intent, options)).result;
+}
+
+/**
+ * `resolveReach` plus whether the scope was the platform one. A platform
+ * operator's filter is `{}`, and a caller must never learn that by testing a
+ * filter for emptiness (RA-8011): this is the one place that knows the kind.
+ */
+async function resolveReachWithKind(
+  session: SessionLike | null,
+  intent: ScopeIntent,
+  options?: { singleTenant?: boolean },
+): Promise<{ result: TenancyResult<object>; platform: boolean }> {
   if (!session?.user?.id) {
-    return { ok: false, status: 401, reason: "Unauthorized" };
+    return {
+      result: { ok: false, status: 401, reason: "Unauthorized" },
+      platform: false,
+    };
   }
   const scope = await resolveTenantScope(session, intent, options);
-  if (scope.kind === "platform") return { ok: true, data: {} };
+  if (scope.kind === "platform") {
+    return { result: { ok: true, data: {} }, platform: true };
+  }
   // Returned pre-wrapped in `AND`. A caller who later writes
   // `where.OR = [...]` for a search box then cannot erase the tenancy filter,
   // because it does not live on `OR`. The merge rule stops being something a
   // reviewer has to remember.
   return {
-    ok: true,
-    data: { AND: [{ OR: ownershipClauses(session.user.id, scope) }] },
+    result: {
+      ok: true,
+      data: { AND: [{ OR: ownershipClauses(session.user.id, scope) }] },
+    },
+    platform: false,
   };
 }
 
@@ -668,6 +693,68 @@ export async function resolveClientReach(
   >;
 }
 
+/**
+ * RA-8011: a lead reach. `platform` is true only for an allowlisted support
+ * operator, whose filter spans every tenant; read it through `isPlatformReach`.
+ */
+export type LeadReach =
+  | {
+      ok: true;
+      data: Prisma.LeadWhereInput & { client: Prisma.ClientWhereInput };
+      platform: boolean;
+    }
+  | { ok: false; status: 401 | 403 | 404; reason: string };
+
+/** RA-8011 A3: whether a lead reach is the cross-tenant operator one. */
+export function isPlatformReach(reach: LeadReach): boolean {
+  return reach.ok && reach.platform;
+}
+
+/**
+ * RA-8011: the leads a caller may read. A lead has no owner column; it is
+ * reached through its client, so this is the client reach passed through
+ * unchanged under `client`. Same scope as clients: the organisation widening
+ * stops at MANAGER, and a technician reads only their own clients' leads.
+ *
+ * `singleTenant` (RA-8011 Slice C, D3): for the board and the orphan report,
+ * which list rather than open one lead. A platform operator is then the ADMIN
+ * of their own organisation, as for dashboard totals, so `platform` is false
+ * and no operator line is owed. Cross-tenant support stays on reads by id.
+ */
+export async function resolveLeadReach(
+  session: SessionLike | null,
+  options?: { singleTenant?: boolean },
+): Promise<LeadReach> {
+  const { result, platform } = await resolveReachWithKind(
+    session,
+    "read-financial",
+    options,
+  );
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    data: { client: result.data as Prisma.ClientWhereInput },
+    platform,
+  };
+}
+
+/**
+ * RA-8011: the leads a caller may change. Narrower than reading: the
+ * organisation widening needs ADMIN, so a MANAGER moves only leads on their own
+ * clients, never a colleague's. Use this, not resolveLeadReach, for every write.
+ */
+export async function resolveLeadWriteReach(
+  session: SessionLike | null,
+): Promise<LeadReach> {
+  const { result, platform } = await resolveReachWithKind(session, "write");
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    data: { client: result.data as Prisma.ClientWhereInput },
+    platform,
+  };
+}
+
 export async function resolveInvoiceReach(
   session: SessionLike | null,
 ): Promise<TenancyResult<Prisma.InvoiceWhereInput>> {
@@ -694,6 +781,26 @@ export async function resolveReportFinancialReach(
 }
 
 /**
+ * RA-8809 — the records the caller still holds as their own: theirs, less any
+ * made while they belonged to a business they have since left, plus their
+ * active workspaces. The organisation reach is deliberately not part of it.
+ */
+export async function resolveOwnReach(
+  session: SessionLike | null,
+): Promise<TenancyResult<object>> {
+  const userId = session?.user?.id;
+  if (!userId) return { ok: false, status: 401, reason: "Unauthorized" };
+  const scope = await resolveTenantScope(session, "read-financial");
+  const leftWindow = scope.kind === "platform" ? undefined : scope.leftWindow;
+  return {
+    ok: true,
+    data: {
+      AND: [{ OR: ownershipClauses(userId, { kind: "self", leftWindow }) }],
+    },
+  };
+}
+
+/**
  * An inspection's money (cost estimates and their rates): the organisation
  * widening stops at MANAGER, as for invoices. The job's owner keeps the reach
  * through the `{ userId }` clause, but reach is not enough on its own: a
@@ -707,6 +814,189 @@ export async function resolveInspectionFinancialReach(
   return resolveReach(session, "read-financial") as Promise<
     TenancyResult<Prisma.InspectionWhereInput>
   >;
+}
+
+/** The job a caller may raise, or see, the job invoice for. */
+export interface InvoiceableJob {
+  /** The account the job, its report, client and estimate belong to. */
+  jobOwnerId: string;
+  createdAt: Date;
+  /** The account a new invoice is owned and numbered under. */
+  billingUserId: string;
+  /**
+   * Null on the caller's own job. On a colleague's job, the account rows the
+   * decision was made from, for `invoiceableJobStillHeld` to compare inside
+   * the write transaction.
+   */
+  colleague: { userIds: [string, string]; standing: string } | null;
+}
+
+async function readStanding(
+  db: Pick<Prisma.TransactionClient, "user">,
+  userIds: [string, string],
+): Promise<string> {
+  const rows = await db.user.findMany({
+    where: { id: { in: userIds } },
+    select: {
+      id: true,
+      role: true,
+      organizationId: true,
+      organizationLeftAt: true,
+      organizationLeftId: true,
+    },
+    orderBy: { id: "asc" },
+  });
+  return JSON.stringify(rows);
+}
+
+/**
+ * RA-8066 / RA-8809 — the one rule for acting on a job's money. The caller's
+ * own record, unless it belongs to a business they have left; or a colleague's
+ * record that is both within their financial reach and belongs to their
+ * business (`resourceBillsToCaller`). Anything else is `missing`. This answers
+ * reach only: pair it with `assertMoneyViewer`, which keeps technicians away
+ * from prices, their own records included.
+ */
+async function resolveMoneyRecord(
+  session: SessionLike,
+  callerId: string,
+  missing: { ok: false; status: 404; reason: string },
+  // The record with this id, further narrowed by `where`.
+  find: (where: object) => Promise<{ userId: string; createdAt: Date } | null>,
+): Promise<
+  TenancyResult<{
+    ownerId: string;
+    createdAt: Date;
+    billingUserId: string;
+    colleague: InvoiceableJob["colleague"];
+  }>
+> {
+  const own = await find({ userId: callerId });
+  if (own) {
+    // Still theirs to price? Work made while they belonged to a business they
+    // have since left stays with that business.
+    const reach = await resolveOwnReach(session);
+    if (!reach.ok) return reach;
+    if (!(await find({ AND: [{ userId: callerId }, reach.data] }))) {
+      return missing;
+    }
+    return {
+      ok: true,
+      data: {
+        ownerId: callerId,
+        createdAt: own.createdAt,
+        billingUserId: callerId,
+        colleague: null,
+      },
+    };
+  }
+
+  // Whose record it is, and so which account rows the decision rests on.
+  // Nothing about it leaves this function unless the rules below pass.
+  const target = await find({});
+  if (!target) return missing;
+  const userIds: [string, string] = [callerId, target.userId];
+  // Read BEFORE deciding, so a change that lands while the rules run differs
+  // from this copy when the write transaction compares it.
+  const standing = await readStanding(prisma, userIds);
+
+  const reach = await resolveReach(session, "read-financial");
+  if (!reach.ok) return reach;
+  const record = await find(reach.data);
+  if (!record || record.userId !== target.userId) return missing;
+  if (!(await resourceBillsToCaller(callerId, record))) return missing;
+  const billingUserId = await getResourceTenantOwner(
+    record.userId,
+    record.createdAt,
+  );
+  if (!billingUserId) return missing;
+  return {
+    ok: true,
+    data: {
+      ownerId: record.userId,
+      createdAt: record.createdAt,
+      billingUserId,
+      colleague: { userIds, standing },
+    },
+  };
+}
+
+/**
+ * RA-8066 — whose job invoice the caller may raise or see: their own job,
+ * billed under their own account, or a colleague's, billed under that
+ * business's owner.
+ */
+export async function resolveInvoiceableJob(
+  session: SessionLike | null,
+  inspectionId: string,
+): Promise<TenancyResult<InvoiceableJob>> {
+  const callerId = session?.user?.id;
+  if (!callerId) return { ok: false, status: 401, reason: "Unauthorized" };
+  const record = await resolveMoneyRecord(
+    session,
+    callerId,
+    { ok: false, status: 404, reason: "Inspection not found" },
+    (where) =>
+      prisma.inspection.findFirst({
+        where: { AND: [{ id: inspectionId }, where] },
+        select: { userId: true, createdAt: true },
+      }),
+  );
+  if (!record.ok) return record;
+  const { ownerId, ...job } = record.data;
+  return { ok: true, data: { jobOwnerId: ownerId, ...job } };
+}
+
+/** The report a caller may price: its scope, estimate and cost approval. */
+export interface PriceableReport {
+  /** The account the report, its scope, estimate and approvals belong to. */
+  reportOwnerId: string;
+  /** As on `InvoiceableJob`: null on the caller's own report. */
+  colleague: InvoiceableJob["colleague"];
+}
+
+/**
+ * RA-8809 — whose report the caller may price (founder decision 06/12/2026):
+ * their own, or a technician's or other colleague's job of their business when
+ * they own or manage it. The same rule as the job invoice.
+ */
+export async function resolvePriceableReport(
+  session: SessionLike | null,
+  reportId: string,
+): Promise<TenancyResult<PriceableReport>> {
+  const callerId = session?.user?.id;
+  if (!callerId) return { ok: false, status: 401, reason: "Unauthorized" };
+  const record = await resolveMoneyRecord(
+    session,
+    callerId,
+    { ok: false, status: 404, reason: "Report not found" },
+    (where) =>
+      prisma.report.findFirst({
+        where: { AND: [{ id: reportId }, where] },
+        select: { userId: true, createdAt: true },
+      }),
+  );
+  if (!record.ok) return record;
+  const { ownerId, colleague } = record.data;
+  return { ok: true, data: { reportOwnerId: ownerId, colleague } };
+}
+
+/**
+ * `resolveInvoiceableJob` or `resolvePriceableReport`, re-checked INSIDE the
+ * write transaction. Locks both
+ * account rows `FOR SHARE`, which blocks a role or organisation change until
+ * this transaction commits, and refuses if either changed since the decision.
+ */
+export async function invoiceableJobStillHeld(
+  tx: Prisma.TransactionClient,
+  job: Pick<InvoiceableJob, "colleague">,
+): Promise<boolean> {
+  if (!job.colleague) return true;
+  const [first, second] = job.colleague.userIds;
+  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" IN (${first}, ${second}) ORDER BY "id" FOR SHARE`;
+  return (
+    (await readStanding(tx, job.colleague.userIds)) === job.colleague.standing
+  );
 }
 
 /**

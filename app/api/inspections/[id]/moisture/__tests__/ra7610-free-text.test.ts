@@ -30,14 +30,17 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
       : { ok: false, status: 404, reason: "Inspection not found" };
   },
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma: Record<string, unknown> = {
     inspection: { findFirst: (...a: unknown[]) => inspectionFindFirst(...a) },
     moistureReading: { create: (...a: unknown[]) => moistureCreate(...a) },
     auditLog: { create: (...a: unknown[]) => auditCreate(...a) },
     sketchRoom: { findFirst: (...a: unknown[]) => sketchRoomFindFirst(...a) },
-  },
-}));
+  };
+  // RA-8940: the reading and its audit row are written in one transaction.
+  prisma.$transaction = (fn: (tx: unknown) => unknown) => fn(prisma);
+  return { prisma };
+});
 vi.mock("@/lib/workspace/provider-connections", () => ({
   getWorkspaceForUser: async () => null,
 }));
@@ -47,6 +50,8 @@ vi.mock("@/lib/idempotency", () => ({
     _userId: string,
     handler: (body: string) => Promise<Response>,
   ) => handler(await request.text()),
+  getIdempotencyKey: () => ({ ok: true, key: null }),
+  completeIdempotentSuccessInTransaction: async () => true,
 }));
 
 import { POST } from "../route";

@@ -6,6 +6,11 @@
  *   formatMoney(15000, org.country) // "$150.00" (AU) or "NZ$150.00" (NZ)
  */
 
+import {
+  DEFAULT_ORGANIZATION_TIMEZONE,
+  isTimezoneForCountry,
+} from "./organization-locale";
+
 export type Country = "AU" | "NZ";
 
 export function getLocale(country: Country): string {
@@ -30,5 +35,23 @@ export function formatDate(date: Date, country: Country): string {
     // result stable across server/container timezones (and avoid UTC midnight
     // rolling back to the previous day in North American runtimes).
     timeZone: country === "NZ" ? "Pacific/Auckland" : "Australia/Sydney",
+  }).format(date);
+}
+
+/**
+ * A moment written the way the business reads it. The time zone is the
+ * business's own, or its country's default when it has none that fits.
+ */
+export function formatDateTime(
+  date: Date,
+  country: Country,
+  timezone?: string | null,
+): string {
+  return new Intl.DateTimeFormat(getLocale(country), {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: isTimezoneForCountry(country, timezone)
+      ? timezone
+      : DEFAULT_ORGANIZATION_TIMEZONE[country],
   }).format(date);
 }

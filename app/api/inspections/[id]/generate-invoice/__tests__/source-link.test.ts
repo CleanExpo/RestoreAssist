@@ -7,6 +7,12 @@ import { NextRequest } from "next/server";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+// RA-8066: whose invoices count for a job is proven on a database in
+// technician-job-invoice.integration.test.ts; here the caller is a solo account.
+vi.mock("@/lib/organization-credits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/organization-credits")>()),
+  getResourceTenantOwner: async (userId: string) => userId,
+}));
 vi.mock("@/lib/gst/resolve-user-gst", () => ({
   resolveUserGstTreatment: vi.fn().mockResolvedValue({
     country: "AU",
@@ -171,6 +177,7 @@ describe("inspection generate-invoice source link", () => {
     inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       inspectionNumber: "INS-100",
+      reportId: "report_1",
     });
     invoiceFindFirst.mockResolvedValue(null);
 
@@ -178,12 +185,25 @@ describe("inspection generate-invoice source link", () => {
       params: Promise.resolve({ id: "insp_1" }),
     });
 
+    // Every branch of the lookup carries an account filter.
     expect(invoiceFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({
-          userId: "u_1",
-          OR: expect.arrayContaining([{ source: "inspection:insp_1" }]),
-        }),
+        where: {
+          OR: [
+            {
+              reportId: "report_1",
+              source: "inspection:insp_1",
+              userId: { in: ["u_1"] },
+            },
+            { userId: "u_1", source: "inspection:insp_1" },
+            {
+              userId: "u_1",
+              source: "inspection",
+              notes: { contains: "INS-100" },
+            },
+            { userId: "u_1", notes: { contains: "INS-100" } },
+          ],
+        },
       }),
     );
   });
@@ -482,7 +502,7 @@ describe("inspection generate-invoice source link", () => {
     expect(invoiceFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          userId: "u_1",
+          userId: { in: ["u_1"] },
           reportId: "report_1",
           estimateId: { not: null },
           source: "inspection:insp_1",
@@ -589,7 +609,22 @@ describe("inspection generate-invoice source link", () => {
     ]);
   });
 
-  it("preserves the approved nearest-$5 total as an explicit rounding adjustment", async () => {
+  // RA-7650: the gap between the approved total and the lines is a visible
+  // line, so the printed invoice adds up.
+  it.each([
+    ["rounded up to the nearest $5", 125, 205, 186, 19, "OUTPUT"],
+    ["rounded down to the nearest $5", 120, -295, -268, -27, "OUTPUT"],
+    ["saved short of its own lines", 55, -6_795, -6_177, -618, "OUTPUT"],
+    ["exactly the lines plus GST", 122.95, 0, 0, 0, "OUTPUT"],
+    ["rounded up on a GST-free job", 115, 323, 323, 0, "EXEMPTOUTPUT"],
+  ])("RA-7650: an approved total %s adds up on the invoice", async (
+    _case,
+    approvedTotal,
+    difference,
+    lineExGst,
+    lineGst,
+    taxType,
+  ) => {
     inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       status: "SUBMITTED",
@@ -620,7 +655,7 @@ describe("inspection generate-invoice source link", () => {
       profit: 0,
       contingency: 0,
       escalation: 0,
-      totalIncGST: 125,
+      totalIncGST: approvedTotal,
       lineItems: [
         {
           id: "line_rounded",
@@ -632,7 +667,7 @@ describe("inspection generate-invoice source link", () => {
           rate: 111.77,
           subtotal: 111.77,
           isPassThrough: false,
-          taxType: "OUTPUT",
+          taxType,
           xeroAccountCode: null,
         },
       ],
@@ -651,17 +686,32 @@ describe("inspection generate-invoice source link", () => {
 
     expect(res.status).toBe(201);
     const data = txInvoiceCreate.mock.calls[0][0].data;
-    expect(data.subtotalExGST).toBe(11_177);
-    expect(data.gstAmount).toBe(1_118);
-    expect(data.adjustmentAmount).toBe(205);
-    expect(data.adjustmentNote).toBe(
-      "Approved estimate total rounding adjustment",
-    );
-    expect(data.totalIncGST).toBe(12_500);
-    expect(data.amountDue).toBe(12_500);
-    expect(
-      data.subtotalExGST + data.gstAmount + data.adjustmentAmount,
-    ).toBe(data.totalIncGST);
+    const lines = data.lineItems.create;
+    const rounding = lines.filter((l: any) => l.category === "Rounding");
+    if (difference === 0) {
+      expect(rounding).toEqual([]);
+    } else {
+      expect(rounding).toEqual([
+        expect.objectContaining({
+          description: "Rounding",
+          quantity: 1,
+          unitPrice: lineExGst,
+          subtotal: lineExGst,
+          gstRate: taxType === "OUTPUT" ? 10 : 0,
+          gstAmount: lineGst,
+          total: difference,
+        }),
+      ]);
+    }
+    const sum = (key: string) =>
+      lines.reduce((s: number, l: any) => s + l[key], 0);
+    expect(data.subtotalExGST).toBe(sum("subtotal"));
+    expect(data.gstAmount).toBe(sum("gstAmount"));
+    expect(data.totalIncGST).toBe(data.subtotalExGST + data.gstAmount);
+    expect(data.totalIncGST).toBe(Math.round(approvedTotal * 100));
+    expect(data.amountDue).toBe(data.totalIncGST);
+    expect(data.adjustmentAmount).toBe(0);
+    expect(data.adjustmentNote).toBeNull();
   });
 
   it("RA-7705: a stored float subtotal 0.69 x 22.5 = 15.524999999999999 invoices the $15.52 the estimate displayed", async () => {
@@ -745,7 +795,7 @@ describe("inspection generate-invoice source link", () => {
     unit: string;
     rate: number;
     subtotal: number | null;
-  }) {
+  }, approvedTotal: number | null = null, extraLines: object[] = []) {
     inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       status: "SUBMITTED",
@@ -776,7 +826,7 @@ describe("inspection generate-invoice source link", () => {
       profit: 0,
       contingency: 0,
       escalation: 0,
-      totalIncGST: null,
+      totalIncGST: approvedTotal,
       lineItems: [
         {
           id: "line_1",
@@ -787,6 +837,7 @@ describe("inspection generate-invoice source link", () => {
           xeroAccountCode: null,
           ...line,
         },
+        ...extraLines,
       ],
     });
     txInvoiceCreate.mockImplementation(async ({ data }: any) => ({
@@ -1011,6 +1062,58 @@ describe("inspection generate-invoice source link", () => {
       );
     },
   );
+
+  // RA-7650: the rounding line must obey the invoice's own line rule, or saving
+  // the draft unchanged moves the total away from what was approved.
+  it("RA-7650: every cent of difference survives an unchanged re-save", async () => {
+    const line = { description: "Work", qty: 1, unit: "item", rate: 111.77, subtotal: 111.77 };
+    const linesTotal = 12_295;
+    const moved: string[] = [];
+    for (let difference = -66; difference <= 66; difference++) {
+      txInvoiceCreate.mockClear();
+      txInvoiceUpdate.mockClear();
+      const approved = linesTotal + difference;
+      const created = await generateFromEstimateLine(line, approved / 100);
+      const saved = await resaveUnchanged(created);
+      if (
+        created.totalIncGST !== approved ||
+        saved.totalIncGST !== approved ||
+        saved.gstAmount !== created.gstAmount
+      ) {
+        moved.push(`${difference}: ${created.totalIncGST} -> ${saved.totalIncGST}`);
+      }
+    }
+    expect(moved).toEqual([]);
+  });
+
+  // A 1c taxable line has 0c GST. The job is still taxable.
+  it("RA-7650: a job with taxable lines stays taxable when their GST rounds to nothing", async () => {
+    const created = await generateFromEstimateLine(
+      { description: "Sundry", qty: 1, unit: "item", rate: 0.01, subtotal: 0.01 },
+      100,
+      [
+        {
+          id: "line_2",
+          code: null,
+          category: "Fees",
+          description: "Council fee",
+          qty: 1,
+          unit: "item",
+          rate: 101.98,
+          subtotal: 101.98,
+          isPassThrough: false,
+          taxType: "EXEMPT",
+          xeroAccountCode: null,
+        },
+      ],
+    );
+    expect(
+      created.lineItems.create.filter((l: any) => l.category === "Rounding"),
+    ).toEqual([
+      expect.objectContaining({ gstRate: 10, subtotal: -181, gstAmount: -18, total: -199 }),
+    ]);
+    expect(created.totalIncGST).toBe(10_000);
+  });
 
   it("rejects a report client outside the inspection tenant", async () => {
     inspectionFindFirst.mockResolvedValue({

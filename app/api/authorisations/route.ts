@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { validateCsrf } from "@/lib/csrf";
 import { invalidateAuthorisationCache } from "@/lib/authorisations/most-recent";
 import { apiError, fromException } from "@/lib/api-errors";
+import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import { readOptionalBodyId } from "@/lib/auth/body-id";
 
 // P1 #19 step 1 of 2 (CLAUDE.md rule #16 — two-step column rename).
 // Mirrors prisma/schema.prisma `enum AuthorisationLicenceClass`.
@@ -89,6 +91,32 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  // RA-8887 (same kind as RA-8886): inspectionId comes from the body and is
+  // stored on a real foreign key. The caller must be able to reach that job
+  // before anything is written; a refusal looks the same as an unknown id.
+  const inspectionRef = readOptionalBodyId(body.inspectionId, "inspectionId");
+  if (!inspectionRef.ok) {
+    return apiError(req, {
+      code: "VALIDATION",
+      message: inspectionRef.message,
+      status: 400,
+    });
+  }
+  const linkedInspectionId = inspectionRef.id ?? null;
+  if (linkedInspectionId) {
+    const inspectionAccess = await assertInspectionTenancy(
+      session,
+      linkedInspectionId,
+    );
+    if (!inspectionAccess.ok) {
+      return apiError(req, {
+        code: "NOT_FOUND",
+        message: "Inspection not found",
+        status: 404,
+      });
+    }
+  }
+
   try {
     const userWithOrg = await prisma.user.findUnique({
       where: { id: session.user.id },
@@ -115,7 +143,7 @@ export async function POST(req: NextRequest) {
 
     const created = await prisma.authorisation.create({
       data: {
-        inspectionId: body.inspectionId ?? null,
+        inspectionId: linkedInspectionId,
         userId: session.user.id,
         subjectUserId: session.user.id,
         subjectCompanyName,

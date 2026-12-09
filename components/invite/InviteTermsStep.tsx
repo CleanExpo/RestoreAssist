@@ -20,6 +20,11 @@ interface Props {
    * the user must fill phone + headshot before they can complete.
    */
   disabled?: boolean;
+  /**
+   * RA-8962: why the last Join attempt failed, shown right above the button so
+   * a refusal can never be missed. A toast alone vanishes before it is read.
+   */
+  error?: string | null;
 }
 
 export function InviteTermsStep({
@@ -29,6 +34,7 @@ export function InviteTermsStep({
   onSubmit,
   submitting,
   disabled = false,
+  error = null,
 }: Props) {
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [acceptedChainOfCustody, setAcceptedChainOfCustody] = useState(false);
@@ -53,7 +59,7 @@ export function InviteTermsStep({
         </div>
       </div>
 
-      <label className="flex items-start gap-2 text-sm">
+      <label className="flex items-start gap-2 text-sm text-foreground">
         <Checkbox
           id="terms"
           checked={acceptedTerms}
@@ -61,17 +67,17 @@ export function InviteTermsStep({
         />
         <span>
           I agree to the{" "}
-          <Link href="/terms" className="underline">
+          <Link href="/terms" className="text-primary underline">
             Terms of Service
           </Link>{" "}
           and{" "}
-          <Link href="/privacy" className="underline">
+          <Link href="/privacy" className="text-primary underline">
             Privacy Policy
           </Link>
         </span>
       </label>
 
-      <label className="flex items-start gap-2 text-sm">
+      <label className="flex items-start gap-2 text-sm text-foreground">
         <Checkbox
           id="cocoa"
           checked={acceptedChainOfCustody}
@@ -81,6 +87,12 @@ export function InviteTermsStep({
           I consent to chain-of-custody hashing of my evidence captures
         </span>
       </label>
+
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
 
       <Button
         type="button"

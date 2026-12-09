@@ -28,6 +28,7 @@ import { describeOAuthCard, isIntegrationCount, mergeAiIntegrationCards, type Ai
 import type { ConfiguredAiConnectionMetadata } from "@/lib/services/integrations/ai-connections";
 import { uiAiKeyTypeToProvider } from "@/lib/workspace/ai-key-type";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { oauthErrorToast, oauthSuccessToast } from "@/lib/integrations/oauth-callback-failure";
 import {
   isImportDataEnabled,
   isMyobEnabled,
@@ -214,8 +215,10 @@ function AccountIntegrationsPage({ sessionStatus }: { sessionStatus: "authentica
   const router = useRouter();
   const searchParams = useSearchParams() ?? new URLSearchParams();
   const isOnboarding = searchParams.get("onboarding") === "true";
-  const successMessage = searchParams.get("success");
-  const errorMessage = searchParams.get("error");
+  // Codes from the OAuth callback; the wording is never read from the address.
+  const successCode = searchParams.get("success");
+  const errorCode = searchParams.get("error");
+  const providerCode = searchParams.get("provider");
   const [integrations, setIntegrations] = useState<LegacyIntegrationMetadata[]>([]);
   const [aiConnections, setAiConnections] = useState<ConfiguredAiConnectionMetadata[]>([]);
   const [aiLoadError, setAiLoadError] = useState(false);
@@ -296,15 +299,13 @@ function AccountIntegrationsPage({ sessionStatus }: { sessionStatus: "authentica
 
   // Show success/error messages from OAuth callback
   useEffect(() => {
-    if (successMessage) {
-      toast.success(successMessage);
-      router.replace("/dashboard/integrations");
-    }
-    if (errorMessage) {
-      toast.error(errorMessage);
-      router.replace("/dashboard/integrations");
-    }
-  }, [successMessage, errorMessage, router]);
+    if (!successCode && !errorCode) return;
+    const success = oauthSuccessToast(successCode, providerCode);
+    const failure = oauthErrorToast(errorCode);
+    if (success) toast.success(success);
+    if (failure) toast.error(failure);
+    router.replace("/dashboard/integrations");
+  }, [successCode, errorCode, providerCode, router]);
 
   // Fetch integration status once authenticated — avoids
   // noisy 401s during the NextAuth loading → authenticated race on mount.

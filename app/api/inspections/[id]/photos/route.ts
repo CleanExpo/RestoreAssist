@@ -14,6 +14,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getStorageProvider } from "@/lib/storage";
 import { signStoredMediaUrl } from "@/lib/storage/sign-stored-url";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 import { enqueueMirror } from "@/lib/storage/dual-write";
 import { MirrorJobKind } from "@prisma/client";
 import { extractAndSaveMediaAsset } from "@/lib/media/exif-extract";
@@ -133,11 +134,13 @@ export async function GET(
     // P0-1: the optimised bucket is private, so stored url/thumbnailUrl (bare
     // public URLs from before privatisation, or since-expired signed URLs) must
     // be re-signed at read time. Non-Supabase/legacy hosts pass through.
+    // RA-8929: only objects that belong to this job are signed.
+    const owner = await loadMediaOwner(id);
     const signedPhotos = await Promise.all(
       photos.map(async (p) => ({
         ...p,
-        url: await signStoredMediaUrl(p.url),
-        thumbnailUrl: await signStoredMediaUrl(p.thumbnailUrl),
+        url: await signStoredMediaUrl(p.url, owner),
+        thumbnailUrl: await signStoredMediaUrl(p.thumbnailUrl, owner),
       })),
     );
 

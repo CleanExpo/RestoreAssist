@@ -10,7 +10,7 @@ import { lookupAbn } from '@/lib/integrations/abr/client';
 import { scrapeWebsite } from '@/lib/branding/scrape';
 import { isPublicHttpUrl } from '@/lib/branding/url-validator';
 import { extractColors } from '@/lib/branding/extract-colors';
-import { extractAboutCopy } from '@/lib/branding/extract-about';
+import { LOGO_MAX_BYTES_CEILING, loadLogo } from '@/lib/documents/kit/logo';
 import { getDefaultPricing, type AuState } from '@/lib/pricing/defaults-au';
 import type { AbrEntityType, AbrLookupResult } from '@/lib/integrations/abr/parse';
 
@@ -85,14 +85,16 @@ export async function runWebsiteJob(orgId: string, url: string): Promise<void> {
   let accentColor: string | null = null;
   if (scrape.data.logoUrl) {
     try {
-      // SSRF guard on the secondary logo fetch — og:image / icon href can be
-      // a private URL even when the page itself was public.
-      const logoCheck = isPublicHttpUrl(scrape.data.logoUrl);
-      if (!logoCheck.ok) throw new Error('FETCH_FAILED');
-      const res = await fetch(scrape.data.logoUrl);
-      if (res.ok) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        const colors = await extractColors(buf);
+      // RA-9025: og:image / icon href can be a private URL even when the page
+      // itself was public. The one logo loader applies the SSRF guard, a
+      // deadline and a size cap; any image type is accepted for colours.
+      const logo = await loadLogo(scrape.data.logoUrl, {
+        requirePngOrJpeg: false,
+        // A scraped og:image is often a hero photo, larger than a logo.
+        maxBytes: LOGO_MAX_BYTES_CEILING,
+      });
+      if (logo.bytes) {
+        const colors = await extractColors(Buffer.from(logo.bytes));
         primaryColor = colors.primary;
         accentColor = colors.accent;
       }
@@ -101,15 +103,14 @@ export async function runWebsiteJob(orgId: string, url: string): Promise<void> {
     }
   }
 
-  const about = await extractAboutCopy(scrape.data.hero);
-
+  // RA-8908: no "about" paragraph is written from the website; that was a model
+  // call on our account. aboutCopy is left as it is for the owner to write.
   await prisma.organization.update({
     where: { id: orgId },
     data: {
       logoUrl: scrape.data.logoUrl,
       primaryColor,
       accentColor,
-      aboutCopy: about?.paragraph ?? null,
     },
   });
   await prisma.hydrationJob.update({
@@ -120,7 +121,6 @@ export async function runWebsiteJob(orgId: string, url: string): Promise<void> {
         logoUrl: scrape.data.logoUrl,
         primaryColor,
         accentColor,
-        aboutCopy: about?.paragraph ?? null,
       } as never,
       completedAt: new Date(),
     },

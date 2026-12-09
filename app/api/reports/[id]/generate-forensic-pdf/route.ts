@@ -1,3 +1,4 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -113,7 +114,7 @@ export async function GET(
     const report = await prisma.report.findUnique({
       where: { id: reportId, userId: user.id },
       include: {
-        inspection: { select: { propertyCountry: true } },
+        inspection: { select: { propertyCountry: true, claimType: true } },
       },
     });
 
@@ -124,6 +125,14 @@ export async function GET(
         status: 404,
       });
     }
+
+    // RA-8899: the forensic PDF falls through to water wording.
+    const claimWriterRefusal = refuseUnavailableClaimWriter(
+      request,
+      "reports/[id]/generate-forensic-pdf",
+      { hazardType: report.hazardType, claimType: report.inspection?.claimType },
+    );
+    if (claimWriterRefusal) return claimWriterRefusal;
 
     // Parse all stored data
     const analysis = report.technicianReportAnalysis

@@ -46,6 +46,12 @@ import {
 } from "@/components/dashboard/ListPagination";
 import type { DataSource } from "@/lib/synced-data/types";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { synopsisErrorMessage } from "@/lib/reports/synopsis-error-message";
+import { claimWritersNotice } from "@/lib/claims/claim-profiles";
+import {
+  bulkZipResultMessage,
+  readBulkZipSummary,
+} from "@/lib/reports/bulk-zip-summary";
 
 const REPORT_STATUS_TONES: Record<string, StatusTone> = {
   COMPLETED: "success",
@@ -163,6 +169,11 @@ export default function ReportsPage() {
   };
 
   // RA-1192: Generate AI one-line synopsis for a row. Cached for 24h server-side.
+  // RA-8899 PR2: the synopsis writer refuses a claim type with no AI writers.
+  const canGenerateSynopsis = (report: ReportWithSessionData) =>
+    !(localSynopsis[report.id] || report.aiSynopsis) &&
+    !claimWritersNotice(report.hazardType);
+
   const generateSynopsis = async (reportId: string) => {
     try {
       setSynopsising(reportId);
@@ -192,7 +203,7 @@ export default function ReportsPage() {
           toast.error("Too many requests. Try again in a minute.");
           return;
         }
-        toast.error(payload.error || "Failed to generate AI summary.");
+        toast.error(synopsisErrorMessage(payload));
         return;
       }
       const synopsis = payload?.data?.aiSynopsis as string | undefined;
@@ -266,7 +277,7 @@ export default function ReportsPage() {
       const response = await fetch("/api/reports/bulk-export-zip", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: selectedReports, pdfType: "basic" }),
+        body: JSON.stringify({ ids: selectedReports }),
       });
 
       if (!response.ok) {
@@ -289,10 +300,14 @@ export default function ReportsPage() {
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
 
+      // RA-8773: count what the server put in the ZIP, not what was ticked.
+      const result = bulkZipResultMessage(readBulkZipSummary(response.headers));
       toast.dismiss(loadingToast);
-      toast.success(
-        `Downloaded ${selectedReports.length} report${selectedReports.length > 1 ? "s" : ""} as ZIP.`,
-      );
+      if (result.complete) {
+        toast.success(result.message);
+      } else {
+        toast.error(result.message, { duration: 10000 });
+      }
     } catch (error) {
       toast.dismiss(loadingToast);
       toast.error(
@@ -771,8 +786,9 @@ export default function ReportsPage() {
                               <Copy size={16} />
                             )}
                           </button>
-                          {/* RA-1192: generate AI summary (mobile). Hidden once populated. */}
-                          {!(localSynopsis[report.id] || report.aiSynopsis) && (
+                          {/* RA-1192: generate AI summary (mobile). Hidden once populated,
+                              and for a claim type with no AI writers (RA-8899). */}
+                          {canGenerateSynopsis(report) && (
                             <button
                               onClick={() => generateSynopsis(report.id)}
                               disabled={synopsising === report.id}
@@ -915,7 +931,7 @@ export default function ReportsPage() {
                               {localSynopsis[report.id] || report.aiSynopsis}
                             </p>
                           )}
-                          {!(localSynopsis[report.id] || report.aiSynopsis) && (
+                          {canGenerateSynopsis(report) && (
                             <Button
                               type="button"
                               variant="ghost"

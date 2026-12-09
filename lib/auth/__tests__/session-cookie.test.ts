@@ -211,8 +211,9 @@ describe("one owner for the session cookie name", () => {
         }
       }
     }
-    // proxy.ts has five, getApiSession one, the offline boundary one.
-    expect(calls).toBeGreaterThanOrEqual(7);
+    // proxy.ts has five; lib/auth/session-revocation.ts has the one call every
+    // identity reader goes through (RA-8858).
+    expect(calls).toBeGreaterThanOrEqual(6);
     expect(offenders).toEqual([]);
   });
 

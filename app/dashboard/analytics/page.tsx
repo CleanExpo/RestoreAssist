@@ -68,6 +68,7 @@ import ActivityByDay from "./components/ActivityByDay";
 import PeriodComparison from "./components/PeriodComparison";
 import InsightsMovers from "./components/InsightsMovers";
 import AINarrativeCard from "./components/AINarrativeCard";
+import { useIsPlatformOperator } from "@/app/dashboard/PlatformOperatorContext";
 import {
   CHART_ACCENT,
   CHART_SERIES,
@@ -197,6 +198,8 @@ export default function AnalyticsPage() {
     role: string;
   } | null>(null);
   const isAdmin = session?.user?.role === "ADMIN";
+  // Billing totals cover every business, so only RestoreAssist staff ask.
+  const isPlatformOperator = useIsPlatformOperator();
 
   // Fetch selected member info when userId filter changes (for Admin and Manager)
   useEffect(() => {
@@ -886,7 +889,7 @@ export default function AnalyticsPage() {
             </DashboardPanel>
           )}
 
-          {isAdmin && (
+          {isPlatformOperator && (
             <DashboardPanel padded={false}>
               <BillingOverview />
             </DashboardPanel>

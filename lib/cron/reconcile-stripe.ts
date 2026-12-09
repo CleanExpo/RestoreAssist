@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
-import { downgradeUserToCanceled } from "@/app/api/webhooks/stripe/route";
+import { endBasePlan } from "@/app/api/webhooks/stripe/route";
+import { subscriptionStatusFromStripe } from "@/lib/billing/stripe-status";
 import {
   TECHNICIAN_SEATS_ADDON_SUBSCRIPTION_TYPE,
   TECHNICIAN_SEATS_SKU,
@@ -100,8 +101,9 @@ async function reconcileSeats(): Promise<{
  * The `customer.subscription.deleted` webhook can miss its user (or never
  * arrive). This cron closes that gap: for every locally-active subscription it
  * asks Stripe for the real status and, when Stripe reports the subscription
- * canceled or deleted, applies the same downgrade `handleSubscriptionDeleted`
- * uses (downgradeUserToCanceled) so the user loses premium access.
+ * canceled or deleted, ends the plan through the same owner
+ * `handleSubscriptionDeleted` uses (endBasePlan), so the user loses premium
+ * access and is told once (RA-8708).
  *
  * It also fails the run on a seat mismatch, because a failed run is what the
  * cron watchdog can see.
@@ -126,9 +128,17 @@ export async function reconcileStripe(): Promise<CronJobResult> {
 
     try {
       const sub = await stripe.subscriptions.retrieve(user.subscriptionId);
-      if (sub.status === "canceled") {
-        await downgradeUserToCanceled(user.id);
-        downgraded++;
+      // RA-8431: the one owner decides; this cron still acts only on CANCELED.
+      if (subscriptionStatusFromStripe(sub) === "CANCELED") {
+        // RA-8707: name the subscription Stripe was asked about, so a user
+        // who moved to a new one in the meantime is left alone.
+        // RA-8708: the one owner also tells the holder, once.
+        const outcome = await endBasePlan({
+          userId: user.id,
+          subscription: sub,
+          cause: "reconciled",
+        });
+        if (outcome?.applied) downgraded++;
       }
     } catch (err: unknown) {
       // A deleted subscription returns resource_missing — Stripe no longer
@@ -140,8 +150,13 @@ export async function reconcileStripe(): Promise<CronJobResult> {
         "code" in err &&
         (err as { code?: string }).code === "resource_missing"
       ) {
-        await downgradeUserToCanceled(user.id);
-        downgraded++;
+        // No Stripe object exists any more; the owner needs only the id.
+        const outcome = await endBasePlan({
+          userId: user.id,
+          subscription: { id: user.subscriptionId },
+          cause: "reconciled",
+        });
+        if (outcome?.applied) downgraded++;
       } else {
         errored++;
         console.error(

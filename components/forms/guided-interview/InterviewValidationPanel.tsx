@@ -12,6 +12,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { apiErrorMessage } from "@/lib/api-error-message";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -68,8 +69,11 @@ export function InterviewValidationPanel({
       });
       if (!res.ok) {
         if (res.status === 402) {
+          // RA-8908: a 402 can be the plan or a missing AI key, and only the
+          // server knows which.
           setError(
-            "An active subscription is required to run IICRC validation.",
+            apiErrorMessage(await res.json().catch(() => null)) ??
+              "An active subscription is required to run IICRC validation.",
           );
         } else if (res.status === 429) {
           setError(

@@ -115,7 +115,7 @@ export const NRPG_RATE_RANGES: Record<string, NRPGRateRange> = {
   },
   afdUnitLargeDailyRate: {
     min: 25,
-    max: 90,
+    max: 100, // owner decision 07/12/2026: AFD at $100/day must be saveable
     unit: "$/day",
     label: "AFD Unit (Large)",
   },

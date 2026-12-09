@@ -14,9 +14,13 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Loader2, RefreshCw, AlertCircle } from "lucide-react";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { claimWritersNotice } from "@/lib/claims/claim-profiles";
+import { WritersUnavailableNotice } from "@/components/claims/WritersUnavailableNotice";
 
 interface ClientSummaryWidgetProps {
   reportId: string;
+  /** Report.hazardType. Required so every host passes the claim type (RA-8899). */
+  hazardType: string | null | undefined;
   /** Initial summary loaded server-side from Report.clientSummaryCache. */
   initialSummary?: string | null;
   /** ISO timestamp of the initial cache. */
@@ -31,6 +35,7 @@ interface SummaryState {
 
 export function ClientSummaryWidget({
   reportId,
+  hazardType,
   initialSummary,
   initialCachedAt,
 }: ClientSummaryWidgetProps) {
@@ -74,6 +79,17 @@ export function ClientSummaryWidget({
     } finally {
       setLoading(false);
     }
+  }
+
+  // RA-8899 PR2: the client-summary writer refuses a claim type with no AI
+  // writers, so that claim type gets the notice and no generate control.
+  const writersNotice = claimWritersNotice(hazardType);
+  if (writersNotice) {
+    return (
+      <section aria-label="Plain-English summary">
+        <WritersUnavailableNotice notice={writersNotice} />
+      </section>
+    );
   }
 
   return (

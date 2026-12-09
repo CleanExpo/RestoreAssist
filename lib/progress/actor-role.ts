@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { resolveProgressRole, type ProgressRole } from "./permissions";
 
@@ -13,8 +14,9 @@ import { resolveProgressRole, type ProgressRole } from "./permissions";
  */
 export async function loadActorProgressRole(
   userId: string,
+  db: Pick<Prisma.TransactionClient, "user"> = prisma,
 ): Promise<ProgressRole | null> {
-  const user = await prisma.user.findUnique({
+  const user = await db.user.findUnique({
     where: { id: userId },
     select: { role: true, isJuniorTechnician: true },
   });

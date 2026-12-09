@@ -20,6 +20,10 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
 vi.mock("@/lib/sketch/sync-room-graph", () => ({
   resolveEvidenceRoomLink: vi.fn(() => null),
 }));
+const loadMediaOwner = vi.hoisted(() =>
+  vi.fn(async (inspectionId: string) => ({ inspectionId })),
+);
+vi.mock("@/lib/storage/media-owner", () => ({ loadMediaOwner }));
 vi.mock("../sign-response", () => ({
   signEvidencePinUrls: vi.fn(async (pin) => pin),
 }));
@@ -98,6 +102,25 @@ describe("evidence pin child-tenancy boundary", () => {
       expect(db.evidencePin.delete).not.toHaveBeenCalled();
     },
   );
+
+  it("saves no move when the owner read fails, so the screen and database agree (RA-8929)", async () => {
+    db.evidencePin.findFirst.mockResolvedValue({ id: "pin-1", x: 10, y: 20 });
+    db.evidencePin.update.mockResolvedValue({ id: "pin-1", x: 30, y: 40 });
+    loadMediaOwner.mockRejectedValueOnce(new Error("db down"));
+    const request = new NextRequest(
+      "http://localhost/api/inspections/inspection-1/sketches/sketch-1/evidence-pins/pin-1",
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ x: 30, y: 40 }),
+      },
+    );
+
+    const response = await PATCH(request, context);
+
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(db.evidencePin.update).not.toHaveBeenCalled();
+  });
 
   it("rejects assigning a pin to a room from another sketch", async () => {
     db.evidencePin.findFirst.mockResolvedValue({ id: "pin-1", x: 10, y: 20 });

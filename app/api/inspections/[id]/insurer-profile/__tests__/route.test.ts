@@ -27,14 +27,27 @@ const inspectionFindFirst = vi.fn();
 const evidenceItemGroupBy = vi.fn();
 const inspectionUpdateMany = vi.fn();
 const insurerProfileFindFirst = vi.fn();
+// RA-8734: the GET opens the job with the read reach, which resolves the
+// caller's organisation (user lookups) and reads the job by id once reach is
+// proven.
+const userFindUnique = vi.fn();
+const inspectionFindUnique = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/organization-credits", () => ({
+  getMembershipStart: vi.fn().mockResolvedValue(null),
+}));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    user: {
+      findUnique: (...args: unknown[]) => userFindUnique(...args),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
     inspection: {
+      findUnique: (...args: unknown[]) => inspectionFindUnique(...args),
       findFirst: (...args: unknown[]) => inspectionFindFirst(...args),
       updateMany: (...args: unknown[]) => inspectionUpdateMany(...args),
     },
@@ -120,6 +133,17 @@ beforeEach(() => {
   inspectionFindFirst.mockImplementation(async (args: unknown) => {
     assertRealInspectionSelect(args);
     return { ...REAL_INSPECTION };
+  });
+  inspectionFindUnique.mockImplementation(async (args: unknown) => {
+    assertRealInspectionSelect(args);
+    return { ...REAL_INSPECTION };
+  });
+  userFindUnique.mockResolvedValue({
+    role: "ADMIN",
+    organizationId: "org_1",
+    email: "user_1@example.com",
+    organizationLeftAt: null,
+    organizationLeftId: null,
   });
   evidenceItemGroupBy.mockResolvedValue([...SEEDED_EVIDENCE_COUNTS]);
   inspectionUpdateMany.mockResolvedValue({ count: 1 });

@@ -5,17 +5,15 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { getToken } from "next-auth/jwt";
-import { sessionCookieName } from "@/lib/auth/session-cookie";
+import { liveSessionToken } from "@/lib/auth/session-revocation";
 import { apiError, fromException } from "@/lib/api-errors";
 
 export async function GET(request: NextRequest) {
   try {
-    const token = await getToken({
-      req: request,
-      secret: process.env.NEXTAUTH_SECRET,
-      cookieName: sessionCookieName(),
-    });
+    // RA-8858: only a live session (not expired, not ended by a revoke) may
+    // read the Google token the cookie carries. A failed lookup throws to the
+    // catch below.
+    const token = await liveSessionToken(request);
 
     if (!token?.sub) {
       return apiError(request, {

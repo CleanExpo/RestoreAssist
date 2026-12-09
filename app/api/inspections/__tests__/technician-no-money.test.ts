@@ -171,6 +171,8 @@ function inspectionFixture() {
     // audit row's JSON text (verdict round 2).
     // The scope narrative generate-scope stored from a priced prompt.
     generatedNarrative: `Comparable jobs averaged $${M} ex-tax.`,
+    // RA-8683: the close summary a manager saved, quoting the invoice total.
+    closeSummary: `Job complete. Total billed (inc GST): $${M}.`,
     auditLogs: [
       {
         id: "aud_1",
@@ -524,6 +526,178 @@ describe("RA-8494 job reads: the job without its money", () => {
     const res = await (await getList())(req("/api/inspections?reportId=rep_1"));
     expect(res.status).toBe(200);
     expect(await bodyText(res)).toContain(SENTINEL);
+  });
+});
+
+// ─── The job list: every GET reply that carries job rows ───────────────────
+
+describe("RA-8683 job list: no GET /api/inspections reply carries money to a technician", () => {
+  const getList = async () => (await import("../route")).GET;
+  const SUMMARY = `Job complete. Total billed (inc GST): $${M}.`;
+
+  // The branches that answer with whole job rows (include, no select).
+  const WHOLE_ROW_REPLIES: [string, string][] = [
+    ["the default list", "/api/inspections"],
+    ["the recent list", "/api/inspections?limit=20&sort=recent"],
+    ["the field list", "/api/inspections?assignee=me&limit=100"],
+    ["cursor mode", "/api/inspections?cursor=insp_0&sort=oldest&limit=20"],
+  ];
+
+  for (const [name, path] of WHOLE_ROW_REPLIES) {
+    for (const who of ["tech", OWNER]) {
+      it(`${name} as ${who}: the jobs, no money`, async () => {
+        signIn(who);
+        const res = await (await getList())(req(path));
+        expect(res.status, await res.clone().text()).toBe(200);
+        const text = await res.text();
+        expect(text).not.toContain(SENTINEL);
+        expect(text).not.toContain("Total billed");
+        const body = JSON.parse(text);
+        expect(body.inspections).toHaveLength(1);
+        expect(body.inspections[0].inspectionNumber).toBe("INS-1");
+        expect(body.inspections[0].closeSummary).toBeNull();
+        expect(body.inspections[0].scopeItems[0].suggestedRate).toBeNull();
+        // The work itself still arrives.
+        expect(body.inspections[0].scopeItems[0].description).toBe("Install dehumidifier");
+        expect(body.inspections[0].scopeItems[0].quantity).toBe(2);
+      });
+    }
+
+    for (const who of ["manager", "boss", "legacyOwner"]) {
+      it(`positive control: ${name} as ${who} keeps the money`, async () => {
+        signIn(who);
+        const res = await (await getList())(req(path));
+        expect(res.status, await res.clone().text()).toBe(200);
+        const body = await res.json();
+        expect(body.inspections[0].closeSummary).toBe(SUMMARY);
+        expect(body.inspections[0].scopeItems[0].suggestedRate).toBe(M);
+      });
+    }
+  }
+
+  // `total` is a money key by name; in the pagination block it counts jobs and
+  // must still reach a technician, or the list cannot page.
+  it("a technician keeps the page counts and the next cursor", async () => {
+    signIn("tech");
+    prismaMock.inspection.count.mockResolvedValue(41);
+    const paged = await (await (await getList())(req("/api/inspections?limit=1"))).json();
+    expect(paged.pagination).toEqual({ page: 1, limit: 1, total: 41, pages: 41 });
+    expect(paged.nextCursor).toBe("insp_1");
+
+    prismaMock.inspection.findMany.mockResolvedValue([
+      inspectionFixture(),
+      { ...inspectionFixture(), id: "insp_2" },
+    ]);
+    const more = await (await (await getList())(req("/api/inspections?cursor=insp_0&limit=1"))).json();
+    expect(more.nextCursor).toBe("insp_1");
+    expect(more.inspections).toHaveLength(1);
+    expect(more.inspections[0].closeSummary).toBeNull();
+  });
+
+  // The next three branches select named columns, none of them money today.
+  // This double returns the whole fixture whatever is selected, so these prove
+  // the reply goes through the money rule: a money column added to one of
+  // those selects is withheld.
+  const SELECTING_REPLIES: [string, string][] = [
+    ["the mobile list", "/api/inspections?view=mobile"],
+    ["the mobile cursor list", "/api/inspections?view=mobile&cursor=insp_0"],
+    ["the client list", "/api/inspections?clientId=cl_1"],
+  ];
+  for (const [name, path] of SELECTING_REPLIES) {
+    it(`${name} as a technician: through the money rule, page counts kept`, async () => {
+      signIn(OWNER);
+      const res = await (await getList())(req(path));
+      expect(res.status, await res.clone().text()).toBe(200);
+      const text = await res.text();
+      expect(text).toContain("insp_1");
+      expect(text).not.toContain(SENTINEL);
+      const body = JSON.parse(text);
+      if (!path.includes("cursor=")) expect(body.pagination.total).toBe(1);
+    });
+
+    it(`positive control: ${name} as manager is not redacted`, async () => {
+      signIn("manager");
+      // The client list is scoped to the caller's own rows; give them one.
+      prismaMock.inspection.findMany.mockResolvedValue([inspectionFixture()]);
+      const res = await (await getList())(req(path));
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(await res.text()).toContain(SENTINEL);
+    });
+  }
+
+  const creationStatus = async (who: string) => {
+    signIn(who);
+    const key = "nir-list-money-key";
+    prismaMock.idempotencyRecord.findUnique.mockResolvedValue({
+      scope: who, key, status: "COMPLETE", responseStatus: 201,
+      responseBody: JSON.stringify({ inspection: { id: "insp_1" } }),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const request = new NextRequest("http://localhost/api/inspections?creationStatus=1", {
+      headers: { "idempotency-key": key },
+    });
+    return (await getList())(request);
+  };
+
+  const savedCreation = async (who: string) => {
+    const res = await creationStatus(who);
+    expect(res.status, await res.clone().text()).toBe(200);
+    return res.text();
+  };
+
+  it("the creation-status reply as a technician: through the money rule", async () => {
+    const text = await savedCreation(OWNER);
+    expect(JSON.parse(text).state).toBe("complete");
+    expect(text).toContain("insp_1");
+    expect(text).not.toContain(SENTINEL);
+  });
+
+  it("positive control: the creation-status reply as manager is not redacted", async () => {
+    expect(await savedCreation("manager")).toContain(SENTINEL);
+  });
+
+  // The exit reads the caller's money role. If that read fails, the route's own
+  // catch must answer (logged, no job), not the framework.
+  const JOB_REPLIES: [string, string][] = [
+    ...WHOLE_ROW_REPLIES,
+    ...SELECTING_REPLIES,
+    ["the report-linked job", "/api/inspections?reportId=rep_1"],
+  ];
+
+  // Fails only the user read made by the exit's own money rule: reach checks
+  // earlier in the route read the same columns, and failing those proves nothing.
+  const failMoneyRead = () => {
+    const read = prismaMock.user.findUnique.getMockImplementation();
+    const failed = { count: 0 };
+    prismaMock.user.findUnique.mockImplementation(async (a: any) => {
+      if (new Error().stack?.includes("moneySafe")) {
+        failed.count += 1;
+        throw new Error("money role read failed");
+      }
+      return read(a);
+    });
+    return failed;
+  };
+
+  for (const [name, path] of JOB_REPLIES) {
+    it(`${name}: a failed money-role read is answered by the route, with no job`, async () => {
+      signIn(OWNER);
+      const failed = failMoneyRead();
+      const res = await (await getList())(req(path));
+      expect(failed.count).toBe(1);
+      expect(res.status).toBe(500);
+      const text = await res.text();
+      expect(text).not.toContain("insp_1");
+      expect(text).not.toContain(SENTINEL);
+    });
+  }
+
+  it("the creation-status reply: a failed money-role read is answered by the route, with no job", async () => {
+    const failed = failMoneyRead();
+    const res = await creationStatus(OWNER);
+    expect(failed.count).toBe(1);
+    expect(res.status).toBe(500);
+    expect(await res.text()).not.toContain("insp_1");
   });
 });
 
@@ -905,6 +1079,8 @@ const MONEY_ROUTES: MoneyRoute[] = [
   { name: "report scope PDF GET", load: () => import("../../reports/[id]/download-scope/route"), method: "GET", path: "/api/reports/rep_1/download-scope", params: { id: "rep_1" } },
   { name: "report inspection PDF GET", load: () => import("../../reports/[id]/download-inspection-report/route"), method: "GET", path: "/api/reports/rep_1/download-inspection-report", params: { id: "rep_1" } },
   { name: "report enhanced PDF GET", load: () => import("../../reports/[id]/download-enhanced/route"), method: "GET", path: "/api/reports/rep_1/download-enhanced", params: { id: "rep_1" } },
+  // RA-8773: the ZIP now renders the priced PDFs itself, so it carries the rule.
+  { name: "reports bulk ZIP POST", load: () => import("../../reports/bulk-export-zip/route"), method: "POST", path: "/api/reports/bulk-export-zip", body: { ids: ["rep_1"] } },
   { name: "scope GET", load: () => import("../../scopes/[id]/route"), method: "GET", path: "/api/scopes/sc_1", params: { id: "sc_1" } },
   { name: "scope PATCH", load: () => import("../../scopes/[id]/route"), method: "PATCH", path: "/api/scopes/sc_1", params: { id: "sc_1" }, body: { summary: "x" } },
   { name: "scope DELETE", load: () => import("../../scopes/[id]/route"), method: "DELETE", path: "/api/scopes/sc_1", params: { id: "sc_1" } },
@@ -1167,6 +1343,42 @@ describe("RA-8494 prose written from priced inputs (discovery sweep 2)", () => {
     const res = await GET(req("/api/inspections/insp_1", "GET"), ctx({ id: "insp_1" }) as any);
     expect(res.status, await res.clone().text()).toBe(200);
     expect(await res.text()).not.toContain("Comparable jobs averaged");
+  });
+
+  it("RA-8683 GET /api/inspections/[id]: a technician gets no saved close summary, and is told it was withheld", async () => {
+    for (const who of ["tech", OWNER]) {
+      signIn(who);
+      const { GET } = await import("../[id]/route");
+      const res = await GET(req("/api/inspections/insp_1", "GET"), ctx({ id: "insp_1" }) as any);
+      expect(res.status, await res.clone().text()).toBe(200);
+      const text = await res.text();
+      expect(text).not.toContain("Total billed");
+      expect(text).not.toContain(SENTINEL);
+      const body = JSON.parse(text);
+      expect(body.inspection.closeSummary).toBeNull();
+      expect(body.moneyWithheld).toBe(true);
+      // The job itself still arrives.
+      expect(body.inspection.inspectionNumber).toBe("INS-1");
+    }
+  });
+
+  it("RA-8683 positive control: a MANAGER and an owner read the saved close summary word for word", async () => {
+    for (const who of ["manager", "boss", "legacyOwner"]) {
+      signIn(who);
+      const { GET } = await import("../[id]/route");
+      const res = await GET(req("/api/inspections/insp_1", "GET"), ctx({ id: "insp_1" }) as any);
+      expect(res.status, await res.clone().text()).toBe(200);
+      const body = await res.json();
+      expect(body.inspection.closeSummary).toBe(`Job complete. Total billed (inc GST): $${M}.`);
+      expect(body.moneyWithheld).toBeUndefined();
+    }
+  });
+
+  it("RA-8683 the write filter drops a technician's echo of the withheld close summary", async () => {
+    const { withoutMoneyWrites } = await import("@/lib/auth/redact-money");
+    expect(withoutMoneyWrites({ closeSummary: null, lossDescription: "Burst pipe" })).toEqual({
+      lossDescription: "Burst pipe",
+    });
   });
 
   it("the scope prompt's past jobs carry a value only for a caller who may see money", async () => {

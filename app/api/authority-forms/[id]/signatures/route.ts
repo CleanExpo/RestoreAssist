@@ -11,6 +11,10 @@ import {
   noSignedSignatureWhere,
   unsignedSlotWhere,
 } from "@/lib/authority-forms/signed-record-guard";
+import {
+  validateSignatureData,
+  validateSignatoryName,
+} from "@/lib/signatures/signature-format";
 
 /**
  * POST /api/authority-forms/:id/signatures
@@ -171,6 +175,24 @@ export async function POST(
         });
       }
 
+      // RA-8604: same format owner as the public signing route.
+      const signatureCheck = await validateSignatureData(signatureData);
+      if (!signatureCheck.ok) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: signatureCheck.error,
+          status: 400,
+        });
+      }
+      const nameCheck = validateSignatoryName(signatoryName);
+      if (!nameCheck.ok) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: nameCheck.error,
+          status: 400,
+        });
+      }
+
       // Get client IP and user agent for verification
       const ipAddress =
         request.headers.get("x-forwarded-for") ||
@@ -193,7 +215,7 @@ export async function POST(
         },
         data: {
           signatureData,
-          signatoryName: signatoryName || undefined,
+          signatoryName: nameCheck.name,
           signedAt: new Date(),
           ipAddress,
           userAgent,

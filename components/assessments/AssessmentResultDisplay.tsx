@@ -21,7 +21,11 @@ export interface GenerateResultPayload {
   assessmentGenerationId: string;
   report: AssessmentReport;
   scope: { items: ScopeItem[] };
-  estimate: { lines: EstimateLine[]; totals: EstimateTotals };
+  /**
+   * null when the server withheld it: a technician receives no price
+   * (RA-8675, lib/auth/redact-money.ts). The report and scope still arrive.
+   */
+  estimate: { lines: EstimateLine[]; totals: EstimateTotals } | null;
   citations: StandardCitation[];
   meta: {
     domain: string;
@@ -42,10 +46,13 @@ export default function AssessmentResultDisplay({
   inspectionId?: string;
   domain?: string;
 }) {
+  const estimate = result.estimate;
   // RA-8275: a blocked total is shown as blocked, never as $0.
-  const totals = result.estimate.totals;
+  const totals = estimate?.totals;
   const estimateSummary =
-    totals.subtotalExGst === null ||
+    !totals
+      ? ""
+      : totals.subtotalExGst === null ||
     totals.gstTotal === null ||
     totals.totalIncGst === null
       ? `total not available: ${totals.missing?.length ?? "some"} line(s) not priced`
@@ -121,6 +128,7 @@ export default function AssessmentResultDisplay({
         </div>
       </details>
 
+      {estimate && totals ? (
       <details className="group">
         <summary className="cursor-pointer text-sm font-medium">
           Estimate ({estimateSummary})
@@ -137,7 +145,7 @@ export default function AssessmentResultDisplay({
               </tr>
             </thead>
             <tbody>
-              {result.estimate.lines.map((line, i) => (
+              {estimate.lines.map((line, i) => (
                 <tr key={i} className="border-t">
                   <td className="px-2 py-1">
                     {line.description}
@@ -168,6 +176,11 @@ export default function AssessmentResultDisplay({
           <p className="mt-1 text-xs text-muted-foreground">{totals.basis}</p>
         ) : null}
       </details>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          Only an owner or manager can see prices.
+        </p>
+      )}
 
       <div className="flex flex-wrap gap-2 items-center pt-1">
         <button
@@ -177,7 +190,8 @@ export default function AssessmentResultDisplay({
         >
           Download JSON ↓
         </button>
-        {inspectionId && domain ? (
+        {/* The PDF is priced, so its route refuses a caller with no estimate. */}
+        {estimate && inspectionId && domain ? (
           <a
             href={`/api/inspections/${encodeURIComponent(inspectionId)}/assessments/${domain}/pdf`}
             className="px-3 py-1.5 text-xs rounded border hover:bg-muted/40"

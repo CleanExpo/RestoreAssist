@@ -5,11 +5,13 @@
  *
  * Fetches `/api/analytics/narrative` and renders the "what changed" prose
  * above the charts. Handles loading (skeleton), empty (onboarding CTA),
- * and error (muted toast + retry) states per ticket spec.
+ * and error (muted toast + retry) states per ticket spec. A business with no
+ * AI key of its own gets a quiet note with a link instead (RA-8908).
  */
 import { useState, useEffect, useCallback } from "react";
 import { Sparkles, RefreshCw, AlertCircle } from "lucide-react";
 import toast from "react-hot-toast";
+import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -27,6 +29,30 @@ interface AINarrativeCardProps {
   period?: NarrativePeriod;
 }
 
+/**
+ * The summary is written only on the business's own active Anthropic
+ * connection, and this card loads by itself, so it asks what is connected
+ * before asking for the summary. Only a clear "none" counts: when the list
+ * cannot be read, the summary is requested and the route decides.
+ */
+async function hasNoAnthropicConnection(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/workspace/provider-connections");
+    if (!res.ok) return false;
+    const body = await res.json();
+    if (!Array.isArray(body?.connections)) return false;
+    return !(
+      body.workspaceId &&
+      body.connections.some(
+        (c: { provider?: string; status?: string }) =>
+          c.provider === "ANTHROPIC" && c.status === "ACTIVE",
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 export default function AINarrativeCard({
   period = "month",
 }: AINarrativeCardProps) {
@@ -36,11 +62,17 @@ export default function AINarrativeCard({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [empty, setEmpty] = useState(false);
+  const [needsKey, setNeedsKey] = useState(false);
 
   const fetchNarrative = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setNeedsKey(false);
     try {
+      if (await hasNoAnthropicConnection()) {
+        setNeedsKey(true);
+        return;
+      }
       const url = new URL("/api/analytics/narrative", window.location.origin);
       url.searchParams.set("period", period);
       url.searchParams.set("compareTo", "previous");
@@ -48,6 +80,11 @@ export default function AINarrativeCard({
       const res = await fetch(url);
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        // Not a fault, and nobody clicked anything: no toast.
+        if (body?.code === "AI_KEY_REQUIRED") {
+          setNeedsKey(true);
+          return;
+        }
         throw new Error(apiErrorMessage(body) || `Request failed (${res.status})`);
       }
       const data: NarrativeResponse = await res.json();
@@ -110,6 +147,32 @@ export default function AINarrativeCard({
               )}
             >
               Generate your first report to see trends.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (needsKey) {
+    return (
+      <Card
+        className={cn(
+          "bg-muted/40",
+          "border-neutral-200 dark:border-slate-700/60",
+        )}
+      >
+        <CardContent className="p-6">
+          <div className="flex items-start gap-3">
+            <Sparkles className="w-5 h-5 text-neutral-500 mt-0.5" />
+            <p className="text-sm text-foreground/90">
+              Add your own AI key to see a written summary of what changed.{" "}
+              <Link
+                href="/dashboard/settings/ai-providers"
+                className="font-medium underline"
+              >
+                Open AI Providers
+              </Link>
             </p>
           </div>
         </CardContent>

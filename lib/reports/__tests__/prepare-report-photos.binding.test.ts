@@ -35,7 +35,7 @@ describe("prepareReportPhotos binds signing to the photo's own inspection", () =
     const fetchImpl = okFetch();
     const out = await prepareReportPhotos(
       [{ id: "p1", inspectionId: "insp-1", url: obj("org-1/insp-1/a.jpg") }],
-      { ownerFolders: ["org-1"], fetchImpl: fetchImpl as unknown as typeof fetch },
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
     );
     expect(signStoredMediaUrl).toHaveBeenCalledWith(obj("org-1/insp-1/a.jpg"));
     expect(out.photos).toHaveLength(1);
@@ -49,7 +49,7 @@ describe("prepareReportPhotos binds signing to the photo's own inspection", () =
         { id: "p1", inspectionId: "insp-1", url: obj("victim-org/victim-insp/secret.jpg") },
         { id: "p2", inspectionId: "insp-1", url: "storage://evidence-optimised/other-org/other-insp/x.jpg" },
       ],
-      { ownerFolders: ["org-1"], fetchImpl: fetchImpl as unknown as typeof fetch },
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
     );
     expect(signStoredMediaUrl).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -61,7 +61,7 @@ describe("prepareReportPhotos binds signing to the photo's own inspection", () =
     const fetchImpl = okFetch();
     const out = await prepareReportPhotos(
       [{ id: "p1", url: obj("org-1/insp-1/a.jpg") }],
-      { ownerFolders: ["org-1"], fetchImpl: fetchImpl as unknown as typeof fetch },
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
     );
     expect(signStoredMediaUrl).not.toHaveBeenCalled();
     expect(out.missing).toBe(1);
@@ -71,7 +71,7 @@ describe("prepareReportPhotos binds signing to the photo's own inspection", () =
     const fetchImpl = okFetch();
     const out = await prepareReportPhotos(
       [{ id: "p1", inspectionId: "insp-1", url: "https://res.cloudinary.com/x/a.jpg" }],
-      { ownerFolders: ["org-1"], fetchImpl: fetchImpl as unknown as typeof fetch },
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
     );
     expect(signStoredMediaUrl).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -94,7 +94,7 @@ describe("prepareReportPhotos never drops a photo silently", () => {
         { id: "p1", inspectionId: "insp-1", url: obj("org-1/insp-1/a.jpg") },
         { id: "p2", inspectionId: "insp-1", url: obj("org-1/insp-1/b.jpg") },
       ],
-      { ownerFolders: ["org-1"], fetchImpl: fetchImpl as unknown as typeof fetch },
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
     );
     expect(out.photos).toHaveLength(0);
     expect(out.missing).toBe(2);

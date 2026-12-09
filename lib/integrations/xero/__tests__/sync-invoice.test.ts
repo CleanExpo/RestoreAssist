@@ -113,6 +113,30 @@ describe("syncInvoiceToXero", () => {
     expect(result.status).toBe("SUBMITTED");
   });
 
+  // RA-7650: the category alone would tax a GST-free Rounding line in Xero.
+  it("RA-7650: sends a Rounding line's own GST treatment", async () => {
+    const fetchMock = mockFetchOnce(200, {
+      Invoices: [{ InvoiceID: "x", InvoiceNumber: "INV-001", Status: "SUBMITTED" }],
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const rounding = (gstRate: number) => ({
+      description: "Rounding",
+      category: "Rounding",
+      quantity: 1,
+      unitPrice: gstRate ? 186 : 1,
+      subtotal: gstRate ? 186 : 1,
+      gstRate,
+    });
+
+    await syncInvoiceToXero(
+      makeInvoice({ lineItems: [rounding(10), rounding(0)] }),
+      makeIntegration(),
+    );
+
+    const sent = JSON.parse(fetchMock.mock.calls[0][1].body).Invoices[0].LineItems;
+    expect(sent.map((l: { TaxType: string }) => l.TaxType)).toEqual(["OUTPUT", "NONE"]);
+  });
+
   it("recovers from 409 by updating the existing invoice", async () => {
     const conflictBody = {
       Invoices: [{ InvoiceID: "xero-existing-id" }],

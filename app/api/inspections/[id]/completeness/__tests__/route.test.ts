@@ -9,6 +9,14 @@ vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+// RA-8734: the GET opens the job with the organisation read reach. The job
+// lookup mock below says whether the caller can reach it.
+vi.mock("@/lib/auth/assert-tenancy", () => ({
+  assertInspectionReadable: async (_session: unknown, id: string) =>
+    (await inspectionFindFirst({ where: { id } }))
+      ? { ok: true, data: { id, userId: "owner", workspaceId: null } }
+      : { ok: false, status: 404, reason: "Inspection not found" },
+}));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findFirst: (...a: unknown[]) => inspectionFindFirst(...a) },

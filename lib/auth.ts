@@ -11,6 +11,11 @@ import crypto from "crypto";
 import { readTotpSecret } from "@/lib/auth/totp-secret";
 import { sessionCookieName, sessionCookieSecure } from "@/lib/auth/session-cookie";
 import {
+  latestSessionRevocation,
+  sessionRevokedSince,
+  tokenMintedAt,
+} from "@/lib/auth/session-revocation";
+import {
   verifyToken as verifyTotp,
   parseRecoveryCodes,
   serializeRecoveryCodes,
@@ -679,24 +684,11 @@ export const authOptions: NextAuthOptions = {
 
       if (token.sub && shouldCheckRevocation) {
         try {
-          const revokeEvent = await prisma.securityEvent.findFirst({
-            where: {
-              userId: token.sub,
-              eventType: "SESSIONS_REVOKED",
-            },
-            orderBy: { createdAt: "desc" },
-            select: { createdAt: true },
-          });
-          if (revokeEvent) {
-            const mintedAt =
-              typeof (token as any).mintedAt === "number"
-                ? (token as any).mintedAt
-                : typeof token.iat === "number"
-                  ? token.iat
-                  : null;
-            const revokedAt = Math.floor(
-              revokeEvent.createdAt.getTime() / 1000,
-            );
+          // RA-8858: lib/auth/session-revocation.ts owns the lookup and the
+          // comparison; readers of the raw cookie apply the same rule.
+          const revokedAt = await latestSessionRevocation(token.sub);
+          if (revokedAt !== null) {
+            const mintedAt = tokenMintedAt(token);
             // A successful authorize() just reminted this token. That is
             // a new session, not a leftover cookie, so do not strip sub
             // on the same callback that stamped mintedAt.
@@ -709,7 +701,7 @@ export const authOptions: NextAuthOptions = {
               // (name/email still on the cookie) while every API 401'd
               // because session.user.id was missing.
               (token as any).mintedAt = nowSeconds;
-            } else if (revokedAt > mintedAt) {
+            } else if (sessionRevokedSince(revokedAt, mintedAt)) {
               return { ...token, sub: undefined, revoked: true } as any;
             }
           }

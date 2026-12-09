@@ -5,10 +5,11 @@ import { prisma } from "@/lib/prisma";
 import { recordMutationAudit } from "@/lib/audit-log";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { resolvePriceableReport } from "@/lib/auth/assert-tenancy";
 
 /**
  * GET /api/estimates/[id] — fetch a single estimate with full line items
- * and commercial params. Ownership enforced (estimate.userId === session).
+ * and commercial params, for a caller who may price its report (RA-8809).
  *
  * Closes RA-1268 (GET-by-id missing — UI couldn't retrieve a single
  * estimate, forcing round-trips through parent report).
@@ -47,7 +48,14 @@ export async function GET(
       },
     });
 
-    if (!estimate || estimate.userId !== session.user.id) {
+    const priceable = estimate
+      ? await resolvePriceableReport(session, estimate.reportId)
+      : null;
+    if (
+      !estimate ||
+      !priceable?.ok ||
+      estimate.userId !== priceable.data.reportOwnerId
+    ) {
       // Return 404 (not 403) so we don't leak existence
       return apiError(_request, {
         code: "NOT_FOUND",
@@ -96,10 +104,16 @@ export async function DELETE(
 
     const estimate = await prisma.estimate.findUnique({
       where: { id },
-      select: { id: true, userId: true, status: true },
+      select: { id: true, userId: true, reportId: true, status: true },
     });
 
-    if (!estimate || estimate.userId !== session.user.id) {
+    // Deleting stays with the account the estimate is saved under, and only
+    // while its report is still theirs to price.
+    const priceable =
+      estimate && estimate.userId === session.user.id
+        ? await resolvePriceableReport(session, estimate.reportId)
+        : null;
+    if (!estimate || !priceable?.ok || priceable.data.colleague) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Not found",

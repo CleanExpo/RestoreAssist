@@ -31,6 +31,8 @@ const HARDENED_SITES: Record<string, string[]> = {
   "app/api/auth/change-password/route.ts": ["change-password"],
   "app/api/auth/2fa/enable/route.ts": ["2fa-enable"],
   "app/api/auth/2fa/disable/route.ts": ["2fa-disable"],
+  "app/api/auth/2fa/recovery-codes/route.ts": ["2fa-disable"],
+  "app/api/auth/2fa/setup/route.ts": ["2fa-setup"],
   "app/api/auth/google-signin/route.ts": ["google-signin"],
   "app/api/auth/google-session/route.ts": ["google-session"],
   // AI-spend surfaces (each burns provider tokens per request).

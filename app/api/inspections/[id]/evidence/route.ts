@@ -17,6 +17,7 @@ import { apiError, fromException, logRefusal } from "@/lib/api-errors";
 import { bodyField, requiredIdentifier } from "@/lib/request-identifier";
 import { reportError } from "@/lib/observability";
 import { signStoredMediaUrl } from "@/lib/storage/sign-stored-url";
+import { loadMediaOwner } from "@/lib/storage/media-owner";
 import {
   getIdempotencyKey,
   withIdempotency,
@@ -136,11 +137,13 @@ export async function GET(
     });
 
     // P0-1: re-sign private-bucket media URLs at read time (legacy hosts pass through).
+    // RA-8929: only objects that belong to this job are signed.
+    const owner = await loadMediaOwner(inspectionId);
     const signedItems = await Promise.all(
       evidenceItems.map(async (e) => ({
         ...e,
-        fileUrl: await signStoredMediaUrl(e.fileUrl),
-        thumbnailUrl: await signStoredMediaUrl(e.thumbnailUrl),
+        fileUrl: await signStoredMediaUrl(e.fileUrl, owner),
+        thumbnailUrl: await signStoredMediaUrl(e.thumbnailUrl, owner),
       })),
     );
 

@@ -207,7 +207,7 @@ describe.skipIf(!HAS_DB)("RA-8001 POST /api/agents/workflows", () => {
     it("[AC9] no key at all (NoWorkspaceKeyError) is the same 402", async () => {
       as(seed.fundedTrial);
       const { NoWorkspaceKeyError } = await import("@/lib/ai/resolve-workspace-ai-key");
-      resolveWorkspaceAiKey.mockRejectedValue(new NoWorkspaceKeyError("ANTHROPIC", "PLATFORM_NOT_READY"));
+      resolveWorkspaceAiKey.mockRejectedValue(new NoWorkspaceKeyError("ANTHROPIC"));
       const before = await workflowCount(seed.fundedTrial);
       const { status, body } = await create({});
       expect(status).toBe(402);

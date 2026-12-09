@@ -57,6 +57,12 @@ vi.mock("@/lib/idempotency", () => ({
     fn: () => Promise<Response>,
   ) => fn(),
 }));
+// RA-8066: whose invoices count for a job is proven on a database in
+// technician-job-invoice.integration.test.ts; here the caller is a solo account.
+vi.mock("@/lib/organization-credits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/organization-credits")>()),
+  getResourceTenantOwner: async (userId: string) => userId,
+}));
 vi.mock("@/lib/lifecycle/inspection-state-machine", () => ({
   canTransition: (...args: unknown[]) => mocks.canTransition(...args),
 }));

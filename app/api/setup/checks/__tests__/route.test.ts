@@ -7,11 +7,6 @@ vi.mock('next-auth', () => ({
 }));
 import { getServerSession } from 'next-auth';
 
-vi.mock('@/lib/ai/model-router', () => ({
-  routeBasic: vi.fn(),
-}));
-import { routeBasic } from '@/lib/ai/model-router';
-
 describe.skipIf(!process.env.DATABASE_URL)('GET /api/setup/checks', () => {
   let testUserId = '';
   let testOrgId = '';
@@ -33,7 +28,6 @@ describe.skipIf(!process.env.DATABASE_URL)('GET /api/setup/checks', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     (getServerSession as any).mockResolvedValue({ user: { id: testUserId, email: 't@t.com' } });
-    (routeBasic as any).mockResolvedValue({ text: 'ok', confidence: 1 });
   });
 
   it('returns 401 when unauthenticated', async () => {
@@ -42,12 +36,12 @@ describe.skipIf(!process.env.DATABASE_URL)('GET /api/setup/checks', () => {
     expect(res.status).toBe(401);
   });
 
-  it('returns 10 capability rows for an authenticated user', async () => {
+  it('returns 9 capability rows for an authenticated user', async () => {
     const res = await GET();
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(Array.isArray(json.data.checks)).toBe(true);
-    expect(json.data.checks).toHaveLength(10);
+    expect(json.data.checks).toHaveLength(9);
     for (const c of json.data.checks) {
       expect(['green', 'yellow', 'red']).toContain(c.status);
       expect(typeof c.capability).toBe('string');

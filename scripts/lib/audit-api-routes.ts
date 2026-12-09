@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 
@@ -108,7 +109,6 @@ function addFinding(
 function hasAuth(content: string): boolean {
   return (
     content.includes("getServerSession(") ||
-    content.includes("getToken(") ||
     content.includes("verifyAdminFromDb(") ||
     // requireOwner() is the codebase's named ownership gate; it resolves to
     // getServerSession internally. Recognising it here is behaviour-based
@@ -123,6 +123,37 @@ function hasAuth(content: string): boolean {
     // with a getToken fallback. Behaviour-based, same as the two above.
     content.includes("getApiSession(")
   );
+}
+
+// RA-8858: routes whose gate is not one of the names above are accepted only as
+// a reviewed entry, pinned to the exact bytes that were reviewed (line endings
+// normalised). Finding the name liveSessionToken( in a file proves nothing: it
+// could sit in a comment, or its result could be ignored. A reviewed route that
+// changes in any way fails this audit until it is reviewed and pinned again.
+// The raw getToken( is no longer accepted either: since RA-8858 only
+// lib/auth/session-revocation.ts may call it, and no route does.
+// Re-pin with: shasum -a 256 <route file> (after checking it has no CR bytes).
+export const REVIEWED_ROUTE_GATES: ReadonlyMap<string, string> = new Map([
+  [
+    // liveSessionToken(request), then 401 unless token.sub (RA-8858).
+    "app/api/claims/google-drive-token/route.ts",
+    "f4d91e80a55bb53aa44b0060c2e5b21fd255163a14f423a09544447844c82f2d",
+  ],
+]);
+
+export function reviewedContentHash(content: string): string {
+  return createHash("sha256")
+    .update(content.replace(/\r\n?/g, "\n"), "utf8")
+    .digest("hex");
+}
+
+// The one answer to "is this route gated?". A pinned path is decided by its pin
+// alone: it never falls back to the name matches in hasAuth(), so a comment
+// naming another gate cannot stand in for the reviewed bytes.
+function isGated(file: string, content: string): boolean {
+  const pin = REVIEWED_ROUTE_GATES.get(file);
+  if (pin !== undefined) return reviewedContentHash(content) === pin;
+  return hasAuth(content);
 }
 
 function hasTestHelperEnvGuard(content: string): boolean {
@@ -267,7 +298,7 @@ export function auditApiRoute(
     !isExempt &&
     !publicTokenRoute &&
     !isGuardedTestHelper &&
-    !hasAuth(content)
+    !isGated(normalized, content)
   ) {
     addFinding(
       findings,
@@ -331,7 +362,7 @@ export function auditApiRoute(
     );
   }
 
-  if (publicTokenRoute && !hasAuth(content)) {
+  if (publicTokenRoute && !isGated(normalized, content)) {
     addFinding(
       findings,
       normalized,

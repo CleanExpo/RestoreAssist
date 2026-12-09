@@ -16,6 +16,7 @@ import { validateCsrf } from "@/lib/csrf";
 import { init } from "@/lib/progress/service";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { readOptionalBodyId } from "@/lib/auth/body-id";
 import { resolveProgressAuthority } from "../_authority";
 
 export async function POST(
@@ -58,11 +59,25 @@ export async function POST(
         });
       }
 
-      let body: { inspectionId?: string } = {};
+      let body: { inspectionId?: unknown } = {};
       try {
         body = rawBody ? JSON.parse(rawBody) : {};
       } catch {
         body = {};
+      }
+
+      // RA-8887: a malformed inspectionId (a number, boolean or object) is
+      // refused here, so it can never skip the service's owner check.
+      const inspectionRef = readOptionalBodyId(
+        body.inspectionId,
+        "inspectionId",
+      );
+      if (!inspectionRef.ok) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: inspectionRef.message,
+          status: 400,
+        });
       }
 
       const result = await init({
@@ -70,7 +85,7 @@ export async function POST(
         actorUserId: userId,
         actorRole: authority.role,
         actorName: session.user.name ?? session.user.email ?? "unknown",
-        inspectionId: body.inspectionId ?? null,
+        inspectionId: inspectionRef.id ?? null,
       });
 
       if (!result.ok) {

@@ -37,12 +37,16 @@ export type RecordSubscriptionEventResult =
  * Callers that pass `stripeEventId: null` (e.g. internal trial-expired sweeps
  * with no Stripe event) always get `recorded`; idempotency must be enforced
  * upstream in that case.
+ *
+ * Pass the transaction's client as `db` to commit the row with the change it
+ * describes.
  */
 export async function recordSubscriptionEvent(
   input: RecordSubscriptionEventInput,
+  db: Pick<Prisma.TransactionClient, "subscriptionEvent"> = prisma,
 ): Promise<RecordSubscriptionEventResult> {
   if (input.stripeEventId) {
-    const existing = await prisma.subscriptionEvent.findUnique({
+    const existing = await db.subscriptionEvent.findUnique({
       where: { stripeEventId: input.stripeEventId },
       select: { id: true },
     });
@@ -50,7 +54,7 @@ export async function recordSubscriptionEvent(
       return { kind: "deduped", existingId: existing.id };
     }
   }
-  const created = await prisma.subscriptionEvent.create({
+  const created = await db.subscriptionEvent.create({
     data: {
       userId: input.userId,
       eventType: input.eventType,

@@ -101,7 +101,9 @@ function memoryDatabase() {
 }
 
 async function closeJob(db: ReturnType<typeof memoryDatabase>["db"]) {
-  const context = await loadTransitionContext(db as never, INSPECTION_ID);
+  const context = await loadTransitionContext(db as never, INSPECTION_ID, [
+    "user-1",
+  ]);
   return {
     context,
     result: canTransition(

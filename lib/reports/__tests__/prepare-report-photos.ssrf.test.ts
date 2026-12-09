@@ -51,7 +51,6 @@ describe("prepareReportPhotos never fetches a non-storage URL (RA-7879)", () => 
       ],
       {
         inspectionId: "insp-1",
-        ownerFolders: ["org-1"],
         fetchImpl: fetchImpl as unknown as typeof fetch,
       },
     );
@@ -100,7 +99,6 @@ describe("prepareReportPhotos allows only our own Cloudinary photos", () => {
   const run = (url: string, fetchImpl = okFetch()) =>
     prepareReportPhotos([{ id: "p1", inspectionId: "insp-1", url }], {
       inspectionId: "insp-1",
-      ownerFolders: ["org-1"],
       fetchImpl: fetchImpl as unknown as typeof fetch,
     }).then((out) => ({ out, fetchImpl }));
 

@@ -106,8 +106,8 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
       : { ok: false, status: 404, reason: "Inspection not found" };
   },
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/prisma", () => {
+  const prisma: Record<string, unknown> = {
     inspection: {
       findFirst: (...a: unknown[]) => mocks.inspectionFindFirst(...a),
     },
@@ -126,8 +126,12 @@ vi.mock("@/lib/prisma", () => ({
       create: (...a: unknown[]) => mocks.clientMutationCreate(...a),
       updateMany: (...a: unknown[]) => mocks.clientMutationUpdateMany(...a),
     },
-  },
-}));
+  };
+  // RA-8940: the moisture reading, its audit row and the cached reply commit
+  // in one transaction.
+  prisma.$transaction = (fn: (tx: unknown) => unknown) => fn(prisma);
+  return { prisma };
+});
 
 import { POST as postMoisture } from "../moisture/route";
 import { POST as postEnvironmental } from "../environmental/route";

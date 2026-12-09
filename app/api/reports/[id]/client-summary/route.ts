@@ -1,3 +1,4 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -14,6 +15,7 @@ import {
   NoWorkspaceKeyError,
   type WorkspaceAiKeySource,
 } from "@/lib/ai/resolve-workspace-ai-key";
+import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import { hasTrialFullPlan } from "@/lib/billing/trial-full-plan";
 import {
@@ -85,6 +87,7 @@ export async function POST(
         clientSummaryCache: true,
         clientSummaryCachedAt: true,
         createdAt: true,
+        inspection: { select: { claimType: true } },
       },
     });
 
@@ -95,6 +98,14 @@ export async function POST(
         status: 404,
       });
     }
+
+    // RA-8899: the client summary prompt is water-only.
+    const claimWriterRefusal = refuseUnavailableClaimWriter(
+      request,
+      "reports/[id]/client-summary",
+      { hazardType: report.hazardType, claimType: report.inspection?.claimType },
+    );
+    if (claimWriterRefusal) return claimWriterRefusal;
 
     // Rule 8 — subscription gate before any AI call.
     // RA-7893: the plan, and the balance a trial charge lands on
@@ -157,7 +168,7 @@ export async function POST(
       if (error instanceof NoWorkspaceKeyError) {
         return apiError(request, {
           code: "PAYMENT_REQUIRED",
-          message: error.message,
+          message: REPORT_AI_KEY_REQUIRED_BODY,
           status: 402,
         });
       }

@@ -492,6 +492,23 @@ export async function withIdempotencyFingerprint({
   if (response.ok && (successCompletedInHandler === true ||
       (successCompletedInHandler === "when-marked" &&
         response.headers.get("X-RestoreAssist-Idempotency-Completed-In-Transaction") === "true"))) {
+    // RA-8940: the sync ledger still records the success. Best effort: the
+    // business write has committed, so a ledger failure must not turn it
+    // into an error the client would retry.
+    if (clientMutation?.mutationId) {
+      try {
+        await completeClientMutationLedger({
+          clientMutation,
+          responseStatus: response.status,
+          responseBody: await response.clone().text(),
+        });
+      } catch (err) {
+        console.error("[idempotency] client mutation ledger completion failed", {
+          path,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     return response;
   }
 

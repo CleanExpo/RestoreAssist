@@ -5,7 +5,11 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sanitizeString } from "@/lib/sanitize";
 import { applyRateLimit } from "@/lib/rate-limiter";
-import { withIdempotency } from "@/lib/idempotency";
+import { getIdempotencyKey, withIdempotency } from "@/lib/idempotency";
+import {
+  createMoistureReadingInTransaction,
+  IdempotencyReservationLostError,
+} from "@/lib/capture/moisture-reading-writer";
 import { apiError, fromException } from "@/lib/api-errors";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { assertInspectionCapturable } from "@/lib/auth/assert-tenancy";
@@ -191,44 +195,71 @@ export async function POST(
           createData.mapY = Math.min(1, Math.max(0, my));
         }
 
-        const moistureReading = await (prisma.moistureReading.create as any)({
-          data: createData,
-        });
-
-        // Create audit log
-        await prisma.auditLog.create({
-          data: {
+        // RA-8940: the reading, its audit row and the cached reply commit
+        // together. A failed audit write used to leave the reading saved
+        // behind a 5xx; the retry with the same key then saved a second one.
+        const keyResult = getIdempotencyKey(request);
+        const key = keyResult.ok ? keyResult.key : null;
+        const moistureReading = await prisma.$transaction((tx) =>
+          createMoistureReadingInTransaction(tx, {
             inspectionId: id,
-            action: "Moisture reading added",
-            entityType: "MoistureReading",
-            entityId: moistureReading.id,
             userId,
-            changes: JSON.stringify({
-              location: moistureReading.location,
-              surfaceType: moistureReading.surfaceType,
-              moistureLevel: moistureReading.moistureLevel,
-              isBaseline: moistureReading.isBaseline,
-              isMonitoringPoint: moistureReading.isMonitoringPoint,
-            }),
-          },
-        });
+            data: createData,
+            idempotency: key
+              ? {
+                  scope: userId,
+                  key,
+                  method: "POST",
+                  path: request.nextUrl.pathname,
+                  rawBody,
+                }
+              : null,
+          }),
+        );
 
         void notifyClientDryingChange(id);
 
-        return NextResponse.json({ moistureReading }, { status: 201 });
+        return NextResponse.json(
+          { moistureReading },
+          {
+            status: 201,
+            ...(key
+              ? {
+                  headers: {
+                    "X-RestoreAssist-Idempotency-Completed-In-Transaction":
+                      "true",
+                  },
+                }
+              : {}),
+          },
+        );
       } catch (error) {
+        if (error instanceof IdempotencyReservationLostError) {
+          // Nothing was written. Keep the reservation so a retry waits for
+          // it to lapse, then runs once.
+          const response = apiError(request, {
+            code: "CONFLICT",
+            message: "The reading could not be confirmed. Try again.",
+            status: 409,
+          });
+          response.headers.set("X-RestoreAssist-Idempotency-Uncertain", "true");
+          return response;
+        }
         return fromException(request, error, { stage: "moisture-create" });
       }
     },
-    workspace
-      ? {
-          clientMutation: {
-            workspaceId: workspace.id,
-            userId,
-            inspectionId: id,
-            mutationType: "moisture-reading",
-          },
-        }
-      : undefined,
+    {
+      successCompletedInHandler: "when-marked",
+      ...(workspace
+        ? {
+            clientMutation: {
+              workspaceId: workspace.id,
+              userId,
+              inspectionId: id,
+              mutationType: "moisture-reading",
+            },
+          }
+        : {}),
+    },
   );
 }

@@ -23,15 +23,25 @@ const itemUpdateMany = vi.fn();
 const itemCreate = vi.fn();
 const resolveInspectionWrite = vi.fn();
 const assertInspectionTenancy = vi.fn();
+// RA-8734: the GET opens the job with the organisation read reach.
+const assertInspectionReadable = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: vi.fn(async () => ({ user: { id: "owner-1" } })),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+// RA-8929: the route loads the job's media owner before signing; the binding
+// itself is covered by lib/storage/__tests__/ra-8929-signer-binding.test.ts.
+const loadMediaOwner = vi.hoisted(() =>
+  vi.fn(async (inspectionId: string) => ({ inspectionId })),
+);
+vi.mock("@/lib/storage/media-owner", () => ({ loadMediaOwner }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: async () => ({ role: "ADMIN", organizationId: null, organizationLeftAt: null, organizationLeftId: null, organization: null }) },
     inspectionPhoto: { findMany: (...a: unknown[]) => photoFindMany(...a) },
+    // RA-8501: GET also lists the job's rooms.
+    sketchRoom: { findMany: vi.fn(async () => []) },
     contentsPackOutItem: {
       findMany: (...a: unknown[]) => itemFindMany(...a),
       findFirst: (...a: unknown[]) => itemFindFirst(...a),
@@ -45,6 +55,7 @@ vi.mock("@/lib/idempotency", () => ({
 }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertInspectionTenancy: (...a: unknown[]) => assertInspectionTenancy(...a),
+  assertInspectionReadable: (...a: unknown[]) => assertInspectionReadable(...a),
   resolveInspectionWrite: (...a: unknown[]) => resolveInspectionWrite(...a),
   writeWithinInspectionScope: (
     _w: unknown,
@@ -109,6 +120,10 @@ const item = (over: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", SUPABASE);
+  loadMediaOwner.mockReset();
+  loadMediaOwner.mockImplementation(async (inspectionId: string) => ({
+    inspectionId,
+  }));
   for (const m of [
     photoFindMany,
     itemFindMany,
@@ -126,6 +141,7 @@ beforeEach(() => {
     },
   });
   assertInspectionTenancy.mockResolvedValue({ ok: true });
+  assertInspectionReadable.mockResolvedValue({ ok: true });
   // Photos on this job: one Supabase (private bucket), one Cloudinary.
   photoFindMany.mockImplementation(
     async ({ where }: { where: { inspectionId: string } }) =>
@@ -205,6 +221,22 @@ describe("PATCH contents-pack-out/[itemId] — item photos (RA-8537)", () => {
     itemUpdateMany.mockResolvedValue({ count: 0 });
     const res = await patch({ afterPhotoUrl: CLOUDINARY });
     expect(res.status).toBe(404);
+  });
+});
+
+describe("owner read happens before any write (RA-8929)", () => {
+  it("POST writes no item when the owner read fails", async () => {
+    loadMediaOwner.mockRejectedValueOnce(new Error("db down"));
+    const res = await post({ itemDescription: "Sofa", packOutDecision: "PACK_OUT" });
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    expect(itemCreate).not.toHaveBeenCalled();
+  });
+
+  it("PATCH changes no photo when the owner read fails", async () => {
+    loadMediaOwner.mockRejectedValueOnce(new Error("db down"));
+    const res = await patch({ beforePhotoUrl: null });
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    expect(itemUpdateMany).not.toHaveBeenCalled();
   });
 });
 

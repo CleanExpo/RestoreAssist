@@ -14,7 +14,7 @@ import {
 } from "@/lib/idempotency";
 import { isRecentlyIssuedCreationKey } from "@/lib/creation-attempt-key";
 import { apiError, fromException } from "@/lib/api-errors";
-import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
+import { canSeeMoney, moneySafe, redactMoney } from "@/lib/auth/redact-money";
 import {
   assertReportLinkable,
   reportLinkableInTx,
@@ -43,6 +43,25 @@ export async function GET(request: NextRequest) {
         status: 401,
       });
     }
+
+    // RA-8683: the ONE exit for a reply that carries jobs. The whole body goes
+    // through the money owner, so a branch cannot send a job around it.
+    // `pagination` alone stays outside: its `total` counts jobs, and `total` is
+    // a money key by name. Every caller awaits it, so a failed role read is
+    // answered by this handler's catch.
+    const reply = async (
+      body: Record<string, unknown>,
+      pagination?: {
+        page: number;
+        limit: number;
+        total: number | null;
+        pages: number | null;
+      },
+    ) =>
+      NextResponse.json({
+        ...(await moneySafe(session, body)),
+        ...(pagination ? { pagination } : {}),
+      });
 
     const { searchParams } = new URL(request.url);
     const reportId = searchParams.get("reportId");
@@ -101,9 +120,8 @@ export async function GET(request: NextRequest) {
           lossDescription: true, technicianName: true,
         },
       });
-      return NextResponse.json(saved
-        ? { state: "complete", inspection: saved }
-        : { state: "unconfirmed" });
+      if (!saved) return NextResponse.json({ state: "unconfirmed" });
+      return await reply({ state: "complete", inspection: saved });
     }
 
     if (clientId) {
@@ -144,10 +162,10 @@ export async function GET(request: NextRequest) {
         }),
       ]);
 
-      return NextResponse.json({
-        inspections,
-        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
-      });
+      return await reply(
+        { inspections },
+        { page, limit, total, pages: Math.ceil(total / limit) },
+      );
     }
 
     if (reportId) {
@@ -179,15 +197,7 @@ export async function GET(request: NextRequest) {
           photos: true,
         },
       });
-      // RA-8494: the whole job comes back here, so its money goes only to
-      // a caller who may see prices.
-      if (inspection) {
-        return NextResponse.json({
-          inspection: (await canSeeMoney(session))
-            ? inspection
-            : redactMoney(inspection),
-        });
-      }
+      if (inspection) return await reply({ inspection });
 
       return apiError(request, {
         code: "NOT_FOUND",
@@ -387,11 +397,7 @@ export async function GET(request: NextRequest) {
       const nextCursor = hasMore && inspections.length > 0
         ? inspections[inspections.length - 1].id
         : null;
-      return NextResponse.json({
-        inspections,
-        nextCursor,
-        pagination: { page, limit, total, pages },
-      });
+      return await reply({ inspections, nextCursor }, { page, limit, total, pages });
     }
 
     // Get inspections
@@ -427,7 +433,7 @@ export async function GET(request: NextRequest) {
         nextCursor = lastItem.id;
         inspections.splice(limit); // remove extra item from results
       }
-      return NextResponse.json({ inspections, nextCursor });
+      return await reply({ inspections, nextCursor });
     }
 
     // Page-based mode: also expose nextCursor so clients can switch to "Load More"
@@ -436,16 +442,10 @@ export async function GET(request: NextRequest) {
       nextCursor = inspections[inspections.length - 1].id;
     }
 
-    return NextResponse.json({
-      inspections,
-      nextCursor,
-      pagination: {
-        page,
-        limit,
-        total: total!,
-        pages,
-      },
-    });
+    return await reply(
+      { inspections, nextCursor },
+      { page, limit, total: total!, pages },
+    );
   } catch (error) {
     return fromException(request, error, { stage: "list" });
   }

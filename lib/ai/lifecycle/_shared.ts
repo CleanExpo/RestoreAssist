@@ -45,6 +45,11 @@ export interface LifecycleHookSpec<TInput, TDraft> {
   build: (ctx: { input: TInput; useByok: boolean }) => Promise<TDraft>;
   /** Deterministic template returned when AI is unavailable or credits exhausted. */
   fallback: (input: TInput) => TDraft;
+  /**
+   * The draft must be the template: no model is asked and no credit is taken.
+   * The subscription gate and the AuditLog row still apply.
+   */
+  templateOnly?: boolean;
   /** Inspection id to anchor the AuditLog row to. Required. */
   inspectionId: string;
   /**
@@ -103,6 +108,12 @@ export async function runLifecycleHook<TInput, TDraft>(
       code: "SUBSCRIPTION_REQUIRED",
       message: `Subscription status ${status ?? "MISSING"} not permitted`,
     };
+  }
+
+  if (spec.templateOnly) {
+    const draft = spec.fallback(spec.input);
+    await writeAuditLog(spec, "fallback");
+    return { ok: true, draft, source: "fallback" };
   }
 
   // 2. BYOK detection — if the workspace has a ProviderConnection, route

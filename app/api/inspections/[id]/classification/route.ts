@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
   assertInspectionAssignedWrite,
+  resolveInspectionReach,
   writeWithinInspectionScope,
 } from "@/lib/auth/assert-tenancy";
 import { z } from "zod";
@@ -53,11 +54,20 @@ export async function GET(
 
     const { id } = await params;
 
+    // D-023: the classification is read with the organisation read reach, so
+    // the owner and managers see what the technician recorded (RA-8734). The
+    // POST below keeps the assigned-write reach (D-028).
+    const reach = await resolveInspectionReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: reach.status === 401 ? "UNAUTHORIZED" : "NOT_FOUND",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
+
     const inspection = await prisma.inspection.findFirst({
-      where: {
-        id,
-        userId: session.user.id,
-      },
+      where: { AND: [{ id }, reach.data] },
       include: {
         classifications: {
           orderBy: { createdAt: "desc" },

@@ -145,6 +145,13 @@ const RECIPES = {
       match: /production smoke target must be exactly/,
     },
   ],
+  "scripts/ci/secrets-scan-tracked-tree.mjs": [
+    {
+      name: "outside a git checkout is exit 2, never a pass",
+      code: 2,
+      match: /Secrets scan: NOT SCANNED\. This is not a git checkout/,
+    },
+  ],
   "scripts/ci/check-corpus-hygiene.mjs": [
     { name: "usage: no --dir is exit 2", code: 2, match: /usage: check-corpus-hygiene\.mjs --dir/ },
     {

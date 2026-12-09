@@ -17,6 +17,19 @@ import { mirrorClaimProgressLifecycleState } from "@/lib/claim-progress/mirror-l
 import { resolveCanonicalClientForInspection } from "@/lib/canonical/resolve-job-client";
 import { loadActorProgressRole } from "@/lib/progress/actor-role";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  ROUNDING_LINE_CATEGORY,
+  roundingLines,
+} from "@/lib/invoices/rounding-line";
+import {
+  invoiceableJobStillHeld,
+  resolveInvoiceableJob,
+  type InvoiceableJob,
+} from "@/lib/auth/assert-tenancy";
+import {
+  inspectionInvoiceQuery,
+  jobInvoiceOwnerIds,
+} from "@/lib/lifecycle/inspection-invoice";
 
 const toCents = (amount: number | null) => dollarsToCents(amount ?? 0);
 
@@ -96,6 +109,7 @@ const ISSUE_INVOICE_CONTEXT = {
 } as const;
 
 class BillingTransitionConflict extends Error {}
+class InvoiceReachLost extends Error {}
 
 const existingInvoiceSelect = {
   id: true,
@@ -133,15 +147,23 @@ async function advanceInspectionToBilling(
   tx: Prisma.TransactionClient,
   args: {
     inspectionId: string;
+    /** The caller, recorded as the actor. */
     userId: string;
+    job: InvoiceableJob;
     actorName: string;
     actorRole: string;
   },
 ): Promise<"transitioned" | "already-in-billing"> {
+  // Every write path of this route passes through here inside its transaction,
+  // so a role or business change since the access decision rolls it all back.
+  if (!(await invoiceableJobStillHeld(tx, args.job))) {
+    throw new InvoiceReachLost();
+  }
+
   const cas = await tx.inspection.updateMany({
     where: {
       id: args.inspectionId,
-      userId: args.userId,
+      userId: args.job.jobOwnerId,
       status: InspectionStatus.SUBMITTED,
       signedAt: { not: null },
     },
@@ -150,7 +172,7 @@ async function advanceInspectionToBilling(
 
   if (cas.count === 0) {
     const current = await tx.inspection.findFirst({
-      where: { id: args.inspectionId, userId: args.userId },
+      where: { id: args.inspectionId, userId: args.job.jobOwnerId },
       select: { status: true, signedAt: true },
     });
     if (current?.status === InspectionStatus.IN_BILLING && current.signedAt) {
@@ -211,10 +233,24 @@ export async function GET(
 
     const { id } = await params;
 
-    // Verify ownership
+    // RA-8066: the caller's own job, or a job of the business they run.
+    const access = await resolveInvoiceableJob(session, id);
+    if (!access.ok) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Inspection not found",
+        status: 404,
+      });
+    }
+    const { jobOwnerId } = access.data;
+    const invoiceOwnerIds = await jobInvoiceOwnerIds({
+      userId: jobOwnerId,
+      createdAt: access.data.createdAt,
+    });
+
     const inspection = await prisma.inspection.findFirst({
-      where: { id, userId: session.user.id },
-      select: { id: true, inspectionNumber: true },
+      where: { id, userId: jobOwnerId },
+      select: { id: true, inspectionNumber: true, reportId: true },
     });
 
     if (!inspection) {
@@ -225,19 +261,38 @@ export async function GET(
       });
     }
 
-    // Prefer durable source key `inspection:{id}`; fall back to legacy notes match
-    const invoice = await prisma.invoice.findFirst({
-      where: {
-        userId: session.user.id,
-        OR: [
-          { source: `inspection:${inspection.id}` },
+    // The job's invoice: this job's report and tag, under either of its
+    // invoice accounts.
+    const jobInvoice = inspection.reportId
+      ? [
+          inspectionInvoiceQuery(
+            inspection.id,
+            inspection.reportId,
+            invoiceOwnerIds,
+          ).where,
+        ]
+      : [];
+    // Earlier ways of finding it, kept for a job owner reading their own job.
+    // A colleague on a job with no report is left with an empty OR, which
+    // matches no invoice.
+    const ownJobMatches = access.data.colleague
+      ? []
+      : [
+          { userId: jobOwnerId, source: `inspection:${inspection.id}` },
           {
+            userId: jobOwnerId,
             source: "inspection",
             notes: { contains: inspection.inspectionNumber },
           },
-          { notes: { contains: inspection.inspectionNumber } },
-        ],
-      },
+          {
+            userId: jobOwnerId,
+            notes: { contains: inspection.inspectionNumber },
+          },
+        ];
+
+    // Prefer durable source key `inspection:{id}`; fall back to legacy notes match
+    const invoice = await prisma.invoice.findFirst({
+      where: { OR: [...jobInvoice, ...ownJobMatches] },
       include: {
         lineItems: {
           orderBy: { sortOrder: "asc" },
@@ -300,14 +355,43 @@ export async function POST(
   const userId = session.user.id;
   const { id } = await params;
 
+  // RA-8066: the caller's own job, or a job of the business they run. Asked
+  // before the idempotency replay, so a stored reply is only given to a caller
+  // who can still reach the job.
+  let access: Awaited<ReturnType<typeof resolveInvoiceableJob>>;
+  try {
+    access = await resolveInvoiceableJob(session, id);
+  } catch (error) {
+    return fromException(request, error, {
+      stage: "inspection-generate-invoice-post",
+    });
+  }
+  if (!access.ok) {
+    return apiError(request, {
+      code: "NOT_FOUND",
+      message: "Inspection not found",
+      status: 404,
+    });
+  }
+  const job = access.data;
+
   // RA-1266: CRITICAL — generates an Invoice from an approved estimate. Retry
   // without idempotency would create two invoices for the same job.
   return withIdempotency(request, userId, async () => {
     try {
+      // The job, report, client and estimate stay under the job owner's
+      // account; a new invoice sits under `billingUserId`; the caller is the
+      // actor.
+      const { jobOwnerId, billingUserId } = job;
+      const invoiceOwnerIds = await jobInvoiceOwnerIds({
+        userId: jobOwnerId,
+        createdAt: job.createdAt,
+      });
+
       const gstTreatment = await resolveUserGstTreatment(userId);
       // Resolve the inspection, report and client in one tenant-scoped query.
       const inspection = await prisma.inspection.findFirst({
-        where: { id, userId },
+        where: { id, userId: jobOwnerId },
         select: {
           id: true,
           status: true,
@@ -348,7 +432,7 @@ export async function POST(
       if (
         !inspection.reportId ||
         !inspection.report ||
-        inspection.report.userId !== userId
+        inspection.report.userId !== jobOwnerId
       ) {
         return apiError(request, {
           code: "CONFLICT",
@@ -360,10 +444,10 @@ export async function POST(
       const report = inspection.report;
       const canonicalClient = await resolveCanonicalClientForInspection(
         prisma,
-        { inspectionId: id, ownerUserId: userId },
+        { inspectionId: id, ownerUserId: jobOwnerId },
       );
       const client = canonicalClient ?? report.client;
-      if (!client || client.userId !== userId) {
+      if (!client || client.userId !== jobOwnerId) {
         return apiError(request, {
           code: "CONFLICT",
           message:
@@ -416,8 +500,17 @@ export async function POST(
       const billingActor = {
         inspectionId: inspection.id,
         userId,
+        job,
         actorName: session.user.name ?? "User",
         actorRole,
+      };
+
+      // The job's tagged invoice under either of its invoice accounts: asked
+      // before the transaction, inside it, and after losing the estimate lock.
+      const taggedInvoice = {
+        userId: { in: invoiceOwnerIds },
+        reportId: report.id,
+        source: `inspection:${inspection.id}`,
       };
 
       // A durable source + report + estimate link is the business-level
@@ -425,12 +518,7 @@ export async function POST(
       // Idempotency-Key cache expires and callers that accidentally send a
       // fresh key for the same inspection.
       const existingInvoice = await prisma.invoice.findFirst({
-        where: {
-          userId,
-          reportId: report.id,
-          estimateId: { not: null },
-          source: `inspection:${inspection.id}`,
-        },
+        where: { ...taggedInvoice, estimateId: { not: null } },
         select: existingInvoiceSelect,
         orderBy: { createdAt: "desc" },
       });
@@ -457,7 +545,7 @@ export async function POST(
       const estimate = await prisma.estimate.findFirst({
         where: {
           reportId: inspection.reportId,
-          userId,
+          userId: jobOwnerId,
           status: "APPROVED",
         },
         orderBy: { version: "desc" },
@@ -614,12 +702,39 @@ export async function POST(
         });
       }
 
-      const calculatedTotalIncGST = subtotalExGST + gstAmount;
-      const totalIncGST =
+      // RA-7650: the approved total is what the customer pays. Any gap between it
+      // and the lines is its own line, so the printed figures add up.
+      const difference =
         estimate.totalIncGST !== null && Number.isFinite(estimate.totalIncGST)
-          ? toCents(estimate.totalIncGST)
-          : calculatedTotalIncGST;
-      const adjustmentAmount = totalIncGST - calculatedTotalIncGST;
+          ? toCents(estimate.totalIncGST) - (subtotalExGST + gstAmount)
+          : 0;
+      // The job is taxable if any line is: a small line's GST can round to nothing.
+      const roundingRate = lineItemsData.some((l) => (l.gstRate ?? 0) > 0)
+        ? gstTreatment.ratePercent
+        : 0;
+      for (const rounding of roundingLines(difference, roundingRate)) {
+        subtotalExGST += rounding.subtotal;
+        gstAmount += rounding.gstAmount;
+        lineItemsData.push({
+          description: "Rounding",
+          category: ROUNDING_LINE_CATEGORY,
+          quantity: 1,
+          unitPrice: rounding.unitPrice,
+          subtotal: rounding.subtotal,
+          gstRate: rounding.gstRate,
+          gstAmount: rounding.gstAmount,
+          total: rounding.total,
+          sortOrder: lineItemsData.length,
+          estimateLineItemId: null,
+          code: null,
+          unit: "item",
+          isPassThrough: false,
+          taxType:
+            rounding.gstRate === 0 ? "EXEMPTOUTPUT" : gstTreatment.xeroTaxType,
+          xeroAccountCode: null,
+        });
+      }
+      const totalIncGST = subtotalExGST + gstAmount;
       const notes = `Generated from approved estimate ${estimate.id} (version ${estimate.version}) for inspection ${inspection.inspectionNumber}`;
 
       // Use the invoice sequence to generate a number, within a transaction
@@ -630,12 +745,7 @@ export async function POST(
           // Re-check inside the transaction so different idempotency keys or
           // concurrent callers cannot consume a second sequence number.
           const existingInvoice = await tx.invoice.findFirst({
-            where: {
-              userId,
-              reportId: report.id,
-              estimateId: estimate.id,
-              source: `inspection:${inspection.id}`,
-            },
+            where: { ...taggedInvoice, estimateId: estimate.id },
             select: existingInvoiceSelect,
             orderBy: { createdAt: "desc" },
           });
@@ -655,19 +765,14 @@ export async function POST(
           // this compare-and-set in the invoice transaction means a failed
           // create leaves the approved estimate available for a safe retry.
           const locked = await tx.estimate.updateMany({
-            where: { id: estimate.id, userId, status: "APPROVED" },
+            where: { id: estimate.id, userId: jobOwnerId, status: "APPROVED" },
             data: { status: "LOCKED", updatedBy: userId },
           });
           if (locked.count === 0) {
             // A concurrent transaction may have created the invoice and
             // locked the estimate while this request was waiting.
             const racedInvoice = await tx.invoice.findFirst({
-              where: {
-                userId,
-                reportId: report.id,
-                estimateId: estimate.id,
-                source: `inspection:${inspection.id}`,
-              },
+              where: { ...taggedInvoice, estimateId: estimate.id },
               select: existingInvoiceSelect,
               orderBy: { createdAt: "desc" },
             });
@@ -691,10 +796,10 @@ export async function POST(
           );
 
           const sequence = await tx.invoiceSequence.upsert({
-            where: { userId_year: { userId: userId, year } },
+            where: { userId_year: { userId: billingUserId, year } },
             update: { lastNumber: { increment: 1 } },
             create: {
-              userId: userId,
+              userId: billingUserId,
               year,
               prefix: "RA",
               lastNumber: 1,
@@ -706,7 +811,7 @@ export async function POST(
             data: {
               invoiceNumber,
               status: "DRAFT",
-              userId,
+              userId: billingUserId,
               reportId: report.id,
               estimateId: estimate.id,
               clientId: client.id,
@@ -725,11 +830,8 @@ export async function POST(
               totalIncGST,
               amountDue: totalIncGST,
               currency: gstTreatment.currency,
-              adjustmentAmount,
-              adjustmentNote:
-                adjustmentAmount === 0
-                  ? null
-                  : "Approved estimate total rounding adjustment",
+              adjustmentAmount: 0,
+              adjustmentNote: null,
               notes,
               source: `inspection:${inspection.id}`,
               lineItems: {
@@ -785,7 +887,7 @@ export async function POST(
           const prefix = "RA";
           const latestInvoice = await prisma.invoice.findFirst({
             where: {
-              userId: userId,
+              userId: billingUserId,
               invoiceNumber: { startsWith: `${prefix}-${year}-` },
             },
             select: { invoiceNumber: true },
@@ -799,10 +901,10 @@ export async function POST(
             : 0;
           const maxNum = Number.isNaN(latestNumber) ? 0 : latestNumber;
           await prisma.invoiceSequence.upsert({
-            where: { userId_year: { userId: userId, year } },
+            where: { userId_year: { userId: billingUserId, year } },
             update: { lastNumber: maxNum },
             create: {
-              userId: userId,
+              userId: billingUserId,
               year,
               prefix: "RA",
               lastNumber: maxNum,
@@ -836,6 +938,13 @@ export async function POST(
 
       return invoiceResponse(result.invoice, result.kind === "existing");
     } catch (error) {
+      if (error instanceof InvoiceReachLost) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Inspection not found",
+          status: 404,
+        });
+      }
       if (error instanceof BillingTransitionConflict) {
         return apiError(request, {
           code: "CONFLICT",

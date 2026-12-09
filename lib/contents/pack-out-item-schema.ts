@@ -31,11 +31,7 @@ export const CONDITION_GRADE_LABELS: Record<ConditionGrade, string> = {
   POOR: "Poor",
 };
 
-export const PACK_OUT_DECISION_LABELS: Record<PackOutDecision, string> = {
-  CLEAN_ONSITE: "Clean on-site",
-  PACK_OUT: "Pack out",
-  TOTAL_LOSS: "Total loss",
-};
+// Disposition wording lives only in lib/contents/disposition.ts (RA-8501).
 
 export const packOutItemSchema = z.object({
   itemDescription: z.string().min(1),
@@ -51,6 +47,9 @@ export const packOutItemSchema = z.object({
   packOutTag: z.string().nullable().optional(),
   beforePhotoUrl: z.string().url().nullable().optional(),
   afterPhotoUrl: z.string().url().nullable().optional(),
+  // RA-8501: the room the item was found in; the route checks it belongs to
+  // this job and is not detached.
+  sketchRoomId: z.string().trim().min(1).nullable().optional(),
   claimType: z
     .enum([
       "WATER",

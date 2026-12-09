@@ -16,7 +16,7 @@ import { prepareReportPhotos } from "../inspection-photos-to-images";
 const HOST = "https://abc.supabase.co";
 const obj = (name: string) =>
   `${HOST}/storage/v1/object/public/evidence-optimised/org-1/insp-1/${name}`;
-const binding = { inspectionId: "insp-1", ownerFolders: ["org-1"] };
+const binding = { inspectionId: "insp-1" };
 
 beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", HOST);

@@ -24,6 +24,8 @@ import {
 } from "@/lib/iicrc-inclusion-check";
 import { isAiDraftPending } from "@/lib/reports/ai-ownership";
 import { jurisdictionLawLabels } from "@/lib/reports/viewer-compliance-prose";
+import { claimWritersNotice } from "@/lib/claims/claim-profiles";
+import { WritersUnavailableNotice } from "@/components/claims/WritersUnavailableNotice";
 
 interface InspectionReportViewerProps {
   reportId: string;
@@ -35,7 +37,9 @@ export default function InspectionReportViewer({
   onReportGenerated,
 }: InspectionReportViewerProps) {
   const _router = useRouter();
-  const [loading, setLoading] = useState(false);
+  // RA-8899 PR2: loading until the report (and so its claim type) is known,
+  // so no generate control shows before claimWritersNotice() can decide.
+  const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -358,6 +362,13 @@ export default function InspectionReportViewer({
         <Loader2 className="w-8 h-8 animate-spin text-brand-harbour-500" />
       </div>
     );
+  }
+
+  // RA-8899 PR2: a claim type with no AI writers gets the notice, never a
+  // generate control, on whichever screen hosts this viewer.
+  const writersNotice = claimWritersNotice(report?.hazardType);
+  if (writersNotice) {
+    return <WritersUnavailableNotice notice={writersNotice} />;
   }
 
   const handlePrint = () => {

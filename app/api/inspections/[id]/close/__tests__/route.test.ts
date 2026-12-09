@@ -37,6 +37,11 @@ vi.mock("@/lib/audit/lifecycle-event", () => ({
 vi.mock("@/lib/lifecycle/load-context", () => ({
   loadTransitionContext: (...a: unknown[]) => loadTransitionContext(...a),
 }));
+// Whose invoices count for the job; proven on a database in
+// generate-invoice/__tests__/technician-job-invoice.integration.test.ts.
+vi.mock("@/lib/lifecycle/inspection-invoice", () => ({
+  loadJobInvoiceOwnerIds: async () => ["u_1"],
+}));
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: async (
     _req: unknown,

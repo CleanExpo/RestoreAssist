@@ -1,3 +1,5 @@
+import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
+import { generateReportNumber, reportNumberPrefix } from "@/lib/claims/claim-profiles";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -15,6 +17,7 @@ import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
 } from "@/lib/ai/resolve-workspace-ai-key";
+import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 import { moneySafe } from "@/lib/auth/redact-money";
 import type { ReportCharge } from "@/lib/report-limits";
 import type { WorkspaceAiKeySource } from "@/lib/ai/resolve-workspace-ai-key";
@@ -92,6 +95,7 @@ export async function GET(request: NextRequest) {
         propertyAddress: true,
         status: true,
         waterCategory: true,
+        hazardType: true,
         totalCost: true,
         aiSynopsis: true,
         createdAt: true,
@@ -247,6 +251,18 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      // RA-8899: this route always writes an AI detailed report, whose prompt
+      // is water-only. Refused before any credit or model call, and before
+      // anything is saved, so the message says how to create the job instead.
+      const claimWriterRefusal = refuseUnavailableClaimWriter(
+        request,
+        "reports",
+        { hazardType: body.hazardType },
+        (profile) =>
+          `The AI report is not available for ${profile.shortLabel} jobs yet. Create the job with New Report instead.`,
+      );
+      if (claimWriterRefusal) return claimWriterRefusal;
+
       // RA-1246 — first_report_started: user has 0 prior reports AND
       // hasn't emitted this event yet. Fire-and-forget.
       try {
@@ -294,7 +310,7 @@ export async function POST(request: NextRequest) {
         if (error instanceof NoWorkspaceKeyError) {
           return apiError(request, {
             code: "PAYMENT_REQUIRED",
-            message: error.message,
+            message: REPORT_AI_KEY_REQUIRED_BODY,
             status: 402,
           });
         }
@@ -329,7 +345,7 @@ export async function POST(request: NextRequest) {
       // Generate report number if not provided
       const reportNumber =
         body.reportNumber ||
-        `WD-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+        generateReportNumber(reportNumberPrefix(body.hazardType));
 
       // Calculate equipment needs based on IICRC S500 guidelines
       const equipmentNeeds = calculateEquipmentNeeds(

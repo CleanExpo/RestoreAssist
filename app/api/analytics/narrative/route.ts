@@ -226,7 +226,11 @@ export async function GET(request: NextRequest) {
       anthropicApiKey = (await resolveWorkspaceAiKey(userId, "ANTHROPIC")).apiKey;
     } catch (err) {
       if (err instanceof NoWorkspaceKeyError) {
-        return NextResponse.json({ error: err.message }, { status: 402 });
+        // RA-8908: the code lets the card, which loads by itself, stay quiet.
+        return NextResponse.json(
+          { error: err.message, code: "AI_KEY_REQUIRED" },
+          { status: 402 },
+        );
       }
       throw err;
     }
