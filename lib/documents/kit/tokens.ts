@@ -2,8 +2,8 @@
  * RestoreAssist document kit — design tokens (palette B).
  *
  * The only home of the new document colours. Renderers converted to the kit
- * read colours from here; nothing else spells these hex values. Spec:
- * `.claude/done/spm/2026-12-09-document-design-system/spec.md` §9 (RA-9029).
+ * read colours from here; nothing else spells these hex values. Document
+ * design spec phase 0 (RA-9029; the spec is summarised on that ticket).
  */
 
 export type Rgb = { readonly r: number; readonly g: number; readonly b: number };
@@ -53,12 +53,13 @@ export const SPACE = {
 } as const;
 
 /**
- * Parse `#RRGGBB` or `#RGB` (case-insensitive) into 0–255 channels.
- * Returns null for anything else, so an unusable stored colour reads as unset.
+ * Parse `#RRGGBB` or `#RGB` (case-insensitive, leading `#` required) into
+ * 0–255 channels. Returns null for anything else, so an unusable stored
+ * colour is recorded as unparseable rather than guessed at.
  */
 export function parseHex(value: string | null | undefined): Rgb | null {
   if (typeof value !== "string") return null;
-  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
   if (!m) return null;
   const hex =
     m[1].length === 3

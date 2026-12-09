@@ -5,7 +5,8 @@ import {
   pdfTokens,
   sequenceMismatch,
   stripFurniture,
-  type FurnitureRules,
+  stripNewLabels,
+  type FurnitureRun,
 } from "../testing/text-tokens";
 import { SYNTHETIC_JOB } from "../testing/synthetic-job";
 
@@ -27,7 +28,7 @@ async function drawPdf(lines: string[], opts: { label?: string; pages?: number }
   for (let p = 0; p < pages; p++) {
     const page = doc.addPage([595, 842]);
     let y = 800;
-    if (opts.label) {
+    if (opts.label && p === 0) {
       page.drawText(opts.label, { x: 40, y, size: 9, font });
       y -= 16;
     }
@@ -40,30 +41,31 @@ async function drawPdf(lines: string[], opts: { label?: string; pages?: number }
   return doc.save();
 }
 
-const RULES: FurnitureRules = {
-  furniture: [/Page/, /of/, /\d+/],
-  allowedNewLabels: ["PRELIMINARY"],
-};
+const PAGE_COUNTER: FurnitureRun = [/Page/, /\d+/, /of/, /\d+/];
+const FURNITURE = [PAGE_COUNTER];
+const LABELS = ["PRELIMINARY"];
 
-const expectedSections = () => jobLines();
+async function baseTokens(lines = jobLines()): Promise<string[]> {
+  return stripFurniture(await pdfTokens(await drawPdf(lines)), FURNITURE);
+}
+
+async function kitTokens(lines = jobLines(), pages = 2): Promise<string[]> {
+  const drawn = await pdfTokens(await drawPdf(lines, { pages, label: "PRELIMINARY" }));
+  return stripNewLabels(stripFurniture(drawn, FURNITURE), LABELS);
+}
 
 describe("RA-9029 text-unchanged helper (AC-1)", () => {
-  it("an old and a kit render with the same words compare equal, ignoring furniture and new labels", async () => {
-    const before = await drawPdf(jobLines(), { pages: 1 });
-    const after = await drawPdf(jobLines(), { pages: 2, label: "PRELIMINARY" });
-    const diff = compareTokenMultisets(
-      stripFurniture(await pdfTokens(before), RULES),
-      stripFurniture(await pdfTokens(after), RULES),
-    );
-    expect(diff).toEqual({ equal: true, missing: {}, extra: {} });
+  it("an old and a kit render with the same words compare equal, ignoring the page counter and the new label", async () => {
+    expect(compareTokenMultisets(await baseTokens(), await kitTokens())).toEqual({
+      equal: true,
+      missing: {},
+      extra: {},
+    });
   });
 
   it("catches one planted digit in a total", async () => {
     const planted = jobLines().map((l) => l.replace("$1,364.00", "$1,364.01"));
-    const diff = compareTokenMultisets(
-      stripFurniture(await pdfTokens(await drawPdf(jobLines())), RULES),
-      stripFurniture(await pdfTokens(await drawPdf(planted)), RULES),
-    );
+    const diff = compareTokenMultisets(await baseTokens(), await kitTokens(planted));
     expect(diff.equal).toBe(false);
     expect(diff.missing).toEqual({ "$1,364.00": 1 });
     expect(diff.extra).toEqual({ "$1,364.01": 1 });
@@ -75,39 +77,76 @@ describe("RA-9029 text-unchanged helper (AC-1)", () => {
     expect(compareTokenMultisets(base, [...base, "placed"]).extra).toEqual({ placed: 1 });
   });
 
-  it("furniture patterns match whole tokens only, so a word containing one is kept", () => {
-    const kept = stripFurniture(["Page", "Pageant", "of", "offer", "12", "12m"], RULES);
-    expect(kept).toEqual(["Pageant", "offer", "12m"]);
+  it("refuses empty evidence instead of reporting a match", () => {
+    expect(() => compareTokenMultisets([], [])).toThrow(/empty token list/);
+    expect(() => compareTokenMultisets(["a"], [])).toThrow(/empty token list/);
+    expect(() => compareTokenMultisets([], ["a"])).toThrow(/empty token list/);
+  });
+
+  it("a word spelled __proto__ is counted like any other word", () => {
+    const diff = compareTokenMultisets(["__proto__", "a"], ["a"]);
+    expect(diff.equal).toBe(false);
+    expect(Object.keys(diff.missing)).toEqual(["__proto__"]);
+  });
+
+  it("a page-counter run is removed, but the same words in body text are kept", () => {
+    expect(stripFurniture(["Page", "2", "of", "5", "damaged"], FURNITURE)).toEqual(["damaged"]);
+    expect(stripFurniture(["Page", "damaged", "of", "the", "12", "walls"], FURNITURE)).toEqual([
+      "Page",
+      "damaged",
+      "of",
+      "the",
+      "12",
+      "walls",
+    ]);
+  });
+
+  it("each furniture pattern must match the whole token, not a prefix of it", () => {
+    expect(stripFurniture(["Pageant", "2", "offer", "5th"], FURNITURE)).toEqual(["Pageant", "2", "offer", "5th"]);
+  });
+
+  it("a base word deleted from the kit render is caught even if it looks like furniture", () => {
+    const diff = compareTokenMultisets(["Page", "damaged"], ["damaged"]);
+    expect(diff.missing).toEqual({ Page: 1 });
+  });
+
+  it("refuses a one-pattern furniture run, which could remove a body word", () => {
+    expect(() => stripFurniture(["Page"], [[/Page/]])).toThrow(/at least two/);
+  });
+
+  it("new labels are removed from the kit render only, once per declaration", () => {
+    expect(stripNewLabels(["PRELIMINARY", "report"], LABELS)).toEqual(["report"]);
+    expect(stripNewLabels(["PRELIMINARY", "PRELIMINARY", "report"], LABELS)).toEqual(["PRELIMINARY", "report"]);
+    // The base keeps its own PRELIMINARY, so a kit render that lost the word is caught.
+    const diff = compareTokenMultisets(["PRELIMINARY", "report"], stripNewLabels(["PRELIMINARY", "report"], LABELS));
+    expect(diff.missing).toEqual({ PRELIMINARY: 1 });
   });
 });
 
 describe("RA-9029 text order helper (AC-7)", () => {
-  it("a render that follows the written section order passes", async () => {
-    const drawn = stripFurniture(await pdfTokens(await drawPdf(jobLines(), { label: "PRELIMINARY" })), {
-      furniture: [/Page/, /of/, /\d+/],
-      allowedNewLabels: ["PRELIMINARY"],
-    });
-    const expected = stripFurniture(expectedSections().join(" ").split(/\s+/), RULES);
-    expect(sequenceMismatch(drawn, [expected.join(" ")])).toBeNull();
+  const written = () => jobLines();
+
+  it("a kit render that follows the written section order passes", async () => {
+    expect(sequenceMismatch(await kitTokens(), written())).toBeNull();
   });
 
   it("catches one word swapped mid-paragraph, which the multiset check alone cannot", async () => {
     const swapped = jobLines().map((l) =>
       l === SYNTHETIC_JOB.sections[2].body ? "Two air movers and four dehumidifiers were placed on day one." : l,
     );
-    const original = jobLines().map((l) =>
-      l === SYNTHETIC_JOB.sections[2].body ? "Two dehumidifiers and four air movers were placed on day one." : l,
-    );
-    const drawnSwapped = stripFurniture(await pdfTokens(await drawPdf(swapped)), RULES);
-    const drawnOriginal = stripFurniture(await pdfTokens(await drawPdf(original)), RULES);
-    expect(compareTokenMultisets(drawnOriginal, drawnSwapped).equal).toBe(true);
-    const mismatch = sequenceMismatch(drawnSwapped, [drawnOriginal.join(" ")]);
-    expect(mismatch).not.toBeNull();
-    expect(mismatch).toMatchObject({ expected: "dehumidifiers", drawn: "air" });
+    const drawn = await kitTokens(swapped);
+    expect(compareTokenMultisets(await baseTokens(), drawn).equal).toBe(true);
+    expect(sequenceMismatch(drawn, written())).toMatchObject({ expected: "dehumidifiers", drawn: "air" });
   });
 
   it("catches trailing extra and missing tokens", () => {
     expect(sequenceMismatch(["a", "b", "c"], ["a b"])).toEqual({ index: 2, expected: undefined, drawn: "c" });
     expect(sequenceMismatch(["a"], ["a b"])).toEqual({ index: 1, expected: "b", drawn: undefined });
+    expect(sequenceMismatch([], ["a"])).toEqual({ index: 0, expected: "a", drawn: undefined });
+  });
+
+  it("refuses an empty written order instead of reporting a match", () => {
+    expect(() => sequenceMismatch([], [])).toThrow(/empty/);
+    expect(() => sequenceMismatch(["a"], ["   "])).toThrow(/empty/);
   });
 });

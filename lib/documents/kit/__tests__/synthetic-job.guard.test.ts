@@ -13,6 +13,16 @@ describe("RA-9029 synthetic fixture guard (AC-9)", () => {
     expect(JSON.stringify(findings)).not.toContain("Planted Person");
   });
 
+  it("checks strings nested in an object under a sensitive key, not only direct values", () => {
+    const planted = { ...SYNTHETIC_JOB, clientName: { first: "Planted", last: "Person" } };
+    expect(findNonSyntheticValues(planted)).toEqual([
+      { path: "$.clientName.first", kind: "name" },
+      { path: "$.clientName.last", kind: "name" },
+    ]);
+    const deeper = { owner: { contact: { email: "x@real-domain.test" } }, people: [{ fullName: "Riley Placeholder" }] };
+    expect(findNonSyntheticValues(deeper)).toEqual([{ path: "$.owner.contact.email", kind: "email" }]);
+  });
+
   it("catches a planted email, phone and address, including inside nested arrays", () => {
     const planted = {
       ...SYNTHETIC_JOB,

@@ -17,7 +17,7 @@ describe("RA-9029 kit tokens: palette B", () => {
   it("parses #RRGGBB and #RGB and refuses anything else", () => {
     expect(parseHex("#1638c8")).toEqual({ r: 22, g: 56, b: 200 });
     expect(parseHex("#fff")).toEqual({ r: 255, g: 255, b: 255 });
-    for (const bad of ["", "blue", "#12345", "#1234567", "rgb(1,2,3)", null, undefined]) {
+    for (const bad of ["", "blue", "fff", "1638C8", "#12345", "#1234567", "rgb(1,2,3)", null, undefined]) {
       expect(parseHex(bad as string | null | undefined)).toBeNull();
     }
   });
@@ -56,6 +56,7 @@ describe("RA-9029 contrast guard (AC-5)", () => {
   });
 
   it("an unreadable stored colour falls back to the kit default and is recorded", () => {
+    expect(resolveBrandColours("FFD400").degraded).toBe("unparseable");
     const out = resolveBrandColours("not-a-colour");
     expect(out.text).toEqual(PALETTE.cobalt);
     expect(out.mark).toEqual(PALETTE.cobalt);

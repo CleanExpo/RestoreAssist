@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { emitRenderEvent, resetRenderEventWarnings, type RenderEvent, type RenderEventLogger } from "../render-event";
+import {
+  WARNED_WINDOW,
+  emitRenderEvent,
+  resetRenderEventWarnings,
+  type RenderEvent,
+  type RenderEventLogger,
+} from "../render-event";
 
 function capture() {
   const info: Array<[string, Record<string, unknown>]> = [];
@@ -86,5 +92,63 @@ describe("RA-9029 render event (AC-8)", () => {
     const { logger, info } = capture();
     emitRenderEvent({ ...base, pages: Number.NaN, bytes: -5, durationMs: Infinity }, logger);
     expect(info[0][1]).toMatchObject({ pages: -1, bytes: -1, durationMs: -1 });
+  });
+
+  it("refuses fractional or unsafe counts instead of rounding them into plausible values", () => {
+    const { logger, info } = capture();
+    emitRenderEvent({ ...base, pages: 0.5, bytes: 9007199254740992, durationMs: 12.6 }, logger);
+    expect(info[0][1]).toMatchObject({ pages: -1, bytes: -1, durationMs: 13 });
+  });
+
+  it("free text in a reason, id or outcome never reaches either log", () => {
+    const { logger, info, warn } = capture();
+    const secret = "Alex Example private note";
+    emitRenderEvent(
+      {
+        ...base,
+        organisationId: secret,
+        actorUserId: secret,
+        docType: secret,
+        logoOutcome: secret,
+        degraded: [{ part: secret, reason: secret }],
+      } as unknown as RenderEvent,
+      logger,
+    );
+    const all = JSON.stringify([info, warn]);
+    expect(all).not.toContain("Alex");
+    expect(info[0][1]).toMatchObject({
+      organisationId: "invalid",
+      actorUserId: "invalid",
+      docType: "unknown",
+      logoOutcome: "unknown",
+      degraded: [{ part: "logo", reason: "other" }],
+    });
+    expect(warn).toHaveLength(1);
+  });
+
+  it("a failing info sink does not stop the degradation warning", () => {
+    const warn: Array<Record<string, unknown>> = [];
+    const logger: RenderEventLogger = {
+      info: () => {
+        throw new Error("info sink down");
+      },
+      warn: (_m, p) => {
+        warn.push(p);
+      },
+    };
+    emitRenderEvent({ ...base, degraded: [{ part: "logo", reason: "timeout" }] }, logger);
+    expect(warn).toHaveLength(1);
+  });
+
+  it("dedupes within a bounded window, then restarts it", () => {
+    const { logger, warn } = capture();
+    const degraded = [{ part: "logo" as const, reason: "timeout" as const }];
+    emitRenderEvent({ ...base, organisationId: "org_first", degraded }, logger);
+    for (let i = 0; i < WARNED_WINDOW - 1; i++) emitRenderEvent({ ...base, organisationId: `org_${i}`, degraded }, logger);
+    emitRenderEvent({ ...base, organisationId: "org_first", degraded }, logger);
+    expect(warn).toHaveLength(WARNED_WINDOW);
+    emitRenderEvent({ ...base, organisationId: "org_extra", degraded }, logger);
+    emitRenderEvent({ ...base, organisationId: "org_first", degraded }, logger);
+    expect(warn.filter((p) => p[1].organisationId === "org_first")).toHaveLength(2);
   });
 });

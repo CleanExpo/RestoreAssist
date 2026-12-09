@@ -1,10 +1,16 @@
 /**
- * RestoreAssist document kit — render event (RA-9029, spec §11, AC-8).
+ * RestoreAssist document kit — render event (RA-9029, AC-8 of the document
+ * design spec).
  *
- * One structured event per rendered document, with counts and outcomes only:
- * never customer content (no names, addresses, notes or file names).
- * Any degradation is also logged at warn, once per organisation per process,
- * so a contractor with a broken logo does not flood the log on a 25-report ZIP.
+ * One structured event per rendered document, with counts and fixed codes
+ * only: never customer content (no names, addresses, notes or file names).
+ * Every field is rebuilt from a closed set of values, so free text passed in
+ * by a caller cannot reach the log.
+ *
+ * A degradation is also logged at warn, at most once per organisation, part
+ * and reason within a bounded window of 10,000 distinct keys per process.
+ * When the window fills it restarts, so a very long-lived process may warn
+ * again for the same organisation; that is accepted to keep memory bounded.
  *
  * Sink: console, which DigitalOcean App Platform captures as runtime logs.
  * `.do/app.yaml` configures no `log_destinations`, so there is no long-term
@@ -12,14 +18,27 @@
  */
 
 import type { LogoOutcome } from "./logo";
-import type { KitDocType } from "./rollout";
+import { KIT_DOC_TYPES, type KitDocType } from "./rollout";
 
 export type DegradedPart = "logo" | "colour";
 
+/** The only reasons a degradation may carry. Anything else is logged as "other". */
+export const DEGRADE_REASONS = [
+  "timeout",
+  "too-large",
+  "bad-type",
+  "blocked",
+  "unavailable",
+  "low-contrast",
+  "unparseable",
+  "other",
+] as const;
+
+export type DegradeReasonCode = (typeof DEGRADE_REASONS)[number];
+
 export interface Degradation {
   part: DegradedPart;
-  /** A short machine reason, e.g. a logo outcome or "low-contrast". */
-  reason: string;
+  reason: DegradeReasonCode;
 }
 
 export interface RenderEvent {
@@ -45,55 +64,102 @@ const consoleLogger: RenderEventLogger = {
   warn: (message, payload) => console.warn(message, payload),
 };
 
-/** Organisations already warned about in this process, keyed by org + part + reason. */
+const LOGO_OUTCOMES: ReadonlySet<string> = new Set([
+  "ok",
+  "timeout",
+  "too-large",
+  "bad-type",
+  "blocked",
+  "unavailable",
+  "none",
+]);
+const PARTS: ReadonlySet<string> = new Set(["logo", "colour"]);
+const REASONS: ReadonlySet<string> = new Set(DEGRADE_REASONS);
+const DOC_TYPES: ReadonlySet<string> = new Set(KIT_DOC_TYPES);
+/** Ids are cuid/uuid-shaped or "system"; anything else is replaced, never echoed. */
+const ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Warned keys (organisation + part + reason), bounded; see the file comment. */
 const warned = new Set<string>();
-const WARNED_LIMIT = 10_000;
+export const WARNED_WINDOW = 10_000;
 
 /** Test hook: forget which organisations have been warned about. */
 export function resetRenderEventWarnings(): void {
   warned.clear();
 }
 
-function finiteCount(n: number): number {
-  return Number.isFinite(n) && n >= 0 ? Math.round(n) : -1;
+/** A whole, non-negative, safe count; otherwise -1 so a bad value is visible. */
+function wholeCount(n: unknown): number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : -1;
 }
 
-/**
- * Emit the render event. Builds the payload from named fields only, so an
- * extra property on the input (customer content) can never reach the log.
- * Never throws: logging must not fail a download.
- */
+/** Milliseconds rounded to whole ms; -1 when not a finite, non-negative, safe value. */
+function duration(n: unknown): number {
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return -1;
+  const ms = Math.round(n);
+  return Number.isSafeInteger(ms) ? ms : -1;
+}
+
+function idOrMarker(id: unknown, marker: string): string {
+  return typeof id === "string" && ID_SHAPE.test(id) ? id : marker;
+}
+
+function safely(call: () => void): void {
+  try {
+    call();
+  } catch {
+    // A failed sink must never fail a download or suppress the other sink.
+  }
+}
+
+/** Emit the render event. Never throws. */
 export function emitRenderEvent(
   event: RenderEvent,
   logger: RenderEventLogger = consoleLogger,
 ): void {
+  let payload: {
+    docType: string;
+    organisationId: string | null;
+    actorUserId: string;
+    pages: number;
+    bytes: number;
+    durationMs: number;
+    logoOutcome: string;
+    degraded: Degradation[];
+  };
   try {
-    const degraded = event.degraded.map((d) => ({ part: d.part, reason: String(d.reason).slice(0, 40) }));
-    const payload = {
-      docType: event.docType,
-      organisationId: event.organisationId,
-      actorUserId: event.actorUserId,
-      pages: finiteCount(event.pages),
-      bytes: finiteCount(event.bytes),
-      durationMs: finiteCount(event.durationMs),
-      logoOutcome: event.logoOutcome,
+    const degraded: Degradation[] = (Array.isArray(event.degraded) ? event.degraded : []).map((d) => ({
+      part: PARTS.has(d?.part) ? d.part : "logo",
+      reason: REASONS.has(d?.reason) ? d.reason : "other",
+    }));
+    payload = {
+      docType: DOC_TYPES.has(event.docType) ? event.docType : "unknown",
+      organisationId: event.organisationId == null ? null : idOrMarker(event.organisationId, "invalid"),
+      actorUserId: idOrMarker(event.actorUserId, "invalid"),
+      pages: wholeCount(event.pages),
+      bytes: wholeCount(event.bytes),
+      durationMs: duration(event.durationMs),
+      logoOutcome: LOGO_OUTCOMES.has(event.logoOutcome) ? event.logoOutcome : "unknown",
       degraded,
     };
-    logger.info("[document-render]", payload);
+  } catch {
+    return;
+  }
 
-    for (const d of degraded) {
-      const key = `${event.organisationId ?? "-"}|${d.part}|${d.reason}`;
-      if (warned.has(key)) continue;
-      if (warned.size >= WARNED_LIMIT) warned.clear();
-      warned.add(key);
+  safely(() => logger.info("[document-render]", payload));
+
+  for (const d of payload.degraded) {
+    const key = `${payload.organisationId ?? "-"}|${d.part}|${d.reason}`;
+    if (warned.has(key)) continue;
+    if (warned.size >= WARNED_WINDOW) warned.clear();
+    warned.add(key);
+    safely(() =>
       logger.warn("[document-render] degraded", {
-        docType: event.docType,
-        organisationId: event.organisationId,
+        docType: payload.docType,
+        organisationId: payload.organisationId,
         part: d.part,
         reason: d.reason,
-      });
-    }
-  } catch {
-    // Logging is best effort; a render must never fail because of it.
+      }),
+    );
   }
 }

@@ -1,5 +1,6 @@
 /**
- * RestoreAssist document kit — synthetic sample job (RA-9029, spec AC-9).
+ * RestoreAssist document kit — synthetic sample job (RA-9029, AC-9 of the
+ * document design spec).
  *
  * Test-only. Every converted renderer is checked against this job. Every
  * person, business, email, phone and address in it is invented and listed in
@@ -83,23 +84,37 @@ export interface FixtureFinding {
  */
 export function findNonSyntheticValues(value: unknown, path = "$"): FixtureFinding[] {
   const findings: FixtureFinding[] = [];
-  const visit = (v: unknown, p: string, key: string | null) => {
+  const kindOf = (key: string): FixtureFinding["kind"] | null =>
+    EMAIL_KEY.test(key)
+      ? "email"
+      : PHONE_KEY.test(key)
+        ? "phone"
+        : ADDRESS_KEY.test(key)
+          ? "address"
+          : NAME_KEY.test(key)
+            ? "name"
+            : null;
+  const allowed: Record<FixtureFinding["kind"], readonly string[]> = {
+    name: SYNTHETIC_ALLOW_LIST.names,
+    email: SYNTHETIC_ALLOW_LIST.emails,
+    phone: SYNTHETIC_ALLOW_LIST.phones,
+    address: SYNTHETIC_ALLOW_LIST.addresses,
+  };
+  // The kind is inherited: once a key names a sensitive field, every string
+  // beneath it (in arrays or nested objects) is checked as that kind, unless a
+  // deeper key names a different sensitive kind.
+  const visit = (v: unknown, p: string, kind: FixtureFinding["kind"] | null) => {
     if (Array.isArray(v)) {
-      v.forEach((item, i) => visit(item, `${p}[${i}]`, key));
+      v.forEach((item, i) => visit(item, `${p}[${i}]`, kind));
       return;
     }
     if (v !== null && typeof v === "object") {
-      for (const [k, child] of Object.entries(v)) visit(child, `${p}.${k}`, k);
+      for (const [k, child] of Object.entries(v)) visit(child, `${p}.${k}`, kindOf(k) ?? kind);
       return;
     }
-    if (typeof v !== "string" || key === null) return;
-    const check = (kind: FixtureFinding["kind"], allowed: readonly string[]) => {
-      if (!allowed.includes(v)) findings.push({ path: p, kind });
-    };
-    if (EMAIL_KEY.test(key)) check("email", SYNTHETIC_ALLOW_LIST.emails);
-    else if (PHONE_KEY.test(key)) check("phone", SYNTHETIC_ALLOW_LIST.phones);
-    else if (ADDRESS_KEY.test(key)) check("address", SYNTHETIC_ALLOW_LIST.addresses);
-    else if (NAME_KEY.test(key)) check("name", SYNTHETIC_ALLOW_LIST.names);
+    if (typeof v === "string" && kind !== null && !allowed[kind].includes(v)) {
+      findings.push({ path: p, kind });
+    }
   };
   visit(value, path, null);
   return findings;
