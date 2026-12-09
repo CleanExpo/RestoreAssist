@@ -4,7 +4,7 @@
  */
 import { test, expect } from "@playwright/test";
 
-test.describe("sign-up form", () => {
+test.describe("@smoke sign-up form", () => {
   test("ships the offer and the form in the first response", async ({ request }) => {
     const response = await request.get("/signup");
     expect(response.status()).toBe(200);
