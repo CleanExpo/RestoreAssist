@@ -10,6 +10,7 @@
  * false on error and `track` is fire-and-forget (RA-1246 contract).
  */
 
+import { recordFirstReportCreated } from "@/lib/analytics/record-signup-funnel";
 import { track, isFirstTime } from "@/lib/analytics/track";
 
 export async function recordFirstReportSaved(
@@ -18,5 +19,6 @@ export async function recordFirstReportSaved(
 ): Promise<void> {
   if (await isFirstTime(userId, "first_report_saved")) {
     track(userId, "first_report_saved", properties).catch(() => {});
+    recordFirstReportCreated(userId).catch(() => {});
   }
 }

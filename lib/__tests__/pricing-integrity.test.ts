@@ -139,7 +139,7 @@ describe("free-trial honesty — grant matches advertised copy", () => {
   });
 
   it("signup page copy is sourced from PRICING_CONFIG (no hardcoded credit/day numbers)", () => {
-    const src = readSrc("app/signup/page.tsx");
+    const src = readSrc("app/signup/SignupForm.tsx");
     expect(src).toContain("PRICING_CONFIG.free.trialDays");
     expect(src).toContain("PRICING_CONFIG.free.trialReportCredits");
     // The old hardcoded "30 free report credits" line must be gone.

@@ -49,6 +49,7 @@ describe("trial link", () => {
     expect(started.headers.get("location")).toBe(
       "https://restoreassist.app/signup?ref=a",
     );
+    expect(started.headers.get("set-cookie") ?? "").toContain("ra_ft=");
 
     const alias = trialAlias(new NextRequest("https://restoreassist.app/trial"));
     expect(alias.status).toBe(307);

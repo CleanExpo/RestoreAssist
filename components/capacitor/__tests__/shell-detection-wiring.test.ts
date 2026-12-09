@@ -45,7 +45,7 @@ describe("iOS shell detection — cross-file wiring", () => {
     "app/setup/layout.tsx",
   ];
 
-  it.each(["app/login/page.tsx", "app/signup/page.tsx"])(
+  it.each(["app/login/page.tsx", "app/signup/SignupForm.tsx"])(
     "link 4: %s prefers the server verdict over its client read",
     (file) => {
       expect(read(file)).toMatch(/useServerIosShell\(\)\s*===\s*true\s*\|\|/u);

@@ -86,7 +86,7 @@ describe("forms never submit via native GET (#2406)", () => {
     expect(withForms).toEqual(
       expect.arrayContaining([
         "app/login/page.tsx",
-        "app/signup/page.tsx",
+        "app/signup/SignupForm.tsx",
         "app/portal/login/page.tsx",
         "app/dashboard/security/page.tsx",
       ]),
