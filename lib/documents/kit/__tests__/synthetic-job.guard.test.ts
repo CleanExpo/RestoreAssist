@@ -1,0 +1,29 @@
+import { describe, expect, it } from "vitest";
+import { SYNTHETIC_JOB, findNonSyntheticValues } from "../testing/synthetic-job";
+
+describe("RA-9029 synthetic fixture guard (AC-9)", () => {
+  it("the shipped sample job holds only allow-listed names, emails, phones and addresses", () => {
+    expect(findNonSyntheticValues(SYNTHETIC_JOB)).toEqual([]);
+  });
+
+  it("catches a planted name, by path and kind, without echoing the value", () => {
+    const planted = { ...SYNTHETIC_JOB, clientName: "Planted Person" };
+    const findings = findNonSyntheticValues(planted);
+    expect(findings).toEqual([{ path: "$.clientName", kind: "name" }]);
+    expect(JSON.stringify(findings)).not.toContain("Planted Person");
+  });
+
+  it("catches a planted email, phone and address, including inside nested arrays", () => {
+    const planted = {
+      ...SYNTHETIC_JOB,
+      clientEmail: "someone@real-domain.test",
+      businessPhone: "0412 345 678",
+      contacts: [{ propertyAddress: "99 Other Road, Elsewhere QLD 4000" }],
+    };
+    expect(findNonSyntheticValues(planted)).toEqual([
+      { path: "$.businessPhone", kind: "phone" },
+      { path: "$.clientEmail", kind: "email" },
+      { path: "$.contacts[0].propertyAddress", kind: "address" },
+    ]);
+  });
+});
