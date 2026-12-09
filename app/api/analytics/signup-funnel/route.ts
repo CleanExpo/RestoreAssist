@@ -10,28 +10,22 @@ import {
   attributionForRequest,
 } from "@/lib/analytics/attribution";
 import { recordPublicFunnelEvent } from "@/lib/analytics/record-signup-funnel";
-import { getClientIp } from "@/lib/rate-limiter-edge";
+import {
+  clientIpFromHeaders,
+  takeSignupViewSlot,
+} from "@/lib/analytics/signup-view-limit";
 
 export const dynamic = "force-dynamic";
 
-const WINDOW_MS = 60_000;
-const MAX_REQUESTS = 30;
-const hits = new Map<string, number[]>();
-
-function limited(ip: string): boolean {
-  const now = Date.now();
-  const recent = (hits.get(ip) ?? []).filter((at) => now - at < WINDOW_MS);
-  if (recent.length >= MAX_REQUESTS) {
-    hits.set(ip, recent);
-    return true;
-  }
-  recent.push(now);
-  hits.set(ip, recent);
-  return false;
-}
+const MAX_BODY_BYTES = 2_048;
+const WRITE_BUDGET_MS = 400;
 
 export async function POST(request: NextRequest) {
-  if (limited(getClientIp(request))) {
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    return NextResponse.json({ error: "Request body is too large" }, { status: 413 });
+  }
+  if (!takeSignupViewSlot(clientIpFromHeaders(request.headers))) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
 
@@ -46,16 +40,21 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unsupported event" }, { status: 400 });
   }
 
-  await recordPublicFunnelEvent({
-    eventName: "signup_submitted",
-    attribution: attributionForRequest({
-      cookie: request.cookies.get(FIRST_TOUCH_COOKIE)?.value,
-      searchParams: request.nextUrl.searchParams,
-      referrer: request.headers.get("referer"),
-      siteHost: request.nextUrl.hostname,
-      landing: "/signup",
+  await Promise.race([
+    recordPublicFunnelEvent({
+      eventName: "signup_submitted",
+      attribution: attributionForRequest({
+        cookie: request.cookies.get(FIRST_TOUCH_COOKIE)?.value,
+        searchParams: request.nextUrl.searchParams,
+        referrer: request.headers.get("referer"),
+        siteHost: request.nextUrl.hostname,
+        landing: "/signup",
+      }),
     }),
-  });
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, WRITE_BUDGET_MS);
+    }),
+  ]);
 
   return NextResponse.json({ data: { ok: true } });
 }

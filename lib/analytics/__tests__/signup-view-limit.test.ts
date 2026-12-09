@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   clientIpFromHeaders,
   resetSignupViewLimitForTests,
+  signupViewLimitEntriesForTests,
   takeSignupViewSlot,
 } from "../signup-view-limit";
 
@@ -23,6 +24,14 @@ describe("sign-up view write cap", () => {
       expect(takeSignupViewSlot(`198.51.100.${i}`, now)).toBe(true);
     }
     expect(takeSignupViewSlot("203.0.113.9", now)).toBe(false);
+  });
+
+  it("drops expired addresses and keeps an active budget", () => {
+    resetSignupViewLimitForTests();
+    for (let i = 0; i < 70; i++) takeSignupViewSlot(`198.51.100.${i}`, 0);
+    expect(takeSignupViewSlot("203.0.113.20", 70_000)).toBe(true);
+    expect(signupViewLimitEntriesForTests()).toBe(1);
+    expect(takeSignupViewSlot("203.0.113.20", 70_000)).toBe(true);
   });
 
   it("uses the last forwarded hop, which the platform appends", () => {

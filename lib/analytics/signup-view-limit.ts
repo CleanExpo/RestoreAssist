@@ -1,7 +1,7 @@
 /**
- * Cap on signup_viewed writes. The sign-up page is public and uncached, so
- * every GET would otherwise insert a row and take a database connection.
- * The page still renders when a view is not recorded.
+ * Cap on public funnel writes (the sign-up page view and the submit beacon).
+ * Both are unauthenticated, so every request would otherwise insert a row
+ * and take a database connection. Callers still succeed when a write is refused.
  *
  * The address is the last X-Forwarded-For hop, the same rule as
  * lib/rate-limiter.ts. An earlier hop can be forged, so it is not the key.
@@ -35,10 +35,16 @@ export function clientIpFromHeaders(headerList: {
   return headerList.get("x-real-ip") || "unknown";
 }
 
+export function signupViewLimitEntriesForTests(): number {
+  return byIp.size;
+}
+
 function prune(now: number): void {
-  if (byIp.size <= MAX_KEYS / 2) return;
+  if (byIp.size < 64) return;
   for (const [key, stamps] of byIp) {
-    if (stamps.every((stamp) => now - stamp >= WINDOW_MS)) byIp.delete(key);
+    const recent = stamps.filter((stamp) => now - stamp < WINDOW_MS);
+    if (recent.length === 0) byIp.delete(key);
+    else if (recent.length !== stamps.length) byIp.set(key, recent);
   }
 }
 
