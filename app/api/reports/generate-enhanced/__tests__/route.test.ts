@@ -114,7 +114,7 @@ beforeEach(() => {
     inspection: null,
   });
   canCreateReport.mockResolvedValue({ allowed: true });
-  deductCreditsAndTrackUsage.mockResolvedValue(undefined);
+  deductCreditsAndTrackUsage.mockResolvedValue({ charged: true });
   refundCreditsAndTrackUsage.mockResolvedValue({ refunded: true });
 
   getServerSession.mockResolvedValue({ user: { id: "user-1" } });
@@ -137,6 +137,7 @@ beforeEach(() => {
   resolveWorkspaceAiKey.mockResolvedValue({
     workspaceId: "ws-1",
     apiKey: "anthropic-key",
+    source: "byok",
   });
 });
 
@@ -318,7 +319,9 @@ describe("POST /api/reports/generate-enhanced — RA-6982 charge-before-create",
     expect(res.status).toBe(500);
     expect(deductCreditsAndTrackUsage).toHaveBeenCalledTimes(1);
     expect(refundCreditsAndTrackUsage).toHaveBeenCalledTimes(1);
-    expect(refundCreditsAndTrackUsage).toHaveBeenCalledWith("user-1");
+    expect(refundCreditsAndTrackUsage).toHaveBeenCalledWith("user-1", {
+      charged: true,
+    });
   });
 });
 
@@ -482,7 +485,10 @@ describe("POST /api/reports/generate-enhanced — RA-7893 invited technician", (
     expect(generateEnhancedReport).toHaveBeenCalledTimes(1);
     // The charge is keyed on the caller; deductCreditsAndTrackUsage resolves
     // the organisation owner and charges their balance.
-    expect(deductCreditsAndTrackUsage).toHaveBeenCalledWith("tech-1");
+    // Trial full plan: the charge also says whose AI key the work runs on.
+    expect(deductCreditsAndTrackUsage).toHaveBeenCalledWith("tech-1", undefined, {
+      aiKeySource: "byok",
+    });
   });
 
   it("refuses the technician with 402 when the owner's trial has expired", async () => {

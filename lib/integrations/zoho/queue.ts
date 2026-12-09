@@ -8,7 +8,14 @@
  */
 
 import { prisma } from "@/lib/prisma";
-import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
+import {
+  selectOAuthIntegration,
+  type SelectedOAuthIntegration,
+} from "@/lib/services/integrations/select-oauth";
+import {
+  OWNER_NO_INTEGRATION_ACCESS_MESSAGE,
+  ownerMayDispatchIntegrationWork,
+} from "@/lib/integrations/subscription-guard";
 import { DEFAULT_RETRY_OPTIONS, retryWithExponentialBackoff } from "../retry";
 import {
   accountUpsertBody,
@@ -159,14 +166,40 @@ export async function processZohoSyncBatch(
   let processed = 0;
   let failed = 0;
   for (const job of jobs) {
+    // D-030: the connection is selected once. The access decision and the
+    // Zoho call both use that one row, with no second lookup in between.
+    // A connection made during a trial stays CONNECTED after it ends; a
+    // refused owner's job is closed as SKIPPED (a later change re-queues it
+    // as PENDING), never retried into the dead-letter path that marks the
+    // Integration row ERROR, and never left PENDING to block the queue.
+    const selection = await selectOAuthIntegration({
+      prisma,
+      userId: job.userId,
+      provider: "ZOHO",
+      requireReady: true,
+    });
+    if (selection.ok && !(await ownerMayDispatchIntegrationWork(selection.data, "Zoho Queue"))) {
+      await prisma.zohoSyncJob.updateMany({
+        where: { id: job.id, status: "PENDING" },
+        data: { status: "SKIPPED", errorMessage: OWNER_NO_INTEGRATION_ACCESS_MESSAGE },
+      });
+      continue;
+    }
     const locked = await prisma.zohoSyncJob.updateMany({
       where: { id: job.id, status: "PENDING" },
       data: { status: "PROCESSING" },
     });
     if (locked.count === 0) continue;
+    if (!selection.ok) {
+      // No ready connection: never call out. Recorded as a failed delivery.
+      await recordZohoJobFailure(job, "No active Zoho connection");
+      failed++;
+      continue;
+    }
+    const connection = selection.data;
     try {
       await retryWithExponentialBackoff(
-        () => deliverZohoJob(job.userId, job.entityType, job.payload),
+        () => deliverZohoJob(connection, job.entityType, job.payload),
         DEFAULT_RETRY_OPTIONS,
       );
       await prisma.zohoSyncJob.update({
@@ -180,47 +213,57 @@ export async function processZohoSyncBatch(
       processed++;
     } catch (err) {
       const message = err instanceof Error ? err.message : "Zoho upsert failed";
-      const retryCount = job.retryCount + 1;
-      const dead = retryCount >= MAX_ATTEMPTS;
-      await prisma.zohoSyncJob.update({
-        where: { id: job.id },
-        data: {
-          status: dead ? "FAILED" : "PENDING",
-          retryCount,
-          errorMessage: message.slice(0, 500),
-        },
-      });
-      if (dead) {
-        console.error(
-          `[DEAD-LETTER] [zoho] job ${job.id} failed after ${retryCount} attempts entity=${job.entityType}`,
-        );
-        await prisma.integration.updateMany({
-          where: { userId: job.userId, provider: "ZOHO", status: { in: ["CONNECTED", "ERROR", "SYNCING"] } },
-          data: { status: "ERROR", syncError: message.slice(0, 500) },
-        });
-      }
+      await recordZohoJobFailure(job, message);
       failed++;
     }
   }
   return { processed, failed };
 }
 
-async function deliverZohoJob(userId: string, entityType: string, payload: unknown): Promise<void> {
-  const selection = await selectOAuthIntegration({
-    prisma,
-    userId,
-    provider: "ZOHO",
-    requireReady: true,
+/** A failed delivery: retry later, or dead-letter on the last attempt. */
+async function recordZohoJobFailure(
+  job: { id: string; userId: string; entityType: string; retryCount: number },
+  message: string,
+): Promise<void> {
+  const retryCount = job.retryCount + 1;
+  const dead = retryCount >= MAX_ATTEMPTS;
+  await prisma.zohoSyncJob.update({
+    where: { id: job.id },
+    data: {
+      status: dead ? "FAILED" : "PENDING",
+      retryCount,
+      errorMessage: message.slice(0, 500),
+    },
   });
-  if (!selection.ok) throw new Error("No active Zoho connection");
-  const client = new ZohoClient(selection.data.id);
+  if (dead) {
+    console.error(
+      `[DEAD-LETTER] [zoho] job ${job.id} failed after ${retryCount} attempts entity=${job.entityType}`,
+    );
+    await prisma.integration.updateMany({
+      where: { userId: job.userId, provider: "ZOHO", status: { in: ["CONNECTED", "ERROR", "SYNCING"] } },
+      data: { status: "ERROR", syncError: message.slice(0, 500) },
+    });
+  }
+}
+
+/**
+ * Sends one job through the connection the caller already selected and
+ * checked. It never selects a connection itself, so the access decision and
+ * the call always use the same row (retries reuse it too).
+ */
+async function deliverZohoJob(
+  connection: SelectedOAuthIntegration,
+  entityType: string,
+  payload: unknown,
+): Promise<void> {
+  const client = new ZohoClient(connection.id);
   if (entityType === "CUSTOMER") {
     const customer = payload as RaCustomerPush;
     const accountBody = accountUpsertBody(customer);
     let zohoAccountId = customer.zohoAccountId ?? null;
     if (accountBody) {
       zohoAccountId = await client.upsertRecord("Accounts", accountBody);
-      await rememberExternal(selection.data.id, "client", `ra-account:${customer.id}`, customer.company || "Account", {
+      await rememberExternal(connection.id, "client", `ra-account:${customer.id}`, customer.company || "Account", {
         zohoId: zohoAccountId,
       });
     }
@@ -228,7 +271,7 @@ async function deliverZohoJob(userId: string, entityType: string, payload: unkno
       "Contacts",
       contactUpsertBody({ ...customer, zohoAccountId }),
     );
-    await rememberExternal(selection.data.id, "client", `ra-customer:${customer.id}`, customer.name, {
+    await rememberExternal(connection.id, "client", `ra-customer:${customer.id}`, customer.name, {
       zohoId: contactId,
     });
     return;
@@ -239,12 +282,12 @@ async function deliverZohoJob(userId: string, entityType: string, payload: unkno
     await prisma.externalJob.upsert({
       where: {
         integrationId_externalId: {
-          integrationId: selection.data.id,
+          integrationId: connection.id,
           externalId: `ra-job:${job.id}`,
         },
       },
       create: {
-        integrationId: selection.data.id,
+        integrationId: connection.id,
         externalId: `ra-job:${job.id}`,
         title: job.address,
         status: job.status,

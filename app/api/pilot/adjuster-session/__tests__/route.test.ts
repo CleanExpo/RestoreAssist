@@ -89,7 +89,7 @@ beforeEach(() => {
   // need a reset between tests.
   mockFindUnique.mockReset();
   mockRateLimit.mockResolvedValue(null);
-  mockDeductCredits.mockResolvedValue(undefined);
+  mockDeductCredits.mockResolvedValue({ charged: true });
   mockRefundCredits.mockResolvedValue({ refunded: true });
   mockRunAgent.mockResolvedValue(sampleRecommendation);
   mockInspectionFindUnique.mockResolvedValue({
@@ -264,7 +264,7 @@ describe("POST /api/pilot/adjuster-session", () => {
     // so the user is never billed for a report they never received.
     expect(mockDeductCredits).toHaveBeenCalledTimes(1);
     expect(mockRefundCredits).toHaveBeenCalledTimes(1);
-    expect(mockRefundCredits).toHaveBeenCalledWith("user-5");
+    expect(mockRefundCredits).toHaveBeenCalledWith("user-5", { charged: true });
   });
 
   it("LIFETIME subscription → allowed through gate", async () => {
@@ -313,7 +313,7 @@ describe("POST /api/pilot/adjuster-session", () => {
     // a transient agent failure can't silently burn a paying user's quota.
     expect(mockDeductCredits).toHaveBeenCalledTimes(1);
     expect(mockRefundCredits).toHaveBeenCalledTimes(1);
-    expect(mockRefundCredits).toHaveBeenCalledWith("user-8");
+    expect(mockRefundCredits).toHaveBeenCalledWith("user-8", { charged: true });
   });
 
   it("agent failure refund is best-effort — a failed refund does not change the surfaced error", async () => {
@@ -331,7 +331,7 @@ describe("POST /api/pilot/adjuster-session", () => {
 
     expect(res.status).toBe(500);
     expect(mockRefundCredits).toHaveBeenCalledTimes(1);
-    expect(mockRefundCredits).toHaveBeenCalledWith("user-10");
+    expect(mockRefundCredits).toHaveBeenCalledWith("user-10", { charged: true });
   });
 });
 
@@ -431,7 +431,11 @@ describe("POST /api/pilot/adjuster-session — RA-7893 colleague acting on a mov
 
     expect(res.status).toBe(200);
     expect(mockDeductCredits).toHaveBeenCalledTimes(1);
-    expect(mockDeductCredits).toHaveBeenCalledWith("owner-b");
+    // The adjuster runs on the platform's own model, so the charge says so
+    // (a trial at zero credits is still refused here).
+    expect(mockDeductCredits).toHaveBeenCalledWith("owner-b", undefined, {
+      aiKeySource: "platform",
+    });
   });
 });
 

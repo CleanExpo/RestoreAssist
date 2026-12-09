@@ -16,6 +16,10 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { getGstTreatmentForCurrency } from "@/lib/gst-rules";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  createSubscriptionRequiredResponse,
+  decideIntegrationWork,
+} from "@/lib/integrations/subscription-guard";
 
 export async function POST(
   request: NextRequest,
@@ -146,6 +150,17 @@ export async function POST(
           code: "NOT_FOUND",
           message: `No ${provider} integration found. Please connect to ${provider} first.`,
           status: 404,
+        });
+      }
+
+      // D-030: decided on the selected row, the one the push below uses. A
+      // business with paid history syncs as before; a business that never
+      // paid is refused once its trial or Founding Trial access ends (a
+      // Founding Trial covers only its bound workspace).
+      const work = await decideIntegrationWork(integration);
+      if (!work.allowed) {
+        return NextResponse.json(createSubscriptionRequiredResponse(work.access), {
+          status: 403,
         });
       }
 

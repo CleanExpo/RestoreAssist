@@ -25,6 +25,8 @@ export const TRIAL_INCLUDES: readonly string[] = [
   `${freeCfg.trialReportCredits} inspection report credits`,
   ...BASIC_REPORT_LINES,
   "The capture, evidence and export features above, on Basic reports",
+  // D-030: a current trial has the packs on sale and the integrations.
+  "Available add-on packs and integrations, including Migrate from Ascora, at no extra charge until the trial ends",
 ];
 
 export const PAID_ADDS: readonly string[] = [
@@ -34,7 +36,7 @@ export const PAID_ADDS: readonly string[] = [
   "Your own labour, equipment and chemical rates, in place of the state defaults",
   // RA-7714: Ascora is a migration source, not an ongoing connection, and
   // both it and Xero are separately-priced add-ons, not part of the plan price.
-  "Optional add-ons, including Migrate from Ascora",
+  "Add-on packs and integrations you keep after the trial, each priced separately, including Migrate from Ascora",
   `Report packs when a month runs long, from $${PRICING_CONFIG.addons.pack8.amount} for ${PRICING_CONFIG.addons.pack8.reportLimit}`,
 ];
 

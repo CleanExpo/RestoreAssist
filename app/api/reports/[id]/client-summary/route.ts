@@ -13,9 +13,11 @@ import { canSeeMoney } from "@/lib/auth/redact-money";
 import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
+  type WorkspaceAiKeySource,
 } from "@/lib/ai/resolve-workspace-ai-key";
 import { REPORT_AI_KEY_REQUIRED_BODY } from "@/lib/signup-pricing-honesty";
 import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
+import { hasTrialFullPlan } from "@/lib/billing/trial-full-plan";
 import {
   getEffectiveSubscriptionForResource,
   resourceBillsToCaller,
@@ -157,8 +159,11 @@ export async function POST(
     // credit deduction, so a keyless workspace gets a hard 402 without ever
     // being charged a credit. Never falls through to the platform key.
     let apiKey: string;
+    let aiKeySource: WorkspaceAiKeySource;
     try {
-      apiKey = (await resolveWorkspaceAiKey(userId, "ANTHROPIC")).apiKey;
+      const resolved = await resolveWorkspaceAiKey(userId, "ANTHROPIC");
+      apiKey = resolved.apiKey;
+      aiKeySource = resolved.source;
     } catch (error) {
       if (error instanceof NoWorkspaceKeyError) {
         return apiError(request, {
@@ -181,7 +186,13 @@ export async function POST(
           totalCreditsUsed: { increment: 1 },
         },
       });
-      if (result.count === 0) {
+      // Trial full plan (founder ruling 30/11/2026): a current trial with no
+      // credits left goes ahead uncharged on its own key; never on the
+      // platform's key, and never once the trial has ended.
+      if (
+        result.count === 0 &&
+        (!hasTrialFullPlan(effectiveSub) || aiKeySource === "platform")
+      ) {
         return NextResponse.json(
           {
             error: "Insufficient credits. Upgrade your plan to continue.",

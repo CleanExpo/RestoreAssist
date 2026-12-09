@@ -27,6 +27,15 @@ vi.mock("@/lib/services/xero/credentials", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // D-030: the crons ask the owner's integration access before dispatch;
+    // every connection here belongs to a paying owner.
+    user: {
+      findUnique: async ({ where }: { where: { id: string } }) => ({
+        id: where.id, role: "ADMIN", organization: null,
+        subscriptionStatus: "ACTIVE", subscriptionPlan: null,
+        subscriptionEndsAt: null, trialEndsAt: null, lifetimeAccess: false,
+      }),
+    },
     integration: { findMany: (...a: unknown[]) => integrationFindMany(...a) },
     invoice: {
       findMany: (...a: unknown[]) => invoiceFindMany(...a),
