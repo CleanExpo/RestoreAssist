@@ -14,6 +14,7 @@ import {
   clientIpFromHeaders,
   takeSignupViewSlot,
 } from "@/lib/analytics/signup-view-limit";
+import { readBoundedBody } from "@/lib/media/bounded-body";
 
 export const dynamic = "force-dynamic";
 
@@ -21,18 +22,22 @@ const MAX_BODY_BYTES = 2_048;
 const WRITE_BUDGET_MS = 400;
 
 export async function POST(request: NextRequest) {
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-    return NextResponse.json({ error: "Request body is too large" }, { status: 413 });
-  }
   if (!takeSignupViewSlot(clientIpFromHeaders(request.headers))) {
     return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
 
+  // Content-Length is client-supplied. Count the bytes that arrive.
+  const bytes = await readBoundedBody(request, MAX_BODY_BYTES);
+  if (!bytes) {
+    return NextResponse.json({ error: "Request body is too large" }, { status: 413 });
+  }
+
   let event = "";
   try {
-    const body = (await request.json()) as { event?: unknown };
-    if (typeof body?.event === "string") event = body.event;
+    const body = JSON.parse(bytes.toString("utf8")) as { event?: unknown };
+    if (body && typeof body === "object" && typeof body.event === "string") {
+      event = body.event;
+    }
   } catch {
     event = "";
   }
