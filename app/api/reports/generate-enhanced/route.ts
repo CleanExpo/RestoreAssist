@@ -14,9 +14,9 @@ import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
 } from "@/lib/ai/resolve-workspace-ai-key";
+import { aiDraftResetOnGenerate } from "@/lib/reports/ai-ownership";
 import type { ReportCharge } from "@/lib/report-limits";
 import type { WorkspaceAiKeySource } from "@/lib/ai/resolve-workspace-ai-key";
-import { aiDraftResetOnGenerate } from "@/lib/reports/ai-ownership";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 import { requirePaidBasePlan } from "@/lib/billing/paid-base-plan";

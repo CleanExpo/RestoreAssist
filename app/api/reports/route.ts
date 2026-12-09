@@ -15,9 +15,9 @@ import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
 } from "@/lib/ai/resolve-workspace-ai-key";
+import { moneySafe } from "@/lib/auth/redact-money";
 import type { ReportCharge } from "@/lib/report-limits";
 import type { WorkspaceAiKeySource } from "@/lib/ai/resolve-workspace-ai-key";
-import { moneySafe } from "@/lib/auth/redact-money";
 
 export async function GET(request: NextRequest) {
   try {
