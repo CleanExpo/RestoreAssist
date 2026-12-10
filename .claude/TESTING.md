@@ -99,12 +99,15 @@ line. A `D=...` assignment in the same command makes the gate refuse it, and a s
 command does not keep the variable.
 
 `up` prints `postgresql://walk:walk@127.0.0.1:<port>/walk`; `url` prints it again at any
-time; `down`, once the walk is recorded, removes the container and the launcher's files.
+time; `down`, once the walk is recorded, stops and removes its own container and nothing
+else. It never deletes a file or a folder: `<folder>` and its marker stay until you remove
+them yourself. If Docker cannot be asked, `down` removes nothing and says so; run it again.
 Write the interpreter and launcher path in full, as above: the gate reads the command
 text, so `python3`, `$L` or a missing `-I -S` is refused. `/usr/bin/python3` works too.
 
 Run `run` from the worktree root. `up` starts its own `pgvector/pgvector:pg16` container,
-the image CI uses, published on 127.0.0.1 only. `run` sets `DATABASE_URL` and `DIRECT_URL`
+the image CI uses, published on the loopback addresses only (127.0.0.1 and `[::1]`, one
+port). `run` sets `DATABASE_URL` and `DIRECT_URL`
 to that container and removes every other database variable. It also points `.env`
 loading at an empty file, then runs the migration under macOS `sandbox-exec`. The
 sandbox lets the migration connect only to that container's port.
