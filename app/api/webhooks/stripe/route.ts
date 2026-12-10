@@ -163,70 +163,93 @@ export async function POST(request: NextRequest) {
   // so the money-path handlers re-apply their idempotent state writes even when
   // their inner SubscriptionEvent dedupe reports the event as already seen.
   let reprocessing = false;
-  try {
-    await prisma.stripeWebhookEvent.create({
-      data: {
-        stripeEventId: event.id,
-        eventType: event.type,
-        eventData: JSON.stringify(event.data.object),
-        status: "PENDING",
-      },
-    });
-  } catch (err: unknown) {
-    // P2002 = unique constraint violation — an event row already exists.
-    if (
-      typeof err === "object" &&
-      err !== null &&
-      "code" in err &&
-      (err as { code: string }).code === "P2002"
-    ) {
-      // RA-6962: a duplicate row is NOT always a "successfully processed"
-      // event. Inspect the existing row's status before acknowledging:
-      //   - FAILED               → a prior delivery threw; reprocess.
-      //   - PENDING & stale(>5m) → a prior delivery crashed before COMPLETED;
-      //                            reprocess (the handlers are idempotent:
-      //                            event-id dedupe + atomic guards).
-      //   - COMPLETED / SKIPPED / fresh-PENDING → genuinely already handled or
-      //                            in-flight; acknowledge 200 without reprocessing.
-      const STALE_PENDING_MS = 5 * 60 * 1000;
-      const existing = await prisma.stripeWebhookEvent
-        .findUnique({
+  // RA-8950: read the row first. A redelivery then never calls create(), which
+  // Prisma logs as "Unique constraint failed" even when the P2002 is caught.
+  // create() stays the atomic claim for a new event, and its P2002 catch still
+  // covers two deliveries racing past this read. A failed read counts as "no
+  // row", so the claim decides exactly as before.
+  const readEventRow = async (): Promise<{
+    status: string;
+    createdAt: Date;
+  } | null> => {
+    try {
+      return (
+        (await prisma.stripeWebhookEvent.findUnique({
           where: { stripeEventId: event.id },
           select: { status: true, createdAt: true },
-        })
-        .catch(() => null);
-
-      const isStalePending =
-        existing?.status === "PENDING" &&
-        Date.now() - existing.createdAt.getTime() > STALE_PENDING_MS;
-      const shouldReprocess = existing?.status === "FAILED" || isStalePending;
-
-      if (!shouldReprocess) {
-        // Already COMPLETED/SKIPPED, or a fresh PENDING delivery is in flight.
-        // Acknowledge without touching the row so a COMPLETED audit trail is
-        // preserved and Stripe stops retrying.
-        return NextResponse.json({ received: true });
-      }
-
-      // Flip the row back to PENDING and fall through to the processing switch
-      // below. RA-1302 — log if the audit update itself fails so operators
-      // keep a trail, but do not block reprocessing on it.
-      reprocessing = true;
-      await prisma.stripeWebhookEvent
-        .updateMany({
-          where: { stripeEventId: event.id },
-          data: { status: "PENDING", errorMessage: null },
-        })
-        .catch((auditErr) => {
-          console.error(
-            `[Stripe] Audit reset FAILED for reprocessed event ${event.id}:`,
-            auditErr instanceof Error ? auditErr.message : auditErr,
-          );
-        });
-    } else {
-      // Any other DB error — still attempt processing (don't block on audit table)
-      console.error("[Stripe] Failed to record webhook event:", event.id);
+        })) ?? null
+      );
+    } catch {
+      return null;
     }
+  };
+  let existing = await readEventRow();
+  let duplicate = existing !== null;
+  if (!duplicate) {
+    try {
+      await prisma.stripeWebhookEvent.create({
+        data: {
+          stripeEventId: event.id,
+          eventType: event.type,
+          eventData: JSON.stringify(event.data.object),
+          status: "PENDING",
+        },
+      });
+    } catch (err: unknown) {
+      // P2002 = unique constraint violation — another delivery claimed the
+      // event between the read above and this insert.
+      if (
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        (err as { code: string }).code === "P2002"
+      ) {
+        duplicate = true;
+        existing = await readEventRow();
+      } else {
+        // Any other DB error — still attempt processing (don't block on audit table)
+        console.error("[Stripe] Failed to record webhook event:", event.id);
+      }
+    }
+  }
+
+  if (duplicate) {
+    // RA-6962: a duplicate row is NOT always a "successfully processed"
+    // event. Inspect the existing row's status before acknowledging:
+    //   - FAILED               → a prior delivery threw; reprocess.
+    //   - PENDING & stale(>5m) → a prior delivery crashed before COMPLETED;
+    //                            reprocess (the handlers are idempotent:
+    //                            event-id dedupe + atomic guards).
+    //   - COMPLETED / SKIPPED / fresh-PENDING → genuinely already handled or
+    //                            in-flight; acknowledge 200 without reprocessing.
+    const STALE_PENDING_MS = 5 * 60 * 1000;
+    const isStalePending =
+      existing?.status === "PENDING" &&
+      Date.now() - existing.createdAt.getTime() > STALE_PENDING_MS;
+    const shouldReprocess = existing?.status === "FAILED" || isStalePending;
+
+    if (!shouldReprocess) {
+      // Already COMPLETED/SKIPPED, or a fresh PENDING delivery is in flight.
+      // Acknowledge without touching the row so a COMPLETED audit trail is
+      // preserved and Stripe stops retrying.
+      return NextResponse.json({ received: true });
+    }
+
+    // Flip the row back to PENDING and fall through to the processing switch
+    // below. RA-1302 — log if the audit update itself fails so operators
+    // keep a trail, but do not block reprocessing on it.
+    reprocessing = true;
+    await prisma.stripeWebhookEvent
+      .updateMany({
+        where: { stripeEventId: event.id },
+        data: { status: "PENDING", errorMessage: null },
+      })
+      .catch((auditErr) => {
+        console.error(
+          `[Stripe] Audit reset FAILED for reprocessed event ${event.id}:`,
+          auditErr instanceof Error ? auditErr.message : auditErr,
+        );
+      });
   }
 
   try {
@@ -430,7 +453,48 @@ export async function POST(request: NextRequest) {
 
         const result = await reconcileInvoicePaymentIntent(event, paymentIntent);
 
+        if (result.kind === "no-restoreassist-metadata") {
+          // RA-8950 — e.g. a subscription invoice's PaymentIntent, which Stripe
+          // creates with no metadata. The subscription itself is handled by
+          // checkout.session.completed and the invoice.* / subscription events;
+          // there is nothing to reconcile here. 200 so Stripe stops retrying,
+          // and the row closed SKIPPED with the reason, never left PENDING.
+          await prisma.stripeWebhookEvent
+            .updateMany({
+              where: { stripeEventId: event.id },
+              data: {
+                status: "SKIPPED",
+                processedAt: new Date(),
+                errorMessage:
+                  "PaymentIntent carries no RestoreAssist metadata: not a RestoreAssist invoice payment (for example a subscription invoice)",
+              },
+            })
+            .catch((auditErr) => {
+              console.error(
+                `[Stripe] Audit update FAILED for skipped event ${event.id}:`,
+                auditErr instanceof Error ? auditErr.message : auditErr,
+              );
+            });
+          return NextResponse.json({ received: true });
+        }
+
         if (result.kind === "missing-invoice-id") {
+          // RA-8950 — mark the row FAILED so Stripe's retry reprocesses it. Left
+          // PENDING, a retry inside five minutes was acknowledged and dropped.
+          await prisma.stripeWebhookEvent
+            .updateMany({
+              where: { stripeEventId: event.id },
+              data: {
+                status: "FAILED",
+                errorMessage: "Missing invoiceId metadata",
+              },
+            })
+            .catch((auditErr) => {
+              console.error(
+                `[Stripe] Audit update FAILED for refused event ${event.id}:`,
+                auditErr instanceof Error ? auditErr.message : auditErr,
+              );
+            });
           return apiError(request, {
             code: "VALIDATION",
             message: "Missing invoiceId metadata",

@@ -156,7 +156,14 @@ export async function POST(request: NextRequest) {
         const result = await reconcileInvoicePaymentIntent(event, paymentIntent, {
           connectedAccountId,
         });
-        if (result.kind === "missing-invoice-id") {
+        // RA-8950 split "no RestoreAssist metadata" out of "missing invoiceId"
+        // for the platform webhook. This route answers both exactly as before
+        // (FAILED + 400); changing what a connected account's own non-invoice
+        // payments receive is a separate decision.
+        if (
+          result.kind === "missing-invoice-id" ||
+          result.kind === "no-restoreassist-metadata"
+        ) {
           await markEvent(event.id, "FAILED", "Missing invoiceId metadata");
           return apiError(request, {
             code: "VALIDATION",

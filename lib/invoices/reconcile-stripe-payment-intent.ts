@@ -23,7 +23,13 @@ import { onInvoicePaid } from "@/lib/lifecycle/subscribers/invoice-paid";
 export type InvoicePaymentIntentResult =
   /** Not an invoice payment (one-time add-on / lifetime) — fulfilled elsewhere. */
   | { kind: "not-invoice" }
-  /** Looks like an invoice payment but carries no invoiceId. */
+  /**
+   * Carries no RestoreAssist metadata at all (no invoiceId, no type, no
+   * userId), e.g. the PaymentIntent Stripe creates for a subscription invoice
+   * (RA-8950). Not a RestoreAssist invoice payment; each caller decides.
+   */
+  | { kind: "no-restoreassist-metadata" }
+  /** Marked type "invoice" but carries no invoiceId. */
   | { kind: "missing-invoice-id" }
   | { kind: "orphan"; invoiceId: string }
   | { kind: "account-mismatch"; invoiceId: string }
@@ -57,6 +63,14 @@ export async function reconcileInvoicePaymentIntent(
     if (piType === "addon" || piType === "lifetime" || piUserId) {
       // Fulfilled elsewhere (the checkout.session.completed handler).
       return { kind: "not-invoice" };
+    }
+    // RA-8950 — only a PaymentIntent the app created for an invoice carries
+    // type "invoice" (app/api/invoices/[id]/checkout sets it beside invoiceId).
+    // A PaymentIntent with no RestoreAssist metadata at all is not ours to
+    // reconcile: Stripe creates one, metadata empty, for every subscription
+    // invoice, so a new subscriber's first payment landed here and got a 400.
+    if (piType !== "invoice") {
+      return { kind: "no-restoreassist-metadata" };
     }
     // Genuine RestoreAssist-invoice PI that should have carried an
     // invoiceId → 400 so Stripe retries and ops are alerted.
