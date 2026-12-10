@@ -208,6 +208,41 @@ describe("RA-8950 subscription payment_intent.succeeded and redelivery", () => {
     });
   });
 
+  it.each([
+    ["invoiceNumber", { invoiceNumber: "RA-2026-0001" }],
+    ["workspaceId", { workspaceId: "ws_1" }],
+    ["an unknown type", { type: "something_new" }],
+  ])(
+    "keeps 400 when a PaymentIntent carries a RestoreAssist marker (%s) but no invoiceId",
+    async (_label, metadata) => {
+      const event = subscriptionPaymentIntentEvent("evt_partial_markers");
+      event.data.object.metadata = metadata as Record<string, never>;
+
+      const res = await deliver(event);
+
+      expect(res.status).toBe(400);
+      expect(statusWrites()).toEqual(["FAILED"]);
+    },
+  );
+
+  it("does not answer 200 when the SKIPPED row write fails: the failure path marks FAILED and answers 500 so the event is retried", async () => {
+    swe.updateMany.mockRejectedValueOnce(new Error("db blip on SKIPPED"));
+
+    const res = await deliver(subscriptionPaymentIntentEvent());
+
+    expect(res.status).toBe(500);
+    expect(statusWrites()).toEqual(["SKIPPED", "FAILED"]);
+  });
+
+  it("does not leave a fresh PENDING row when the FAILED write for a missing invoiceId fails: the failure path writes FAILED again", async () => {
+    swe.updateMany.mockRejectedValueOnce(new Error("db blip on FAILED"));
+
+    const res = await deliver(invoicePaymentIntentMissingIdEvent());
+
+    expect(res.status).toBe(500);
+    expect(statusWrites()).toEqual(["FAILED", "FAILED"]);
+  });
+
   it("acknowledges a redelivered event whose row is already recorded without calling create (no Prisma unique-constraint error)", async () => {
     swe.findUnique.mockResolvedValue({
       status: "SKIPPED",

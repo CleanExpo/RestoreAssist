@@ -459,42 +459,32 @@ export async function POST(request: NextRequest) {
           // checkout.session.completed and the invoice.* / subscription events;
           // there is nothing to reconcile here. 200 so Stripe stops retrying,
           // and the row closed SKIPPED with the reason, never left PENDING.
-          await prisma.stripeWebhookEvent
-            .updateMany({
-              where: { stripeEventId: event.id },
-              data: {
-                status: "SKIPPED",
-                processedAt: new Date(),
-                errorMessage:
-                  "PaymentIntent carries no RestoreAssist metadata: not a RestoreAssist invoice payment (for example a subscription invoice)",
-              },
-            })
-            .catch((auditErr) => {
-              console.error(
-                `[Stripe] Audit update FAILED for skipped event ${event.id}:`,
-                auditErr instanceof Error ? auditErr.message : auditErr,
-              );
-            });
+          // The write is not swallowed: if it fails, the catch below marks
+          // the row FAILED and answers 500, so the retry reprocesses it rather
+          // than meeting a fresh PENDING row and being dropped.
+          await prisma.stripeWebhookEvent.updateMany({
+            where: { stripeEventId: event.id },
+            data: {
+              status: "SKIPPED",
+              processedAt: new Date(),
+              errorMessage:
+                "PaymentIntent carries no RestoreAssist metadata: not a RestoreAssist invoice payment (for example a subscription invoice)",
+            },
+          });
           return NextResponse.json({ received: true });
         }
 
         if (result.kind === "missing-invoice-id") {
           // RA-8950 — mark the row FAILED so Stripe's retry reprocesses it. Left
           // PENDING, a retry inside five minutes was acknowledged and dropped.
-          await prisma.stripeWebhookEvent
-            .updateMany({
-              where: { stripeEventId: event.id },
-              data: {
-                status: "FAILED",
-                errorMessage: "Missing invoiceId metadata",
-              },
-            })
-            .catch((auditErr) => {
-              console.error(
-                `[Stripe] Audit update FAILED for refused event ${event.id}:`,
-                auditErr instanceof Error ? auditErr.message : auditErr,
-              );
-            });
+          // If this write fails, the catch below writes FAILED again (500).
+          await prisma.stripeWebhookEvent.updateMany({
+            where: { stripeEventId: event.id },
+            data: {
+              status: "FAILED",
+              errorMessage: "Missing invoiceId metadata",
+            },
+          });
           return apiError(request, {
             code: "VALIDATION",
             message: "Missing invoiceId metadata",

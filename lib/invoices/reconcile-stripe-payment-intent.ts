@@ -24,17 +24,34 @@ export type InvoicePaymentIntentResult =
   /** Not an invoice payment (one-time add-on / lifetime) — fulfilled elsewhere. */
   | { kind: "not-invoice" }
   /**
-   * Carries no RestoreAssist metadata at all (no invoiceId, no type, no
-   * userId), e.g. the PaymentIntent Stripe creates for a subscription invoice
-   * (RA-8950). Not a RestoreAssist invoice payment; each caller decides.
+   * Carries none of RESTOREASSIST_PAYMENT_INTENT_KEYS, e.g. the PaymentIntent
+   * Stripe creates for a subscription invoice (RA-8950). Not a RestoreAssist
+   * invoice payment; each caller decides.
    */
   | { kind: "no-restoreassist-metadata" }
-  /** Marked type "invoice" but carries no invoiceId. */
+  /** Carries RestoreAssist metadata but no invoiceId (not an add-on/lifetime). */
   | { kind: "missing-invoice-id" }
   | { kind: "orphan"; invoiceId: string }
   | { kind: "account-mismatch"; invoiceId: string }
   | { kind: "recorded"; invoiceId: string }
   | { kind: "already-recorded"; invoiceId: string };
+
+/**
+ * Every metadata key RestoreAssist writes on a PaymentIntent it creates
+ * (payment_intent_data.metadata in app/api/invoices/[id]/checkout,
+ * app/api/addons/checkout, app/api/checkout-lifetime and
+ * app/api/revenue/job-file-audit/checkout). A PaymentIntent carrying none of
+ * them was not created by the app.
+ */
+const RESTOREASSIST_PAYMENT_INTENT_KEYS = [
+  "type",
+  "invoiceId",
+  "invoiceNumber",
+  "userId",
+  "workspaceId",
+  "addonKey",
+  "addonReports",
+] as const;
 
 export interface ReconcileOptions {
   /**
@@ -64,12 +81,14 @@ export async function reconcileInvoicePaymentIntent(
       // Fulfilled elsewhere (the checkout.session.completed handler).
       return { kind: "not-invoice" };
     }
-    // RA-8950 — only a PaymentIntent the app created for an invoice carries
-    // type "invoice" (app/api/invoices/[id]/checkout sets it beside invoiceId).
-    // A PaymentIntent with no RestoreAssist metadata at all is not ours to
-    // reconcile: Stripe creates one, metadata empty, for every subscription
-    // invoice, so a new subscriber's first payment landed here and got a 400.
-    if (piType !== "invoice") {
+    // RA-8950 — a PaymentIntent with no RestoreAssist metadata at all is not
+    // ours to reconcile: Stripe creates one, metadata empty, for every
+    // subscription invoice, so a new subscriber's first payment landed here
+    // and got a 400. "None at all" is checked against every key the app sets
+    // on a PaymentIntent, so a damaged invoice PaymentIntent that kept any
+    // of them (invoiceNumber, workspaceId, a type) still gets the 400 below.
+    const metadata = paymentIntent.metadata ?? {};
+    if (!RESTOREASSIST_PAYMENT_INTENT_KEYS.some((key) => metadata[key])) {
       return { kind: "no-restoreassist-metadata" };
     }
     // Genuine RestoreAssist-invoice PI that should have carried an
