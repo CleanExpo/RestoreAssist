@@ -50,12 +50,16 @@ export async function GET(
   } catch (error) {
     // RA-8488: no claim type and no Guided Capture job type yet. Something
     // the technician can fix, so say what, instead of a server error.
+    // RA-9008: it is the normal state of such a job until capture starts, so
+    // answer 200. An error status shows as a console error on every visit.
     if (error instanceof UnknownJobTypeError) {
-      return apiError(request, {
-        code: "PRECONDITION_FAILED",
-        message:
-          "This job has no job type yet. Start Guided Capture and choose the job type to see the checklist.",
-        status: 409,
+      return NextResponse.json({
+        data: null,
+        beforeYouLeave: [],
+        jobTypeRequired: {
+          message:
+            "This job has no job type yet. Start Guided Capture and choose the job type to see the checklist.",
+        },
       });
     }
     return fromException(request, error, { stage: "field-evidence-checklist" });

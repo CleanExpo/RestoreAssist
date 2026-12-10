@@ -43,7 +43,14 @@ async function loadStandardsGuide(
       jobType,
       standardsJurisdictionFor(inspection?.propertyCountry),
     );
-  } catch {
+  } catch (err) {
+    // RA-9008: the page still works without the guide, so this stays a
+    // warning, but a whole job type's checks now hang off it: say so.
+    console.warn("[workflow-guide] standards guide failed", {
+      inspectionId,
+      jobType,
+      err,
+    });
     return null;
   }
 }

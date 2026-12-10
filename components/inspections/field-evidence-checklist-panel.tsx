@@ -66,10 +66,13 @@ export function FieldEvidenceChecklistPanel({
   >([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // RA-9008: the job has no job type yet, so there is no checklist to show.
+  const [jobTypeRequired, setJobTypeRequired] = useState<string | null>(null);
 
   const loadChecklist = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setJobTypeRequired(null);
     try {
       const res = await fetch(
         `/api/inspections/${inspectionId}/field-evidence-checklist`,
@@ -83,6 +86,7 @@ export function FieldEvidenceChecklistPanel({
         return;
       }
       setChecklist(data.data);
+      setJobTypeRequired(data.jobTypeRequired?.message ?? null);
       setBeforeYouLeave(
         Array.isArray(data.beforeYouLeave) ? data.beforeYouLeave : [],
       );
@@ -142,6 +146,27 @@ export function FieldEvidenceChecklistPanel({
           </span>
           <Button variant="outline" size="sm" onClick={loadChecklist}>
             Retry
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (jobTypeRequired) {
+    return (
+      <div
+        id="field-evidence-checklist"
+        className={cn(
+          "rounded-xl border border-neutral-200/80 dark:border-slate-700/40 bg-neutral-50/80 dark:bg-slate-900/40 p-5",
+          className,
+        )}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-sm text-neutral-600 dark:text-slate-400">
+            {jobTypeRequired}
+          </span>
+          <Button variant="outline" size="sm" asChild>
+            <Link href={captureHref(inspectionId)}>Start Guided Capture</Link>
           </Button>
         </div>
       </div>
