@@ -92,8 +92,9 @@ What each part means:
 One run, start to end, by the named role. It is recorded with the repository's existing
 walkthrough recorder, `e2e/walkthrough/recorder.ts`: each step is wrapped in `step()` and
 writes one line to `results.jsonl` with a screenshot, the requests it made, any console
-errors and bad responses. It runs only against a local server and refuses any other target.
-Do not write a second recorder.
+errors and bad responses. The base server and every write must be local: the recorder
+refuses a non-local base URL and any non-local write, while external reads (fonts, CDN
+files) may occur. Do not write a second recorder.
 
 **How to run one.** Add the ticket's walk as one more spec beside the others in
 `e2e/walkthrough/`, and one project line for it in `walkthrough.config.ts` (the config only
@@ -101,6 +102,11 @@ runs the specs its projects name). Run it with
 `npx playwright test -c e2e/walkthrough/walkthrough.config.ts --project=<name>` against a
 local server running the built branch, with a local `DATABASE_URL`. Set `WALKTHROUGH_DIR` to
 a folder that exists on the machine doing the walk: its default is on an external volume.
+
+**The walk database (RA-8946).** The local database is a throwaway one, built and migrated
+by the launcher in [`.claude/TESTING.md`](TESTING.md#local-walk-database-ra-8946). It is the
+only migration the Supabase write gate permits. Start from an empty, freshly migrated
+database: the earlier steps' output is made on screens during the walk, never seeded.
 
 **Do not copy the starting-data shortcuts of the existing journeys.** `owner.spec.ts` and
 the others write entitlements and tokens to the local database (they record that as
