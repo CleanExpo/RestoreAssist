@@ -131,6 +131,43 @@ describe("FieldEvidenceChecklistPanel", () => {
     ).toBeInTheDocument();
   });
 
+  // RA-9008: a job with no job type yet is a normal state, not a failed load.
+  it("says what is missing and links to capture when the job has no type yet", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: null,
+          beforeYouLeave: [],
+          jobTypeRequired: { message: "This job has no job type yet." },
+        }),
+      }),
+    );
+    const onRequiredProgress = vi.fn();
+    render(
+      <FieldEvidenceChecklistPanel
+        inspectionId="insp-1"
+        onRequiredProgress={onRequiredProgress}
+      />,
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByText("This job has no job type yet."),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /retry/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /start guided capture/i }),
+    ).toHaveAttribute("href", "/dashboard/inspections/insp-1/capture");
+    // Nothing is known about required evidence, so the readiness figure on the
+    // job page must not claim any.
+    expect(onRequiredProgress).toHaveBeenLastCalledWith(null);
+  });
+
   it("shows progress summary first and opens required gaps by default", async () => {
     mockFetchOk(CHECKLIST_WITH_GAPS);
     render(<FieldEvidenceChecklistPanel inspectionId="insp-1" />);
