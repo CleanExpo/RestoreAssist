@@ -10,7 +10,7 @@
 
 export const SYNTHETIC_ALLOW_LIST = {
   names: ["Sample Restoration Co", "Alex Example", "Jordan Sample", "Riley Placeholder"],
-  emails: ["office@sample-restoration.example", "alex@example.com", "jordan@example.com"],
+  emails: ["office@sample.example", "alex@example.com", "jordan@example.com"],
   phones: ["0400 000 000", "02 9000 0000"],
   addresses: ["1 Sample Street, Exampleton NSW 2000", "2 Fixture Lane, Testville VIC 3000"],
 } as const;
@@ -39,12 +39,14 @@ export interface SyntheticJob {
   /** Section text in the order a converted report must draw it (AC-7). */
   sections: { heading: string; body: string }[];
   totals: { exGst: string; gst: string; incGst: string };
+  /** Evidence photos by plate id. Every id must be on SYNTHETIC_PHOTO_MANIFEST. */
+  photos: { id: string; title: string; capturedAt: string }[];
 }
 
 export const SYNTHETIC_JOB: SyntheticJob = {
   jobNumber: "RA-0001",
   businessName: "Sample Restoration Co",
-  businessEmail: "office@sample-restoration.example",
+  businessEmail: "office@sample.example",
   businessPhone: "02 9000 0000",
   businessAddress: "2 Fixture Lane, Testville VIC 3000",
   clientName: "Alex Example",
@@ -65,7 +67,58 @@ export const SYNTHETIC_JOB: SyntheticJob = {
     { heading: "Drying plan", body: "Two dehumidifiers and four air movers were placed on day one." },
   ],
   totals: { exGst: "$1,240.00", gst: "$124.00", incGst: "$1,364.00" },
+  photos: [
+    { id: "E-01", title: "Kitchen sink cabinet", capturedAt: "Captured 15/01/2026 09:05 on site" },
+    { id: "E-02", title: "Hallway skirting", capturedAt: "Captured 15/01/2026 09:22 on site" },
+  ],
 };
+
+/**
+ * The evidence photos a fixture may use (RA-9032). Fixture photos are drawn
+ * as plain frames in tests; this list is the only place a photo id may come
+ * from, so a real customer photo cannot be wired into a fixture unnoticed.
+ */
+export const SYNTHETIC_PHOTO_MANIFEST: readonly string[] = ["E-01", "E-02"];
+
+/** Paths of fixture photos whose id is not on the manifest. Never echoes the id. */
+export function findUnlistedPhotos(
+  job: { photos?: { id: string }[] },
+  manifest: readonly string[] = SYNTHETIC_PHOTO_MANIFEST,
+): string[] {
+  return (job.photos ?? []).flatMap((p, i) => (manifest.includes(p.id) ? [] : [`$.photos[${i}]`]));
+}
+
+/**
+ * The report's section order for the synthetic job, written down by hand
+ * (RA-9032, the AC-7 order phase 1b reuses). A render drawn from the fixture
+ * must produce exactly this text, in this order. It is deliberately not derived
+ * from the fixture or from any renderer, so a block that reorders or drops
+ * words cannot also rewrite what it is checked against.
+ */
+export const SYNTHETIC_REPORT_ORDER: readonly string[] = [
+  "Job",
+  "RA-0001",
+  "Property",
+  "1 Sample Street, Exampleton NSW 2000",
+  "Loss date",
+  "2026-01-15",
+  "Client",
+  "Alex Example",
+  "Technician",
+  "Jordan Sample",
+  "Business",
+  "Sample Restoration Co",
+  "Source of loss",
+  "A flexible hose under the kitchen sink failed overnight.",
+  "Affected areas",
+  "Water reached the kitchen, the hallway and the second bedroom.",
+  "Drying plan",
+  "Two dehumidifiers and four air movers were placed on day one.",
+  "E-01 · Kitchen sink cabinet",
+  "Captured 15/01/2026 09:05 on site",
+  "E-02 · Hallway skirting",
+  "Captured 15/01/2026 09:22 on site",
+];
 
 const NAME_KEY = /name$/i;
 const EMAIL_KEY = /email$/i;
