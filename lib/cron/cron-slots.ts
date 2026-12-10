@@ -21,6 +21,7 @@ import {
   PRODUCTION_ENABLED,
   PRODUCTION_TICK_SCHEDULE,
   dailyHour,
+  dailySlotStart,
   dueProductionCrons,
   type ProductionCadence,
   type ProductionCron,
@@ -62,16 +63,10 @@ const minutesBefore = (now: Date, minutes: number) =>
   new Date(now.getTime() - minutes * 60_000);
 
 export function slotStart(cadence: ProductionCadence, now: Date): Date {
-  const hour = dailyHour(cadence);
-  if (hour === null) {
-    return new Date(
-      Math.floor(now.getTime() / QUARTER_HOUR_MS) * QUARTER_HOUR_MS,
-    );
-  }
-  const slot = new Date(now);
-  slot.setUTCHours(hour, 0, 0, 0);
-  if (slot > now) slot.setUTCDate(slot.getUTCDate() - 1);
-  return slot;
+  return (
+    dailySlotStart(cadence, now) ??
+    new Date(Math.floor(now.getTime() / QUARTER_HOUR_MS) * QUARTER_HOUR_MS)
+  );
 }
 
 type Db = Pick<Prisma.TransactionClient, "cronJobRun">;

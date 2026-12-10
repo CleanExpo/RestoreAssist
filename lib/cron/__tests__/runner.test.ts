@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const cronJobRunFindFirst = vi.fn();
 const cronJobRunCreate = vi.fn();
@@ -26,7 +26,7 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 import { PG_POOL_CONNECTION_TIMEOUT_MS } from "@/lib/prisma-pool-config";
-import { runCronJob } from "../runner";
+import { ALREADY_RAN_THIS_SLOT, runCronJob } from "../runner";
 
 beforeEach(() => {
   cronJobRunFindFirst.mockReset();
@@ -189,3 +189,72 @@ describe("runCronJob", () => {
     );
   });
 });
+
+describe("runCronJob — RA-8215 once per daily slot", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("skips a daily production job that already ran or is running in this slot", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-11T10:07:00Z"));
+    // First read: the overlap check (nothing running). Second: the slot check.
+    cronJobRunFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "earlier" });
+    const handler = vi.fn();
+
+    const result = await runCronJob("winback", handler);
+
+    expect(result.status).toBe("skipped");
+    expect(result.metadata).toEqual({
+      reason: ALREADY_RAN_THIS_SLOT,
+      // winback is daily@23: at 10:07 the slot is yesterday's 23:00.
+      slot: "2026-12-10T23:00:00.000Z",
+    });
+    expect(handler).not.toHaveBeenCalled();
+    expect(cronJobRunCreate).not.toHaveBeenCalled();
+    expect(cronJobRunFindFirst).toHaveBeenLastCalledWith({
+      where: {
+        jobName: "winback",
+        // A failed run does not count, so a retry may run.
+        status: { in: ["running", "completed"] },
+        startedAt: { gte: new Date("2026-12-10T23:00:00Z") },
+      },
+      select: { id: true },
+    });
+  });
+
+  it("runs a daily production job whose slot has no run yet", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-11T22:11:00Z"));
+    const handler = vi.fn().mockResolvedValue({ itemsProcessed: 2 });
+
+    const result = await runCronJob("trial-reminders", handler);
+
+    expect(result.status).toBe("completed");
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(cronJobRunFindFirst).toHaveBeenCalledTimes(2);
+    expect(cronJobRunFindFirst.mock.calls[1][0].where.startedAt).toEqual({
+      gte: new Date("2026-12-11T22:00:00Z"),
+    });
+  });
+
+  it("checks the slot for each of the four daily jobs, and for no tick job", async () => {
+    for (const jobName of [
+      "pricing-setup-reminders",
+      "cron-watchdog",
+      "trial-reminders",
+      "winback",
+    ]) {
+      cronJobRunFindFirst.mockReset().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "x" });
+      const handler = vi.fn();
+      expect((await runCronJob(jobName, handler)).status, jobName).toBe("skipped");
+      expect(handler, jobName).not.toHaveBeenCalled();
+    }
+    for (const jobName of ["sync-invoices", "storage-mirror", "test-job"]) {
+      cronJobRunFindFirst.mockReset().mockResolvedValue(null);
+      await runCronJob(jobName, vi.fn().mockResolvedValue({ itemsProcessed: 0 }));
+      expect(cronJobRunFindFirst, jobName).toHaveBeenCalledTimes(1);
+    }
+  });
+});
+
