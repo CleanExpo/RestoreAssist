@@ -91,7 +91,8 @@ export async function sendTrialReminders(
   //  - a window closes at now + daysEnd. The one-day window also looks
   //    DAILY_RUN_MAX_LATENESS_MINUTES further ahead, because a trial ending
   //    before tomorrow's run starts can be reached only today. It stops where
-  //    the three-day window opens, so no trial is in both.
+  //    the three-day window opens; windows are half-open, so no trial is
+  //    in both.
   // Overlap with the previous run is stopped by the 20-hour guard and the
   // email ledger key (user, trial end, window).
   const dayMs = 24 * 60 * 60 * 1000;
@@ -116,7 +117,10 @@ export async function sendTrialReminders(
     const candidates = await prisma.user.findMany({
       where: {
         subscriptionStatus: "TRIAL",
-        trialEndsAt: { gte: from, lte: to },
+        // RA-8215: half-open [from, to). Windows that touch (the one-day
+        // window's end and the three-day window's start, or one run's end
+        // and the next run's start) can then never both select a trial.
+        trialEndsAt: { gte: from, lt: to },
       },
       select: {
         id: true,
