@@ -48,7 +48,7 @@ export default function PortalRecoveryPage() {
   };
 
   return (
-    <ClientPortalShell>
+    <ClientPortalShell conciergeContext="portal.recovery">
       <div className="mx-auto max-w-md space-y-6 py-4">
         <div className={clientPortalPanelPadding}>
           <h1 className="mb-2 text-2xl font-bold text-white">

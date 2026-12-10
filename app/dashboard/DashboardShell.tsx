@@ -59,13 +59,21 @@ import TrialCountdownBanner from "@/components/billing/TrialCountdownBanner";
 import CreditExhaustModal from "@/components/billing/CreditExhaustModal";
 import { AiProviderBanner } from "@/components/dashboard/AiProviderBanner";
 import { SimpleModeExploreBanner } from "@/components/dashboard/SimpleModeExploreBanner";
-
-const Chatbot = dynamic(() => import("@/components/Chatbot"), { ssr: false });
 import GlobalSearch from "@/components/GlobalSearch";
 import { AutoBreadcrumbs } from "@/components/AutoBreadcrumbs";
 import { MobilePullToRefresh } from "@/components/mobile/MobilePullToRefresh";
 import HelpSearchModal from "@/components/help/HelpSearchModal";
+import { isContractorConciergeUiEnabled } from "@/lib/concierge/contractor/feature-flags";
 import { cn } from "@/lib/utils";
+
+const Chatbot = dynamic(() => import("@/components/Chatbot"), { ssr: false });
+const ContractorConcierge = dynamic(
+  () =>
+    import("@/components/concierge/ContractorConcierge").then((m) => ({
+      default: m.ContractorConcierge,
+    })),
+  { ssr: false },
+);
 import {
   buildSimpleNavItems,
   buildAdvancedNavGroups,
@@ -1044,8 +1052,12 @@ export default function DashboardShell({
           </main>
         </div>
       </div>
-      {/* Chatbot */}
-      <Chatbot />
+      {/* RA-8203 pilot concierge replaces legacy Chatbot when flag on */}
+      {isContractorConciergeUiEnabled() ? (
+        <ContractorConcierge />
+      ) : (
+        <Chatbot />
+      )}
       {/* What's New — shown once per release after login */}
       <WhatsNewModal />
       {/* Product tour — RA-1238, auto-fires once for new users */}

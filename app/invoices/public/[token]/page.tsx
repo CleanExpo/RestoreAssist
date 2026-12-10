@@ -3,6 +3,15 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { FileText, Loader2, AlertCircle } from "lucide-react";
+import dynamic from "next/dynamic";
+
+const PortalConcierge = dynamic(
+  () =>
+    import("@/components/portal/PortalConcierge").then((m) => ({
+      default: m.PortalConcierge,
+    })),
+  { ssr: false },
+);
 
 interface PublicLineItem {
   id: string;
@@ -311,6 +320,10 @@ export default function PublicInvoicePage() {
             : ""}
         </div>
       </div>
+      <PortalConcierge
+        pageContext="portal.invoice"
+        brandName={c?.businessName}
+      />
     </div>
   );
 }

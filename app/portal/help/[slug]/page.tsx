@@ -40,7 +40,10 @@ export default async function PortalHelpArticlePage({
   const videos = videosForArticle(article);
 
   return (
-    <ClientPortalShell>
+    <ClientPortalShell
+      conciergeContext="portal.help.article"
+      conciergeHelpSlug={slug}
+    >
       <article className="mx-auto max-w-3xl space-y-8 py-2">
         <nav className="text-sm text-slate-400">
           <Link
