@@ -34,13 +34,15 @@ import type { EvidenceItemStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   EVIDENCE_CLASS_LABELS,
-  EVIDENCE_S500_REFS,
   type EvidenceClass,
 } from "@/lib/types/evidence";
 import {
+  formatStepRefs,
   getWorkflowTemplate,
   type WorkflowStepDefinition,
 } from "./workflow-definitions";
+import { standardsJurisdictionFor } from "./job-standards-jurisdiction";
+import type { StandardsJurisdiction } from "@/lib/nir-standards-mapping";
 import { normalizeClaimType } from "./claim-type";
 import { scoreEvidenceItem, type EvidenceItemForQA } from "./qa-scorer";
 import { countableEvidence } from "./countable-evidence";
@@ -74,6 +76,8 @@ export class UnknownJobTypeError extends Error {
 export interface InspectionForAudit {
   id: string;
   claimType: string | null;
+  /** Which edition the clause references name; none when absent. */
+  jurisdiction?: StandardsJurisdiction | null;
 }
 
 export interface EvidenceItemForAudit extends EvidenceItemForQA {
@@ -123,6 +127,7 @@ function buildChecklistItem(
   evidenceItems: EvidenceItemForAudit[],
   moistureReadings: MoistureReadingForAudit[],
   psychrometricReadings: PsychrometricReadingForAudit[],
+  s500Ref: string | null,
 ): ChecklistItem {
   const matchingItems = evidenceItems.filter(
     (item) => item.evidenceClass === evidenceClass && item.status !== "REJECTED",
@@ -162,7 +167,7 @@ function buildChecklistItem(
     capturedCount,
     status,
     averageQaScore,
-    s500Ref: EVIDENCE_S500_REFS[evidenceClass] ?? null,
+    s500Ref,
   };
 }
 
@@ -215,6 +220,11 @@ export function buildFieldEvidenceChecklist(
     }
   }
 
+  // RA-9020: an item cites the template step it came from, or nothing.
+  const refFor = (step: WorkflowStepDefinition) =>
+    formatStepRefs(jobType, step.stepKey, inspection.jurisdiction ?? null) ??
+    null;
+
   const required = Array.from(requiredSteps.entries()).map(([cls, step]) =>
     buildChecklistItem(
       cls,
@@ -222,6 +232,7 @@ export function buildFieldEvidenceChecklist(
       evidenceItems,
       moistureReadings,
       psychrometricReadings,
+      refFor(step),
     ),
   );
   const recommended = Array.from(recommendedSteps.entries()).map(([cls, step]) =>
@@ -231,6 +242,7 @@ export function buildFieldEvidenceChecklist(
       evidenceItems,
       moistureReadings,
       psychrometricReadings,
+      refFor(step),
     ),
   );
 
@@ -327,6 +339,7 @@ export async function auditInspectionById(
     select: {
       id: true,
       claimType: true,
+      propertyCountry: true,
       // RA-8488: the job type the technician chose when starting Guided
       // Capture. Used only when the inspection's own claim type is empty or
       // unrecognised; the claim type wins when both are set.
@@ -369,7 +382,11 @@ export async function auditInspectionById(
     ]);
 
   return buildFieldEvidenceChecklist(
-    { id: inspection.id, claimType },
+    {
+      id: inspection.id,
+      claimType,
+      jurisdiction: standardsJurisdictionFor(inspection.propertyCountry),
+    },
     evidenceItems,
     moistureReadings,
     psychrometricReadings,

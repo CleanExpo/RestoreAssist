@@ -443,10 +443,7 @@ function ChecklistItemRow({
           {item.averageQaScore !== null && ` · QA ${item.averageQaScore}`}
         </p>
         {item.s500Ref && (
-          <p
-            className="text-[10px] text-slate-400 dark:text-slate-500 truncate"
-            title={item.s500Ref}
-          >
+          <p className="text-[10px] text-slate-400 dark:text-slate-500 break-words">
             {item.s500Ref}
           </p>
         )}

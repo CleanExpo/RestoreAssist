@@ -217,4 +217,13 @@ describe("FieldEvidenceChecklistPanel", () => {
       screen.queryByRole("button", { name: /generate/i }),
     ).not.toBeInTheDocument();
   });
+
+  it("lets a long standards reference wrap rather than cutting it off", async () => {
+    mockFetchOk(CHECKLIST_WITH_GAPS);
+    render(<FieldEvidenceChecklistPanel inspectionId="insp-1" />);
+
+    const reference = await screen.findByText("S500:2021 §10.2");
+    expect(reference).not.toHaveClass("truncate");
+    expect(reference).toHaveClass("break-words");
+  });
 });

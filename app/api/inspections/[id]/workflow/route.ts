@@ -21,7 +21,7 @@ import {
   buildStepStandardsGuide,
   type StepStandardsGuide,
 } from "@/lib/evidence/workflow-definitions";
-import { resolveJobJurisdiction } from "@/lib/documents/job-jurisdiction";
+import { standardsJurisdictionFor } from "@/lib/evidence/job-standards-jurisdiction";
 
 /**
  * RA-9007: the live step wording, edition-correct citations and advisory
@@ -39,12 +39,10 @@ async function loadStandardsGuide(
       where: { id: inspectionId },
       select: { propertyCountry: true },
     });
-    const { jurisdiction } = resolveJobJurisdiction({
-      inspectionPropertyCountry: inspection?.propertyCountry ?? null,
-    });
-    const standardsJurisdiction =
-      jurisdiction === null ? null : jurisdiction === "NZ" ? "NZ" : "AU";
-    return buildStepStandardsGuide(jobType, standardsJurisdiction);
+    return buildStepStandardsGuide(
+      jobType,
+      standardsJurisdictionFor(inspection?.propertyCountry),
+    );
   } catch {
     return null;
   }
