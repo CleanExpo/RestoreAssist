@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyCronAuth, runCronJob } from "@/lib/cron";
 import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { prisma } from "@/lib/prisma";
-import { sendEmail } from "@/lib/email-send";
 import { readEnv } from "@/lib/env";
+import { sendWatchdogAlertOncePerSlot } from "@/lib/cron/watchdog-alert";
 import {
   PRODUCTION_MONITORED_CRONS,
   analyzeCronHealth,
@@ -72,15 +72,21 @@ export async function GET(request: NextRequest) {
     const report = analyzeCronHealth(PRODUCTION_MONITORED_CRONS, summaries, now);
 
     let alerted = false;
+    let alertSkipped: string | undefined;
     if (!report.healthy) {
       const to = readEnv("CRON_ALERT_EMAIL")?.trim();
       if (to) {
-        const messageId = await sendEmail({
+        // RA-8215: at most one alert email per watchdog slot (the 24-hour
+        // slot from its scheduled UTC hour), even if the watchdog runs twice
+        // in that slot. See lib/cron/watchdog-alert.ts.
+        const outcome = await sendWatchdogAlertOncePerSlot({
           to,
           subject: `RestoreAssist cron alert: ${report.problems.length} job(s) unhealthy`,
           html: renderCronAlertHtml(report),
+          now,
         });
-        alerted = Boolean(messageId);
+        alerted = outcome.alerted;
+        if (!outcome.alerted) alertSkipped = outcome.reason;
       } else {
         console.error(
           "[cron-watchdog] CRON_ALERT_EMAIL unset — cron health problems detected but NOT emailed:",
@@ -95,6 +101,7 @@ export async function GET(request: NextRequest) {
         healthy: report.healthy,
         monitoredCount: report.monitoredCount,
         alerted,
+        ...(alertSkipped ? { alertSkipped } : {}),
         problems: report.problems.map((p) => ({
           jobName: p.jobName,
           kind: p.kind,

@@ -154,6 +154,14 @@ export function dailySchedule(cadence: ProductionCadence): string | null {
  * The slot a daily job is in at `now`: the latest HH:00 UTC at or before now.
  * Null for a tick cadence. A daily job runs at most once per slot
  * (lib/cron/runner.ts), and the backup claims by the same slot.
+ *
+ * Slot semantics (RA-8215 technical ruling, 11 Dec 2026): for a daily job,
+ * "the same day" means this 24-hour slot, which starts at the job's scheduled
+ * UTC hour. It does NOT mean the UTC calendar day. For winback (daily@23) the
+ * slot that starts at 23:00 UTC runs until 23:00 UTC the next day, so a run
+ * at 00:07 UTC belongs to the slot that began the evening before. That keeps
+ * the catch-up for a missed 23:00 UTC winback after midnight. It also means a
+ * manual run before the job's hour counts for the previous slot.
  */
 export function dailySlotStart(cadence: ProductionCadence, now: Date): Date | null {
   const hour = dailyHour(cadence);

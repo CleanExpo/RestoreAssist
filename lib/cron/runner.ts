@@ -59,12 +59,25 @@ export async function runCronJob(
 
     if (recentRunning) return { skip: "Already running" } as const;
 
-    // RA-8215: a daily production job runs at most once per daily slot, so a
+    // RA-8215: a daily production job runs at most once per daily SLOT, so a
     // catch-up tick, a manual dispatch or a late schedule line can never run
-    // it a second time the same day. Checked under the same lock as the
-    // claim, so two callers cannot both pass. A failed run does not count: a
-    // retry is allowed, and the per-customer email ledger stops a repeat send.
-    // A run stuck "running" does count: it may have sent mail before it died.
+    // it a second time in the same slot.
+    //
+    // Slot semantics (technical ruling, 11 Dec 2026): a daily job's "same
+    // day" is the 24-hour slot that starts at its scheduled UTC hour
+    // (dailySlotStart), NOT the UTC calendar day. Two results are intended:
+    //  - a winback whose 23:00 UTC line was dropped is caught up once after
+    //    midnight UTC, as the run for the slot that began the evening before;
+    //  - a manual run before the job's hour counts for the previous slot, so
+    //    the scheduled line later that UTC day runs the new slot, once.
+    // So a job can run twice in one UTC calendar day, once per slot. No
+    // customer gets a repeat email from that: the per-customer email ledger
+    // (deliverEmailOnce) and the handlers' own guards stop it.
+    //
+    // Checked under the same lock as the claim, so two callers cannot both
+    // pass. A failed run does not count: a retry is allowed, and the
+    // per-customer email ledger stops a repeat send. A run stuck "running"
+    // does count: it may have sent mail before it died.
     const cadence = dailyCadenceOf(jobName);
     const slot = cadence ? dailySlotStart(cadence, new Date()) : null;
     if (slot) {
