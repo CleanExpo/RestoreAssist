@@ -4,6 +4,7 @@ import { resolveBrandColours } from "../contrast";
 import {
   COLUMN,
   embedKitFonts,
+  layoutText,
   NARROWEST_TEXT_COLUMN,
   pdfSafeCounted,
   type Drawn,
@@ -117,7 +118,7 @@ describe("RA-9032 kit marks", () => {
     } as const;
     for (const fill of ["full", "half", "none"] as const) {
       const { doc, page, fonts } = await blank();
-      drawStateCell(page, fonts, { x: 100, baseline: 500, fill, word: "Wet" });
+      drawStateCell(page, fonts, { x: 100, baseline: 500, fill, word: "Wet", maxWidth: 120 });
       const { paths, texts } = await opsOf(doc);
       const f = fills(paths).filter((p) => p.paint !== "fillStroke");
       const s = strokes(paths);
@@ -191,6 +192,32 @@ describe("RA-9032 kit blocks", () => {
     );
   });
 
+  it("[K06] a column too narrow for one character is refused, never drawn past", async () => {
+    const { page, fonts } = await blank();
+    for (const width of [0, 1, 2, -5, Number.NaN]) {
+      expect(() => layoutText("A B C", fonts.mono, 7.5, width), String(width)).toThrow(RangeError);
+    }
+    // Two columns in 20 pt leave each cell less than its padding: refused, not overflowed.
+    expect(() =>
+      drawFactGrid(page, fonts, { x: 42, top: 700, width: 20, columns: 2, facts: [{ label: "A", value: "A" }, { label: "B", value: "B" }] }),
+    ).toThrow(RangeError);
+    expect(layoutText("A", fonts.mono, 7.5, 10).lines).toEqual([{ text: "A", size: 7.5 }]);
+  });
+
+  it("[K19] a state cell's word stays inside its width", async () => {
+    const { doc, page, fonts } = await blank();
+    const x = 420;
+    const maxWidth = 120;
+    const word = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const drawn = drawStateCell(page, fonts, { x, baseline: 500, fill: "none", word, maxWidth });
+    expect(drawn.width).toBeLessThanOrEqual(maxWidth + 0.01);
+    const { texts } = await opsOf(doc);
+    expect(texts.map((t) => t.text).join("")).toBe(word);
+    for (const t of texts) {
+      expect(t.x + fonts.mono.widthOfTextAtSize(t.text, t.size), t.text).toBeLessThanOrEqual(x + maxWidth + 0.01);
+    }
+  });
+
   it("[K08] the fact grid refuses a column count that is not a positive integer", async () => {
     const { page, fonts } = await blank();
     for (const columns of [0, -1, 1.5, Number.NaN]) {
@@ -230,7 +257,7 @@ describe("RA-9032 kit blocks", () => {
     const results: Drawn[] = [
       drawStatusLabel(page, fonts, { x: 42, top: 800, status: "FINAL" }),
       drawJobThread(page, fonts, { x: 42, top: 780, width: 511, step: 7, brand, variant: "cover" }),
-      drawStateCell(page, fonts, { x: 42, baseline: 700, fill: "half", word: "Drying" }),
+      drawStateCell(page, fonts, { x: 42, baseline: 700, fill: "half", word: "Drying", maxWidth: 120 }),
       drawProse(page, fonts, { x: 42, top: 680, width: 300, text: "Body" }),
       drawRail(page, fonts, { x: 420, top: 680, brand, entries: [{ head: "S500" }] }),
       drawPlate(page, fonts, { x: 42, top: 600, width: 200, plateId: "E-01", title: "Frame", frameHeight: 40 }),

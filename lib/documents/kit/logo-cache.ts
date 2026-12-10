@@ -40,9 +40,11 @@ export function createLogoCache(options: LoadLogoOptions & { loader?: typeof loa
     if (typeof url !== "string" || url.trim() === "") return Promise.resolve(NONE);
     let entry = pending.get(url);
     if (!entry) {
-      // loadLogo never throws; an injected loader might, and that must still
-      // settle as a recorded outcome rather than a rejected promise.
-      entry = loader(url, loadOptions).catch(
+      // loadLogo never throws; an injected loader might, at once or later, and
+      // either must still settle as a recorded outcome, never a rejection.
+      entry = Promise.resolve()
+        .then(() => loader(url, loadOptions))
+        .catch(
         (): LogoResult => ({ outcome: "unavailable", bytes: null, kind: null }),
       );
       pending.set(url, entry);

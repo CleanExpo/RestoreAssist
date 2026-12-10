@@ -101,6 +101,11 @@ export function layoutText(
   size: number,
   maxWidth: number,
 ): { lines: TextLine[]; degraded: Degradation[] } {
+  // The one owner of "text stays in its column": a column that cannot hold a
+  // single character at the floor size is a layout fault, never drawn past.
+  if (!(maxWidth > 0)) {
+    throw new RangeError(`text column width must be positive, got ${String(maxWidth)}`);
+  }
   const { text, dropped } = pdfSafeCounted(value);
   const degraded: Degradation[] = [];
   if (dropped > 0) degraded.push({ part: "text", reason: "dropped-glyphs" });
@@ -121,6 +126,9 @@ export function layoutText(
       }
       let chunk = "";
       for (const ch of word) {
+        if (font.widthOfTextAtSize(ch, MIN_TEXT_SIZE) > maxWidth) {
+          throw new RangeError(`text column ${maxWidth} pt is narrower than one character at ${MIN_TEXT_SIZE} pt`);
+        }
         if (chunk && font.widthOfTextAtSize(chunk + ch, MIN_TEXT_SIZE) > maxWidth) {
           lines.push({ text: chunk, size: MIN_TEXT_SIZE });
           chunk = ch;

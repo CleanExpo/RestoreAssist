@@ -9,7 +9,7 @@
 import type { PDFPage } from "pdf-lib";
 import type { BrandColours } from "../contrast";
 import { PALETTE, TYPE_SCALE } from "../tokens";
-import { layoutText, toPdfColour, type Drawn, type KitFonts } from "./base";
+import { layoutText, leading, toPdfColour, type Drawn, type KitFonts } from "./base";
 import { THREAD_ENDS, threadCaption, type DocumentStatus, type JobStep } from "./labels";
 
 const STATUS_SIZE = 8;
@@ -163,6 +163,8 @@ export interface StateCellOptions {
   baseline: number;
   fill: StateFill;
   word: string;
+  /** Room for the mark and its word; a longer word wraps or shrinks inside it. */
+  maxWidth: number;
   size?: number;
 }
 
@@ -172,8 +174,11 @@ export function drawStateCell(page: PDFPage, fonts: KitFonts, opts: StateCellOpt
   const radius = size * 0.32;
   drawStateMark(page, { cx: opts.x + radius, cy: opts.baseline + size * 0.33, radius, fill: opts.fill });
   const wordX = opts.x + radius * 2 + size * 0.4;
-  const { lines, degraded } = layoutText(opts.word, fonts.mono, size, Number.POSITIVE_INFINITY);
-  const word = lines.map((l) => l.text).join(" ");
-  page.drawText(word, { x: wordX, y: opts.baseline, size, font: fonts.mono, color: toPdfColour(PALETTE.ink) });
-  return { width: wordX - opts.x + fonts.mono.widthOfTextAtSize(word, size), height: size, degraded };
+  const { lines, degraded } = layoutText(opts.word, fonts.mono, size, opts.maxWidth - (wordX - opts.x));
+  const ink = toPdfColour(PALETTE.ink);
+  lines.forEach((line, i) => {
+    page.drawText(line.text, { x: wordX, y: opts.baseline - i * leading(size), size: line.size, font: fonts.mono, color: ink });
+  });
+  const widest = Math.max(...lines.map((l) => fonts.mono.widthOfTextAtSize(l.text, l.size)), 0);
+  return { width: wordX - opts.x + widest, height: size + (Math.max(lines.length, 1) - 1) * leading(size), degraded };
 }

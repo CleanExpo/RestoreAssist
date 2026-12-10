@@ -38,11 +38,26 @@ function kitSurface(): { options: Record<string, string[]>; params: Record<strin
   return { options, params };
 }
 
-/** Kit modules a source file imports, other than the phase 0 logo loader. */
-export function kitImportViolations(source: string): string[] {
+/**
+ * Kit modules a source file imports, other than the phase 0 logo loader.
+ * Each specifier is resolved against the importing file, so alias, relative
+ * and dynamic forms are all caught. `file` is repo-relative.
+ */
+export function kitImportViolations(source: string, file: string): string[] {
   const found: string[] = [];
-  for (const m of source.matchAll(/documents\/kit(\/[^'"`\s)]*)?['"`]/g)) {
-    if (m[1] !== "/logo") found.push(`documents/kit${m[1] ?? ""}`);
+  const specifiers = source.matchAll(
+    /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)(['"`])([^'"`]+)\1/gm,
+  );
+  for (const m of specifiers) {
+    const spec = m[2];
+    let target: string;
+    if (spec.startsWith("@/")) target = spec.slice(2);
+    else if (spec.startsWith(".")) target = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
+    else continue;
+    const rel = target.replace(/\.(ts|tsx|js|jsx|mjs|cjs)$/, "").replace(/\/index$/, "");
+    if ((rel === "lib/documents/kit" || rel.startsWith("lib/documents/kit/")) && rel !== "lib/documents/kit/logo") {
+      found.push(rel);
+    }
   }
   return found;
 }
@@ -56,7 +71,7 @@ describe("RA-9032 kit guards", () => {
       StatusLabelOptions: ["x", "top", "status", "align"],
       JobThreadOptions: ["x", "top", "width", "step", "brand", "variant"],
       StateMarkOptions: ["cx", "cy", "radius", "fill"],
-      StateCellOptions: ["x", "baseline", "fill", "word", "size"],
+      StateCellOptions: ["x", "baseline", "fill", "word", "maxWidth", "size"],
       ProseOptions: ["x", "top", "width", "text", "size", "bold"],
       RailEntry: ["head", "note"],
       RailOptions: ["x", "top", "entries", "brand", "minHeight"],
@@ -80,12 +95,21 @@ describe("RA-9032 kit guards", () => {
   });
 
   it("[K10] nothing outside the kit imports a kit module other than the logo loader", () => {
-    // Positive control: the matcher sees alias and relative forms.
-    expect(kitImportViolations(`import { drawRail } from "@/lib/documents/kit/primitives/blocks";`)).toEqual([
-      "documents/kit/primitives/blocks",
+    // Positive controls: alias, relative from a sibling folder, dynamic and side-effect forms.
+    const from = "lib/documents/report/foo.ts";
+    expect(kitImportViolations(`import { drawRail } from "@/lib/documents/kit/primitives/blocks";`, from)).toEqual([
+      "lib/documents/kit/primitives/blocks",
     ]);
-    expect(kitImportViolations(`import x from '../documents/kit/logo-cache'`)).toEqual(["documents/kit/logo-cache"]);
-    expect(kitImportViolations(`import { loadLogo } from "@/lib/documents/kit/logo";`)).toEqual([]);
+    expect(kitImportViolations(`import { drawRail } from '../kit/primitives/blocks'`, from)).toEqual([
+      "lib/documents/kit/primitives/blocks",
+    ]);
+    expect(kitImportViolations(`const m = await import("../kit/logo-cache.ts")`, from)).toEqual(["lib/documents/kit/logo-cache"]);
+    expect(kitImportViolations(`import "../kit/tokens";`, from)).toEqual(["lib/documents/kit/tokens"]);
+    expect(kitImportViolations(`export * from "../documents/kit";`, "lib/other/x.ts")).toEqual(["lib/documents/kit"]);
+    // Negative controls: the logo loader, and a look-alike folder, are allowed.
+    expect(kitImportViolations(`import { loadLogo } from "@/lib/documents/kit/logo";`, from)).toEqual([]);
+    expect(kitImportViolations(`import { loadLogo } from "../kit/logo";`, from)).toEqual([]);
+    expect(kitImportViolations(`import x from "../kitchen/plan";`, from)).toEqual([]);
 
     const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], {
       cwd: REPO,
@@ -102,7 +126,7 @@ describe("RA-9032 kit guards", () => {
       } catch {
         return [];
       }
-      return kitImportViolations(source).map((v) => `${f}: ${v}`);
+      return kitImportViolations(source, f).map((v) => `${f}: ${v}`);
     });
     expect(violations).toEqual([]);
   });

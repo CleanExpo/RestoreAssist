@@ -25,6 +25,22 @@ describe("RA-9032 drawing-command extractor", () => {
     expect(Math.abs(text.x - 60)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(text.y - 50)).toBeLessThanOrEqual(0.5);
 
+    // Under shear the box spans all four transformed corners, not two.
+    const sheared = readOps(
+      [opId("transform"), opId("constructPath")],
+      [[1, 0, -2, 1, 0, 0], [opId("fill"), [], { 0: 0, 1: 0, 2: 20, 3: 10 }]],
+    );
+    expect(sheared).toHaveLength(1);
+    if (sheared[0].kind !== "path") throw new Error("no path");
+    expect(sheared[0].box).toEqual([-20, 0, 20, 10]);
+    // A quarter turn: the 20 by 10 box becomes 10 by 20.
+    const turned = readOps(
+      [opId("transform"), opId("constructPath")],
+      [[0, 1, -1, 0, 0, 0], [opId("fill"), [], { 0: 0, 1: 0, 2: 20, 3: 10 }]],
+    );
+    if (turned[0].kind !== "path") throw new Error("no path");
+    expect(turned[0].box).toEqual([-10, 0, 0, 20]);
+
     expect(() => readOps([opId("constructPath")], [[opId("fill"), []]])).toThrow(/no bounding box/);
     expect(() => readOps([opId("constructPath")], [[opId("fill"), [], { 0: 1, 1: 2 }]])).toThrow(/no bounding box/);
   });

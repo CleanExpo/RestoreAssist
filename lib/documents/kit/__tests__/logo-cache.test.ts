@@ -60,5 +60,14 @@ describe("RA-9032 per-batch logo cache", () => {
     const throwing = vi.fn(() => Promise.reject(new Error("boom")));
     const guarded = createLogoCache({ loader: throwing });
     expect((await guarded.load(URL_A)).outcome).toBe("unavailable");
+
+    // A loader that throws at once, before returning a promise, settles the same way, once.
+    const syncThrow = vi.fn((): Promise<LogoResult> => {
+      throw new Error("sync");
+    });
+    const syncCache = createLogoCache({ loader: syncThrow });
+    expect((await syncCache.load(URL_A)).outcome).toBe("unavailable");
+    expect((await syncCache.load(URL_A)).outcome).toBe("unavailable");
+    expect(syncThrow).toHaveBeenCalledTimes(1);
   });
 });

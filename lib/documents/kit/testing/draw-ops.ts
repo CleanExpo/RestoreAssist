@@ -108,14 +108,17 @@ export function readOps(fnArray: number[], argsArray: unknown[][], page = 1): Dr
         if (mm.length < 4 || mm.slice(0, 4).some((v) => typeof v !== "number" || !Number.isFinite(v))) {
           throw new Error(`draw-ops: path ${i} on page ${page} has no bounding box`);
         }
-        const [x0, y0] = apply(state.ctm, mm[0], mm[1]);
-        const [x1, y1] = apply(state.ctm, mm[2], mm[3]);
-        const box: [number, number, number, number] = [
-          Math.min(x0, x1),
-          Math.min(y0, y1),
-          Math.max(x0, x1),
-          Math.max(y0, y1),
+        // All four corners: under shear or rotation two opposite corners
+        // are not the extremes.
+        const corners = [
+          apply(state.ctm, mm[0], mm[1]),
+          apply(state.ctm, mm[2], mm[1]),
+          apply(state.ctm, mm[0], mm[3]),
+          apply(state.ctm, mm[2], mm[3]),
         ];
+        const xs = corners.map((c) => c[0]);
+        const ys = corners.map((c) => c[1]);
+        const box: [number, number, number, number] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
         ops.push({ kind: "path", page, paint, fill: state.fill, stroke: state.stroke, box });
         break;
       }
