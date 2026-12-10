@@ -96,3 +96,64 @@ describe("sendTrialReminders backlog guard (RA-7645)", () => {
     }
   });
 });
+
+describe("sendTrialReminders windows meet across a late run (RA-8215)", () => {
+  type Where = { where: { trialEndsAt: { gte: Date; lte: Date } } };
+  async function windowsAt(iso: string) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(iso));
+    userFindMany.mockReset();
+    userFindMany.mockResolvedValue([]);
+    await sendTrialReminders();
+    vi.useRealTimers();
+    const [threeDay, oneDay] = (userFindMany.mock.calls as Array<[Where]>).map(
+      ([arg]) => arg.where.trialEndsAt,
+    );
+    return { threeDay, oneDay };
+  }
+  const covers = (w: { gte: Date; lte: Date }, iso: string) =>
+    w.gte.getTime() <= Date.parse(iso) && Date.parse(iso) <= w.lte.getTime();
+
+  // Codex review of f92935c: the 22:11 line on 10 Dec is dropped and the
+  // hourly tick catches it up at 23:07. Both trials below fell in the gap.
+  it("a trial ending between the missed line and the catch-up gets its one-day reminder the day before", async () => {
+    const onTime = await windowsAt("2026-12-09T22:11:00Z");
+    const late = await windowsAt("2026-12-10T23:07:00Z");
+    const end = "2026-12-10T22:40:00Z";
+    expect(covers(onTime.oneDay, end) || covers(late.oneDay, end)).toBe(true);
+  });
+
+  it("a trial ending inside the late run's shift still gets its three-day reminder", async () => {
+    const onTime = await windowsAt("2026-12-09T22:11:00Z");
+    const late = await windowsAt("2026-12-10T23:07:00Z");
+    const end = "2026-12-12T22:40:00Z";
+    expect(covers(onTime.threeDay, end) || covers(late.threeDay, end)).toBe(true);
+  });
+
+  it("no trial is in both windows of one run, and no window reaches back before now", async () => {
+    for (const iso of ["2026-12-10T22:11:00Z", "2026-12-11T00:07:00Z", "2026-12-11T21:53:00Z"]) {
+      const w = await windowsAt(iso);
+      expect(w.oneDay.lte.getTime(), iso).toBeLessThanOrEqual(w.threeDay.gte.getTime());
+      expect(w.oneDay.gte.getTime(), iso).toBe(Date.parse(iso));
+      expect(w.threeDay.gte.getTime(), iso).toBeGreaterThan(Date.parse(iso));
+    }
+  });
+
+  it("over consecutive days with any start time up to three hours late, each window meets the next", async () => {
+    for (const [a, b] of [
+      ["2026-12-09T22:11:00Z", "2026-12-11T00:59:00Z"],
+      ["2026-12-09T23:59:00Z", "2026-12-10T22:11:00Z"],
+      ["2026-12-09T22:11:00Z", "2026-12-10T22:11:00Z"],
+    ]) {
+      const first = await windowsAt(a);
+      const second = await windowsAt(b);
+      // Three-day: the next window opens no later than this one closes.
+      expect(second.threeDay.gte.getTime(), `${a} ${b}`).toBeLessThanOrEqual(
+        first.threeDay.lte.getTime(),
+      );
+      // One-day: everything that has not ended by the next run is reached today.
+      expect(first.oneDay.lte.getTime(), `${a} ${b}`).toBeGreaterThanOrEqual(Date.parse(b));
+    }
+  });
+});
+

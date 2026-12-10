@@ -43,10 +43,11 @@
  *    same daily slot once a run is going or has completed. A failed run may
  *    be retried; the per-customer guards below stop a repeat email.
  *  - trial-reminders: 20-hour per-user guard plus the email ledger key
- *    (user, trial end, window). Windows start at "now", so a lapsed trial is
- *    never selected.
- *  - winback: email ledger key per expiry; the window is the single day
- *    30 days after expiry.
+ *    (user, trial end, window). No window starts before "now", so a lapsed
+ *    trial is never selected. Windows are anchored to the daily slot
+ *    (dailyRunSlot), so a late run leaves no gap (RA-8215).
+ *  - winback: email ledger key per expiry; the window is the day 30 days
+ *    after expiry, opened at the daily slot so a late run leaves no gap.
  *  - pricing-setup-reminders: once per owner (pricingReminderSentAt), off
  *    unless PRICING_REMINDER_ENABLED is "true", lapsed trials skipped.
  *  - storage-mirror: jobs are locked by a conditional update before work.
@@ -161,6 +162,27 @@ export function dailySlotStart(cadence: ProductionCadence, now: Date): Date | nu
   slot.setUTCHours(hour, 0, 0, 0);
   if (slot > now) slot.setUTCDate(slot.getUTCDate() - 1);
   return slot;
+}
+
+/**
+ * RA-8215 — how late a daily run may start after its slot and still leave no
+ * customer uncovered. The schedule line fires at HH:11; when GitHub drops it,
+ * the first hourly tick at least DAILY_CATCH_UP_AFTER_MINUTES after HH:00
+ * runs it, by about HH+2:07. Three hours leaves margin. A window that must
+ * reach the next run (the one-day trial reminder) looks this much further
+ * ahead; the per-customer email ledger stops the overlap sending twice.
+ */
+export const DAILY_RUN_MAX_LATENESS_MINUTES = 180;
+
+/**
+ * The slot a daily job's run belongs to at `now`. A handler anchors its
+ * selection window to this rather than to `now`, so a run that starts late
+ * still meets the previous day's window with no gap. Falls back to `now` for
+ * a path that is not an enabled daily job (a sandbox-only run).
+ */
+export function dailyRunSlot(path: string, now: Date): Date {
+  const cadence = dailyCadenceOf(path);
+  return (cadence && dailySlotStart(cadence, now)) || now;
 }
 
 /** The enabled daily jobs, in manifest order. */
