@@ -3,10 +3,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import {
+  DAILY_CATCH_UP_AFTER_MINUTES,
   PRODUCTION_ENABLED,
   PRODUCTION_ORIGIN,
   PRODUCTION_TICK_SCHEDULE,
+  dailyCatchUpCrons,
+  dailyProductionCrons,
+  dailySlotStart,
   dueProductionCrons,
+  manualDailyCron,
   productionWorkflowSchedules,
 } from "../../lib/cron/production-schedule";
 import {
@@ -33,6 +38,7 @@ function workflow() {
         inputs: {
           dry_run: { default?: boolean; type?: string };
           probe_production: { default?: boolean; type?: string };
+          job: { default?: string; type?: string; options?: string[] };
         };
       };
     };
@@ -79,14 +85,14 @@ describe("dueProductionCrons — each job at its own cadence", () => {
   });
 
   it("each daily job fires only from its own schedule entry", () => {
-    expect(duePaths("0 22 * * *", at("2026-09-22T22:03:00Z"))).toEqual([
+    expect(duePaths("11 22 * * *", at("2026-09-22T22:03:00Z"))).toEqual([
       "trial-reminders",
     ]);
-    expect(duePaths("0 23 * * *", at("2026-09-22T23:40:00Z"))).toEqual(["winback"]);
-    expect(duePaths("0 19 * * *", at("2026-09-22T19:00:00Z"))).toEqual([
+    expect(duePaths("11 23 * * *", at("2026-09-22T23:40:00Z"))).toEqual(["winback"]);
+    expect(duePaths("11 19 * * *", at("2026-09-22T19:00:00Z"))).toEqual([
       "pricing-setup-reminders",
     ]);
-    expect(duePaths("0 20 * * *", at("2026-09-22T20:00:00Z"))).toEqual([
+    expect(duePaths("11 20 * * *", at("2026-09-22T20:00:00Z"))).toEqual([
       "cron-watchdog",
     ]);
   });
@@ -133,7 +139,7 @@ describe("dueProductionCrons — each job at its own cadence", () => {
 
   it("the workflow schedules are the tick plus one entry per daily hour", () => {
     expect([...productionWorkflowSchedules()].sort()).toEqual(
-      ["*/15 * * * *", "0 19 * * *", "0 20 * * *", "0 22 * * *", "0 23 * * *"].sort(),
+      ["7,23,37,53 * * * *", "11 19 * * *", "11 20 * * *", "11 22 * * *", "11 23 * * *"].sort(),
     );
   });
 });
@@ -181,11 +187,23 @@ describe("triggerProductionCrons", () => {
 
     expect(code).toBe(0);
     const urls = fetchImpl.mock.calls.map(([url]) => url as string).sort();
+    // 22:00 is the first tick of the hour, so it also asks the daily jobs
+    // whose slot is an hour old to catch up (RA-8215).
     expect(urls).toEqual(
-      [...EVERY_TICK, "retry-failed-webhooks", "sync-invoices"]
+      [
+        ...EVERY_TICK,
+        "retry-failed-webhooks",
+        "sync-invoices",
+        ...dailyCatchUpCrons(TICK_2200).map((c) => c.path),
+      ]
         .sort()
         .map((p) => `${PRODUCTION_ORIGIN}/api/cron/${p}`),
     );
+    expect(dailyCatchUpCrons(TICK_2200).map((c) => c.path).sort()).toEqual([
+      "cron-watchdog",
+      "pricing-setup-reminders",
+      "winback",
+    ]);
     for (const [url, init] of fetchImpl.mock.calls as Array<[string, RequestInit]>) {
       expect(new URL(url).origin).toBe("https://restoreassist.app");
       expect(init.method).toBe("GET");
@@ -212,7 +230,8 @@ describe("triggerProductionCrons", () => {
       write,
     });
     expect(code).toBe(1);
-    expect(fetchImpl).toHaveBeenCalledTimes(5);
+    // Five tick jobs plus three daily catch-up checks.
+    expect(fetchImpl).toHaveBeenCalledTimes(8);
     expect(allOutput(write)).toMatch(/storage-mirror.*HTTP 500/);
   });
 
@@ -247,7 +266,7 @@ describe("triggerProductionCrons", () => {
     const fetchImpl = vi.fn();
     const write = recorder();
     const code = await triggerProductionCrons({
-      env: { CRON_SECRET: "s3cret", DRY_RUN: "true", CRON_EVENT_SCHEDULE: "0 22 * * *" },
+      env: { CRON_SECRET: "s3cret", DRY_RUN: "true", CRON_EVENT_SCHEDULE: "11 22 * * *" },
       now: at("2026-09-22T22:02:00Z"),
       fetchImpl,
       write,
@@ -341,5 +360,232 @@ describe("cron-production.yml contract", () => {
     );
     expect(release).toMatch(/unapproved \{group\}/);
     expect(release).toMatch(/"workers", "jobs"/);
+  });
+});
+
+const DAILY_PATHS = ["pricing-setup-reminders", "cron-watchdog", "trial-reminders", "winback"];
+
+describe("RA-8215 — daily slot, hourly catch-up and the manual job input", () => {
+  it("a daily slot is the latest HH:00 UTC at or before now", () => {
+    expect(dailySlotStart("daily@23", at("2026-12-11T10:07:00Z"))?.toISOString()).toBe(
+      "2026-12-10T23:00:00.000Z",
+    );
+    expect(dailySlotStart("daily@23", at("2026-12-11T23:11:00Z"))?.toISOString()).toBe(
+      "2026-12-11T23:00:00.000Z",
+    );
+    expect(dailySlotStart("every15", at("2026-12-11T23:11:00Z"))).toBeNull();
+  });
+
+  it("the first tick of an hour checks every daily job whose slot is at least an hour old", () => {
+    expect(dailyCatchUpCrons(at("2026-12-11T10:07:00Z")).map((c) => c.path).sort()).toEqual(
+      [...DAILY_PATHS].sort(),
+    );
+    // cron-watchdog's slot (20:00) is 7 minutes old: its own line runs it first.
+    expect(dailyCatchUpCrons(at("2026-12-11T20:07:00Z")).map((c) => c.path).sort()).toEqual(
+      ["pricing-setup-reminders", "trial-reminders", "winback"],
+    );
+    expect(dailyCatchUpCrons(at("2026-12-11T21:07:00Z")).map((c) => c.path)).toContain(
+      "cron-watchdog",
+    );
+  });
+
+  it("the other three ticks of an hour check nothing", () => {
+    for (const minute of ["23", "37", "53"]) {
+      expect(dailyCatchUpCrons(at(`2026-12-11T10:${minute}:00Z`))).toEqual([]);
+    }
+  });
+
+  it("over a day, each daily job is checked at most hourly and within two hours of its slot", () => {
+    const checks = new Map<string, number[]>();
+    for (let day = 11; day <= 12; day++) {
+      for (let hour = 0; hour < 24; hour++) {
+        for (const minute of [7, 23, 37, 53]) {
+          const now = Date.UTC(2026, 11, day, hour, minute);
+          for (const cron of dailyCatchUpCrons(new Date(now))) {
+            checks.set(cron.path, [...(checks.get(cron.path) ?? []), now]);
+          }
+        }
+      }
+    }
+    for (const cron of dailyProductionCrons()) {
+      const times = checks.get(cron.path) ?? [];
+      expect(times.length, cron.path).toBeLessThanOrEqual(48);
+      const slot = dailySlotStart(cron.cadence, at("2026-12-11T23:59:00Z"))!.getTime();
+      const first = times.find((t) => t >= slot + DAILY_CATCH_UP_AFTER_MINUTES * 60_000);
+      expect(first, cron.path).toBeDefined();
+      expect(first! - slot, cron.path).toBeLessThanOrEqual(2 * 60 * 60_000);
+      // Never checked before its own line has had an hour to run.
+      expect(times.some((t) => t >= slot && t < slot + DAILY_CATCH_UP_AFTER_MINUTES * 60_000)).toBe(false);
+    }
+  });
+
+  it("manualDailyCron accepts only an enabled daily job", () => {
+    expect(manualDailyCron(undefined)).toEqual({ ok: true, job: null });
+    expect(manualDailyCron("")).toEqual({ ok: true, job: null });
+    expect(manualDailyCron("none")).toEqual({ ok: true, job: null });
+    for (const path of DAILY_PATHS) {
+      const result = manualDailyCron(path);
+      expect(result.ok && result.job?.path).toBe(path);
+    }
+    // A tick job, an excluded route and a path trick are all refused.
+    for (const bad of ["sync-invoices", "cleanup", "../winback", "winback?dryRun=1"]) {
+      expect(manualDailyCron(bad).ok, bad).toBe(false);
+    }
+  });
+});
+
+describe("triggerProductionCrons — RA-8215 catch-up and the job input", () => {
+  const TICK_JOBS_AT_1007 = dueProductionCrons(PRODUCTION_TICK_SCHEDULE, at("2026-12-11T10:07:00Z"));
+
+  it("the first tick of an hour also GETs each daily job once", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(okResponse({ status: "skipped", itemsProcessed: 0 }));
+    const code = await triggerProductionCrons({
+      env: { CRON_SECRET: "s3cret", CRON_EVENT_SCHEDULE: PRODUCTION_TICK_SCHEDULE },
+      now: at("2026-12-11T10:07:00Z"),
+      fetchImpl,
+      write: recorder(),
+    });
+    expect(code).toBe(0);
+    const urls = fetchImpl.mock.calls.map(([url]) => url as string);
+    if (!TICK_JOBS_AT_1007.ok) throw new Error(TICK_JOBS_AT_1007.error);
+    expect(urls).toEqual([
+      ...TICK_JOBS_AT_1007.jobs.map((j) => `${PRODUCTION_ORIGIN}/api/cron/${j.path}`),
+      ...dailyProductionCrons().map((j) => `${PRODUCTION_ORIGIN}/api/cron/${j.path}`),
+    ]);
+    // Each daily route exactly once.
+    for (const path of DAILY_PATHS) {
+      expect(urls.filter((u) => u.endsWith(`/api/cron/${path}`))).toHaveLength(1);
+    }
+  });
+
+  it("a daily schedule line fires only its own job, with no catch-up", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(okResponse({ status: "completed" }));
+    await triggerProductionCrons({
+      env: { CRON_SECRET: "s3cret", CRON_EVENT_SCHEDULE: "11 22 * * *" },
+      now: at("2026-12-11T22:11:00Z"),
+      fetchImpl,
+      write: recorder(),
+    });
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      `${PRODUCTION_ORIGIN}/api/cron/trial-reminders`,
+    ]);
+  });
+
+  it("a dry-run tick lists the catch-up jobs and calls nothing", async () => {
+    const fetchImpl = vi.fn();
+    const write = recorder();
+    const code = await triggerProductionCrons({
+      env: { CRON_SECRET: "s3cret", DRY_RUN: "true" },
+      now: at("2026-12-11T10:07:00Z"),
+      fetchImpl,
+      write,
+    });
+    expect(code).toBe(0);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const out = allOutput(write);
+    for (const path of DAILY_PATHS) {
+      expect(out).toContain(`would GET ${PRODUCTION_ORIGIN}/api/cron/${path}`);
+    }
+  });
+
+  it("a dry run naming one job prints that one GET and calls nothing", async () => {
+    const fetchImpl = vi.fn();
+    const write = recorder();
+    const code = await triggerProductionCrons({
+      env: { CRON_SECRET: "s3cret", DRY_RUN: "true", CRON_JOB: "winback" },
+      now: at("2026-12-11T04:30:00Z"),
+      fetchImpl,
+      write,
+    });
+    expect(code).toBe(0);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const out = allOutput(write);
+    expect(out).toContain("manual run (job winback)");
+    expect(out.match(/would GET/g)).toHaveLength(1);
+    expect(out).toContain(`would GET ${PRODUCTION_ORIGIN}/api/cron/winback`);
+  });
+
+  it("a live run naming one job GETs exactly that job and nothing else", async () => {
+    for (const path of DAILY_PATHS) {
+      const fetchImpl = vi.fn().mockResolvedValue(okResponse({ status: "completed" }));
+      const code = await triggerProductionCrons({
+        env: { CRON_SECRET: "s3cret", DRY_RUN: "false", CRON_JOB: path },
+        // A tick minute: the named job replaces the tick, it does not add to it.
+        now: at("2026-12-11T10:07:00Z"),
+        fetchImpl,
+        write: recorder(),
+      });
+      expect(code).toBe(0);
+      expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+        `${PRODUCTION_ORIGIN}/api/cron/${path}`,
+      ]);
+    }
+  });
+
+  it("an unknown or non-daily job fails the run and calls nothing", async () => {
+    for (const job of ["sync-invoices", "cleanup", "no-such-job"]) {
+      const fetchImpl = vi.fn();
+      const code = await triggerProductionCrons({
+        env: { CRON_SECRET: "s3cret", DRY_RUN: "false", CRON_JOB: job },
+        now: at("2026-12-11T10:07:00Z"),
+        fetchImpl,
+        write: recorder(),
+      });
+      expect(code, job).toBe(1);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
+  it("a job on a schedule event is refused: schedule events carry no inputs", async () => {
+    const fetchImpl = vi.fn();
+    const code = await triggerProductionCrons({
+      env: { CRON_SECRET: "s3cret", CRON_EVENT_SCHEDULE: PRODUCTION_TICK_SCHEDULE, CRON_JOB: "winback" },
+      now: at("2026-12-11T10:07:00Z"),
+      fetchImpl,
+      write: recorder(),
+    });
+    expect(code).toBe(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('job "none" is an ordinary manual tick', async () => {
+    const fetchImpl = vi.fn();
+    const write = recorder();
+    await triggerProductionCrons({
+      env: { CRON_SECRET: "s3cret", DRY_RUN: "true", CRON_JOB: "none" },
+      now: at("2026-12-11T10:23:00Z"),
+      fetchImpl,
+      write,
+    });
+    expect(allOutput(write)).toContain("manual run (tick)");
+  });
+});
+
+describe("cron-production.yml contract — RA-8215", () => {
+  it("offers a job input listing exactly the daily jobs, defaulting to none", () => {
+    const input = workflow().on.workflow_dispatch.inputs.job;
+    expect(input.type).toBe("choice");
+    expect(input.default).toBe("none");
+    expect(input.options?.[0]).toBe("none");
+    expect([...(input.options ?? [])].slice(1).sort()).toEqual(
+      dailyProductionCrons().map((c) => c.path).sort(),
+    );
+    const env = workflow().jobs.trigger.steps?.find((s) => s.env?.CRON_JOB)?.env ?? {};
+    expect(env.CRON_JOB).toBe("${{ github.event.inputs.job }}");
+  });
+
+  it("no schedule line fires at :00, :15, :30 or :45", () => {
+    for (const { cron } of workflow().on.schedule) {
+      const minutes = cron.split(/\s+/)[0].split(",");
+      for (const minute of minutes) {
+        expect(minute, cron).toMatch(/^\d+$/);
+        expect(Number(minute) % 15, cron).not.toBe(0);
+      }
+    }
+  });
+
+  it("each tick minute stays in its own quarter-hour, so the tick slots are unchanged", () => {
+    const minutes = PRODUCTION_TICK_SCHEDULE.split(/\s+/)[0].split(",").map(Number);
+    expect(minutes.map((m) => Math.floor(m / 15))).toEqual([0, 1, 2, 3]);
   });
 });
