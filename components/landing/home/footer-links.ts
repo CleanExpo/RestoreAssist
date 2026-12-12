@@ -13,7 +13,7 @@ export const FOOTER_COLUMNS = [
       { href: "/features", label: "Features" },
       { href: "/how-it-works", label: "How it works" },
       { href: "/pricing", label: "Pricing" },
-      { href: "/signup", label: "Start free" },
+      { href: "/start", label: "Start free trial" },
       { href: "/demo", label: "Book a demo" },
     ],
   },
@@ -21,6 +21,8 @@ export const FOOTER_COLUMNS = [
     title: "Company",
     links: [
       { href: "/about", label: "About" },
+      { href: "/faq", label: "FAQ" },
+      { href: "/mcp", label: "API and MCP" },
       { href: "/contact", label: "Contact" },
       { href: "/resources", label: "Resources" },
       { href: "/privacy", label: "Privacy" },

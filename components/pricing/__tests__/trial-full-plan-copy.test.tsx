@@ -85,7 +85,7 @@ describe("wording a current trial reads (D-030)", () => {
 
   it("both team FAQs say a trial adds technicians without buying seats", () => {
     const home = getHomeFaqs().find((f) => f.q === "How do I add my team?");
-    const dawn = source("components/landing/home/FAQSection.tsx");
+    const dawn = source("lib/agent/public-faq.ts");
     for (const answer of [home?.a ?? "", dawn]) {
       expect(answer).toMatch(
         /during the free trial you can add field technicians without buying seats/i,

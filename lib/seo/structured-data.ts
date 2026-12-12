@@ -15,12 +15,15 @@
  * lib/__tests__/structured-data-placement.test.ts.
  *
  * Deliberately absent, and why:
- *   - FAQPage: Google stopped showing FAQ rich results from 7 May 2026
- *     (https://developers.google.com/search/docs/appearance/structured-data/faqpage).
  *   - aggregateRating / review: no review system backs one. Re-add only when
  *     wired to real review data.
+ *
+ * FAQPage is emitted only on /faq, where the same questions are visible on
+ * the page. Google stopped showing FAQ rich results from 7 May 2026; the
+ * block stays because assistants read it, and the visible copy is the source.
  */
 
+import { PUBLIC_POSTAL_ADDRESS } from "@/lib/agent/public-postal-address";
 import { BRAND } from "@/lib/brand";
 import { PRICING_CONFIG } from "@/lib/pricing";
 
@@ -81,7 +84,10 @@ export function organizationSchema(
       "Restoration report software used by Australian water damage and disaster recovery professionals. IICRC S500 aligned.",
     address: {
       "@type": "PostalAddress",
-      addressCountry: "AU",
+      addressLocality: PUBLIC_POSTAL_ADDRESS.locality,
+      addressRegion: PUBLIC_POSTAL_ADDRESS.region,
+      postalCode: PUBLIC_POSTAL_ADDRESS.postalCode,
+      addressCountry: PUBLIC_POSTAL_ADDRESS.country,
     },
     sameAs: validProfiles(profiles),
     contactPoint: {
@@ -169,6 +175,23 @@ export function softwareApplicationSchema(): JsonLdObject {
       "Australian standards alignment",
     ],
     publisher: { "@id": ORGANISATION_ID },
+  };
+}
+
+export function faqPageSchema(
+  items: readonly { q: string; a: string }[],
+): JsonLdObject {
+  return {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: items.map((item) => ({
+      "@type": "Question",
+      name: item.q,
+      acceptedAnswer: {
+        "@type": "Answer",
+        text: item.a,
+      },
+    })),
   };
 }
 
