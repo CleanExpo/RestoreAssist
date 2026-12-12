@@ -11,12 +11,14 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import toast from "react-hot-toast";
+import { formatCostItemRate, isRateHidden, rateInputValue } from "@/lib/pricing/cost-item-rate";
 
 interface CostItem {
   id: string;
   category: string;
   description: string;
-  rate: number;
+  // RA-8602: null when the caller may not see prices.
+  rate: number | null;
   unit: string;
   createdAt: string;
   updatedAt: string;
@@ -63,7 +65,7 @@ function itemToRow(item: CostItem): RowState {
       id: item.id,
       category: item.category,
       description: item.description,
-      rate: item.rate.toString(),
+      rate: rateInputValue(item.rate),
       unit: item.unit,
       isNew: false,
       toDelete: false,
@@ -166,7 +168,7 @@ export default function CostLibraryBulkEditorPage({
             row.original === null ||
             updated.category !== row.original.category ||
             updated.description !== row.original.description ||
-            updated.rate !== row.original.rate.toString() ||
+            updated.rate !== rateInputValue(row.original.rate) ||
             updated.unit !== row.original.unit;
           return { ...row, current: updated, dirty: isDirty };
         }),
@@ -227,10 +229,13 @@ export default function CostLibraryBulkEditorPage({
       prev.map((row) => {
         if (row.current.toDelete) return row;
         if (toSelected && !selected.has(row.current.id)) return row;
+        // RA-8602: a hidden rate is unknown to this caller, never zero.
+        if (row.original !== null && isRateHidden(row.original.rate)) return row;
         const currentRate = parseFloat(row.current.rate) || 0;
         const newRate = (currentRate * multiplier).toFixed(2);
         const isDirty =
-          row.original === null || newRate !== row.original.rate.toString();
+          row.original === null ||
+          newRate !== rateInputValue(row.original.rate);
         return {
           ...row,
           current: { ...row.current, rate: newRate },
@@ -429,7 +434,9 @@ export default function CostLibraryBulkEditorPage({
         title="Click to edit"
       >
         {field === "rate" ? (
-          value ? (
+          !value && row.original !== null && isRateHidden(row.original.rate) ? (
+            <span className="text-slate-500 italic">{formatCostItemRate(null)}</span>
+          ) : value ? (
             `$${parseFloat(value).toFixed(2)}`
           ) : (
             <span className="text-slate-500 italic">—</span>

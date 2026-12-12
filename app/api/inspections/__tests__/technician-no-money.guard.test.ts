@@ -100,6 +100,11 @@ const MONEY_MODELS = [
   "assessmentGeneration",
   "organizationPricingConfig",
   "companyPricingConfig",
+  // RA-8602: a cost library is a price list; every line carries a `rate`.
+  // Missing from this list, so six cost-library and cost-item routes with no
+  // owner call passed this guard.
+  "costLibrary",
+  "costItem",
 ];
 
 /**
@@ -603,6 +608,18 @@ describe("RA-8494 static guard: every money handler is classified", () => {
       expect(MONEY_SOURCE.test(`return { ${key}: row.${key} };`), key).toBe(true);
     }
   });
+
+  // RA-8602: pins the two price-list models, so dropping either from
+  // MONEY_MODELS fails here instead of passing silently.
+  it.each(["costLibrary", "costItem"])(
+    "planted: a route changing a price list (%s) with no owner call is caught",
+    (model) => {
+      const planted = {
+        "api/planted/route.ts": `export async function DELETE() { await prisma.${model}.deleteMany({ where: { id } }); return Response.json({ ok: true }); }`,
+      };
+      expect(unclassified(planted)).toEqual(["api/planted/route.ts#DELETE"]);
+    },
+  );
 
   it("planted: a route reading invoices with no owner call is caught", () => {
     const planted = {
