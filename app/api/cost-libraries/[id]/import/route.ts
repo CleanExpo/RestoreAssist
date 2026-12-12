@@ -5,6 +5,10 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  COST_ITEM_RATE_RULE,
+  parseCostItemRate,
+} from "@/lib/pricing/cost-item-rate-rule";
 
 export async function POST(
   request: NextRequest,
@@ -53,7 +57,7 @@ export async function POST(
           category?: string;
           description: string;
           unit: string;
-          rate: number;
+          rate: unknown;
         }>;
       } = {};
       try {
@@ -79,27 +83,48 @@ export async function POST(
         });
       }
 
-      const valid = items.filter(
-        (i) =>
-          i.description &&
-          i.unit &&
-          typeof i.rate === "number" &&
-          !isNaN(i.rate),
-      );
-      const skipped = items.length - valid.length;
-
-      const created = await prisma.costItem.createMany({
-        data: valid.map((i) => ({
-          libraryId: id,
+      // RA-9101: every row meets the one rate rule; a row that does not is
+      // left out and named in `rejected`, never saved with a bad price.
+      const valid: Array<{
+        category: string;
+        description: string;
+        unit: string;
+        rate: number;
+      }> = [];
+      const rejected: Array<{ row: number; reason: string }> = [];
+      items.forEach((i, index) => {
+        const row = index + 1;
+        if (!i || typeof i !== "object") {
+          rejected.push({ row, reason: "Row is not an item" });
+          return;
+        }
+        if (!i.description || !i.unit) {
+          rejected.push({ row, reason: "Description and unit are required" });
+          return;
+        }
+        const rate = parseCostItemRate(i.rate);
+        if (rate === null) {
+          rejected.push({ row, reason: COST_ITEM_RATE_RULE });
+          return;
+        }
+        valid.push({
           category: i.category ?? "Uncategorised",
           description: i.description,
           unit: i.unit,
-          rate: i.rate,
-        })),
-        skipDuplicates: true,
+          rate,
+        });
       });
+      const skipped = rejected.length;
 
-      return NextResponse.json({ imported: created.count, skipped });
+      const created =
+        valid.length > 0
+          ? await prisma.costItem.createMany({
+              data: valid.map((i) => ({ libraryId: id, ...i })),
+              skipDuplicates: true,
+            })
+          : { count: 0 };
+
+      return NextResponse.json({ imported: created.count, skipped, rejected });
     } catch (error) {
       return fromException(request, error, { stage: "import" });
     }

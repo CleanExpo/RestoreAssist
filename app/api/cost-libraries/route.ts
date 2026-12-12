@@ -5,7 +5,11 @@ import { prisma } from "@/lib/prisma";
 import { sanitizeString } from "@/lib/sanitize";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { assertMoneyViewer, moneySafe } from "@/lib/auth/redact-money";
+import {
+  assertMoneyViewer,
+  canSeeMoney,
+  redactMoney,
+} from "@/lib/auth/redact-money";
 
 export async function GET(request: NextRequest) {
   try {
@@ -43,9 +47,13 @@ export async function GET(request: NextRequest) {
       take: 50,
     });
 
-    // RA-8602: every library line carries a rate.
+    // RA-8602: every library line carries a rate. RA-9101: the screen is
+    // told whether this caller may change prices, from the same owner that
+    // decides the redaction, so it can hide controls the API would refuse.
+    const canEditPrices = await canSeeMoney(session);
     return NextResponse.json({
-      libraries: await moneySafe(session, libraries),
+      libraries: canEditPrices ? libraries : redactMoney(libraries),
+      canEditPrices,
     });
   } catch (error) {
     return fromException(request, error, { stage: "list" });

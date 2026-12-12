@@ -4,7 +4,11 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sanitizeString } from "@/lib/sanitize";
 import { apiError, fromException } from "@/lib/api-errors";
-import { assertMoneyViewer, moneySafe } from "@/lib/auth/redact-money";
+import {
+  assertMoneyViewer,
+  canSeeMoney,
+  redactMoney,
+} from "@/lib/auth/redact-money";
 
 export async function GET(
   request: NextRequest,
@@ -50,8 +54,13 @@ export async function GET(
       });
     }
 
-    // RA-8602: every library line carries a rate.
-    return NextResponse.json(await moneySafe(session, library));
+    // RA-8602: every library line carries a rate. RA-9101: the screen is
+    // told whether this caller may change prices (see the list route).
+    const canEditPrices = await canSeeMoney(session);
+    return NextResponse.json({
+      ...(canEditPrices ? library : redactMoney(library)),
+      canEditPrices,
+    });
   } catch (error) {
     return fromException(request, error, { stage: "get" });
   }
