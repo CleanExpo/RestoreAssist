@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 export async function POST(
   request: NextRequest,
@@ -15,6 +16,17 @@ export async function POST(
       code: "UNAUTHORIZED",
       message: "Unauthorised",
       status: 401,
+    });
+  }
+
+  // RA-8602: a cost library is a price list. Only an owner or manager
+  // may change it; checked before any query.
+  const priceGate = await assertMoneyViewer(session);
+  if (!priceGate.ok) {
+    return apiError(request, {
+      code: priceGate.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      message: priceGate.reason,
+      status: priceGate.status,
     });
   }
   const userId = session.user.id;

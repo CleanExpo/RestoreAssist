@@ -16,7 +16,8 @@ interface CostItem {
   id: string;
   category: string;
   description: string;
-  rate: number;
+  // RA-8602: null when the caller may not see prices.
+  rate: number | null;
   unit: string;
   createdAt: string;
   updatedAt: string;
@@ -63,7 +64,7 @@ function itemToRow(item: CostItem): RowState {
       id: item.id,
       category: item.category,
       description: item.description,
-      rate: item.rate.toString(),
+      rate: item.rate == null ? "" : item.rate.toString(),
       unit: item.unit,
       isNew: false,
       toDelete: false,
@@ -166,7 +167,7 @@ export default function CostLibraryBulkEditorPage({
             row.original === null ||
             updated.category !== row.original.category ||
             updated.description !== row.original.description ||
-            updated.rate !== row.original.rate.toString() ||
+            updated.rate !== String(row.original.rate ?? "") ||
             updated.unit !== row.original.unit;
           return { ...row, current: updated, dirty: isDirty };
         }),
@@ -230,7 +231,8 @@ export default function CostLibraryBulkEditorPage({
         const currentRate = parseFloat(row.current.rate) || 0;
         const newRate = (currentRate * multiplier).toFixed(2);
         const isDirty =
-          row.original === null || newRate !== row.original.rate.toString();
+          row.original === null ||
+          newRate !== String(row.original.rate ?? "");
         return {
           ...row,
           current: { ...row.current, rate: newRate },

@@ -100,6 +100,11 @@ const MONEY_MODELS = [
   "assessmentGeneration",
   "organizationPricingConfig",
   "companyPricingConfig",
+  // RA-8602: a cost library is a price list; every line carries a `rate`.
+  // Missing from this list, so six cost-library and cost-item routes with no
+  // owner call passed this guard.
+  "costLibrary",
+  "costItem",
 ];
 
 /**

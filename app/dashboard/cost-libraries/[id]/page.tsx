@@ -10,7 +10,8 @@ interface CostItem {
   id: string;
   category: string;
   description: string;
-  rate: number;
+  // RA-8602: null when the caller may not see prices.
+  rate: number | null;
   unit: string;
   createdAt: string;
 }
@@ -104,7 +105,7 @@ export default function CostLibraryDetailPage({
       ...filteredItems.map((i) => [
         i.category,
         i.description,
-        i.rate.toFixed(2),
+        i.rate == null ? "" : i.rate.toFixed(2),
         i.unit,
       ]),
     ];
@@ -266,7 +267,9 @@ export default function CostLibraryDetailPage({
                       {item.description}
                     </td>
                     <td className="px-4 py-3 text-right font-medium text-brand-harbour-700 dark:text-brand-harbour-400">
-                      ${item.rate.toFixed(2)}
+                      {item.rate == null
+                        ? "Price hidden"
+                        : `$${item.rate.toFixed(2)}`}
                     </td>
                     <td className="px-4 py-3 text-brand-slate dark:text-slate-300">{item.unit}</td>
                     <td className="px-4 py-3 text-center">
