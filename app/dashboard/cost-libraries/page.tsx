@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Plus, Edit, Trash2, Download, Upload, X } from "lucide-react";
 import Link from "next/link";
 import toast from "react-hot-toast";
+import { formatCostItemRate, rateInputValue } from "@/lib/pricing/cost-item-rate";
 import {
   costLibraryItemsToCsv,
   parseCostLibraryCsv,
@@ -368,7 +369,7 @@ export default function CostLibrariesPage() {
     setItemFormData({
       category: item.category,
       description: item.description,
-      rate: item.rate == null ? "" : item.rate.toString(),
+      rate: rateInputValue(item.rate),
       unit: item.unit,
     });
     setShowEditItemModal(true);
@@ -591,9 +592,7 @@ export default function CostLibrariesPage() {
                         </div>
                         <div className="flex items-center gap-3">
                           <span className="font-medium text-brand-harbour-700 dark:text-brand-harbour-400">
-                            {item.rate == null
-                              ? "Price hidden"
-                              : `$${item.rate.toFixed(2)}/${item.unit}`}
+                            {formatCostItemRate(item.rate, item.unit)}
                           </span>
                           <div className="flex items-center gap-1">
                             <button

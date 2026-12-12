@@ -4,6 +4,7 @@ import { useState, useEffect, use } from "react";
 import { ArrowLeft, Search, Trash2, Download } from "lucide-react";
 import Link from "next/link";
 import toast from "react-hot-toast";
+import { formatCostItemRate, rateAmount } from "@/lib/pricing/cost-item-rate";
 import { toCsv } from "@/lib/csv/csv-cell";
 
 interface CostItem {
@@ -105,7 +106,7 @@ export default function CostLibraryDetailPage({
       ...filteredItems.map((i) => [
         i.category,
         i.description,
-        i.rate == null ? "" : i.rate.toFixed(2),
+        rateAmount(i.rate),
         i.unit,
       ]),
     ];
@@ -267,9 +268,7 @@ export default function CostLibraryDetailPage({
                       {item.description}
                     </td>
                     <td className="px-4 py-3 text-right font-medium text-brand-harbour-700 dark:text-brand-harbour-400">
-                      {item.rate == null
-                        ? "Price hidden"
-                        : `$${item.rate.toFixed(2)}`}
+                      {formatCostItemRate(item.rate)}
                     </td>
                     <td className="px-4 py-3 text-brand-slate dark:text-slate-300">{item.unit}</td>
                     <td className="px-4 py-3 text-center">
