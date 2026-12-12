@@ -77,13 +77,17 @@ jobs:
           OWNER_LOGIN: CleanExpo
         run: |
           set -euo pipefail
+          # RA-9094: one GitHub 504 in this step turned a clean audit into a red main.
+          # Every gh call below goes through gh_retry: transient GitHub errors are
+          # retried, auth and request errors still fail at once.
+          . scripts/ci/gh-retry.sh
           LABEL=dependency-audit
-          gh label create "$LABEL" --force --color B60205 \
+          gh_retry gh label create "$LABEL" --force --color B60205 \
             --description "Known advisory on main. One open issue, updated in place (RA-8830)."
           # Lowest-numbered open issue is the one tracking record. Any others
           # (for example a person opened one by hand) are reconciled below, so
           # "one open issue" holds even when this workflow did not create them.
-          open_numbers=$(gh issue list --label "$LABEL" --state open --limit 100 --json number \
+          open_numbers=$(gh_retry gh issue list --label "$LABEL" --state open --limit 100 --json number \
             --jq 'sort_by(.number) | .[].number')
           existing=$(printf '%s\n' "$open_numbers" | sed -n 1p)
           extras=$(printf '%s\n' "$open_numbers" | sed -n '2,$p')
@@ -91,7 +95,7 @@ jobs:
           if [ "$AUDIT_CODE" = "0" ]; then
             if [ -n "$open_numbers" ]; then
               for n in $open_numbers; do
-                gh issue close "$n" --comment "The full audit of main passed on $AUDIT_SHA ($RUN_URL). Closing. The next failing run opens a fresh issue."
+                gh_retry gh issue close "$n" --comment "The full audit of main passed on $AUDIT_SHA ($RUN_URL). Closing. The next failing run opens a fresh issue."
                 echo "Closed dependency-audit issue #$n."
               done
             else
@@ -123,14 +127,14 @@ jobs:
 
           title="[dependency-audit] Production dependency advisories on main"
           if [ -n "$existing" ]; then
-            gh issue edit "$existing" --title "$title" --body-file "$RUNNER_TEMP/issue-body.md"
+            gh_retry gh issue edit "$existing" --title "$title" --body-file "$RUNNER_TEMP/issue-body.md"
             echo "Updated dependency-audit issue #$existing."
             for n in $extras; do
-              gh issue close "$n" --reason "not planned" --comment "Duplicate tracking issue. The daily audit tracks this in #$existing ($RUN_URL)."
+              gh_retry gh issue close "$n" --reason "not planned" --comment "Duplicate tracking issue. The daily audit tracks this in #$existing ($RUN_URL)."
               echo "Closed duplicate dependency-audit issue #$n."
             done
           else
-            gh issue create --title "$title" --label "$LABEL" --assignee "$OWNER_LOGIN" \
+            gh_retry gh issue create --title "$title" --label "$LABEL" --assignee "$OWNER_LOGIN" \
               --body-file "$RUNNER_TEMP/issue-body.md"
           fi
 
