@@ -9,11 +9,14 @@
 // instead of one number per call. The wait ends the moment the thing appears, so a
 // healthy test is no slower; only a test that would have failed now has time to pass.
 // It stays well under testTimeout (20 s), so a real hang still fails on time.
+import { beforeAll } from "vitest";
+
 export const DOM_ASYNC_TIMEOUT_MS = 10_000;
 
 // Setup files run inside each test file's own environment, so `document` exists
 // exactly when the test is a jsdom test. Node-environment suites skip React entirely.
-if (typeof document !== "undefined") {
+beforeAll(async () => {
+  if (typeof document === "undefined") return;
   const { configure } = await import("@testing-library/react");
   configure({ asyncUtilTimeout: DOM_ASYNC_TIMEOUT_MS });
-}
+});
