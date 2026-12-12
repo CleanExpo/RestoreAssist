@@ -51,7 +51,7 @@ jobs:
       # worth keeping — it proves the shell writer and the TypeScript writer
       # still produce the same line shape. So node is installed for that one
       # step rather than the probe being dropped.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4
         with:
           node-version-file: .nvmrc
           cache: npm
