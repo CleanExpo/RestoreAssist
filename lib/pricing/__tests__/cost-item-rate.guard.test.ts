@@ -3,10 +3,16 @@
  * Screens that handled `rate` themselves crashed on it (`null.toFixed`) or
  * turned it into $0. The rule has one owner, `lib/pricing/cost-item-rate.ts`.
  *
- * Allow-list, not deny-list. The first version of this guard looked for known
- * bad calls (`rate.toFixed(`) and the review showed `Number(item.rate)` slipped
- * past it. Now every read of a server rate must be the direct argument of an
- * owner function; anything else fails, whatever it is.
+ * Allow-list on the syntax tree. Version 1 looked for known bad calls and
+ * `Number(item.rate)` slipped past; version 2 matched `.rate` as text and
+ * `item?.rate` slipped past. Now the TypeScript parser finds every rate read
+ * however it is spelt, and each must be the direct argument of an owner
+ * function.
+ *
+ * Named limit: reflective reads (`Object.values(item)`, `JSON.stringify`, a
+ * whole item handed to a helper outside these files) are not rate reads in
+ * the tree and are not seen. The server-side redaction (moneySafe) is the
+ * control for those: a hidden rate is null whatever the screen does.
  *
  * Which files: every client file that calls the cost-library or cost-item
  * routes, plus every file that receives a `LibraryPickItem` (found by
@@ -15,6 +21,7 @@
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 
 import {
   PRICE_HIDDEN_LABEL,
@@ -31,8 +38,13 @@ const ROUTE_USE = /["'`]\/api\/cost-(?:libraries|items)\b/;
 const PICK_TYPE = /\bLibraryPickItem\b/;
 
 /** The owner's functions: the only places a server rate may go. */
-const OWNER_CALL =
-  /\b(?:formatCostItemRate|rateInputValue|rateAmount|isRateHidden|visibleRate)\(\s*$/;
+const OWNER_FUNCTIONS = new Set([
+  "formatCostItemRate",
+  "rateInputValue",
+  "rateAmount",
+  "isRateHidden",
+  "visibleRate",
+]);
 /**
  * Local form state that holds what the user typed (a string), not a server
  * rate. Named here so a new local name has to be added on purpose.
@@ -56,45 +68,86 @@ function walk(dir: string, out: string[] = []): string[] {
 
 /**
  * Every read of a server rate in `source` that does not go straight into an
- * owner function. In a route-using file every `x.rate` read counts (bar local
- * text state); in a file that only receives a LibraryPickItem, reads off the
- * variables declared with that type count.
+ * owner function. Read from the TypeScript syntax tree, not the text, so
+ * `item.rate`, `item?.rate`, `item!.rate`, `item["rate"]` and a destructured
+ * `{ rate }` all reach the same check however they are spelt.
+ *
+ * In a file that reads a cost route every rate read counts (bar local text
+ * state); in a file that only receives a LibraryPickItem, reads off variables
+ * declared with that type count.
  */
 export function rateReadsOutsideOwner(
   source: string,
   { routeUser }: { routeUser: boolean },
 ): string[] {
-  const pickVars = new Set(
-    [...source.matchAll(/\b([A-Za-z_$][\w$]*)\s*:\s*LibraryPickItem\b/g)].map(
-      (m) => m[1],
-    ),
+  const sf = ts.createSourceFile(
+    "scan.tsx",
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
   );
-  const lines = source.split("\n");
+  const pickVars = new Set<string>();
+  const collect = (node: ts.Node): void => {
+    if (
+      (ts.isParameter(node) || ts.isVariableDeclaration(node)) &&
+      node.type &&
+      node.type.getText(sf) === "LibraryPickItem" &&
+      ts.isIdentifier(node.name)
+    )
+      pickVars.add(node.name.text);
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+
+  const baseText = (e: ts.Expression): string =>
+    e.getText(sf).replace(/\?\./g, ".").replace(/!/g, "");
+  const counts = (base: string): boolean =>
+    routeUser ? !LOCAL_TEXT_STATE.has(base) : pickVars.has(base);
+  const isDirectOwnerArg = (node: ts.Node): boolean => {
+    const parent = node.parent;
+    return (
+      ts.isCallExpression(parent) &&
+      parent.arguments.some((a) => a === node) &&
+      ts.isIdentifier(parent.expression) &&
+      OWNER_FUNCTIONS.has(parent.expression.text)
+    );
+  };
   const hits: string[] = [];
-  const read = /\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.rate\b/g;
-  for (const m of source.matchAll(read)) {
-    const base = m[1];
-    const counts = routeUser ? !LOCAL_TEXT_STATE.has(base) : pickVars.has(base);
-    if (!counts) continue;
-    const start = m.index ?? 0;
-    const end = start + m[0].length;
-    const before = source.slice(Math.max(0, start - 40), start);
-    const after = source.slice(end, end + 3);
-    const direct = OWNER_CALL.test(before) && /^\s*[,)]/.test(after);
-    if (!direct) {
-      const line = source.slice(0, start).split("\n").length;
-      hits.push(`${line}: ${lines[line - 1].trim()}`);
+  const hit = (node: ts.Node): void => {
+    const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+    hits.push(`${line + 1}: ${node.getText(sf).split("\n")[0].trim()}`);
+  };
+  const isRateKey = (n: ts.Node | undefined): boolean =>
+    !!n &&
+    (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) &&
+    n.text === "rate";
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAccessExpression(node) && node.name.text === "rate") {
+      if (counts(baseText(node.expression)) && !isDirectOwnerArg(node))
+        hit(node);
+    } else if (
+      ts.isElementAccessExpression(node) &&
+      isRateKey(node.argumentExpression)
+    ) {
+      if (counts(baseText(node.expression))) hit(node);
+    } else if (ts.isObjectBindingPattern(node)) {
+      const takesRate = node.elements.some((el) =>
+        isRateKey(el.propertyName ?? el.name),
+      );
+      const owner = node.parent;
+      const fromPick =
+        (ts.isParameter(owner) || ts.isVariableDeclaration(owner)) &&
+        ((!!owner.type && owner.type.getText(sf) === "LibraryPickItem") ||
+          (ts.isVariableDeclaration(owner) &&
+            !!owner.initializer &&
+            pickVars.has(baseText(owner.initializer))));
+      if (takesRate && (routeUser || fromPick)) hit(node);
     }
-  }
-  // A destructured or bracket read never goes straight into an owner
-  // function, so in these files it is refused outright:
-  // `const { rate } = item`, `({ rate }) =>`, `item["rate"]`.
-  const indirect =
-    /\{[^{}]*\brate\b[^{}]*\}\s*(?:=(?![=>])|\)\s*=>)|\[\s*["'`]rate["'`]\s*\]/g;
-  for (const m of source.matchAll(indirect)) {
-    const line = source.slice(0, m.index ?? 0).split("\n").length;
-    hits.push(`${line}: ${lines[line - 1].trim()}`);
-  }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
   return hits;
 }
 
@@ -184,6 +237,11 @@ describe("cost-library rate reads go through the owner (RA-8602)", () => {
     ["const r = item.rate ?? 0;", true],
     ["rateInputValue(item.rate) + item.rate", true],
     ["formatCostItemRate(item.rate * 1.1)", true],
+    ["formatCostItemRate(Number(item?.rate), item.unit)", true],
+    ["formatCostItemRate(item!.rate ?? 0)", true],
+    ["formatCostItemRate(Number(item?.['rate']))", true],
+    ["formatCostItemRate(Number(item /* c */ . rate))", true],
+    ["formatCostItemRate((item.rate as number) || 0)", true],
     ["const { rate } = item; formatCostItemRate(Number(rate));", true],
     ["const { rate: r, unit } = item;", true],
     ["items.map(({ rate }) => rate ?? 0)", true],
@@ -197,6 +255,7 @@ describe("cost-library rate reads go through the owner (RA-8602)", () => {
   it.each([
     ["formatCostItemRate(item.rate, item.unit)", true],
     ["rateInputValue(row.original.rate)", true],
+    ["formatCostItemRate(item?.rate, item.unit)", true],
     ["parseFloat(itemFormData.rate)", true],
     ['setItemFormData({ category: "", rate: "", unit: "" });', true],
     ["current: { ...row.current, rate: newRate },", true],
