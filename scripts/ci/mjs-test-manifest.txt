@@ -63,3 +63,4 @@ scripts/test-programme/__tests__/evidence-stress.test.mjs       run
 scripts/ci/nexus-receipt/sandbox.test.mjs                          run
 scripts/ci/nexus-receipt/fake-model.test.mjs                       run
 scripts/ci/__tests__/secrets-scan-tracked-tree.test.mjs            run
+scripts/ci/__tests__/dependency-audit-retry.test.mjs               run
