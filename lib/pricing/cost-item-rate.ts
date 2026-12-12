@@ -20,6 +20,11 @@ export function isRateHidden(
   return typeof rate !== "number" || !Number.isFinite(rate);
 }
 
+/** The rate as a number, or null when withheld. Check null before using it. */
+export function visibleRate(rate: number | null | undefined): number | null {
+  return isRateHidden(rate) ? null : rate;
+}
+
 /** A form or grid input's starting text: the rate, or empty when withheld. */
 export function rateInputValue(rate: number | null | undefined): string {
   return isRateHidden(rate) ? "" : String(rate);
