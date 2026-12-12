@@ -6,6 +6,10 @@ import Link from "next/link";
 import toast from "react-hot-toast";
 import { formatCostItemRate, rateAmount } from "@/lib/pricing/cost-item-rate";
 import { toCsv } from "@/lib/csv/csv-cell";
+import {
+  PriceEditLockNotice,
+  canEditPricesFrom,
+} from "@/components/cost-libraries/PriceEditLockNotice";
 
 interface CostItem {
   id: string;
@@ -38,6 +42,8 @@ export default function CostLibraryDetailPage({
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
+  // RA-9101: false until the API says this caller may change prices.
+  const [canEditPrices, setCanEditPrices] = useState(false);
 
   useEffect(() => {
     const fetchLibrary = async () => {
@@ -51,6 +57,7 @@ export default function CostLibraryDetailPage({
         const data = await res.json();
         const lib: CostLibrary = data.library ?? data;
         setLibrary(lib);
+        setCanEditPrices(canEditPricesFrom(data));
       } catch (err) {
         console.error("Error fetching cost library:", err);
         toast.error("Failed to load cost library");
@@ -178,12 +185,14 @@ export default function CostLibraryDetailPage({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {/* RA-8081: the bulk editor had no link anywhere */}
-          <Link
-            href={`/dashboard/cost-libraries/${library.id}/bulk-editor`}
-            className="inline-flex items-center gap-2 px-4 py-2 border border-slate-600 rounded-lg hover:bg-brand-cream dark:hover:bg-slate-700/50 transition-colors text-sm whitespace-nowrap"
-          >
-            Bulk edit
-          </Link>
+          {canEditPrices && (
+            <Link
+              href={`/dashboard/cost-libraries/${library.id}/bulk-editor`}
+              className="inline-flex items-center gap-2 px-4 py-2 border border-slate-600 rounded-lg hover:bg-brand-cream dark:hover:bg-slate-700/50 transition-colors text-sm whitespace-nowrap"
+            >
+              Bulk edit
+            </Link>
+          )}
           <button
             onClick={exportCSV}
             className="inline-flex items-center gap-2 px-4 py-2 border border-slate-600 rounded-lg hover:bg-brand-cream dark:hover:bg-slate-700/50 transition-colors text-sm whitespace-nowrap"
@@ -193,6 +202,8 @@ export default function CostLibraryDetailPage({
           </button>
         </div>
       </div>
+
+      {!canEditPrices && <PriceEditLockNotice />}
 
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-3">
@@ -250,9 +261,11 @@ export default function CostLibraryDetailPage({
                   <th className="text-left px-4 py-3 font-medium text-brand-slate dark:text-slate-300">
                     Unit
                   </th>
-                  <th className="text-center px-4 py-3 font-medium text-brand-slate dark:text-slate-300">
-                    Actions
-                  </th>
+                  {canEditPrices && (
+                    <th className="text-center px-4 py-3 font-medium text-brand-slate dark:text-slate-300">
+                      Actions
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-brand-mist dark:divide-slate-700/30">
@@ -271,15 +284,17 @@ export default function CostLibraryDetailPage({
                       {formatCostItemRate(item.rate)}
                     </td>
                     <td className="px-4 py-3 text-brand-slate dark:text-slate-300">{item.unit}</td>
-                    <td className="px-4 py-3 text-center">
-                      <button
-                        onClick={() => handleDeleteItem(item.id)}
-                        className="p-1.5 hover:bg-slate-600 rounded transition-colors"
-                        title="Delete item"
-                      >
-                        <Trash2 size={16} className="text-destructive" />
-                      </button>
-                    </td>
+                    {canEditPrices && (
+                      <td className="px-4 py-3 text-center">
+                        <button
+                          onClick={() => handleDeleteItem(item.id)}
+                          className="p-1.5 hover:bg-slate-600 rounded transition-colors"
+                          title="Delete item"
+                        >
+                          <Trash2 size={16} className="text-destructive" />
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

@@ -10,6 +10,10 @@ import {
   parseCostLibraryCsv,
 } from "@/lib/csv/cost-library-csv";
 import { isConfirmedEmpty } from "@/lib/client/load-state";
+import {
+  PriceEditLockNotice,
+  canEditPricesFrom,
+} from "@/components/cost-libraries/PriceEditLockNotice";
 
 interface CostItem {
   id: string;
@@ -47,6 +51,8 @@ export default function CostLibrariesPage() {
   const [libraries, setLibraries] = useState<CostLibrary[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // RA-9101: false until the API says this caller may change prices.
+  const [canEditPrices, setCanEditPrices] = useState(false);
   const [editingLibrary, setEditingLibrary] = useState<CostLibrary | null>(
     null,
   );
@@ -89,17 +95,20 @@ export default function CostLibrariesPage() {
       if (response.ok) {
         const data = await response.json();
         setLibraries(data.libraries);
+        setCanEditPrices(canEditPricesFrom(data));
         if (data.libraries.length > 0 && !selectedLibraryRef.current) {
           setSelectedLibrary(data.libraries[0].id);
         }
         setLoadError(null);
       } else {
         setLibraries([]);
+        setCanEditPrices(false);
         setLoadError("Failed to load cost libraries");
       }
     } catch (error) {
       console.error("Error fetching cost libraries:", error);
       setLibraries([]);
+      setCanEditPrices(false);
       setLoadError("Failed to load cost libraries");
     } finally {
       setLoading(false);
@@ -451,14 +460,18 @@ export default function CostLibrariesPage() {
             Manage regional and custom cost rates
           </p>
         </div>
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center gap-2 px-6 py-2 bg-gradient-to-r from-blue-600 to-brand-harbour-600 rounded-lg font-medium hover:shadow-lg hover:shadow-blue-500/50 transition-all"
-        >
-          <Plus size={20} />
-          New Library
-        </button>
+        {canEditPrices && (
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="flex items-center gap-2 px-6 py-2 bg-gradient-to-r from-blue-600 to-brand-harbour-600 rounded-lg font-medium hover:shadow-lg hover:shadow-blue-500/50 transition-all"
+          >
+            <Plus size={20} />
+            New Library
+          </button>
+        )}
       </div>
+
+      {!loading && !loadError && !canEditPrices && <PriceEditLockNotice />}
 
       {loadError && (
         <div className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-400">
@@ -535,22 +548,24 @@ export default function CostLibrariesPage() {
                       Region: {currentLibrary.region}
                     </p>
                   </div>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => openEditLibrary(currentLibrary)}
-                      className="p-2 hover:bg-brand-cream dark:hover:bg-slate-700 rounded-lg transition-colors"
-                      title="Edit Library"
-                    >
-                      <Edit size={20} />
-                    </button>
-                    <button
-                      onClick={() => openDeleteLibrary(currentLibrary)}
-                      className="p-2 hover:bg-brand-cream dark:hover:bg-slate-700 rounded-lg transition-colors"
-                      title="Delete Library"
-                    >
-                      <Trash2 size={20} className="text-destructive" />
-                    </button>
-                  </div>
+                  {canEditPrices && (
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => openEditLibrary(currentLibrary)}
+                        className="p-2 hover:bg-brand-cream dark:hover:bg-slate-700 rounded-lg transition-colors"
+                        title="Edit Library"
+                      >
+                        <Edit size={20} />
+                      </button>
+                      <button
+                        onClick={() => openDeleteLibrary(currentLibrary)}
+                        className="p-2 hover:bg-brand-cream dark:hover:bg-slate-700 rounded-lg transition-colors"
+                        title="Delete Library"
+                      >
+                        <Trash2 size={20} className="text-destructive" />
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <div className="flex gap-2">
                   <button
@@ -562,13 +577,15 @@ export default function CostLibrariesPage() {
                     <Download size={16} />
                     Export to CSV
                   </button>
-                  <button
-                    onClick={() => handleImportClick(currentLibrary.id)}
-                    className="flex items-center gap-2 px-4 py-2 border border-slate-600 rounded-lg hover:bg-brand-cream dark:hover:bg-slate-700/50 transition-colors text-sm"
-                  >
-                    <Upload size={16} />
-                    Import from CSV
-                  </button>
+                  {canEditPrices && (
+                    <button
+                      onClick={() => handleImportClick(currentLibrary.id)}
+                      className="flex items-center gap-2 px-4 py-2 border border-slate-600 rounded-lg hover:bg-brand-cream dark:hover:bg-slate-700/50 transition-colors text-sm"
+                    >
+                      <Upload size={16} />
+                      Import from CSV
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -594,44 +611,55 @@ export default function CostLibrariesPage() {
                           <span className="font-medium text-brand-harbour-700 dark:text-brand-harbour-400">
                             {formatCostItemRate(item.rate, item.unit)}
                           </span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              onClick={() => openEditItem(item)}
-                              className="p-1 hover:bg-slate-600 rounded transition-colors"
-                              title="Edit Item"
-                            >
-                              <Edit size={16} />
-                            </button>
-                            <button
-                              onClick={() => openDeleteItem(item)}
-                              className="p-1 hover:bg-slate-600 rounded transition-colors"
-                              title="Delete Item"
-                            >
-                              <Trash2 size={16} className="text-destructive" />
-                            </button>
-                          </div>
+                          {canEditPrices && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={() => openEditItem(item)}
+                                className="p-1 hover:bg-slate-600 rounded transition-colors"
+                                title="Edit Item"
+                              >
+                                <Edit size={16} />
+                              </button>
+                              <button
+                                onClick={() => openDeleteItem(item)}
+                                className="p-1 hover:bg-slate-600 rounded transition-colors"
+                                title="Delete Item"
+                              >
+                                <Trash2
+                                  size={16}
+                                  className="text-destructive"
+                                />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     ))}
                   </div>
-                  <button
-                    onClick={() => setShowAddItemModal(true)}
-                    className="mt-4 w-full px-4 py-2 border border-slate-600 rounded-lg hover:bg-brand-cream dark:hover:bg-slate-700/50 transition-colors text-sm"
-                  >
-                    Add Item
-                  </button>
+                  {canEditPrices && (
+                    <button
+                      onClick={() => setShowAddItemModal(true)}
+                      className="mt-4 w-full px-4 py-2 border border-slate-600 rounded-lg hover:bg-brand-cream dark:hover:bg-slate-700/50 transition-colors text-sm"
+                    >
+                      Add Item
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="p-6 rounded-lg border border-brand-mist dark:border-slate-700/50 bg-white dark:bg-slate-800/30 text-center">
                   <p className="text-brand-slate dark:text-slate-400">
-                    No cost items yet. Add items to get started.
+                    {canEditPrices
+                      ? "No cost items yet. Add items to get started."
+                      : "No cost items yet."}
                   </p>
-                  <button
-                    onClick={() => setShowAddItemModal(true)}
-                    className="mt-4 px-4 py-2 border border-slate-600 rounded-lg hover:bg-brand-cream dark:hover:bg-slate-700/50 transition-colors text-sm"
-                  >
-                    Add Item
-                  </button>
+                  {canEditPrices && (
+                    <button
+                      onClick={() => setShowAddItemModal(true)}
+                      className="mt-4 px-4 py-2 border border-slate-600 rounded-lg hover:bg-brand-cream dark:hover:bg-slate-700/50 transition-colors text-sm"
+                    >
+                      Add Item
+                    </button>
+                  )}
                 </div>
               )}
             </div>

@@ -12,6 +12,10 @@ import {
 import Link from "next/link";
 import toast from "react-hot-toast";
 import { formatCostItemRate, isRateHidden, rateInputValue } from "@/lib/pricing/cost-item-rate";
+import {
+  PriceEditLockNotice,
+  canEditPricesFrom,
+} from "@/components/cost-libraries/PriceEditLockNotice";
 
 interface CostItem {
   id: string;
@@ -101,6 +105,8 @@ export default function CostLibraryBulkEditorPage({
   const [rows, setRows] = useState<RowState[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // RA-9101: false until the API says this caller may change prices.
+  const [canEditPrices, setCanEditPrices] = useState(false);
 
   // Checkbox selection
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -133,6 +139,7 @@ export default function CostLibraryBulkEditorPage({
         const data = await res.json();
         const lib: CostLibrary = data.library ?? data;
         setLibrary(lib);
+        setCanEditPrices(canEditPricesFrom(data));
         setRows(lib.items.map(itemToRow));
       } catch (err) {
         console.error("Error fetching cost library:", err);
@@ -469,6 +476,27 @@ export default function CostLibraryBulkEditorPage({
           Back to Cost Libraries
         </Link>
         <p className="text-brand-slate dark:text-slate-400">Library not found.</p>
+      </div>
+    );
+  }
+
+  // RA-9101: the bulk editor only changes prices. A caller who may not
+  // change them sees why, with a way back, instead of controls the API
+  // would refuse.
+  if (!canEditPrices) {
+    return (
+      <div className="space-y-6">
+        <Link
+          href={`/dashboard/cost-libraries/${id}`}
+          className="inline-flex items-center gap-2 text-brand-slate dark:text-slate-400 hover:text-brand-navy dark:hover:text-white transition-colors text-sm"
+        >
+          <ArrowLeft size={16} />
+          Back to {library.name}
+        </Link>
+        <h1 className="text-3xl font-semibold">
+          Bulk Editor — {library.name}
+        </h1>
+        <PriceEditLockNotice />
       </div>
     );
   }

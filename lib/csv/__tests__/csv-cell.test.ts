@@ -117,6 +117,13 @@ describe("cost library export then import", () => {
     expect(parseCostLibraryCsv(costLibraryItemsToCsv(items))).toEqual(items);
   });
 
+  it("keeps a rate cell that is not wholly a number as written (RA-9101)", () => {
+    const parsed = parseCostLibraryCsv(
+      "category,description,unit,rate\nA,a,hr,abc\nB,b,hr,12abc\nC,c,hr,\nD,d,hr, 7 ",
+    );
+    expect(parsed?.map((r) => r.rate)).toEqual(["abc", "12abc", "", 7]);
+  });
+
   it("returns null when there is no data row", () => {
     expect(parseCostLibraryCsv("category,description,unit,rate\n")).toBeNull();
   });
