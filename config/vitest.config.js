@@ -17,7 +17,7 @@ export default {
       ["components/**/__tests__/**/*.test.tsx", "jsdom"],
     ],
     // Refuses a non-local Postgres and checks every connection (slice 2a).
-    // Gives every Testing Library wait a 10 s limit, not 1 s (RA-9098).
+    // Gives every Testing Library wait an 8 s limit, not 1 s (RA-9098).
     setupFiles: [
       resolve(repoRoot, "config/vitest.db-guard.ts"),
       resolve(repoRoot, "config/vitest.testing-library.ts"),
