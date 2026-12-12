@@ -214,5 +214,93 @@ describe.skipIf(!HAS_DB)(
       expect(seen).not.toContain(ids.inspTechA);
       expect(seen).not.toContain(ids.inspSolo);
     });
+
+    // RA-9070: the client page (app/dashboard/clients/[id]/page.tsx) lists a
+    // client's jobs through `?clientId=`. That branch filtered on the caller's
+    // own userId, so each team member saw only the client jobs they had
+    // created. These rows are written to fail on that code.
+    describe("the client job list (?clientId=)", () => {
+      const c = { client: "", report: "", inspTechDirect: "", inspOwnerViaReport: "" };
+
+      async function clientListAs(userId: string, clientId: string): Promise<string[]> {
+        getServerSession.mockResolvedValueOnce({ user: { id: userId } });
+        const res = await GET(
+          new NextRequest(
+            `http://localhost/api/inspections?clientId=${encodeURIComponent(clientId)}&limit=50`,
+          ),
+        );
+        expect(res.status).toBe(200);
+        const json = (await res.json()) as { inspections: Array<{ id: string }> };
+        return json.inspections.map((i) => i.id);
+      }
+
+      beforeAll(async () => {
+        const client = await prisma.client.create({
+          data: { name: `${S}-client`, email: `${S}-client@test.local`, userId: ids.ownerA },
+        });
+        c.client = client.id;
+        // A job the technician created directly against the client.
+        c.inspTechDirect = (
+          await prisma.inspection.create({
+            data: {
+              inspectionNumber: `${S}-client-tech`,
+              propertyAddress: "1 Client St",
+              propertyPostcode: "4000",
+              userId: ids.techA,
+              clientId: client.id,
+            },
+          })
+        ).id;
+        // A job linked to the client only through its report.
+        const report = await prisma.report.create({
+          data: {
+            title: `${S}-report`,
+            clientName: "Client",
+            propertyAddress: "2 Client St",
+            hazardType: "WATER",
+            insuranceType: "BUILDING",
+            userId: ids.ownerA,
+            clientId: client.id,
+          },
+        });
+        c.report = report.id;
+        c.inspOwnerViaReport = (
+          await prisma.inspection.create({
+            data: {
+              inspectionNumber: `${S}-client-owner`,
+              propertyAddress: "2 Client St",
+              propertyPostcode: "4000",
+              userId: ids.ownerA,
+              reportId: report.id,
+            },
+          })
+        ).id;
+      });
+
+      afterAll(async () => {
+        await prisma.inspection.deleteMany({
+          where: { inspectionNumber: { startsWith: `${S}-client` } },
+        });
+        await prisma.report.deleteMany({ where: { id: c.report } });
+        await prisma.client.deleteMany({ where: { id: c.client } });
+      });
+
+      it("shows the owner the client job their technician created", async () => {
+        const seen = await clientListAs(ids.ownerA, c.client);
+        expect(seen).toContain(c.inspTechDirect);
+        expect(seen).toContain(c.inspOwnerViaReport);
+      });
+
+      it("shows the technician the client job linked through the owner's report", async () => {
+        const seen = await clientListAs(ids.techA, c.client);
+        expect(seen).toContain(c.inspOwnerViaReport);
+        expect(seen).toContain(c.inspTechDirect);
+      });
+
+      it("shows another organisation nothing for this client", async () => {
+        expect(await clientListAs(ids.ownerB, c.client)).toEqual([]);
+        expect(await clientListAs(ids.solo, c.client)).toEqual([]);
+      });
+    });
   },
 );

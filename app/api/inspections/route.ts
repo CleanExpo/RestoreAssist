@@ -130,18 +130,25 @@ export async function GET(request: NextRequest) {
       const limit = Math.min(parseInt(searchParams.get("limit") || "50"), 100);
       const skip = (page - 1) * limit;
 
-      // Find all reportIds for this client
-      const clientReports = await prisma.report.findMany({
-        where: { clientId, userId: session.user.id },
-        select: { id: true },
-        orderBy: { createdAt: "desc" },
-        take: 500,
-      });
-      const reportIds = clientReports.map((r: { id: string }) => r.id);
-
+      // RA-9070: same organisation reach as the main list below (D-023), not
+      // `userId: session.user.id`, which showed each team member only the
+      // client's jobs they had created themselves. Tenancy stays in `AND` so
+      // the client match cannot widen it, and the report link is matched
+      // through the relation rather than a capped list of the caller's own
+      // report ids.
+      const clientReach = await resolveInspectionReach(session);
+      if (!clientReach.ok) {
+        return apiError(request, {
+          code: "UNAUTHORIZED",
+          message: clientReach.reason,
+          status: clientReach.status,
+        });
+      }
       const where: Prisma.InspectionWhereInput = {
-        userId: session.user.id,
-        OR: [{ clientId }, { reportId: { in: reportIds } }],
+        AND: [
+          clientReach.data,
+          { OR: [{ clientId }, { report: { is: { clientId } } }] },
+        ],
       };
 
       const [total, inspections] = await Promise.all([
