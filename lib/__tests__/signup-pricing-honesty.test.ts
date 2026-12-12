@@ -80,7 +80,7 @@ describe("RA-7549 signup/pricing honesty SSOT", () => {
   });
 
   it("signup and pricing pages source the claim from the SSOT", () => {
-    const signup = readSrc("app/signup/page.tsx");
+    const signup = readSrc("app/signup/SignupForm.tsx");
     expect(signup).toContain("SIGNUP_KEY_NOTE_TITLE");
     expect(signup).toContain("SIGNUP_KEY_NOTE_BODY");
     expect(signup).toContain("@/lib/signup-pricing-honesty");
@@ -126,6 +126,7 @@ describe("RA-7549 signup/pricing honesty SSOT", () => {
   it("signup, pricing, and post-signup surfaces drop the BYOK-required lie", () => {
     for (const rel of [
       "app/signup/page.tsx",
+      "app/signup/SignupForm.tsx",
       "app/pricing/page.tsx",
       "components/pricing/CostDisclosure.tsx",
       "lib/email.ts",
@@ -164,12 +165,16 @@ describe("RA-7549 Stripe-path CTA honesty (RA-7541 class)", () => {
     expect(signupNoJsFallbackText()).toContain(
       `$${PRICING_CONFIG.pricing.monthly.amount} AUD`,
     );
-    const signup = readSrc("app/signup/page.tsx");
+    const signup = readSrc("app/signup/SignupForm.tsx");
     expect(signup).toContain("signupNoJsFallbackText()");
-    expect(signup).toContain("href={PUBLIC_TRIAL_PATH}");
-    expect(signup).toContain(
-      "The terms box must be ticked before you can create an account.",
+    expect(signup).toContain("Continue with Google");
+    expect(signup.indexOf("Continue with Google")).toBeLessThan(
+      signup.indexOf('id="email"'),
     );
+    expect(signup).toContain("or use email");
+    expect(signup).not.toContain("confirmPassword");
+    expect(signup).toContain("TERMS_MUST_BE_TICKED");
+    expect(signup).not.toContain("disabled={isLoading || !acceptedTerms}");
     expect(publicPackAfterSubscribeNote()).toMatch(/\$99 AUD monthly plan/);
   });
 
@@ -252,7 +257,7 @@ describe("RA-7549 Stripe-path CTA honesty (RA-7541 class)", () => {
   });
 
   it("signup names the AUD monthly plan that Stripe will sell after trial", () => {
-    const src = readSrc("app/signup/page.tsx");
+    const src = readSrc("app/signup/SignupForm.tsx");
     expect(src).toContain("afterTrialPlanNote");
     expect(src).not.toMatch(/\bUSD\b/);
   });

@@ -328,6 +328,24 @@ describe("auditApiRoute", () => {
     );
   });
 
+  it("treats the anonymous sign-up funnel beacon as a reviewed public route", () => {
+    const findings = auditApiRoute(
+      "app/api/analytics/signup-funnel/route.ts",
+      "export async function POST() { return Response.json({ ok: true }); }",
+    );
+
+    expect(findings.some((f) => f.rule === "api-auth-required")).toBe(false);
+    expect(findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          rule: "public-token-route-review",
+          exception: true,
+          severity: "warning",
+        }),
+      ]),
+    );
+  });
+
   it("does not exempt a future route nested under the public MCP", () => {
     const findings = auditApiRoute(
       "app/api/mcp/admin/route.ts",

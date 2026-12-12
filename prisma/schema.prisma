@@ -275,6 +275,9 @@ model User {
   // RA-1246 — activation funnel events
   activationEvents ActivationEvent[]
 
+  // Public sign-up funnel (page view through first report). No tenant data.
+  publicFunnelEvents PublicFunnelEvent[]
+
   // RA-1842 — APNS/FCM device tokens for push notifications
   deviceTokens DeviceToken[]
 
@@ -8670,6 +8673,28 @@ model ActivationEvent {
 
   @@index([userId, eventName])
   @@index([createdAt])
+}
+
+/// Public sign-up funnel. Written before an account exists, so userId is
+/// optional. referrerHost is a fixed bucket, never a raw private hostname.
+/// ref and utm values are the campaign keys captured at /start.
+model PublicFunnelEvent {
+  id           String   @id @default(cuid())
+  eventName    String
+  referrerHost String
+  ref          String?
+  utmSource    String?
+  utmMedium    String?
+  utmCampaign  String?
+  utmContent   String?
+  utmTerm      String?
+  userId       String?
+  createdAt    DateTime @default(now())
+  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([eventName, createdAt])
+  @@index([referrerHost, createdAt])
+  @@index([userId])
 }
 
 /// RA-1842 — APNS / FCM device tokens for push notifications.

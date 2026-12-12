@@ -202,6 +202,12 @@ export default function AdminDashboardPage() {
 
       <div className="flex flex-wrap gap-3 text-sm">
         <a
+          href="/dashboard/admin/signup-funnel"
+          className="underline text-brand-harbour-600 dark:text-brand-harbour-400"
+        >
+          Sign-up trials
+        </a>
+        <a
           href="/dashboard/admin/pilot"
           className="underline text-brand-harbour-600 dark:text-brand-harbour-400"
         >
