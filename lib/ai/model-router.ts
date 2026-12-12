@@ -311,7 +311,7 @@ export function estimateRoutingSavings(
     "claude-opus-4-6": 45.0,
     "claude-sonnet-4-6": 9.0,
     // Official prices (avg of input+output per MTok):
-    //   sonnet-5 $2/$10 intro window, $3/$15 from 2026-09-01 — using intro rate.
+    //   sonnet-5 $2/$10 (standard; the $3/$15 rise planned for 2026-09-01 was cancelled, RA-9069).
     //   opus-4-8 $5/$25. haiku-4-5 $1/$5.
     "claude-sonnet-5": 6.0,
     "claude-opus-4-8": 15.0,
