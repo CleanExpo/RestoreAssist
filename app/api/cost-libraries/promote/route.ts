@@ -27,9 +27,14 @@ import {
 const promoteSchema = z.object({
   category: z.string().min(1).max(100),
   description: z.string().min(1).max(500),
-  rate: z
-    .number()
-    .refine((v) => parseCostItemRate(v) !== null, COST_ITEM_RATE_RULE),
+  rate: z.unknown().transform((value, ctx) => {
+    const rate = parseCostItemRate(value);
+    if (rate === null) {
+      ctx.addIssue({ code: "custom", message: COST_ITEM_RATE_RULE });
+      return z.NEVER;
+    }
+    return rate;
+  }),
   unit: z.string().min(1).max(50),
   libraryId: z.string().optional(),
 });
@@ -87,7 +92,7 @@ export async function POST(request: NextRequest) {
       // RA-9101: a named library must be the caller's own. When it is not
       // found, answer 404 and never fall back to another library, or the
       // item lands somewhere the caller did not ask for.
-      if (libraryId) {
+      if (libraryId !== undefined) {
         const named = await prisma.costLibrary.findFirst({
           where: { id: libraryId, userId: userId },
           select: { id: true },
@@ -103,12 +108,13 @@ export async function POST(request: NextRequest) {
 
       // Target library: the named one, else the user's default, else any of
       // theirs, else a new default.
-      let library = libraryId
-        ? { id: libraryId }
-        : await prisma.costLibrary.findFirst({
-            where: { userId: userId, isDefault: true },
-            select: { id: true },
-          });
+      let library =
+        libraryId !== undefined
+          ? { id: libraryId }
+          : await prisma.costLibrary.findFirst({
+              where: { userId: userId, isDefault: true },
+              select: { id: true },
+            });
 
       if (!library) {
         library = await prisma.costLibrary.findFirst({

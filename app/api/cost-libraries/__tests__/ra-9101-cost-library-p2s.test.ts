@@ -59,6 +59,7 @@ import { POST as importPOST } from "../[id]/import/route";
 import { POST as promotePOST } from "../promote/route";
 import { POST as itemsPOST } from "../../cost-items/route";
 import { PUT as itemPUT } from "../../cost-items/[id]/route";
+import { parseCostLibraryCsv } from "@/lib/csv/cost-library-csv";
 
 const mockSession = getServerSession as unknown as ReturnType<typeof vi.fn>;
 
@@ -295,4 +296,86 @@ describe("GETs tell the screen whether it may offer price changes (finding 3)", 
       expect(one.items[0].rate).toBe(RATE);
     },
   );
+});
+
+describe("discovery sweep findings (RA-9101 review)", () => {
+  it("a CSV price that is not a number is refused, not saved as 0 (premature-rate-coercion)", async () => {
+    const items = parseCostLibraryCsv(
+      [
+        "category,description,unit,rate",
+        "Labour,Letters,hr,abc",
+        "Labour,Trailing text,hr,12abc",
+        "Labour,Blank,hr,",
+        "Labour,Good,hr, 40 ",
+      ].join("\n"),
+    );
+    const res = await importRows(items ?? []);
+    const body = await res.json();
+    expect(body.imported).toBe(1);
+    expect(body.rejected.map((r: { row: number }) => r.row)).toEqual([1, 2, 3]);
+    const saved = db.itemCreateMany.mock.calls[0][0].data;
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ description: "Good", rate: 40 });
+  });
+
+  it("import refuses rows whose text fields are not text or are blank (unvalidated-import-fields)", async () => {
+    const res = await importRows([
+      { category: {}, description: 42, unit: ["hr"], rate: 2 },
+      { category: "Labour", description: "   ", unit: "   ", rate: 2 },
+      { category: 7, description: "Hour", unit: "hr", rate: 2 },
+      { category: " Hoses ", description: " hose ", unit: "each ", rate: 4 },
+    ]);
+    const body = await res.json();
+    expect(body.rejected.map((r: { row: number }) => r.row)).toEqual([1, 2, 3]);
+    const saved = db.itemCreateMany.mock.calls[0][0].data;
+    // RA-8401: text is saved exactly as written, edge spaces included.
+    expect(saved).toEqual([
+      {
+        libraryId: "lib_1",
+        category: " Hoses ",
+        description: " hose ",
+        unit: "each ",
+        rate: 4,
+      },
+    ]);
+  });
+
+  const promote = (body: Record<string, unknown>) =>
+    promotePOST(
+      post("/api/cost-libraries/promote", {
+        category: "Labour",
+        description: "Hour",
+        rate: 99,
+        unit: "hr",
+        ...body,
+      }),
+    );
+
+  it("promote accepts a numeric string like the other writers (inconsistent-rate-contract)", async () => {
+    const res = await promote({ rate: "12.5", libraryId: "lib_1" });
+    expect(res.status).toBe(200);
+    expect(db.itemCreate.mock.calls[0][0].data.rate).toBe(12.5);
+  });
+
+  it.each(["-1", "abc", ""])(
+    "promote refuses rate %j with 422",
+    async (rate) => {
+      const res = await promote({ rate });
+      expect(res.status).toBe(422);
+      expect(db.itemCreate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("promote with an empty libraryId is a named target: 404, no fallback (missing-target-validation)", async () => {
+    db.libFindFirst.mockResolvedValue(null);
+    const res = await promote({ libraryId: "" });
+    expect(res.status).toBe(404);
+    expect(db.libCreate).not.toHaveBeenCalled();
+    expect(db.itemCreate).not.toHaveBeenCalled();
+    expect(db.libFindFirst).toHaveBeenCalledTimes(1);
+    expect(db.libFindFirst.mock.calls[0][0].where).toEqual({
+      id: "",
+      userId: "u_1",
+    });
+  });
 });

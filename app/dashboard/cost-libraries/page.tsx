@@ -102,11 +102,13 @@ export default function CostLibrariesPage() {
         setLoadError(null);
       } else {
         setLibraries([]);
+        setCanEditPrices(false);
         setLoadError("Failed to load cost libraries");
       }
     } catch (error) {
       console.error("Error fetching cost libraries:", error);
       setLibraries([]);
+      setCanEditPrices(false);
       setLoadError("Failed to load cost libraries");
     } finally {
       setLoading(false);

@@ -10,6 +10,15 @@ import {
   parseCostItemRate,
 } from "@/lib/pricing/cost-item-rate-rule";
 
+/**
+ * A string that is not blank, kept exactly as written (RA-8401: an exported
+ * file imports back unchanged, edge spaces included); null for anything else.
+ */
+function requiredText(value: unknown): string | null {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  return value;
+}
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -54,10 +63,10 @@ export async function POST(
 
       let body: {
         items?: Array<{
-          category?: string;
-          description: string;
-          unit: string;
-          rate: unknown;
+          category?: unknown;
+          description?: unknown;
+          unit?: unknown;
+          rate?: unknown;
         }>;
       } = {};
       try {
@@ -98,8 +107,18 @@ export async function POST(
           rejected.push({ row, reason: "Row is not an item" });
           return;
         }
-        if (!i.description || !i.unit) {
-          rejected.push({ row, reason: "Description and unit are required" });
+        const description = requiredText(i.description);
+        const unit = requiredText(i.unit);
+        const category =
+          i.category === undefined || i.category === null
+            ? "Uncategorised"
+            : requiredText(i.category);
+        if (description === null || unit === null || category === null) {
+          rejected.push({
+            row,
+            reason:
+              "Description and unit must be text; category must be text if given",
+          });
           return;
         }
         const rate = parseCostItemRate(i.rate);
@@ -107,12 +126,7 @@ export async function POST(
           rejected.push({ row, reason: COST_ITEM_RATE_RULE });
           return;
         }
-        valid.push({
-          category: i.category ?? "Uncategorised",
-          description: i.description,
-          unit: i.unit,
-          rate,
-        });
+        valid.push({ category, description, unit, rate });
       });
       const skipped = rejected.length;
 

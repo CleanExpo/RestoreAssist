@@ -36,8 +36,11 @@ export function costLibraryItemsToCsv(
 
 /**
  * Read a cost library CSV. The first row is the header (case-insensitive).
- * Each data row becomes a record keyed by header; `rate` is a number (0 when
- * unreadable). Returns null when there is no header plus at least one row.
+ * Each data row becomes a record keyed by header. `rate` becomes a number
+ * only when the whole cell is one; any other cell (blank, "abc", "12abc") is
+ * kept as written, so the import route's rate rule refuses that row and names
+ * it (RA-9101). Before, an unreadable price became 0 here and was saved.
+ * Returns null when there is no header plus at least one row.
  */
 export function parseCostLibraryCsv(
   text: string,
@@ -49,11 +52,13 @@ export function parseCostLibraryCsv(
     const item: Record<string, string | number> = {};
     headers.forEach((h, i) => {
       // Text cells are kept exactly as written; only header names are
-      // trimmed, and parseFloat ignores spaces around the rate.
+      // trimmed, and spaces around a numeric rate are ignored.
       item[h] = unguardCsvCell(cols[i] ?? "");
     });
     if (item.rate !== undefined) {
-      item.rate = parseFloat(String(item.rate)) || 0;
+      const cell = String(item.rate).trim();
+      const n = Number(cell);
+      if (cell !== "" && Number.isFinite(n)) item.rate = n;
     }
     return item;
   });

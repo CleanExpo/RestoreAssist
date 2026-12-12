@@ -7,7 +7,14 @@
  */
 import React from "react";
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-hot-toast", () => ({
@@ -157,5 +164,47 @@ describe("cost library bulk editor", () => {
     expect(await screen.findByText("Save Changes")).toBeInTheDocument();
     expect(screen.getByText("Apply to All")).toBeInTheDocument();
     expect(screen.queryByText(PRICE_EDIT_LOCK_MESSAGE)).not.toBeInTheDocument();
+  });
+});
+
+describe("cost library list screen after a failed refresh (stale-ui-capability)", () => {
+  it("drops the write controls when the refresh is refused", async () => {
+    const library = { ...LIBRARY, items: [{ ...ITEM, rate: 65 }] };
+    let listCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const u = String(input);
+        if (u.endsWith("/import")) {
+          return new Response(JSON.stringify({ imported: 1, skipped: 0 }), {
+            status: 200,
+          });
+        }
+        listCalls += 1;
+        return listCalls === 1
+          ? new Response(
+              JSON.stringify({ libraries: [library], canEditPrices: true }),
+              { status: 200 },
+            )
+          : new Response(JSON.stringify({ error: "Forbidden" }), {
+              status: 403,
+            });
+      }),
+    );
+    const { container } = render(<ListPage />);
+    fireEvent.click(await screen.findByText("Import from CSV"));
+    const input = container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    const file = {
+      name: "items.csv",
+      text: async () => "category,description,unit,rate\nLabour,Hour,hr,65",
+    };
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(
+      await screen.findByText("Failed to load cost libraries"),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(listCalls).toBe(2));
+    expect(screen.queryByText("New Library")).not.toBeInTheDocument();
   });
 });
