@@ -17,7 +17,11 @@ export default {
       ["components/**/__tests__/**/*.test.tsx", "jsdom"],
     ],
     // Refuses a non-local Postgres and checks every connection (slice 2a).
-    setupFiles: [resolve(repoRoot, "config/vitest.db-guard.ts")],
+    // Gives every Testing Library wait a 10 s limit, not 1 s (RA-9098).
+    setupFiles: [
+      resolve(repoRoot, "config/vitest.db-guard.ts"),
+      resolve(repoRoot, "config/vitest.testing-library.ts"),
+    ],
     // Serialize test files — prevents concurrent DB mutations (e.g. backfill
     // deleteMany) from racing against tests that hold long-lived DB fixtures.
     // Default 5s is a flakiness cliff for PDF/SWMS suites (RA-7444).
