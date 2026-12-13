@@ -53,7 +53,7 @@ import {
 } from "@/components/estimation/LineItemLibraryPicker";
 import { ImportRoomsFromFloorPlanButton } from "@/components/estimation/ImportRoomsFromFloorPlanButton";
 import { ForensicPriceListFill } from "@/components/estimation/ForensicPriceListFill";
-import { visibleRate } from "@/lib/pricing/cost-item-rate";
+import { readCostItemRate } from "@/lib/pricing/cost-item-rate";
 import { profileFromHazardType } from "@/lib/claims/claim-profiles";
 import {
   FORENSIC_ESTIMATE_PARAMS,
@@ -848,11 +848,12 @@ export default function EstimationEngine({
           <LineItemLibraryPicker
             onPick={(picked: LibraryPickItem) => {
               // RA-8602: a hidden rate is never copied into an estimate as $0.
-              const rate = visibleRate(picked.rate);
-              if (rate === null) {
+              const read = readCostItemRate(picked.rate);
+              if (read.hidden) {
                 toast.error("Only an owner or manager can add priced items from the library");
                 return;
               }
+              const rate = read.amount;
               const newItem = {
                 code: `LIB-${estimateData.lineItems.length + 1}`,
                 category: picked.category,

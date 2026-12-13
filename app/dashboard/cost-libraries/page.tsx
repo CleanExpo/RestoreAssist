@@ -4,7 +4,12 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Plus, Edit, Trash2, Download, Upload, X } from "lucide-react";
 import Link from "next/link";
 import toast from "react-hot-toast";
-import { formatCostItemRate, rateInputValue } from "@/lib/pricing/cost-item-rate";
+import {
+  formatCostItemRate,
+  rateInputValue,
+  readCostItemRate,
+  type CostItemRate,
+} from "@/lib/pricing/cost-item-rate";
 import {
   costLibraryItemsToCsv,
   parseCostLibraryCsv,
@@ -20,7 +25,8 @@ interface CostItem {
   category: string;
   description: string;
   // RA-8602: null when the caller may not see prices.
-  rate: number | null;
+  // RA-9101: read only through lib/pricing/cost-item-rate.
+  rate: CostItemRate;
   unit: string;
   createdAt: string;
   updatedAt: string;
@@ -391,7 +397,13 @@ export default function CostLibrariesPage() {
       return;
     }
 
-    const csv = costLibraryItemsToCsv(lib.items);
+    // RA-9101: the rate goes out through the owner; a hidden one is blank.
+    const csv = costLibraryItemsToCsv(
+      lib.items.map((item) => {
+        const read = readCostItemRate(item.rate);
+        return { ...item, rate: read.hidden ? null : read.amount };
+      }),
+    );
 
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);

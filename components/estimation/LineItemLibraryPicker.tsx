@@ -10,7 +10,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { formatCostItemRate } from "@/lib/pricing/cost-item-rate";
+import {
+  formatCostItemRate,
+  type CostItemRate,
+} from "@/lib/pricing/cost-item-rate";
 
 export interface LibraryPickItem {
   id: string;
@@ -18,7 +21,8 @@ export interface LibraryPickItem {
   description: string;
   // RA-8602: null when the caller may not see prices (the search route
   // passes its reply through moneySafe).
-  rate: number | null;
+  // RA-9101: read only through lib/pricing/cost-item-rate.
+  rate: CostItemRate;
   unit: string;
 }
 

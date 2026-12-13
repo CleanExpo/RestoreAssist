@@ -6,38 +6,66 @@
  * hidden rate is shown as "Price hidden". It is never formatted as a number,
  * never treated as zero and never copied into an estimate.
  *
- * Every screen that reads /api/cost-libraries or /api/cost-items calls this
- * file instead of formatting `rate` itself; `cost-item-rate.guard.test.ts`
- * fails on a screen that does not.
+ * RA-9101 item 4: screens declare a server rate as `CostItemRate`, a type the
+ * compiler will not let them use as a number (no arithmetic, no number
+ * methods, no `?? 0` into a number, no number field). The only ways to use
+ * one are the functions below. None of them hands back a plain number that
+ * could be null: `readCostItemRate` says "hidden" or gives the amount, and
+ * the caller must check which before it can reach the amount. `isRateHidden`
+ * is a plain boolean on purpose: it no longer narrows a rate to a number.
+ * `cost-item-rate.type.test.ts` proves the compiler refuses those uses;
+ * `cost-item-rate.guard.test.ts` refuses a raw rate read in a screen.
  */
+
+declare const SERVER_RATE: unique symbol;
+
+/**
+ * A rate as a cost-library route sent it: a number, or null when withheld
+ * from this caller. Opaque on purpose: read it with the functions below.
+ */
+export type CostItemRate = { readonly [SERVER_RATE]: "CostItemRate" };
+
+/** A rate read through the owner: withheld, or shown with its amount. */
+export type ReadRate =
+  | { readonly hidden: true }
+  | { readonly hidden: false; readonly amount: number };
 
 export const PRICE_HIDDEN_LABEL = "Price hidden";
 
-/** True when the API withheld the rate from this caller. */
-export function isRateHidden(
-  rate: number | null | undefined,
-): rate is null | undefined {
-  return typeof rate !== "number" || !Number.isFinite(rate);
+/** The value the route actually sent. Used only inside this file. */
+function raw(rate: CostItemRate | null | undefined): number | null {
+  const value = rate as unknown;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** The rate as a number, or null when withheld. Check null before using it. */
-export function visibleRate(rate: number | null | undefined): number | null {
-  return isRateHidden(rate) ? null : rate;
+/** True when the API withheld the rate from this caller. */
+export function isRateHidden(rate: CostItemRate | null | undefined): boolean {
+  return raw(rate) === null;
+}
+
+/** The rate, read once: hidden, or shown with its amount. */
+export function readCostItemRate(
+  rate: CostItemRate | null | undefined,
+): ReadRate {
+  const value = raw(rate);
+  return value === null ? { hidden: true } : { hidden: false, amount: value };
 }
 
 /** A form or grid input's starting text: the rate, or empty when withheld. */
-export function rateInputValue(rate: number | null | undefined): string {
-  return isRateHidden(rate) ? "" : String(rate);
+export function rateInputValue(rate: CostItemRate | null | undefined): string {
+  const value = raw(rate);
+  return value === null ? "" : String(value);
 }
 
 /** "65.00" for a CSV cell, or empty when the rate was withheld. */
-export function rateAmount(rate: number | null | undefined): string {
-  return isRateHidden(rate) ? "" : rate.toFixed(2);
+export function rateAmount(rate: CostItemRate | null | undefined): string {
+  const value = raw(rate);
+  return value === null ? "" : value.toFixed(2);
 }
 
 /** "$65.00", "$65.00/hr", or "Price hidden" when the rate was withheld. */
 export function formatCostItemRate(
-  rate: number | null | undefined,
+  rate: CostItemRate | null | undefined,
   unit?: string,
 ): string {
   if (isRateHidden(rate)) return PRICE_HIDDEN_LABEL;

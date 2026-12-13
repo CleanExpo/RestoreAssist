@@ -4,7 +4,11 @@ import { useState, useEffect, use } from "react";
 import { ArrowLeft, Search, Trash2, Download } from "lucide-react";
 import Link from "next/link";
 import toast from "react-hot-toast";
-import { formatCostItemRate, rateAmount } from "@/lib/pricing/cost-item-rate";
+import {
+  formatCostItemRate,
+  rateAmount,
+  type CostItemRate,
+} from "@/lib/pricing/cost-item-rate";
 import { toCsv } from "@/lib/csv/csv-cell";
 import {
   PriceEditLockNotice,
@@ -16,7 +20,8 @@ interface CostItem {
   category: string;
   description: string;
   // RA-8602: null when the caller may not see prices.
-  rate: number | null;
+  // RA-9101: read only through lib/pricing/cost-item-rate.
+  rate: CostItemRate;
   unit: string;
   createdAt: string;
 }

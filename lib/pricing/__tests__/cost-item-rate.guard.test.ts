@@ -29,7 +29,8 @@ import {
   isRateHidden,
   rateAmount,
   rateInputValue,
-  visibleRate,
+  readCostItemRate,
+  type CostItemRate,
 } from "@/lib/pricing/cost-item-rate";
 
 const ROOT = path.resolve(__dirname, "../../..");
@@ -43,7 +44,7 @@ const OWNER_FUNCTIONS = new Set([
   "rateInputValue",
   "rateAmount",
   "isRateHidden",
-  "visibleRate",
+  "readCostItemRate",
 ]);
 /**
  * Local form state that holds what the user typed (a string), not a server
@@ -152,6 +153,56 @@ export function rateReadsOutsideOwner(
 }
 
 /**
+ * RA-9101 item 4: every `rate` field declared in a file that reads a cost
+ * route must be typed `CostItemRate` (a server rate the compiler will not let
+ * the screen use as a number), optionally `| null` / `| undefined`, or
+ * `string` (text the user typed). Allow-list: any other type, or none, is a
+ * finding.
+ *
+ * Named limit (RA-9101 discovery sweep, the same kind RA-8602 hit three
+ * times): this reads interface and type-literal fields only. A class field,
+ * a computed key, a mapped or utility type (Record<"rate", number>) and a
+ * route URL held in a variable are not seen, and a server rate wrongly typed
+ * `string` passes. Those are not patched one spelling at a time; the
+ * compiler test (cost-item-rate.type.test.ts) and the server (moneySafe) are
+ * the controls.
+ */
+export function rateFieldsNotOpaque(
+  source: string,
+  fileName = "scan.tsx",
+): string[] {
+  const sf = ts.createSourceFile(
+    fileName,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const allowed = new Set([
+    "CostItemRate",
+    "CostItemRate | null",
+    "CostItemRate | undefined",
+    "CostItemRate | null | undefined",
+    "string",
+  ]);
+  const hits: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isPropertySignature(node) &&
+      (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) &&
+      node.name.text === "rate" &&
+      !(node.type && allowed.has(node.type.getText(sf).trim()))
+    ) {
+      const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+      hits.push(`${line + 1}: ${node.getText(sf).trim()}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return hits;
+}
+
+/**
  * True when `source` READS a cost route: a fetch of one with no write method.
  * A file that only sends to the routes (the estimator's "save to library")
  * holds no server rate from them; its `.rate` reads are its own data.
@@ -195,6 +246,36 @@ describe("cost-library rate reads go through the owner (RA-8602)", () => {
         "components/EstimationEngine.tsx",
       ]),
     );
+  });
+
+  it("every screen that reads a cost route declares a rate as CostItemRate (RA-9101)", () => {
+    const offenders = consumers()
+      .filter((c) => c.routeUser)
+      .flatMap(({ rel, source }) =>
+        rateFieldsNotOpaque(source, rel).map((h) => `${rel}:${h}`),
+      );
+    expect(offenders).toEqual([]);
+  });
+
+  it.each([
+    ["interface CostItem { rate: number | null; }", 1],
+    ["interface CostItem { rate: number; }", 1],
+    ["type Row = { rate?: number };", 1],
+    ["interface CostItem { 'rate': number | null; }", 1],
+    ["interface CostItem { rate: any; }", 1],
+    ["interface CostItem { rate; }", 1],
+    ["interface CostItem { rate: CostItemRate; }", 0],
+    ["interface CostItem { rate: CostItemRate | null; }", 0],
+    ["interface CostItem { rate?: CostItemRate | null | undefined; }", 0],
+    ["interface RowText { rate: string; }", 0],
+  ] as const)("rate field %s gives %i finding(s)", (source, n) => {
+    expect(rateFieldsNotOpaque(source)).toHaveLength(n);
+  });
+
+  it("parses a .ts file as TypeScript, so an angle-bracket cast does not hide a field", () => {
+    const source =
+      "const v = <number>x;\ninterface CostItem { rate: number | null; }";
+    expect(rateFieldsNotOpaque(source, "lib/x.ts")).toHaveLength(1);
   });
 
   it("no screen reads a server rate except straight into an owner function", () => {
@@ -260,7 +341,7 @@ describe("cost-library rate reads go through the owner (RA-8602)", () => {
     ['setItemFormData({ category: "", rate: "", unit: "" });', true],
     ["current: { ...row.current, rate: newRate },", true],
     [
-      "(picked: LibraryPickItem) => { const rate = visibleRate(picked.rate); }",
+      "(picked: LibraryPickItem) => { const read = readCostItemRate(picked.rate); }",
       false,
     ],
     ["const x = line.rate * 2;", false],
@@ -269,23 +350,28 @@ describe("cost-library rate reads go through the owner (RA-8602)", () => {
   });
 });
 
+/** What a route sends, as a screen receives it: a number or null. */
+const sent = (value: number | null): CostItemRate =>
+  value as unknown as CostItemRate;
+
 describe("cost-item-rate owner", () => {
   it("withholds a hidden rate everywhere, never as zero", () => {
-    expect(formatCostItemRate(null)).toBe(PRICE_HIDDEN_LABEL);
+    expect(formatCostItemRate(sent(null))).toBe(PRICE_HIDDEN_LABEL);
     expect(formatCostItemRate(undefined, "hr")).toBe(PRICE_HIDDEN_LABEL);
-    expect(formatCostItemRate(Number.NaN)).toBe(PRICE_HIDDEN_LABEL);
-    expect(isRateHidden(null)).toBe(true);
-    expect(visibleRate(null)).toBeNull();
-    expect(rateAmount(null)).toBe("");
-    expect(rateInputValue(null)).toBe("");
+    expect(formatCostItemRate(sent(Number.NaN))).toBe(PRICE_HIDDEN_LABEL);
+    expect(isRateHidden(sent(null))).toBe(true);
+    expect(readCostItemRate(sent(null))).toEqual({ hidden: true });
+    expect(rateAmount(sent(null))).toBe("");
+    expect(rateInputValue(sent(null))).toBe("");
   });
 
   it("passes a visible rate through, zero included", () => {
-    expect(formatCostItemRate(65)).toBe("$65.00");
-    expect(formatCostItemRate(65, "hr")).toBe("$65.00/hr");
-    expect(formatCostItemRate(0)).toBe("$0.00");
-    expect(visibleRate(0)).toBe(0);
-    expect(rateAmount(65.5)).toBe("65.50");
-    expect(rateInputValue(65)).toBe("65");
+    expect(formatCostItemRate(sent(65))).toBe("$65.00");
+    expect(formatCostItemRate(sent(65), "hr")).toBe("$65.00/hr");
+    expect(formatCostItemRate(sent(0))).toBe("$0.00");
+    expect(readCostItemRate(sent(0))).toEqual({ hidden: false, amount: 0 });
+    expect(isRateHidden(sent(0))).toBe(false);
+    expect(rateAmount(sent(65.5))).toBe("65.50");
+    expect(rateInputValue(sent(65))).toBe("65");
   });
 });
