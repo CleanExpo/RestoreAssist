@@ -31,6 +31,8 @@ import {
   type CostItemRate,
 } from "@/lib/pricing/cost-item-rate";
 declare const item: { rate: CostItemRate; unit: string };
+declare const plain: number;
+declare const maybe: number | null;
 `;
 
 const options: ts.CompilerOptions = {
@@ -57,10 +59,21 @@ function errorsFor(body: string, withHeader = true): string[] {
   const base2 = host.fileExists.bind(host);
   host.fileExists = (name) => path.resolve(name) === SNIPPET || base2(name);
   const program = ts.createProgram([SNIPPET], options, host);
+  const sf = program.getSourceFile(SNIPPET);
+  // A syntax error is never an acceptable "refusal": the snippet must parse.
+  const syntax = sf ? program.getSyntacticDiagnostics(sf) : [];
+  if (syntax.length > 0) return ["SYNTAX: snippet does not parse"];
   return ts
     .getPreEmitDiagnostics(program)
     .filter((d) => d.file && path.resolve(d.file.fileName) === SNIPPET)
     .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+}
+
+/** Type errors only: fails the test on a snippet that does not parse. */
+function typeErrorsFor(body: string): string[] {
+  const errors = errorsFor(body);
+  expect(errors.filter((e) => e.startsWith("SYNTAX:"))).toEqual([]);
+  return errors;
 }
 
 describe("a cost-library rate cannot be used as a number (RA-9101 item 4)", () => {
@@ -78,26 +91,41 @@ const e: number | undefined = r.hidden ? undefined : r.amount;
   });
 
   it.each([
-    ["arithmetic", "const n = item.rate * 1.1;"],
-    ["a number method", "const s = item.rate.toFixed(2);"],
-    ["assignment to a number", "const n: number = item.rate;"],
-    ["?? 0 into a number", "const n: number = item.rate ?? 0;"],
-    ["a Math call", "const n = Math.round(item.rate);"],
-    ["a comparison with a number", "const b = item.rate > 0;"],
-    ["a line-item rate field", "const line: { rate: number } = { rate: item.rate };"],
+    ["arithmetic", "const n = item.rate * 1.1;", "const n = plain * 1.1;"],
+    ["a number method", "const s = item.rate.toFixed(2);", "const s = plain.toFixed(2);"],
+    ["assignment to a number", "const n: number = item.rate;", "const n: number = plain;"],
+    ["?? 0 into a number", "const n: number = item.rate ?? 0;", "const n: number = maybe ?? 0;"],
+    ["a Math call", "const n = Math.round(item.rate);", "const n = Math.round(plain);"],
+    ["a comparison with a number", "const b = item.rate > 0;", "const b = plain > 0;"],
+    [
+      "a line-item rate field",
+      "const line: { rate: number } = { rate: item.rate };",
+      "const line: { rate: number } = { rate: plain };",
+    ],
     [
       "the owner's read result used as a number",
       "const n: number = readCostItemRate(item.rate);",
+      "const n: number = plain;",
     ],
     [
       "the amount read without checking hidden",
       "const n: number = readCostItemRate(item.rate).amount;",
+      "const r = readCostItemRate(item.rate);\nconst n: number = r.hidden ? 0 : r.amount;",
     ],
-  ])("refuses %s", (_name, body) => {
-    // The header alone must compile, so an error below comes from the
-    // snippet itself, never from a missing import.
+  ])("refuses %s", (_name, body, twin) => {
+    // The header alone compiles, so an error comes from the snippet, never
+    // from a missing import; the snippet must parse.
     expect(errorsFor("")).toEqual([]);
-    expect(errorsFor(body).length).toBeGreaterThan(0);
+    expect(typeErrorsFor(body).length).toBeGreaterThan(0);
+    // Control: the same statement on a plain number (or after checking
+    // hidden) compiles, so the refusal is caused by the rate type itself.
+    expect(typeErrorsFor(twin)).toEqual([]);
+  });
+
+  it("a snippet that does not parse is never counted as a refusal", () => {
+    expect(errorsFor("const n = item.rate * 1.1; const oops = ;")).toEqual([
+      "SYNTAX: snippet does not parse",
+    ]);
   });
 
   it("the owner no longer exports a helper that returns a plain number or null", () => {

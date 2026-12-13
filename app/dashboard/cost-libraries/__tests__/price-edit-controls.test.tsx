@@ -208,3 +208,31 @@ describe("cost library list screen after a failed refresh (stale-ui-capability)"
     expect(screen.queryByText("New Library")).not.toBeInTheDocument();
   });
 });
+
+describe("cost library CSV export (RA-9101 item 4)", () => {
+  async function exportedCsv(flag: boolean): Promise<string> {
+    stubFetch(flag);
+    let captured: Blob | null = null;
+    const create = vi.fn((b: Blob) => {
+      captured = b;
+      return "blob:csv";
+    });
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: create, revokeObjectURL: vi.fn() }));
+    render(<ListPage />);
+    fireEvent.click(await screen.findByText("Export to CSV"));
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    return await (captured as unknown as Blob).text();
+  }
+
+  it("writes a hidden rate as a blank cell, never 0", async () => {
+    const csv = await exportedCsv(false);
+    const row = csv.trim().split(/\r?\n/)[1];
+    expect(row).toBe('"Labour","Technician hour","hr",""');
+  });
+
+  it("writes a visible rate as its number (positive control)", async () => {
+    const csv = await exportedCsv(true);
+    const row = csv.trim().split(/\r?\n/)[1];
+    expect(row).toBe('"Labour","Technician hour","hr","65"');
+  });
+});

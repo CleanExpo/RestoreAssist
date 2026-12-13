@@ -11,7 +11,8 @@
  * methods, no `?? 0` into a number, no number field). The only ways to use
  * one are the functions below. None of them hands back a plain number that
  * could be null: `readCostItemRate` says "hidden" or gives the amount, and
- * the caller must check which before it can reach the amount.
+ * the caller must check which before it can reach the amount. `isRateHidden`
+ * is a plain boolean on purpose: it no longer narrows a rate to a number.
  * `cost-item-rate.type.test.ts` proves the compiler refuses those uses;
  * `cost-item-rate.guard.test.ts` refuses a raw rate read in a screen.
  */

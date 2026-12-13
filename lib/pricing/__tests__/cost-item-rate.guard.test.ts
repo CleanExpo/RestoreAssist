@@ -155,18 +155,36 @@ export function rateReadsOutsideOwner(
 /**
  * RA-9101 item 4: every `rate` field declared in a file that reads a cost
  * route must be typed `CostItemRate` (a server rate the compiler will not let
- * the screen use as a number) or `string` (text the user typed). Allow-list:
- * any other type, or none, is a finding.
+ * the screen use as a number), optionally `| null` / `| undefined`, or
+ * `string` (text the user typed). Allow-list: any other type, or none, is a
+ * finding.
+ *
+ * Named limit (RA-9101 discovery sweep, the same kind RA-8602 hit three
+ * times): this reads interface and type-literal fields only. A class field,
+ * a computed key, a mapped or utility type (Record<"rate", number>) and a
+ * route URL held in a variable are not seen, and a server rate wrongly typed
+ * `string` passes. Those are not patched one spelling at a time; the
+ * compiler test (cost-item-rate.type.test.ts) and the server (moneySafe) are
+ * the controls.
  */
-export function rateFieldsNotOpaque(source: string): string[] {
+export function rateFieldsNotOpaque(
+  source: string,
+  fileName = "scan.tsx",
+): string[] {
   const sf = ts.createSourceFile(
-    "scan.tsx",
+    fileName,
     source,
     ts.ScriptTarget.Latest,
     true,
-    ts.ScriptKind.TSX,
+    fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
-  const allowed = new Set(["CostItemRate", "string"]);
+  const allowed = new Set([
+    "CostItemRate",
+    "CostItemRate | null",
+    "CostItemRate | undefined",
+    "CostItemRate | null | undefined",
+    "string",
+  ]);
   const hits: string[] = [];
   const visit = (node: ts.Node): void => {
     if (
@@ -234,7 +252,7 @@ describe("cost-library rate reads go through the owner (RA-8602)", () => {
     const offenders = consumers()
       .filter((c) => c.routeUser)
       .flatMap(({ rel, source }) =>
-        rateFieldsNotOpaque(source).map((h) => `${rel}:${h}`),
+        rateFieldsNotOpaque(source, rel).map((h) => `${rel}:${h}`),
       );
     expect(offenders).toEqual([]);
   });
@@ -247,9 +265,17 @@ describe("cost-library rate reads go through the owner (RA-8602)", () => {
     ["interface CostItem { rate: any; }", 1],
     ["interface CostItem { rate; }", 1],
     ["interface CostItem { rate: CostItemRate; }", 0],
+    ["interface CostItem { rate: CostItemRate | null; }", 0],
+    ["interface CostItem { rate?: CostItemRate | null | undefined; }", 0],
     ["interface RowText { rate: string; }", 0],
   ] as const)("rate field %s gives %i finding(s)", (source, n) => {
     expect(rateFieldsNotOpaque(source)).toHaveLength(n);
+  });
+
+  it("parses a .ts file as TypeScript, so an angle-bracket cast does not hide a field", () => {
+    const source =
+      "const v = <number>x;\ninterface CostItem { rate: number | null; }";
+    expect(rateFieldsNotOpaque(source, "lib/x.ts")).toHaveLength(1);
   });
 
   it("no screen reads a server rate except straight into an owner function", () => {
