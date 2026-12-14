@@ -320,7 +320,7 @@ test("CLI on Actions: production's error text cannot add workflow commands", asy
   assert.equal(code, 1, out);
   const commands = out.split("\n").filter((line) => line.startsWith("::"));
   assert.equal(commands.length, 1, out);
-  assert.ok(!commands[0].includes("Founder step"), out);
+  assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
   assert.ok(commands[0].includes("x%0A::error") && commands[0].endsWith("y%25"), out);
 });
 
