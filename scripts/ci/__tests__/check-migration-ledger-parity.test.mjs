@@ -117,6 +117,18 @@ test("untrusted health text is cut to 120 characters and stays on one line", () 
   assert.ok(errorLong.reason.endsWith("x".repeat(120) + "..."), errorLong.reason.slice(-200));
   const newline = compareLedger(200, { ...healthyPayload(NAMES), status: "a\nb" }, expected);
   assert.ok(!newline.reason.includes("\n"), newline.reason);
+  // Sweep on cf95a35b: no line break of any kind survives, so the plain log line stays one line.
+  const breaks = compareLedger(200, { status: "drift", error: "first\nsecond\r\nthird\rfourth" }, expected);
+  assert.ok(!/[\r\n]/.test(breaks.reason), JSON.stringify(breaks.reason));
+  assert.match(breaks.reason, /first second third fourth$/);
+  // Sweep on cf95a35b: the cut counts characters, never splitting one made of two UTF-16 units.
+  const smile = "\u{1F600}";
+  const fits = compareLedger(200, { ...healthyPayload(NAMES), status: "x".repeat(119) + smile }, expected);
+  assert.ok(fits.reason.includes(`"${"x".repeat(119)}${smile}"`), fits.reason.slice(0, 160));
+  const over = compareLedger(200, { ...healthyPayload(NAMES), status: "x".repeat(120) + smile }, expected);
+  assert.ok(over.reason.includes(`"${"x".repeat(120)}..."`), over.reason.slice(0, 160));
+  const atCut = compareLedger(200, { ...healthyPayload(NAMES), status: "x".repeat(119) + smile + "y" }, expected);
+  assert.ok(atCut.reason.includes(`"${"x".repeat(119)}${smile}..."`), atCut.reason.slice(0, 160));
   const undefinedStatus = compareLedger(200, { ...healthyPayload(NAMES), status: undefined }, expected);
   assert.equal(undefinedStatus.code, EXIT.DRIFT);
   assert.match(undefinedStatus.reason, /health reports null \(HTTP 200\)/);
