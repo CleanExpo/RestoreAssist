@@ -1,0 +1,12 @@
+# Tables a restore must bring back, one per line. Read by restore-rehearsal.sh
+# and restore-check.sh. _prisma_migrations is first: a restore that loses the
+# ledger makes the next deploy try to re-apply every migration.
+_prisma_migrations
+User
+Organization
+Client
+Inspection
+Report
+Invoice
+AuditLog
+CronJobRun

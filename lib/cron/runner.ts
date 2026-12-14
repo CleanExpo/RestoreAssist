@@ -1,3 +1,4 @@
+import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
 import { PG_POOL_CONNECTION_TIMEOUT_MS } from "@/lib/prisma-pool-config";
 import { dailyCadenceOf, dailySlotStart } from "./production-schedule";
@@ -137,7 +138,7 @@ export async function runCronJob(
     // function (RA-6968: the previous `metadata: { error: String(err) }`
     // return value echoed the raw error straight into the JSON response
     // every one of the 12 cron routes serializes verbatim).
-    console.error(`[cron:${jobName}] job failed:`, err);
+    reportError(err, { stage: "cron-job", job: jobName, durationMs });
     await prisma.cronJobRun.update({
       where: { id: run.id },
       data: {

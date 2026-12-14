@@ -19,6 +19,17 @@ export interface ErrorContext {
   [key: string]: unknown;
 }
 
+// Routes whose URL secret IS the credential (CLAUDE.md, token-gated routes).
+// A logged path must never carry it. Query strings are dropped for the same
+// reason: they can hold tokens and personal details.
+const TOKEN_ROUTE =
+  /^(\/(?:portal|sign|capture|invite|invoices\/public))\/[^/]+/;
+
+export function redactRoutePath(path: string): string {
+  const bare = path.split("?")[0].split("#")[0];
+  return bare.replace(TOKEN_ROUTE, "$1/[token]");
+}
+
 export function reportError(error: unknown, context: ErrorContext = {}): void {
   const payload = {
     message: error instanceof Error ? error.message : String(error),
@@ -62,4 +73,27 @@ export async function reportClientError(
     // is NOT caught here; caller handles it. We only swallow the REPORT
     // error.
   }
+}
+
+interface ProcessLike {
+  on(event: string, listener: (...args: unknown[]) => void): unknown;
+  listenerCount(event: string): number;
+}
+
+/**
+ * Process-level boundary: a rejected promise nobody awaited, or an exception
+ * that is about to end the process, becomes one structured [error] line
+ * instead of reaching only the raw console. It observes only: it does not
+ * change whether the process exits. Installs once per process.
+ */
+export function installProcessErrorHandlers(
+  proc: ProcessLike = process as unknown as ProcessLike,
+): void {
+  if (proc.listenerCount("unhandledRejection") > 0) return;
+  proc.on("unhandledRejection", (reason) => {
+    reportError(reason, { stage: "unhandledRejection" });
+  });
+  proc.on("uncaughtExceptionMonitor", (error, origin) => {
+    reportError(error, { stage: String(origin ?? "uncaughtException") });
+  });
 }
