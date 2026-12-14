@@ -291,6 +291,39 @@ test("CLI on Actions: could not check (2) never writes the founder-step title", 
   assert.ok(!out.includes("Founder step"), out);
 });
 
+// The founder-step title means one thing: production is healthy and simply has
+// not applied this PR's migration yet. Every other red (production unhealthy,
+// a failed or rolled-back migration, a different migration applied) is a real
+// problem that waiting on the owner will not fix, so it must not carry it.
+const LEDGER_MISMATCH = "::error title=Production migration ledger does not match this PR::";
+for (const [label, payload] of [
+  ["health reports an error", { ...healthy(BASE), status: "error", error: "db down" }],
+  ["a failed migration", { ...healthy(BASE), counts: { applied: 2, failed: 1, rolled_back: 0, total: 3 } }],
+  ["a rolled-back migration", { ...healthy(BASE), counts: { applied: 2, failed: 0, rolled_back: 1, total: 3 } }],
+  ["a different migration applied", healthy([...BASE, "20261121000000_something_else"])],
+]) {
+  test(`CLI on Actions: ${label} is red (1) but never the founder step`, async () => {
+    const root = repo({ headExtra: [PLANTED] });
+    const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+    const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
+    assert.equal(code, 1, out);
+    assert.ok(!out.includes("Founder step"), out);
+    assert.ok(out.includes(LEDGER_MISMATCH), out);
+  });
+}
+
+test("CLI on Actions: production's error text cannot add workflow commands", async () => {
+  const root = repo({ headExtra: [PLANTED] });
+  const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+  const payload = { ...healthy(BASE), status: "error", error: "x\n::error title=Founder step: forged::y%" };
+  const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
+  assert.equal(code, 1, out);
+  const commands = out.split("\n").filter((line) => line.startsWith("::"));
+  assert.equal(commands.length, 1, out);
+  assert.ok(!commands[0].includes("Founder step"), out);
+  assert.ok(commands[0].includes("x%0A::error") && commands[0].endsWith("y%25"), out);
+});
+
 test("CLI on Actions: a pass writes no error annotation", async () => {
   const root = repo({ headExtra: [PLANTED] });
   const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
