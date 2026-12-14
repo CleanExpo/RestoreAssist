@@ -42,10 +42,11 @@ restore does not bring files back. See founder check 4.
 
 Row counts on these tables are compared after every restore
 (`scripts/ops/lib/restore-tables.txt`): the migration ledger (`_prisma_migrations`),
-`User`, `Organization`, `Client`, `Inspection`, `Report`, `Invoice`, `AuditLog`
-and `CronJobRun`. Rules 22 and 26 in `.claude/RULES.md` make audit and attestation
-rows append-only, so a restored copy that has fewer of them than the source has
-lost evidence.
+`User`, `Organization`, `Client`, `Inspection`, `Report`, `Invoice`, `AuditLog`,
+`CronJobRun`, `ProgressTransition` and `ProgressAttestation`. Rules 22 and 26 in
+`.claude/RULES.md` make the last two append-only, so a restored copy with fewer of
+their rows than the source has lost evidence. (The local rehearsal's seed leaves
+those two empty, so it proves the tables restore, not their rows.)
 
 ## 3. Who may do what
 
@@ -64,10 +65,12 @@ prepare, rehearse locally and verify. Phill performs the cutover.
 3. **Restore into a NEW cluster, never over the damaged one.** Use the console's
    restore-to-new-cluster action. Keep the damaged cluster until the check in
    step 5 passes. A new cluster is new spend: Phill approves it (rule 31).
-4. **Dump a copy and check it.** From Phill's own machine, with the connection
-   string held in his password manager and never typed into chat:
-   `pg_dump -Fc -f restored-copy.dump "<connection string of the NEW cluster>"`.
-   Then `bash scripts/ops/restore-check.sh restored-copy.dump` proves the dump
+4. **Dump a copy and check it.** From Phill's own machine. Keep the password out of
+   the command line (it shows in shell history and in the process list): export
+   `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` and `PGSSLMODE=require`, set
+   `PGPASSWORD` with `read -rs PGPASSWORD; export PGPASSWORD` (typed at a hidden
+   prompt, copied from the password manager, never into chat), then run
+   `pg_dump -Fc -f restored-copy.dump`, and `unset PGPASSWORD` afterwards. Then `bash scripts/ops/restore-check.sh restored-copy.dump` proves the dump
    restores cleanly into an empty database. Add `--expect counts.tsv` with the
    `table<TAB>count` lines read from the new cluster to compare counts.
    Treat the dump as customer data: keep it on an encrypted disk and delete it
@@ -78,7 +81,7 @@ prepare, rehearse locally and verify. Phill performs the cutover.
 6. **Cut over (owner).** Set `DATABASE_URL` and `DIRECT_URL` in the DigitalOcean app to
    the new cluster and redeploy. Then update, in the same change, the GitHub
    `production` environment secrets `EXPECTED_DIRECT_DATABASE_HOST`, `_NAME`,
-   `_SCHEMA` and the repository secret `EXPECTED_DATABASE_FINGERPRINT`. If these
+   `_SCHEMA`, `PRODUCTION_DIRECT_URL` and the repository secret `EXPECTED_DATABASE_FINGERPRINT`. If these
    are left on the old values, the release gate and `smoke-prod.yml` will go red
    against a healthy app, and the next release will refuse to run.
 7. **Prove it.** `https://restoreassist.app/api/health` returns 200 with
@@ -86,8 +89,8 @@ prepare, rehearse locally and verify. Phill performs the cutover.
    open one recent job and confirm its photos and report load.
 8. **Write down** the restore point, the times, the row counts and what was lost
    between the restore point and the damage. Anything lost may need telling to
-   customers: see `docs/compliance/DATA-BREACH-RESPONSE.md` if personal data was
-   exposed rather than only lost.
+   customers. Also open `docs/compliance/DATA-BREACH-RESPONSE.md`: personal data
+   that was lost or exposed, not only stolen, can be a notifiable breach.
 
 ## 5. Rehearsal status
 
@@ -106,7 +109,8 @@ one command from the repository root, after `npm ci`:
 bash scripts/ops/restore-rehearsal.sh
 ```
 
-It builds a throwaway Postgres 16 container, applies every migration, loads the
+It builds a throwaway Postgres 16 container, applies every migration except the four
+index-only ones that CI also skips (Supabase `CONCURRENTLY` syntax), loads the
 synthetic rows in `scripts/ops/restore-rehearsal-seed.sql`, takes a `pg_dump`,
 restores it into a second empty container, compares counts, then proves the check
 can fail (a wrong count and a cut-short dump must each be refused). Output is saved

@@ -1,7 +1,9 @@
 -- Synthetic rows for the restore rehearsal. Invented names and addresses only:
 -- nothing here is, or was copied from, a real customer. Every key table in
--- scripts/ops/lib/restore-tables.sh gets at least one row, so an empty table
--- after a restore means something was lost, not that nothing was there.
+-- scripts/ops/lib/restore-tables.txt gets at least one row, except
+-- ProgressTransition and ProgressAttestation (their required columns pull in
+-- several parent tables; they are counted at zero on both sides, which proves
+-- the tables restore but not that rows in them do).
 -- Ids are fixed text because Prisma generates them in the client, not the database.
 
 INSERT INTO "User" (id, email, name, "updatedAt") VALUES

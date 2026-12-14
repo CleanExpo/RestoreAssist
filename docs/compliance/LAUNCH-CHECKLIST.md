@@ -62,10 +62,12 @@ against production.
 
 - [x] **App emails an alert when its health check keeps failing** — evidence:
       `lib/ops/health-watch.ts`, proved on a simulated clock in
-      `lib/ops/__tests__/health-watch.test.ts` (alert within 10.5 minutes, none on
-      a single blip). Needs `CRON_ALERT_EMAIL` set in production (next box).
+      `lib/ops/__tests__/health-watch.test.ts` (on a simulated clock with the
+      email sender faked: alert sent within 10.5 minutes, none on a single blip).
+      Not seen working in production. Needs `CRON_ALERT_EMAIL` set (next boxes).
 - [x] **Server errors captured at shared boundaries** — evidence:
-      `instrumentation.ts`, `lib/cron/runner.ts`, `lib/__tests__/observability-boundary.test.ts`.
+      `instrumentation.ts`, `lib/cron/runner.ts`, `lib/__tests__/observability-boundary.test.ts`
+      (unit tests with the logger spied; not yet seen in a production log).
 - [x] **Data breach response plan written** — `docs/compliance/DATA-BREACH-RESPONSE.md`
       (draft; see the next two boxes, which are not done).
 - [ ] **Breach plan: roles and contacts filled in, legal adviser has confirmed which

@@ -58,6 +58,6 @@ export const onRequestError: Instrumentation.onRequestError = async (
     method: request.method,
     stage: "onRequestError",
     routeType: context.routeType,
-    digest: (error as { digest?: string }).digest,
+    digest: (error as { digest?: string } | null | undefined)?.digest,
   });
 };

@@ -137,12 +137,13 @@ export function createHealthWatcher(deps: WatcherDeps) {
       const result = await deps.probe();
 
       if (result.ok) {
-        const wasAlerted = alertedAt !== null;
         consecutiveFailures = 0;
+        if (!alertedAt) return "healthy";
+        const sent = await emit("recovered", result.detail, now);
+        // A recovery email that did not go is tried again at the next check.
+        if (sent === "failed") return "send-failed";
         alertedAt = null;
         lastEmailAt = null;
-        if (!wasAlerted) return "healthy";
-        await emit("recovered", result.detail, now);
         return "recovered";
       }
 
@@ -155,6 +156,7 @@ export function createHealthWatcher(deps: WatcherDeps) {
         }
         const sent = await emit("down", result.detail, now);
         if (sent === "sent") lastEmailAt = now;
+        if (sent === "no-recipient") return "no-recipient";
         return sent === "sent" ? "reminded" : "send-failed";
       }
 

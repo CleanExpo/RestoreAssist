@@ -19,24 +19,48 @@ export interface ErrorContext {
   [key: string]: unknown;
 }
 
-// Routes whose URL secret IS the credential (CLAUDE.md, token-gated routes).
-// A logged path must never carry it. Query strings are dropped for the same
-// reason: they can hold tokens and personal details.
+// Routes whose URL secret IS the credential (CLAUDE.md, token-gated routes;
+// the list is every `[token]` folder under app/, page and API). Two rules, one
+// owner (scrubTokens), applied to every logged string:
+//  1. the segment after a token route's prefix is replaced;
+//  2. so is any segment of 32 or more opaque characters, which catches a new
+//     token route nobody added to the list. A record id (cuid, 25) stays readable.
 const TOKEN_ROUTE =
-  /^(\/(?:portal|sign|capture|invite|invoices\/public))\/[^/]+/;
+  /(\/(?:api\/)?(?:portal\/insurer|portal|sign|capture|invites?|invoices\/public|authority-forms\/sign))\/[^/\s"'?#\\]+/g;
+const LONG_SEGMENT = /\/[A-Za-z0-9_-]{32,}(?=[/\s"'?#\\]|$)/g;
+const SECRET_QUERY = /([?&](?:token|key|secret|code|sig|signature)=)[^&\s"'#\\]+/gi;
 
-export function redactRoutePath(path: string): string {
-  const bare = path.split("?")[0].split("#")[0];
-  return bare.replace(TOKEN_ROUTE, "$1/[token]");
+/** Remove URL secrets from any text that is about to be logged. */
+export function scrubTokens(text: string): string {
+  return text
+    .replace(TOKEN_ROUTE, "$1/[token]")
+    .replace(LONG_SEGMENT, "/[token]")
+    .replace(SECRET_QUERY, "$1[redacted]");
 }
 
+/** A path for logging: no query string, no fragment, no URL secret. */
+export function redactRoutePath(path: string): string {
+  return scrubTokens(path.split("?")[0].split("#")[0]);
+}
+
+const scrubValue = (value: unknown): unknown =>
+  typeof value === "string" ? scrubTokens(value) : value;
+
 export function reportError(error: unknown, context: ErrorContext = {}): void {
+  const scrubbedContext = Object.fromEntries(
+    Object.entries(context).map(([k, v]) => [k, scrubValue(v)]),
+  );
   const payload = {
-    message: error instanceof Error ? error.message : String(error),
+    message: scrubTokens(
+      error instanceof Error ? error.message : String(error),
+    ),
     name: error instanceof Error ? error.name : "UnknownError",
-    stack: error instanceof Error ? error.stack : undefined,
+    stack:
+      error instanceof Error && error.stack
+        ? scrubTokens(error.stack)
+        : undefined,
     timestamp: new Date().toISOString(),
-    ...context,
+    ...scrubbedContext,
   };
   // Prefix lets Vercel Observability filter on `[error]` and alert
   // policies group by payload.route / payload.stage.
@@ -60,7 +84,11 @@ export async function reportClientError(
         message: error instanceof Error ? error.message : String(error),
         name: error instanceof Error ? error.name : "UnknownError",
         stack: error instanceof Error ? error.stack : undefined,
-        url: typeof window !== "undefined" ? window.location.href : undefined,
+        // Path only, token-redacted: the server logs this field as sent.
+        url:
+          typeof window !== "undefined"
+            ? `${window.location.origin}${redactRoutePath(window.location.pathname)}`
+            : undefined,
         userAgent:
           typeof navigator !== "undefined" ? navigator.userAgent : undefined,
         ...context,
@@ -77,8 +105,9 @@ export async function reportClientError(
 
 interface ProcessLike {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
-  listenerCount(event: string): number;
 }
+
+const installedOn = new WeakSet<object>();
 
 /**
  * Process-level boundary: a rejected promise nobody awaited, or an exception
@@ -89,7 +118,10 @@ interface ProcessLike {
 export function installProcessErrorHandlers(
   proc: ProcessLike = process as unknown as ProcessLike,
 ): void {
-  if (proc.listenerCount("unhandledRejection") > 0) return;
+  // Ours, not "any": Next installs its own unhandledRejection listener, and
+  // counting that one would leave this boundary silently off.
+  if (installedOn.has(proc)) return;
+  installedOn.add(proc);
   proc.on("unhandledRejection", (reason) => {
     reportError(reason, { stage: "unhandledRejection" });
   });

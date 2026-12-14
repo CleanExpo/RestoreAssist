@@ -70,11 +70,14 @@ Work this out once, now, with the legal adviser, not during an incident.
   covered may have their own duty to notify when RestoreAssist, which holds the
   data for them, is breached. Check the customer terms for a duty on RestoreAssist
   to tell them promptly. **Open: owner and legal adviser to answer.**
-- **New Zealand.** The Privacy Act 2020 applies to agencies, including overseas
-  agencies carrying on business in New Zealand. A notifiable privacy breach is one
+- **New Zealand.** The Privacy Act 2020 applies to agencies; whether it reaches an
+  overseas agency carrying on business in New Zealand is UNVERIFIED (not on the OPC
+  page read). A notifiable privacy breach is one
   that has caused, or is likely to cause, serious harm (OPC page, section 8).
-- **Both.** Notify the regulator and affected people in each country that applies
-  to the people whose data was involved. Count people by where they live.
+- **Both.** Which regulator receives a notice, and whether it is decided by where the
+  person lives or where the company operates, is UNVERIFIED. Ask the legal adviser
+  before relying on a residence-based rule. Until then, keep a count of affected
+  people by country so either answer can be acted on.
 
 ## 4. Australia: Notifiable Data Breaches scheme
 
@@ -126,7 +129,10 @@ breach", read 14/12/2026 (section 8). Points stated here are from that page.
 
 Tick as you go; the incident lead initials and times each line in the log.
 
-- [ ] Time first aware recorded. Clock started (AU: 30-day assessment; NZ: aim for 72 hours).
+- [ ] Time first aware recorded. Start whichever clocks section 3 says apply (AU: 30-day
+      assessment, UNVERIFIED; NZ: aim for 72 hours). Until section 3 is answered, treat
+      both as running. The AU assessment must also be a reasonable and expeditious
+      one, not left to the last day (UNVERIFIED).
 - [ ] What happened, in one paragraph, no personal information in it.
 - [ ] Contained? Date and time, and how.
 - [ ] What data: names, addresses, phones, emails, photos, claim details, payment

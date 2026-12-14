@@ -88,6 +88,19 @@ describe("createHealthWatcher", () => {
     expect(mocks.sendEmail.mock.calls[1][0].subject).toMatch(/recovered/i);
   });
 
+  it("retries a recovery email that failed to send", async () => {
+    mocks.sendEmail
+      .mockResolvedValueOnce("msg-1")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue("msg-3");
+    const w = watcher([down, down, up, up]);
+    await w.check(at(0));
+    await w.check(at(HEALTH_CHECK_EVERY_MS));
+    expect(await w.check(at(2 * HEALTH_CHECK_EVERY_MS))).toBe("send-failed");
+    expect(await w.check(at(3 * HEALTH_CHECK_EVERY_MS))).toBe("recovered");
+    expect(mocks.sendEmail).toHaveBeenCalledTimes(3);
+  });
+
   it("retries the alert at the next check when the send fails", async () => {
     mocks.sendEmail.mockResolvedValueOnce(null).mockResolvedValue("msg-2");
     const w = watcher([down, down, down]);

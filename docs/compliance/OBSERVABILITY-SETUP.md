@@ -26,14 +26,17 @@ JSON with `message`, `name`, `stack`, `timestamp` and context (`route`, `stage`,
 | Uncaught route-handler and render errors | `instrumentation.ts` `onRequestError` | Anything a route throws that its own `try` does not catch | `onRequestError`, with `route`, `method`, `routeType`, `digest` |
 | Rejected promise nobody awaited | `instrumentation.ts` `register()` via `installProcessErrorHandlers()` | Fire-and-forget work that fails (rule 13) | `unhandledRejection` |
 | Exception that ends the process | same | The last line before a crash | `uncaughtException` |
-| Failed scheduled job | `lib/cron/runner.ts` `runCronJob` | Every cron job failure, in addition to its `CronJobRun` row | `cron-job`, with `job`, `durationMs` |
+| Failed scheduled job | `lib/cron/runner.ts` `runCronJob` | A failure of the job's own work, in addition to its `CronJobRun` row (a failure of the run claim itself, before the job starts, is thrown as before and is not reported here) | `cron-job`, with `job`, `durationMs` |
 | Watch or scheduler could not start | `instrumentation.ts` | A broken monitor | `*-start` |
 | Browser errors | `app/error.tsx`, `/api/observability/client-error` | Client exceptions | (client) |
 
-Token URLs are redacted before they are logged: `/portal/<token>`, `/sign/<token>`,
-`/capture/<token>`, `/invite/<token>` and `/invoices/public/<token>` become
-`.../[token]`, and query strings are dropped (`redactRoutePath()`), because for
-those routes the URL is the credential. Request bodies and headers are never logged.
+URL secrets are scrubbed from every logged string (`scrubTokens()` in
+`lib/observability.ts`: message, stack and context values, and the route): the segment
+after each token route (every `[token]` folder under `app/`, page and API, including
+`/portal/insurer`) becomes `[token]`, so does any 32-or-more-character opaque path
+segment, and `?token=`-style query values are blanked. The browser error reporter
+sends the path only. This is pattern-based: a secret in a shape these rules do not
+recognise is not caught. Request bodies and headers are never logged.
 
 Tests: `lib/__tests__/observability-boundary.test.ts`, and the failed-job case in
 `lib/cron/__tests__/runner.test.ts`.
@@ -46,7 +49,7 @@ what catches the rest.
 
 | Layer | Watches | Tells a person how | Time to notice | File |
 | --- | --- | --- | --- | --- |
-| Health watch | `https://restoreassist.app/api/health` from inside the live app: database down, 5xx, redirects, time-outs | **Email** to `CRON_ALERT_EMAIL` on the 2nd failed check in a row, reminder every 6 hours, one "recovered" email | Within 10.5 minutes of the outage starting (two 5-minute checks plus two 15-second time-outs; proved on a simulated clock) | `lib/ops/health-watch.ts` |
+| Health watch | `https://restoreassist.app/api/health` from inside the live app: database down, 5xx, redirects, time-outs | **Email** to `CRON_ALERT_EMAIL` on the 2nd failed check in a row, reminder every 6 hours, one "recovered" email | The alert is sent within 10.5 minutes of the outage starting (two 5-minute checks plus two 15-second time-outs; proved on a simulated clock). Email delivery time and a restart of the app inside that window are not counted | `lib/ops/health-watch.ts` |
 | Scheduler dead-man | Production jobs stopped running | Email to `CRON_ALERT_EMAIL`, recorded in `CronJobRun` | Silence threshold in `lib/cron/cron-slots.ts`, checked every 15 minutes | `lib/cron/scheduler-deadman.ts` |
 | `Smoke - Production` workflow | The live site from outside GitHub's network, including user flows | One GitHub issue labelled `smoke-prod-red` per outage; GitHub's own failure notices | Scheduled every 15 minutes, but GitHub has started only a few of its scheduled runs on some days (D-033). Do not rely on it alone | `.github/workflows/smoke-prod.yml` |
 | Free external monitor | The whole site from outside | Email | 5 minutes | **Not set up: founder item**, section 7 |
@@ -85,9 +88,10 @@ on each file doing it right.
 
 ## 6. Sandbox (Vercel)
 
-Unchanged from RA-1349 and still true for the sandbox only: Observability logs and
-Spans, Analytics (`@vercel/analytics` in `app/layout.tsx`), BotID, and Log Drains are
-configured in the Vercel project dashboard. Not production.
+Vercel Observability logs and Spans, BotID and Log Drains are configured in the
+Vercel project dashboard. This applies to the sandbox only, not production. (The
+earlier text also named Vercel Analytics; `app/__tests__/no-vercel-analytics.test.tsx`
+forbids importing it, so it is not part of the stack.)
 
 ## 7. What nothing here can see
 

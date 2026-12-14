@@ -10,3 +10,5 @@ Report
 Invoice
 AuditLog
 CronJobRun
+ProgressTransition
+ProgressAttestation

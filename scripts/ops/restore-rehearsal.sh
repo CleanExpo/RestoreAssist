@@ -26,22 +26,30 @@ cd "$ROOT"
 
 IMAGE=pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
 OUT="${RA_REHEARSAL_OUT:-docs/operations/rehearsals/restore-rehearsal-latest.txt}"
-SRC="ra-rehearsal-src-$$"
+SRC="ra-rehearsal-src-$$-$RANDOM"
 WORK="$(mktemp -d)"
-PORT="${RA_REHEARSAL_PORT:-$((20000 + RANDOM % 20000))}"
-# Same pre-resolved list as scripts/ci/migration-roundtrip.sh: Supabase-only
-# CONCURRENTLY syntax that cannot run inside migrate deploy's transaction.
+# The four index-only migrations CI also skips: Supabase CONCURRENTLY syntax
+# cannot run inside a transaction. Every other migration is applied.
 PRE_RESOLVED=(
   20260407_n1_performance_indexes
   20260407_perf_composite_indexes
   20260516010000_inspection_close_terminal_index
   20260828213100_job_file_audit_intake_replay_guard_index
 )
-cleanup() { docker rm -f "$SRC" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+# Cleanup is armed only after this script created the container (a name
+# collision must not remove someone else's), and -v removes the anonymous data
+# volume so no seeded or restored rows outlive the run.
+cleanup() {
+  [ -n "${SRC_CREATED:-}" ] && docker rm -f -v "$SRC" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
 trap cleanup EXIT
 
 command -v docker >/dev/null 2>&1 || { echo "needs Docker" >&2; exit 127; }
 docker info >/dev/null 2>&1 || { echo "docker has no reachable daemon" >&2; exit 127; }
+case "${DOCKER_HOST:-}" in "" | unix://*) ;; *) echo "refusing: DOCKER_HOST is not a local socket" >&2; exit 2 ;; esac
+ctx_host="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
+case "$ctx_host" in unix://*) ;; *) echo "refusing: the active Docker context is not a local socket ($ctx_host)" >&2; exit 2 ;; esac
 mkdir -p "$(dirname "$OUT")"
 exec > >(tee "$OUT") 2>&1
 
@@ -54,9 +62,10 @@ echo "migrations in repo: $(find prisma/migrations -mindepth 1 -maxdepth 1 -type
 echo
 echo "== 1. build the source database from migrations =="
 docker run -d --name "$SRC" -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=rehearsal-only -e POSTGRES_DB=ci \
-  -p "127.0.0.1:${PORT}:5432" "$IMAGE" >/dev/null
+  "$IMAGE" >/dev/null
+SRC_CREATED=1
 for i in $(seq 1 60); do
-  docker exec "$SRC" pg_isready -U ci -d ci >/dev/null 2>&1 && break
+  docker exec "$SRC" pg_isready -h 127.0.0.1 -U ci -d ci >/dev/null 2>&1 && break
   sleep 1
   [ "$i" = "60" ] && { echo "source Postgres did not become ready" >&2; exit 1; }
 done
@@ -64,6 +73,11 @@ done
 # straight into the throwaway container. This is the order and the unit Prisma
 # uses, and the ledger row it would write is written too (name, sha256 of the
 # file), so the restore is checked against a realistic _prisma_migrations.
+docker exec "$SRC" psql -U ci -d ci -q -c "DO \$\$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role; END IF;
+END \$\$"
 docker exec "$SRC" psql -U ci -d ci -q -v ON_ERROR_STOP=1 -c 'CREATE TABLE "_prisma_migrations" (
   id VARCHAR(36) PRIMARY KEY NOT NULL, checksum VARCHAR(64) NOT NULL, finished_at TIMESTAMPTZ,
   migration_name VARCHAR(255) NOT NULL, logs TEXT, rolled_back_at TIMESTAMPTZ,
@@ -105,7 +119,7 @@ cat "$WORK/expected.tsv"
 docker exec "$SRC" pg_dump -U ci -d ci -Fc -f /tmp/source.dump
 docker cp "$SRC":/tmp/source.dump "$WORK/source.dump"
 echo "dump: $(wc -c < "$WORK/source.dump" | tr -d ' ') bytes"
-docker rm -f "$SRC" >/dev/null
+docker rm -f -v "$SRC" >/dev/null
 
 echo
 echo "== 4. restore into an empty throwaway database and compare counts =="
@@ -118,13 +132,18 @@ awk 'BEGIN{FS=OFS="\t"} NR==1{$2=$2+1} {print}' "$WORK/expected.tsv" > "$WORK/ta
 if bash scripts/ops/restore-check.sh "$WORK/source.dump" --expect "$WORK/tampered.tsv" >"$WORK/neg1.log" 2>&1; then
   echo "FAIL: a wrong expected count was accepted"; exit 1
 fi
-echo "ok: wrong expected count refused ($(grep -c MISMATCH "$WORK/neg1.log") mismatch line)"
+# It must fail for the reason planted, not because Docker or the image broke.
+grep -q "^MISMATCH: .* expected .* rows, restored" "$WORK/neg1.log" \
+  || { echo "FAIL: the tampered run failed, but not with a count mismatch:"; tail -5 "$WORK/neg1.log"; exit 1; }
+echo "ok: wrong expected count refused, with a count mismatch"
 # b) the dump is cut short
 head -c "$(( $(wc -c < "$WORK/source.dump") / 2 ))" "$WORK/source.dump" > "$WORK/truncated.dump"
 if bash scripts/ops/restore-check.sh "$WORK/truncated.dump" --expect "$WORK/expected.tsv" >"$WORK/neg2.log" 2>&1; then
   echo "FAIL: a truncated dump was accepted"; exit 1
 fi
-echo "ok: truncated dump refused"
+grep -q "RESTORE FAILED" "$WORK/neg2.log" \
+  || { echo "FAIL: the truncated run failed, but not as a failed restore:"; tail -5 "$WORK/neg2.log"; exit 1; }
+echo "ok: truncated dump refused, as a failed restore"
 
 echo
 echo "finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)"

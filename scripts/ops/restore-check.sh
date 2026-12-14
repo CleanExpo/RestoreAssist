@@ -38,6 +38,11 @@ done
 if [ -n "$EXPECT" ] && [ ! -f "$EXPECT" ]; then echo "no such expected-counts file: $EXPECT" >&2; exit 2; fi
 command -v docker >/dev/null 2>&1 || { echo "needs Docker" >&2; exit 127; }
 docker info >/dev/null 2>&1 || { echo "docker has no reachable daemon" >&2; exit 127; }
+# The dump may hold customer data and `docker cp` would send it to whatever
+# daemon the active context names. Refuse anything but a socket on this machine.
+case "${DOCKER_HOST:-}" in "" | unix://*) ;; *) echo "refusing: DOCKER_HOST is not a local socket" >&2; exit 2 ;; esac
+ctx_host="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
+case "$ctx_host" in unix://*) ;; *) echo "refusing: the active Docker context is not a local socket ($ctx_host)" >&2; exit 2 ;; esac
 
 RESTORE_KEY_TABLES=()
 while IFS= read -r line; do
@@ -45,27 +50,44 @@ while IFS= read -r line; do
 done < "$ROOT/scripts/ops/lib/restore-tables.txt"
 [ "${#RESTORE_KEY_TABLES[@]}" -gt 0 ] || { echo "no key tables listed" >&2; exit 2; }
 
-C="ra-restore-check-$$"
-cleanup() { docker rm -f "$C" >/dev/null 2>&1 || true; }
+# A unique name, and cleanup is armed only once this script has created the
+# container, so a name collision can never remove somebody else's. -v removes
+# the Postgres image's anonymous data volume: restored customer rows must not
+# outlive the check.
+C="ra-restore-check-$$-$RANDOM"
+LOG="$(mktemp)"
+cleanup() {
+  [ -n "${CREATED:-}" ] && docker rm -f -v "$C" >/dev/null 2>&1 || true
+  rm -f "$LOG"
+}
 trap cleanup EXIT
 
 docker run -d --name "$C" -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=restore-only -e POSTGRES_DB=restored \
   "$IMAGE" >/dev/null
+CREATED=1
+# -h 127.0.0.1: the image's temporary start-up server listens on the socket
+# only, so answering over TCP means the real server is up.
 for i in $(seq 1 60); do
-  docker exec "$C" pg_isready -U ci -d restored >/dev/null 2>&1 && break
+  docker exec "$C" pg_isready -h 127.0.0.1 -U ci -d restored >/dev/null 2>&1 && break
   sleep 1
   [ "$i" = "60" ] && { echo "restore target did not become ready" >&2; exit 1; }
 done
 
+# Supabase-built dumps carry policies for these roles; pg_dump does not dump
+# roles, so a fresh server lacks them and the restore would fail on that alone.
+docker exec "$C" psql -U ci -d restored -q -c "DO \$\$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role; END IF;
+END \$\$"
+
 docker cp "$DUMP" "$C":/tmp/restore.dump
 # A dump that restores with errors is a failed restore: --exit-on-error.
-if ! docker exec "$C" pg_restore -U ci -d restored --no-owner --no-privileges --exit-on-error /tmp/restore.dump >/tmp/ra-restore-$$.log 2>&1; then
+if ! docker exec "$C" pg_restore -U ci -d restored --no-owner --no-privileges --exit-on-error /tmp/restore.dump >"$LOG" 2>&1; then
   echo "RESTORE FAILED: pg_restore reported an error:" >&2
-  tail -5 /tmp/ra-restore-$$.log >&2
-  rm -f /tmp/ra-restore-$$.log
+  tail -5 "$LOG" >&2
   exit 1
 fi
-rm -f /tmp/ra-restore-$$.log
 echo "pg_restore finished with no errors"
 
 status=0
@@ -89,6 +111,17 @@ for t in "${RESTORE_KEY_TABLES[@]}"; do
     fi
   fi
 done
+
+if [ -n "$EXPECT" ]; then
+  # Every line the expected file carries must be one this run checked.
+  while IFS="$(printf '\t')" read -r name _; do
+    [ -n "$name" ] || continue
+    case " ${RESTORE_KEY_TABLES[*]} " in
+      *" $name "*) ;;
+      *) echo "MISMATCH: expected file lists $name, which is not in restore-tables.txt and was not checked" >&2; status=1 ;;
+    esac
+  done < "$EXPECT"
+fi
 
 if [ -z "$EXPECT" ]; then
   led="$(docker exec "$C" psql -U ci -d restored -tAq -c 'SELECT count(*) FROM "_prisma_migrations"')"

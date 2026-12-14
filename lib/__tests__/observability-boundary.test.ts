@@ -7,7 +7,11 @@ import { EventEmitter } from "node:events";
 
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 
-import { installProcessErrorHandlers, redactRoutePath } from "../observability";
+import {
+  installProcessErrorHandlers,
+  redactRoutePath,
+  reportError,
+} from "../observability";
 import { onRequestError } from "../../instrumentation";
 
 afterEach(() => vi.restoreAllMocks());
@@ -28,6 +32,26 @@ describe("redactRoutePath", () => {
     expect(redactRoutePath("/invite/SECRETTOKEN")).toBe("/invite/[token]");
     expect(redactRoutePath("/invoices/public/SECRETTOKEN")).toBe(
       "/invoices/public/[token]",
+    );
+  });
+  it("covers every token route under app/, page and API (review P1)", () => {
+    for (const p of [
+      "/portal/insurer/SECRETTOKEN",
+      "/api/portal/SECRETTOKEN",
+      "/api/capture/SECRETTOKEN/rooms",
+      "/api/invites/SECRETTOKEN",
+      "/api/authority-forms/sign/SECRETTOKEN",
+      "/api/invoices/public/SECRETTOKEN",
+    ]) {
+      expect(redactRoutePath(p)).not.toContain("SECRETTOKEN");
+    }
+  });
+  it("redacts any long opaque segment even on a route not in the list", () => {
+    const opaque = "a".repeat(40);
+    expect(redactRoutePath(`/some/new/${opaque}`)).toBe("/some/new/[token]");
+    // an ordinary record id (25 characters) stays readable for debugging
+    expect(redactRoutePath("/api/inspections/cm9abcdefghijklmnopqrstuv")).toBe(
+      "/api/inspections/cm9abcdefghijklmnopqrstuv",
     );
   });
   it("leaves ordinary routes alone, minus the query", () => {
@@ -65,7 +89,29 @@ describe("onRequestError (instrumentation boundary)", () => {
   });
 });
 
+describe("reportError scrubs tokens from message, stack and context", () => {
+  it("never writes a token URL, even from an exception message", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = new Error(
+      "fetch https://restoreassist.app/portal/SECRETTOKEN?x=1 failed",
+    );
+    reportError(error, { note: "see /sign/SECRETTOKEN" });
+    const out = JSON.stringify(spy.mock.calls);
+    expect(out).not.toContain("SECRETTOKEN");
+    expect(out).toContain("[token]");
+  });
+});
+
 describe("installProcessErrorHandlers", () => {
+  it("still installs when another listener (such as Next's own) exists", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const proc = new EventEmitter();
+    proc.on("unhandledRejection", () => {});
+    installProcessErrorHandlers(proc);
+    proc.emit("unhandledRejection", new Error("lost promise"));
+    expect(lastErrorLine(spy)).toMatchObject({ stage: "unhandledRejection" });
+  });
+
   it("reports an unhandled rejection and an uncaught exception, and installs once", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     const proc = new EventEmitter();
@@ -86,5 +132,9 @@ describe("installProcessErrorHandlers", () => {
       message: "crash",
       stage: "uncaughtException",
     });
+
+    // null / undefined rejection values must not break the reporter
+    expect(() => proc.emit("unhandledRejection", undefined)).not.toThrow();
+    expect(() => proc.emit("unhandledRejection", null)).not.toThrow();
   });
 });
