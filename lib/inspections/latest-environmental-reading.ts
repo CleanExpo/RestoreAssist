@@ -64,3 +64,107 @@ export function formatAirCirculation(value: boolean | null | undefined): string 
   if (value == null) return "—";
   return value ? "Yes" : "No";
 }
+
+// ─── RA-9123 — the report readers' view of the stored reading ────────────────
+//
+// The report code (PDF, JSON, Excel, verification checklist) is typed with
+// Celsius names (ambientTemperatureCelsius, humidityPercent, dewPointCelsius),
+// but the database stores ambientTemperature, humidityLevel and dewPoint, and
+// the relation is an ARRAY (EnvironmentalData[], RA-1383). The report route cast
+// the Prisma result straight to the report type, so every reader saw `undefined`
+// and the PDF printed "undefined°C" and "undefined%". This is the one place that
+// knows both name sets. The route calls it once; every report reader then reads
+// the mapped value and no reader repeats a database field name.
+
+/** A stored EnvironmentalData row as Prisma returns it (Dates, nullable fields). */
+export interface StoredEnvironmentalRow {
+  id?: string;
+  ambientTemperature?: number | null;
+  humidityLevel?: number | null;
+  dewPoint?: number | null;
+  airCirculation?: boolean | null;
+  recordedAt?: Date | string | null;
+  createdAt?: Date | string | null;
+}
+
+/** What the report readers consume. A value that was not saved is null. */
+export interface ReportEnvironmentalData {
+  ambientTemperatureCelsius: number | null;
+  humidityPercent: number | null;
+  dewPointCelsius: number | null;
+  airCirculation: boolean | null;
+}
+
+function isoOrNull(value: Date | string | null | undefined): string | null {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  return value ?? null;
+}
+
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function toReading(row: StoredEnvironmentalRow): EnvironmentalReading {
+  return {
+    id: row.id,
+    ambientTemperature: finiteOrNull(row.ambientTemperature),
+    humidityLevel: finiteOrNull(row.humidityLevel),
+    dewPoint: finiteOrNull(row.dewPoint),
+    airCirculation: row.airCirculation ?? null,
+    recordedAt: isoOrNull(row.recordedAt),
+    createdAt: isoOrNull(row.createdAt),
+  };
+}
+
+/**
+ * The most recent stored reading in the shape the report readers use, or null
+ * when nothing usable was saved (no rows, or only rows with no measured value).
+ */
+export function toNirEnvironmentalData(
+  value: StoredEnvironmentalRow | StoredEnvironmentalRow[] | null | undefined,
+): ReportEnvironmentalData | null {
+  const rows = value == null ? [] : Array.isArray(value) ? value : [value];
+  // A row with no measured value is not a reading: it must not hide an older
+  // row that has one.
+  const measured = rows
+    .map(toReading)
+    .filter(
+      (r) =>
+        r.ambientTemperature != null ||
+        r.humidityLevel != null ||
+        r.dewPoint != null,
+    );
+  const latest = latestEnvironmentalReading(measured);
+  if (!latest) return null;
+  return {
+    ambientTemperatureCelsius: latest.ambientTemperature,
+    humidityPercent: latest.humidityLevel,
+    dewPointCelsius: latest.dewPoint,
+    airCirculation: latest.airCirculation,
+  };
+}
+
+/** Report wording for a reading that was never saved. */
+export const NOT_RECORDED = "Not recorded";
+
+/** A value with its unit, or "Not recorded" with no unit when it was not saved. */
+export function formatReportReading(
+  value: number | null | undefined,
+  unit: string,
+): string {
+  if (value == null || !Number.isFinite(value)) return NOT_RECORDED;
+  return `${value}${unit}`;
+}
+
+/** Value and unit cells for a spreadsheet row: no bare unit beside a missing value. */
+export function reportReadingCells(
+  value: number | null | undefined,
+  unit: string,
+): { value: number | string; unit: string } {
+  if (value == null || !Number.isFinite(value)) {
+    return { value: NOT_RECORDED, unit: "" };
+  }
+  return { value, unit };
+}
