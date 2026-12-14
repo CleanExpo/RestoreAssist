@@ -143,10 +143,12 @@ export function backupDueCrons(now: Date): ProductionCron[] {
  * job: or run, by anyone), or the slot is already claimed. An outside call uses
  * only its own slot: it never stands the app's scheduler down.
  *
- * A daily job's claim may be taken again (DAILY_CLAIM_ATTEMPTS in all) when
- * its call failed, or was never let through by the gate within
- * RUNNING_CLAIM_MINUTES, and no run of the job has started in the slot: the
- * run row runCronJob writes at its start is what proves work began.
+ * A daily job's claim is taken again (DAILY_CLAIM_ATTEMPTS in all) on one
+ * fact only: the claim is at least RUNNING_CLAIM_MINUTES old and no run of
+ * the job, of any status, has started in the slot. runCronJob writes that row
+ * the moment the job starts, so its absence proves no work began, whatever
+ * the call answered and whether or not the claim's outcome was recorded. A
+ * run that started and failed is not retried by the app.
  */
 export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
   return prisma.$transaction(async (tx) => {
@@ -157,17 +159,11 @@ export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
     const slot = slotStart(cron.cadence, now);
     const daily = dailyHour(cron.cadence) !== null;
     // A tick job: an outside call has used the quarter. A daily job: a run of
-    // any origin, started or completed, has used the day's slot, by the same
-    // rule runCronJob applies under its own lock. An outside call alone does
-    // not: it may have failed before the job started, and the job's own
-    // guard stops a second run.
+    // any origin and any status has used the day's slot. An outside call
+    // alone does not: it may have failed before the job started.
     const since = await tx.cronJobRun.findFirst({
       where: daily
-        ? {
-            jobName: cron.path,
-            status: { in: ["running", "completed"] },
-            startedAt: { gte: slot },
-          }
+        ? { jobName: cron.path, startedAt: { gte: slot } }
         : { jobName: externalCallId(cron.path), startedAt: { gte: slot } },
       select: { id: true },
     });
@@ -176,22 +172,16 @@ export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
     const id = backupClaimId(cron.path, slot);
     const claimed = await tx.cronJobRun.findUnique({
       where: { id },
-      select: {
-        status: true,
-        startedAt: true,
-        metadata: true,
-        itemsProcessed: true,
-      },
+      select: { startedAt: true, itemsProcessed: true },
     });
     if (claimed) {
       // itemsProcessed on a claim row counts the attempts after the first.
+      // The claim's status and the call's answer are not consulted: either
+      // can be wrong (an unreadable answer, a lost write); the run row is not.
       const retryable =
         daily &&
         claimed.itemsProcessed + 1 < DAILY_CLAIM_ATTEMPTS &&
-        (claimed.status === "failed" ||
-          (claimed.status === "running" &&
-            claimed.metadata === null &&
-            claimed.startedAt <= minutesBefore(now, RUNNING_CLAIM_MINUTES)));
+        claimed.startedAt <= minutesBefore(now, RUNNING_CLAIM_MINUTES);
       if (!retryable) return null;
       await tx.cronJobRun.update({
         where: { id },

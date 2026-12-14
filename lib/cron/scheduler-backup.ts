@@ -11,9 +11,9 @@
  * Why: in December 2026 GitHub started only a few of the roughly 100 scheduled
  * runs a day, and its daily lines arrived 8 to 13 hours late.
  *
- * A tick job gets one attempt per quarter hour. A daily job's failed call is
- * tried again on later passes, up to DAILY_CLAIM_ATTEMPTS, while no run has
- * started in its slot. Nothing runs while the app is down; a slot whose time
+ * A tick job gets one attempt per quarter hour. A daily job is tried again on
+ * later passes, up to DAILY_CLAIM_ATTEMPTS, while no run of it has started in
+ * its slot, ten minutes after each attempt. Nothing runs while the app is down; a slot whose time
  * passed in that gap is not caught up by the app (D-033 lists these limits).
  *
  * Off switch: revert and deploy.
@@ -60,16 +60,11 @@ async function fire(
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       },
     );
+    // Only the status is read; the body is never kept or logged. Whether a
+    // daily job is tried again is decided from its run rows, not from this
+    // answer (claimBackupSlot).
+    await response.body?.cancel().catch(() => {});
     failure = response.ok ? null : `HTTP ${response.status}`;
-    // Of the body only its status field is read, never kept or logged. A
-    // route that answered "skipped" ran nothing (for example a run from an
-    // earlier slot still going), so the slot is not done: a daily job's
-    // claim is then tried again.
-    if (failure === null && (await answeredSkipped(response))) {
-      failure = "skipped";
-    } else {
-      await response.body?.cancel().catch(() => {});
-    }
   } catch (error) {
     failure = error instanceof Error ? error.name : "unknown error";
   }
@@ -85,22 +80,6 @@ async function fire(
     return;
   }
   console.log(`[scheduler-backup] ${path}: ${recorded ?? "ran"}`);
-}
-
-async function answeredSkipped(response: Response): Promise<boolean> {
-  if (!response.headers.get("content-type")?.includes("application/json")) {
-    return false;
-  }
-  try {
-    const body: unknown = await response.json();
-    return (
-      typeof body === "object" &&
-      body !== null &&
-      (body as { status?: unknown }).status === "skipped"
-    );
-  } catch {
-    return false;
-  }
 }
 
 /**

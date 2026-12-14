@@ -357,13 +357,14 @@ describe.skipIf(!process.env.DATABASE_URL)(
         "trial-reminders": () => new Response("down", { status: 503 }),
       });
       const attempts: boolean[] = [];
-      for (const minutes of [0, 5, 10, 15, 20]) {
+      for (const minutes of [0, 5, 10, 15, 20, 25, 30]) {
         clock(minutes);
         const fired = await runSchedulerBackup(failing.send);
         attempts.push(fired.includes("trial-reminders"));
       }
 
-      expect(attempts).toEqual([true, true, true, false, false]);
+      // Ten minutes apart, three in all.
+      expect(attempts).toEqual([true, false, true, false, true, false, false]);
       expect(await runsSince("trial-reminders", 0)).toBe(0);
       // A later call that works is not refused by the spent claim.
       expect((await github("trial-reminders")).body.status).toBe("completed");
@@ -394,7 +395,13 @@ describe.skipIf(!process.env.DATABASE_URL)(
         where: { id: earlier.id },
         data: { status: "completed", completedAt: new Date(ten + 90_000) },
       });
+      // The skipped answer was a success to the scheduler, so the claim says
+      // completed; the missing run row is what lets the slot be tried again.
       vi.setSystemTime(new Date(ten + 6 * 60_000));
+      expect(await runSchedulerBackup(app.send)).not.toContain(
+        "trial-reminders",
+      );
+      vi.setSystemTime(new Date(ten + 12 * 60_000));
       expect(await runSchedulerBackup(app.send)).toContain("trial-reminders");
       expect(
         await prisma.cronJobRun.count({
@@ -402,6 +409,71 @@ describe.skipIf(!process.env.DATABASE_URL)(
             jobName: "trial-reminders",
             status: "completed",
             startedAt: newSlot,
+          },
+        }),
+      ).toBe(1);
+    });
+
+    it("a daily claim whose outcome was never recorded is tried again when no run started", async () => {
+      const ten = Date.parse("2097-03-10T22:00:00.000Z");
+      // Let through by the gate at 22:01, then the outcome write was lost.
+      await prisma.cronJobRun.create({
+        data: {
+          id: backupClaimId("trial-reminders", new Date(ten)),
+          jobName: backupJobName("trial-reminders"),
+          status: "running",
+          metadata: "accepted",
+          startedAt: new Date(ten + 60_000),
+        },
+      });
+
+      vi.setSystemTime(new Date(ten + 5 * 60_000));
+      expect(await runSchedulerBackup(appFetch().send)).not.toContain(
+        "trial-reminders",
+      );
+      vi.setSystemTime(new Date(ten + 12 * 60_000));
+      expect(await runSchedulerBackup(appFetch().send)).toContain(
+        "trial-reminders",
+      );
+      expect(
+        await prisma.cronJobRun.count({
+          where: {
+            jobName: "trial-reminders",
+            startedAt: { gte: new Date(ten) },
+          },
+        }),
+      ).toBe(1);
+    });
+
+    it("a daily job that started and failed is not run again by the app", async () => {
+      const ten = Date.parse("2097-03-10T22:00:00.000Z");
+      await prisma.cronJobRun.create({
+        data: {
+          id: backupClaimId("trial-reminders", new Date(ten)),
+          jobName: backupJobName("trial-reminders"),
+          status: "failed",
+          metadata: "accepted",
+          startedAt: new Date(ten + 60_000),
+        },
+      });
+      // The job began (its run row) and its completion write failed.
+      await prisma.cronJobRun.create({
+        data: {
+          jobName: "trial-reminders",
+          status: "failed",
+          startedAt: new Date(ten + 61_000),
+        },
+      });
+
+      vi.setSystemTime(new Date(ten + 30 * 60_000));
+      expect(await runSchedulerBackup(appFetch().send)).not.toContain(
+        "trial-reminders",
+      );
+      expect(
+        await prisma.cronJobRun.count({
+          where: {
+            jobName: "trial-reminders",
+            startedAt: { gte: new Date(ten) },
           },
         }),
       ).toBe(1);
