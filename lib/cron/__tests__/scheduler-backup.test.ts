@@ -237,7 +237,14 @@ describe("instrumentation register()", () => {
     vi.doMock("../scheduler-backup", () => ({
       startSchedulerBackup: startBackup,
     }));
-    vi.doMock("@/lib/observability", () => ({ reportError: vi.fn() }));
+    vi.doMock("@/lib/observability", () => ({
+      reportError: vi.fn(),
+      installProcessErrorHandlers: vi.fn(),
+      redactRoutePath: (path: string) => path,
+    }));
+    vi.doMock("@/lib/ops/health-watch", () => ({
+      startHealthWatch: () => () => {},
+    }));
     const { register } = await import("../../../instrumentation");
 
     vi.stubEnv("NEXT_RUNTIME", "nodejs");
@@ -247,5 +254,6 @@ describe("instrumentation register()", () => {
     vi.doUnmock("../scheduler-deadman");
     vi.doUnmock("../scheduler-backup");
     vi.doUnmock("@/lib/observability");
+    vi.doUnmock("@/lib/ops/health-watch");
   });
 });
