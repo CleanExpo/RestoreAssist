@@ -208,11 +208,11 @@ export async function main(argv) {
   // gate that could not check (exit 2) gets a different title, so it stays a
   // real failure.
   if (result.code !== EXIT.PASS && process.env.GITHUB_ACTIONS === "true") {
-    const title =
-      result.code === EXIT.DRIFT
-        ? "Founder step: migration not applied on production"
-        : "Migration gate could not check production";
-    console.log(`::error title=${title}::${result.reason}`);
+    if (result.code === EXIT.DRIFT) {
+      console.log(`::error title=Founder step: migration not applied on production::${result.reason}`);
+    } else {
+      console.log(`::error title=Migration gate could not check production::${result.reason}`);
+    }
   }
   return result.code;
 }
