@@ -234,10 +234,10 @@ function runCli(args, extraEnv = {}) {
   });
 }
 
-async function withServer(payload, fn, status = 200) {
+async function withServer(payload, fn, status = 200, rawBody = undefined) {
   const server = createServer((_req, res) => {
     res.writeHead(status, { "content-type": "application/json" });
-    res.end(JSON.stringify(payload));
+    res.end(rawBody ?? JSON.stringify(payload));
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   try {
@@ -444,9 +444,25 @@ for (const [label, brk] of [["CR", "\r"], ["CRLF", "\r\n"]]) {
     const commands = commandLines(out);
     assert.equal(commands.length, 1, out);
     assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
-    assert.ok(commands[0].includes("x%0D"), out);
+    // RA-9118: clip() turns the break into one space before the gate escapes the text.
+    assert.ok(commands[0].includes("x ::error"), out);
   });
 }
+
+// RA-9118. The body is built as text: JSON.stringify cannot write it either.
+test("CLI on Actions: a status nested 200,000 arrays deep is one mismatch annotation, never a crash", async () => {
+  const root = repo({ headExtra: [PLANTED] });
+  const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+  const { status: _ok, ...others } = healthy(BASE);
+  const rest = JSON.stringify(others).slice(1);
+  const raw = '{"status":' + "[".repeat(200000) + '"x"' + "]".repeat(200000) + "," + rest;
+  const { code, out } = await withServer(null, (origin) => runCli(args(origin), ACTIONS), 200, raw);
+  assert.equal(code, 1, out);
+  const commands = commandLines(out);
+  assert.equal(commands.length, 1, out);
+  assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
+  assert.ok(!out.includes("Founder step"), out);
+});
 
 test("CLI on Actions: production's error text cannot add workflow commands", async () => {
   const root = repo({ headExtra: [PLANTED] });
@@ -457,7 +473,8 @@ test("CLI on Actions: production's error text cannot add workflow commands", asy
   const commands = commandLines(out);
   assert.equal(commands.length, 1, out);
   assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
-  assert.ok(commands[0].includes("x%0A::error") && commands[0].endsWith("y%25"), out);
+  // RA-9118: clip() turns the break into one space; the gate still escapes "%".
+  assert.ok(commands[0].includes("x ::error") && commands[0].endsWith("y%25"), out);
 });
 
 test("CLI on Actions: a pass writes no error annotation", async () => {
