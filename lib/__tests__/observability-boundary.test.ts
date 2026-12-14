@@ -25,6 +25,30 @@ function lastErrorLine(spy: ReturnType<typeof vi.spyOn>) {
   return JSON.parse(String(call![1])) as Record<string, unknown>;
 }
 
+describe("reportError never throws", () => {
+  it("logs a non-string stack as text with tokens removed", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const odd = new Error("boom");
+    Object.defineProperty(odd, "stack", { value: { frames: [] } });
+    expect(() => reportError(odd, { stage: "t" })).not.toThrow();
+    expect(lastErrorLine(spy)).toMatchObject({ message: "boom", stage: "t" });
+  });
+
+  it("falls back to a fixed line when the value cannot be turned into text", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const hostile = {
+      toString() {
+        throw new Error("no text");
+      },
+    };
+    expect(() => reportError(hostile, { stage: "t" })).not.toThrow();
+    expect(lastErrorLine(spy)).toMatchObject({
+      message: "error report could not be built",
+      stage: "t",
+    });
+  });
+});
+
 describe("redactRoutePath", () => {
   it("removes the secret segment of token-gated routes and any query string", () => {
     expect(redactRoutePath("/portal/SECRETTOKEN")).toBe("/portal/[token]");

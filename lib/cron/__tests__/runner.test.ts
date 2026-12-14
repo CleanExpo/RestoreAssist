@@ -209,6 +209,26 @@ describe("runCronJob", () => {
   });
 });
 
+describe("runCronJob — the error report cannot stop the failure being recorded", () => {
+  it("marks the run failed even when the thrown error has a non-string stack", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const odd = new Error("boom: odd stack");
+    Object.defineProperty(odd, "stack", { value: { frames: [] } });
+    const handler = vi.fn().mockRejectedValue(odd);
+
+    await expect(runCronJob("test-job", handler)).rejects.toThrow(
+      'Cron job "test-job" failed',
+    );
+
+    expect(cronJobRunUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "run_1" },
+        data: expect.objectContaining({ status: "failed" }),
+      }),
+    );
+  });
+});
+
 describe("runCronJob — RA-8215 once per daily slot", () => {
   afterEach(() => {
     vi.useRealTimers();

@@ -15,6 +15,7 @@ import {
   HEALTH_ALERT_WITHIN_MS,
   HEALTH_CHECK_EVERY_MS,
   HEALTH_FAILURES_BEFORE_ALERT,
+  HEALTH_FIRST_CHECK_MS,
   HEALTH_REMINDER_AFTER_MS,
   createHealthWatcher,
   probeHealth,
@@ -175,12 +176,28 @@ describe("startHealthWatch (simulated clock)", () => {
     expect(HEALTH_ALERT_WITHIN_MS).toBeLessThanOrEqual(11 * 60_000);
   });
 
-  it("stays off outside the live host", () => {
+  it("stays off outside the live host", async () => {
+    // Same setup as the live-host test above except NODE_ENV, so the only
+    // thing keeping the watch off is the host guard. The clock runs past the
+    // first check and two repeats before stopping, so a missing guard shows.
+    vi.useFakeTimers({ now: T0 });
     vi.stubEnv("NODE_ENV", "test");
-    const fetchSpy = vi.fn();
+    vi.stubEnv("VERCEL", "");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://restoreassist.app");
+    vi.stubEnv("NEXTAUTH_URL", "https://restoreassist.app");
+    const fetchSpy = vi
+      .fn()
+      .mockImplementation(async () => new Response("{}", { status: 503 }));
     vi.stubGlobal("fetch", fetchSpy);
     vi.spyOn(console, "log").mockImplementation(() => {});
-    startHealthWatch()();
+
+    const stop = startHealthWatch();
+    await vi.advanceTimersByTimeAsync(
+      HEALTH_FIRST_CHECK_MS + 2 * HEALTH_CHECK_EVERY_MS,
+    );
+    stop();
+
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
   });
 });

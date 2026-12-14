@@ -46,25 +46,50 @@ export function redactRoutePath(path: string): string {
 const scrubValue = (value: unknown): unknown =>
   typeof value === "string" ? scrubTokens(value) : value;
 
+/**
+ * Never throws. It runs inside catch blocks (the cron runner records the
+ * failed run after calling it), so an error here must not replace the
+ * caller's own failure handling. An error value whose message, stack or
+ * toString is not a plain string falls back to a fixed line with no raw
+ * content, so nothing unscrubbed reaches the log.
+ */
 export function reportError(error: unknown, context: ErrorContext = {}): void {
-  const scrubbedContext = Object.fromEntries(
-    Object.entries(context).map(([k, v]) => [k, scrubValue(v)]),
-  );
-  const payload = {
-    message: scrubTokens(
-      error instanceof Error ? error.message : String(error),
-    ),
-    name: error instanceof Error ? error.name : "UnknownError",
-    stack:
-      error instanceof Error && error.stack
-        ? scrubTokens(error.stack)
-        : undefined,
-    timestamp: new Date().toISOString(),
-    ...scrubbedContext,
-  };
-  // Prefix lets Vercel Observability filter on `[error]` and alert
-  // policies group by payload.route / payload.stage.
-  console.error("[error]", JSON.stringify(payload));
+  try {
+    const scrubbedContext = Object.fromEntries(
+      Object.entries(context).map(([k, v]) => [k, scrubValue(v)]),
+    );
+    const payload = {
+      message: scrubTokens(
+        String(error instanceof Error ? error.message : error),
+      ),
+      name: error instanceof Error ? String(error.name) : "UnknownError",
+      stack:
+        error instanceof Error && error.stack
+          ? scrubTokens(String(error.stack))
+          : undefined,
+      timestamp: new Date().toISOString(),
+      ...scrubbedContext,
+    };
+    // Prefix lets Vercel Observability filter on `[error]` and alert
+    // policies group by payload.route / payload.stage.
+    console.error("[error]", JSON.stringify(payload));
+  } catch {
+    try {
+      console.error(
+        "[error]",
+        JSON.stringify({
+          message: "error report could not be built",
+          stage:
+            typeof context.stage === "string"
+              ? scrubTokens(context.stage)
+              : undefined,
+          timestamp: new Date().toISOString(),
+        }),
+      );
+    } catch {
+      // Logging itself is unavailable; there is nothing further to do.
+    }
+  }
 }
 
 /**
