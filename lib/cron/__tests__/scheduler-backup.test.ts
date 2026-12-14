@@ -76,15 +76,15 @@ describe("backupDueCrons away from a quarter-hour boundary", () => {
   const due = (time: string) =>
     backupDueCrons(new Date(`2026-12-03T${time}:00.000Z`)).map((c) => c.path);
 
-  it("takes the quarter's tick jobs and every daily job", () => {
+  it("takes every daily job first, then the quarter's tick jobs", () => {
     expect(due("08:22")).toEqual([
-      "sync-xero-payments",
-      "storage-mirror",
-      "storage-mirror-recovery",
       "cron-watchdog",
       "trial-reminders",
       "winback",
       "pricing-setup-reminders",
+      "sync-xero-payments",
+      "storage-mirror",
+      "storage-mirror-recovery",
     ]);
   });
 
@@ -152,17 +152,17 @@ describe("where the backup runs", () => {
     stop();
   });
 
-  it("claims every due job five minutes after boot and every five after, with no silence check first", async () => {
+  it("claims every due job a minute after boot and every five after, with no silence check first", async () => {
     vi.useFakeTimers({ now: NOW });
     liveHost();
     mocks.transaction.mockRejectedValue(new Error("db down"));
 
     const stop = startSchedulerBackup();
     startSchedulerBackup();
-    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+    await vi.advanceTimersByTimeAsync(60_000 - 1);
     expect(mocks.transaction).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    // 08:12: one claim per job due then, each its own transaction, and no
+    // 08:08: one claim per job due then, each its own transaction, and no
     // read of when GitHub last called before them.
     const firstPass = backupDueCrons(new Date()).length;
     expect(mocks.transaction).toHaveBeenCalledTimes(firstPass);

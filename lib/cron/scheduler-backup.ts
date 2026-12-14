@@ -11,9 +11,10 @@
  * Why: in December 2026 GitHub started only a few of the roughly 100 scheduled
  * runs a day, and its daily lines arrived 8 to 13 hours late.
  *
- * One attempt per slot: a claim whose call failed is marked failed and not
- * retried, though GitHub may still run that slot. It cannot help while the app
- * is down.
+ * A tick job gets one attempt per quarter hour. A daily job's failed call is
+ * tried again on later passes, up to DAILY_CLAIM_ATTEMPTS, while no run has
+ * started in its slot. Nothing runs while the app is down; a slot whose time
+ * passed in that gap is not caught up by the app (D-033 lists these limits).
  *
  * Off switch: revert and deploy.
  */
@@ -24,14 +25,18 @@ import {
   backupDueCrons,
   claimBackupSlot,
   finishBackupClaim,
+  purgeOldClaims,
 } from "./cron-slots";
 import { PRODUCTION_ORIGIN } from "./production-schedule";
 import { schedulerWatchDisabledReason } from "./scheduler-deadman";
 
 /** Longer than the slowest enabled route may run (sync-invoices, 300 s). */
 const REQUEST_TIMEOUT_MS = 330_000;
-const FIRST_CHECK_MS = 5 * 60_000;
+/** Soon after boot, so a deploy near a daily hour loses little of it. */
+const FIRST_CHECK_MS = 60_000;
 const CHECK_EVERY_MS = 5 * 60_000;
+const PURGE_EVERY_MS = 6 * 60 * 60_000;
+let lastPurgeAt = 0;
 
 /** Call one route holding its claim, and record how the call ended. */
 async function fire(
@@ -55,14 +60,47 @@ async function fire(
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       },
     );
-    // Only the status is read; the body is never kept or logged.
-    await response.body?.cancel().catch(() => {});
     failure = response.ok ? null : `HTTP ${response.status}`;
+    // Of the body only its status field is read, never kept or logged. A
+    // route that answered "skipped" ran nothing (for example a run from an
+    // earlier slot still going), so the slot is not done: a daily job's
+    // claim is then tried again.
+    if (failure === null && (await answeredSkipped(response))) {
+      failure = "skipped";
+    } else {
+      await response.body?.cancel().catch(() => {});
+    }
   } catch (error) {
     failure = error instanceof Error ? error.name : "unknown error";
   }
-  const recorded = await finishBackupClaim(claimId, failure);
+  let recorded: string | null;
+  try {
+    recorded = await finishBackupClaim(claimId, failure);
+  } catch (error) {
+    // The call was made; only its record failed. Say so, not "did not run".
+    console.error(
+      `[scheduler-backup] ${path}: ${failure ?? "called"}, outcome not recorded for ${claimId}`,
+      error,
+    );
+    return;
+  }
   console.log(`[scheduler-backup] ${path}: ${recorded ?? "ran"}`);
+}
+
+async function answeredSkipped(response: Response): Promise<boolean> {
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    return false;
+  }
+  try {
+    const body: unknown = await response.json();
+    return (
+      typeof body === "object" &&
+      body !== null &&
+      (body as { status?: unknown }).status === "skipped"
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -77,23 +115,35 @@ export async function runSchedulerBackup(
 
   const fired: string[] = [];
   for (const cron of backupDueCrons(new Date())) {
+    let claimId: string | null;
     try {
       // Re-checks due-ness and earlier calls under the slot's lock.
-      const claimId = await claimBackupSlot(cron);
-      if (!claimId) continue;
-      fired.push(cron.path);
-      await fire(cron.path, claimId, secret, send);
+      claimId = await claimBackupSlot(cron);
     } catch (error) {
       // One job never starves the rest.
-      console.error(`[scheduler-backup] ${cron.path} did not run`, error);
+      console.error(
+        `[scheduler-backup] ${cron.path} did not run: no claim`,
+        error,
+      );
+      continue;
     }
+    if (!claimId) continue;
+    fired.push(cron.path);
+    await fire(cron.path, claimId, secret, send);
+  }
+
+  if (Date.now() - lastPurgeAt >= PURGE_EVERY_MS) {
+    lastPurgeAt = Date.now();
+    await purgeOldClaims().catch((error: unknown) => {
+      console.error("[scheduler-backup] claim cleanup did not run", error);
+    });
   }
   return fired;
 }
 
 let stopBackup: (() => void) | null = null;
 
-/** Start the five-minute check on the live host. Returns a stop function. */
+/** Start the scheduler on the live host. Returns a stop function. */
 export function startSchedulerBackup(): () => void {
   const off =
     schedulerWatchDisabledReason() ??

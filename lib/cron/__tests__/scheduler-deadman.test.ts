@@ -97,8 +97,12 @@ describe("checkProductionScheduler", () => {
     await expect(checkProductionScheduler(NOW)).resolves.toBe("alive");
 
     expect(mocks.findFirst).toHaveBeenCalledTimes(1);
-    expect(mocks.findFirst.mock.calls[0][0].where).toEqual({
+    const read = mocks.findFirst.mock.calls[0][0];
+    // The newest start, from any caller, ignoring starts dated ahead of now.
+    expect(read.orderBy).toEqual({ startedAt: "desc" });
+    expect(read.where).toEqual({
       jobName: { in: [...SCHEDULER_HEARTBEAT_JOBS] },
+      startedAt: { lte: new Date(NOW.getTime() + 5 * 60_000) },
     });
   });
 
@@ -135,7 +139,9 @@ describe("checkProductionScheduler", () => {
     database({ lastRunAt: null });
 
     await expect(checkProductionScheduler(NOW)).resolves.toBe("alerted");
-    expect(mocks.sendEmail.mock.calls[0][0].html).toContain("no run on record");
+    expect(mocks.sendEmail.mock.calls[0][0].html).toContain(
+      "no start of sync-xero-payments",
+    );
   });
 
   it("stays quiet when this outage was already reported", async () => {

@@ -34,7 +34,8 @@ import { CRON_CLAIM_TRANSACTION_OPTIONS } from "./runner";
 
 /** Sent by the backup with the id of the claim it holds for that call. */
 export const BACKUP_CLAIM_HEADER = "x-cron-backup-claim";
-export const BACKUP_REFUSAL_REASON = "the live app's scheduler ran this slot";
+export const BACKUP_REFUSAL_REASON =
+  "the live app's scheduler has claimed this slot";
 
 /**
  * A heartbeat job is due every quarter hour, so two hours with no run from any
@@ -43,6 +44,16 @@ export const BACKUP_REFUSAL_REASON = "the live app's scheduler ran this slot";
 export const SCHEDULER_SILENT_AFTER_MINUTES = 120;
 /** A claim still "running" after this long belongs to a call that was lost. */
 const RUNNING_CLAIM_MINUTES = 10;
+/** How far ahead of this clock a recorded start may be and still count. */
+const FUTURE_SKEW_MINUTES = 5;
+/**
+ * A daily slot comes once a day, so a claim whose call failed is tried again
+ * on later passes, up to this many attempts in all. Never for a tick job: its
+ * next quarter is fifteen minutes away.
+ */
+export const DAILY_CLAIM_ATTEMPTS = 3;
+/** Claim rows older than this are removed; nothing reads them after a day. */
+const CLAIM_RETENTION_DAYS = 14;
 /** metadata of a claim whose call the gate let through. */
 const CLAIM_ACCEPTED = "accepted";
 const QUARTER_HOUR_MS = 15 * 60_000;
@@ -83,9 +94,17 @@ const lockSlot = (tx: Prisma.TransactionClient, path: string) =>
  * failed still counts: it shows the scheduler is calling, and cron-watchdog
  * reports the failure.
  */
-export async function lastTickRun(db: Db = prisma): Promise<Date | null> {
+export async function lastTickRun(
+  now: Date = new Date(),
+  db: Db = prisma,
+): Promise<Date | null> {
   const run = await db.cronJobRun.findFirst({
-    where: { jobName: { in: [...SCHEDULER_HEARTBEAT_JOBS] } },
+    where: {
+      jobName: { in: [...SCHEDULER_HEARTBEAT_JOBS] },
+      // A start dated ahead of now (an instance with a fast clock) would keep
+      // the alarm quiet until long after the jobs stopped.
+      startedAt: { lte: minutesBefore(now, -FUTURE_SKEW_MINUTES) },
+    },
     orderBy: { startedAt: "desc" },
     select: { startedAt: true },
   });
@@ -112,7 +131,9 @@ export function backupDueCrons(now: Date): ProductionCron[] {
   const daily = PRODUCTION_ENABLED.filter(
     (cron) => dailyHour(cron.cadence) !== null,
   );
-  return [...tick.jobs, ...daily];
+  // Daily jobs first: the pass is serial, and a slow tick job must not push a
+  // once-a-day job (customer email among them) later into its hour.
+  return [...daily, ...tick.jobs];
 }
 
 /**
@@ -121,6 +142,11 @@ export function backupDueCrons(now: Date): ProductionCron[] {
  * the route was already called from outside since the slot started (a daily
  * job: or run, by anyone), or the slot is already claimed. An outside call uses
  * only its own slot: it never stands the app's scheduler down.
+ *
+ * A daily job's claim may be taken again (DAILY_CLAIM_ATTEMPTS in all) when
+ * its call failed, or was never let through by the gate within
+ * RUNNING_CLAIM_MINUTES, and no run of the job has started in the slot: the
+ * run row runCronJob writes at its start is what proves work began.
  */
 export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
   return prisma.$transaction(async (tx) => {
@@ -129,11 +155,20 @@ export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
     if (!backupDueCrons(now).some((due) => due.path === cron.path)) return null;
 
     const slot = slotStart(cron.cadence, now);
-    const used = [externalCallId(cron.path)];
-    // A daily job has one slot a day, so a run of any origin has used it.
-    if (dailyHour(cron.cadence) !== null) used.push(cron.path);
+    const daily = dailyHour(cron.cadence) !== null;
+    // A tick job: an outside call has used the quarter. A daily job: a run of
+    // any origin, started or completed, has used the day's slot, by the same
+    // rule runCronJob applies under its own lock. An outside call alone does
+    // not: it may have failed before the job started, and the job's own
+    // guard stops a second run.
     const since = await tx.cronJobRun.findFirst({
-      where: { jobName: { in: used }, startedAt: { gte: slot } },
+      where: daily
+        ? {
+            jobName: cron.path,
+            status: { in: ["running", "completed"] },
+            startedAt: { gte: slot },
+          }
+        : { jobName: externalCallId(cron.path), startedAt: { gte: slot } },
       select: { id: true },
     });
     if (since) return null;
@@ -141,9 +176,36 @@ export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
     const id = backupClaimId(cron.path, slot);
     const claimed = await tx.cronJobRun.findUnique({
       where: { id },
-      select: { id: true },
+      select: {
+        status: true,
+        startedAt: true,
+        metadata: true,
+        itemsProcessed: true,
+      },
     });
-    if (claimed) return null;
+    if (claimed) {
+      // itemsProcessed on a claim row counts the attempts after the first.
+      const retryable =
+        daily &&
+        claimed.itemsProcessed + 1 < DAILY_CLAIM_ATTEMPTS &&
+        (claimed.status === "failed" ||
+          (claimed.status === "running" &&
+            claimed.metadata === null &&
+            claimed.startedAt <= minutesBefore(now, RUNNING_CLAIM_MINUTES)));
+      if (!retryable) return null;
+      await tx.cronJobRun.update({
+        where: { id },
+        data: {
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+          metadata: null,
+          errorMessage: null,
+          itemsProcessed: claimed.itemsProcessed + 1,
+        },
+      });
+      return id;
+    }
 
     await tx.cronJobRun.create({
       data: {
@@ -181,6 +243,21 @@ export async function finishBackupClaim(
     data: { status: "failed", completedAt, errorMessage },
   });
   return errorMessage;
+}
+
+/**
+ * Remove the app scheduler's claim rows older than CLAIM_RETENTION_DAYS. It
+ * writes about 360 a day; no rule reads one after its day has passed. Returns
+ * how many were removed.
+ */
+export async function purgeOldClaims(now: Date = new Date()): Promise<number> {
+  const removed = await prisma.cronJobRun.deleteMany({
+    where: {
+      jobName: { in: PRODUCTION_ENABLED.map((cron) => backupJobName(cron.path)) },
+      startedAt: { lt: minutesBefore(now, CLAIM_RETENTION_DAYS * 24 * 60) },
+    },
+  });
+  return removed.count;
 }
 
 /**

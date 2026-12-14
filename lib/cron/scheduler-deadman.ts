@@ -28,7 +28,11 @@
 import { sendEmail } from "@/lib/email-send";
 import { isProductionBuild, isVercelHost, readEnv } from "@/lib/env";
 import { prisma } from "@/lib/prisma";
-import { isSchedulerSilent, lastTickRun } from "./cron-slots";
+import {
+  SCHEDULER_HEARTBEAT_JOBS,
+  isSchedulerSilent,
+  lastTickRun,
+} from "./cron-slots";
 import { PRODUCTION_ORIGIN } from "./production-schedule";
 import { CRON_CLAIM_TRANSACTION_OPTIONS } from "./runner";
 
@@ -59,7 +63,7 @@ const before = (now: Date, minutes: number) =>
 export async function checkProductionScheduler(
   now: Date = new Date(),
 ): Promise<SchedulerCheck> {
-  const lastCallAt = await lastTickRun();
+  const lastCallAt = await lastTickRun(now);
   if (!isSchedulerSilent(lastCallAt, now)) return "alive";
 
   const to = readEnv("CRON_ALERT_EMAIL")?.trim();
@@ -132,21 +136,23 @@ function claimAlert(lastCallAt: Date | null, now: Date) {
 
 function describeLastCall(lastCallAt: Date | null): string {
   return lastCallAt
-    ? `last tick job run ${lastCallAt.toISOString()}`
-    : "no run on record";
+    ? `last start of ${HEARTBEAT_NAMES} ${lastCallAt.toISOString()}`
+    : `no start of ${HEARTBEAT_NAMES} on record`;
 }
+
+const HEARTBEAT_NAMES = SCHEDULER_HEARTBEAT_JOBS.join(", ");
 
 function alertEmail(lastCallAt: Date | null, now: Date) {
   const silence = lastCallAt
-    ? `no cron job has run for ${Math.floor((now.getTime() - lastCallAt.getTime()) / 60_000)} minutes`
-    : "no cron run on record";
+    ? `no monitored quarter-hour job has started for ${Math.floor((now.getTime() - lastCallAt.getTime()) / 60_000)} minutes`
+    : "no monitored quarter-hour job on record";
   return {
     subject: `RestoreAssist: production scheduler has stopped (${silence})`,
     html: `
   <div style="font-family:system-ui,sans-serif;">
     <h2 style="margin:0 0 8px;">RestoreAssist production scheduler has stopped</h2>
-    <p>No quarter-hour cron job has run on the live app, whoever called it: ${describeLastCall(lastCallAt)} (checked ${now.toISOString()}).</p>
-    <p>The live app runs the jobs itself every five minutes and GitHub calls the same routes as a backup (D-033), so both have failed to run anything. CronJobRun rows named cron-backup:* show what the app's scheduler claimed and what failed.</p>
+    <p>None of the monitored quarter-hour jobs has started on the live app, whoever called it: ${describeLastCall(lastCallAt)} (checked ${now.toISOString()}). This says nothing about the daily jobs or the storage jobs, which this check does not watch.</p>
+    <p>The live app calls the jobs itself every five minutes and GitHub calls the same routes as a backup (D-033), so neither has started one of these jobs. CronJobRun rows named cron-backup:* show what the app's scheduler claimed and what failed.</p>
     <ol>
       <li>Read the live app's logs for lines starting [scheduler-backup]: "off" means the scheduler did not start, "did not run" means a claim failed.</li>
       <li>On GitHub, open the workflow "Cron — Production scheduled jobs" and read the newest run.</li>
