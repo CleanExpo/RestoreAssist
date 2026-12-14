@@ -149,7 +149,22 @@ export async function checkMigrationMergeGate(
       : result.code === EXIT.DRIFT
         ? `production has not applied this PR's migration(s): ${result.reason}`
         : result.reason;
-  return { ...result, reason, added };
+  // RA-9115. Only one red means "waiting on the owner to apply the migration":
+  // production reports a healthy, clean ledger (status ok, HTTP 200, nothing
+  // failed or rolled back) that is simply behind what this PR needs. An
+  // unhealthy production, a failed migration or a different migration applied
+  // is also DRIFT, but waiting will not fix it, so it is not the founder step.
+  const counts = payload?.counts;
+  const awaitingApply =
+    result.code === EXIT.DRIFT &&
+    response.status === 200 &&
+    payload?.status === "ok" &&
+    Number.isInteger(counts?.applied) &&
+    counts.failed === 0 &&
+    counts.rolled_back === 0 &&
+    counts.applied === counts.total &&
+    counts.applied < expected.count;
+  return { ...result, reason, added, awaitingApply };
 }
 
 function firstLine(error) {
@@ -192,7 +207,12 @@ export async function main(argv) {
     result.repoCount === undefined
       ? ""
       : ` (expected ${result.repoCount ?? "?"}, production ${result.appliedCount ?? "?"})`;
-  const lines = [`[migration-merge-gate] ${label}: ${result.reason}${counts}`];
+  // The reason can carry production's own error text. GitHub reads workflow
+  // commands from any output line, so the plain log gets it on one line and the
+  // annotation gets it escaped as GitHub specifies (% CR LF).
+  const reasonLine = String(result.reason).replace(/[\r\n]+/g, " ");
+  const reasonData = String(result.reason).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+  const lines = [`[migration-merge-gate] ${label}: ${reasonLine}${counts}`];
   for (const name of result.added) lines.push(`[migration-merge-gate]   adds ${name}`);
   if (result.code === EXIT.DRIFT) {
     lines.push(
@@ -204,14 +224,16 @@ export async function main(argv) {
   for (const line of lines) write(line);
   // RA-9115. The release tooling reads this title: "Founder step: ..." is the
   // marker declared in .github/pr-release-gate-founder-steps.json, and it means
-  // "waiting on the owner to apply the migration" (exit 1) and nothing else. A
-  // gate that could not check (exit 2) gets a different title, so it stays a
-  // real failure.
+  // "waiting on the owner to apply the migration" (exit 1 with awaitingApply)
+  // and nothing else. Any other exit 1, and a gate that could not check
+  // (exit 2), get different titles, so they stay real failures.
   if (result.code !== EXIT.PASS && process.env.GITHUB_ACTIONS === "true") {
-    if (result.code === EXIT.DRIFT) {
-      console.log(`::error title=Founder step: migration not applied on production::${result.reason}`);
+    if (result.code === EXIT.DRIFT && result.awaitingApply === true) {
+      console.log(`::error title=Founder step: migration not applied on production::${reasonData}`);
+    } else if (result.code === EXIT.DRIFT) {
+      console.log(`::error title=Production migration ledger does not match this PR::${reasonData}`);
     } else {
-      console.log(`::error title=Migration gate could not check production::${result.reason}`);
+      console.log(`::error title=Migration gate could not check production::${reasonData}`);
     }
   }
   return result.code;
