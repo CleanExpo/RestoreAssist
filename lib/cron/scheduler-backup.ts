@@ -36,7 +36,6 @@ const REQUEST_TIMEOUT_MS = 330_000;
 const FIRST_CHECK_MS = 60_000;
 const CHECK_EVERY_MS = 5 * 60_000;
 const PURGE_EVERY_MS = 6 * 60 * 60_000;
-let lastPurgeAt = 0;
 
 /** Call one route holding its claim, and record how the call ended. */
 async function fire(
@@ -111,12 +110,6 @@ export async function runSchedulerBackup(
     await fire(cron.path, claimId, secret, send);
   }
 
-  if (Date.now() - lastPurgeAt >= PURGE_EVERY_MS) {
-    lastPurgeAt = Date.now();
-    await purgeOldClaims().catch((error: unknown) => {
-      console.error("[scheduler-backup] claim cleanup did not run", error);
-    });
-  }
   return fired;
 }
 
@@ -133,8 +126,27 @@ export function startSchedulerBackup(): () => void {
   }
   if (stopBackup) return stopBackup;
 
+  // Old claim rows are removed beside the passes, never inside one: a cleanup
+  // held up by a row lock must not stop the jobs (purgeOldClaims also limits
+  // its own wait). One cleanup at a time, at most every PURGE_EVERY_MS.
+  let purging = false;
+  let lastPurgeAt = 0;
+  const purge = () => {
+    if (purging || Date.now() - lastPurgeAt < PURGE_EVERY_MS) return;
+    lastPurgeAt = Date.now();
+    purging = true;
+    purgeOldClaims()
+      .catch((error: unknown) => {
+        console.error("[scheduler-backup] claim cleanup did not run", error);
+      })
+      .finally(() => {
+        purging = false;
+      });
+  };
+
   let passing = false;
   const run = () => {
+    purge();
     if (passing) return;
     passing = true;
     runSchedulerBackup()

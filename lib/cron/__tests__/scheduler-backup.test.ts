@@ -162,9 +162,9 @@ describe("where the backup runs", () => {
     await vi.advanceTimersByTimeAsync(60_000 - 1);
     expect(mocks.transaction).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    // 08:08: one claim per job due then, each its own transaction, and no
-    // read of when GitHub last called before them.
-    const firstPass = backupDueCrons(new Date()).length;
+    // 08:08: one claim per job due then, each its own transaction, plus the
+    // first claim cleanup, and no read of when GitHub last called before them.
+    const firstPass = backupDueCrons(new Date()).length + 1;
     expect(mocks.transaction).toHaveBeenCalledTimes(firstPass);
     expect(mocks.findFirst).not.toHaveBeenCalled();
     // One failed claim does not stop the others.
@@ -189,7 +189,38 @@ describe("where the backup runs", () => {
     const stop = startSchedulerBackup();
     await vi.advanceTimersByTimeAsync(30 * 60_000);
 
-    expect(mocks.transaction).toHaveBeenCalledTimes(1);
+    // The first claim and the first cleanup, each stuck; nothing after them.
+    expect(mocks.transaction).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it("keeps running passes while a claim cleanup is stuck on a lock", async () => {
+    vi.useFakeTimers({ now: NOW });
+    liveHost();
+    const used = vi.fn().mockResolvedValue({ id: "a run in the slot" });
+    const tx = {
+      // The cleanup's first statement never returns, as behind a row lock.
+      $executeRaw: (sql: TemplateStringsArray) =>
+        sql.join("").includes("lock_timeout")
+          ? new Promise(() => {})
+          : Promise.resolve(0),
+      cronJobRun: { findFirst: used },
+    };
+    mocks.transaction.mockImplementation(
+      (fn: (client: typeof tx) => Promise<unknown>) => fn(tx),
+    );
+
+    const stop = startSchedulerBackup();
+    await vi.advanceTimersByTimeAsync(60_000);
+    const firstPass = used.mock.calls.length;
+    expect(firstPass).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(3 * 5 * 60_000);
+
+    // Three more passes made their claim checks; one cleanup, still waiting.
+    expect(used.mock.calls.length).toBeGreaterThan(firstPass * 3);
+    expect(mocks.transaction).toHaveBeenCalledTimes(
+      used.mock.calls.length + 1,
+    );
     stop();
   });
 });

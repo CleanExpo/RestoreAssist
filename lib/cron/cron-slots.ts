@@ -241,13 +241,21 @@ export async function finishBackupClaim(
  * how many were removed.
  */
 export async function purgeOldClaims(now: Date = new Date()): Promise<number> {
-  const removed = await prisma.cronJobRun.deleteMany({
-    where: {
-      jobName: { in: PRODUCTION_ENABLED.map((cron) => backupJobName(cron.path)) },
-      startedAt: { lt: minutesBefore(now, CLAIM_RETENTION_DAYS * 24 * 60) },
-    },
+  return prisma.$transaction(async (tx) => {
+    // A cleanup waiting on a locked row gives up instead of holding a
+    // connection; the next cleanup, six hours on, tries again.
+    await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+    await tx.$executeRaw`SET LOCAL statement_timeout = '30s'`;
+    const removed = await tx.cronJobRun.deleteMany({
+      where: {
+        jobName: {
+          in: PRODUCTION_ENABLED.map((cron) => backupJobName(cron.path)),
+        },
+        startedAt: { lt: minutesBefore(now, CLAIM_RETENTION_DAYS * 24 * 60) },
+      },
+    });
+    return removed.count;
   });
-  return removed.count;
 }
 
 /**

@@ -286,7 +286,11 @@ Append-only record of resolved product and architecture decisions. New decisions
   - The first pass is one minute after the process starts, then every five minutes.
   - The alarm ignores a recorded start more than five minutes ahead of the checking clock, and its email names the three monitored jobs instead of saying nothing ran.
   - Claim rows older than fourteen days are removed, at most once every six hours per instance (about 360 rows are written a day).
+- Old claim rows are removed beside the passes, never inside one, at most every six hours, with a five-second lock wait and a thirty-second statement limit, so a cleanup stuck on a locked row cannot stop the jobs.
+- **Pass rule for review (Phill McGurk, 14/12/2026, after three failed review rounds):** a finding blocks only when it can happen in normal running. A case that needs an injected database write failure, or a process stopping at a chosen instant, is a named limit held in RA-9117.
 - **Named limits** (accepted, not fixed here; RA-9117 holds them):
+  - Daily job run twice in one slot: GitHub's call is let through the gate, pauses before the job starts, the app claims the slot, and GitHub's completion write then fails. The per-customer send ledgers (`deliverEmailOnce`) stop a second email; other work repeats.
+  - Daily job skipped in its first minute (the previous slot's run still going), then the app's scheduler stops before its ten-minute retry: GitHub is refused for the rest of the day, and that day's run waits a day.
   - Nothing runs while the app is down, and a slot whose time passed in that gap is not caught up by the app. `smoke-prod.yml`, the outside check that the app is up, runs on the same unreliable GitHub schedule.
   - The pass is serial. A slow job delays the rest of the pass, and a pass still running when the next is due makes that one skip. Daily jobs first limits the cost to quarter-hour jobs.
   - Carried over from D-032, now with the app as the regular caller: a call that crosses a quarter-hour or HH:00 boundary between claim and run may land in the next slot; a lost answer or a failed final write can let a quarter-hour job run again; two outside calls in one quarter both run; the slot gate lets a call run when it cannot reach the database.
