@@ -51,11 +51,25 @@ const VERDICT_BY_CODE = {
 
 /**
  * RA-9118. Production's health text is untrusted input, so every piece of it
- * that reaches a reason is cut to 120 characters.
+ * that reaches a reason goes through here: at most 120 characters (counted as
+ * Unicode characters, so a character is never split), and every CR or LF
+ * becomes a space, so a log line stays one line. Only the first 121
+ * characters are read, whatever the input's size.
  */
 const UNTRUSTED_TEXT_LIMIT = 120;
 function clip(text) {
-  return text.length > UNTRUSTED_TEXT_LIMIT ? `${text.slice(0, UNTRUSTED_TEXT_LIMIT)}...` : text;
+  let out = "";
+  let count = 0;
+  let prev = "";
+  for (const ch of text) {
+    const crlf = ch === "\n" && prev === "\r"; // one break, one space
+    prev = ch;
+    if (crlf) continue;
+    if (count === UNTRUSTED_TEXT_LIMIT) return `${out}...`;
+    out += ch === "\r" || ch === "\n" ? " " : ch;
+    count += 1;
+  }
+  return out;
 }
 
 /**
