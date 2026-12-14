@@ -95,6 +95,30 @@ test("fails as drift on the 503 the sandbox returns today", async () => {
   assert.match(result.reason, /"drift" \(HTTP 503\): Could not read the migration ledger/);
 });
 
+// RA-9118. Production's status is untrusted input. A status nested 10,000
+// arrays deep made JSON.stringify overflow the stack, so the gate threw and
+// wrote no failure title at all. Any non-string status is red, by its type.
+function deeplyNested(depth) {
+  let value = "x";
+  for (let i = 0; i < depth; i += 1) value = [value];
+  return value;
+}
+
+test("a status that is not a string is drift described by its type, never a crash", () => {
+  const expected = expectedMigrationLedger(repoWith(NAMES));
+  for (const [status, type] of [
+    [deeplyNested(10000), "an array"],
+    [{ nested: { deep: true } }, "an object"],
+    [7, "a number"],
+    [true, "a boolean"],
+    [null, "null"],
+  ]) {
+    const result = compareLedger(200, { ...healthyPayload(NAMES), status }, expected);
+    assert.equal(result.code, EXIT.DRIFT, type);
+    assert.match(result.reason, new RegExp("health reports " + type + " \\(HTTP 200\\)"), result.reason);
+  }
+});
+
 test("fails as drift when a migration failed or rolled back, even if the totals match", async () => {
   for (const counts of [
     { applied: 2, failed: 1, rolled_back: 0, total: 3 },
