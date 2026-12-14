@@ -104,6 +104,24 @@ function deeplyNested(depth) {
   return value;
 }
 
+test("untrusted health text is cut to 120 characters and stays on one line", () => {
+  const expected = expectedMigrationLedger(repoWith(NAMES));
+  const long = "x".repeat(5000);
+  const statusLong = compareLedger(200, { ...healthyPayload(NAMES), status: long }, expected);
+  assert.equal(statusLong.code, EXIT.DRIFT);
+  assert.ok(statusLong.reason.includes(`"${"x".repeat(120)}..."`), statusLong.reason.slice(0, 200));
+  assert.ok(statusLong.reason.length < 220, `reason is ${statusLong.reason.length} characters`);
+  const errorLong = compareLedger(503, { status: "drift", error: long }, expected);
+  assert.equal(errorLong.code, EXIT.DRIFT);
+  assert.ok(errorLong.reason.length < 220, `reason is ${errorLong.reason.length} characters`);
+  assert.ok(errorLong.reason.endsWith("x".repeat(120) + "..."), errorLong.reason.slice(-200));
+  const newline = compareLedger(200, { ...healthyPayload(NAMES), status: "a\nb" }, expected);
+  assert.ok(!newline.reason.includes("\n"), newline.reason);
+  const undefinedStatus = compareLedger(200, { ...healthyPayload(NAMES), status: undefined }, expected);
+  assert.equal(undefinedStatus.code, EXIT.DRIFT);
+  assert.match(undefinedStatus.reason, /health reports null \(HTTP 200\)/);
+});
+
 test("a status that is not a string is drift described by its type, never a crash", () => {
   const expected = expectedMigrationLedger(repoWith(NAMES));
   for (const [status, type] of [
