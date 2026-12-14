@@ -160,13 +160,24 @@ interface ProcessLike {
 const installedOn = new WeakSet<object>();
 
 /**
+ * The live process, reached only through `process.on`. One stable object, so
+ * the install-once check holds across calls. Handing `process` itself over as
+ * a value would let env reads hide from the .env.example coverage scan
+ * (RA-7477), which fails closed on that shape.
+ */
+const liveProcess: ProcessLike = {
+  on: (event, listener) =>
+    process.on(event as "unhandledRejection", listener as () => void),
+};
+
+/**
  * Process-level boundary: a rejected promise nobody awaited, or an exception
  * that is about to end the process, becomes one structured [error] line
  * instead of reaching only the raw console. It observes only: it does not
  * change whether the process exits. Installs once per process.
  */
 export function installProcessErrorHandlers(
-  proc: ProcessLike = process as unknown as ProcessLike,
+  proc: ProcessLike = liveProcess,
 ): void {
   // Ours, not "any": Next installs its own unhandledRejection listener, and
   // counting that one would leave this boundary silently off.
