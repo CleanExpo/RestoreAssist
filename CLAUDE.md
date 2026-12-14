@@ -16,6 +16,7 @@ else. Everything below has to be opened deliberately.
 | `.claude/RULES.md` | **Before any change to auth, data, billing, AI calls, or `lib/progress/**`.** 33 rules, most written after an incident. Also lists the owner-gated actions no agent may execute. |
 | `.claude/JOB-FLOW-WALK.md` | **Planning or finishing any ticket that changes one of the ten job-flow steps.** The finish line, how to tell, and the recorded walk. |
 | `.claude/STANDARDS.md` | IICRC citations, copyright guard, `standardCite()`. |
+| `AGENTS.md`, "Founder rulings, Phill McGurk, 14/12/2026" | **Before citing the water damage standard or changing any text a customer can see.** |
 | `.claude/DESIGN.md` | Brand tokens and UI conventions. |
 | `.claude/TESTING.md` | What runs where, and which globs CI actually picks up. |
 | `.claude/ARCHITECTURE.md` | Where a thing belongs before you add it. |
