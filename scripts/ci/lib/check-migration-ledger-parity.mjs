@@ -50,6 +50,21 @@ const VERDICT_BY_CODE = {
 };
 
 /**
+ * RA-9118. The health status is untrusted input. A string is quoted (cut to
+ * 120 characters); anything else is named by its type and never serialised,
+ * because JSON.stringify recurses and a deeply nested value overflows the
+ * stack, so the gate would throw and write no failure at all.
+ */
+function describeStatus(status) {
+  if (typeof status === "string") {
+    return JSON.stringify(status.length > 120 ? `${status.slice(0, 120)}...` : status);
+  }
+  if (status === null || status === undefined) return "null";
+  if (Array.isArray(status)) return "an array";
+  return typeof status === "object" ? "an object" : `a ${typeof status}`;
+}
+
+/**
  * Compare a parsed health response with the repo's expected ledger.
  * Returns { code, verdict, reason, repoCount, appliedCount[, aheadBy] }; never
  * includes a fingerprint. verdict is "pass", "ahead", "drift" or "unchecked".
@@ -85,7 +100,7 @@ function compareLedgerCodes(httpStatus, payload, expected, allowAhead) {
     const detail = typeof payload.error === "string" ? `: ${payload.error}` : "";
     return {
       code: EXIT.DRIFT,
-      reason: `health reports ${JSON.stringify(payload.status ?? null)} (HTTP ${httpStatus})${detail}`,
+      reason: `health reports ${describeStatus(payload.status)} (HTTP ${httpStatus})${detail}`,
       repoCount,
       appliedCount,
     };
