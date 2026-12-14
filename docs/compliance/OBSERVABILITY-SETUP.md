@@ -35,7 +35,11 @@ URL secrets are scrubbed from every logged string (`scrubTokens()` in
 after each token route (every `[token]` folder under `app/`, page and API, including
 `/portal/insurer`) becomes `[token]`, so does any 32-or-more-character opaque path
 segment, and `?token=`-style query values are blanked. The browser error reporter
-sends the path only. This is pattern-based: a secret in a shape these rules do not
+sends the path only, and the root error boundary (`app/global-error.tsx`, which may not
+import the scrubber) sends no message, stack or path at all, only the error name and
+digest. The receiving endpoint `app/api/observability/client-error/route.ts` still logs
+what it is sent without scrubbing; it was out of scope here (another agent owns
+`app/api/**`), so it should call `reportError()` instead: follow-up, owner needed. This is pattern-based: a secret in a shape these rules do not
 recognise is not caught. Request bodies and headers are never logged.
 
 Tests: `lib/__tests__/observability-boundary.test.ts`, and the failed-job case in

@@ -7,7 +7,10 @@ import { EventEmitter } from "node:events";
 
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
+  buildClientErrorPayload,
   installProcessErrorHandlers,
   redactRoutePath,
   reportError,
@@ -99,6 +102,28 @@ describe("reportError scrubs tokens from message, stack and context", () => {
     const out = JSON.stringify(spy.mock.calls);
     expect(out).not.toContain("SECRETTOKEN");
     expect(out).toContain("[token]");
+  });
+});
+
+describe("client error reports leave the browser scrubbed", () => {
+  it("scrubs message, stack, context and url (review P1)", () => {
+    const error = new Error("GET /portal/SECRETTOKEN failed");
+    error.stack = "Error: at https://x.test/sign/SECRETTOKEN?a=1:1:1";
+    const body = buildClientErrorPayload(
+      error,
+      { note: "/capture/SECRETTOKEN" },
+      { origin: "https://restoreassist.app", pathname: "/invite/SECRETTOKEN" },
+      "ua",
+    );
+    expect(JSON.stringify(body)).not.toContain("SECRETTOKEN");
+    expect(body.url).toBe("https://restoreassist.app/invite/[token]");
+  });
+  it("the root error boundary sends no message, stack or full URL", () => {
+    const src = readFileSync(
+      join(process.cwd(), "app/global-error.tsx"),
+      "utf8",
+    );
+    expect(src).not.toMatch(/error\.message|error\.stack|location\.href/);
   });
 });
 
