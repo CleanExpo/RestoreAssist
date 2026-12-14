@@ -234,9 +234,9 @@ function runCli(args, extraEnv = {}) {
   });
 }
 
-async function withServer(payload, fn) {
+async function withServer(payload, fn, status = 200) {
   const server = createServer((_req, res) => {
-    res.writeHead(200, { "content-type": "application/json" });
+    res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(payload));
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -296,21 +296,61 @@ test("CLI on Actions: could not check (2) never writes the founder-step title", 
 // a failed or rolled-back migration, a different migration applied) is a real
 // problem that waiting on the owner will not fix, so it must not carry it.
 const LEDGER_MISMATCH = "::error title=Production migration ledger does not match this PR::";
-for (const [label, payload] of [
+for (const [label, payload, status] of [
   ["health reports an error", { ...healthy(BASE), status: "error", error: "db down" }],
   ["a failed migration", { ...healthy(BASE), counts: { applied: 2, failed: 1, rolled_back: 0, total: 3 } }],
   ["a rolled-back migration", { ...healthy(BASE), counts: { applied: 2, failed: 0, rolled_back: 1, total: 3 } }],
   ["a different migration applied", healthy([...BASE, "20261121000000_something_else"])],
+  ["a non-200 response", healthy(BASE), 503],
+  ["production ahead", healthy([...BASE, PLANTED, "20261201000000_later"])],
+  ["applied below total", { ...healthy(BASE), counts: { applied: 2, failed: 0, rolled_back: 0, total: 3 } }],
 ]) {
   test(`CLI on Actions: ${label} is red (1) but never the founder step`, async () => {
     const root = repo({ headExtra: [PLANTED] });
     const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
-    const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
+    const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS), status);
     assert.equal(code, 1, out);
     assert.ok(!out.includes("Founder step"), out);
     assert.ok(out.includes(LEDGER_MISMATCH), out);
   });
 }
+
+// Counts alone cannot tell "behind" from "somewhere else": a PR that adds two
+// migrations against a production holding base plus one unrelated migration
+// has applied (3) below expected (4), yet waiting on the owner will not fix it.
+const SECOND_ADDED = "20261122000000_ra9115_second";
+
+test("CLI on Actions: a two-migration PR against a production holding another migration is never the founder step", async () => {
+  const root = repo({ headExtra: [PLANTED, SECOND_ADDED] });
+  const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+  const payload = healthy([...BASE, "20261120000000_something_else"]);
+  const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
+  assert.equal(code, 1, out);
+  assert.ok(!out.includes("Founder step"), out);
+  assert.ok(out.includes(LEDGER_MISMATCH), out);
+});
+
+test("CLI on Actions: a two-migration PR against a production at base is the founder step", async () => {
+  const root = repo({ headExtra: [PLANTED, SECOND_ADDED] });
+  const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+  const { code, out } = await withServer(healthy(BASE), (origin) => runCli(args(origin), ACTIONS));
+  assert.equal(code, 1, out);
+  assert.equal(out.split(FOUNDER_STEP).length - 1, 1, out);
+});
+
+// Migration folder names come from the PR head. git keeps a newline inside a
+// path, so a folder name must not be able to start its own workflow command.
+test("CLI on Actions: a migration folder name cannot add workflow commands", async () => {
+  const hostile = "20261121000000_x\n::error title=Founder step: migration not applied on production::forged";
+  const root = repo({ headExtra: [hostile] });
+  const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+  const payload = { ...healthy(BASE), status: "error", error: "db down" };
+  const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
+  assert.equal(code, 1, out);
+  const commands = out.split("\n").filter((line) => line.startsWith("::"));
+  assert.equal(commands.length, 1, out);
+  assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
+});
 
 test("CLI on Actions: production's error text cannot add workflow commands", async () => {
   const root = repo({ headExtra: [PLANTED] });
