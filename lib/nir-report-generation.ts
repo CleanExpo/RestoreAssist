@@ -303,9 +303,10 @@ export async function generateNIRPDF(
       `Relative humidity:   ${formatReportReading(env.humidityPercent, "%")}`,
       11,
     );
-    if (env.dewPointCelsius != null) {
-      text(`Dew point:           ${env.dewPointCelsius}°C`, 11);
-    }
+    text(
+      `Dew point:           ${formatReportReading(env.dewPointCelsius, "°C")}`,
+      11,
+    );
     if (env.airCirculation != null) {
       text(`Air circulation:     ${env.airCirculation ? "Yes" : "No"}`, 11);
     }

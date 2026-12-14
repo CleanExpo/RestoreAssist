@@ -165,7 +165,7 @@ export function generateVerificationChecklist(
     item: "Environmental conditions recorded",
     verified: !!envData,
     notes: envData
-      ? `Temperature: ${formatReportReading(envData.ambientTemperatureCelsius, "°C")}, Humidity: ${formatReportReading(envData.humidityPercent, "%")}${envData.dewPointCelsius != null ? `, Dew point: ${envData.dewPointCelsius}°C` : ""}`
+      ? `Temperature: ${formatReportReading(envData.ambientTemperatureCelsius, "°C")}, Humidity: ${formatReportReading(envData.humidityPercent, "%")}, Dew point: ${formatReportReading(envData.dewPointCelsius, "°C")}`
       : "Not recorded — drying target calculation (S500 §12.4) cannot be completed",
     clauseRef: S500_FIELD_MAP.relativeHumidity.clauseRef,
     tier: "supplementary",

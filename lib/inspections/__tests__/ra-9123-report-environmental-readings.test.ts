@@ -81,7 +81,10 @@ function row(extra: Row): Row {
 }
 
 type FindArgs = {
-  include?: { report: { include: { user: { select: Record<string, unknown> } } } };
+  include?: {
+    environmentalData: { select: Record<string, unknown> };
+    report: { include: { user: { select: Record<string, unknown> } } };
+  };
 };
 
 function serveInspection(environmentalData: unknown) {
@@ -94,7 +97,12 @@ function serveInspection(environmentalData: unknown) {
       propertyAddress: "1 Test Street",
       propertyPostcode: "2000",
       status: "COMPLETED",
-      environmentalData,
+      // As Prisma returns it: only the fields the route's own select asks for,
+      // so a dropped field in the route's query shows up as a missing value here.
+      environmentalData: project(
+        environmentalData,
+        args.include.environmentalData.select,
+      ),
       moistureReadings: [],
       affectedAreas: [],
       scopeItems: [],
@@ -162,13 +170,36 @@ describe("report PDF prints the stored environmental reading (RA-9123)", () => {
     expect(text).not.toMatch(/undefined/i);
   });
 
+  it("prints a saved dew point beside a missing temperature value as saved, not as Not recorded", async () => {
+    serveInspection([row({ ambientTemperature: null })]);
+    const text = await pdfText();
+    expect(text).toContain("Ambient temperature: Not recorded");
+    expect(text).toContain("Relative humidity: 61%");
+    expect(text).toContain("Dew point: 16.8°C");
+  });
+
+  it("gives the same reading for tied rows whatever order they arrive in", async () => {
+    const same = new Date("2026-12-01T09:00:00.000Z");
+    const a = row({ id: "env-a", ambientTemperature: 10, recordedAt: same, createdAt: same });
+    const b = row({ id: "env-b", ambientTemperature: 30, recordedAt: same, createdAt: same });
+    serveInspection([a, b]);
+    const first = await pdfText();
+    serveInspection([b, a]);
+    const second = await pdfText();
+    expect(first).toContain("Ambient temperature: 30°C");
+    expect(second).toContain("Ambient temperature: 30°C");
+  });
+
   it("says Not recorded, with no bare unit, when the saved row has no humidity", async () => {
     serveInspection([row({ humidityLevel: null, dewPoint: null })]);
     const text = await pdfText();
     expect(text).toContain("Ambient temperature: 24.5°C");
     expect(text).toContain("Relative humidity: Not recorded");
+    expect(text).toContain("Dew point: Not recorded");
+    expect(text).toContain(
+      "Temperature: 24.5°C, Humidity: Not recorded, Dew point: Not recorded",
+    );
     expect(text).not.toMatch(/undefined|null|NaN/i);
-    expect(text).not.toMatch(/Dew point/);
   });
 
   it("prints no reading and calls the conditions not recorded when no row was saved", async () => {
@@ -201,7 +232,7 @@ describe("report JSON and Excel use the same reading (RA-9123)", () => {
   });
 
   it("Excel has the saved values and a unit only beside a value", async () => {
-    serveInspection([row({ humidityLevel: null })]);
+    serveInspection([row({ humidityLevel: null, dewPoint: null })]);
     const res = await GET(req("excel"), ctx);
     expect(res.status).toBe(200);
     const ExcelJS = (await import("exceljs")).default;
@@ -215,6 +246,7 @@ describe("report JSON and Excel use the same reading (RA-9123)", () => {
     );
     expect(cells).toContainEqual(["Ambient Temperature", "24.5", "°C"]);
     expect(cells).toContainEqual(["Relative Humidity", "Not recorded", ""]);
+    expect(cells).toContainEqual(["Dew Point", "Not recorded", ""]);
     expect(JSON.stringify(cells)).not.toMatch(/undefined/i);
   });
 });
@@ -274,6 +306,14 @@ describe("toNirEnvironmentalData — the one owner of the mapping (RA-9123)", ()
     expect(
       toNirEnvironmentalData([late, early] as never)?.ambientTemperatureCelsius,
     ).toBe(30);
+  });
+
+  it("breaks a full tie (recordedAt and createdAt equal) by row id, in either order", () => {
+    const same = new Date("2026-12-01T09:00:00.000Z");
+    const a = row({ id: "env-a", ambientTemperature: 10, recordedAt: same, createdAt: same });
+    const b = row({ id: "env-b", ambientTemperature: 30, recordedAt: same, createdAt: same });
+    expect(toNirEnvironmentalData([a, b] as never)?.ambientTemperatureCelsius).toBe(30);
+    expect(toNirEnvironmentalData([b, a] as never)?.ambientTemperatureCelsius).toBe(30);
   });
 
   it("formats a missing value as Not recorded with no unit", () => {

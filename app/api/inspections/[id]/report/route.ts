@@ -1046,13 +1046,10 @@ async function generateExcelReport(inspection: NirReportInspectionData) {
       parameter: "Relative Humidity",
       ...reportReadingCells(env.humidityPercent, "%"),
     });
-    if (env.dewPointCelsius != null) {
-      envSheet.addRow({
-        parameter: "Dew Point",
-        value: env.dewPointCelsius,
-        unit: "°C",
-      });
-    }
+    envSheet.addRow({
+      parameter: "Dew Point",
+      ...reportReadingCells(env.dewPointCelsius, "°C"),
+    });
     if (env.airCirculation != null) {
       envSheet.addRow({
         parameter: "Air Circulation",

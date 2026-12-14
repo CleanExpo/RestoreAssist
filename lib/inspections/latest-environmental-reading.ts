@@ -35,7 +35,12 @@ function isLater(r: EnvironmentalReading, than: EnvironmentalReading): boolean {
   const a = timeOf(r);
   const b = timeOf(than);
   if (a !== b) return a > b;
-  return parseTime(r.createdAt) > parseTime(than.createdAt);
+  const c = parseTime(r.createdAt);
+  const d = parseTime(than.createdAt);
+  if (c !== d) return c > d;
+  // Both times can coincide. The row id is the last, stable tie-break so the
+  // answer never depends on the order the database returned the rows in.
+  return (r.id ?? "") > (than.id ?? "");
 }
 
 /** The most recent reading, or null when there is none. */
