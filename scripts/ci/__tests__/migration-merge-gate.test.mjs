@@ -347,10 +347,106 @@ test("CLI on Actions: a migration folder name cannot add workflow commands", asy
   const payload = { ...healthy(BASE), status: "error", error: "db down" };
   const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
   assert.equal(code, 1, out);
-  const commands = out.split("\n").filter((line) => line.startsWith("::"));
+  const commands = commandLines(out);
   assert.equal(commands.length, 1, out);
   assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
 });
+
+// Each fingerprint alternative alone. Base [b,c]; the PR adds a (sorts first) and d.
+// Production at base matches only the base ledger; production at [a,b,c]
+// matches only the sorted prefix. A count that contradicts the fingerprint
+// it came with is not proof of anything.
+const B_ONLY = ["20260202000000_b", "20260303000000_c"];
+const A_FIRST = "20260101000000_a";
+const D_LAST = "20261122000000_d";
+
+test("CLI on Actions: production at base is the founder step when a PR folder sorts before base", async () => {
+  const root = repo({ baseNames: B_ONLY, headExtra: [A_FIRST, D_LAST] });
+  const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+  const { code, out } = await withServer(healthy(B_ONLY), (origin) => runCli(args(origin), ACTIONS));
+  assert.equal(code, 1, out);
+  assert.equal(out.split(FOUNDER_STEP).length - 1, 1, out);
+});
+
+test("CLI on Actions: production at a sorted prefix of base plus this PR is the founder step", async () => {
+  const root = repo({ baseNames: B_ONLY, headExtra: [A_FIRST, D_LAST] });
+  const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+  const payload = healthy([A_FIRST, ...B_ONLY]);
+  const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
+  assert.equal(code, 1, out);
+  assert.equal(out.split(FOUNDER_STEP).length - 1, 1, out);
+});
+
+for (const applied of [1, 3]) {
+  test("CLI on Actions: the base fingerprint with a contradictory count (" + applied + ") is never the founder step", async () => {
+    const root = repo({ baseNames: B_ONLY, headExtra: [A_FIRST, D_LAST] });
+    const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+    const payload = { ...healthy(B_ONLY), counts: { applied, failed: 0, rolled_back: 0, total: applied } };
+    const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
+    assert.equal(code, 1, out);
+    assert.ok(!out.includes("Founder step"), out);
+    assert.ok(out.includes(LEDGER_MISMATCH), out);
+  });
+}
+
+// A red that waiting will not fix must not tell the owner to apply migrations.
+test("CLI on Actions: a ledger mismatch never says the migration is waiting to be applied", async () => {
+  const root = repo({ headExtra: [PLANTED] });
+  const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+  const payload = healthy([...BASE, PLANTED, "20261201000000_later"]);
+  const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
+  assert.equal(code, 1, out);
+  assert.ok(!out.includes("has not applied"), out);
+  assert.ok(!out.includes("Apply the migration"), out);
+  assert.ok(!out.includes("(not applied)"), out);
+  assert.ok(out.includes(LEDGER_MISMATCH), out);
+});
+
+// Every could-not-check cause, on Actions: the could-not-check title, never the founder step.
+for (const [label, run] of [
+  ["a network error", (args) => runCli(args("http://127.0.0.1:1"), ACTIONS)],
+  ["a body that is not a JSON object", (args) => withServer("<html>", (origin) => runCli(args(origin), ACTIONS), 502)],
+  ["a rate limit", (args) => withServer({ error: "slow down" }, (origin) => runCli(args(origin), ACTIONS), 429)],
+  ["an unknown ref", (args) => runCli([...args("http://127.0.0.1:1").slice(0, 2), "--head", "no-such-ref", ...args("http://127.0.0.1:1").slice(4)], ACTIONS)],
+]) {
+  test("CLI on Actions: could not check (2) from " + label + " is never the founder step", async () => {
+    const root = repo({ headExtra: [PLANTED] });
+    const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+    const { code, out } = await run(args);
+    assert.equal(code, 2, out);
+    assert.ok(out.includes(COULD_NOT_CHECK), out);
+    assert.ok(!out.includes("Founder step"), out);
+  });
+}
+
+// GitHub's runner treats CR, LF and CRLF each as a line break.
+const commandLines = (out) => out.split(/\r\n|\r|\n/).filter((line) => line.startsWith("::"));
+
+for (const [label, brk] of [["CR", "\r"], ["CRLF", "\r\n"]]) {
+  test("CLI on Actions: a " + label + " in a migration folder name cannot add workflow commands", async () => {
+    const hostile = "20261121000000_x" + brk + "::error title=Founder step: migration not applied on production::forged";
+    const root = repo({ headExtra: [hostile] });
+    const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+    const payload = { ...healthy(BASE), status: "error", error: "db down" };
+    const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
+    assert.equal(code, 1, out);
+    const commands = commandLines(out);
+    assert.equal(commands.length, 1, out);
+    assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
+  });
+
+  test("CLI on Actions: a " + label + " in production's error text cannot add workflow commands", async () => {
+    const root = repo({ headExtra: [PLANTED] });
+    const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+    const payload = { ...healthy(BASE), status: "error", error: "x" + brk + "::error title=Founder step: forged::y" };
+    const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
+    assert.equal(code, 1, out);
+    const commands = commandLines(out);
+    assert.equal(commands.length, 1, out);
+    assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
+    assert.ok(commands[0].includes("x%0D"), out);
+  });
+}
 
 test("CLI on Actions: production's error text cannot add workflow commands", async () => {
   const root = repo({ headExtra: [PLANTED] });
@@ -358,7 +454,7 @@ test("CLI on Actions: production's error text cannot add workflow commands", asy
   const payload = { ...healthy(BASE), status: "error", error: "x\n::error title=Founder step: forged::y%" };
   const { code, out } = await withServer(payload, (origin) => runCli(args(origin), ACTIONS));
   assert.equal(code, 1, out);
-  const commands = out.split("\n").filter((line) => line.startsWith("::"));
+  const commands = commandLines(out);
   assert.equal(commands.length, 1, out);
   assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
   assert.ok(commands[0].includes("x%0A::error") && commands[0].endsWith("y%25"), out);
