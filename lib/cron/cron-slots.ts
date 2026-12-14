@@ -1,11 +1,15 @@
 /**
- * RA-8843 / D-032 — the one owner of the rules that stop GitHub and the live
- * app's backup scheduler running the same slot of a production job.
+ * RA-8843 / D-032 / D-033 — the one owner of the rules that stop the live
+ * app's scheduler and GitHub running the same slot of a production job.
+ *
+ * Since D-033 the live app is the primary caller and GitHub the backup. The
+ * names below still say "backup" for the app's claims: they are the ids of
+ * rows already in CronJobRun, and renaming them would orphan those rows.
  *
  * Both sides write CronJobRun rows with fixed ids, so there is no migration:
  *  - cron-external:<path>         one row per route, holding when something
- *                                 other than the backup last called it
- *  - cron-backup:<path>:<slot>    one row per slot the backup claimed
+ *                                 other than the app's scheduler last called it
+ *  - cron-backup:<path>:<slot>    one row per slot the app's scheduler claimed
  * and both take the advisory lock cron-slot:<path> before they claim or record.
  *
  * A slot is the UTC quarter hour a tick job runs in, or for a daily job the
@@ -30,16 +34,26 @@ import { CRON_CLAIM_TRANSACTION_OPTIONS } from "./runner";
 
 /** Sent by the backup with the id of the claim it holds for that call. */
 export const BACKUP_CLAIM_HEADER = "x-cron-backup-claim";
-export const BACKUP_REFUSAL_REASON = "the backup scheduler ran this slot";
+export const BACKUP_REFUSAL_REASON =
+  "the live app's scheduler has claimed this slot";
 
 /**
- * From 1 November to 1 December 2026 GitHub never left more than 81 minutes
- * between two scheduled runs (2,946 runs), so two hours of silence is a stop,
- * not a late start.
+ * A heartbeat job is due every quarter hour, so two hours with no run from any
+ * caller is a stopped scheduler, not a slow one.
  */
 export const SCHEDULER_SILENT_AFTER_MINUTES = 120;
 /** A claim still "running" after this long belongs to a call that was lost. */
 const RUNNING_CLAIM_MINUTES = 10;
+/** How far ahead of this clock a recorded start may be and still count. */
+const FUTURE_SKEW_MINUTES = 5;
+/**
+ * A daily slot comes once a day, so a claim whose call failed is tried again
+ * on later passes, up to this many attempts in all. Never for a tick job: its
+ * next quarter is fifteen minutes away.
+ */
+export const DAILY_CLAIM_ATTEMPTS = 3;
+/** Claim rows older than this are removed; nothing reads them after a day. */
+const CLAIM_RETENTION_DAYS = 14;
 /** metadata of a claim whose call the gate let through. */
 const CLAIM_ACCEPTED = "accepted";
 const QUARTER_HOUR_MS = 15 * 60_000;
@@ -75,38 +89,21 @@ const lockSlot = (tx: Prisma.TransactionClient, path: string) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('cron-slot:' || ${path}))`;
 
 /**
- * When something other than the backup last called a quarter-hour tick route;
- * null when nothing is on record.
- *
- * Until the first such call is recorded (just after this shipped), the newest
- * tick job run stands in, ignoring every run from the first backup claim on:
- * those may be the backup's own.
+ * When a quarter-hour tick job last started, whoever called it: the app's own
+ * scheduler, GitHub, or a person. Null when nothing is on record. A run that
+ * failed still counts: it shows the scheduler is calling, and cron-watchdog
+ * reports the failure.
  */
-export async function lastOutsideTickCall(
+export async function lastTickRun(
+  now: Date = new Date(),
   db: Db = prisma,
 ): Promise<Date | null> {
-  const call = await db.cronJobRun.findFirst({
-    where: {
-      jobName: { in: TICK_CRONS.map((cron) => externalCallId(cron.path)) },
-    },
-    orderBy: { startedAt: "desc" },
-    select: { startedAt: true },
-  });
-  if (call) return call.startedAt;
-
-  const firstClaim = await db.cronJobRun.findFirst({
-    where: {
-      jobName: {
-        in: PRODUCTION_ENABLED.map((cron) => backupJobName(cron.path)),
-      },
-    },
-    orderBy: { startedAt: "asc" },
-    select: { startedAt: true },
-  });
   const run = await db.cronJobRun.findFirst({
     where: {
       jobName: { in: [...SCHEDULER_HEARTBEAT_JOBS] },
-      ...(firstClaim ? { startedAt: { lt: firstClaim.startedAt } } : {}),
+      // A start dated ahead of now (an instance with a fast clock) would keep
+      // the alarm quiet until long after the jobs stopped.
+      startedAt: { lte: minutesBefore(now, -FUTURE_SKEW_MINUTES) },
     },
     orderBy: { startedAt: "desc" },
     select: { startedAt: true },
@@ -114,16 +111,17 @@ export async function lastOutsideTickCall(
   return run?.startedAt ?? null;
 }
 
-export function isSchedulerSilent(lastCall: Date | null, now: Date): boolean {
+export function isSchedulerSilent(lastRun: Date | null, now: Date): boolean {
   return (
-    !lastCall || lastCall < minutesBefore(now, SCHEDULER_SILENT_AFTER_MINUTES)
+    !lastRun || lastRun < minutesBefore(now, SCHEDULER_SILENT_AFTER_MINUTES)
   );
 }
 
 /**
- * The jobs the backup may fire at `now` if the scheduler is silent: the ones a
- * tick starting now would fire, and each daily job whose hour passed at least
- * SCHEDULER_SILENT_AFTER_MINUTES ago.
+ * The jobs the app's scheduler fires at `now`: the ones a tick starting now
+ * would fire, and every daily job. A daily job's slot begins at its hour, so
+ * claimBackupSlot runs it once from that hour, not hours later when a GitHub
+ * line finally arrives.
  */
 export function backupDueCrons(now: Date): ProductionCron[] {
   const tick = dueProductionCrons(PRODUCTION_TICK_SCHEDULE, now);
@@ -131,33 +129,42 @@ export function backupDueCrons(now: Date): ProductionCron[] {
     throw new Error(apiErrorMessage(tick.error) ?? "unknown tick schedule");
   }
   const daily = PRODUCTION_ENABLED.filter(
-    (cron) =>
-      dailyHour(cron.cadence) !== null &&
-      slotStart(cron.cadence, now) <=
-        minutesBefore(now, SCHEDULER_SILENT_AFTER_MINUTES),
+    (cron) => dailyHour(cron.cadence) !== null,
   );
-  return [...tick.jobs, ...daily];
+  // Daily jobs first: the pass is serial, and a slow tick job must not push a
+  // once-a-day job (customer email among them) later into its hour.
+  return [...daily, ...tick.jobs];
 }
 
 /**
- * Claim the current slot of one job for the backup. Null when it must not run:
- * no longer due (earlier jobs in the pass may have run past its slot), the
- * scheduler is calling again, the route was already called since the slot
- * started (a daily job: or run), or the slot is already claimed.
+ * Claim the current slot of one job for the app's scheduler. Null when it must
+ * not run: no longer due (earlier jobs in the pass may have run past its slot),
+ * the route was already called from outside since the slot started (a daily
+ * job: or run, by anyone), or the slot is already claimed. An outside call uses
+ * only its own slot: it never stands the app's scheduler down.
+ *
+ * A daily job's claim is taken again (DAILY_CLAIM_ATTEMPTS in all) on one
+ * fact only: the claim is at least RUNNING_CLAIM_MINUTES old and no run of
+ * the job, of any status, has started in the slot. runCronJob writes that row
+ * the moment the job starts, so its absence proves no work began, whatever
+ * the call answered and whether or not the claim's outcome was recorded. A
+ * run that started and failed is not retried by the app.
  */
 export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
   return prisma.$transaction(async (tx) => {
     await lockSlot(tx, cron.path);
     const now = new Date();
     if (!backupDueCrons(now).some((due) => due.path === cron.path)) return null;
-    if (!isSchedulerSilent(await lastOutsideTickCall(tx), now)) return null;
 
     const slot = slotStart(cron.cadence, now);
-    const used = [externalCallId(cron.path)];
-    // A daily job has one slot a day, so a run of any origin has used it.
-    if (dailyHour(cron.cadence) !== null) used.push(cron.path);
+    const daily = dailyHour(cron.cadence) !== null;
+    // A tick job: an outside call has used the quarter. A daily job: a run of
+    // any origin and any status has used the day's slot. An outside call
+    // alone does not: it may have failed before the job started.
     const since = await tx.cronJobRun.findFirst({
-      where: { jobName: { in: used }, startedAt: { gte: slot } },
+      where: daily
+        ? { jobName: cron.path, startedAt: { gte: slot } }
+        : { jobName: externalCallId(cron.path), startedAt: { gte: slot } },
       select: { id: true },
     });
     if (since) return null;
@@ -165,9 +172,30 @@ export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
     const id = backupClaimId(cron.path, slot);
     const claimed = await tx.cronJobRun.findUnique({
       where: { id },
-      select: { id: true },
+      select: { startedAt: true, itemsProcessed: true },
     });
-    if (claimed) return null;
+    if (claimed) {
+      // itemsProcessed on a claim row counts the attempts after the first.
+      // The claim's status and the call's answer are not consulted: either
+      // can be wrong (an unreadable answer, a lost write); the run row is not.
+      const retryable =
+        daily &&
+        claimed.itemsProcessed + 1 < DAILY_CLAIM_ATTEMPTS &&
+        claimed.startedAt <= minutesBefore(now, RUNNING_CLAIM_MINUTES);
+      if (!retryable) return null;
+      await tx.cronJobRun.update({
+        where: { id },
+        data: {
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+          metadata: null,
+          errorMessage: null,
+          itemsProcessed: claimed.itemsProcessed + 1,
+        },
+      });
+      return id;
+    }
 
     await tx.cronJobRun.create({
       data: {
@@ -205,6 +233,29 @@ export async function finishBackupClaim(
     data: { status: "failed", completedAt, errorMessage },
   });
   return errorMessage;
+}
+
+/**
+ * Remove the app scheduler's claim rows older than CLAIM_RETENTION_DAYS. It
+ * writes about 360 a day; no rule reads one after its day has passed. Returns
+ * how many were removed.
+ */
+export async function purgeOldClaims(now: Date = new Date()): Promise<number> {
+  return prisma.$transaction(async (tx) => {
+    // A cleanup waiting on a locked row gives up instead of holding a
+    // connection; the next cleanup, six hours on, tries again.
+    await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+    await tx.$executeRaw`SET LOCAL statement_timeout = '30s'`;
+    const removed = await tx.cronJobRun.deleteMany({
+      where: {
+        jobName: {
+          in: PRODUCTION_ENABLED.map((cron) => backupJobName(cron.path)),
+        },
+        startedAt: { lt: minutesBefore(now, CLAIM_RETENTION_DAYS * 24 * 60) },
+      },
+    });
+    return removed.count;
+  });
 }
 
 /**

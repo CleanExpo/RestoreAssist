@@ -3,8 +3,14 @@ name: Cron — Production scheduled jobs
 # RA-7645 / D-027 (supersedes the trial-only workflow from RA-7597 / D-024).
 # Vercel cron hits the sandbox DB only. DigitalOcean App Platform has no
 # scheduler, and the production release contract forbids adding `jobs` to
-# .do/app.yaml. GitHub Actions is the live-host scheduler: every run GETs the
-# due routes on https://restoreassist.app/api/cron/<path> with CRON_SECRET.
+# .do/app.yaml. Every run GETs the due routes on
+# https://restoreassist.app/api/cron/<path> with CRON_SECRET.
+#
+# D-033: this workflow is now the BACKUP caller. The live app runs the same
+# jobs itself every five minutes (lib/cron/scheduler-backup.ts), because in
+# December 2026 GitHub started only a few of these runs a day. Whichever caller
+# reaches a slot first runs it; the other is answered "skipped". Keep this
+# workflow: it is what still runs the jobs if the app's scheduler fails.
 #
 # What runs, and how often, lives in lib/cron/production-schedule.ts. The
 # quarter-hour tick carries the 15-minute, 30-minute and hourly jobs; each
