@@ -202,8 +202,17 @@ export async function main(argv) {
   }
   const write = result.code === EXIT.PASS ? console.log : console.error;
   for (const line of lines) write(line);
+  // RA-9115. The release tooling reads this title: "Founder step: ..." is the
+  // marker declared in .github/pr-release-gate-founder-steps.json, and it means
+  // "waiting on the owner to apply the migration" (exit 1) and nothing else. A
+  // gate that could not check (exit 2) gets a different title, so it stays a
+  // real failure.
   if (result.code !== EXIT.PASS && process.env.GITHUB_ACTIONS === "true") {
-    console.log(`::error title=Migration not applied on production::${result.reason}`);
+    const title =
+      result.code === EXIT.DRIFT
+        ? "Founder step: migration not applied on production"
+        : "Migration gate could not check production";
+    console.log(`::error title=${title}::${result.reason}`);
   }
   return result.code;
 }
