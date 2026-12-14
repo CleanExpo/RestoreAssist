@@ -224,9 +224,9 @@ test("parseArgs refuses missing, repeated and unknown arguments", () => {
   });
 });
 
-function runCli(args) {
+function runCli(args, extraEnv = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [SCRIPT, ...args], { env: { PATH: process.env.PATH } });
+    const child = spawn(process.execPath, [SCRIPT, ...args], { env: { PATH: process.env.PATH, ...extraEnv } });
     let out = "";
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (out += d));
@@ -264,4 +264,37 @@ test("CLI: no arguments is could-not-check (2), not a pass", async () => {
   const { code, out } = await runCli([]);
   assert.equal(code, 2);
   assert.match(out, /FAIL \(could not check\).*--base is required/);
+});
+
+// RA-9115. The release tooling (skills-library ci_wait / pr_merge_ready) treats
+// this check's red as "waiting on the owner to apply the migration" only when
+// the check carries the exact founder-step title declared in
+// .github/pr-release-gate-founder-steps.json. That title must mean exit 1 and
+// nothing else: a gate that could not check (exit 2) is a real failure.
+const FOUNDER_STEP = "::error title=Founder step: migration not applied on production::";
+const COULD_NOT_CHECK = "::error title=Migration gate could not check production::";
+const ACTIONS = { GITHUB_ACTIONS: "true" };
+
+test("CLI on Actions: not applied (1) writes the founder-step title, once", async () => {
+  const root = repo({ headExtra: [PLANTED] });
+  const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+  const { code, out } = await withServer(healthy(BASE), (origin) => runCli(args(origin), ACTIONS));
+  assert.equal(code, 1, out);
+  assert.equal(out.split(FOUNDER_STEP).length - 1, 1, out);
+  assert.ok(!out.includes(COULD_NOT_CHECK), out);
+});
+
+test("CLI on Actions: could not check (2) never writes the founder-step title", async () => {
+  const { code, out } = await runCli([], ACTIONS);
+  assert.equal(code, 2, out);
+  assert.ok(out.includes(COULD_NOT_CHECK), out);
+  assert.ok(!out.includes("Founder step"), out);
+});
+
+test("CLI on Actions: a pass writes no error annotation", async () => {
+  const root = repo({ headExtra: [PLANTED] });
+  const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
+  const { code, out } = await withServer(healthy([...BASE, PLANTED]), (origin) => runCli(args(origin), ACTIONS));
+  assert.equal(code, 0, out);
+  assert.ok(!out.includes("::error"), out);
 });
