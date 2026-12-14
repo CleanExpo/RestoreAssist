@@ -151,20 +151,38 @@ export async function checkMigrationMergeGate(
         : result.reason;
   // RA-9115. Only one red means "waiting on the owner to apply the migration":
   // production reports a healthy, clean ledger (status ok, HTTP 200, nothing
-  // failed or rolled back) that is simply behind what this PR needs. An
-  // unhealthy production, a failed migration or a different migration applied
-  // is also DRIFT, but waiting will not fix it, so it is not the founder step.
-  const counts = payload?.counts;
-  const awaitingApply =
-    result.code === EXIT.DRIFT &&
-    response.status === 200 &&
-    payload?.status === "ok" &&
-    Number.isInteger(counts?.applied) &&
-    counts.failed === 0 &&
-    counts.rolled_back === 0 &&
-    counts.applied === counts.total &&
-    counts.applied < expected.count;
+  // failed or rolled back) whose fingerprint proves it is exactly an earlier
+  // point of the ledger this PR needs: the base branch's ledger, or the first
+  // `applied` names of base plus this PR in order. Counts alone are not proof
+  // (production could hold a migration that is in neither). An unhealthy
+  // production, a failed migration or a different migration applied is also
+  // DRIFT, but waiting will not fix it, so it is not the founder step.
+  const awaitingApply = isAwaitingApply(result, response.status, payload, baseNames, added);
   return { ...result, reason, added, awaitingApply };
+}
+
+function isAwaitingApply(result, httpStatus, payload, baseNames, added) {
+  const counts = payload?.counts;
+  const fingerprint = payload?.migrationLedgerFingerprint;
+  const needed = [...new Set([...baseNames, ...added])].sort();
+  if (
+    result.code !== EXIT.DRIFT ||
+    httpStatus !== 200 ||
+    payload?.status !== "ok" ||
+    typeof fingerprint !== "string" ||
+    !Number.isInteger(counts?.applied) ||
+    counts.applied < 1 ||
+    counts.failed !== 0 ||
+    counts.rolled_back !== 0 ||
+    counts.applied !== counts.total ||
+    counts.applied >= needed.length
+  ) {
+    return false;
+  }
+  return (
+    fingerprint === ledgerFromNames(baseNames).fingerprint ||
+    fingerprint === ledgerFromNames(needed.slice(0, counts.applied)).fingerprint
+  );
 }
 
 function firstLine(error) {
@@ -207,12 +225,13 @@ export async function main(argv) {
     result.repoCount === undefined
       ? ""
       : ` (expected ${result.repoCount ?? "?"}, production ${result.appliedCount ?? "?"})`;
-  // The reason can carry production's own error text. GitHub reads workflow
-  // commands from any output line, so the plain log gets it on one line and the
-  // annotation gets it escaped as GitHub specifies (% CR LF).
-  const reasonLine = String(result.reason).replace(/[\r\n]+/g, " ");
+  // The reason can carry production's own error text, and migration folder
+  // names come from the PR head (git keeps a newline inside a path). GitHub
+  // reads a workflow command from any output line that starts with "::", so
+  // every plain line is flattened to one line where it is written, below, and
+  // the annotation data is escaped as GitHub specifies (% CR LF).
   const reasonData = String(result.reason).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
-  const lines = [`[migration-merge-gate] ${label}: ${reasonLine}${counts}`];
+  const lines = [`[migration-merge-gate] ${label}: ${result.reason}${counts}`];
   for (const name of result.added) lines.push(`[migration-merge-gate]   adds ${name}`);
   if (result.code === EXIT.DRIFT) {
     lines.push(
@@ -221,7 +240,7 @@ export async function main(argv) {
     );
   }
   const write = result.code === EXIT.PASS ? console.log : console.error;
-  for (const line of lines) write(line);
+  for (const line of lines) write(String(line).replace(/[\r\n]+/g, " "));
   // RA-9115. The release tooling reads this title: "Founder step: ..." is the
   // marker declared in .github/pr-release-gate-founder-steps.json, and it means
   // "waiting on the owner to apply the migration" (exit 1 with awaitingApply)
