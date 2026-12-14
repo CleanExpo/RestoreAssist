@@ -143,12 +143,6 @@ export async function checkMigrationMergeGate(
 
   // Exact match only: no --allow-ahead for production.
   const result = compareLedger(response.status, payload, expected);
-  const reason =
-    result.code === EXIT.PASS
-      ? "production has applied every migration this PR adds"
-      : result.code === EXIT.DRIFT
-        ? `production has not applied this PR's migration(s): ${result.reason}`
-        : result.reason;
   // RA-9115. Only one red means "waiting on the owner to apply the migration":
   // production reports a healthy, clean ledger (status ok, HTTP 200, nothing
   // failed or rolled back) whose fingerprint proves it is exactly an earlier
@@ -158,6 +152,14 @@ export async function checkMigrationMergeGate(
   // production, a failed migration or a different migration applied is also
   // DRIFT, but waiting will not fix it, so it is not the founder step.
   const awaitingApply = isAwaitingApply(result, response.status, payload, baseNames, added);
+  const reason =
+    result.code === EXIT.PASS
+      ? "production has applied every migration this PR adds"
+      : result.code !== EXIT.DRIFT
+        ? result.reason
+        : awaitingApply
+          ? `production has not applied this PR's migration(s): ${result.reason}`
+          : `production's migration ledger does not match this PR: ${result.reason}`;
   return { ...result, reason, added, awaitingApply };
 }
 
@@ -179,10 +181,12 @@ function isAwaitingApply(result, httpStatus, payload, baseNames, added) {
   ) {
     return false;
   }
-  return (
-    fingerprint === ledgerFromNames(baseNames).fingerprint ||
-    fingerprint === ledgerFromNames(needed.slice(0, counts.applied)).fingerprint
-  );
+  // Each candidate is a whole receipt: its count and its fingerprint must both
+  // match, so a count that contradicts the fingerprint proves nothing.
+  return [baseNames, needed.slice(0, counts.applied)].some((names) => {
+    const ledger = ledgerFromNames(names);
+    return ledger.count === counts.applied && ledger.fingerprint === fingerprint;
+  });
 }
 
 function firstLine(error) {
@@ -220,7 +224,10 @@ export async function main(argv) {
     ? unchecked(`${parsed.error}; ${USAGE}`)
     : await checkMigrationMergeGate(parsed.values, { root: parsed.values.root ?? process.cwd() });
 
-  const label = { 0: "PASS", 1: "FAIL (not applied)", 2: "FAIL (could not check)" }[result.code];
+  const label =
+    result.code === EXIT.DRIFT && result.awaitingApply !== true
+      ? "FAIL (ledger mismatch)"
+      : { 0: "PASS", 1: "FAIL (not applied)", 2: "FAIL (could not check)" }[result.code];
   const counts =
     result.repoCount === undefined
       ? ""
@@ -233,10 +240,15 @@ export async function main(argv) {
   const reasonData = String(result.reason).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
   const lines = [`[migration-merge-gate] ${label}: ${result.reason}${counts}`];
   for (const name of result.added) lines.push(`[migration-merge-gate]   adds ${name}`);
-  if (result.code === EXIT.DRIFT) {
+  if (result.code === EXIT.DRIFT && result.awaitingApply === true) {
     lines.push(
       "[migration-merge-gate] Merging to main deploys production. Apply the migration(s) " +
         "through the owner-approved path first, then re-run this check.",
+    );
+  } else if (result.code === EXIT.DRIFT) {
+    lines.push(
+      "[migration-merge-gate] Production's migration ledger is not an earlier point of this PR's " +
+        "ledger, so applying this PR's migration(s) will not fix it. Investigate production first.",
     );
   }
   const write = result.code === EXIT.PASS ? console.log : console.error;
