@@ -20,3 +20,9 @@ This applies to every page a customer can see. It is enforced in CI by `check-vi
 6. **Visibility pillars first:** Find → Crawl → Index → Ranking are set up before any SEO/AEO/GEO tactics.
 7. **Process:** plan the page with the **SPM** skill (`/spm` — spec before build, include the media plan and prompt manifest), then pass the **SDA visual and commercial evidence gate** (`skills/visual-qa`, `sda_evidence_gate.py`: real Playwright screenshots at 390/768/1440, reduced-motion check, video frame review, named SDA rubric). Non-zero = HOLD.
 8. Generate media with `npx generate-media --prompts media.prompts.json` (dry run by default; `--go` uses the existing Higgsfield plan; keys from env, never printed). Render 3D with `npx blender-render model.glb --id <id>`.
+
+## Founder rulings, Phill McGurk, 14/12/2026
+
+- **Standard edition.** Where the water damage standard is cited, it is AS-IICRC S500:2025. Never S500:2021.
+- **Customer surfaces.** This does not override RA-8844 (Phill, 03/12/2026): no IICRC name or S500 designation is added to
+  anything customers see. Until Phill rules on that conflict, only internal lines change edition.
