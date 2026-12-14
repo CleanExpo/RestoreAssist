@@ -1,6 +1,7 @@
 /**
- * RA-8843 / D-032 — where the backup scheduler runs, how often it looks, and
- * that the slot gate never stops a job when the database cannot answer. The
+ * RA-8843 / D-032 / D-033 — where the app's scheduler runs, how often it
+ * claims, and that the slot gate never stops a job when the database cannot
+ * answer. The
  * claim rules themselves are proved on real Postgres in
  * scheduler-backup.integration.test.ts.
  */
@@ -75,7 +76,7 @@ describe("backupDueCrons away from a quarter-hour boundary", () => {
   const due = (time: string) =>
     backupDueCrons(new Date(`2026-12-03T${time}:00.000Z`)).map((c) => c.path);
 
-  it("takes the quarter's tick jobs and the daily jobs two hours past", () => {
+  it("takes the quarter's tick jobs and every daily job", () => {
     expect(due("08:22")).toEqual([
       "sync-xero-payments",
       "storage-mirror",
@@ -87,10 +88,13 @@ describe("backupDueCrons away from a quarter-hour boundary", () => {
     ]);
   });
 
-  it("leaves a daily job alone until its hour is two hours old", () => {
-    expect(due("21:07")).not.toContain("cron-watchdog");
-    expect(due("21:07")).toContain("pricing-setup-reminders");
-    expect(due("22:00")).toContain("cron-watchdog");
+  // D-033: the app is the primary caller, so a daily job is offered from its
+  // own hour; the claim then runs it once in that slot.
+  it("offers a daily job from its own hour, not two hours later", () => {
+    expect(due("19:02")).toContain("pricing-setup-reminders");
+    expect(due("20:01")).toContain("cron-watchdog");
+    expect(due("22:03")).toContain("trial-reminders");
+    expect(due("23:04")).toContain("winback");
   });
 });
 
@@ -141,44 +145,51 @@ describe("where the backup runs", () => {
     await vi.advanceTimersByTimeAsync(60 * 60_000);
 
     expect(mocks.findFirst).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
     expect(console.log).toHaveBeenCalledWith(
       expect.stringContaining("[scheduler-backup] off:"),
     );
     stop();
   });
 
-  it("looks five minutes after boot, then every five, and survives a failed read", async () => {
+  it("claims every due job five minutes after boot and every five after, with no silence check first", async () => {
     vi.useFakeTimers({ now: NOW });
     liveHost();
-    mocks.findFirst.mockRejectedValue(new Error("db down"));
+    mocks.transaction.mockRejectedValue(new Error("db down"));
 
     const stop = startSchedulerBackup();
     startSchedulerBackup();
     await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
-    expect(mocks.findFirst).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(mocks.findFirst).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
-    expect(mocks.findFirst).toHaveBeenCalledTimes(2);
+    // 08:12: one claim per job due then, each its own transaction, and no
+    // read of when GitHub last called before them.
+    const firstPass = backupDueCrons(new Date()).length;
+    expect(mocks.transaction).toHaveBeenCalledTimes(firstPass);
+    expect(mocks.findFirst).not.toHaveBeenCalled();
+    // One failed claim does not stop the others.
     expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining("check did not run"),
+      expect.stringContaining("did not run"),
       expect.anything(),
     );
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    const secondPass = backupDueCrons(new Date()).length;
+    expect(mocks.transaction).toHaveBeenCalledTimes(firstPass + secondPass);
 
     stop();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
-    expect(mocks.findFirst).toHaveBeenCalledTimes(2);
+    expect(mocks.transaction).toHaveBeenCalledTimes(firstPass + secondPass);
   });
 
   it("never runs two passes at once in one process", async () => {
     vi.useFakeTimers({ now: NOW });
     liveHost();
-    mocks.findFirst.mockReturnValue(new Promise(() => {}));
+    mocks.transaction.mockReturnValue(new Promise(() => {}));
 
     const stop = startSchedulerBackup();
     await vi.advanceTimersByTimeAsync(30 * 60_000);
 
-    expect(mocks.findFirst).toHaveBeenCalledTimes(1);
+    expect(mocks.transaction).toHaveBeenCalledTimes(1);
     stop();
   });
 });

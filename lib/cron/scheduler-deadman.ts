@@ -1,17 +1,18 @@
 /**
- * RA-8843 — notice, from outside GitHub Actions, that the production scheduler
- * has stopped.
+ * RA-8843 / D-033 — notice that the production jobs have stopped running.
  *
- * .github/workflows/cron-production.yml is the primary caller of the live cron
- * routes (D-027), and cron-watchdog is one of those routes, so when GitHub
- * stops starting jobs that alarm stops with it. This check runs inside the live
- * web service instead: every quarter hour it asks when something outside the
- * app last called a tick job (lastOutsideTickCall) and emails CRON_ALERT_EMAIL
- * when that is too long ago.
+ * cron-watchdog is itself a scheduled job, so it cannot report a scheduler that
+ * has stopped. This check runs separately inside the live web service: every
+ * quarter hour it asks when a quarter-hour tick job last started, whoever
+ * called it (lastTickRun), and emails CRON_ALERT_EMAIL when that is more than
+ * SCHEDULER_SILENT_AFTER_MINUTES ago.
  *
- * This check only reports. The backup that then runs the due jobs is
- * scheduler-backup.ts (D-032); its runs do not count here, so the alarm keeps
- * sounding while it covers.
+ * Since D-033 the app's own scheduler (scheduler-backup.ts) is the primary
+ * caller and GitHub the backup, so GitHub being quiet is not an alarm. What
+ * is: no job running at all, for example the app's scheduler stopped while
+ * the app still answers, or every claimed call failing to run its job.
+ *
+ * This check only reports.
  *
  * A send that returns no message id is retried at the next check, even though
  * the provider may have accepted it (a timeout, or a server error after
@@ -19,14 +20,15 @@
  * a repeated alarm costs less than a missed one.
  *
  * What it cannot see: the app itself being down (smoke-prod.yml watches that
- * from outside), the email provider refusing mail, and a tick job fired by
- * hand, which counts as an outside call.
+ * from outside, on the same GitHub schedule that has been unreliable), the
+ * email provider refusing mail, and a tick job fired by hand, which counts as
+ * a run.
  */
 
 import { sendEmail } from "@/lib/email-send";
 import { isProductionBuild, isVercelHost, readEnv } from "@/lib/env";
 import { prisma } from "@/lib/prisma";
-import { isSchedulerSilent, lastOutsideTickCall } from "./cron-slots";
+import { isSchedulerSilent, lastTickRun } from "./cron-slots";
 import { PRODUCTION_ORIGIN } from "./production-schedule";
 import { CRON_CLAIM_TRANSACTION_OPTIONS } from "./runner";
 
@@ -57,7 +59,7 @@ const before = (now: Date, minutes: number) =>
 export async function checkProductionScheduler(
   now: Date = new Date(),
 ): Promise<SchedulerCheck> {
-  const lastCallAt = await lastOutsideTickCall();
+  const lastCallAt = await lastTickRun();
   if (!isSchedulerSilent(lastCallAt, now)) return "alive";
 
   const to = readEnv("CRON_ALERT_EMAIL")?.trim();
@@ -96,7 +98,7 @@ export async function checkProductionScheduler(
  */
 function claimAlert(lastCallAt: Date | null, now: Date) {
   const reminderCutoff = before(now, REMINDER_AFTER_MINUTES);
-  // An alert older than the last outside call belongs to an earlier outage.
+  // An alert older than the last tick job run belongs to an earlier outage.
   const since =
     lastCallAt && lastCallAt > reminderCutoff ? lastCallAt : reminderCutoff;
 
@@ -130,27 +132,27 @@ function claimAlert(lastCallAt: Date | null, now: Date) {
 
 function describeLastCall(lastCallAt: Date | null): string {
   return lastCallAt
-    ? `last outside call to a tick job ${lastCallAt.toISOString()}`
+    ? `last tick job run ${lastCallAt.toISOString()}`
     : "no run on record";
 }
 
 function alertEmail(lastCallAt: Date | null, now: Date) {
   const silence = lastCallAt
-    ? `no outside cron call for ${Math.floor((now.getTime() - lastCallAt.getTime()) / 60_000)} minutes`
+    ? `no cron job has run for ${Math.floor((now.getTime() - lastCallAt.getTime()) / 60_000)} minutes`
     : "no cron run on record";
   return {
     subject: `RestoreAssist: production scheduler has stopped (${silence})`,
     html: `
   <div style="font-family:system-ui,sans-serif;">
     <h2 style="margin:0 0 8px;">RestoreAssist production scheduler has stopped</h2>
-    <p>Nothing outside the app is calling the live cron routes: ${describeLastCall(lastCallAt)} (checked ${now.toISOString()}).</p>
-    <p>The live app is now running the due jobs itself as a backup (D-032). The backup makes one attempt per slot, and a daily job whose hour fell in a shorter stop is not caught up. CronJobRun rows named cron-backup:* show what it called and what failed.</p>
+    <p>No quarter-hour cron job has run on the live app, whoever called it: ${describeLastCall(lastCallAt)} (checked ${now.toISOString()}).</p>
+    <p>The live app runs the jobs itself every five minutes and GitHub calls the same routes as a backup (D-033), so both have failed to run anything. CronJobRun rows named cron-backup:* show what the app's scheduler claimed and what failed.</p>
     <ol>
+      <li>Read the live app's logs for lines starting [scheduler-backup]: "off" means the scheduler did not start, "did not run" means a claim failed.</li>
       <li>On GitHub, open the workflow "Cron — Production scheduled jobs" and read the newest run.</li>
-      <li>A job with no steps was never started: check the account's Billing and plans page.</li>
       <li>After it recovers, check the daily jobs that fell in the gap.</li>
     </ol>
-    <p>Sent by the live app itself. A reminder follows every six hours until an outside call arrives.</p>
+    <p>Sent by the live app itself. A reminder follows every six hours until a job runs again.</p>
   </div>`,
   };
 }

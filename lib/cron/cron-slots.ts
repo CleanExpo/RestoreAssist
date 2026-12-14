@@ -1,11 +1,15 @@
 /**
- * RA-8843 / D-032 — the one owner of the rules that stop GitHub and the live
- * app's backup scheduler running the same slot of a production job.
+ * RA-8843 / D-032 / D-033 — the one owner of the rules that stop the live
+ * app's scheduler and GitHub running the same slot of a production job.
+ *
+ * Since D-033 the live app is the primary caller and GitHub the backup. The
+ * names below still say "backup" for the app's claims: they are the ids of
+ * rows already in CronJobRun, and renaming them would orphan those rows.
  *
  * Both sides write CronJobRun rows with fixed ids, so there is no migration:
  *  - cron-external:<path>         one row per route, holding when something
- *                                 other than the backup last called it
- *  - cron-backup:<path>:<slot>    one row per slot the backup claimed
+ *                                 other than the app's scheduler last called it
+ *  - cron-backup:<path>:<slot>    one row per slot the app's scheduler claimed
  * and both take the advisory lock cron-slot:<path> before they claim or record.
  *
  * A slot is the UTC quarter hour a tick job runs in, or for a daily job the
@@ -30,12 +34,11 @@ import { CRON_CLAIM_TRANSACTION_OPTIONS } from "./runner";
 
 /** Sent by the backup with the id of the claim it holds for that call. */
 export const BACKUP_CLAIM_HEADER = "x-cron-backup-claim";
-export const BACKUP_REFUSAL_REASON = "the backup scheduler ran this slot";
+export const BACKUP_REFUSAL_REASON = "the live app's scheduler ran this slot";
 
 /**
- * From 1 November to 1 December 2026 GitHub never left more than 81 minutes
- * between two scheduled runs (2,946 runs), so two hours of silence is a stop,
- * not a late start.
+ * A heartbeat job is due every quarter hour, so two hours with no run from any
+ * caller is a stopped scheduler, not a slow one.
  */
 export const SCHEDULER_SILENT_AFTER_MINUTES = 120;
 /** A claim still "running" after this long belongs to a call that was lost. */
@@ -75,55 +78,31 @@ const lockSlot = (tx: Prisma.TransactionClient, path: string) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('cron-slot:' || ${path}))`;
 
 /**
- * When something other than the backup last called a quarter-hour tick route;
- * null when nothing is on record.
- *
- * Until the first such call is recorded (just after this shipped), the newest
- * tick job run stands in, ignoring every run from the first backup claim on:
- * those may be the backup's own.
+ * When a quarter-hour tick job last started, whoever called it: the app's own
+ * scheduler, GitHub, or a person. Null when nothing is on record. A run that
+ * failed still counts: it shows the scheduler is calling, and cron-watchdog
+ * reports the failure.
  */
-export async function lastOutsideTickCall(
-  db: Db = prisma,
-): Promise<Date | null> {
-  const call = await db.cronJobRun.findFirst({
-    where: {
-      jobName: { in: TICK_CRONS.map((cron) => externalCallId(cron.path)) },
-    },
-    orderBy: { startedAt: "desc" },
-    select: { startedAt: true },
-  });
-  if (call) return call.startedAt;
-
-  const firstClaim = await db.cronJobRun.findFirst({
-    where: {
-      jobName: {
-        in: PRODUCTION_ENABLED.map((cron) => backupJobName(cron.path)),
-      },
-    },
-    orderBy: { startedAt: "asc" },
-    select: { startedAt: true },
-  });
+export async function lastTickRun(db: Db = prisma): Promise<Date | null> {
   const run = await db.cronJobRun.findFirst({
-    where: {
-      jobName: { in: [...SCHEDULER_HEARTBEAT_JOBS] },
-      ...(firstClaim ? { startedAt: { lt: firstClaim.startedAt } } : {}),
-    },
+    where: { jobName: { in: [...SCHEDULER_HEARTBEAT_JOBS] } },
     orderBy: { startedAt: "desc" },
     select: { startedAt: true },
   });
   return run?.startedAt ?? null;
 }
 
-export function isSchedulerSilent(lastCall: Date | null, now: Date): boolean {
+export function isSchedulerSilent(lastRun: Date | null, now: Date): boolean {
   return (
-    !lastCall || lastCall < minutesBefore(now, SCHEDULER_SILENT_AFTER_MINUTES)
+    !lastRun || lastRun < minutesBefore(now, SCHEDULER_SILENT_AFTER_MINUTES)
   );
 }
 
 /**
- * The jobs the backup may fire at `now` if the scheduler is silent: the ones a
- * tick starting now would fire, and each daily job whose hour passed at least
- * SCHEDULER_SILENT_AFTER_MINUTES ago.
+ * The jobs the app's scheduler fires at `now`: the ones a tick starting now
+ * would fire, and every daily job. A daily job's slot begins at its hour, so
+ * claimBackupSlot runs it once from that hour, not hours later when a GitHub
+ * line finally arrives.
  */
 export function backupDueCrons(now: Date): ProductionCron[] {
   const tick = dueProductionCrons(PRODUCTION_TICK_SCHEDULE, now);
@@ -131,26 +110,23 @@ export function backupDueCrons(now: Date): ProductionCron[] {
     throw new Error(apiErrorMessage(tick.error) ?? "unknown tick schedule");
   }
   const daily = PRODUCTION_ENABLED.filter(
-    (cron) =>
-      dailyHour(cron.cadence) !== null &&
-      slotStart(cron.cadence, now) <=
-        minutesBefore(now, SCHEDULER_SILENT_AFTER_MINUTES),
+    (cron) => dailyHour(cron.cadence) !== null,
   );
   return [...tick.jobs, ...daily];
 }
 
 /**
- * Claim the current slot of one job for the backup. Null when it must not run:
- * no longer due (earlier jobs in the pass may have run past its slot), the
- * scheduler is calling again, the route was already called since the slot
- * started (a daily job: or run), or the slot is already claimed.
+ * Claim the current slot of one job for the app's scheduler. Null when it must
+ * not run: no longer due (earlier jobs in the pass may have run past its slot),
+ * the route was already called from outside since the slot started (a daily
+ * job: or run, by anyone), or the slot is already claimed. An outside call uses
+ * only its own slot: it never stands the app's scheduler down.
  */
 export function claimBackupSlot(cron: ProductionCron): Promise<string | null> {
   return prisma.$transaction(async (tx) => {
     await lockSlot(tx, cron.path);
     const now = new Date();
     if (!backupDueCrons(now).some((due) => due.path === cron.path)) return null;
-    if (!isSchedulerSilent(await lastOutsideTickCall(tx), now)) return null;
 
     const slot = slotStart(cron.cadence, now);
     const used = [externalCallId(cron.path)];

@@ -1,7 +1,7 @@
 /**
- * RA-8843 / D-032 — the live app fires the production jobs only after GitHub
- * has been silent for two hours, never repeats a slot, and does not silence the
- * alarm that says GitHub stopped.
+ * RA-8843 / D-032 / D-033 — the live app runs the production jobs itself on
+ * time, GitHub's calls are the backup, no slot runs twice, and the alarm sounds
+ * only when nothing runs at all.
  *
  * Real Postgres and the real route handlers: the injected fetch dispatches to
  * them, so the claim header and the slot gate are exercised end to end. Only
@@ -49,7 +49,7 @@ import {
   backupClaimId,
   backupJobName,
   externalCallId,
-  lastOutsideTickCall,
+  lastTickRun,
   slotStart,
 } from "../cron-slots";
 import {
@@ -269,7 +269,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
       expect(Object.keys(ROUTES).sort()).toEqual(ALL_PATHS);
     });
 
-    it("forced GitHub stop: the backup fires every due job and the alarm is raised", async () => {
+    it("GitHub stopped: the app fires every due job and the alarm stays quiet", async () => {
       await stoppedScheduler();
       const app = appFetch();
 
@@ -292,25 +292,58 @@ describe.skipIf(!process.env.DATABASE_URL)(
       ]) {
         expect(await runsSince(jobName, 0), jobName).toBe(1);
       }
-      await expect(checkProductionScheduler(new Date())).resolves.toBe(
-        "alerted",
-      );
-      expect(alarmEmails()).toHaveLength(1);
+      // D-033: the app's own runs are the scheduler running.
+      await expect(checkProductionScheduler(new Date())).resolves.toBe("alive");
+      expect(alarmEmails()).toHaveLength(0);
     });
 
-    it("normal run: GitHub calling in means the backup fires nothing", async () => {
-      clock(-120);
+    it("GitHub on time: the app runs only the slots GitHub has not", async () => {
       await githubTick();
+      for (const path of ALL_PATHS) {
+        const cron = PRODUCTION_ENABLED.find((c) => c.path === path);
+        if (cron?.cadence.startsWith("daily@")) await github(path);
+      }
       const app = appFetch();
 
-      for (const minutes of [-115, -60, -39, 0]) {
-        clock(minutes);
-        await expect(runSchedulerBackup(app.send)).resolves.toEqual([]);
-      }
-
-      expect(app.calls).toEqual([]);
+      clock(5);
+      await expect(runSchedulerBackup(app.send)).resolves.toEqual([]);
       expect(await claims()).toEqual([]);
+
+      // The next quarter hour nobody has called: the app runs it at once.
+      clock(15);
+      const tick = dueProductionCrons(PRODUCTION_TICK_SCHEDULE, new Date());
+      if (!tick.ok) throw new Error(tick.error);
+      const fired = await runSchedulerBackup(app.send);
+      expect([...fired].sort()).toEqual(
+        tick.jobs.map((job) => job.path).sort(),
+      );
       await expect(checkProductionScheduler(new Date())).resolves.toBe("alive");
+    });
+
+    it("runs a daily job from its own hour, not two hours later", async () => {
+      // 19:02 UTC: pricing-setup-reminders (daily@19) ran yesterday, in the
+      // slot that ended at 19:00 today.
+      const nineteen = Date.parse("2097-03-10T19:00:00.000Z");
+      await prisma.cronJobRun.create({
+        data: {
+          jobName: "pricing-setup-reminders",
+          status: "completed",
+          startedAt: new Date(nineteen - 23 * 60 * 60_000),
+        },
+      });
+      vi.setSystemTime(new Date(nineteen + 2 * 60_000));
+
+      const fired = await runSchedulerBackup(appFetch().send);
+
+      expect(fired).toContain("pricing-setup-reminders");
+      expect(
+        await prisma.cronJobRun.count({
+          where: {
+            jobName: "pricing-setup-reminders",
+            startedAt: { gte: new Date(nineteen) },
+          },
+        }),
+      ).toBe(1);
     });
 
     it("two instances at once fire each job slot once", async () => {
@@ -385,7 +418,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
       );
     });
 
-    it("a refused GitHub call still stands the backup down", async () => {
+    it("an outside call uses only its own slot and never stands the app down", async () => {
       await stoppedScheduler();
       await runSchedulerBackup(appFetch().send);
       clock(7);
@@ -393,25 +426,26 @@ describe.skipIf(!process.env.DATABASE_URL)(
 
       clock(15);
       const app = appFetch();
-      await expect(runSchedulerBackup(app.send)).resolves.toEqual([]);
-      expect(app.calls).toEqual([]);
+      await expect(runSchedulerBackup(app.send)).resolves.toContain(
+        "sync-xero-payments",
+      );
+      expect(app.calls).toContain("sync-xero-payments");
     });
 
-    it("backup runs do not silence the alarm", async () => {
-      // No outside call on record yet: only the runs from before the stop.
+    it("the alarm sounds when nothing has run, and the app's own runs end it", async () => {
       await tickRunAt(-180);
+      await expect(lastTickRun()).resolves.toEqual(at(-180));
+      await expect(checkProductionScheduler(new Date())).resolves.toBe(
+        "alerted",
+      );
+
       const first = await runSchedulerBackup(appFetch().send);
       expect(first).toContain("sync-xero-payments");
       expect(await runsSince("sync-xero-payments", 0)).toBe(1);
 
       clock(20);
-      await expect(lastOutsideTickCall()).resolves.toEqual(at(-180));
-      await expect(checkProductionScheduler(new Date())).resolves.toBe(
-        "alerted",
-      );
-      await expect(runSchedulerBackup(appFetch().send)).resolves.toContain(
-        "sync-xero-payments",
-      );
+      await expect(lastTickRun()).resolves.toEqual(at(0));
+      await expect(checkProductionScheduler(new Date())).resolves.toBe("alive");
     });
 
     it("with no backup claim a GitHub call runs as before", async () => {
@@ -433,13 +467,16 @@ describe.skipIf(!process.env.DATABASE_URL)(
       ]);
     });
 
-    it("a deploy with no outside call on record is not a stopped scheduler", async () => {
+    it("a deploy is not a stopped scheduler, and runs the slot nobody has run", async () => {
       await tickRunAt(-10);
+      await expect(checkProductionScheduler(new Date())).resolves.toBe("alive");
       const app = appFetch();
 
-      await expect(runSchedulerBackup(app.send)).resolves.toEqual([]);
+      await expect(runSchedulerBackup(app.send)).resolves.toContain(
+        "sync-xero-payments",
+      );
 
-      expect(app.calls).toEqual([]);
+      expect(await runsSince("sync-xero-payments", 0)).toBe(1);
       await expect(checkProductionScheduler(new Date())).resolves.toBe("alive");
     });
 
@@ -541,8 +578,8 @@ describe.skipIf(!process.env.DATABASE_URL)(
       const rows = await claims();
       expect(rows).toHaveLength(ALL_PATHS.length);
       expect(rows.filter((row) => row.status !== "failed")).toEqual([]);
-      // The app's own call is not the scheduler coming back.
-      await expect(lastOutsideTickCall()).resolves.toEqual(at(-180));
+      // Calls that ran nothing are not the scheduler running.
+      await expect(lastTickRun()).resolves.toEqual(at(-180));
       await expect(checkProductionScheduler(new Date())).resolves.toBe(
         "alerted",
       );
@@ -570,7 +607,6 @@ describe.skipIf(!process.env.DATABASE_URL)(
           select: { status: true },
         }),
       ).toEqual({ status: "failed" });
-      await expect(lastOutsideTickCall()).resolves.toEqual(at(-180));
 
       clock(20);
       await runSchedulerBackup(app.send);

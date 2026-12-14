@@ -89,6 +89,19 @@ describe("heartbeat", () => {
 });
 
 describe("checkProductionScheduler", () => {
+  // D-033: the app's own scheduler is the primary caller, so its runs count;
+  // GitHub being quiet is not an outage.
+  it("reads the newest tick job run from any caller, not GitHub's calls", async () => {
+    database({ lastRunAt: minutesAgo(5) });
+
+    await expect(checkProductionScheduler(NOW)).resolves.toBe("alive");
+
+    expect(mocks.findFirst).toHaveBeenCalledTimes(1);
+    expect(mocks.findFirst.mock.calls[0][0].where).toEqual({
+      jobName: { in: [...SCHEDULER_HEARTBEAT_JOBS] },
+    });
+  });
+
   it("sends nothing while runs are still arriving", async () => {
     database({ lastRunAt: minutesAgo(SCHEDULER_SILENT_AFTER_MINUTES) });
 

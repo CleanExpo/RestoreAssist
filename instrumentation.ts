@@ -16,8 +16,8 @@ import { reportError } from "@/lib/observability";
 
 export async function register() {
   if (!isNodeRuntime()) return;
-  // RA-8843: the live web service watches that the scheduler outside it is
-  // still calling in. A watch that cannot start must not stop the server.
+  // RA-8843: the live web service watches that the production jobs are still
+  // running. A watch that cannot start must not stop the server.
   try {
     const { startSchedulerWatch } =
       await import("@/lib/cron/scheduler-deadman");
@@ -25,7 +25,7 @@ export async function register() {
   } catch (error) {
     reportError(error, { stage: "scheduler-watch-start" });
   }
-  // D-032: and runs the due jobs itself once that scheduler has gone silent.
+  // D-033: and runs the due jobs itself, with GitHub as the backup caller.
   try {
     const { startSchedulerBackup } =
       await import("@/lib/cron/scheduler-backup");

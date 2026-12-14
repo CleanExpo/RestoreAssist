@@ -7,9 +7,10 @@
  * https://restoreassist.app/api/cron/<path> with CRON_SECRET, driven by this
  * file through `scripts/ci/trigger-production-crons.mjs`.
  *
- * GitHub is the primary caller. When it has been silent for two hours the live
- * app fires the same list itself (D-032, lib/cron/scheduler-backup.ts), and
- * lib/cron/cron-slots.ts stops the two running one slot twice.
+ * Since D-033 the live app is the primary caller: every five minutes it fires
+ * the due jobs of this list itself (lib/cron/scheduler-backup.ts). The GitHub
+ * workflow stays as the backup caller, and lib/cron/cron-slots.ts stops the
+ * two running one slot twice.
  *
  * Every directory under app/api/cron is in exactly one list below; the
  * coverage test fails otherwise. A route that production does not run says
@@ -29,8 +30,7 @@
  *    daily job whose slot started DAILY_CATCH_UP_AFTER_MINUTES or more ago
  *    (dailyCatchUpCrons). A job that already ran this slot answers "skipped";
  *    a job whose line was dropped runs once, for today, never for past days.
- *    The backup (D-032) fires a daily job only two hours after its hour, and
- *    only if nothing has.
+ *    The live app (D-033) fires a daily job from its hour, if nothing has.
  *  - A manual dispatch may name one daily job (the workflow's `job` input);
  *    see manualDailyCron.
  *

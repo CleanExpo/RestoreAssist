@@ -274,6 +274,19 @@ Append-only record of resolved product and architecture decisions. New decisions
   - If the slot gate cannot reach the database on an outside call, the job runs.
 - **Evidence:** RA-8843; `lib/cron/__tests__/scheduler-backup.integration.test.ts`; `lib/cron/__tests__/scheduler-backup.test.ts`; `lib/cron/__tests__/cron-slot-gate.test.ts`. **Date:** 2026-12-03. **Owner:** Phill McGurk.
 
+### D-033 — The live app is the primary cron caller; GitHub is the backup (supersedes the "GitHub primary" part of D-027 and D-032; amends D-031)
+
+- **Decision:** The web service on `https://restoreassist.app` runs the production jobs itself. Every five minutes it claims and calls each due route: quarter-hour jobs in their own quarter hour, and each daily job from its own hour. It no longer waits for GitHub to fall silent. `cron-production.yml` keeps calling the same routes as the backup caller. The slot gate of D-032 is unchanged: whichever caller reaches a slot first runs it, and the other is answered as skipped. An outside call uses only its own slot and no longer stands the app's scheduler down. The alarm of D-031 now reads the newest run of a quarter-hour job from any caller, so it sounds when nothing runs at all, not when GitHub is merely quiet.
+- **Reason:** From 8 to 14 December 2026 GitHub started about 4 of the roughly 100 scheduled runs a day for this repository, across every scheduled workflow, and the daily lines arrived 8 to 13 hours late. GitHub's late calls to the daily jobs were all answered as skipped, so the D-032 backup was already running them, but only two hours after their hour, and the alarm of D-031, which reads outside calls, would have been raised for most of that time. The 120-minute silence rule assumed GitHub was reliable (2,946 runs in November); it no longer is.
+- **Alternatives:** a scheduler on another host, such as a Mac Mini job or Supabase `pg_cron` (rejected for now: another copy of `CRON_SECRET` and another machine or a production database change to own); shortening the silence rule (rejected: GitHub quiet is now the normal state, so the rule would always be met and only add delay); adding `jobs` to `.do/app.yaml` (forbidden by the release contract).
+- **Consequences:** Daily jobs, including customer email (trial reminders, win-back, pricing reminders), run within about five minutes of their hour instead of two hours later. Named limits:
+  - It cannot run anything while the app is down; GitHub then still calls when it does start runs. `smoke-prod.yml`, the outside check that the app is up, runs on the same unreliable GitHub schedule.
+  - After a deploy the first pass is five minutes after start, and a daily slot that has not run yet runs then.
+  - Each instance tries every due job every five minutes; the database lock and claim stop a second run, at the cost of a few small transactions per instance per pass.
+  - The identifiers still say "backup" (`cron-backup:*` rows, `BACKUP_CLAIM_HEADER`): renaming them would orphan rows already recorded.
+  - The D-032 limits on claims, lost answers and late calls still apply.
+- **Evidence:** GitHub Actions run list and logs for `cron-production.yml` and `smoke-prod.yml` (14 and 8 scheduled runs from 11 to 14 December 2026); `lib/cron/__tests__/scheduler-backup.test.ts`; `lib/cron/__tests__/scheduler-backup.integration.test.ts`; `lib/cron/__tests__/scheduler-deadman.test.ts`. **Date:** 2026-12-14. **Owner:** Phill McGurk ("Yes, build it", 14/12/2026).
+
 ---
 
 ### D-030 — Every business on a current trial has the full plan until its trial ends

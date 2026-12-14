@@ -1,12 +1,15 @@
 /**
- * RA-8843 / D-032 — the live app fires the production jobs when GitHub goes
- * silent.
+ * RA-8843 / D-032 / D-033 — the live app runs the production jobs itself.
  *
- * .github/workflows/cron-production.yml stays the primary scheduler. This runs
- * inside the live web service and does nothing until no outside call to a
- * quarter-hour tick job has been recorded for SCHEDULER_SILENT_AFTER_MINUTES.
- * Then it calls the due routes at the same public address GitHub uses, one at a
- * time, holding a claim for each slot (lib/cron/cron-slots.ts).
+ * Since D-033 this is the primary scheduler. Every five minutes it calls each
+ * due route at the public address, one at a time, holding a claim for each
+ * slot (lib/cron/cron-slots.ts): quarter-hour jobs in their own quarter hour,
+ * daily jobs from their own hour. .github/workflows/cron-production.yml still
+ * calls the same routes; whichever caller reaches a slot first runs it, and
+ * the other is answered as skipped.
+ *
+ * Why: in December 2026 GitHub started only a few of the roughly 100 scheduled
+ * runs a day, and its daily lines arrived 8 to 13 hours late.
  *
  * One attempt per slot: a claim whose call failed is marked failed and not
  * retried, though GitHub may still run that slot. It cannot help while the app
@@ -21,8 +24,6 @@ import {
   backupDueCrons,
   claimBackupSlot,
   finishBackupClaim,
-  isSchedulerSilent,
-  lastOutsideTickCall,
 } from "./cron-slots";
 import { PRODUCTION_ORIGIN } from "./production-schedule";
 import { schedulerWatchDisabledReason } from "./scheduler-deadman";
@@ -65,21 +66,19 @@ async function fire(
 }
 
 /**
- * One pass. Returns the routes it called. A database error before the first
- * claim is thrown: a read that failed says nothing about the scheduler.
+ * One pass. Returns the routes it called. A job whose claim cannot be read or
+ * written is logged and skipped; the rest still run.
  */
 export async function runSchedulerBackup(
   send: typeof fetch = fetch,
 ): Promise<string[]> {
   const secret = readEnv("CRON_SECRET");
   if (!secret) return [];
-  const now = new Date();
-  if (!isSchedulerSilent(await lastOutsideTickCall(), now)) return [];
 
   const fired: string[] = [];
-  for (const cron of backupDueCrons(now)) {
+  for (const cron of backupDueCrons(new Date())) {
     try {
-      // Re-checks silence and due-ness under the slot's lock.
+      // Re-checks due-ness and earlier calls under the slot's lock.
       const claimId = await claimBackupSlot(cron);
       if (!claimId) continue;
       fired.push(cron.path);
@@ -130,6 +129,6 @@ export function startSchedulerBackup(): () => void {
     if (repeating) clearInterval(repeating);
     stopBackup = null;
   };
-  console.log("[scheduler-backup] on: checking the scheduler every 5 minutes");
+  console.log("[scheduler-backup] on: running the due jobs every 5 minutes");
   return stopBackup;
 }
