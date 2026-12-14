@@ -50,15 +50,22 @@ const VERDICT_BY_CODE = {
 };
 
 /**
- * RA-9118. The health status is untrusted input. A string is quoted (cut to
- * 120 characters); anything else is named by its type and never serialised,
- * because JSON.stringify recurses and a deeply nested value overflows the
- * stack, so the gate would throw and write no failure at all.
+ * RA-9118. Production's health text is untrusted input, so every piece of it
+ * that reaches a reason is cut to 120 characters.
+ */
+const UNTRUSTED_TEXT_LIMIT = 120;
+function clip(text) {
+  return text.length > UNTRUSTED_TEXT_LIMIT ? `${text.slice(0, UNTRUSTED_TEXT_LIMIT)}...` : text;
+}
+
+/**
+ * RA-9118. A string status is quoted (clipped); anything else is named by its
+ * type and never serialised, because JSON.stringify recurses and a deeply
+ * nested value overflows the stack, so the gate would throw and write no
+ * failure at all.
  */
 function describeStatus(status) {
-  if (typeof status === "string") {
-    return JSON.stringify(status.length > 120 ? `${status.slice(0, 120)}...` : status);
-  }
+  if (typeof status === "string") return JSON.stringify(clip(status));
   if (status === null || status === undefined) return "null";
   if (Array.isArray(status)) return "an array";
   return typeof status === "object" ? "an object" : `a ${typeof status}`;
@@ -97,7 +104,7 @@ function compareLedgerCodes(httpStatus, payload, expected, allowAhead) {
     };
   }
   if (payload.status !== "ok" || httpStatus !== 200) {
-    const detail = typeof payload.error === "string" ? `: ${payload.error}` : "";
+    const detail = typeof payload.error === "string" ? `: ${clip(payload.error)}` : "";
     return {
       code: EXIT.DRIFT,
       reason: `health reports ${describeStatus(payload.status)} (HTTP ${httpStatus})${detail}`,
