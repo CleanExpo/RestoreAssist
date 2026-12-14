@@ -444,7 +444,8 @@ for (const [label, brk] of [["CR", "\r"], ["CRLF", "\r\n"]]) {
     const commands = commandLines(out);
     assert.equal(commands.length, 1, out);
     assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
-    assert.ok(commands[0].includes("x%0D"), out);
+    // RA-9118: clip() turns the break into one space before the gate escapes the text.
+    assert.ok(commands[0].includes("x ::error"), out);
   });
 }
 
@@ -472,7 +473,8 @@ test("CLI on Actions: production's error text cannot add workflow commands", asy
   const commands = commandLines(out);
   assert.equal(commands.length, 1, out);
   assert.ok(commands[0].startsWith(LEDGER_MISMATCH), out);
-  assert.ok(commands[0].includes("x%0A::error") && commands[0].endsWith("y%25"), out);
+  // RA-9118: clip() turns the break into one space; the gate still escapes "%".
+  assert.ok(commands[0].includes("x ::error") && commands[0].endsWith("y%25"), out);
 });
 
 test("CLI on Actions: a pass writes no error annotation", async () => {
