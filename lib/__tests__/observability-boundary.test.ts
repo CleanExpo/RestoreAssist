@@ -29,9 +29,15 @@ describe("reportError never throws", () => {
   it("logs a non-string stack as text with tokens removed", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     const odd = new Error("boom");
-    Object.defineProperty(odd, "stack", { value: { frames: [] } });
+    Object.defineProperty(odd, "stack", {
+      value: { toString: () => "at /portal/REVIEWMARKER" },
+    });
     expect(() => reportError(odd, { stage: "t" })).not.toThrow();
-    expect(lastErrorLine(spy)).toMatchObject({ message: "boom", stage: "t" });
+    expect(lastErrorLine(spy)).toMatchObject({
+      message: "boom",
+      stage: "t",
+      stack: "at /portal/[token]",
+    });
   });
 
   it("falls back to a fixed line when the value cannot be turned into text", () => {
