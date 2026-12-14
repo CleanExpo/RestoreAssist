@@ -452,7 +452,8 @@ for (const [label, brk] of [["CR", "\r"], ["CRLF", "\r\n"]]) {
 test("CLI on Actions: a status nested 10,000 arrays deep is one mismatch annotation, never a crash", async () => {
   const root = repo({ headExtra: [PLANTED] });
   const args = (origin) => ["--base", "base", "--head", "head", "--origin", origin, "--root", root];
-  const rest = JSON.stringify(healthy(BASE)).slice(1);
+  const { status: _ok, ...others } = healthy(BASE);
+  const rest = JSON.stringify(others).slice(1);
   const raw = '{"status":' + "[".repeat(10000) + '"x"' + "]".repeat(10000) + "," + rest;
   const { code, out } = await withServer(null, (origin) => runCli(args(origin), ACTIONS), 200, raw);
   assert.equal(code, 1, out);
