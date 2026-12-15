@@ -333,7 +333,7 @@ describe("cron-production.yml contract", () => {
     const steps = workflow().jobs.trigger.steps ?? [];
     const setupNode = steps.find((s) => (s.uses ?? "").startsWith("actions/setup-node@"));
     expect(setupNode?.uses).toBe(
-      "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+      "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     );
     expect(setupNode?.with?.["node-version-file"]).toBe(".nvmrc");
     expect(readFileSync(join(ROOT, ".nvmrc"), "utf8").trim()).toMatch(/^22\./);
