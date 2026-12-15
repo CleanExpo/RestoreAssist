@@ -11,14 +11,12 @@ test("happy path: signup → ABN → all sections green → Activate → dashboa
   await page.getByLabel(/full name/i).fill("E2E Happy");
   await page.getByLabel(/email/i).fill(email);
   await page.getByLabel(/^password$/i).fill(password);
-  await page.getByLabel(/^confirm password$/i).fill(password);
   await page.getByRole("checkbox", { name: /i agree/i }).check();
   await page.getByRole("button", { name: /create account/i }).click();
 
-  // 2. After signup user normally lands on /dashboard?welcome=1.
-  //    Phase 6 middleware (when shipped) would redirect to /setup automatically.
-  //    For now, navigate to /setup explicitly.
-  await page.waitForURL(/\/(dashboard|setup)/);
+  // Sign-up lands on the first-report checklist. Setup is still the next
+  // business step, so open it when the checklist is what rendered.
+  await page.waitForURL(/\/(dashboard|setup|onboarding)/);
   if (!page.url().includes("/setup")) {
     await page.goto("/setup");
   }

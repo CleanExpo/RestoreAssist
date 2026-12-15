@@ -69,7 +69,7 @@
     "app/dev/report-experience/page.tsx",
     "app/layout.tsx",
     "app/login/page.tsx",
-    "app/signup/page.tsx",
+    "app/signup/SignupForm.tsx",
     "app/sitemap.ts",
     "app/status/page.tsx",
     "components/claims/GoogleDriveFolderPicker.tsx",

@@ -355,7 +355,6 @@ test("owner journey: sign up, set up, buy, invite, add a job, load every page, s
       await page.locator("#name").fill(ownerName, { timeout: 10_000 });
       await page.locator("#email").fill(ownerEmail);
       await page.locator("#password").fill(ownerPassword);
-      await page.locator("#confirmPassword").fill(ownerPassword);
       await page
         .getByRole("checkbox", { name: /i agree/i })
         .click({ timeout: 5_000 })
@@ -366,7 +365,7 @@ test("owner journey: sign up, set up, buy, invite, add a job, load every page, s
       ]);
       uiStatus = reg.status();
       notes.push(`UI sign-up -> POST /api/auth/register ${uiStatus}${ok(uiStatus) ? "" : ` "${clip(errText(await reg.json().catch(() => ({}))), 120)}"`}`);
-      await page.waitForURL(/\/(dashboard|login|setup)/, { timeout: 20_000 }).catch(() => undefined);
+      await page.waitForURL(/\/(dashboard|login|setup|onboarding)/, { timeout: 20_000 }).catch(() => undefined);
       notes.push(`browser landed on ${safePath(page.url())}`);
     } catch (e) {
       notes.push(`UI sign-up broke: ${clip((e as Error).message, 150)}`);

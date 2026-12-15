@@ -22,6 +22,8 @@ export type FirstTouch = {
   campaign?: string;
   content?: string;
   term?: string;
+  /** Campaign ref captured at /start. Not an account identifier. */
+  ref?: string;
   referrer?: string;
   landing?: string;
   at?: string;
@@ -33,6 +35,7 @@ const KEYS: (keyof FirstTouch)[] = [
   "campaign",
   "content",
   "term",
+  "ref",
   "referrer",
   "landing",
   "at",
@@ -43,7 +46,7 @@ const KEYS: (keyof FirstTouch)[] = [
  * failure can never break page load. Same-site referrers are dropped so an
  * internal navigation is not mistaken for the acquisition source.
  */
-export const FIRST_TOUCH_SCRIPT = `(function(){try{var n="${FIRST_TOUCH_COOKIE}";if(document.cookie.split("; ").some(function(c){return c.indexOf(n+"=")===0}))return;var q=new URLSearchParams(location.search),o={},k={source:"utm_source",medium:"utm_medium",campaign:"utm_campaign",content:"utm_content",term:"utm_term"};for(var f in k){var v=q.get(k[f]);if(v)o[f]=v.slice(0,${MAX_LEN})}if(!o.source&&q.get("gclid"))o.source="google-ads";if(!o.source&&q.get("fbclid"))o.source="meta";if(document.referrer){var h=new URL(document.referrer).hostname;if(h&&h!==location.hostname)o.referrer=h.slice(0,${MAX_LEN})}o.landing=location.pathname.slice(0,${MAX_LEN});o.at=new Date().toISOString();document.cookie=n+"="+encodeURIComponent(JSON.stringify(o))+"; Max-Age=7776000; Path=/; SameSite=Lax"+(location.protocol==="https:"?"; Secure":"")}catch(e){}})();`;
+export const FIRST_TOUCH_SCRIPT = `(function(){try{var n="${FIRST_TOUCH_COOKIE}";if(document.cookie.split("; ").some(function(c){return c.indexOf(n+"=")===0}))return;var q=new URLSearchParams(location.search),o={},k={source:"utm_source",medium:"utm_medium",campaign:"utm_campaign",content:"utm_content",term:"utm_term"};for(var f in k){var v=q.get(k[f]);if(v)o[f]=v.slice(0,${MAX_LEN})}var ref=q.get("ref");if(ref)o.ref=ref.slice(0,${MAX_LEN});if(!o.source&&q.get("gclid"))o.source="google-ads";if(!o.source&&q.get("fbclid"))o.source="meta";if(document.referrer){var h=new URL(document.referrer).hostname;if(h&&h!==location.hostname)o.referrer=h.slice(0,${MAX_LEN})}o.landing=location.pathname.slice(0,${MAX_LEN});o.at=new Date().toISOString();document.cookie=n+"="+encodeURIComponent(JSON.stringify(o))+"; Max-Age=7776000; Path=/; SameSite=Lax"+(location.protocol==="https:"?"; Secure":"")}catch(e){}})();`;
 
 /**
  * Parse and sanitise the raw cookie value. Returns null for a missing,
@@ -69,4 +72,77 @@ export function parseFirstTouch(raw: string | undefined | null): FirstTouch | nu
     if (clean) out[key] = clean;
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+function cleanTouchValue(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const clean = value.replace(/[^\x20-\x7E]/g, "").trim().slice(0, MAX_LEN);
+  return clean || undefined;
+}
+
+/** Hostname of an external referrer. Same-site and unparseable values are dropped. */
+export function externalReferrerHost(
+  referrer: string | null | undefined,
+  siteHost: string,
+): string | undefined {
+  if (!referrer) return undefined;
+  try {
+    const host = new URL(referrer).hostname.toLowerCase();
+    if (!host || host === siteHost.toLowerCase()) return undefined;
+    return host.slice(0, MAX_LEN);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * First touch from the trial entry or the sign-up URL. Used when the cookie
+ * is not set yet, so /start can store ref and UTM before the browser script runs.
+ */
+export function firstTouchFromUrl(input: {
+  searchParams: URLSearchParams;
+  referrer: string | null | undefined;
+  siteHost: string;
+  landing: string;
+}): FirstTouch | null {
+  const out: FirstTouch = {};
+  const source = cleanTouchValue(input.searchParams.get("utm_source"));
+  const medium = cleanTouchValue(input.searchParams.get("utm_medium"));
+  const campaign = cleanTouchValue(input.searchParams.get("utm_campaign"));
+  const content = cleanTouchValue(input.searchParams.get("utm_content"));
+  const term = cleanTouchValue(input.searchParams.get("utm_term"));
+  const ref = cleanTouchValue(input.searchParams.get("ref"));
+  if (source) out.source = source;
+  if (medium) out.medium = medium;
+  if (campaign) out.campaign = campaign;
+  if (content) out.content = content;
+  if (term) out.term = term;
+  if (ref) out.ref = ref;
+  if (!out.source && input.searchParams.get("gclid")) out.source = "google-ads";
+  if (!out.source && input.searchParams.get("fbclid")) out.source = "meta";
+  const referrer = externalReferrerHost(input.referrer, input.siteHost);
+  if (referrer) out.referrer = referrer;
+  const landing = cleanTouchValue(input.landing);
+  if (landing) out.landing = landing;
+  out.at = new Date().toISOString();
+  return Object.keys(out).length > 1 ? out : null;
+}
+
+/** Cookie wins. It is the first touch. The URL fills in only when it is absent. */
+export function attributionForRequest(input: {
+  cookie: string | undefined | null;
+  searchParams: URLSearchParams;
+  referrer: string | null | undefined;
+  siteHost: string;
+  landing: string;
+}): FirstTouch | null {
+  return (
+    parseFirstTouch(input.cookie) ??
+    firstTouchFromUrl({
+      searchParams: input.searchParams,
+      referrer: input.referrer,
+      siteHost: input.siteHost,
+      landing: input.landing,
+    })
+  );
 }

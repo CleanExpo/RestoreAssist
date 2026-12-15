@@ -27,6 +27,7 @@ import { TRIAL_DAYS } from "@/lib/billing/constants";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { cookies } from "next/headers";
 import { track } from "@/lib/analytics/track";
+import { recordPublicFunnelEvent } from "@/lib/analytics/record-signup-funnel";
 import {
   FIRST_TOUCH_COOKIE,
   parseFirstTouch,
@@ -478,6 +479,11 @@ export const authOptions: NextAuthOptions = {
           hasOrganization: false,
           method: "oauth",
           attribution,
+        });
+        await recordPublicFunnelEvent({
+          eventName: "signup_succeeded",
+          attribution,
+          userId: user.id,
         });
       } catch (err) {
         console.error(

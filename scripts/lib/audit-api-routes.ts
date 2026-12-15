@@ -66,6 +66,9 @@ const PUBLIC_TOKEN_ROUTE_PATHS = new Set([
   // and no customer data. Exact file only, so a new route under /api/mcp
   // still has to be reviewed.
   "app/api/mcp/route.ts",
+  // Anonymous sign-up funnel beacon. Writes a bucketed referrer only.
+  // Exact file: a sibling route is still an auth error.
+  "app/api/analytics/signup-funnel/route.ts",
 ]);
 
 function normalisePath(file: string): string {

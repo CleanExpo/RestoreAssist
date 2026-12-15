@@ -97,17 +97,12 @@ test("first tradie tomorrow: signup → setup → inspection → report → invo
     await page.goto("/signup");
     await page.getByLabel(/full name/i).fill("First Tradie");
     await page.getByLabel(/email/i).fill(email);
-    // The signup form renders password + confirm-password text inputs alongside
-    // a "Show password" / "Show confirm password" toggle button. The toggle
-    // shares the accessible name, so we target the textbox role explicitly to
-    // avoid a strict-mode locator collision.
+    // The show-password control shares a name with the field, so target the
+    // textbox itself.
     await page.getByRole("textbox", { name: /^password$/i }).fill(password);
-    await page
-      .getByRole("textbox", { name: /confirm password/i })
-      .fill(password);
     await page.getByRole("checkbox", { name: /i agree/i }).check();
     await page.getByRole("button", { name: /create account/i }).click();
-    await page.waitForURL(/\/(dashboard|setup)/, { timeout: 20_000 });
+    await page.waitForURL(/\/(dashboard|setup|onboarding)/, { timeout: 20_000 });
   });
 
   // ──────────────────────────────────────────────────────────────
