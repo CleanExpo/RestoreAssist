@@ -165,6 +165,8 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/test/v1-reference-claim/issue-invoice/route.ts": "test helper, blocked unless ALLOW_TEST_HELPERS",
   "api/admin/cron-jobs/route.ts": "ADMIN only (verifyAdminFromDb + platform support operator); static job list",
   "api/admin/stats/route.ts": "ADMIN only (verifyAdminFromDb + platform support operator); counts only",
+  "api/analytics/revenue-leakage/route.ts":
+    "RA-7664: platform operator only (verifyAdminFromDb + verifyPlatformSupportOperator); a technician is refused before any query",
   "api/admin/vectorise/route.ts": "ADMIN only (verifyAdminFromDb); answers counts",
   "api/analytics/activity-feed/route.ts#GET": "selects id, title, client name, status and dates; no money column",
   "api/analytics/completion-metrics/route.ts#GET": "selects status and dates; answers day counts and completion rates",
