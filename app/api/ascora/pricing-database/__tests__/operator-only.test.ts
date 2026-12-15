@@ -167,3 +167,25 @@ describe.each(HANDLERS)("/api/ascora/pricing-database $name is operator-only", (
     expectRefusalLogged(401);
   });
 });
+
+describe("/api/ascora/pricing-database POST still records the acceptance for an operator", () => {
+  // The positive control above proves the gate opens; this proves the write
+  // behind it still happens, so a POST that stopped saving cannot pass.
+  it("updates P-1 once with the new counts", async () => {
+    as(OPERATOR, "ADMIN", "ADMIN");
+    const res = await POST(postReq());
+    expect(res.status).toBe(200);
+    expect(pricingUpdate).toHaveBeenCalledTimes(1);
+    expect(pricingUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { partNumber: "P-1" },
+        data: {
+          acceptedCount: 2,
+          rejectedCount: 0,
+          usageCount: { increment: 1 },
+          acceptanceRate: 1,
+        },
+      }),
+    );
+  });
+});
