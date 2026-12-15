@@ -8,7 +8,11 @@ import { absoluteTrialUrl, TRIAL_QUERY_KEYS } from "@/lib/agent/trial-link";
 
 /**
  * Public read-only MCP server. The tools return product facts only.
- * This module reads no environment variables, no database and no secrets.
+ * This module reads no database and no secrets. The catalogue and brand
+ * modules it imports read five non-secret product settings at import time
+ * (a price id and the company contact details); lib/agent/__tests__/
+ * public-mcp.test.ts lists them and fails on any other read or on a setting
+ * value appearing in a reply.
  */
 
 export const MCP_PROTOCOL_VERSIONS = [

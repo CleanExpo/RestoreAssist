@@ -69,12 +69,21 @@ describe("POST /api/mcp", () => {
       publicMcpRateLimitEntriesForTests,
       takePublicMcpRateLimit,
     } = await import("@/lib/agent/public-mcp-rate-limit");
+    const { publicMcpRateLimitMax } = await import("@/lib/agent/public-mcp-rate-limit");
+    // 70 addresses seen at t=0 (they expire at 60 s) and one live address
+    // that has used 3 of its calls at t=10 s.
     for (let i = 0; i < 70; i++) takePublicMcpRateLimit(`old-${i}`, 0);
-    for (let i = 0; i < 5; i++) {
-      expect(takePublicMcpRateLimit("active", 70_000).ok).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      expect(takePublicMcpRateLimit("active", 10_000).ok).toBe(true);
     }
-    expect(publicMcpRateLimitEntriesForTests()).toBeLessThan(10);
-    expect(takePublicMcpRateLimit("active", 70_000).ok).toBe(true);
+    // Nothing has expired yet, so nothing may have been dropped.
+    expect(publicMcpRateLimitEntriesForTests()).toBe(71);
+
+    // At 65 s the 70 old addresses have expired and the live one has not.
+    // Pruning runs inside this call (71 entries is over its threshold).
+    const next = takePublicMcpRateLimit("active", 65_000);
+    expect(next).toEqual({ ok: true, remaining: publicMcpRateLimitMax() - 4 });
+    expect(publicMcpRateLimitEntriesForTests()).toBe(1);
   });
 
   it("rate-limits a noisy caller", async () => {

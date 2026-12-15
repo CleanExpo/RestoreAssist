@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   dispatchPublicMcp,
   MCP_DEFAULT_PROTOCOL,
@@ -107,6 +107,57 @@ describe("public MCP tools", () => {
     });
     expect(dispatched.status).toBe(202);
     expect(dispatched.body).toBeNull();
+  });
+
+  it("reads only the listed product settings, and never puts one in a reply", async () => {
+    // The static scan below only sees four files. The catalogue and brand
+    // modules those files import read a few settings at import time, so this
+    // test watches every read while a fresh copy of the dispatcher loads and
+    // answers all five tools.
+    const PRODUCT_SETTINGS = new Set([
+      "STRIPE_PRICE_MONTHLY",
+      "NEXT_PUBLIC_COMPANY_ABN",
+      "NEXT_PUBLIC_COMPANY_ADDRESS",
+      "NEXT_PUBLIC_SUPPORT_EMAIL",
+      "NEXT_PUBLIC_SECURITY_EMAIL",
+    ]);
+    const SENTINEL = "sentinel-setting-value-7c41e9";
+    const reads = new Set<string>();
+    const realEnv = process.env;
+    const seeded: NodeJS.ProcessEnv = { ...realEnv };
+    for (const key of PRODUCT_SETTINGS) seeded[key] = SENTINEL;
+    process.env = new Proxy(seeded, {
+      get(target, key, receiver) {
+        if (typeof key === "string") reads.add(key);
+        return Reflect.get(target, key, receiver);
+      },
+      has(target, key) {
+        if (typeof key === "string") reads.add(key);
+        return Reflect.has(target, key);
+      },
+    });
+    let replies = "";
+    try {
+      vi.resetModules();
+      const fresh = await import("@/lib/agent/public-mcp");
+      let id = 0;
+      for (const name of fresh.publicMcpToolNames()) {
+        const reply = fresh.dispatchPublicMcp({
+          jsonrpc: "2.0",
+          id: ++id,
+          method: "tools/call",
+          params: { name, arguments: {} },
+        });
+        replies += JSON.stringify(reply.body);
+      }
+    } finally {
+      process.env = realEnv;
+      vi.resetModules();
+    }
+    expect(replies.length).toBeGreaterThan(0);
+    expect(replies).not.toContain(SENTINEL);
+    const unexpected = [...reads].filter((key) => !PRODUCT_SETTINGS.has(key));
+    expect(unexpected).toEqual([]);
   });
 
   it("does not read the environment, the database, or a secret", () => {
