@@ -88,6 +88,10 @@ describe("POST /api/mcp", () => {
 
   it("rate-limits a noisy caller", async () => {
     const { publicMcpRateLimitMax } = await import("@/lib/agent/public-mcp-rate-limit");
+    // The loop below follows the constant, so bound the constant itself: a
+    // public no-session endpoint must stay at or under 60 calls a minute.
+    expect(publicMcpRateLimitMax()).toBeGreaterThan(0);
+    expect(publicMcpRateLimitMax()).toBeLessThanOrEqual(60);
     let last: Response | null = null;
     for (let i = 0; i < publicMcpRateLimitMax() + 1; i++) {
       last = await post({ jsonrpc: "2.0", id: i, method: "ping" });

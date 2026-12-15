@@ -1,0 +1,90 @@
+/**
+ * The proxy gates (setup wizard, login, paywall, rate limit) must keep running
+ * on exactly the paths the old matcher listed. The matcher now also carries a
+ * catch-all for markdown negotiation, and isLegacyProxyPath() decides which
+ * paths still reach the gates. That function is a second copy of the old
+ * matcher, and a hand-written copy drifts (a bare /api was dropped once).
+ *
+ * So this test never trusts the copy. It reads the legacy entries out of the
+ * real exported config.matcher, asks Next's own matcher (the code that decides
+ * at runtime) about every probe path, and requires isLegacyProxyPath() to give
+ * the same answer in both directions.
+ */
+
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("next-auth/jwt", () => ({ getToken: vi.fn() }));
+vi.mock("@/lib/rate-limiter", () => ({
+  applyRateLimit: vi.fn().mockResolvedValue(null),
+}));
+vi.mock("@/lib/trial-handling", () => ({
+  getTrialStatus: vi.fn().mockResolvedValue({ showHardWall: false }),
+}));
+
+import { config, isLegacyProxyPath } from "../../proxy";
+
+const matchers = config.matcher as string[];
+/** The one regular-expression entry is the markdown catch-all; the rest are the legacy entries. */
+const CATCH_ALL = matchers.filter((m) => m.startsWith("/(("));
+const LEGACY = matchers.filter((m) => !m.startsWith("/(("));
+
+function nextRunsProxyForLegacyEntries(url: string): boolean {
+  return unstable_doesMiddlewareMatch({ config: { matcher: LEGACY }, url });
+}
+
+const EXTRA_ROOTS = [
+  "/offline",
+  "/pricing",
+  "/faq",
+  "/login",
+  "/portal",
+  "/capture",
+  "/invoices",
+  "/billing",
+  "/start",
+  "/trial",
+  "/mcp",
+  "/signup-help",
+  "/apiary",
+  "/dashboards",
+];
+
+function probes(): string[] {
+  const roots = new Set<string>(EXTRA_ROOTS);
+  for (const entry of LEGACY) {
+    roots.add(entry.replace(/\/:path\*$/, "") || "/");
+  }
+  const out = new Set<string>();
+  for (const root of roots) {
+    out.add(root);
+    const base = root === "/" ? "" : root;
+    out.add(`${base}/x`);
+    out.add(`${base}/x/y`);
+  }
+  return [...out].sort();
+}
+
+describe("proxy legacy gate coverage", () => {
+  it("reads one catch-all entry and the legacy entries from the real config", () => {
+    expect(CATCH_ALL).toHaveLength(1);
+    expect(LEGACY.length).toBeGreaterThan(10);
+    expect(LEGACY).toEqual(expect.arrayContaining(["/dashboard", "/api/:path*", "/invite/:path*"]));
+  });
+
+  it("Next's own matcher agrees with isLegacyProxyPath for every probe path", () => {
+    const disagreements = probes().filter(
+      (url) => isLegacyProxyPath(url) !== nextRunsProxyForLegacyEntries(url),
+    );
+    expect(disagreements).toEqual([]);
+  });
+
+  it("the probe set finds both kinds of path, so the comparison is not vacuous", () => {
+    const all = probes();
+    expect(all.filter((p) => nextRunsProxyForLegacyEntries(p)).length).toBeGreaterThan(15);
+    expect(all.filter((p) => !nextRunsProxyForLegacyEntries(p)).length).toBeGreaterThan(10);
+    // The bare roots the old matcher covered through :path*.
+    expect(nextRunsProxyForLegacyEntries("/api")).toBe(true);
+    expect(isLegacyProxyPath("/api")).toBe(true);
+  });
+});

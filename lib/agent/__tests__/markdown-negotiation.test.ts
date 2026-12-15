@@ -9,6 +9,23 @@ import {
 } from "@/lib/agent/markdown-negotiation";
 import { markdownForPath } from "@/lib/agent/public-markdown";
 
+describe("paths the app must own", () => {
+  const OWNED = [
+    "/api", "/auth", "/billing", "/capture", "/compliance", "/dashboard",
+    "/invite", "/invoices", "/portal", "/reports", "/setup", "/sign", "/_next",
+  ];
+  it("never answer a markdown request with a document or a markdown 404", () => {
+    for (const root of OWNED) {
+      for (const pathname of [root, `${root}/x`, `${root}/x/y`]) {
+        expect(
+          negotiatePublicMarkdown({ method: "GET", accept: "text/markdown", pathname }),
+          pathname,
+        ).toBeNull();
+      }
+    }
+  });
+});
+
 describe("prefersMarkdown", () => {
   it("is true for an explicit markdown request", () => {
     expect(prefersMarkdown("text/markdown")).toBe(true);
@@ -23,6 +40,9 @@ describe("prefersMarkdown", () => {
       ),
     ).toBe(false);
     expect(prefersMarkdown("text/html, text/markdown;q=0.1")).toBe(false);
+    // q=0 means "not acceptable", even when HTML is refused too.
+    expect(prefersMarkdown("text/markdown;q=0, text/html")).toBe(false);
+    expect(prefersMarkdown("text/markdown;q=0, text/html;q=0")).toBe(false);
     expect(prefersMarkdown("text/markdown;q=0.5, text/*;q=1")).toBe(false);
     expect(prefersMarkdown("text/markdown, */*;q=0.8")).toBe(true);
   });

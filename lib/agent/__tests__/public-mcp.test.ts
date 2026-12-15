@@ -100,6 +100,14 @@ describe("public MCP tools", () => {
     expect(result.isError).toBe(true);
   });
 
+  it("refuses a batch with an invalid-request error", () => {
+    const dispatched = dispatchPublicMcp([{ jsonrpc: "2.0", id: 1, method: "ping" }]);
+    const body = dispatched.body as { id: unknown; error?: { code: number }; result?: unknown };
+    expect(body.error?.code).toBe(-32600);
+    expect(body.result).toBeUndefined();
+    expect(body.id).toBeNull();
+  });
+
   it("accepts the initialized notification with an empty response", () => {
     const dispatched = dispatchPublicMcp({
       jsonrpc: "2.0",
@@ -107,6 +115,35 @@ describe("public MCP tools", () => {
     });
     expect(dispatched.status).toBe(202);
     expect(dispatched.body).toBeNull();
+  });
+
+  it("copies only a string or a finite number into the reply id", () => {
+    let nested: unknown = 0;
+    for (let i = 0; i < 6000; i++) nested = [nested];
+    const badIds: unknown[] = [
+      nested,
+      { a: 1 },
+      [1],
+      true,
+      Number.POSITIVE_INFINITY,
+    ];
+    for (const method of ["ping", "tools/list", "tools/call", "nope"]) {
+      for (const id of badIds) {
+        const dispatched = dispatchPublicMcp({ jsonrpc: "2.0", id, method });
+        const body = dispatched.body as { id: unknown; error?: { code: number } };
+        expect(body.id).toBeNull();
+        expect(body.error?.code).toBe(-32600);
+        // The whole reply must serialise, in both response formats.
+        expect(() => JSON.stringify(dispatched.body)).not.toThrow();
+      }
+    }
+    // An invalid envelope with a bad id is also not echoed.
+    const envelope = dispatchPublicMcp({ jsonrpc: "1.0", id: nested, method: "ping" });
+    expect((envelope.body as { id: unknown }).id).toBeNull();
+    expect(() => JSON.stringify(envelope.body)).not.toThrow();
+    // A string and a number are still echoed.
+    expect((dispatchPublicMcp({ jsonrpc: "2.0", id: "a", method: "ping" }).body as { id: unknown }).id).toBe("a");
+    expect((dispatchPublicMcp({ jsonrpc: "2.0", id: 7, method: "ping" }).body as { id: unknown }).id).toBe(7);
   });
 
   it("reads only the listed product settings, and never puts one in a reply", async () => {

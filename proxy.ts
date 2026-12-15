@@ -268,6 +268,8 @@ const LEGACY_EXACT = new Set([
   "/sign",
   "/signup",
   "/setup",
+  "/api",
+  "/invite",
 ]);
 const LEGACY_PREFIXES = [
   "/dashboard/",

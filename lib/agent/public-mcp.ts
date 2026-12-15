@@ -197,6 +197,15 @@ function callTool(name: string, args: Record<string, unknown>): Record<string, u
   }
 }
 
+function isCopyableId(id: unknown): boolean {
+  return (
+    id === undefined ||
+    id === null ||
+    typeof id === "string" ||
+    (typeof id === "number" && Number.isFinite(id))
+  );
+}
+
 /**
  * Handle one JSON-RPC message. Returns the HTTP status and body. A null
  * body with status 202 is a notification and must be sent with an empty
@@ -211,6 +220,12 @@ export function dispatchPublicMcp(message: unknown): McpDispatch {
   }
 
   const record = message as Record<string, unknown>;
+  // The id is copied into the reply. Only a string or a finite number may be
+  // copied: an object or a deeply nested array can pass the size cap and then
+  // overflow the stack when the reply is serialised.
+  if (!isCopyableId(record.id)) {
+    return rpcError(null, -32600, "Invalid request id.");
+  }
   if (record.jsonrpc !== "2.0" || typeof record.method !== "string") {
     return rpcError(record.id, -32600, "Invalid request.");
   }
