@@ -63,6 +63,9 @@ export default function SignaturePad({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const drawing = useRef(false);
   const last = useRef<{ x: number; y: number } | null>(null);
+  // Whether anything is drawn, readable from the sizing effect without
+  // re-running it on every stroke.
+  const inkRef = useRef(false);
   const [hasInk, setHasInk] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [consentAcknowledged, setConsentAcknowledged] = useState(false);
@@ -103,6 +106,16 @@ export default function SignaturePad({
       // Subtract a hair so the canvas border doesn't trigger overflow.
       const cssWidth = Math.max(160, Math.min(maxWidth, available - 2));
       const cssHeight = Math.round(cssWidth / aspectRatio);
+      // Setting width or height wipes the canvas, even to the same value, and
+      // a phone fires `resize` when its address bar shows or hides. Copy the
+      // signature first, or a blank image is saved as the signature (RA-8805).
+      let drawn: HTMLCanvasElement | null = null;
+      if (inkRef.current) {
+        drawn = document.createElement("canvas");
+        drawn.width = c.width;
+        drawn.height = c.height;
+        drawn.getContext("2d")?.drawImage(c, 0, 0);
+      }
       c.width = Math.round(cssWidth * dpr);
       c.height = Math.round(cssHeight * dpr);
       c.style.width = `${cssWidth}px`;
@@ -117,12 +130,12 @@ export default function SignaturePad({
       ctx.lineJoin = "round";
       ctx.lineWidth = 2;
       ctx.strokeStyle = "#0b1320";
+      if (drawn) ctx.drawImage(drawn, 0, 0, cssWidth, cssHeight);
     };
     compute();
 
-    // Recompute on viewport changes (rotation / window resize). Existing
-    // strokes don't re-paint — that's an accepted trade-off for the V1
-    // capture flow; the user can clear and re-sign if they rotate mid-sign.
+    // Recompute on viewport changes (rotation / window resize). The signature
+    // is copied across and scaled to the new size.
     const onResize = () => compute();
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
@@ -152,6 +165,7 @@ export default function SignaturePad({
     ctx.lineTo(p.x, p.y);
     ctx.stroke();
     last.current = p;
+    inkRef.current = true;
     if (!hasInk) setHasInk(true);
   };
 
@@ -166,6 +180,7 @@ export default function SignaturePad({
     if (!c) return;
     const ctx = c.getContext("2d");
     ctx?.clearRect(0, 0, c.width, c.height);
+    inkRef.current = false;
     setHasInk(false);
   };
 
