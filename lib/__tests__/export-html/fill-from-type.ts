@@ -25,16 +25,26 @@ export function typeFiller(file: string): TypeFiller {
   );
   const named = new Map<string, ts.InterfaceDeclaration | ts.TypeAliasDeclaration>();
   source.forEachChild((node) => {
-    if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node))
-      named.set(node.name.text, node);
+    if (!ts.isInterfaceDeclaration(node) && !ts.isTypeAliasDeclaration(node)) return;
+    // TypeScript merges two declarations of one interface; this reader does not.
+    if (named.has(node.name.text))
+      throw new Error(`${file}: ${node.name.text} is declared more than once`);
+    named.set(node.name.text, node);
   });
+
+  /** The key the running program sees: no quotes. Anything else is refused. */
+  const keyOf = (name: ts.PropertyName): string => {
+    if (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name))
+      return name.text;
+    throw new Error(`${file}: cannot read the member name ${name.getText()}`);
+  };
 
   const members = (list: ts.NodeArray<ts.TypeElement>, path: string, leaf: Leaf) => {
     const out: Record<string, unknown> = {};
     for (const m of list) {
       if (!ts.isPropertySignature(m) || !m.type)
         throw new Error(`${file}: cannot read member ${m.getText()} of ${path || "the type"}`);
-      const name = m.name.getText();
+      const name = keyOf(m.name);
       out[name] = fillNode(m.type, path ? `${path}.${name}` : name, leaf);
     }
     return out;

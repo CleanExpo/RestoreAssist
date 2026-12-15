@@ -1,11 +1,15 @@
 /** RA-8772: normal inputs, used to show that plain output did not change. */
 import type { InspectionReportData } from "@/lib/pdf-export";
 
-/** The page HTML is stamped with today's date, so the clock is fixed. */
-export const FIXED_NOW = new Date("2026-11-30T02:00:00.000Z");
+/**
+ * The page HTML is stamped with today's date, so the clock is fixed. The
+ * exports print local dates, so every time here is local noon (no "Z"): the
+ * printed day is then the same in every time zone.
+ */
+export const FIXED_NOW = new Date("2026-11-30T12:00:00.000");
 
 const reading = (n: number, moistureContent: number, status?: string) => ({
-  readingDate: `2026-11-2${n}T02:00:00.000Z`,
+  readingDate: `2026-11-2${n}T12:00:00.000`,
   location: `Wall ${n}`,
   material: "Plasterboard",
   moistureContent,
@@ -17,9 +21,9 @@ export const SAMPLE_JOB: InspectionReportData = {
     inspectionNumber: "NIR-2026-11-ABC123",
     status: "ESTIMATED",
     propertyAddress: "12 Sample Street, Ipswich QLD 4305",
-    inspectionDate: "2026-11-21T02:00:00.000Z",
-    createdAt: "2026-11-20T02:00:00.000Z",
-    completedAt: "2026-11-25T02:00:00.000Z",
+    inspectionDate: "2026-11-21T12:00:00.000",
+    createdAt: "2026-11-20T12:00:00.000",
+    completedAt: "2026-11-25T12:00:00.000",
     technician: { name: "Sample Technician", licenceNumber: "QLD 100200" },
     damageCategory: "2",
     damageClass: "3",
@@ -51,7 +55,7 @@ export const SAMPLE_JOB_BARE: InspectionReportData = {
     inspectionNumber: "NIR-2026-11-BARE",
     status: "DRAFT",
     propertyAddress: "1 Plain Road",
-    createdAt: "2026-11-20T02:00:00.000Z",
+    createdAt: "2026-11-20T12:00:00.000",
   },
   moistureReadings: Array.from({ length: 25 }, (_, i) => ({
     ...reading(1, i),
