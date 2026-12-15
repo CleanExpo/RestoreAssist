@@ -186,6 +186,19 @@ describe("pre-attest: who may get a consent token (RA-8805)", () => {
     expect(p.progressTransition.findUnique).not.toHaveBeenCalled();
   });
 
+  it("an empty step id is a wrong id: 400 and no token", async () => {
+    asRole("MANAGER");
+    p.claimProgress.findUnique.mockResolvedValue({
+      id: CLAIM,
+      currentState: "DRYING_ACTIVE",
+    });
+    p.progressTransition.findUnique.mockResolvedValue(null);
+    const body = { ...preBody(), transitionId: "" };
+    const res = await preAttest(post("pre-attest", body), params);
+    expect(res.status).toBe(400);
+    expect(p.attestationConsentToken.create).not.toHaveBeenCalled();
+  });
+
   it("a step id that is not a string gets 400", async () => {
     asRole("ADMIN");
     const res = await preAttest(
@@ -234,6 +247,28 @@ describe("attest: who may save a signature (RA-8805)", () => {
     expect((await res.json()).error).toBe(
       "transitionId does not belong to this claim",
     );
+    expect(p.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("an empty step id is a wrong id: 400 and nothing is written", async () => {
+    asRole("MANAGER");
+    p.claimProgress.findUnique.mockResolvedValue({
+      id: CLAIM,
+      currentState: "DRYING_ACTIVE",
+    });
+    p.progressTransition.findUnique.mockResolvedValue(null);
+    const body = { ...attestBody(), transitionId: "" };
+    const res = await attest(post("attest", body), params);
+    expect(res.status).toBe(400);
+    expect(p.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("a step that cannot be read gets a plain 500 and nothing is written", async () => {
+    asRole("ADMIN");
+    p.progressTransition.findUnique.mockRejectedValue(new Error("db down"));
+    const res = await attest(post("attest", attestBody("t_1")), params);
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(await res.json())).not.toContain("db down");
     expect(p.$transaction).not.toHaveBeenCalled();
   });
 

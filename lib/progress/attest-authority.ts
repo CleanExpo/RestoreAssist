@@ -53,7 +53,8 @@ export function decideAttestAuthority(args: {
   transitionId?: string | null;
   transition: SignableTransition | null;
 }): AttestAuthorityResult {
-  if (!args.transitionId) {
+  // An empty id is a wrong id, not a missing one: it is looked up and refused.
+  if (args.transitionId == null) {
     if (canAttest(args.role, args.currentState)) return { ok: true };
     return {
       ok: false,
@@ -101,11 +102,12 @@ export async function authoriseAttestation(
     transitionId?: string | null;
   },
 ): Promise<AttestAuthorityResult> {
-  const transition = args.transitionId
-    ? await db.progressTransition.findUnique({
-        where: { id: args.transitionId },
-        select: { claimProgressId: true, fromState: true, transitionKey: true },
-      })
-    : null;
+  const transition =
+    args.transitionId == null
+      ? null
+      : await db.progressTransition.findUnique({
+          where: { id: args.transitionId },
+          select: { claimProgressId: true, fromState: true, transitionKey: true },
+        });
   return decideAttestAuthority({ ...args, transition });
 }

@@ -57,15 +57,13 @@ function edgesOf(key: TransitionKey) {
 describe("every signed claim step can be signed by someone (RA-8805)", () => {
   const signedKeys = Object.keys(SIGNED_STEPS) as TransitionKey[];
 
-  it("names the four signed steps, all of them real steps", () => {
-    expect(signedKeys.sort()).toEqual(
-      [
-        "approve_scope",
-        "attest_stabilisation",
-        "certify_drying",
-        "issue_invoice",
-      ].sort(),
-    );
+  it("names the four signed steps and the signature each one takes", () => {
+    expect(SIGNED_STEPS).toEqual({
+      attest_stabilisation: "TECHNICIAN_SIGN_OFF",
+      approve_scope: "MANAGER_COUNTERSIGN",
+      certify_drying: "TECHNICIAN_SIGN_OFF",
+      issue_invoice: "MANAGER_COUNTERSIGN",
+    });
     for (const k of signedKeys) expect(TRANSITION_KEYS).toContain(k);
   });
 
@@ -164,7 +162,9 @@ describe("every signed claim step can be signed by someone (RA-8805)", () => {
   });
 });
 
-describe("one owner: the routes and the page do not type the rule (RA-8805)", () => {
+// What the page does with the list is tested by drawing the page:
+// app/dashboard/claims/[reportId]/__tests__/signed-step-buttons.ra8805.test.tsx
+describe("one owner: the routes do not type the rule (RA-8805)", () => {
   const ROUTES = [
     "app/api/progress/[reportId]/attest/route.ts",
     "app/api/progress/[reportId]/pre-attest/route.ts",
@@ -175,11 +175,5 @@ describe("one owner: the routes and the page do not type the rule (RA-8805)", ()
     expect(src).toMatch(/authoriseAttestation\(/);
     expect(src).not.toMatch(/\bcanAttest\b/);
     expect(src).not.toMatch(/\bcanPerformTransition\b/);
-  });
-
-  it("the claim page reads the signed-step list from its owner", () => {
-    const src = read("app/dashboard/claims/[reportId]/page.tsx");
-    expect(src).toMatch(/from "@\/lib\/progress\/signed-steps"/);
-    expect(src).not.toMatch(/requiresAttestation:\s*true/);
   });
 });

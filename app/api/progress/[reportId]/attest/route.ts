@@ -21,7 +21,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { apiError } from "@/lib/api-errors";
+import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit, getClientIp } from "@/lib/rate-limiter";
 import { validateCsrf } from "@/lib/csrf";
 import { withIdempotency } from "@/lib/idempotency";
@@ -183,12 +183,17 @@ export async function POST(
     // is judged against that step (it must belong to this claim, and the
     // signer's role must be allowed to perform it); one with no step keeps
     // the stage rule.
-    const allowed = await authoriseAttestation(prisma, {
-      role: authority.role,
-      claimProgressId: cp.id,
-      currentState: cp.currentState,
-      transitionId: body.transitionId,
-    });
+    let allowed;
+    try {
+      allowed = await authoriseAttestation(prisma, {
+        role: authority.role,
+        claimProgressId: cp.id,
+        currentState: cp.currentState,
+        transitionId: body.transitionId,
+      });
+    } catch (err) {
+      return fromException(request, err, { stage: "attest-authority" });
+    }
     if (!allowed.ok) {
       return NextResponse.json(
         { error: allowed.message },
