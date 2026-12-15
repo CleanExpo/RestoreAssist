@@ -20,6 +20,7 @@ import {
   canPerformTransition,
   resolveProgressRole,
 } from "@/lib/progress/permissions";
+import { attestationTypeForStep } from "@/lib/progress/signed-steps";
 import ClaimActions, {
   type LegalAction,
 } from "@/components/progress/ClaimActions";
@@ -36,52 +37,29 @@ interface Props {
   params: Promise<{ reportId: string }>;
 }
 
-// Action labelling and attestation requirement per transition key.
-// Only attestation-bearing transitions get the SignaturePad surface.
-const ACTION_META: Record<
-  string,
-  {
-    label: string;
-    requiresAttestation?: boolean;
-    attestationType?: LegalAction["attestationType"];
-  }
-> = {
-  start_stabilisation: { label: "Start stabilisation" },
-  attest_stabilisation: {
-    label: "Attest stabilisation",
-    requiresAttestation: true,
-    attestationType: "TECHNICIAN_SIGN_OFF",
-  },
-  whs_incident_raised: { label: "Raise WHS incident" },
-  whs_cleared: { label: "Clear WHS hold" },
-  begin_scope: { label: "Begin scope" },
-  approve_scope: {
-    label: "Approve scope",
-    requiresAttestation: true,
-    attestationType: "MANAGER_COUNTERSIGN",
-  },
-  commence_drying: { label: "Commence drying" },
-  raise_variation: { label: "Raise variation" },
-  variation_approved: { label: "Approve variation" },
-  variation_rejected: { label: "Reject variation" },
-  certify_drying: {
-    label: "Certify drying",
-    requiresAttestation: true,
-    attestationType: "TECHNICIAN_SIGN_OFF",
-  },
-  initiate_closeout: { label: "Initiate closeout" },
-  issue_invoice: {
-    label: "Issue invoice",
-    requiresAttestation: true,
-    attestationType: "MANAGER_COUNTERSIGN",
-  },
-  reopen_drying: { label: "Reopen drying" },
-  record_payment: { label: "Record payment" },
-  raise_dispute: { label: "Raise dispute" },
-  dispute_resolved: { label: "Resolve dispute" },
-  write_off: { label: "Write off" },
-  close_claim: { label: "Close claim" },
-  withdraw: { label: "Withdraw" },
+// Button label per transition key. Which steps need a signature, and of
+// what kind, has one owner: lib/progress/signed-steps.ts (RA-8805).
+const ACTION_LABELS: Record<string, string> = {
+  start_stabilisation: "Start stabilisation",
+  attest_stabilisation: "Attest stabilisation",
+  whs_incident_raised: "Raise WHS incident",
+  whs_cleared: "Clear WHS hold",
+  begin_scope: "Begin scope",
+  approve_scope: "Approve scope",
+  commence_drying: "Commence drying",
+  raise_variation: "Raise variation",
+  variation_approved: "Approve variation",
+  variation_rejected: "Reject variation",
+  certify_drying: "Certify drying",
+  initiate_closeout: "Initiate closeout",
+  issue_invoice: "Issue invoice",
+  reopen_drying: "Reopen drying",
+  record_payment: "Record payment",
+  raise_dispute: "Raise dispute",
+  dispute_resolved: "Resolve dispute",
+  write_off: "Write off",
+  close_claim: "Close claim",
+  withdraw: "Withdraw",
 };
 
 export default async function ClaimDetailPage({ params }: Props) {
@@ -145,9 +123,9 @@ export default async function ClaimDetailPage({ params }: Props) {
   );
   const actions: LegalAction[] = allowedKeys.map((k) => ({
     key: k,
-    label: ACTION_META[k]?.label ?? k,
-    requiresAttestation: ACTION_META[k]?.requiresAttestation,
-    attestationType: ACTION_META[k]?.attestationType,
+    label: ACTION_LABELS[k] ?? k,
+    requiresAttestation: attestationTypeForStep(k) !== undefined,
+    attestationType: attestationTypeForStep(k),
   }));
 
   // RA-8798: "Attest stabilisation" is refused until the job's SWMS is

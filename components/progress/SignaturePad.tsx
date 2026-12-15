@@ -181,6 +181,9 @@ export default function SignaturePad({
           attestationType,
           contentSummary,
           consentAcknowledged: true,
+          // RA-8805: name the step being signed, so the server checks the
+          // signer against that step and not the stage the claim moved to.
+          ...(transitionId ? { transitionId } : {}),
         }),
       },
     );

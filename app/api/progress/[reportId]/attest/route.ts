@@ -26,7 +26,7 @@ import { applyRateLimit, getClientIp } from "@/lib/rate-limiter";
 import { validateCsrf } from "@/lib/csrf";
 import { withIdempotency } from "@/lib/idempotency";
 import { prisma } from "@/lib/prisma";
-import { canAttest } from "@/lib/progress/permissions";
+import { authoriseAttestation } from "@/lib/progress/attest-authority";
 import {
   computeAttestationIntegrityHash,
   validateSignatureDataUrl,
@@ -111,6 +111,17 @@ export async function POST(
       );
     }
 
+    if (
+      body.transitionId !== undefined &&
+      body.transitionId !== null &&
+      typeof body.transitionId !== "string"
+    ) {
+      return NextResponse.json(
+        { error: "transitionId must be a string" },
+        { status: 400 },
+      );
+    }
+
     const sigCheck = validateSignatureDataUrl(body.signatureDataUrl);
     if (!sigCheck.ok) {
       return NextResponse.json({ error: sigCheck.error }, { status: 400 });
@@ -168,28 +179,21 @@ export async function POST(
       );
     }
 
-    if (!canAttest(authority.role, cp.currentState)) {
+    // RA-8805: one owner decides who may sign. A signature tied to a step
+    // is judged against that step (it must belong to this claim, and the
+    // signer's role must be allowed to perform it); one with no step keeps
+    // the stage rule.
+    const allowed = await authoriseAttestation(prisma, {
+      role: authority.role,
+      claimProgressId: cp.id,
+      currentState: cp.currentState,
+      transitionId: body.transitionId,
+    });
+    if (!allowed.ok) {
       return NextResponse.json(
-        {
-          error: `Role ${authority.role} cannot attest in state ${cp.currentState}`,
-        },
-        { status: 403 },
+        { error: allowed.message },
+        { status: allowed.status },
       );
-    }
-
-    if (body.transitionId) {
-      // Confirm the transition belongs to this claim — defends against
-      // forged transitionId references on attestation writes.
-      const trans = await prisma.progressTransition.findUnique({
-        where: { id: body.transitionId },
-        select: { claimProgressId: true },
-      });
-      if (!trans || trans.claimProgressId !== cp.id) {
-        return NextResponse.json(
-          { error: "transitionId does not belong to this claim" },
-          { status: 400 },
-        );
-      }
     }
 
     // RA-1708 / P0-4 — redeem the consent token. Validates user / report /
