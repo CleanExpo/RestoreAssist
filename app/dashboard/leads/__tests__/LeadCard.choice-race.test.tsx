@@ -9,6 +9,7 @@
 import { useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DOM_ASYNC_TIMEOUT_MS } from "@/config/vitest.dom-async-timeout";
 import type { BoardLead } from "@/lib/leads/board-client";
 import { LeadCard } from "../LeadCard";
 
@@ -16,7 +17,7 @@ const reactActEnvironment = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?
 const T0 = "2026-12-07T01:00:00.000Z";
 const T1 = "2026-12-07T02:00:00.000Z";
 
-const lead = (fields: Partial<BoardLead> = {}): BoardLead => ({
+const lead = (updatedAt = T0): BoardLead => ({
   id: "1",
   clientId: "c-a",
   stage: "NEW",
@@ -25,36 +26,45 @@ const lead = (fields: Partial<BoardLead> = {}): BoardLead => ({
   inspectionId: null,
   stageChangedAt: T0,
   createdAt: T0,
-  updatedAt: T0,
-  ...fields,
+  updatedAt,
 });
 
 let root: Root;
 let container: HTMLDivElement;
-/** How many times React has run passive effects. The parent's run after the card's. */
-let passiveRuns: number;
+/** The last version whose effects, the card's and then this parent's, have all run. */
+let settledVersion: number;
 
-function Board({ of, reloads = 0 }: { of: BoardLead; reloads?: number }) {
+/** `version` is on the page, so a test can tell a new render from the card before it. */
+function Board({ version, of = lead(), reloads = 0 }: { version: number; of?: BoardLead; reloads?: number }) {
   useEffect(() => {
-    passiveRuns += 1;
-  }, [of, reloads]);
-  return <LeadCard lead={of} reloads={reloads} onMove={vi.fn()} onReload={vi.fn()} />;
+    settledVersion = version;
+  }, [version]);
+  return (
+    <>
+      <output>{version}</output>
+      <LeadCard lead={of} reloads={reloads} onMove={vi.fn()} onReload={vi.fn()} />
+    </>
+  );
 }
 
 const picker = () => container.querySelector("select") as HTMLSelectElement;
+const shownVersion = () => container.querySelector("output")?.textContent;
+
+/** vi.waitFor gives up after 1 s by default; a loaded runner needs the shared limit. */
+const eventually = (check: () => void) => vi.waitFor(check, { timeout: DOM_ASYNC_TIMEOUT_MS });
 
 function pick(stage: string) {
   picker().value = stage;
   picker().dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-/** Render, and pick a stage as soon as the new card is in the page: the earliest moment a person could. */
-function renderAndPick(ui: React.ReactNode, stage: string): Promise<void> {
+/** Render, and pick a stage as soon as that version is on the page: the earliest moment a person could. */
+function renderAndPick(ui: React.ReactElement<{ version: number }>, stage: string): Promise<void> {
   return new Promise((resolve) => {
     // A MutationObserver callback runs straight after React commits the page,
     // before the scheduler gets a turn to run any passive effect still waiting.
     const observer = new MutationObserver(() => {
-      if (!picker()) return;
+      if (shownVersion() !== String(ui.props.version)) return;
       observer.disconnect();
       pick(stage);
       resolve();
@@ -64,11 +74,15 @@ function renderAndPick(ui: React.ReactNode, stage: string): Promise<void> {
   });
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+/** Every effect of that version has run, and so has any render they asked for. */
+async function settled(version: number) {
+  await eventually(() => expect(settledVersion).toBe(version));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
 
 beforeEach(() => {
   reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
-  passiveRuns = 0;
+  settledVersion = 0;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -82,9 +96,8 @@ afterEach(() => {
 });
 
 it("keeps a stage picked as the card first appears", async () => {
-  await renderAndPick(<Board of={lead()} />, "CONTACTED");
-  await vi.waitFor(() => expect(passiveRuns).toBe(1));
-  await settle();
+  await renderAndPick(<Board version={1} />, "CONTACTED");
+  await settled(1);
   expect(picker().value).toBe("CONTACTED");
 });
 
@@ -99,26 +112,27 @@ it("loads the jobs for Won picked as the card first appears", async () => {
         }),
     ),
   );
-  await renderAndPick(<Board of={lead()} />, "WON");
-  await vi.waitFor(() => expect(container.textContent).toContain("Retry"));
+  await renderAndPick(<Board version={1} />, "WON");
+  await eventually(() => expect(container.textContent).toContain("Retry"));
   expect(picker().value).toBe("WON");
 });
 
-it("a new copy of the lead clears the old choice, and keeps one made as it lands", async () => {
-  await renderAndPick(<Board of={lead()} />, "");
-  await vi.waitFor(() => expect(passiveRuns).toBe(1));
+// Each case changes one thing only, so losing either trigger fails its own test.
+it.each([
+  ["a new copy of the lead", { of: lead(T1) }],
+  ["a reload of the same lead", { reloads: 1 }],
+])("%s clears the old choice, and keeps one made as it lands", async (_name, change) => {
+  root.render(<Board version={1} />);
+  await settled(1);
   pick("LOST");
-  await vi.waitFor(() => expect(picker().value).toBe("LOST"));
-  await settle();
+  await eventually(() => expect(container.textContent).toContain("Why was it lost?"));
 
-  root.render(<Board of={lead({ updatedAt: T1, summary: "Lead 1 (edited)" })} reloads={1} />);
-  await vi.waitFor(() => expect(passiveRuns).toBe(2));
-  await settle();
+  root.render(<Board version={2} {...change} />);
+  await settled(2);
   expect(picker().value).toBe("");
 
-  const again = lead({ updatedAt: T0, summary: "Lead 1 (edited again)" });
-  await renderAndPick(<Board of={again} reloads={2} />, "CONTACTED");
-  await vi.waitFor(() => expect(passiveRuns).toBe(3));
-  await settle();
+  // Back to the first lead and reload count: the same single change again.
+  await renderAndPick(<Board version={3} />, "CONTACTED");
+  await settled(3);
   expect(picker().value).toBe("CONTACTED");
 });
