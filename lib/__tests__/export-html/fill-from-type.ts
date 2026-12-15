@@ -1,0 +1,96 @@
+/**
+ * RA-8772: build a value for a TypeScript type by reading the type itself, so a
+ * field added to the type is tested without editing a list. A type this cannot
+ * read is an error, never a silent skip.
+ */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import ts from "typescript";
+
+export type LeafKind = "string" | "number" | "boolean" | "key";
+export type Leaf = (path: string, kind: LeafKind) => unknown;
+
+export interface TypeFiller {
+  fill(typeName: string, leaf: Leaf): unknown;
+  /** Every leaf of the type whose kind is in `kinds`. */
+  paths(typeName: string, kinds: LeafKind[]): string[];
+}
+
+export function typeFiller(file: string): TypeFiller {
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(resolve(process.cwd(), file), "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const named = new Map<string, ts.InterfaceDeclaration | ts.TypeAliasDeclaration>();
+  source.forEachChild((node) => {
+    if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node))
+      named.set(node.name.text, node);
+  });
+
+  const members = (list: ts.NodeArray<ts.TypeElement>, path: string, leaf: Leaf) => {
+    const out: Record<string, unknown> = {};
+    for (const m of list) {
+      if (!ts.isPropertySignature(m) || !m.type)
+        throw new Error(`${file}: cannot read member ${m.getText()} of ${path || "the type"}`);
+      const name = m.name.getText();
+      out[name] = fillNode(m.type, path ? `${path}.${name}` : name, leaf);
+    }
+    return out;
+  };
+
+  const fillNamed = (name: string, path: string, leaf: Leaf): unknown => {
+    const decl = named.get(name);
+    if (!decl) throw new Error(`${file}: type ${name} is not declared in this file (${path})`);
+    if (ts.isTypeAliasDeclaration(decl)) return fillNode(decl.type, path, leaf);
+    if (decl.heritageClauses) throw new Error(`${file}: ${name} extends another type`);
+    return members(decl.members, path, leaf);
+  };
+
+  const isNothing = (n: ts.TypeNode) =>
+    n.kind === ts.SyntaxKind.UndefinedKeyword ||
+    (ts.isLiteralTypeNode(n) && n.literal.kind === ts.SyntaxKind.NullKeyword);
+
+  const fillNode = (node: ts.TypeNode, path: string, leaf: Leaf): unknown => {
+    switch (node.kind) {
+      case ts.SyntaxKind.StringKeyword:
+        return leaf(path, "string");
+      case ts.SyntaxKind.NumberKeyword:
+        return leaf(path, "number");
+      case ts.SyntaxKind.BooleanKeyword:
+        return leaf(path, "boolean");
+    }
+    if (ts.isParenthesizedTypeNode(node)) return fillNode(node.type, path, leaf);
+    if (ts.isTypeLiteralNode(node)) return members(node.members, path, leaf);
+    if (ts.isArrayTypeNode(node)) return [fillNode(node.elementType, `${path}[]`, leaf)];
+    if (ts.isUnionTypeNode(node)) {
+      const real = node.types.filter((t) => !isNothing(t));
+      if (real.length === 1) return fillNode(real[0], path, leaf);
+    }
+    if (ts.isTypeReferenceNode(node)) {
+      const name = node.typeName.getText();
+      const args = node.typeArguments ?? [];
+      if (name === "Array" && args.length === 1)
+        return [fillNode(args[0], `${path}[]`, leaf)];
+      if (name === "Record" && args[0]?.kind === ts.SyntaxKind.StringKeyword)
+        return {
+          [String(leaf(`${path}{key}`, "key"))]: fillNode(args[1], `${path}{value}`, leaf),
+        };
+      if (args.length === 0) return fillNamed(name, path, leaf);
+    }
+    throw new Error(`${file}: cannot fill ${path}: ${node.getText()}`);
+  };
+
+  return {
+    fill: (typeName, leaf) => fillNamed(typeName, "", leaf),
+    paths(typeName, kinds) {
+      const found: string[] = [];
+      fillNamed(typeName, "", (path, kind) => {
+        if (kinds.includes(kind)) found.push(path);
+        return kind === "number" ? 1 : "x";
+      });
+      return found;
+    },
+  };
+}

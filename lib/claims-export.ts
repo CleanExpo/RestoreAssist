@@ -5,6 +5,7 @@
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 import { toCsv } from "@/lib/csv/csv-cell";
+import { html, setSafeHtml, type SafeHtml } from "@/lib/html/safe-html";
 
 interface ExportIssue {
   category: string;
@@ -161,6 +162,8 @@ export function exportClaimsCSV(
   URL.revokeObjectURL(url);
 }
 
+const NOTHING = html``;
+
 /**
  * Build the claims report HTML (shared by PDF and print)
  */
@@ -168,8 +171,8 @@ function buildClaimsReportHTML(
   results: ExportResult[],
   summary: ExportSummary,
   folderName?: string,
-): string {
-  return `
+): SafeHtml {
+  return html`
     <style>
       @media print {
         body > *:not(#claims-print-container) { display: none !important; }
@@ -203,7 +206,7 @@ function buildClaimsReportHTML(
     <h1>Claims Analysis Report</h1>
     <p style="color: #666; margin-bottom: 16px;">
       Generated: ${new Date().toLocaleDateString("en-AU", { year: "numeric", month: "long", day: "numeric" })}
-      ${folderName ? ` | Folder: ${folderName}` : ""}
+      ${folderName ? html` | Folder: ${folderName}` : NOTHING}
     </p>
 
     <h2>Executive Summary</h2>
@@ -224,33 +227,31 @@ function buildClaimsReportHTML(
 
     ${
       summary.averageScores
-        ? `
+        ? html`
     <table>
       <tr>
         ${Object.entries(summary.averageScores)
-          .map(([k, _v]) => `<th>${k.replace(/([A-Z])/g, " $1").trim()}</th>`)
-          .join("")}
+          .map(([k, _v]) => html`<th>${k.replace(/([A-Z])/g, " $1").trim()}</th>`)}
       </tr>
       <tr>
         ${Object.entries(summary.averageScores)
-          .map(([, v]) => `<td>${(v as number).toFixed(1)}%</td>`)
-          .join("")}
+          .map(([, v]) => html`<td>${(v as number).toFixed(1)}%</td>`)}
       </tr>
     </table>
     `
-        : ""
+        : NOTHING
     }
 
     ${
       summary.topIssues && summary.topIssues.length > 0
-        ? `
+        ? html`
     <h2>Top Issues</h2>
     <table>
       <tr><th>Element</th><th>Severity</th><th>Count</th><th>Total Cost</th></tr>
       ${summary.topIssues
         .slice(0, 10)
         .map(
-          (i) => `
+          (i) => html`
         <tr>
           <td>${i.elementName}</td>
           <td class="severity-${i.severity.toLowerCase()}">${i.severity}</td>
@@ -258,27 +259,26 @@ function buildClaimsReportHTML(
           <td>$${i.totalCost.toFixed(2)}</td>
         </tr>
       `,
-        )
-        .join("")}
+        )}
     </table>
     `
-        : ""
+        : NOTHING
     }
 
     ${results
       .map(
-        (r, idx) => `
+        (r, idx) => html`
     <div class="${idx > 0 ? "page-break" : ""}">
       <h2>${r.fileName}</h2>
       <p>Issues: ${r.issues.length} | Revenue: $${(r.estimatedMissingRevenue || 0).toFixed(2)}</p>
       ${
         r.issues.length > 0
-          ? `
+          ? html`
       <table>
         <tr><th>Severity</th><th>Element</th><th>Standard</th><th>Cost</th></tr>
         ${r.issues
           .map(
-            (i) => `
+            (i) => html`
           <tr>
             <td class="severity-${i.severity.toLowerCase()}">${i.severity}</td>
             <td>${i.elementName}</td>
@@ -286,16 +286,14 @@ function buildClaimsReportHTML(
             <td>${i.estimatedCost ? "$" + i.estimatedCost.toFixed(2) : "-"}</td>
           </tr>
         `,
-          )
-          .join("")}
+          )}
       </table>
       `
-          : "<p>No issues found.</p>"
+          : html`<p>No issues found.</p>`
       }
     </div>
     `,
-      )
-      .join("")}
+      )}
   `;
 }
 
@@ -309,7 +307,10 @@ export async function exportClaimsPDF(
 ): Promise<void> {
   const container = document.createElement("div");
   container.id = "claims-print-container";
-  container.innerHTML = buildClaimsReportHTML(results, summary, folderName);
+  setSafeHtml(
+    container,
+    buildClaimsReportHTML(results, summary, folderName),
+  );
   container.setAttribute(
     "style",
     'position:fixed;left:-9999px;top:0;width:900px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:40px;color:#111;font-size:12px;line-height:1.5;background:#fff;',
