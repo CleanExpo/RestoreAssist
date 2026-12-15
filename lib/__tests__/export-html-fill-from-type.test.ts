@@ -34,12 +34,27 @@ describe("fill-from-type (RA-8772)", () => {
       "other label": "x",
       "7": "x",
     });
-    expect(t.paths("Job", ["string"])).toEqual([
+    expect(t.paths("Job")).toEqual([
       "plain",
       "site-label",
       "other label",
       "7",
     ]);
+  });
+
+  it("lists a record's key and its value as two fields, and leaves out only the kinds it is told to", () => {
+    const t = reader(
+      `interface Job { labels: Record<string, string>; count: number; ready: boolean }`,
+    );
+    expect(t.paths("Job")).toEqual(["labels{key}", "labels{value}", "count", "ready"]);
+    expect(t.paths("Job", ["number", "boolean"])).toEqual(["labels{key}", "labels{value}"]);
+  });
+
+  it.each([
+    ["a field the filled value does not keep", `interface Job { "__proto__"?: string }`],
+    ["two fields that share a path", `interface Job { "a.b": string; a: { b: string } }`],
+  ])("refuses to list %s", (_name, source) => {
+    expect(() => reader(source).paths("Job")).toThrow();
   });
 
   it.each([

@@ -1,4 +1,5 @@
 /** RA-8772: normal inputs, used to show that plain output did not change. */
+import type { exportClaimsPDF } from "@/lib/claims-export";
 import type { InspectionReportData } from "@/lib/pdf-export";
 
 /**
@@ -88,7 +89,7 @@ const issue = {
   suggestedLineItem: "Moisture mapping",
 };
 
-export const SAMPLE_CLAIM_RESULTS = [
+export const SAMPLE_CLAIM_RESULTS: Parameters<typeof exportClaimsPDF>[0] = [
   {
     fileName: "claim-one.pdf",
     fileId: "f1",

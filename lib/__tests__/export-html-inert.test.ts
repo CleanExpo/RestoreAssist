@@ -42,7 +42,7 @@ const jobSurface = (itemType: string | null): Surface => ({
   name: `job PDF, item type ${itemType ?? "as typed"}`,
   // A number arrives as JSON too, and nothing checks it: treat it as text.
   paths: job
-    .paths("InspectionReportData", ["string", "number"])
+    .paths("InspectionReportData")
     .filter((p) => itemType === null || p !== "scopeItems[].itemType"),
   draw: (target) =>
     capture(() =>
@@ -57,13 +57,13 @@ const jobSurface = (itemType: string | null): Surface => ({
 });
 
 const claims = typeFiller("lib/claims-export.ts");
-const CLAIM_KINDS: LeafKind[] = ["string", "key"];
+const CLAIM_LEAVE_OUT: LeafKind[] = ["number", "boolean"];
 const claimsSurface: Surface = {
   name: "claims PDF",
   // Numbers here go through toFixed or are counts worked out by the page.
   paths: [
-    ...claims.paths("ExportResult", CLAIM_KINDS).map((p) => `results[].${p}`),
-    ...claims.paths("ExportSummary", CLAIM_KINDS).map((p) => `summary.${p}`),
+    ...claims.paths("ExportResult", CLAIM_LEAVE_OUT).map((p) => `results[].${p}`),
+    ...claims.paths("ExportSummary", CLAIM_LEAVE_OUT).map((p) => `summary.${p}`),
     "summary.totalFiles",
     "summary.totalIssues",
     "summary.topIssues[].count",

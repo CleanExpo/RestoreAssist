@@ -12,8 +12,12 @@ export type Leaf = (path: string, kind: LeafKind) => unknown;
 
 export interface TypeFiller {
   fill(typeName: string, leaf: Leaf): unknown;
-  /** Every leaf of the type whose kind is in `kinds`. */
-  paths(typeName: string, kinds: LeafKind[]): string[];
+  /**
+   * Every leaf of the type, except the kinds named in `leaveOut`. It fills the
+   * type with a different marker in each leaf and reads the markers back, so a
+   * field that did not get its own value is an error, whatever the reason.
+   */
+  paths(typeName: string, leaveOut?: LeafKind[]): string[];
 }
 
 export function typeFiller(file: string): TypeFiller {
@@ -94,13 +98,22 @@ export function typeFiller(file: string): TypeFiller {
 
   return {
     fill: (typeName, leaf) => fillNamed(typeName, "", leaf),
-    paths(typeName, kinds) {
-      const found: string[] = [];
-      fillNamed(typeName, "", (path, kind) => {
-        if (kinds.includes(kind)) found.push(path);
-        return kind === "number" ? 1 : "x";
+    paths(typeName, leaveOut = []) {
+      const leaves: { path: string; kind: LeafKind }[] = [];
+      const filled = fillNamed(typeName, "", (path, kind) => {
+        leaves.push({ path, kind });
+        return `<leaf ${leaves.length - 1}>`;
       });
-      return found;
+      const kept = JSON.stringify(filled);
+      const seen = new Set<string>();
+      leaves.forEach(({ path }, i) => {
+        if (!kept.includes(`<leaf ${i}>`))
+          throw new Error(`${file}: ${typeName} loses the value of ${path}`);
+        if (seen.has(path))
+          throw new Error(`${file}: ${typeName} has two fields at ${path}`);
+        seen.add(path);
+      });
+      return leaves.filter((l) => !leaveOut.includes(l.kind)).map((l) => l.path);
     },
   };
 }
