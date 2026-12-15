@@ -7,7 +7,31 @@ import {
   negotiatePublicMarkdown,
   prefersMarkdown,
 } from "@/lib/agent/markdown-negotiation";
-import { markdownForPath } from "@/lib/agent/public-markdown";
+import { MARKDOWN_PATHS, markdownForPath } from "@/lib/agent/public-markdown";
+
+describe("every published markdown page is negotiated", () => {
+  it("answers each MARKDOWN_PATHS entry with its document, and HEAD with no body", () => {
+    for (const pathname of MARKDOWN_PATHS) {
+      const get = negotiatePublicMarkdown({ method: "GET", accept: "text/markdown", pathname });
+      expect(get?.status, pathname).toBe(200);
+      expect(get?.body, pathname).toBe(markdownForPath(pathname));
+      const head = negotiatePublicMarkdown({ method: "HEAD", accept: "text/markdown", pathname });
+      expect(head?.status, pathname).toBe(200);
+      expect(head?.body, pathname).toBe("");
+    }
+    const missing = negotiatePublicMarkdown({
+      method: "HEAD",
+      accept: "text/markdown",
+      pathname: "/no-such-page",
+    });
+    expect(missing?.status).toBe(404);
+    expect(missing?.body).toBe("");
+  });
+
+  it("treats equal quality for markdown and HTML as a markdown request", () => {
+    expect(prefersMarkdown("text/markdown, text/html")).toBe(true);
+  });
+});
 
 describe("paths the app must own", () => {
   const OWNED = [

@@ -193,15 +193,23 @@ function callTool(name: string, args: Record<string, unknown>): Record<string, u
       );
     }
     default:
-      return toolError(`Unknown tool: ${name}`);
+      return toolError(`Unknown tool: ${echo(name)}`);
   }
+}
+
+const MAX_ECHO_LENGTH = 100;
+const MAX_ID_LENGTH = 256;
+
+/** A caller-supplied name shown back in an error is cut so a reply stays small. */
+function echo(value: string): string {
+  return value.length > MAX_ECHO_LENGTH ? `${value.slice(0, MAX_ECHO_LENGTH)}...` : value;
 }
 
 function isCopyableId(id: unknown): boolean {
   return (
     id === undefined ||
     id === null ||
-    typeof id === "string" ||
+    (typeof id === "string" && id.length <= MAX_ID_LENGTH) ||
     (typeof id === "number" && Number.isFinite(id))
   );
 }
@@ -261,12 +269,12 @@ export function dispatchPublicMcp(message: unknown): McpDispatch {
         return rpcError(id, -32602, "tools/call requires a tool name.");
       }
       if (!TOOL_NAMES.has(name)) {
-        return rpcResult(id, toolError(`Unknown tool: ${name}`));
+        return rpcResult(id, toolError(`Unknown tool: ${echo(name)}`));
       }
       return rpcResult(id, callTool(name, argumentRecord(params.arguments)));
     }
     default:
-      return rpcError(id, -32601, `Method not found: ${method}`);
+      return rpcError(id, -32601, `Method not found: ${echo(method)}`);
   }
 }
 

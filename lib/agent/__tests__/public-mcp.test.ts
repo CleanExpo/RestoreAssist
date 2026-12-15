@@ -100,6 +100,45 @@ describe("public MCP tools", () => {
     expect(result.isError).toBe(true);
   });
 
+  it("uses the JSON-RPC codes for an unknown method and a missing tool name", () => {
+    const unknown = dispatchPublicMcp({ jsonrpc: "2.0", id: 1, method: "resources/list" });
+    expect((unknown.body as { error: { code: number } }).error.code).toBe(-32601);
+    const noName = dispatchPublicMcp({ jsonrpc: "2.0", id: 2, method: "tools/call", params: {} });
+    expect((noName.body as { error: { code: number } }).error.code).toBe(-32602);
+    const numeric = dispatchPublicMcp({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: 5 } });
+    expect((numeric.body as { error: { code: number } }).error.code).toBe(-32602);
+  });
+
+  it("keeps only string campaign arguments in the trial link", () => {
+    const result = resultOf({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "get_trial_link",
+        arguments: { ref: { a: 1 }, utm_source: "assistant", utm_medium: 7 },
+      },
+    });
+    const url = (result.structuredContent as { url: string }).url;
+    expect(url).toBe("https://restoreassist.app/start?utm_source=assistant");
+  });
+
+  it("cuts a long name or method before it is echoed, and refuses a long id", () => {
+    const long = "x".repeat(30_000);
+    const tool = dispatchPublicMcp({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: long },
+    });
+    expect(JSON.stringify(tool.body).length).toBeLessThan(1_000);
+    const method = dispatchPublicMcp({ jsonrpc: "2.0", id: 2, method: long });
+    expect(JSON.stringify(method.body).length).toBeLessThan(1_000);
+    const id = dispatchPublicMcp({ jsonrpc: "2.0", id: long, method: "ping" });
+    expect((id.body as { id: unknown; error?: { code: number } }).id).toBeNull();
+    expect((id.body as { error?: { code: number } }).error?.code).toBe(-32600);
+  });
+
   it("refuses a batch with an invalid-request error", () => {
     const dispatched = dispatchPublicMcp([{ jsonrpc: "2.0", id: 1, method: "ping" }]);
     const body = dispatched.body as { id: unknown; error?: { code: number }; result?: unknown };
