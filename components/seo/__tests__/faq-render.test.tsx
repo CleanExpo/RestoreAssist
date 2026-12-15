@@ -14,7 +14,9 @@ vi.mock("@/components/landing/home", () => ({
 }));
 
 import FaqPage from "@/app/faq/page";
+import * as emitters from "@/components/seo/JsonLd";
 import {
+  ArticleSchema,
   BreadcrumbSchema,
   OrganizationSchema,
   SoftwareApplicationSchema,
@@ -61,17 +63,42 @@ describe("FAQPage structured data, as rendered", () => {
   });
 
   it("is not emitted by any other JSON-LD component", () => {
-    const others = [
-      <OrganizationSchema key="o" />,
-      <WebSiteSchema key="w" />,
-      <SoftwareApplicationSchema key="s" />,
-      <BreadcrumbSchema key="b" items={[{ name: "Home", path: "/" }]} />,
-    ];
-    for (const element of others) {
-      const blocks = jsonLdBlocks(renderToStaticMarkup(element));
-      // Positive control: the emitter rendered something to inspect.
-      expect(blocks.length).toBeGreaterThan(0);
-      expect(blocks.map((b) => b["@type"])).not.toContain("FAQPage");
+    const others: Record<string, { element: ReactNode; type: string }> = {
+      OrganizationSchema: { element: <OrganizationSchema />, type: "Organization" },
+      WebSiteSchema: { element: <WebSiteSchema />, type: "WebSite" },
+      SoftwareApplicationSchema: {
+        element: <SoftwareApplicationSchema />,
+        type: "SoftwareApplication",
+      },
+      BreadcrumbSchema: {
+        element: <BreadcrumbSchema items={[{ name: "Home", path: "/" }]} />,
+        type: "BreadcrumbList",
+      },
+      ArticleSchema: {
+        element: (
+          <ArticleSchema
+            title="A title"
+            description="A description"
+            path="/blog/a-title"
+            datePublished="2026-01-01"
+            authorName="An author"
+            imagePath="/og.png"
+          />
+        ),
+        type: "Article",
+      },
+    };
+    // Every emitter the module exports, apart from the FAQ emitter itself,
+    // must be in the table: a new emitter fails here until it is rendered.
+    const exported = Object.keys(emitters).filter(
+      (name) => /Schema$/.test(name) && name !== "FaqPageSchema",
+    );
+    expect(exported.sort()).toEqual(Object.keys(others).sort());
+    for (const [name, { element, type }] of Object.entries(others)) {
+      const types = jsonLdBlocks(renderToStaticMarkup(element)).map((b) => b["@type"]);
+      // Positive control: the emitter rendered the type it is meant to.
+      expect(types, name).toContain(type);
+      expect(types, name).not.toContain("FAQPage");
     }
   });
 });

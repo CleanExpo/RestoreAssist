@@ -217,15 +217,22 @@ describe("public MCP tools", () => {
       vi.resetModules();
       const fresh = await import("@/lib/agent/public-mcp");
       let id = 0;
-      for (const name of fresh.publicMcpToolNames()) {
-        const reply = fresh.dispatchPublicMcp({
-          jsonrpc: "2.0",
-          id: ++id,
+      const requests: Record<string, unknown>[] = [
+        { method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {} } },
+        { method: "tools/list" },
+        { method: "ping" },
+        ...fresh.publicMcpToolNames().map((name) => ({
           method: "tools/call",
           params: { name, arguments: {} },
-        });
+        })),
+      ];
+      for (const request of requests) {
+        const reply = fresh.dispatchPublicMcp({ jsonrpc: "2.0", id: ++id, ...request });
+        // A reply that failed would hide a setting behind an error.
+        expect((reply.body as { error?: unknown }).error, JSON.stringify(request)).toBeUndefined();
         replies += JSON.stringify(reply.body);
       }
+      expect(id).toBe(3 + fresh.publicMcpToolNames().length);
     } finally {
       process.env = realEnv;
       vi.resetModules();

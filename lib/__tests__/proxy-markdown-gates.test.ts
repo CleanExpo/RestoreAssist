@@ -54,6 +54,49 @@ describe("proxy gates after the markdown catch-all", () => {
     expect(reply.headers.get("location")).toContain("/setup");
   });
 
+  it("sends an owner who has not finished setup to /setup, whatever the client accepts", async () => {
+    for (const method of ["GET", "HEAD"]) {
+      for (const accept of ["text/markdown", "text/html", "text/markdown, text/html;q=0.1"]) {
+        const reply = await proxy(request("/", { accept }, method));
+        expect(reply.status, `${method} ${accept}`).toBe(307);
+        expect(reply.headers.get("location"), `${method} ${accept}`).toContain("/setup");
+      }
+    }
+  });
+
+  it("still answers an anonymous markdown request for the homepage", async () => {
+    vi.mocked(getToken).mockResolvedValue(null as never);
+    const reply = await proxy(request("/", { accept: "text/markdown" }));
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get("content-type")).toContain("text/markdown");
+  });
+
+  it("answers a finished owner's markdown request for the homepage", async () => {
+    vi.mocked(getToken).mockResolvedValue({
+      sub: "owner",
+      role: "OWNER",
+      setupCompletedAt: "2026-01-01T00:00:00Z",
+    } as never);
+    const reply = await proxy(request("/", { accept: "text/markdown" }));
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get("content-type")).toContain("text/markdown");
+  });
+
+  it("keeps the setup gate on the data forms Next also routes to the proxy", async () => {
+    for (const path of [
+      "/index",
+      "/index.json",
+      "/dashboard.json",
+      "/api.json",
+      "/invite.json",
+      "/compliance.json",
+    ]) {
+      const reply = await proxy(request(path));
+      expect(reply.status, path).toBe(307);
+      expect(reply.headers.get("location"), path).toContain("/setup");
+    }
+  });
+
   it("answers a markdown request for a marketing page before any gate", async () => {
     const reply = await proxy(request("/pricing", { accept: "text/markdown" }));
     expect(reply.status).toBe(200);

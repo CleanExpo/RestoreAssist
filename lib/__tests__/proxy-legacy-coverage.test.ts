@@ -61,7 +61,11 @@ function probes(): string[] {
     const base = root === "/" ? "" : root;
     out.add(`${base}/x`);
     out.add(`${base}/x/y`);
+    // Next also runs the proxy for the data form of a matched page.
+    out.add(root === "/" ? "/index.json" : `${root}.json`);
   }
+  out.add("/index");
+  out.add("/index.json");
   return [...out].sort();
 }
 

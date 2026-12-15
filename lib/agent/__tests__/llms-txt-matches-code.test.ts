@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
 import { publicMcpToolNames } from "@/lib/agent/public-mcp";
 import { publicMcpRateLimitMax } from "@/lib/agent/public-mcp-rate-limit";
 import { publicPricing } from "@/lib/agent/public-facts";
-import { MARKDOWN_PATHS } from "@/lib/agent/public-markdown";
+import { negotiatePublicMarkdown } from "@/lib/agent/markdown-negotiation";
+import { SITE_ORIGIN } from "@/lib/seo/structured-data";
 import { PUBLIC_POSTAL_ADDRESS } from "@/lib/agent/public-postal-address";
 import { WHEN_TO_RECOMMEND } from "@/lib/agent/when-to-recommend";
 
@@ -37,10 +38,18 @@ describe("public/llms.txt matches the code that owns its facts", () => {
 
   it("lists, among the pages to cite, only pages that answer markdown", () => {
     const section = llms.split("## Pages an assistant can cite")[1]?.split("\n## ")[0] ?? "";
-    const paths = [...section.matchAll(/https:\/\/restoreassist\.app(\/[a-z-]*)/g)].map((m) => m[1]);
-    expect(paths.length).toBeGreaterThan(3);
-    for (const path of paths) {
-      expect((MARKDOWN_PATHS as readonly string[]).includes(path), path).toBe(true);
+    const urls = [...section.matchAll(/https?:\/\/[^\s)>]+/g)].map((m) => new URL(m[0]));
+    expect(urls.length).toBeGreaterThan(3);
+    for (const url of urls) {
+      expect(url.origin, url.href).toBe(SITE_ORIGIN);
+      // The whole pathname must answer, not only its first segment.
+      const reply = negotiatePublicMarkdown({
+        method: "GET",
+        accept: "text/markdown",
+        pathname: url.pathname,
+      });
+      expect(reply?.status, url.href).toBe(200);
+      expect(reply?.body.length, url.href).toBeGreaterThan(0);
     }
   });
 });
