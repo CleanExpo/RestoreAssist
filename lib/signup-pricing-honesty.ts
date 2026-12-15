@@ -113,6 +113,21 @@ export function afterTrialPlanNote(): string {
   return `After the trial, the paid plan is $${amount} ${catalogMonthlyCurrency().toUpperCase()} per month, GST inclusive.`;
 }
 
+/**
+ * The sign-up form is client-rendered, so the first HTML a reader gets
+ * without JavaScript is this line. Every figure is read from PRICING_CONFIG.
+ * "No credit card required" is the catalogue phrase on the free trial.
+ */
+export function signupNoJsFallbackText(): string {
+  const days = PRICING_CONFIG.free.trialDays;
+  if (!/no credit card required/i.test(PRICING_CONFIG.free.description)) {
+    throw new Error(
+      "Trial catalogue no longer says a credit card is not required",
+    );
+  }
+  return `Free trial: ${days} days. No credit card required. ${afterTrialPlanNote()}`;
+}
+
 export type PublicPricingCtaKind =
   | "trial"
   | "monthly"

@@ -24,9 +24,11 @@ import { reservedEmailSignUpMessage } from "@/lib/auth/reserved-email-user-messa
 import { notifyError, notifySuccess } from "@/lib/notify";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import {
+  PUBLIC_TRIAL_PATH,
   SIGNUP_KEY_NOTE_BODY,
   SIGNUP_KEY_NOTE_TITLE,
   afterTrialPlanNote,
+  signupNoJsFallbackText,
 } from "@/lib/signup-pricing-honesty";
 import { MarketingShell } from "@/components/landing/home";
 import { CONTAINER, FONT_DISPLAY } from "@/components/landing/home/motion";
@@ -190,11 +192,27 @@ export default function SignupPage() {
     }
   };
 
-  if (iosShell || !shellChecked) {
+  if (iosShell) {
     return (
       <p className="py-20 text-center text-slate-600" role="status">
-        {iosShell ? "Taking you to sign in…" : "Loading…"}
+        Taking you to sign in…
       </p>
+    );
+  }
+
+  // The form below only mounts after the shell check. Without JavaScript
+  // this first paint is the whole page, so it has to carry the trial facts
+  // and a plain link. A normal browser replaces it once the check finishes.
+  if (!shellChecked) {
+    return (
+      <div className={`${CONTAINER} mx-auto max-w-lg py-20 text-center`}>
+        <p className="text-base leading-relaxed text-slate-700">
+          {signupNoJsFallbackText()}{" "}
+          <a href={PUBLIC_TRIAL_PATH} className="text-brand-harbour underline">
+            {PUBLIC_TRIAL_PATH}
+          </a>
+        </p>
+      </div>
     );
   }
 
@@ -547,6 +565,10 @@ export default function SignupPage() {
                 .
               </span>
             </label>
+
+            <p className="text-sm text-slate-600">
+              The terms box must be ticked before you can create an account.
+            </p>
 
             {/* Submit Button */}
             <motion.button

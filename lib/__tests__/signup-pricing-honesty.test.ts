@@ -31,8 +31,10 @@ import {
   pinPublicPricingCta,
   publicPackAfterSubscribeNote,
   publicPaidPlanCtaLabel,
+  signupNoJsFallbackText,
 } from "@/lib/signup-pricing-honesty";
 import { catalogMonthlyCurrency } from "@/lib/billing/checkout-presentation";
+import { PRICING_CONFIG } from "@/lib/pricing";
 
 const repoRoot = join(__dirname, "..", "..");
 const readSrc = (rel: string) => readFileSync(join(repoRoot, rel), "utf8");
@@ -155,6 +157,19 @@ describe("RA-7549 Stripe-path CTA honesty (RA-7541 class)", () => {
     expect(catalogMonthlyCurrency()).toBe("aud");
     expect(publicPaidPlanCtaLabel()).toMatch(/\$99 AUD\/month/);
     expect(afterTrialPlanNote()).toMatch(/\$99 AUD/);
+    expect(signupNoJsFallbackText()).toContain(
+      `${PRICING_CONFIG.free.trialDays} days`,
+    );
+    expect(signupNoJsFallbackText()).toContain("No credit card required");
+    expect(signupNoJsFallbackText()).toContain(
+      `$${PRICING_CONFIG.pricing.monthly.amount} AUD`,
+    );
+    const signup = readSrc("app/signup/page.tsx");
+    expect(signup).toContain("signupNoJsFallbackText()");
+    expect(signup).toContain("href={PUBLIC_TRIAL_PATH}");
+    expect(signup).toContain(
+      "The terms box must be ticked before you can create an account.",
+    );
     expect(publicPackAfterSubscribeNote()).toMatch(/\$99 AUD monthly plan/);
   });
 
