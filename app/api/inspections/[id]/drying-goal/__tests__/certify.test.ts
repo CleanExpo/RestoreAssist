@@ -202,4 +202,49 @@ describe("drying-goal PUT retrospective sign-off", () => {
     expect(res.status).toBe(403);
     expect(m.txUpdateMany).not.toHaveBeenCalled();
   });
+
+  it("refuses to sign off when a newer reading is above the goal (re-checks now)", async () => {
+    grant(false);
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    m.recordFindUnique.mockResolvedValue(achievedUnsigned);
+    m.inspectionFindFirst.mockResolvedValue({
+      id: "insp_1",
+      moistureReadings: [
+        { id: "r1", location: "Hall", surfaceType: "Drywall", moistureLevel: 5,
+          recordedAt: new Date("2026-10-10T00:00:00Z"), createdAt: new Date("2026-10-10T00:00:00Z") },
+        { id: "r2", location: "Hall", surfaceType: "Drywall", moistureLevel: 35,
+          recordedAt: new Date("2026-10-14T00:00:00Z"), createdAt: new Date("2026-10-14T00:00:00Z") },
+      ],
+    });
+
+    const res = await put({ signedOffBy: true });
+
+    expect(res.status).toBe(409);
+    expect((await res.json()).error ?? "").toBeDefined();
+    expect(m.txUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses to sign off with no current readings", async () => {
+    grant(false);
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    m.recordFindUnique.mockResolvedValue(achievedUnsigned);
+    m.inspectionFindFirst.mockResolvedValue({ id: "insp_1", moistureReadings: [] });
+
+    const res = await put({ signedOffBy: true });
+
+    expect(res.status).toBe(409);
+    expect(m.txUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("a sign-off that writes nothing (someone signed first) is a 409, never ACHIEVED", async () => {
+    grant(false);
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    m.recordFindUnique.mockResolvedValue(achievedUnsigned);
+    m.txUpdateMany.mockResolvedValue({ count: 0 });
+
+    const res = await put({ signedOffBy: true });
+
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).not.toContain("ACHIEVED");
+  });
 });

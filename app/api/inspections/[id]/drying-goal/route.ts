@@ -34,6 +34,7 @@ import { computeTargetCurve } from "@/lib/drying/target-curve";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
+import { currentDryness } from "@/lib/drying/current-dryness";
 
 // Guide snapshot stored on the record at POST. At evaluation time a job's
 // reference reading for the material always wins over this snapshot.
@@ -363,6 +364,19 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             status: 403,
           });
         }
+        // Signing certifies the building is dry: check the readings as they
+        // are NOW, not as they were when the goal was first met.
+        const now = currentDryness(inspection.moistureReadings, record.materialTargets);
+        if (!now.dry) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message:
+              now.readingsChecked === 0
+                ? "There are no current moisture readings, so drying can't be signed off. Record a reading first."
+                : `${now.failing.length} current reading${now.failing.length === 1 ? " is" : "s are"} above the drying goal, so drying can't be signed off. Take new readings once it's dry.`,
+            status: 409,
+          });
+        }
         const signedAt = new Date();
         const signed = await writeWithinInspectionScope(
           tenancy.data.inspectionManyWhere,
@@ -384,6 +398,13 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             message: "Drying Goal: ACHIEVED — signed off",
           });
         }
+        // Nothing was written: someone else signed first, or the job moved
+        // out of reach. Never report a sign-off that did not happen.
+        return apiError(request, {
+          code: "CONFLICT",
+          message: "Drying wasn't signed off: the job changed. Refresh and try again.",
+          status: 409,
+        });
       }
       return NextResponse.json({
         status: "ACHIEVED",

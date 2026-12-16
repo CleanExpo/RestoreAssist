@@ -443,6 +443,47 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(exportClosedJobToBYOKStorage).not.toHaveBeenCalled();
   });
 
+  it("finds and closes a claim keyed only by the job's report", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    inspectionFindFirst.mockResolvedValue({ reportId: "rep_9" });
+    claimProgressFindFirst.mockResolvedValue({ id: "cp_9", version: 4, currentState: "INVOICE_ISSUED" });
+
+    const res = await POST(makeReq(), routeParams);
+
+    expect(res.status).toBe(200);
+    // The lookup, the audit and the mirror all match the job OR its report.
+    const where = claimProgressFindFirst.mock.calls[0][0].where;
+    expect(where).toEqual({
+      OR: [
+        { inspectionId: "ins_1" },
+        { reportId: "rep_9", OR: [{ inspectionId: null }, { inspectionId: "ins_1" }] },
+      ],
+    });
+    expect(claimProgressFindFirst.mock.calls[1][0].where).toEqual(where);
+    expect(writeLifecycleTransition).toHaveBeenCalledWith(
+      expect.objectContaining({ fromState: "INVOICE_ISSUED" }),
+    );
+    expect(claimProgressUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "cp_9", version: 4 },
+        data: expect.objectContaining({ currentState: "CLOSED", previousState: "INVOICE_ISSUED" }),
+      }),
+    );
+    // The report was read inside the caller's scope.
+    expect(inspectionFindFirst).toHaveBeenCalledWith({ where: { id: "ins_1" }, select: { reportId: true } });
+  });
+
+  it("409 'refresh and try again' when the claim moved on during the close", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    claimProgressFindFirst.mockResolvedValue({ id: "cp_1", version: 1, currentState: "INVOICE_PAID" });
+    claimProgressUpdateMany.mockResolvedValue({ count: 0 });
+
+    const res = await POST(makeReq(), routeParams);
+
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).toContain("This job changed. Refresh and try again.");
+  });
+
   it("closes a job with no report or ClaimProgress row (office intake jobs) and keeps the INVOICE_PAID default", async () => {
     getServerSession.mockResolvedValueOnce(session);
     claimProgressFindFirst.mockResolvedValue(null);

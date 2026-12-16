@@ -96,6 +96,9 @@ export interface FakeDbOptions {
     isBaseline: boolean;
     isMonitoringPoint: boolean;
     invalidatedAt: Date | null;
+    moistureLevel?: number;
+    location?: string;
+    surfaceType?: string;
   }[];
 }
 
@@ -146,6 +149,20 @@ export function fakeDb(options: FakeDbOptions = {}) {
       findFirst: async () => (options.goalRecords ?? [])[0] ?? null,
     },
     moistureReading: {
+      // Valid readings, with dry defaults for the fields a fixture leaves out.
+      findMany: async () =>
+        (options.readings ?? [])
+          .filter((r) => !r.invalidatedAt)
+          .map((r, n) => ({
+            id: `mr_${n}`,
+            location: "Hall",
+            surfaceType: "Drywall",
+            moistureLevel: 5,
+            unit: "%MC",
+            recordedAt: new Date(Date.UTC(2026, 10, 1, 0, n)),
+            createdAt: new Date(Date.UTC(2026, 10, 1, 0, n)),
+            ...r,
+          })),
       count: async (args: {
         where?: {
           isBaseline?: boolean;

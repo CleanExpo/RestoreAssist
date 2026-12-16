@@ -19,11 +19,40 @@ export class ClaimProgressMirrorConflict extends Error {
   }
 }
 
+/**
+ * The ClaimProgress row of a job. Older rows are keyed only by the report
+ * (inspectionId null), so a job with a report also matches the row of ITS
+ * report, but never a row another inspection owns. `reportId` must come from
+ * the inspection row read inside the caller's tenancy scope.
+ */
+export function claimProgressWhereForJob(args: {
+  inspectionId: string;
+  reportId?: string | null;
+  childInspectionFilter?: Prisma.InspectionWhereInput;
+}): Prisma.ClaimProgressWhereInput {
+  const byInspection: Prisma.ClaimProgressWhereInput = {
+    inspectionId: args.inspectionId,
+    ...(args.childInspectionFilter && { inspection: args.childInspectionFilter }),
+  };
+  if (!args.reportId) return byInspection;
+  return {
+    OR: [
+      byInspection,
+      {
+        reportId: args.reportId,
+        OR: [{ inspectionId: null }, { inspectionId: args.inspectionId }],
+      },
+    ],
+  };
+}
+
 export async function mirrorClaimProgressLifecycleState(
   tx: Prisma.TransactionClient,
   args: {
     inspectionId: string;
     childInspectionFilter?: Prisma.InspectionWhereInput;
+    /** The job's report, read in scope: also finds a report-keyed row. */
+    reportId?: string | null;
     previousState: ClaimState;
     currentState: ClaimState;
     closedAt?: Date | null;
@@ -36,12 +65,7 @@ export async function mirrorClaimProgressLifecycleState(
   },
 ): Promise<{ version: number | null }> {
   const row = await tx.claimProgress.findFirst({
-    where: {
-      inspectionId: args.inspectionId,
-      ...(args.childInspectionFilter && {
-        inspection: args.childInspectionFilter,
-      }),
-    },
+    where: claimProgressWhereForJob(args),
     select: { id: true, version: true },
   });
   if (!row) {

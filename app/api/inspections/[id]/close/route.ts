@@ -32,7 +32,11 @@ import { deriveRestorationIncident } from "@/lib/analytics/deriveRestorationInci
 import { onNextAction } from "@/lib/lifecycle/subscribers/next-action";
 import { scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
 import { dispatchReviewAskNotification } from "@/lib/pulse/review-ask";
-import { mirrorClaimProgressLifecycleState } from "@/lib/claim-progress/mirror-lifecycle-state";
+import {
+  ClaimProgressMirrorConflict,
+  claimProgressWhereForJob,
+  mirrorClaimProgressLifecycleState,
+} from "@/lib/claim-progress/mirror-lifecycle-state";
 import { apiError, fromException } from "@/lib/api-errors";
 import { closeReadinessChecks } from "@/lib/progress/guards/close-readiness";
 import {
@@ -171,13 +175,21 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // Record the claim's real current Progress state in the audit trail
         // (it was hard-coded to INVOICE_PAID). No row = progress never
         // started; INVOICE_PAID remains the lifecycle-mapped default.
+        // The claim may be keyed by the job's report only (older rows), so
+        // the lookup, the audit's fromState and the mirror all use the same
+        // job-or-its-report match. The report comes from the job row read in
+        // the caller's scope.
+        const job = await tx.inspection.findFirst({
+          where: tenancy.data.inspectionManyWhere,
+          select: { reportId: true },
+        });
+        const progressWhere = {
+          inspectionId,
+          reportId: job?.reportId ?? null,
+          childInspectionFilter: tenancy.data.childInspectionFilter,
+        };
         const progress = await tx.claimProgress.findFirst({
-          where: {
-            inspectionId,
-            ...(tenancy.data.childInspectionFilter && {
-              inspection: tenancy.data.childInspectionFilter,
-            }),
-          },
+          where: claimProgressWhereForJob(progressWhere),
           select: { currentState: true, version: true },
         });
         const fromState = progress?.currentState ?? ClaimState.INVOICE_PAID;
@@ -236,8 +248,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // inspection terminal state. This keeps the M-4 progress view
         // consistent with the inspection's lifecycle.
         await mirrorClaimProgressLifecycleState(tx, {
-          inspectionId,
-          childInspectionFilter: tenancy.data.childInspectionFilter,
+          ...progressWhere,
           previousState: fromState,
           currentState: ClaimState.CLOSED,
           closedAt: completedAt,
@@ -309,6 +320,15 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         completedAt: result.completedAt,
       });
     } catch (err) {
+      // The claim moved on while closing (another transition landed): the
+      // whole close rolled back, so the user can refresh and retry.
+      if (err instanceof ClaimProgressMirrorConflict) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message: "This job changed. Refresh and try again.",
+          status: 409,
+        });
+      }
       return fromException(request, err, { stage: "close" });
     }
   });

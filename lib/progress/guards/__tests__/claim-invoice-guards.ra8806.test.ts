@@ -334,6 +334,15 @@ describe("close_claim — no linked inspection and drying", () => {
     expect(res.snapshot.dryingStarted).toBe(true);
   });
 
+  it("blocks a certified, signed goal when a newer reading is above the goal", async () => {
+    const res = await close({
+      goalRecords: [goal()],
+      readings: [...liveSet, reading({ isMonitoringPoint: true, moistureLevel: 60 })],
+    });
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("above the drying goal");
+  });
+
   it("does not require certification when readings exist but drying was never started (no goal record)", async () => {
     // Deliberate: blocking every job with a stray reading would stop existing
     // customers closing small jobs. Certification is required once a drying
