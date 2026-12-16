@@ -344,6 +344,44 @@ describe("close_claim — no linked inspection and drying", () => {
     expect((await close({ goalRecords, readings })).passed).toBe(true);
   });
 
+  it.each(["RH", "CELSIUS"])("ignores %s at a wet monitoring point", async (unit) => {
+    const readings = [...liveSet, reading({ moistureLevel: 15 }), reading({ unit, moistureLevel: 5 })];
+    expect((await close({ goalRecords: [goal()], readings })).reason).toMatch(/above its drying target/);
+    const environmental = reading({ unit, isMonitoringPoint: true });
+    expect((await close({ goalRecords: [goal()], readings: [liveSet[0], environmental] })).passed).toBe(false);
+  });
+
+  it("uses creation time second and keeps the wetter reading on an exact tie", async () => {
+    const recordedAt = new Date(1);
+    const wet = reading({ recordedAt, createdAt: recordedAt, isMonitoringPoint: true, moistureLevel: 15 });
+    const dry = reading({ recordedAt, createdAt: recordedAt, moistureLevel: 5 });
+    const check = (...rows: typeof liveSet) => close({ goalRecords: [goal()], readings: [liveSet[0], ...rows] });
+    expect((await check(wet, dry)).passed).toBe(false);
+    expect((await check(dry, wet)).passed).toBe(false);
+    expect((await check(reading({ ...dry, createdAt: new Date(2) }), wet)).passed).toBe(true);
+  });
+
+  it("accepts a corrected point only with a live moisture replacement on this job", async () => {
+    const original = reading({
+      isMonitoringPoint: true, location: "Kitchen", invalidatedAt: new Date(), replacementReadingId: "fixed",
+    });
+    const fixed = reading({ id: "fixed", location: "Bedroom", isMonitoringPoint: true });
+    const readings = [...liveSet, original];
+    const goalRecords = [goal()];
+    expect((await close({ goalRecords, readings: [...readings, fixed] })).passed).toBe(true);
+    expect((await close({ goalRecords, readings })).passed).toBe(false);
+    for (const invalid of [{ unit: "RH" }, { invalidatedAt: new Date() }, { isBaseline: true }]) {
+      const replacement = reading({ ...fixed, ...invalid });
+      expect((await close({ goalRecords, readings: [...readings, replacement] })).passed).toBe(false);
+    }
+    expect((await close({ goalRecords, readings: [...readings, reading({ ...fixed, moistureLevel: 15 })] })).passed).toBe(false);
+  });
+
+  it("uses the Drying page fallback without a stored target or matching reference", async () => {
+    const readings = [...liveSet, reading({ surfaceType: "Timber", moistureLevel: 99 })];
+    expect((await close({ goalRecords: [goal()], readings })).reason).toMatch(/above its drying target/);
+  });
+
   it("passes when the job has no drying requirement", async () => {
     const res = await close({});
     expect(res.passed).toBe(true);
@@ -362,8 +400,6 @@ describe("close_claim — no linked inspection and drying", () => {
         invalidatedAt: change === "new wet reading" ? null : new Date(),
       }));
       if (change === "new wet reading") readings.push(reading({ ...point, moistureLevel: 15 }));
-      // No stored target or matching reference for Timber yet.
-      expect((await close({ goalRecords: [goal()], readings })).passed).toBe(true);
       const goalRecords = [goal({ materialTargets: { timber: 10 } })];
       expect((await close({ goalRecords, readings })).passed).toBe(false);
       readings.push(reading({ ...point, moistureLevel: 10 }));

@@ -14,8 +14,8 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
-import { evaluateDryingGoal, materialKey, pickReferenceReadings } from "@/lib/iicrc-dry-standards";
-import { latestMonitoringReadingsForDryingGoal, pointKey, type MoistureReadingRow } from "@/lib/moisture/latest-monitoring-readings";
+import { evaluateDryingGoal, pickReferenceReadings } from "@/lib/iicrc-dry-standards";
+import { latestMonitoringReadingsForDryingGoal, pointKey } from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { GuardFn } from "./types";
 
@@ -31,32 +31,24 @@ export async function dryingEvidence(
     where: { inspectionId },
     select: {
       id: true, location: true, surfaceType: true, moistureLevel: true, unit: true,
-      isBaseline: true, isMonitoringPoint: true, invalidatedAt: true,
+      isBaseline: true, isMonitoringPoint: true, invalidatedAt: true, replacementReadingId: true,
       recordedAt: true, createdAt: true,
     },
   });
-  const baselineCount = readings.filter((r) => r.isBaseline && !r.invalidatedAt).length;
-  const monitored = readings.filter((r) => r.isMonitoringPoint && !r.isBaseline);
+  const moisture = readings.filter((r) => isMoistureContentUnit(r.unit));
+  const baselineCount = moisture.filter((r) => r.isBaseline && !r.invalidatedAt).length;
+  const monitored = moisture.filter((r) => r.isMonitoringPoint && !r.isBaseline);
   const monitoringCount = monitored.filter((r) => !r.invalidatedAt).length;
-  const references = pickReferenceReadings(readings);
-  const targets: Record<string, number> = {};
-  for (const [key, value] of Object.entries(materialTargets ?? {})) {
-    if (typeof value === "number" && Number.isFinite(value)) targets[materialKey(key)] = value;
-  }
-
-  // Without a stored target or applicable reference, keep the original
-  // evidence checks. Do not substitute a default guide value.
-  const hasTarget = (r: MoistureReadingRow) => {
-    const key = materialKey(r.surfaceType);
-    return Number.isFinite(targets[key]) ||
-      (isMoistureContentUnit(r.unit) && Number.isFinite(references[key]));
-  };
-  // As on the drying-goal page, an unflagged reading can supersede a flagged one.
-  const latest = latestMonitoringReadingsForDryingGoal(readings);
-  // An invalidated point must not disappear behind another point's pass.
+  const latest = latestMonitoringReadingsForDryingGoal(moisture);
   const validPoints = new Set(latest.map(pointKey));
-  const missing = monitored.some((r) => hasTarget(r) && !validPoints.has(pointKey(r)));
-  const { failing } = evaluateDryingGoal(latest.filter(hasTarget), targets, references);
+  // A correction can move the point. Only accept live material readings on this job.
+  const validIds = new Set(moisture.filter((r) => !r.isBaseline && !r.invalidatedAt).map((r) => r.id));
+  const missing = monitored.some((r) =>
+    !validPoints.has(pointKey(r)) && !(r.replacementReadingId && validIds.has(r.replacementReadingId)),
+  );
+  const { failing } = evaluateDryingGoal(
+    latest, (materialTargets ?? {}) as Record<string, number>, pickReferenceReadings(moisture),
+  );
   const reason = missing
     ? "A monitoring point has no valid reading. Record a new reading on the Drying page."
     : failing.length

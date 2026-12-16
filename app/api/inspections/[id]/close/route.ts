@@ -45,6 +45,12 @@ import {
   resolveProgressRole,
 } from "@/lib/progress/permissions";
 
+// A report-only claim must have reached invoicing before Close Job can link it.
+const LINKABLE_CLAIM_STATES = new Set<ClaimState>([
+  ClaimState.INVOICE_ISSUED,
+  ClaimState.INVOICE_PAID,
+  ClaimState.CLOSED,
+]);
 const UNCLOSABLE_CLAIM_STATES = new Set<ClaimState>([
   ClaimState.WHS_HOLD,
   ClaimState.DISPUTED,
@@ -211,12 +217,15 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         }
         const closeGuardSnapshot = readiness.snapshot;
 
-        if (progress && UNCLOSABLE_CLAIM_STATES.has(progress.currentState)) {
+        if (progress && (
+          UNCLOSABLE_CLAIM_STATES.has(progress.currentState) ||
+          (progress.inspectionId === null && !LINKABLE_CLAIM_STATES.has(progress.currentState))
+        )) {
           return {
             code: 409 as const,
             error: "Job can't be closed yet",
             missing: [] as string[],
-            reasons: [UNCLOSABLE_REASON[progress.currentState] ?? "The claim can't be closed from its current state."],
+            reasons: [UNCLOSABLE_REASON[progress.currentState] ?? "Complete the outstanding steps in Claim Progress before closing the job."],
           };
         }
 
@@ -336,7 +345,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           transitionId: transition.id,
           completedAt,
         };
-      });
+      }, { isolationLevel: "Serializable" });
 
       if (result.code !== 200) {
         const financial = "financial" in result && result.financial;
@@ -351,8 +360,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           },
           {
             status: result.code,
-            // A retry must recheck the caller's current financial access.
-            headers: financial ? { "X-RestoreAssist-Idempotency-No-Cache": "true" } : undefined,
+            // Readiness and financial access can both change before a retry.
+            headers: { "X-RestoreAssist-Idempotency-No-Cache": "true" },
           },
         );
       }
@@ -404,14 +413,16 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         completedAt: result.completedAt,
       });
     } catch (err) {
-      // The claim moved on while closing (another transition landed): the
-      // whole close rolled back, so the user can refresh and retry.
-      if (err instanceof ClaimProgressMirrorConflict) {
-        return apiError(request, {
+      // A concurrent change rolled back the close. The user can refresh and retry.
+      if (err instanceof ClaimProgressMirrorConflict ||
+          (err && typeof err === "object" && "code" in err && err.code === "P2034")) {
+        const response = apiError(request, {
           code: "CONFLICT",
           message: "This job changed. Refresh and try again.",
           status: 409,
         });
+        response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+        return response;
       }
       return fromException(request, err, { stage: "close" });
     }

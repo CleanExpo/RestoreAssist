@@ -49,6 +49,7 @@ export interface ClaimInvoice {
   gstAmount: number;
   totalIncGST: number;
   amountDue: number;
+  currency: string;
 }
 
 /**
@@ -86,6 +87,7 @@ export async function loadClaimInvoices(
       gstAmount: true,
       totalIncGST: true,
       amountDue: true,
+      currency: true,
     },
   });
   if (rows.length > CLAIM_INVOICE_READ_CAP) return { overCap: true };
@@ -96,6 +98,7 @@ export async function loadClaimInvoices(
     subtotalExGST: Number(row.subtotalExGST),
     gstAmount: Number(row.gstAmount),
     totalIncGST: Number(row.totalIncGST),
+    currency: row.currency,
     amountDue: Number(row.amountDue ?? 0),
   }));
   return { overCap: false, invoices };
@@ -204,7 +207,7 @@ export function settlementOf(
       return {
         settled: false,
         invoice,
-        reason: `Invoice ${invoiceLabel(invoice)} not settled. Amount due ${formatCurrencyCents(invoice.amountDue)}${who}`,
+        reason: `Invoice ${invoiceLabel(invoice)} not settled. Amount due ${formatCurrencyCents(invoice.amountDue, { currency: invoice.currency })}${who}`,
       };
     }
   }

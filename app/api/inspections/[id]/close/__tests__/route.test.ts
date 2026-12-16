@@ -70,8 +70,7 @@ vi.mock("@/lib/prisma", () => ({
     user: {
       findUnique: (...a: unknown[]) => userFindUnique(...a),
     },
-    $transaction: (fn: (tx: unknown) => Promise<unknown>) =>
-      prismaTransaction(fn),
+    $transaction: (...args: unknown[]) => prismaTransaction(...args),
     inspection: {
       update: (...a: unknown[]) => inspectionUpdate(...a),
     },
@@ -424,7 +423,11 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const res = await POST(makeReq(), routeParams);
 
     expect(res.status).toBe(200);
-    expect(closeReadinessChecks).toHaveBeenCalledWith(expect.anything(), "ins_1");
+    expect(prismaTransaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "Serializable" });
+    expect(closeReadinessChecks).toHaveBeenCalledWith(
+      expect.objectContaining({ inspection: expect.objectContaining({ updateMany: inspectionUpdateMany }) }),
+      "ins_1",
+    );
     expect(writeLifecycleTransition).toHaveBeenCalledWith(
       expect.objectContaining({ fromState: "INVOICE_ISSUED" }),
     );
@@ -451,6 +454,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
       "2 high or critical WHS incidents are still open.",
     ]);
     expect(body.missing).toEqual([]);
+    expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
     expect(writeLifecycleTransition).not.toHaveBeenCalled();
     expect(claimProgressUpdateMany).not.toHaveBeenCalled();
@@ -487,6 +491,39 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect((await res.json()).reasons[0]).toContain("$1,234.56");
     expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
   });
+
+  it("shows the invoice currency on a New Zealand balance", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    invoiceFindMany.mockResolvedValue([{ ...PAID, currency: "NZD", status: "SENT", amountDue: 123456 }]);
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    const expected = new Intl.NumberFormat("en-AU", { style: "currency", currency: "NZD" }).format(1234.56);
+    expect((await res.json()).reasons[0]).toContain(expected);
+    expect(invoiceFindMany.mock.calls[0][0].select.currency).toBe(true);
+  });
+
+  it("allows a fresh attempt after a serialisation conflict", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    prismaTransaction.mockRejectedValueOnce({ code: "P2034" });
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
+  });
+
+  it.each(["INTAKE", "DRYING_ACTIVE", "VARIATION_REVIEW"])(
+    "leaves a report-only claim in %s unlinked", async (currentState) => {
+      getServerSession.mockResolvedValueOnce(session);
+      claimProgressFindFirst.mockResolvedValueOnce(null).mockResolvedValue({
+        id: "cp_1", reportId: "rep_1", inspectionId: null, version: 1, currentState,
+      });
+      const res = await POST(makeReq(), routeParams);
+      expect(res.status).toBe(409);
+      expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
+      expect(inspectionUpdateMany).not.toHaveBeenCalled();
+      expect(claimProgressUpdateMany).not.toHaveBeenCalled();
+      expect(writeLifecycleTransition).not.toHaveBeenCalled();
+    },
+  );
 
   it("requires clearance even after all WHS incidents are closed", async () => {
     getServerSession.mockResolvedValueOnce(session);
