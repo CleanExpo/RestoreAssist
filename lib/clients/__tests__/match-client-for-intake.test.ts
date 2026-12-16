@@ -14,30 +14,40 @@ type Row = {
 let rows: Row[];
 const tail8 = (p: string) => p.replace(/[^0-9]/g, "").slice(-8);
 
-// A fake transaction over an in-memory Client table. $queryRaw receives the
-// tagged-template values [userId, last 8 digits, limit], as Prisma passes them.
-function fakeTx() {
+// The hook simulates an edit from another screen just before a conditional fill.
+function fakeTx(beforeFill?: (row: Row) => void) {
   return {
-    $executeRaw: vi.fn(async () => 0),
-    $queryRaw: vi.fn(async (_s: TemplateStringsArray, userId: string, key: string, limit: number) =>
-      rows
-        .filter((r) => r.userId === userId && !r.isSample && r.phone && tail8(r.phone) === key)
-        .slice(0, limit)
-        .map((r) => ({ id: r.id, name: r.name, email: r.email, phone: r.phone })),
+    $executeRaw: vi.fn(
+      async (strings: TemplateStringsArray, phone: string, id: string, userId: string, email: string, condition: Prisma.Sql) => {
+        const sql = strings.join("?");
+        if (sql.includes("pg_advisory_xact_lock")) return 0;
+        expect(sql).toContain('UPDATE "Client"');
+        expect(sql).toContain('AND "isSample" = false');
+        expect(sql).toContain('lower("email") = lower(?)');
+        const row = rows.find((r) => r.id === id && r.userId === userId);
+        if (!row) return 0;
+        beforeFill?.(row);
+        const readPhone = condition.sql === '"phone" IS NULL' ? null : condition.values[0];
+        if (row.isSample || row.email.toLowerCase() !== email.toLowerCase() || row.phone !== readPhone) return 0;
+        row.phone = phone;
+        return 1;
+      },
     ),
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray, userId: string, key: string, limit: number) => {
+      const candidates = rows.filter((r) => r.userId === userId && !r.isSample);
+      if (strings.join("?").includes('lower("email") = lower(?)')) {
+        return candidates
+          .filter((r) => r.email.toLowerCase() === key.toLowerCase())
+          .slice(0, limit)
+          .map(({ id, phone }) => ({ id, phone }));
+      }
+      expect(strings.join("?")).toContain("regexp_replace");
+      return candidates
+        .filter((r) => r.phone && tail8(r.phone) === key)
+        .slice(0, limit)
+        .map((r) => ({ id: r.id, name: r.name, email: r.email, phone: r.phone }));
+    }),
     client: {
-      // Case-insensitive email lookup, as the matcher asks for it.
-      findMany: vi.fn(
-        async ({ where, take }: { where: { userId: string; email: { equals: string } }; take: number }) =>
-          rows
-            .filter(
-              (r) =>
-                r.userId === where.userId &&
-                !r.isSample &&
-                r.email.toLowerCase() === where.email.equals.toLowerCase(),
-            )
-            .slice(0, take),
-      ),
       // Exact email lookup after createMany.
       findFirst: vi.fn(
         async ({ where }: { where: Record<string, string> }) =>
@@ -47,15 +57,6 @@ function fakeTx() {
         rows = rows.filter((r) => r.id !== where.id);
         return {};
       }),
-      // Conditional on the phone still holding the value that was read.
-      updateMany: vi.fn(
-        async ({ where, data }: { where: { id: string; phone: string | null }; data: { phone: string } }) => {
-          const row = rows.find((r) => r.id === where.id && r.phone === where.phone);
-          if (!row) return { count: 0 };
-          row.phone = data.phone;
-          return { count: 1 };
-        },
-      ),
       // ON CONFLICT DO NOTHING on (userId, email), as Postgres would.
       createMany: vi.fn(async ({ data }: { data: Array<Omit<Row, "id" | "isSample">> }) => {
         let count = 0;
@@ -129,12 +130,53 @@ describe("matchClientForIntake", () => {
     expect(rows.find((r) => r.id === "b")!.phone).toBe("9876 5432");
   });
 
+  it.each(["a_b@example.com", "a%b@example.com"])("treats %s as a literal email address", async (email) => {
+    rows[1].email = "axb@example.com";
+    const res = await match(fakeTx(), { name: "New customer", email });
+    expect(res).toEqual({ status: "created", clientId: "c4" });
+    expect(rows[1].email).toBe("axb@example.com");
+  });
+
+  it("leaves the phone blank and skips linking when the email changes mid-save", async () => {
+    const tx = fakeTx((row) => {
+      row.email = "other@example.com";
+    });
+    const res = await match(tx, { email: "ben@example.com", phone: "0400 111 222" });
+    expect(res).toMatchObject({ status: "none", clientId: null });
+    expect(rows[1].phone).toBeNull();
+    expect(tx.client.findFirst).toHaveBeenCalledOnce();
+  });
+
+  it("does not fill or link a client marked as a sample mid-save", async () => {
+    const tx = fakeTx((row) => {
+      row.isSample = true;
+    });
+    const res = await match(tx, { email: "ben@example.com", phone: "0400 111 222" });
+    expect(res).toMatchObject({ status: "none", clientId: null });
+    expect(rows[1].phone).toBeNull();
+    expect(tx.client.findFirst).toHaveBeenCalledOnce();
+  });
+
+  it("skips linking if the email changes during the retry", async () => {
+    const tx = fakeTx((row) => {
+      if (row.phone === null) row.phone = " ";
+      else row.email = "other@example.com";
+    });
+    const res = await match(tx, { email: "ben@example.com", phone: "0400 111 222" });
+    expect(res).toMatchObject({ status: "none", clientId: null });
+    expect(rows[1]).toMatchObject({ email: "other@example.com", phone: " " });
+  });
+
+  it("fills an unchanged whitespace-only phone when the email differs only in case", async () => {
+    rows[1].phone = "  ";
+    const res = await match(fakeTx(), { email: "BEN@example.com", phone: "0400 111 222" });
+    expect(res).toMatchObject({ status: "linked", clientId: "b", phoneFilled: true });
+    expect(rows[1].phone).toBe("0400 111 222");
+  });
+
   it("does not fill a phone that was saved between the read and the write", async () => {
-    const tx = fakeTx();
-    tx.client.findMany.mockImplementationOnce(async () => {
-      const snapshot = { id: "b", phone: null };
-      rows.find((r) => r.id === "b")!.phone = "0411 000 000"; // saved from another screen
-      return [snapshot] as never;
+    const tx = fakeTx((row) => {
+      row.phone = "0411 000 000";
     });
     const res = await match(tx, { name: "Ben", email: "ben@example.com", phone: "0400 111 222" });
     // The client now has a different number: not certain, so nothing is linked.
@@ -143,10 +185,8 @@ describe("matchClientForIntake", () => {
   });
 
   it("links after a mid-save phone change only when the new phone is the one given", async () => {
-    const tx = fakeTx();
-    tx.client.findMany.mockImplementationOnce(async () => {
-      rows.find((r) => r.id === "b")!.phone = "+61 400 111 222";
-      return [{ id: "b", phone: null }] as never;
+    const tx = fakeTx((row) => {
+      row.phone = "+61 400 111 222";
     });
     expect(await match(tx, { name: "Ben", email: "ben@example.com", phone: "0400 111 222" })).toEqual({
       status: "linked",

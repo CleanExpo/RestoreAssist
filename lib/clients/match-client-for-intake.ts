@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 
 export interface IntakeClientInput {
   name: string | null;
@@ -57,6 +57,18 @@ const NOTE_SUPPORT = "RestoreAssist support can link this job once the client re
 /** Phone candidates read per lookup. More than this and nothing is linked. */
 const PHONE_CANDIDATES = 50;
 
+// Compare literally so underscores and percent signs in email addresses
+// never act as wildcards.
+function clientsByEmail(tx: Prisma.TransactionClient, userId: string, email: string, limit: number) {
+  return tx.$queryRaw<Array<{ id: string; phone: string | null }>>`
+    SELECT "id", "phone" FROM "Client"
+    WHERE "userId" = ${userId}
+      AND "isSample" = false
+      AND lower("email") = lower(${email})
+    ORDER BY "createdAt" ASC
+    LIMIT ${limit}`;
+}
+
 /**
  * Find or create the Client an office-logged job belongs to, matching on
  * BOTH email and phone (owner decision, 17/12/2026).
@@ -95,18 +107,7 @@ export async function matchClientForIntake(
 
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-match:${userId}`}))`;
 
-  const byEmail = email
-    ? await tx.client.findMany({
-        where: {
-          userId,
-          isSample: false,
-          email: { equals: email, mode: "insensitive" },
-        },
-        orderBy: { createdAt: "asc" },
-        take: 2,
-        select: { id: true, phone: true },
-      })
-    : [];
+  const byEmail = email ? await clientsByEmail(tx, userId, email, 2) : [];
 
   // Stored phones are free text: the database narrows on the last 8 digits,
   // then each candidate's whole number is compared here.
@@ -132,8 +133,8 @@ export async function matchClientForIntake(
     return none(`More than one client has this email. ${PICK}`);
   }
 
-  if (byEmail.length === 1) {
-    return linkOnEmail(tx, userId, byEmail[0], { key, keyOf, phone: input.phone, byPhone });
+  if (email && byEmail.length === 1) {
+    return linkOnEmail(tx, userId, byEmail[0], { email, key, keyOf, phone: input.phone, byPhone });
   }
 
   if (byPhone.length > 0) {
@@ -173,24 +174,17 @@ export async function matchClientForIntake(
       // The unique index is case-sensitive: a client saved meanwhile from
       // another screen as "Mia@…" would not stop this insert. If one exists,
       // drop ours and treat theirs as the email match.
-      const others = (
-        await tx.client.findMany({
-          where: { userId, isSample: false, email: { equals: email, mode: "insensitive" } },
-          orderBy: { createdAt: "asc" },
-          take: 3,
-          select: { id: true, phone: true },
-        })
-      ).filter((c) => c.id !== row.id);
+      const others = (await clientsByEmail(tx, userId, email, 3)).filter((c) => c.id !== row.id);
       if (others.length === 0) return { status: "created", clientId: row.id };
       await tx.client.delete({ where: { id: row.id } });
       if (others.length > 1) return none(`More than one client has this email. ${PICK}`);
-      return linkOnEmail(tx, userId, others[0], { key, keyOf, phone: input.phone, byPhone });
+      return linkOnEmail(tx, userId, others[0], { email, key, keyOf, phone: input.phone, byPhone });
     }
     // Nothing was inserted: a client with this email already exists (saved
     // from another screen just now, or a sample record). Link it only if it
     // passes the same checks as any email match; never a sample client.
     if (!row || row.isSample) return none(`A client with this email can't be used. ${PICK}`);
-    return linkOnEmail(tx, userId, row, { key, keyOf, phone: input.phone, byPhone });
+    return linkOnEmail(tx, userId, row, { email, key, keyOf, phone: input.phone, byPhone });
   }
 
   return none(
@@ -210,6 +204,7 @@ async function linkOnEmail(
   userId: string,
   client: { id: string; phone: string | null },
   ctx: {
+    email: string;
     key: string | null;
     keyOf: (p: string | null | undefined) => string | null;
     phone: string | null;
@@ -230,15 +225,25 @@ async function linkOnEmail(
   }
   let phoneFilled = false;
   if (storedBlank && key && ctx.phone) {
-    const { count } = await tx.client.updateMany({
-      where: { id: client.id, userId, phone: client.phone },
-      data: { phone: ctx.phone },
-    });
+    const samePhone = client.phone === null ? Prisma.sql`"phone" IS NULL` : Prisma.sql`"phone" = ${client.phone}`;
+    const count = await tx.$executeRaw`
+      UPDATE "Client" SET "phone" = ${ctx.phone}, "updatedAt" = now()
+      WHERE "id" = ${client.id}
+        AND "userId" = ${userId}
+        AND "isSample" = false
+        AND lower("email") = lower(${ctx.email})
+        AND ${samePhone}`;
     phoneFilled = count === 1;
-    if (!phoneFilled && !retried) {
-      // The phone changed since it was read: check the client as it is now.
-      const now = await tx.client.findFirst({ where: { id: client.id, userId }, select: { id: true, phone: true } });
-      if (!now) return none(`The client record changed while saving. ${PICK}`);
+    if (!phoneFilled) {
+      const changed = `The client record changed while saving. ${PICK}`;
+      if (retried) return none(changed);
+      const now = await tx.client.findFirst({
+        where: { id: client.id, userId },
+        select: { id: true, phone: true, email: true, isSample: true },
+      });
+      if (!now || now.isSample || now.email.toLowerCase() !== ctx.email.toLowerCase()) {
+        return none(changed);
+      }
       return linkOnEmail(tx, userId, now, ctx, true);
     }
   }
