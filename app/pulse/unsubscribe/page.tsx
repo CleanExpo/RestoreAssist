@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Button } from "@/components/ui/button";
-import { verifyPulseUnsubscribeToken } from "@/lib/pulse/pulse-unsubscribe-token";
+import { loadBusinessContactByOrganizationId, telHref } from "@/lib/portal/business-contact";
+import { readPulseUnsubscribeToken } from "@/lib/pulse/pulse-unsubscribe-token";
 
 export const dynamic = "force-dynamic";
 
@@ -17,12 +18,11 @@ export const metadata: Metadata = {
 const PAGE_CLASS =
   "min-h-screen bg-slate-50 px-6 py-16 text-center text-slate-800";
 
-function isValidToken(token: string | undefined): boolean {
-  if (!token) return false;
+function readToken(token: string) {
   try {
-    return verifyPulseUnsubscribeToken(token) !== null;
+    return readPulseUnsubscribeToken(token);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -40,15 +40,16 @@ export default async function PulseUnsubscribePage({
       <main className={PAGE_CLASS} role="status" aria-live="polite">
         <h1 className="mx-auto max-w-md text-xl font-semibold">You are unsubscribed</h1>
         <p className="mx-auto mt-3 max-w-md text-sm text-slate-600">
-          Automated restoration progress emails will no longer be sent to this
-          address by this business. Your contractor can still contact you
-          directly about your job.
+          You will no longer receive automatic progress updates or review requests by
+          email from this business. The business can still contact you about
+          your job, and your job page link will keep working.
         </p>
       </main>
     );
   }
 
-  if (!isValidToken(token)) {
+  const details = token && readToken(token);
+  if (!token || !details) {
     return (
       <main className={PAGE_CLASS} role="alert">
         <h1 className="mx-auto max-w-md text-xl font-semibold">Link not valid</h1>
@@ -60,22 +61,29 @@ export default async function PulseUnsubscribePage({
     );
   }
 
+  const business = await loadBusinessContactByOrganizationId(details.organizationId);
+
   return (
     <main className={PAGE_CLASS} aria-labelledby="pulse-unsub-heading">
       <h1
         id="pulse-unsub-heading"
         className="mx-auto max-w-md text-xl font-semibold"
       >
-        Stop job update emails?
+        Stop automatic progress emails from {business?.name || "this business"}?
       </h1>
       <p className="mx-auto mt-3 max-w-md text-sm text-slate-600">
-        You will no longer get automated progress emails about restoration jobs
-        from this business. Your contractor can still contact you directly about
-        your job.
+        Unsubscribing stops automatic progress updates and review requests by
+        email. The business can still contact you about your job, and your job
+        page link will keep working.
       </p>
+      {business?.phone && (
+        <a className="mt-3 inline-block underline" href={telHref(business.phone)}>
+          Call {business.phone}
+        </a>
+      )}
       <form
         method="post"
-        action={`/api/pulse/unsubscribe?token=${encodeURIComponent(token as string)}`}
+        action={`/api/pulse/unsubscribe?token=${encodeURIComponent(token)}`}
         className="mt-6"
       >
         <input type="hidden" name="source" value="page" />
