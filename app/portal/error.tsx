@@ -28,6 +28,7 @@ export default function PortalError({
           reset={reset}
           title="Portal error"
           showHomeLink
+          hideErrorId
           homeHref="/portal/login"
         />
       </div>
