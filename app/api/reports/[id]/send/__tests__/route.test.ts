@@ -321,6 +321,26 @@ describe("POST /api/reports/[id]/send — refusals send nothing and write nothin
     },
   );
 
+  it("does not send a report written for someone else to the job's client", async () => {
+    currentReport = completedReport({
+      client: null,
+      clientContactDetails: "0400 111 222 - someone.else@restoreassist.com.au",
+      inspection: { id: INSPECTION_ID, client: { name: "Bob", email: "bob@restoreassist.com.au" } },
+    });
+
+    expect((await POST(makeRequest(), params())).status).toBe(409);
+  });
+
+  it("sends to the job's client when the report names the same address", async () => {
+    currentReport = completedReport({
+      client: null,
+      clientContactDetails: "Bob@restoreassist.com.au",
+      inspection: { id: INSPECTION_ID, client: { name: "Bob", email: "bob@restoreassist.com.au" } },
+    });
+
+    expect((await POST(makeRequest(), params())).status).toBe(200);
+  });
+
   it.each([
     ["no client record", { client: null }],
     ["an empty client email", { client: { name: "Bob", email: "" } }],

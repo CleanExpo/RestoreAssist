@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveClientRecipient } from "@/lib/client-recipient";
+import { extractEmailFromText } from "@/lib/contact-email";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -74,6 +75,7 @@ export async function POST(
           title: true,
           reportNumber: true,
           clientName: true,
+          clientContactDetails: true,
           propertyAddress: true,
           client: { select: { name: true, email: true } },
           inspection: {
@@ -118,6 +120,17 @@ export async function POST(
           code: "CONFLICT",
           message:
             "This report has no client email address. Add one to the client record, then try again.",
+          status: 409,
+        });
+      }
+      // Without its own client the report would go to the job's client. If the
+      // report was written for another address, that is somebody else.
+      const writtenFor = report.client ? null : extractEmailFromText(report.clientContactDetails);
+      if (writtenFor && writtenFor.toLowerCase() !== recipient.toLowerCase()) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "This report was written for a different email from the job's client, so it was not sent. Download the PDF to send it yourself, or ask RestoreAssist support to link the right client.",
           status: 409,
         });
       }

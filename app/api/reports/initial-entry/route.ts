@@ -616,9 +616,9 @@ export async function POST(request: NextRequest) {
               where: { reportId: created.id },
               select: { clientId: true, clientType: true },
             });
-            if (!linkedClientId && clientEmail && job?.clientId) {
+            if (!linkedClientId && job?.clientId) {
               clientLinkWarning =
-                "This report could not be matched to one client, so it would be sent to the job's client. Check that is the right person before sending it.";
+                "This report has no client of its own, so it would be sent to the job's client. Check that is the right person before sending it.";
             } else if (linkedClientId && job && !job.clientId && job.clientType && job.clientType !== "CLIENT") {
               clientLinkWarning =
                 "This job has no client of its own, so an invoice would be made out to the person on this report. Check who should be billed before invoicing.";

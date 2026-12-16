@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
 import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
 import { withIdempotency } from "@/lib/idempotency";
+import { sanitizeForPostgresText } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
@@ -216,7 +217,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      if (typeof email !== "string" || email.length > 320) {
+      if (typeof email !== "string" || email.length > 320 || sanitizeForPostgresText(email) !== email) {
         return apiError(request, {
           code: "VALIDATION",
           message: "Enter a valid email address",

@@ -37,7 +37,8 @@ function storedSpellings(email: string): string[] {
   for (const quote of ["&#x27;", "&#039;", "&#39;"]) {
     let stored = encodeHtmlEntities(email).replaceAll("&#x27;", quote);
     // Each save of the client form used to encode the address once more.
-    for (let saves = 0; saves < 20; saves++) {
+    // Client emails were cut at 320 characters, so nothing longer is stored.
+    while (stored.length <= 320 && !spellings.includes(stored)) {
       spellings.push(stored);
       stored = encodeHtmlEntities(stored);
     }
@@ -57,7 +58,7 @@ function clientsByEmail(
     SELECT "id" FROM "Client"
     WHERE "userId" = ${userId}
       AND "isSample" = false
-      AND lower(btrim("email", ' \t\n\r')) = ANY(${spellings})
+      AND lower(btrim("email", ' \t\n\v\f\r\u00a0\ufeff')) = ANY(${spellings})
     ORDER BY "createdAt" ASC
     LIMIT ${limit}`;
 }
@@ -76,7 +77,7 @@ export async function clientsHoldingEmail(
     SELECT "id", "email", "phone" FROM "Client"
     WHERE "userId" = ${userId}
       AND "isSample" = false
-      AND lower(btrim("email", ' \t\n\r')) = ANY(${spellings})
+      AND lower(btrim("email", ' \t\n\v\f\r\u00a0\ufeff')) = ANY(${spellings})
     ORDER BY "createdAt" ASC
     LIMIT 2
     FOR UPDATE`;
@@ -130,7 +131,7 @@ export async function matchClientForIntake(
       SELECT "id", "email" FROM "Client"
       WHERE "id" = ${id} AND "userId" = ${userId}
         AND "isSample" = false
-        AND lower(btrim("email", ' \t\n\r')) = ANY(${spellings})
+        AND lower(btrim("email", ' \t\n\v\f\r\u00a0\ufeff')) = ANY(${spellings})
       FOR UPDATE`;
     if (!client) return none(`The client record changed while saving. ${PICK}`);
     // Another client with this email may have been saved while waiting for the lock.
