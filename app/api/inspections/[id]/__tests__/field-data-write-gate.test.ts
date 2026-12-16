@@ -84,6 +84,11 @@ const GATED: Record<string, string[]> = {
   "visits/route.ts": ["POST"],
   "visits/[visitId]/route.ts": ["PATCH"],
   "visits/[visitId]/submit/route.ts": ["POST"],
+  // Return-visit round: points, readings and reasons on the open visit.
+  // Create and update only; an undone reason is marked cleared, never deleted.
+  "visits/[visitId]/points/route.ts": ["POST"],
+  "visits/[visitId]/points/[pointId]/reading/route.ts": ["PUT"],
+  "visits/[visitId]/points/[pointId]/outcome/route.ts": ["PUT"],
   "voice/observation/route.ts": ["POST"],
   "voice/session/route.ts": ["POST"],
   "water-damage-classification/route.ts": ["POST"],

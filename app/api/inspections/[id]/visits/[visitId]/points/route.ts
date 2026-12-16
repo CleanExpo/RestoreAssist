@@ -53,6 +53,10 @@ export async function POST(
       // As the reading route does; Pulse notifications are off unless the job opts in.
       if (result.value.readingId) void notifyClientDryingChange(id);
       return NextResponse.json({ data: result.value }, { status: 201 });
+    }, {
+      // With a key, addPoint completed the cached answer inside its own
+      // transaction, so the wrapper must not try to complete it again.
+      successCompletedInHandler: key ? true : false,
     });
   } catch (error) {
     return fromException(request, error, { stage: "visit-point-add" });

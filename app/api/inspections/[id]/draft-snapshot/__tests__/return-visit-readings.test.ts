@@ -201,6 +201,18 @@ describe("the NIR form and a return-visit reading", () => {
     expect(db.tx.moistureReading.updateMany.mock.calls[0][0].where).toMatchObject({ pointId: null });
   });
 
+  it("an unchanged reading with '&' in its location still saves (no false refusal)", async () => {
+    // The round stores text as typed; this form would encode "&" as "&amp;".
+    const amp = { ...POINT_READING, location: "Kitchen & Dining · O'Brien wall" };
+    db.readingFindMany.mockResolvedValue([amp]);
+    const response = await save({
+      moistureReadings: [{ ...sentPoint, location: amp.location }],
+      baseIds: { moistureReadings: ["mr_point"] },
+    });
+    expect(response.status).toBe(200);
+    expect(db.tx.moistureReading.updateMany).not.toHaveBeenCalled();
+  });
+
   it("the delete can never reach a point's reading", async () => {
     db.readingFindMany.mockResolvedValue([]);
     const response = await save({ moistureReadings: [], baseIds: { moistureReadings: ["mr_plain"] } });

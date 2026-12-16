@@ -428,11 +428,16 @@ export async function PUT(
       pointReadingIds.add(stored.id);
       const submitted = data.moistureReadings.find((r) => r.id === stored.id);
       if (!submitted) continue;
+      // The round stores text as typed, while this form sanitises (encodes
+      // "&" and quotes), so a value counts as unchanged when it matches the
+      // stored text either as sent or as this form would store it.
+      const same = (sent: string, kept: string, max: number) =>
+        sent.trim() === kept.trim() || sanitizeString(sent, max) === kept;
       if (
-        sanitizeString(submitted.location, 200) !== stored.location ||
-        sanitizeString(submitted.surfaceType, 100) !== stored.surfaceType ||
+        !same(submitted.location, stored.location, 200) ||
+        !same(submitted.surfaceType, stored.surfaceType, 100) ||
         submitted.moistureLevel !== stored.moistureLevel ||
-        sanitizeString(submitted.depth, 50) !== stored.depth
+        !same(submitted.depth, stored.depth, 50)
       ) {
         return apiError(request, {
           code: "CONFLICT",
