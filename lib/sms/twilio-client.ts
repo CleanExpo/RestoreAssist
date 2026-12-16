@@ -73,8 +73,24 @@ export class TwilioSendError extends Error {
   }
 }
 
-/** Send one SMS from the client's own Twilio number. Returns Twilio's message id. */
-export async function sendTwilioSms(
+/**
+ * Send one SMS for this user's workspace, from its own Twilio number. The only
+ * way to send: the Voice add-on and the connected account are checked first,
+ * every time. Returns Twilio's message id, or why nothing was sent.
+ */
+export async function sendWorkspaceSms(
+  userId: string,
+  msg: { to: string; body: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; sid: string; status: string } | Extract<WorkspaceTwilioResult, { ok: false }>> {
+  const resolved = await resolveWorkspaceTwilio(userId);
+  if (!resolved.ok) return resolved;
+  const sent = await sendTwilioSms(resolved.twilio, msg, fetchImpl);
+  return { ok: true, ...sent };
+}
+
+/** The transport. Not exported: callers go through sendWorkspaceSms. */
+async function sendTwilioSms(
   twilio: Pick<WorkspaceTwilio, "accountSid" | "authToken" | "fromNumber">,
   msg: { to: string; body: string },
   fetchImpl: typeof fetch = fetch,

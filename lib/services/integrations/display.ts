@@ -1,6 +1,9 @@
 import { classifyIntegrationIdentity, getOAuthReadiness, isOAuthIntegration, type IntegrationIdentityInput } from "@/lib/integrations/identity";
 import type { ConfiguredAiConnectionMetadata } from "./ai-connections";
 import type { AiProvider } from "@/lib/workspace/provider-connections";
+
+/** Voice add-on accounts are not AI keys; they have their own settings section. */
+const NOT_AI_KEYS: readonly string[] = ["ELEVENLABS", "TWILIO"];
 import type { UiAiKeyType } from "@/lib/workspace/ai-key-type";
 
 export interface LegacyIntegrationMetadata extends IntegrationIdentityInput {
@@ -52,6 +55,7 @@ export function mergeAiIntegrationCards(legacy: LegacyIntegrationMetadata[], can
     });
   }
   for (const row of canonical) {
+    if (NOT_AI_KEYS.includes(row.provider)) continue;
     cards.set(row.provider, {
       id: row.id, name: names[row.provider], provider: row.provider, source: "canonical",
       description: "Workspace AI key. Provider availability has not been checked.",

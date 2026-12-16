@@ -8,7 +8,7 @@ vi.mock("@/lib/entitlements/require-addon", () => ({ requireAddon: m.requireAddo
 vi.mock("@/lib/workspace/provider-connections", () => ({ getProviderCredentials: m.getProviderCredentials }));
 
 import { parseTwilioDetails, parseVoiceId, toE164 } from "../twilio-credentials";
-import { resolveWorkspaceTwilio, sendTwilioSms, TwilioSendError } from "../twilio-client";
+import { resolveWorkspaceTwilio, sendWorkspaceSms, TwilioSendError } from "../twilio-client";
 
 const SID = "AC" + "0123456789abcdef".repeat(2);
 const TOKEN = "f".repeat(32);
@@ -69,8 +69,27 @@ describe("resolveWorkspaceTwilio", () => {
   });
 });
 
-describe("sendTwilioSms", () => {
-  const twilio = { accountSid: SID, authToken: TOKEN, fromNumber: "+61400000000" };
+describe("sendWorkspaceSms", () => {
+  beforeEach(() => {
+    m.requireAddon.mockResolvedValue({ allowed: true, workspaceId: "ws_1" });
+    m.getProviderCredentials.mockResolvedValue({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61400000000" });
+  });
+  const sendTwilioSms = async (_t: unknown, msg: { to: string; body: string }, f: typeof fetch) => {
+    const r = await sendWorkspaceSms("u1", msg, f);
+    if (!r.ok) throw new Error(r.reason);
+    return { sid: r.sid, status: r.status };
+  };
+  const twilio = null;
+
+  it("sends nothing without the add-on", async () => {
+    m.requireAddon.mockResolvedValue({ allowed: false });
+    const fetchImpl = vi.fn();
+    expect(await sendWorkspaceSms("u1", { to: "0412345678", body: "Hi" }, fetchImpl as unknown as typeof fetch)).toMatchObject({
+      ok: false,
+      reason: "ADDON_INACTIVE",
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 
   it("posts to the client's own account with their number", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ sid: "SM1", status: "queued" }), { status: 201 }));

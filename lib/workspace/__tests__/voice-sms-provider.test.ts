@@ -3,12 +3,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const findUnique = vi.fn();
 const updateMany = vi.fn();
 const decrypt = vi.fn();
+const findMany = vi.fn();
 
 vi.mock("../../prisma", () => ({
   prisma: {
     providerConnection: {
       findUnique: (...a: unknown[]) => findUnique(...a),
       updateMany: (...a: unknown[]) => updateMany(...a),
+      findMany: (...a: unknown[]) => findMany(...a),
     },
   },
 }));
@@ -17,7 +19,7 @@ vi.mock("../../credential-vault", () => ({
   decrypt: (...a: unknown[]) => decrypt(...a),
 }));
 
-import { validateProviderKey, OPERATING_PROVIDERS } from "../provider-connections";
+import { listProviderConnections, validateProviderKey, OPERATING_PROVIDERS } from "../provider-connections";
 
 const SID = "AC" + "0123456789abcdef".repeat(2);
 const TOKEN = "f".repeat(32);
@@ -70,7 +72,33 @@ describe("Voice & SMS connections", () => {
     vi.stubGlobal("fetch", fetchMock);
     const result = await validateProviderKey("ws_1", "ELEVENLABS");
     expect(result.valid).toBe(true);
-    expect(fetchMock.mock.calls[0][0]).toBe("https://api.elevenlabs.io/v1/voices");
+    expect(fetchMock.mock.calls[0][0]).toBe("https://api.elevenlabs.io/v2/voices?page_size=1");
     expect(fetchMock.mock.calls[0][1].method).toBe("GET");
+  });
+
+  it("can re-check a FAILED connection, and never revives a disabled one", async () => {
+    findUnique.mockResolvedValue({ status: "FAILED", encryptedCredentials: "enc", updatedAt: new Date(1) });
+    decrypt.mockReturnValue(JSON.stringify({ apiKey: TOKEN, accountSid: SID }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200 }));
+    expect((await validateProviderKey("ws_1", "TWILIO")).valid).toBe(true);
+    // Written only to the row that was checked, and never to a disabled one.
+    expect(updateMany.mock.calls[0][0].where).toMatchObject({ updatedAt: new Date(1), status: { not: "DISABLED" } });
+
+    findUnique.mockResolvedValue({ status: "DISABLED", encryptedCredentials: "enc", updatedAt: new Date(2) });
+    expect((await validateProviderKey("ws_1", "TWILIO")).valid).toBe(false);
+  });
+
+  it("never returns any part of a Twilio Auth Token or ElevenLabs key in the summary", async () => {
+    const XI = "sk_" + "b".repeat(48);
+    findMany.mockResolvedValue([
+      { id: "c1", provider: "TWILIO", status: "ACTIVE", encryptedCredentials: "t", createdAt: new Date(), updatedAt: new Date() },
+      { id: "c2", provider: "ELEVENLABS", status: "ACTIVE", encryptedCredentials: "x", createdAt: new Date(), updatedAt: new Date() },
+    ]);
+    decrypt.mockImplementation((enc: string) => JSON.stringify({ apiKey: enc === "t" ? TOKEN : XI }));
+    const out = JSON.stringify(await listProviderConnections("ws_1"));
+    for (const secret of [TOKEN, XI]) {
+      expect(out).not.toContain(secret.slice(0, 10));
+      expect(out).not.toContain(secret.slice(-4));
+    }
   });
 });

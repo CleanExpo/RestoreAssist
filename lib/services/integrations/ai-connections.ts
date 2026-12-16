@@ -65,7 +65,8 @@ export async function listConfiguredAiConnections(
       updatedAt: true,
     },
     orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
-    take: 7, // One row per workspace/provider; seven AiProvider values in the schema.
+    // No limit: one row per workspace and provider already bounds it, and a
+    // fixed number silently dropped a connection when the enum grew.
   });
 
   return {

@@ -6,9 +6,10 @@
 --   1. Revert and deploy the code.
 --   2. DELETE FROM "ProviderConnection" WHERE "provider" = 'TWILIO';
 --      (export first; these are clients' encrypted Twilio details) and check
---      "AiUsageLog" has no 'TWILIO' rows.
+--      "AiUsageLog" and "AiRunnerReceipt" have no 'TWILIO' rows.
 --   3. Recreate the type without the value and swap every column that uses it
---      ("ProviderConnection"."provider", "AiUsageLog"."provider"), in one
+--      ("ProviderConnection"."provider", "AiUsageLog"."provider",
+--      "AiRunnerReceipt"."provider"), in one
 --      transaction, with the owner present.
 -- Then delete this migration's row from "_prisma_migrations".
 SELECT 1;

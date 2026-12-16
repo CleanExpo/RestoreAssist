@@ -95,8 +95,14 @@ export async function resolveWorkspaceAiKey(
  */
 export async function resolveWorkspaceElevenLabsKey(
   userId: string,
+  /**
+   * The workspace whose Voice add-on admitted the call (requireAddon's
+   * workspaceId). Given, the key comes from that same workspace, so one
+   * workspace's add-on can never spend another's ElevenLabs account.
+   */
+  entitledWorkspaceId?: string,
 ): Promise<ResolvedWorkspaceElevenLabsKey> {
-  const workspace = await getWorkspaceForUser(userId);
+  const workspace = entitledWorkspaceId ? { id: entitledWorkspaceId } : await getWorkspaceForUser(userId);
   if (!workspace) {
     throw new NoWorkspaceKeyError("ELEVENLABS");
   }

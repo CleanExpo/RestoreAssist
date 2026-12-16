@@ -118,10 +118,14 @@ export default function ConnectionsSettingsPage() {
         : Array.isArray(data)
           ? data
           : [];
-      const active = list.filter(
+      // Voice add-on accounts (ElevenLabs, Twilio) are not AI keys.
+      const aiOnly = list.filter(
+        (c: { provider?: string }) => c.provider !== "ELEVENLABS" && c.provider !== "TWILIO",
+      );
+      const active = aiOnly.filter(
         (c: { status?: string }) => c.status === "ACTIVE",
       );
-      const errored = list.filter(
+      const errored = aiOnly.filter(
         (c: { status?: string }) => c.status === "ERROR",
       );
       if (errored.length > 0 && active.length === 0) {

@@ -141,7 +141,9 @@ function decryptCredentials(encrypted: string): CredentialPayload {
 function toSummary(row: any): ProviderConnectionSummary {
   let maskedKey = "•••••••••••••••••••";
   try {
-    if (row.encryptedCredentials) {
+    // Voice & SMS secrets (a Twilio Auth Token, an ElevenLabs key) are never
+    // shown even in part: the constant mask above is all that leaves.
+    if (row.encryptedCredentials && !VOICE_SMS_PROVIDERS.includes(row.provider)) {
       const payload = decryptCredentials(row.encryptedCredentials);
       maskedKey = maskApiKey(payload.apiKey);
     }
@@ -290,6 +292,9 @@ export async function getProviderCredentials(
  * the setup gate's `byokKeysCheck` and the onboarding presence check below
  * both consume it.
  */
+/** The Voice add-on's connections: the client's own accounts, never an AI key. */
+export const VOICE_SMS_PROVIDERS: AiProvider[] = ["ELEVENLABS", "TWILIO"];
+
 export const OPERATING_PROVIDERS: AiProvider[] = [
   "ANTHROPIC",
   "OPENAI",
@@ -472,7 +477,21 @@ export async function validateProviderKey(
 ): Promise<ValidateProviderResult> {
   const start = Date.now();
 
-  const apiKey = await getProviderApiKey(workspaceId, provider);
+  // One snapshot of the saved details, read once. A FAILED connection can be
+  // checked again (that is what the button is for); a DISABLED one cannot.
+  const row = await prisma.providerConnection.findUnique({
+    where: { workspaceId_provider: { workspaceId, provider } },
+    select: { status: true, encryptedCredentials: true, updatedAt: true },
+  });
+  let snapshot: CredentialPayload | null = null;
+  if (row && row.status !== "DISABLED" && row.encryptedCredentials) {
+    try {
+      snapshot = decryptCredentials(row.encryptedCredentials);
+    } catch {
+      snapshot = null;
+    }
+  }
+  const apiKey = snapshot?.apiKey?.trim() || null;
   if (!apiKey) {
     return {
       provider,
@@ -485,10 +504,8 @@ export async function validateProviderKey(
   let valid = false;
   let errorMessage: string | undefined;
   try {
-    // Twilio's check needs the Account SID stored beside the Auth Token.
-    const accountSid =
-      provider === "TWILIO" ? (await getProviderCredentials(workspaceId, provider))?.accountSid : undefined;
-    await testProviderKey(provider, apiKey, { accountSid });
+    // Twilio's check needs the Account SID saved beside the Auth Token.
+    await testProviderKey(provider, apiKey, { accountSid: snapshot?.accountSid });
     valid = true;
   } catch (err) {
     const raw =
@@ -498,9 +515,10 @@ export async function validateProviderKey(
 
   const latencyMs = Date.now() - start;
 
-  // Persist validation result
+  // Persist the result only on the row that was checked: if the details were
+  // replaced or disabled meanwhile, this stale result changes nothing.
   await prisma.providerConnection.updateMany({
-    where: { workspaceId, provider },
+    where: { workspaceId, provider, updatedAt: row?.updatedAt, status: { not: "DISABLED" } },
     data: valid
       ? { status: "ACTIVE", lastValidatedAt: new Date(), lastError: null }
       : {
@@ -563,11 +581,13 @@ async function testProviderKey(
 }
 
 /**
- * ElevenLabs: list the account's voices (GET /v1/voices, the same call
- * lib/elevenlabs/client.ts makes). Reads only; no characters are spent.
+ * ElevenLabs: search the account's voices (GET /v2/voices, one result). Reads
+ * only; no characters are spent. A 401/403 means the key was refused. A pass
+ * shows the key is accepted, not that it is allowed to generate speech: a
+ * scoped key may still be refused when used.
  */
 async function testElevenLabsKey(apiKey: string, signal: AbortSignal): Promise<void> {
-  const res = await fetch("https://api.elevenlabs.io/v1/voices", {
+  const res = await fetch("https://api.elevenlabs.io/v2/voices?page_size=1", {
     method: "GET",
     headers: { "xi-api-key": apiKey },
     signal,
