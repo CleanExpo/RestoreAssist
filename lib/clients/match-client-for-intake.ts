@@ -53,6 +53,9 @@ const PICK =
   "Job saved without a client. Check the customer's record in Clients; RestoreAssist support can link this job to the right client.";
 
 const isBlank = (v: string | null | undefined) => !v || !v.trim();
+const NOTE_SUPPORT = "RestoreAssist support can link this job once the client record is right.";
+/** Phone candidates read per lookup. More than this and nothing is linked. */
+const PHONE_CANDIDATES = 50;
 
 /**
  * Find or create the Client an office-logged job belongs to, matching on
@@ -85,7 +88,9 @@ export async function matchClientForIntake(
   const name = input.name?.trim() || null;
 
   if (!email && !key) {
-    return none("Job saved without a client. Add the customer's email or phone to link one.");
+    return none(
+      "Job saved without a client: no email or mobile to match on. Add the customer in Clients; " + NOTE_SUPPORT,
+    );
   }
 
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-match:${userId}`}))`;
@@ -105,7 +110,7 @@ export async function matchClientForIntake(
 
   // Stored phones are free text: the database narrows on the last 8 digits,
   // then each candidate's whole number is compared here.
-  const byPhone = key
+  const byPhoneRaw = key
     ? (
         await tx.$queryRaw<Array<{ id: string; name: string; email: string; phone: string | null }>>`
           SELECT "id", "name", "email", "phone" FROM "Client"
@@ -114,11 +119,14 @@ export async function matchClientForIntake(
             AND "phone" IS NOT NULL
             AND right(regexp_replace("phone", '[^0-9]', '', 'g'), 8) = ${phoneTail(key)}
           ORDER BY "createdAt" ASC
-          LIMIT 50`
+          LIMIT ${PHONE_CANDIDATES + 1}`
       )
-        .filter((r) => keyOf(r.phone) === key)
-        .slice(0, 3)
     : [];
+  // Too many numbers share the last digits to be sure none matches: stop.
+  if (byPhoneRaw.length > PHONE_CANDIDATES) {
+    return none(`Too many clients have similar phone numbers to match safely. ${PICK}`);
+  }
+  const byPhone = byPhoneRaw.filter((r) => keyOf(r.phone) === key).slice(0, 3);
 
   if (byEmail.length > 1) {
     return none(`More than one client has this email. ${PICK}`);
@@ -161,7 +169,23 @@ export async function matchClientForIntake(
       where: { userId, email },
       select: { id: true, phone: true, isSample: true },
     });
-    if (count === 1 && row && !row.isSample) return { status: "created", clientId: row.id };
+    if (count === 1 && row && !row.isSample) {
+      // The unique index is case-sensitive: a client saved meanwhile from
+      // another screen as "Mia@…" would not stop this insert. If one exists,
+      // drop ours and treat theirs as the email match.
+      const others = (
+        await tx.client.findMany({
+          where: { userId, isSample: false, email: { equals: email, mode: "insensitive" } },
+          orderBy: { createdAt: "asc" },
+          take: 3,
+          select: { id: true, phone: true },
+        })
+      ).filter((c) => c.id !== row.id);
+      if (others.length === 0) return { status: "created", clientId: row.id };
+      await tx.client.delete({ where: { id: row.id } });
+      if (others.length > 1) return none(`More than one client has this email. ${PICK}`);
+      return linkOnEmail(tx, userId, others[0], { key, keyOf, phone: input.phone, byPhone });
+    }
     // Nothing was inserted: a client with this email already exists (saved
     // from another screen just now, or a sample record). Link it only if it
     // passes the same checks as any email match; never a sample client.
@@ -171,8 +195,8 @@ export async function matchClientForIntake(
 
   return none(
     email
-      ? "Job saved without a client. Add the customer's name to create their client record."
-      : "Job saved without a client. Add the customer's email to create their client record.",
+      ? "Job saved without a client: a name is needed to create one. Add the customer in Clients; " + NOTE_SUPPORT
+      : "Job saved without a client: an email is needed to create one. Add the customer in Clients; " + NOTE_SUPPORT,
   );
 }
 
@@ -191,11 +215,14 @@ async function linkOnEmail(
     phone: string | null;
     byPhone: Array<{ id: string }>;
   },
+  retried = false,
 ): Promise<IntakeClientLink> {
   const { key, keyOf, byPhone } = ctx;
   const storedBlank = isBlank(client.phone);
-  // A number on file that differs, or can't be read to compare: not certain.
-  if (key && !storedBlank && keyOf(client.phone) !== key) {
+  const given = !isBlank(ctx.phone);
+  // A phone was given and one is on file: they must be the same number. If
+  // either can't be read well enough to compare, that is not certain either.
+  if (given && !storedBlank && (!key || keyOf(client.phone) !== key)) {
     return none(`This email is on file with a different phone number. ${PICK}`);
   }
   if (key && storedBlank && byPhone.some((r) => r.id !== client.id)) {
@@ -208,6 +235,12 @@ async function linkOnEmail(
       data: { phone: ctx.phone },
     });
     phoneFilled = count === 1;
+    if (!phoneFilled && !retried) {
+      // The phone changed since it was read: check the client as it is now.
+      const now = await tx.client.findFirst({ where: { id: client.id, userId }, select: { id: true, phone: true } });
+      if (!now) return none(`The client record changed while saving. ${PICK}`);
+      return linkOnEmail(tx, userId, now, ctx, true);
+    }
   }
   return {
     status: "linked",
