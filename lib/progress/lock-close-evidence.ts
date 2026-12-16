@@ -4,6 +4,7 @@ type CloseTarget =
   | { inspectionId: string; owner: { userId: string; workspaceId: string | null } }
   | { inspectionId: string | null; reportId: string };
 
+// FOR UPDATE on the job and report also makes new evidence for them wait.
 // Keep the parent before its evidence, invoices before payments and the
 // progress mirror last. Order each set by id for concurrent multi-row writes.
 // Account deletion takes invoices before reports. NOWAIT breaks that cycle
@@ -22,13 +23,13 @@ export async function lockCloseEvidence(tx: Prisma.TransactionClient, target: Cl
   } else {
     reportId = target.reportId;
     const [job] = inspectionId
-      ? await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Inspection" WHERE id = ${inspectionId} FOR SHARE NOWAIT`
-      : await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Inspection" WHERE "reportId" = ${reportId} FOR SHARE NOWAIT`;
+      ? await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Inspection" WHERE id = ${inspectionId} FOR UPDATE NOWAIT`
+      : await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Inspection" WHERE "reportId" = ${reportId} FOR UPDATE NOWAIT`;
     if (inspectionId && !job) return null;
     inspectionId = job?.id ?? null;
   }
   if (reportId) {
-    await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR SHARE NOWAIT`;
+    await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE NOWAIT`;
   }
   if (inspectionId) {
     await tx.$queryRaw`SELECT id FROM "WHSIncident" WHERE "inspectionId" = ${inspectionId} ORDER BY id FOR SHARE NOWAIT`;

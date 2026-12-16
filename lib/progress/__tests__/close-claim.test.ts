@@ -45,7 +45,7 @@ it("locks the report-linked job before rechecking and refuses a newly open incid
   tx.wHSIncident.count.mockResolvedValueOnce(1);
   expect(await transition(args)).toMatchObject({ ok: false, code: "GUARD_FAILED", message: expect.stringContaining("WHS") });
   expect(prisma.invoice.findMany).toHaveBeenCalledOnce();
-  expect(tx.$queryRaw.mock.calls[0][0].join("?")).toMatch(/FROM "Inspection".*"reportId".*FOR SHARE/s);
+  expect(tx.$queryRaw.mock.calls[0][0].join("?")).toMatch(/FROM "Inspection".*"reportId".*FOR UPDATE/s);
   expect(tx.$queryRaw.mock.calls[2][1]).toBe("job");
   expect(tx.$queryRaw.mock.invocationCallOrder[8]).toBeLessThan(tx.invoice.findMany.mock.invocationCallOrder[0]);
   expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
