@@ -93,6 +93,16 @@ describe("australianComplianceDomain — base scope (no flags)", () => {
     expect(standards).toContain("Privacy Act 1988 (Cth)");
     expect(standards).toContain("Competition and Consumer Act 2010 (Cth)");
   });
+
+  it("never cites a General Insurance Code clause that does not exist (no §4.2), anywhere", async () => {
+    inspectionFindUnique.mockResolvedValueOnce(baseInspection);
+    const r = await australianComplianceDomain.generate({ ...baseInput, options: null });
+    if (!r.ok) throw new Error("unreachable");
+    // The citation list feeds the PDF; the whole result covers headings and scope.
+    expect(JSON.stringify(r.data)).not.toContain("4.2");
+    const gicop = r.data.citations.find((c) => c.standard === "General Insurance Code of Practice 2020");
+    expect(gicop?.section).toBe("");
+  });
 });
 
 describe("australianComplianceDomain — conditional sections", () => {

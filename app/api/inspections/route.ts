@@ -19,7 +19,10 @@ import {
   assertReportLinkable,
   reportLinkableInTx,
   resolveInspectionReach,
+  resolveClientReach,
+  resolveReportReach,
 } from "@/lib/auth/assert-tenancy";
+import { MAX_SEARCH_LENGTH, escapeLike } from "@/lib/search-utils";
 import { parseInspectionDate } from "@/lib/parse-date";
 import {
   enumEqualityOrIn,
@@ -214,6 +217,13 @@ export async function GET(request: NextRequest) {
 
     // Get search and filter parameters
     const search = searchParams.get("search");
+    if (search && search.trim().length > MAX_SEARCH_LENGTH) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: `Search is limited to ${MAX_SEARCH_LENGTH} characters.`,
+        status: 400,
+      });
+    }
     const status = searchParams.get("status");
     const category = searchParams.get("category"); // e.g. "1", "2", "3"
     const from = searchParams.get("from"); // ISO date string
@@ -309,12 +319,28 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // Search filter (inspection number, property address, technician name)
+    // Search job references, property, technician and client names.
     if (search && search.trim()) {
+      const match = { contains: escapeLike(search.trim()), mode: "insensitive" } as const;
+      // Reaching a job does not mean reaching the client or report linked to
+      // it: a bad link must not let a search confirm another company's client.
+      const [clientReach, reportReach] = await Promise.all([
+        resolveClientReach(session),
+        resolveReportReach(session),
+      ]);
       where.OR = [
-        { inspectionNumber: { contains: search, mode: "insensitive" } },
-        { propertyAddress: { contains: search, mode: "insensitive" } },
-        { technicianName: { contains: search, mode: "insensitive" } },
+        { inspectionNumber: match },
+        { jobNumber: match },
+        { claimNumber: match },
+        { insuredName: match },
+        { propertyAddress: match },
+        { technicianName: match },
+        ...(clientReach.ok
+          ? [{ client: { is: { AND: [clientReach.data, { name: match }] } } }]
+          : []),
+        ...(reportReach.ok
+          ? [{ report: { is: { AND: [reportReach.data, { clientName: match }] } } }]
+          : []),
       ];
     }
 
@@ -345,18 +371,22 @@ export async function GET(request: NextRequest) {
     }
 
     // Build orderBy clause
-    const orderBy: Prisma.InspectionOrderByWithRelationInput = {};
+    const primary: Prisma.InspectionOrderByWithRelationInput = {};
     if (
       sortBy === "createdAt" ||
       sortBy === "submittedAt" ||
       sortBy === "processedAt"
     ) {
-      orderBy[sortBy] = sortOrder;
+      primary[sortBy] = sortOrder;
     } else if (sortBy === "address") {
-      orderBy.propertyAddress = sortOrder;
+      primary.propertyAddress = sortOrder;
     } else {
-      orderBy.createdAt = "desc"; // Default
+      primary.createdAt = "desc"; // Default
     }
+    const orderBy: Prisma.InspectionOrderByWithRelationInput[] = [
+      primary,
+      { id: sortOrder },
+    ];
 
     // Cursor-based pagination: fetch one extra row to determine if there is a next page
     const isCursorMode = Boolean(cursor);
@@ -377,6 +407,8 @@ export async function GET(request: NextRequest) {
           id: true,
           reportId: true,
           inspectionNumber: true,
+          jobNumber: true,
+          claimNumber: true,
           propertyAddress: true,
           propertyPostcode: true,
           inspectionDate: true,

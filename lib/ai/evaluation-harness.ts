@@ -9,8 +9,7 @@
  * Gracefully reports if the key is missing rather than throwing.
  */
 
-import { readFileSync } from "fs";
-import { join } from "path";
+import scopeExamples from "@/content/training/scope-examples.json";
 import {
   evaluateScopeQuality,
   type ScopeEvaluationInput,
@@ -81,16 +80,9 @@ interface ScopeTestCase {
 // Helpers
 // ============================================================
 
-function loadTestCases(): ScopeTestCase[] {
-  // Resolve relative to the project root. In Next.js the cwd is project root.
-  const filePath = join(
-    process.cwd(),
-    "content",
-    "training",
-    "scope-examples.json",
-  );
-  const raw = readFileSync(filePath, "utf-8");
-  return JSON.parse(raw) as ScopeTestCase[];
+export function loadTestCases(): ScopeTestCase[] {
+  // Same `@/content` alias (data/content) that the prompt optimiser uses.
+  return scopeExamples as unknown as ScopeTestCase[];
 }
 
 /**
