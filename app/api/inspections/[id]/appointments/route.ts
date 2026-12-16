@@ -252,7 +252,9 @@ export async function POST(
       const actorUserId = session!.user!.id;
       const runText = () =>
         Promise.resolve()
-          .then(() => sendClientText({ inspectionId: id, actorUserId, kind: "VISIT_BOOKED", appointmentId }))
+          .then(() =>
+            sendClientText({ inspectionId: id, actorUserId, kind: "VISIT_BOOKED", appointmentId, timeZone }),
+          )
           .then(
             () => undefined,
             (err) => console.error("[client-text] booking text failed:", err),

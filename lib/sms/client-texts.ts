@@ -4,134 +4,166 @@
  *   ON_THE_WAY    the technician taps "Text client: on my way"
  *   VISIT_BOOKED  a site visit (e.g. a drying check) is booked on the job
  *
- * A text goes only when ALL of these hold, else a SUPPRESSED row records why:
- *   - the job's client updates are switched on (Inspection.pulseEnabled, the
- *     existing per-job opt-in, default off) and the client has not opted out;
- *   - there is an Australian or New Zealand mobile on the job;
- *   - the workspace has the add-on and its own Twilio connected
- *     (sendWorkspaceSms checks both, every time).
+ * A text goes only when ALL of these hold, else nothing is sent and a
+ * SUPPRESSED row records why:
+ *   - the job's client updates are on (Inspection.pulseEnabled, default off)
+ *     and NO client linked to the job (job or report) has opted out;
+ *   - there is a mobile on the job, read by the business's country (AU 04…,
+ *     NZ 02…), so a Sydney landline is never taken for an NZ mobile;
+ *   - the job bills to the caller's business, and that business has the
+ *     add-on and its own Twilio connected (resolveJobTwilio: the JOB's
+ *     business, never whoever is signed in).
  *
- * Each text is claimed once in ClientCommsLog (unique idempotencyKey) before
- * sending, so a double tap or a retried request never sends twice. Never
- * throws: a text is never allowed to fail the action that triggered it.
+ * At most once:
+ *   - ON_THE_WAY: one per job in any rolling 30 minutes;
+ *   - VISIT_BOOKED: one per job per visit start time, so a retried booking
+ *     at the same time does not text again.
+ * The claim is taken under a per-job lock in ClientCommsLog before sending.
+ * A definite failure releases it for a retry; an uncertain one (timeout,
+ * lost reply) keeps it, because the text may have gone.
+ *
+ * Privacy: the log keeps a masked number and a short error code, never the
+ * full mobile or Twilio's message text. Never throws.
  */
-import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { formatVisitWindow, resolveTimeZone } from "@/lib/calendar/zoned-time";
-import { sendWorkspaceSms } from "./twilio-client";
+import { resourceBillsToCaller } from "@/lib/organization-credits";
+import {
+  isDefinitiveSmsFailure,
+  resolveJobTwilio,
+  sendResolvedSms,
+  TwilioSendError,
+} from "./twilio-client";
 
 export type ClientTextKind = "ON_THE_WAY" | "VISIT_BOOKED";
-
-export type ClientTextResult =
-  | { status: "SENT" }
-  | { status: "ALREADY_SENT" }
-  | { status: "SUPPRESSED"; reason: SuppressReason }
-  | { status: "FAILED" };
 
 export type SuppressReason =
   | "UPDATES_OFF"
   | "CLIENT_OPTED_OUT"
   | "NO_MOBILE"
+  | "NOT_THIS_BUSINESS"
   | "ADDON_INACTIVE"
   | "NOT_CONNECTED"
   | "NOT_SCHEDULED";
+
+export type ClientTextResult =
+  | { status: "SENT" }
+  | { status: "ALREADY_SENT" }
+  | { status: "IN_PROGRESS" }
+  | { status: "UNCONFIRMED" }
+  | { status: "SUPPRESSED"; reason: SuppressReason }
+  | { status: "FAILED" };
 
 /** Plain words for the person who pressed the button. */
 export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
   UPDATES_OFF: "Client updates are off for this job. Turn them on to text the client.",
   CLIENT_OPTED_OUT: "This client asked not to receive updates.",
-  NO_MOBILE: "There's no Australian or New Zealand mobile number on this job.",
+  NO_MOBILE: "There's no mobile number for the client on this job.",
+  NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
   ADDON_INACTIVE: "Texts need the Voice + Phone + SMS add-on.",
   NOT_CONNECTED: "Connect your Twilio account in Settings → AI Providers.",
   NOT_SCHEDULED: "That visit is no longer booked.",
 };
 
-/** 30 minutes: one "on my way" per window, so a double tap sends once. */
-const ON_THE_WAY_WINDOW_MS = 30 * 60 * 1000;
+const ON_THE_WAY_COOLDOWN_MS = 30 * 60 * 1000;
+/** Rows that hold the claim: sent, being sent, or possibly sent. */
+const HOLDING = ["SENT", "SENDING", "UNCERTAIN"];
 
-/** An AU (04…) or NZ (02…) mobile in international form, or null. */
-export function toMobileE164(raw: string | null | undefined): string | null {
+/**
+ * The client's mobile in international form, read by the business's country,
+ * or null for a landline, a number it cannot place, or nothing.
+ */
+export function toMobileE164(raw: string | null | undefined, country: "AU" | "NZ"): string | null {
   if (!raw) return null;
   const c = raw.replace(/[\s().-]/g, "");
-  if (/^04\d{8}$/.test(c)) return `+61${c.slice(1)}`;
+  // Written in international form: trusted for either country.
   if (/^\+614\d{8}$/.test(c)) return c;
-  if (/^02\d{7,9}$/.test(c)) return `+64${c.slice(1)}`;
   if (/^\+642\d{7,9}$/.test(c)) return c;
+  if (country === "AU" && /^04\d{8}$/.test(c)) return `+61${c.slice(1)}`;
+  if (country === "NZ" && /^02\d{7,9}$/.test(c)) return `+64${c.slice(1)}`;
   return null;
 }
 
-export function clientTextBody(
-  kind: ClientTextKind,
-  business: string,
-  when?: string,
-): string {
+/** "+61412345678" → "+614•••••678": enough to recognise, not to dial. */
+export function maskMobile(e164: string): string {
+  return `${e164.slice(0, 4)}${"•".repeat(Math.max(0, e164.length - 7))}${e164.slice(-3)}`;
+}
+
+export function clientTextBody(kind: ClientTextKind, business: string, when?: string): string {
   if (kind === "ON_THE_WAY") return `${business}: your technician is on the way to your property now.`;
   return `${business}: your next site visit is booked for ${when}.`;
 }
 
+function statusOfHolder(status: string): ClientTextResult {
+  if (status === "SENT") return { status: "ALREADY_SENT" };
+  if (status === "SENDING") return { status: "IN_PROGRESS" };
+  return { status: "UNCONFIRMED" };
+}
+
 export async function sendClientText(input: {
   inspectionId: string;
-  /** The signed-in user who triggered it: the add-on is checked for them. */
+  /** The signed-in user who triggered it. The job must bill to their business. */
   actorUserId: string;
   kind: ClientTextKind;
   appointmentId?: string;
+  /** The time zone the booking was made in (the route's). */
+  timeZone?: string;
   now?: Date;
 }): Promise<ClientTextResult> {
   const now = input.now ?? new Date();
   const eventType = `SMS_${input.kind}`;
-  const idempotencyKey =
-    input.kind === "VISIT_BOOKED"
-      ? `sms:visit-booked:${input.appointmentId}`
-      : `sms:on-the-way:${input.inspectionId}:${Math.floor(now.getTime() / ON_THE_WAY_WINDOW_MS)}`;
   try {
     const job = await prisma.inspection.findUnique({
       where: { id: input.inspectionId },
       select: {
+        userId: true,
+        createdAt: true,
         pulseEnabled: true,
         insuredPhone: true,
         client: { select: { phone: true, pulseOptOut: true } },
+        report: { select: { client: { select: { phone: true, pulseOptOut: true } } } },
         user: { select: { organization: { select: { name: true, timezone: true, country: true } } } },
       },
     });
     if (!job) return { status: "FAILED" };
-    const mobile = toMobileE164(job.client?.phone) ?? toMobileE164(job.insuredPhone);
-    const recipient = mobile ?? "(none)";
+    const org = job.user?.organization;
+    const country: "AU" | "NZ" = org?.country === "NZ" ? "NZ" : "AU";
+    const linked = [job.client, job.report?.client].filter(
+      (c): c is { phone: string | null; pulseOptOut: boolean } => Boolean(c),
+    );
+    const mobile =
+      linked.map((c) => toMobileE164(c.phone, country)).find(Boolean) ?? toMobileE164(job.insuredPhone, country);
 
-    // Claim the text first. A second attempt finds the claim and stops.
-    const claim = async (status: string, suppressionReason: string | null, key = idempotencyKey) => {
-      try {
-        const row = await prisma.clientCommsLog.create({
-          data: {
-            inspectionId: input.inspectionId,
-            channel: "SMS",
-            eventType,
-            recipient,
-            status,
-            suppressionReason,
-            templateKey: eventType,
-            idempotencyKey: key,
-          },
-          select: { id: true },
-        });
-        return row.id;
-      } catch (err) {
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return null;
-        throw err;
-      }
-    };
+    const log = (data: { status: string; reason?: string | null; key: string; recipient?: string }) =>
+      prisma.clientCommsLog.create({
+        data: {
+          inspectionId: input.inspectionId,
+          channel: "SMS",
+          eventType,
+          recipient: data.recipient ?? (mobile ? maskMobile(mobile) : "(none)"),
+          status: data.status,
+          suppressionReason: data.reason ?? null,
+          templateKey: eventType,
+          idempotencyKey: data.key,
+        },
+        select: { id: true },
+      });
     const suppress = async (reason: SuppressReason): Promise<ClientTextResult> => {
-      // Recorded once per reason under its own key, so fixing the cause (say,
-      // turning client updates on) and pressing again can still send.
-      await claim("SUPPRESSED", reason, `${idempotencyKey}:suppressed:${reason}`);
+      await log({ status: "SUPPRESSED", reason, key: `sms:${input.kind}:${input.inspectionId}:suppressed:${reason}:${now.getTime()}` });
       return { status: "SUPPRESSED", reason };
     };
 
     if (!job.pulseEnabled) return suppress("UPDATES_OFF");
-    if (job.client?.pulseOptOut) return suppress("CLIENT_OPTED_OUT");
+    if (linked.some((c) => c.pulseOptOut)) return suppress("CLIENT_OPTED_OUT");
     if (!mobile) return suppress("NO_MOBILE");
+    if (!(await resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt }))) {
+      return suppress("NOT_THIS_BUSINESS");
+    }
+    const twilio = await resolveJobTwilio({ userId: job.userId, createdAt: job.createdAt });
+    if (!twilio.ok) return suppress(twilio.reason);
 
     let when: string | undefined;
-    const org = job.user?.organization;
+    let claimKey: string;
     if (input.kind === "VISIT_BOOKED") {
       const appt = input.appointmentId
         ? await prisma.jobAppointment.findUnique({
@@ -142,54 +174,77 @@ export async function sendClientText(input: {
       if (!appt || appt.inspectionId !== input.inspectionId || appt.status !== "SCHEDULED") {
         return { status: "SUPPRESSED", reason: "NOT_SCHEDULED" };
       }
-      when = formatVisitWindow(
-        appt.startsAt,
-        appt.endsAt,
-        resolveTimeZone(org?.timezone),
-        org?.country === "NZ" ? "NZ" : "AU",
-      );
+      when = formatVisitWindow(appt.startsAt, appt.endsAt, resolveTimeZone(input.timeZone ?? org?.timezone), country);
+      claimKey = `sms:visit-booked:${input.inspectionId}:${appt.startsAt.toISOString()}`;
+    } else {
+      claimKey = `sms:on-the-way:${input.inspectionId}:${now.getTime()}`;
     }
 
-    const claimId = await claim("SENDING", null);
-    if (!claimId) return { status: "ALREADY_SENT" };
+    // Claim under a per-job lock: a second request waits, then sees the claim.
+    const claimed = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-sms:${input.inspectionId}:${input.kind}`}))`;
+      const holder = await tx.clientCommsLog.findFirst({
+        where:
+          input.kind === "ON_THE_WAY"
+            ? {
+                inspectionId: input.inspectionId,
+                eventType,
+                status: { in: HOLDING },
+                createdAt: { gt: new Date(now.getTime() - ON_THE_WAY_COOLDOWN_MS) },
+              }
+            : { idempotencyKey: claimKey, status: { in: HOLDING } },
+        orderBy: { createdAt: "desc" },
+        select: { status: true },
+      });
+      if (holder) return { held: holder.status } as const;
+      const row = await tx.clientCommsLog.create({
+        data: {
+          inspectionId: input.inspectionId,
+          channel: "SMS",
+          eventType,
+          recipient: maskMobile(mobile),
+          status: "SENDING",
+          templateKey: eventType,
+          idempotencyKey: claimKey,
+          createdAt: now,
+        },
+        select: { id: true },
+      });
+      return { id: row.id } as const;
+    });
+    if ("held" in claimed) return statusOfHolder(claimed.held);
 
     const business = (org?.name ?? "").trim() || "Your restoration company";
-    let outcome: Awaited<ReturnType<typeof sendWorkspaceSms>>;
     try {
-      outcome = await sendWorkspaceSms(input.actorUserId, {
+      const sent = await sendResolvedSms(twilio.twilio, {
         to: mobile,
         body: clientTextBody(input.kind, business, when),
       });
+      await prisma.clientCommsLog.update({
+        where: { id: claimed.id },
+        data: { status: "SENT", providerMessageId: sent.sid },
+      });
+      return { status: "SENT" };
     } catch (err) {
+      const code =
+        err instanceof TwilioSendError ? `twilio_${err.code ?? err.status ?? "refused"}` : "no_reply";
+      if (isDefinitiveSmsFailure(err)) {
+        // Twilio did not take it: release the claim so a retry can send.
+        await prisma.clientCommsLog.update({
+          where: { id: claimed.id },
+          data: { status: "FAILED", suppressionReason: code, idempotencyKey: `${claimKey}:failed:${claimed.id}` },
+        });
+        return { status: "FAILED" };
+      }
+      // It may have gone: keep the claim so nothing sends it twice.
       await prisma.clientCommsLog.update({
-        where: { id: claimId },
-        // The key is released (renamed) so a retry can send.
-        data: {
-          status: "FAILED",
-          suppressionReason: err instanceof Error ? err.message.slice(0, 200) : "send failed",
-          idempotencyKey: `${idempotencyKey}:failed:${claimId}`,
-        },
+        where: { id: claimed.id },
+        data: { status: "UNCERTAIN", suppressionReason: code },
       });
-      return { status: "FAILED" };
+      return { status: "UNCONFIRMED" };
     }
-    if (!outcome.ok) {
-      await prisma.clientCommsLog.update({
-        where: { id: claimId },
-        data: {
-          status: "SUPPRESSED",
-          suppressionReason: outcome.reason,
-          idempotencyKey: `${idempotencyKey}:suppressed:${claimId}`,
-        },
-      });
-      return { status: "SUPPRESSED", reason: outcome.reason };
-    }
-    await prisma.clientCommsLog.update({
-      where: { id: claimId },
-      data: { status: "SENT", providerMessageId: outcome.sid },
-    });
-    return { status: "SENT" };
   } catch (err) {
-    console.error("[client-text] failed:", err instanceof Error ? err.message : err);
+    console.error("[client-text] failed:", err instanceof Error ? err.name : "error");
     return { status: "FAILED" };
   }
 }

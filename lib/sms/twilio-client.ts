@@ -9,7 +9,7 @@
  *   - never a platform Twilio account (there isn't one);
  *   - the Auth Token never appears in an error or log.
  */
-import { requireAddon } from "@/lib/entitlements/require-addon";
+import { requireAddon, requireAddonForResource, type AddonGateResult } from "@/lib/entitlements/require-addon";
 import { getProviderCredentials } from "@/lib/workspace/provider-connections";
 import { toE164 } from "./twilio-credentials";
 
@@ -34,7 +34,19 @@ export type WorkspaceTwilioResult =
  * account is connected (status ACTIVE). Otherwise a plain reason.
  */
 export async function resolveWorkspaceTwilio(userId: string): Promise<WorkspaceTwilioResult> {
-  const gate = await requireAddon(userId, "VOICE");
+  return twilioForGate(await requireAddon(userId, "VOICE"));
+}
+
+/**
+ * The Twilio account of the business a JOB belongs to (RA-7893: its creator
+ * and creation date decide the business, never who is signed in). Use this
+ * for any text about a job, so the job's own business is the one billed.
+ */
+export async function resolveJobTwilio(job: { userId: string; createdAt: Date }): Promise<WorkspaceTwilioResult> {
+  return twilioForGate(await requireAddonForResource(job.userId, job.createdAt, "VOICE"));
+}
+
+async function twilioForGate(gate: AddonGateResult): Promise<WorkspaceTwilioResult> {
   if (!gate.allowed) {
     return {
       ok: false,
@@ -89,7 +101,30 @@ export async function sendWorkspaceSms(
   return { ok: true, ...sent };
 }
 
-/** The transport. Not exported: callers go through sendWorkspaceSms. */
+/**
+ * Send with Twilio details already resolved through resolveJobTwilio or
+ * resolveWorkspaceTwilio (the only ways to get a WorkspaceTwilio), so the
+ * add-on gate has run.
+ */
+export async function sendResolvedSms(
+  twilio: WorkspaceTwilio,
+  msg: { to: string; body: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ sid: string; status: string }> {
+  return sendTwilioSms(twilio, msg, fetchImpl);
+}
+
+/**
+ * True when Twilio definitely did not take the message: refused before
+ * sending (bad number, empty) or answered with an error status. Anything
+ * else (a timeout, a lost or unreadable reply) is uncertain: the message may
+ * have gone, so it must not be retried automatically.
+ */
+export function isDefinitiveSmsFailure(err: unknown): boolean {
+  return err instanceof TwilioSendError && (err.status === null || err.status >= 400);
+}
+
+/** The transport. Not exported: callers go through the gated functions above. */
 async function sendTwilioSms(
   twilio: Pick<WorkspaceTwilio, "accountSid" | "authToken" | "fromNumber">,
   msg: { to: string; body: string },

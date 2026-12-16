@@ -6,7 +6,8 @@
  * decision 17/12/2026: "Move to clients own key". Nothing here spends platform
  * money, and there is no fallback to a platform key.
  *
- * POST body: { text: string, voice_id?: string }  → audio/mpeg
+ * POST body: { text: string, voice_id?: string, stream?: boolean } → audio/mpeg
+ *   (`stream` is accepted for older callers; the audio is returned whole.)
  * GET  ?type=all                                  → the workspace's voices
  *
  * Gates, in order: signed in → Voice add-on (402) → rate limit → active
@@ -124,7 +125,14 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Unsupported type. Use ?type=all" }, { status: 400 });
     }
     const result = await listVoices(g.apiKey);
-    return NextResponse.json({ voices: result.voices, defaultVoiceId: g.voiceId ?? null });
+    // Same shape as before the move off Synthex, for any outside caller:
+    // defaultVoices is now always empty (there are no platform voices).
+    return NextResponse.json({
+      voices: result.voices,
+      defaultVoices: [],
+      brandVoice: withBrandVoice({}),
+      defaultVoiceId: g.voiceId ?? null,
+    });
   } catch (error) {
     return fromException(request, error, { stage: "elevenlabs/voice" });
   }

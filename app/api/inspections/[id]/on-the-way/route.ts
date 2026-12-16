@@ -5,6 +5,7 @@
  * business's own Twilio number (Voice + Phone + SMS add-on), only when the
  * job's client updates are on and there is a mobile on the job. A double tap
  * within 30 minutes sends once. Writes no job data: only the message log.
+ * The job's own business pays, and only when that is the caller's business.
  *
  * Owner, manager or the job's assigned technician (they are the one driving).
  */
@@ -42,6 +43,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         return NextResponse.json({ data: { status: "SENT", message: "Text sent to the client." } });
       case "ALREADY_SENT":
         return NextResponse.json({ data: { status: "ALREADY_SENT", message: "Already texted in the last 30 minutes." } });
+      case "IN_PROGRESS":
+        return NextResponse.json({ data: { status: "IN_PROGRESS", message: "A text is already being sent." } });
+      case "UNCONFIRMED":
+        return NextResponse.json({
+          data: {
+            status: "UNCONFIRMED",
+            message: "Twilio didn't confirm the text. It may have gone, so it won't be sent again for 30 minutes.",
+          },
+        });
       case "SUPPRESSED":
         return NextResponse.json({ data: { status: "SUPPRESSED", reason: result.reason, message: SUPPRESS_MESSAGE[result.reason] } });
       default:

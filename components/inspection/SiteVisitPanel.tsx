@@ -218,9 +218,14 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
     try {
       const res = await fetch(`/api/inspections/${inspectionId}/on-the-way`, { method: "POST" });
       const json = await res.json().catch(() => null);
-      setTextNote(json?.data?.message ?? json?.error?.message ?? "The text could not be sent. Try again.");
+      setTextNote(
+        json?.data?.message ??
+          json?.error?.message ??
+          "We couldn't confirm whether the text went. Check with the client before trying again.",
+      );
     } catch {
-      setTextNote("No connection. The text was not sent.");
+      // The request may have reached the server and sent before the line dropped.
+      setTextNote("We couldn't confirm whether the text went. Check with the client before trying again.");
     } finally {
       setTexting(false);
     }

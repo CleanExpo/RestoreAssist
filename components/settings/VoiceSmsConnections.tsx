@@ -152,7 +152,8 @@ export function VoiceSmsConnections() {
         <h3 className="text-sm font-medium">Twilio (text messages)</h3>
         <StatusLine conn={conn("TWILIO")} />
         <p className="text-xs text-muted-foreground">
-          Find these in the Twilio Console. Sending texts to clients is coming; connecting now gets you ready.
+          Find these in the Twilio Console. Once connected, your technicians can text clients "on my way", and clients
+          get a text when a visit is booked, on jobs with client updates turned on.
         </p>
         <label className="block text-xs">
           Account SID
