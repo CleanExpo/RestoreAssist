@@ -1,0 +1,635 @@
+{
+  "schema": 1,
+  "reviews": {
+    "app/api/account/delete/route.ts": {
+      "sha256": "f0a2e770d680e6101419b15567ed8694a5e1c193843347beafceb5de15b50f17",
+      "verdict": "confined",
+      "note": "every write keyed to the session user's id; org-owner cascade uses ownerId = user.id"
+    },
+    "app/api/agents/workflows/[id]/execute/route.ts": {
+      "sha256": "406bd935281174ef258dc67cd2470793b94ac31e51318a7369ab736e34d1ab30",
+      "verdict": "owner-only-stricter",
+      "note": "findFirst {id,userId} ownership check first; later calls use the owned workflowId | Re-pinned 17/12/2026 for the RA-9119 split onto main: main lacks only the PR 3 AI spend-cap guard lines; no session, ownership or workspace check differs from the reviewed bytes, so the verdict stands."
+    },
+    "app/api/ai/auto-classify-photo/[photoId]/route.ts": {
+      "sha256": "13a6210a6e085db68bac4f9ac7e600ccda9d960090903d25338fab155289acc1",
+      "verdict": "owner-only-stricter",
+      "note": "photo fetched with inspection.userId = caller before AI spend or write | Re-pinned 17/12/2026 for the RA-9119 split onto main: main lacks only the PR 3 AI spend-cap guard lines; no session, ownership or workspace check differs from the reviewed bytes, so the verdict stands."
+    },
+    "app/api/analytics/route.ts": {
+      "sha256": "d3ebbc21bfd6b84b5da65d634a5439dd748d0e3238a5c126f5ada7c6fa13be7d",
+      "verdict": "confined",
+      "note": "target is session user or a same-org user for ADMIN/MANAGER"
+    },
+    "app/api/analytics/activity-feed/route.ts": {
+      "sha256": "74c6ff939bc6dde7feb10e3340fcd595bd6bce9b4028bc6486d54579a2a0a42e",
+      "verdict": "confined",
+      "note": "needs non-null caller organisation; other users only for ADMIN/MANAGER in same org"
+    },
+    "app/api/analytics/completion-metrics/route.ts": {
+      "sha256": "a58fc1468bc15e72b62329a40c760b09b1ab167d0f42b15c6fe49b85f7eb1813",
+      "verdict": "confined",
+      "note": "target user checked against caller's organisation before queries"
+    },
+    "app/api/analytics/dashboard-stats/route.ts": {
+      "sha256": "cafe5b8a71883e5bc0fe87a870a4d213a932f71618268c50bafd9b45a46f62d9",
+      "verdict": "confined",
+      "note": "resolveTotalsReach filters; user row read is the session user"
+    },
+    "app/api/analytics/insights/route.ts": {
+      "sha256": "b7b8dd5b56a595f927654772546f3120a3dee244f8bce28f9b6a78677f715469",
+      "verdict": "confined",
+      "note": "ADMIN/MANAGER only for others, with organisation-equality check"
+    },
+    "app/api/analytics/monthly-volume/route.ts": {
+      "sha256": "46feb8dd3ee144c424b6e0b8050930477ad24a8f20e7cfaa425f73db866725d9",
+      "verdict": "confined",
+      "note": "same org-equality and role pattern; default is own id"
+    },
+    "app/api/analytics/revenue-projections/route.ts": {
+      "sha256": "22e86cb33891bb3af18d841182f3fb73cb4a60af9232e888129baca6d78e980c",
+      "verdict": "confined",
+      "note": "org-equality plus role checks, then userId = target"
+    },
+    "app/api/ascora/sync/route.ts": {
+      "sha256": "c0586a286ef72507f2036c0926b2af6add63cf1ec6ca50cb2387503709a16042",
+      "verdict": "confined",
+      "note": "FIXED: AscoraJob and HistoricalJob writes go through lib/ascora/owned-upserts.ts and never touch another business's row; integration is the caller's. Pricing table pooled, see ascora/pricing-database"
+    },
+    "app/api/authority-forms/[id]/route.ts": {
+      "sha256": "6f2138cb19bbe858e04355e71158538120407cf4a3aadda81a8ce111d0001c5a",
+      "verdict": "owner-only-stricter",
+      "note": "owner/assignee check before every method; writes repeat the filter"
+    },
+    "app/api/authority-forms/[id]/pdf/route.ts": {
+      "sha256": "87467bcad338756ec63c5f5d9b456c895d009d92a171ec789af7bc74c73c1943",
+      "verdict": "owner-only-stricter",
+      "note": "post-fetch owner or assigned manager/admin check before render"
+    },
+    "app/api/authority-forms/[id]/send-completed/route.ts": {
+      "sha256": "03e1303a05cff8de282c23f58b9ccd440f18ab821b1c5d02efd272f8751d13ba",
+      "verdict": "owner-only-stricter",
+      "note": "owner/assignee check before PDF and email"
+    },
+    "app/api/authority-forms/[id]/send-signature-request/route.ts": {
+      "sha256": "8f4486561d9fe519c1604c71d04240536ec9d2a6b121ccd598de5666033ed59b",
+      "verdict": "owner-only-stricter",
+      "note": "owner/assignee check first; signature queries carry instanceId"
+    },
+    "app/api/authority-forms/[id]/signatures/route.ts": {
+      "sha256": "a5e0bd3fb7837b02512375ea0ce9873a40a2d24e13754135474e0482b7fed4f7",
+      "verdict": "owner-only-stricter",
+      "note": "check guards every branch; writes carry instanceId"
+    },
+    "app/api/authority-forms/[id]/signatures/[signatureId]/route.ts": {
+      "sha256": "bb524b57965f1a3fbaea4ca89bff7e06e00a09472fe57211be69d219128c159c",
+      "verdict": "owner-only-stricter",
+      "note": "owner/assignee check first; queries keyed {id, instanceId}"
+    },
+    "app/api/authority-forms/sign/[token]/route.ts": {
+      "sha256": "ed161989ec15ed74f62bfc44a688e7f81217a871b829ad2f67077ee449ff1a4a",
+      "verdict": "capability-token",
+      "note": "unique signature request token selects the row; writes re-check token and state"
+    },
+    "app/api/billing/connect/return/route.ts": {
+      "sha256": "07d3867070a4c1bbc4b3458db720bea0d0a37bcdb5ac1b1a041f748b4f9ae7cb",
+      "verdict": "confined",
+      "note": "session user, refuseNonOwner, then that user's own entitlement workspace"
+    },
+    "app/api/capture/[token]/route.ts": {
+      "sha256": "5ecfc43a6fe2d53e8a57cee90323901bede008b31f183ec38634fe576c0abe51",
+      "verdict": "capability-token",
+      "note": "verified capture token yields the inspection id; reads use only that id"
+    },
+    "app/api/capture/[token]/sketch/route.ts": {
+      "sha256": "24b7b8803753453c02abd6ae83839c44eeefe4d7dc9531c027810dcb5fd21170",
+      "verdict": "capability-token",
+      "note": "verifyCaptureToken yields inspection and token ids; all queries keyed to them"
+    },
+    "app/api/claims/analyses/latest/route.ts": {
+      "sha256": "475b56d7756561564d07f3406c9d709c9630e04be002b4b520a74b3aad8d1c6f",
+      "verdict": "owner-only-stricter",
+      "note": "batch fetched by session userId, analyses read by that batch id"
+    },
+    "app/api/claims/missing-elements/route.ts": {
+      "sha256": "3688748599ba8d4e82d8dffae99fdb928e215343d32fa667c602424aced2556c",
+      "verdict": "owner-only-stricter",
+      "note": "where is analysis.batch.userId; client batchId is ANDed"
+    },
+    "app/api/clients/search/route.ts": {
+      "sha256": "9f3aa3e2bf61d9e2f7650d07318c157f921e5efdb4b005a9eb64417201784ab7",
+      "verdict": "owner-only-stricter",
+      "note": "parameterised raw SQL with userId = session id"
+    },
+    "app/api/contractors/route.ts": {
+      "sha256": "32bb73050cda882c20372f7551eae1d7d3ea3dbbbe29192c1e36e66b03f07142",
+      "verdict": "not-tenant-data",
+      "note": "public rate-limited directory of publicly visible profiles"
+    },
+    "app/api/contractors/[slug]/route.ts": {
+      "sha256": "87d44dbb5f3e3b1f409f2e4b03e440cc1c7da47eb9ccfad369c309e95af186fc",
+      "verdict": "not-tenant-data",
+      "note": "public directory: only publicly visible profiles, published reviews, verified certifications"
+    },
+    "app/api/contractors/certifications/route.ts": {
+      "sha256": "91d7226ac84ab9e816d9cf6d02764a15495e494816b940c047a3986d3b57f16a",
+      "verdict": "confined",
+      "note": "keyed to the profile found by session userId"
+    },
+    "app/api/contractors/certifications/[id]/route.ts": {
+      "sha256": "9c1f84c784f89dbb83b16598c3f761eea1078930c7467e0a69dc687eceb50f94",
+      "verdict": "confined",
+      "note": "profile.userId === session id before write; writes re-filter"
+    },
+    "app/api/contractors/profile/route.ts": {
+      "sha256": "5d4fe898aab6894277fc7fc2f267be8f63776c0499ed9e6d136b96f221744dee",
+      "verdict": "confined",
+      "note": "keyed by userId; PUT needs ADMIN"
+    },
+    "app/api/contractors/reviews/route.ts": {
+      "sha256": "aeb9c3ada660c4d5c445bce324c3dffc91e097a2833c1c58068c5ec29d82a195",
+      "verdict": "not-tenant-data",
+      "note": "public published reviews; the flagged call is in an unreachable legacy handler scoped by clientId"
+    },
+    "app/api/contractors/reviews/[id]/route.ts": {
+      "sha256": "7b00d217de609ebb32ac84ad827a5d79a4a6fc87ae4e96294b5b61a5bf2b3444",
+      "verdict": "confined",
+      "note": "ownership check before update, update where carries profile.userId"
+    },
+    "app/api/contractors/reviews/[id]/dispute/route.ts": {
+      "sha256": "dcaf41d4712c49a98ab3a5d853e5dceaf0312c8891dc2e7e18c2b3b5b191520f",
+      "verdict": "confined",
+      "note": "ownership check before write (update by id after the check)"
+    },
+    "app/api/contractors/service-areas/route.ts": {
+      "sha256": "7b92e5c990c30495a669a788acd4865a7a316463a32dbcf5e1db36ce8d354e20",
+      "verdict": "confined",
+      "note": "keyed to the profile found by session userId"
+    },
+    "app/api/contractors/service-areas/[id]/route.ts": {
+      "sha256": "588095241ec0acd62e4079711ff249e10e9d7767e0db14844fcb3a142765c5d7",
+      "verdict": "confined",
+      "note": "ownership check then writes re-filter on profile.userId"
+    },
+    "app/api/cost-items/route.ts": {
+      "sha256": "6b40288c450c15fe64d855b3affb3cc2d74be9af57cd6aa7aeb877a205a986e0",
+      "verdict": "owner-only-stricter",
+      "note": "costLibrary.findFirst {id,userId} before create"
+    },
+    "app/api/cost-libraries/[id]/import/route.ts": {
+      "sha256": "47fb67fa441539248d8ba1ac7136a8dc4f4242fbcc41703cc6e6e20e8827bd7f",
+      "verdict": "owner-only-stricter",
+      "note": "costLibrary.findFirst {id,userId} before createMany"
+    },
+    "app/api/cost-libraries/promote/route.ts": {
+      "sha256": "5c5153a33e76a48ec8867f42f0b1b949abd7ae6898ee23e1e70b03d80f310d45",
+      "verdict": "owner-only-stricter",
+      "note": "named library verified with userId; costItem keyed to that library"
+    },
+    "app/api/dashboard/home-counts/route.ts": {
+      "sha256": "83ceadf0c18fc0c658be51cf5da8c7f3f6467e210f78fd483f34ef942842e348",
+      "verdict": "confined",
+      "note": "resolveTotalsReach, AND-composed"
+    },
+    "app/api/dashboard/stats/route.ts": {
+      "sha256": "00d7fd4a8fd5b3f5bbaa95a73ba7859b65cb9e3329362f416b753ac346231cd3",
+      "verdict": "confined",
+      "note": "resolveTotalsReach; child models reached through inspection filter"
+    },
+    "app/api/devices/signing-key/route.ts": {
+      "sha256": "d6b08204f2e4c0e6192600c638ab4313ad50a1bc5ee6bd7e4fc646ecb5b2cef3",
+      "verdict": "confined",
+      "note": "ownership compared on existing.userId; counts and creates use session userId"
+    },
+    "app/api/dr-nrpg/connect/route.ts": {
+      "sha256": "e82052cda0a1b2cadcd6fcd2eff28424c16c33a06f8a8e82b7b485680fc675f3",
+      "verdict": "owner-only-stricter",
+      "note": "upsert/get/delete keyed to session userId; cross-user read returns only a boolean"
+    },
+    "app/api/forms/interview/analytics/route.ts": {
+      "sha256": "0dbc16db1327d3b0ea8e586c6c953f3c47e5898eed22092ff32fa600899b7f51",
+      "verdict": "confined",
+      "note": "team scope from same-organisation members, role gated"
+    },
+    "app/api/forms/interview/answer/route.ts": {
+      "sha256": "da1de372e8baa5de7430def0a23b330d42d9f1a35db71639828644cf50485e5f",
+      "verdict": "owner-only-stricter",
+      "note": "session fetched then userId check (403) before update or create; question table is a global catalogue"
+    },
+    "app/api/forms/submit/route.ts": {
+      "sha256": "4e08f01942e238c4be5aa1f2635b4a6111fb73479c1846a0b5e0885100c0732f",
+      "verdict": "owner-only-stricter",
+      "note": "report.userId check before use; template is own or system"
+    },
+    "app/api/health/migrations/route.ts": {
+      "sha256": "6ed3270d1394e4a524af94fe03b6841263bb6fd7049d835d6953ef57a1157b68",
+      "verdict": "not-tenant-data",
+      "note": "public monitor probe reading only migration bookkeeping"
+    },
+    "app/api/inspections/[id]/dispute-pack/route.ts": {
+      "sha256": "7cba276d73d56748a301c4db4868c23f901ac66c11d33846fb9a4adf699c1b15",
+      "verdict": "owner-only-stricter",
+      "note": "inspection.userId check (403) before generation"
+    },
+    "app/api/inspections/[id]/generate-scope/route.ts": {
+      "sha256": "e57c60229f9526b6b0b0a2794559d15595cab738ed4310214682809b6ae82dd7",
+      "verdict": "owner-only-stricter",
+      "note": "findFirst {id,userId} first; scope rows keyed to the owned inspection | Re-pinned 17/12/2026 for the RA-9119 split onto main: main lacks only the PR 3 AI spend-cap guard lines; no session, ownership or workspace check differs from the reviewed bytes, so the verdict stands."
+    },
+    "app/api/inspections/[id]/sketches/import-from-image/route.ts": {
+      "sha256": "ab7a96d6283547d253526b08f14f41e15fed7ba57d6874f9b6f5a6b4852f65e2",
+      "verdict": "owner-only-stricter",
+      "note": "inspection.findFirst {id,userId} before any read or write"
+    },
+    "app/api/inspections/[id]/vectorise-jobs/route.ts": {
+      "sha256": "3d96bdf81ab4ae5de2c123623c3cea34b9594698c7d1412df27a70f49d76a460",
+      "verdict": "confined",
+      "note": "raw SQL scoped tenantId = session id; update uses ids from that set | Re-pinned 17/12/2026 for the RA-9119 split onto main: main lacks only the PR 3 AI spend-cap guard lines; no session, ownership or workspace check differs from the reviewed bytes, so the verdict stands."
+    },
+    "app/api/inspections/inbound-jobs/route.ts": {
+      "sha256": "5d445276c71f2656cf3a127a2574231006191bf4031bd95a8038d53df0324495",
+      "verdict": "confined",
+      "note": "inspections fetched by userId; sync rows read by those ids only"
+    },
+    "app/api/integrations/nir-sync/route.ts": {
+      "sha256": "58fd0504bb33495079e82966e11deba9da333d0cc64cb58d01ca106f96915913",
+      "verdict": "owner-only-stricter",
+      "note": "report userId check (403) before use; orchestrator rescopes"
+    },
+    "app/api/integrations/oauth/[provider]/callback/route.ts": {
+      "sha256": "966e27f8f0f2d295aa900a2f6e9a4b6dc01c31bbbea1989ce180ae424de7b411",
+      "verdict": "confined",
+      "note": "nonce-bound state gives userId; integration selected by userId"
+    },
+    "app/api/integrations/oauth/[provider]/clients/route.ts": {
+      "sha256": "3c511d1ff8b100f16835137b6c386c06be36fae07c44c1cc7561e94aa777a39e",
+      "verdict": "confined",
+      "note": "integration chosen by userId; external client calls keyed by it"
+    },
+    "app/api/integrations/oauth/[provider]/connect/route.ts": {
+      "sha256": "75d30229215f595baab0f55dbe29ae26839ceca581e229ea928291f2f094387c",
+      "verdict": "confined",
+      "note": "integration selected by userId; update by its id"
+    },
+    "app/api/integrations/oauth/[provider]/jobs/route.ts": {
+      "sha256": "837d319ed0eec2db81b93e8cc7e17a1fcfc3b0eea59e1b79df42fec3e16a32ef",
+      "verdict": "confined",
+      "note": "integration chosen by userId; links filter on userId and workspaceId"
+    },
+    "app/api/invites/[token]/route.ts": {
+      "sha256": "5896cea73a97df322b4439d0b2768cd075f4090d6cb55a513c12b31cbf8f346d",
+      "verdict": "capability-token",
+      "note": "every invite lookup by token; attach requires matching identity; atomic claim"
+    },
+    "app/api/invites/[token]/check-password/route.ts": {
+      "sha256": "2ee23157583b44c8d75485aad4e25cc79831b0e2aff851b9ea4a3b7f4e901036",
+      "verdict": "capability-token",
+      "note": "token-shape check and rate limit; returns only whether the invite is usable"
+    },
+    "app/api/invites/oauth-complete/route.ts": {
+      "sha256": "ce811195f802588d154a1def79b8ac42137b5ea323925e81c32951722a14ae99",
+      "verdict": "capability-token",
+      "note": "lookup by token, requires matching session email, read-only redirect"
+    },
+    "app/api/invoices/[id]/payments/route.ts": {
+      "sha256": "c87c07ab441539d45267be365ce70338bd15bc02758c19fdbf3400de0b615631",
+      "verdict": "owner-only-stricter",
+      "note": "invoice read and write use {id,userId}"
+    },
+    "app/api/invoices/[id]/send/route.ts": {
+      "sha256": "9a0a9450b30a21de530cd108a84f6a45366dd7ccca793357fd8aa6d589414941",
+      "verdict": "owner-only-stricter",
+      "note": "invoice fetched with {id,userId} before the email row | Re-pinned 17/12/2026 for the RA-9119 split onto main: main lacks PR 2's status-conditional send write (a reopen race fix, not a tenancy check); main's write is still scoped where { id, userId }, so the verdict stands."
+    },
+    "app/api/invoices/[id]/sync/route.ts": {
+      "sha256": "30ad718fd5a4e520420874fbdd3cf8fd1a36e12bf276d8048d8a208dffe62505",
+      "verdict": "owner-only-stricter",
+      "note": "invoice by {id,userId}; integration chosen by userId"
+    },
+    "app/api/invoices/analytics/route.ts": {
+      "sha256": "187a9034acb664c3ed658a326788da50b0a64792471b5d307b2ba67ca208ca1d",
+      "verdict": "confined",
+      "note": "every aggregate spreads resolveTotalsReach read-financial"
+    },
+    "app/api/invoices/public/[token]/route.ts": {
+      "sha256": "55ca164b52d071c7cdc835dd03e15c90d75b224b120e2f15a58a2aa49bd815a3",
+      "verdict": "capability-token",
+      "note": "selected by public token with expiry; allow-listed DTO; update keyed to resolved invoice"
+    },
+    "app/api/materials/route.ts": {
+      "sha256": "6ee4e59d7e0a9f2f3f8fc06b31f7df741dd1a7fa48df5a84276a78fda27a4fd7",
+      "verdict": "not-tenant-data",
+      "note": "seed-only materials catalogue, session required"
+    },
+    "app/api/oauth/google-drive/callback/route.ts": {
+      "sha256": "1a9832c817ded14553f953d3b1ed01816b053f8d6cf06e859898f556641bcb8c",
+      "verdict": "capability-token",
+      "note": "one-shot state nonce yields userId; org by ownerId = that user"
+    },
+    "app/api/oauth/google-drive/disconnect/route.ts": {
+      "sha256": "07a0a357f0cc281eb4940b8e7708923e33985b2bdaaf4fdc575ee32773b4bf14",
+      "verdict": "owner-only-stricter",
+      "note": "org by ownerId = session user; update by its id"
+    },
+    "app/api/oauth/google-drive/start/route.ts": {
+      "sha256": "adc1c3c55b6f26259c73dd5205f3136fa607fe9a7fcc5331abe76f719e8a1886",
+      "verdict": "owner-only-stricter",
+      "note": "org by ownerId = session user"
+    },
+    "app/api/onboarding/database/route.ts": {
+      "sha256": "c974581a5ac07185ff95d73255cf86d80b1571eb32eb79a92bd7a05299d029d2",
+      "verdict": "owner-only-stricter",
+      "note": "workspace by ownerId = session user"
+    },
+    "app/api/onboarding/status/route.ts": {
+      "sha256": "dbb7b7a26cdd9a5dfdd34a5a97e73e20125a95fa252e2a87e2ecb61481408186",
+      "verdict": "confined",
+      "note": "caller's own row; org owner read returns a boolean only"
+    },
+    "app/api/organization/locale/route.ts": {
+      "sha256": "f633d873503a0aa66c0029c1c1a3230a378948d89f273527cccb0f6c19652dec",
+      "verdict": "owner-only-stricter",
+      "note": "org by ownerId = session user"
+    },
+    "app/api/organization/profile/route.ts": {
+      "sha256": "9d8b6714e58f4cce811cc5e6622effb07098925e5727283e5583fe5ca2784009",
+      "verdict": "owner-only-stricter",
+      "note": "resolveOwnedProfileOrganizationId returns only orgs the caller owns"
+    },
+    "app/api/organization/review-link/route.ts": {
+      "sha256": "0d5b6eaa2d98c8ac9401048f0fb605c8ad3bb12e645290225f8c3b1fdd004642",
+      "verdict": "owner-only-stricter",
+      "note": "org by ownerId = session user"
+    },
+    "app/api/pilot-tester/budget/reservations/[reservationId]/reconcile/route.ts": {
+      "sha256": "02aa72d1fc0d2fc16ae33fd626047e28b87dd16e9efd0e8a4444a1957c56af32",
+      "verdict": "confined",
+      "note": "reservation read only for workspace id; requirePilotWorkspace gates; reconcile scopes by workspace"
+    },
+    "app/api/portal/[token]/route.ts": {
+      "sha256": "65da1e42ffae2ebc8277b5dac5011c154ff4e18450a72bb70f5f72f8fd1a4633",
+      "verdict": "capability-token",
+      "note": "HMAC token with expiry gives inspection id; all queries use it"
+    },
+    "app/api/portal/[token]/authorities/route.ts": {
+      "sha256": "25214331b9c6c7a5efb6b983c073e322893ea407563eccbf986a1ba28ebd994d",
+      "verdict": "capability-token",
+      "note": "token resolves an interactive portal account; query keyed to its client"
+    },
+    "app/api/portal/[token]/evidence/route.ts": {
+      "sha256": "0db886bc54de68701d640dc57aa0839f4ecf22828cfcc3090a299f310ef0340d",
+      "verdict": "capability-token",
+      "note": "inspection from client-scoped portal filter; creates keyed to it"
+    },
+    "app/api/portal/[token]/pdf/route.ts": {
+      "sha256": "c5e762a76325c97eb87812893f1066d1e94b20a897c07c238b1bdb9f91575833",
+      "verdict": "capability-token",
+      "note": "portal account or HMAC token carrying the inspection id"
+    },
+    "app/api/portal/[token]/updates/route.ts": {
+      "sha256": "c33fcf989c16633f7ff0f9c4ab4560d06583856d61ef1ad02344f24390e3ea5a",
+      "verdict": "capability-token",
+      "note": "account lookup then client-scoped inspection; reads keyed to resolved ids"
+    },
+    "app/api/portal/auth/login/route.ts": {
+      "sha256": "a2e9dd938611b421a010f6ad5801010d385c0d253a0ded23127a9168107fc761",
+      "verdict": "capability-token",
+      "note": "unique email lookup plus password check, uniform error, rate limited"
+    },
+    "app/api/portal/auth/me/route.ts": {
+      "sha256": "4725f085349eb90a098bedb034974562a2b00a09161f47d84443b56d66ae5725",
+      "verdict": "capability-token",
+      "note": "JWT claims re-validated in requireClientAuth"
+    },
+    "app/api/portal/invitations/route.ts": {
+      "sha256": "a71a2b9e51990484fa22e8e8b2e7fba7fec83e0f9a48a55a5cea6ea52ac57a6d",
+      "verdict": "owner-only-stricter",
+      "note": "GET filters userId = session user; POST requires client.userId = session user"
+    },
+    "app/api/portal/invitations/accept/route.ts": {
+      "sha256": "c703032ee0e41034a45b976d5dd8d3ba0ef6cbf3f8523bd6997933accf1c3634",
+      "verdict": "capability-token",
+      "note": "invitation selected by unguessable or signed token; account by invitation's client"
+    },
+    "app/api/portal/invitations/verify/route.ts": {
+      "sha256": "315651408587509c10d028473f9be85eea5e7154c9964b68118e3fbb7b0877be",
+      "verdict": "capability-token",
+      "note": "invitation by token; returns only email and names"
+    },
+    "app/api/portal/reports/route.ts": {
+      "sha256": "7f1160c61768b9f81af316e864fd808db5d9ec35fe109848a4a7e06f17f32036",
+      "verdict": "capability-token",
+      "note": "where clientId comes from the verified portal JWT"
+    },
+    "app/api/portal/reports/[id]/route.ts": {
+      "sha256": "d374200c44c50186b901cc1a858da06ff7ce4c04a8a8ac509efb9ccdd691390c",
+      "verdict": "capability-token",
+      "note": "report fetched with {id, clientId from claims}"
+    },
+    "app/api/portal/reports/[id]/approvals/route.ts": {
+      "sha256": "9424f4d174ad283d81aedf24be4e6f19853cbb3f15bd88afb9e033a70e6ee339",
+      "verdict": "capability-token",
+      "note": "client JWT; report fetched with {id, clientId} first"
+    },
+    "app/api/portal/reports/[id]/download/route.ts": {
+      "sha256": "da796aa9454a3fb9d8e0bedaf82deca1aad1365de9c9b6cbf933afdc362351a8",
+      "verdict": "capability-token",
+      "note": "report fetched with {id, clientId from claims}"
+    },
+    "app/api/progress/[reportId]/attest/route.ts": {
+      "sha256": "da61e4df50c1d373dbcf7dd5435a6623143c10ff6e2d8b372e80d561ecd288f9",
+      "verdict": "confined",
+      "note": "resolveProgressAuthority runs assertReportTenancy first | Re-pinned 17/12/2026 for the RA-9119 split: main's RA-8805 (#2861) moved the step check into lib/progress/attest-authority.ts, which still refuses a transitionId whose claimProgressId is not this claim; resolveProgressAuthority(session, reportId) is unchanged, so the verdict stands."
+    },
+    "app/api/progress/[reportId]/pre-attest/route.ts": {
+      "sha256": "73bc2952c4a0373b8b6b0af7f7811b05c51a620a32ec64ca4071befb81be65cd",
+      "verdict": "confined",
+      "note": "same tenancy gate before the read | Re-pinned 17/12/2026 for the RA-9119 split: main's RA-8805 (#2861) moved the step check into lib/progress/attest-authority.ts, which still refuses a transitionId whose claimProgressId is not this claim; resolveProgressAuthority(session, reportId) is unchanged, so the verdict stands."
+    },
+    "app/api/pulse/unsubscribe/route.ts": {
+      "sha256": "2fa36badc3948d2b605e3cfd1b082395d86c30c7fbb536f254109d6945a5a586",
+      "verdict": "capability-token",
+      "note": "HMAC-signed token fixes client and organisation; writes only pulseOptOut"
+    },
+    "app/api/push/subscribe/route.ts": {
+      "sha256": "70bb109193dff8d9cbb3854fc63b9925ecc808fa3e634d21440c57edb39e3344",
+      "verdict": "owner-only-stricter",
+      "note": "caller's own device row; reassigning a token to the signed-in user is intended (shared handset)"
+    },
+    "app/api/reports/[id]/acknowledge-ownership/route.ts": {
+      "sha256": "d9747878bb93edcddd1214ec6c5a0db29b16d55c7205cfa696f11270f2033969",
+      "verdict": "owner-only-stricter",
+      "note": "findFirst {id,userId} before the update"
+    },
+    "app/api/reports/[id]/authority-forms/route.ts": {
+      "sha256": "6902c345cdb0dc59da86551f3950f72cd6737ba0cec654ed08cc0758e53e7ec6",
+      "verdict": "owner-only-stricter",
+      "note": "owner or assigned manager/admin check before child reads and writes"
+    },
+    "app/api/reports/[id]/authority-forms/suggestions/route.ts": {
+      "sha256": "457be630bfb1bd85876eb5adfe761b5ecb137e801421717c97b9ebd946d1c638",
+      "verdict": "owner-only-stricter",
+      "note": "same owner or assignee check"
+    },
+    "app/api/reports/[id]/client-summary/route.ts": {
+      "sha256": "1049fa90bef55b97044dcdc70a29305db08f1a8d0ad0db57a31411407baa8cc1",
+      "verdict": "owner-only-stricter",
+      "note": "findFirst {id,userId}; billing owner resolved by resourceBillsToCaller | Re-pinned 17/12/2026 for the RA-9119 split onto main: main lacks only the PR 3 AI spend-cap guard lines; no session, ownership or workspace check differs from the reviewed bytes, so the verdict stands."
+    },
+    "app/api/reports/[id]/download-enhanced/route.ts": {
+      "sha256": "92f922c8182dfa9bf963b12e686a2d8a8d5eb1459157ed9fba720a1eff3f1698",
+      "verdict": "owner-only-stricter",
+      "note": "report.userId check (403) before any output"
+    },
+    "app/api/reports/[id]/generate-detailed/route.ts": {
+      "sha256": "7fd09d16e2db4dff1371672e5ca4862f5901b7cd9e3bcb3916b20db7829f009a",
+      "verdict": "confined",
+      "note": "findFirst {id,userId} first; children read by that report id"
+    },
+    "app/api/reports/[id]/synopsis/route.ts": {
+      "sha256": "4ae9a3d5173d149c10339cb3469678b2ce4b411fef9ef81b8555115c6635a946",
+      "verdict": "owner-only-stricter",
+      "note": "findFirst {id,userId} before the update | Re-pinned 17/12/2026 for the RA-9119 split onto main: main lacks only the PR 3 AI spend-cap guard lines; no session, ownership or workspace check differs from the reviewed bytes, so the verdict stands."
+    },
+    "app/api/reports/analyze-technician-report/route.ts": {
+      "sha256": "904a6d6fd5e40458048bec7c4cf3382c3af9e314cfb1534cb03691ddbbaa1e41",
+      "verdict": "owner-only-stricter",
+      "note": "findUnique {id,userId} before the update | Re-pinned 17/12/2026 for the RA-9119 split onto main: main lacks only the PR 3 AI spend-cap guard lines; no session, ownership or workspace check differs from the reviewed bytes, so the verdict stands."
+    },
+    "app/api/reports/bulk-duplicate/route.ts": {
+      "sha256": "eedb2995b44a9ed311b7a4b5606846f4ec1316fb660044ff8ac2fe8cf239e2c2",
+      "verdict": "confined",
+      "note": "validateReportIds filters by userId"
+    },
+    "app/api/reports/bulk-export-excel/route.ts": {
+      "sha256": "8de2a9404c6fce0c997669b3ee7f3ec2c687e780cf4c00ecc2bf5c2be3ceecce",
+      "verdict": "confined",
+      "note": "validateReportIds filters by userId, bounded take"
+    },
+    "app/api/reports/generate-cost-estimation/route.ts": {
+      "sha256": "96653f8d2c21fb10910f92713060af50b809e5be9c530dc8b1b4fda9c398f049",
+      "verdict": "owner-only-stricter",
+      "note": "findUnique {id,userId} before writes"
+    },
+    "app/api/reports/generate-inspection-report/route.ts": {
+      "sha256": "305cd9751c0364158a87c3b166e428f3320839144d080246331a2b6216123228",
+      "verdict": "owner-only-stricter",
+      "note": "findUnique {id,userId} first; later calls follow the owned fetch | Re-pinned 17/12/2026 for the RA-9119 split onto main: main lacks only the PR 3 AI spend-cap guard lines and two formatting-only edits; no session, ownership or workspace check differs from the reviewed bytes, so the verdict stands."
+    },
+    "app/api/reports/generate-scope-of-works/route.ts": {
+      "sha256": "6ebe55ca3ee4873464f9fc74a9a1bb0ccc33e132680c12a6384402bc5f23d92a",
+      "verdict": "owner-only-stricter",
+      "note": "findUnique {id,userId} before the update"
+    },
+    "app/api/reports/save-tier-responses/route.ts": {
+      "sha256": "84bc6c25814131147a3be1ae6c10c23db0bc7f7f8854f8e36d14305479db6e81",
+      "verdict": "owner-only-stricter",
+      "note": "findUnique {id,userId} before the update"
+    },
+    "app/api/reports/search/route.ts": {
+      "sha256": "84d239129d7bb67fc39688542f33773c55c19052fa35912a548d921fd34eb866",
+      "verdict": "confined",
+      "note": "Prisma.sql with userId = caller in the base clause"
+    },
+    "app/api/revenue/job-file-audit/intake/route.ts": {
+      "sha256": "20461c68f1629c24ab0cca7366e6794b61016829461359d9574fa9ffdc8b0856",
+      "verdict": "not-tenant-data",
+      "note": "public; creates a support ticket only after a paid session is verified"
+    },
+    "app/api/search/route.ts": {
+      "sha256": "c59790e8e0e354244902415090db1bcdf86f7edce40f593d1e0dfe171794fb4a",
+      "verdict": "confined",
+      "note": "all three raw queries carry userId = session id"
+    },
+    "app/api/setup/activate/route.ts": {
+      "sha256": "c18d5ce90b55661d7c174425b46737e493db9ccc4d72634502aec1aa9608ff71",
+      "verdict": "confined",
+      "note": "org looked up by ownerId = session user; writes keyed to it"
+    },
+    "app/api/setup/hydrate/route.ts": {
+      "sha256": "87e0c02bd7f915dbea949c6167dfc57f7046e00a24b6338f2fb1338d6c19c017",
+      "verdict": "confined",
+      "note": "org by ownerId = session; ABN uniqueness probe returns only a conflict"
+    },
+    "app/api/setup/state/route.ts": {
+      "sha256": "c05d81cd0bb5b66433dfc60dd334dc7e8142f0a02656eee3d91a9d1b0768dd51",
+      "verdict": "confined",
+      "note": "org by ownerId = session user"
+    },
+    "app/api/storage/mirror-jobs/retry/[jobId]/route.ts": {
+      "sha256": "f902daa9a8b5da01d0d74f458eed8b8c206ebf4bfbe4e1d3d4c8c4075f82c63b",
+      "verdict": "confined",
+      "note": "job.orgId compared with caller organisation (404) before retry"
+    },
+    "app/api/subscription/portal/route.ts": {
+      "sha256": "bebb54f716bcc7fd40f87101bed518f23a32e08151b71fdc46a349c0301bf371",
+      "verdict": "confined",
+      "note": "refuseNonOwner first; billing user from the session's organisation owner"
+    },
+    "app/api/team/invites/route.ts": {
+      "sha256": "5f9091fafedc50629af0cc7fa73e7e3e864f2c7669c797913d4e6ad23a38f7f6",
+      "verdict": "confined",
+      "note": "organisation from the caller's DB row; global email lookups reveal only a 409"
+    },
+    "app/api/team/invites/[id]/resend/route.ts": {
+      "sha256": "495b06c73f39aea0a2d51ff6aeca7ba73f3f51815c97471c13c0ecc54565fa3c",
+      "verdict": "confined",
+      "note": "ADMIN/MANAGER only; reads and updates carry the caller's organisationId"
+    },
+    "app/api/team/members/[id]/route.ts": {
+      "sha256": "816dcbe0bc9655af8977a693e964bef6d5454deda53d94a489c7f5adbbbb8540",
+      "verdict": "confined",
+      "note": "ADMIN only; target's organisation checked before write and repeated in where"
+    },
+    "app/api/team/training-records/route.ts": {
+      "sha256": "b7b37b1c763cf4ac0cf6939b4d03a5ca62f4228f6446be36591a2171d057c6f2",
+      "verdict": "confined",
+      "note": "trainingReadWhere filters by viewer's organisation"
+    },
+    "app/api/team/training-records/staff/route.ts": {
+      "sha256": "916c7e3b6bfad7a91cab8d428e3a3134f6a8336df8497f96614a6aaf9e5ca47a",
+      "verdict": "confined",
+      "note": "editors only; filtered on editor's organisation"
+    },
+    "app/api/user/quick-fill-credits/route.ts": {
+      "sha256": "5cddbe320bf69ee41a1c8843ad9df9c45bd5978bbe2c01653ea007b866e9f263",
+      "verdict": "confined",
+      "note": "billing user is the caller's own organisation owner via getEffectiveSubscription"
+    },
+    "app/api/whs/[id]/route.ts": {
+      "sha256": "b59702c32197c2a4757fa21e9fb4a742b760d616d72a8ae8e0026b3df5ea01be",
+      "verdict": "owner-only-stricter",
+      "note": "incident and optional inspection checked with userId = session"
+    },
+    "app/api/whs/[id]/actions/route.ts": {
+      "sha256": "d2e563493de103296c3eef0155d04c58d32a5dd11f91522bfbcc33d6210393d6",
+      "verdict": "owner-only-stricter",
+      "note": "incident checked with userId = session before create"
+    },
+    "app/api/whs/[id]/actions/[actionId]/route.ts": {
+      "sha256": "e5de9b161dd9a5175ea87ca443ba71a0b18a1b56795d323eda93dc9495c34d66",
+      "verdict": "owner-only-stricter",
+      "note": "incident checked with userId = session before the update"
+    },
+    "app/api/workspace/email-provider/route.ts": {
+      "sha256": "2d1b7a7127a61cfc3391415479b76e3ec93591a3a862b750f5f467f29e3d94eb",
+      "verdict": "confined",
+      "note": "org is the caller's own; owner or ADMIN only"
+    },
+    "app/api/workspace/settings/route.ts": {
+      "sha256": "6abe66717f70f3467d52cdd346093ff0312b478b5e34c22a8722f5c4348c6d60",
+      "verdict": "confined",
+      "note": "workspace from checkPaymentGate by ownerId = userId; no body id"
+    },
+    "app/api/xero-account-mapping/route.ts": {
+      "sha256": "a5b6ada6b16f7cd15addbb0a49081dc1c167037167061b084a167583cd335b1c",
+      "verdict": "confined",
+      "note": "integration from selectOAuthIntegration by userId; mappings keyed to it"
+    }
+  },
+  "findings": {
+    "app/api/inspections/route.ts": "Create and the client lookup are owner-only (userId = session user), which is stricter than the organisation rule in D-023; the list and the report link use resolveInspectionReach. Recorded, not changed.",
+    "app/api/ascora/pricing-database/route.ts": "ScopePricingDatabase has no tenant column and is pooled across businesses by design. Since RA-7664 (#2859) only a DB-verified platform operator can read or POST, so a business manager can no longer move shared acceptance statistics. Still open for the owner: keep the dataset pooled, or add a tenant key (migration).",
+    "app/api/ascora/sync/route.ts": "Fixed in this change: jobs and historical jobs are written only to the caller's own rows (lib/ascora/owned-upserts.ts). The shared pricing table is still pooled; see ascora/pricing-database."
+  }
+}
