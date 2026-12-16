@@ -19,10 +19,10 @@ import { reportClientError } from "@/lib/observability";
 
 export default function DashboardError({
   error,
-  retry,
+  reset,
 }: {
   error: Error & { digest?: string };
-  retry: () => void;
+  reset: () => void;
 }) {
   useEffect(() => {
     console.error("[DashboardError]", error);
@@ -59,7 +59,7 @@ export default function DashboardError({
 
         <CardFooter className="gap-3">
           <Button
-            onClick={retry}
+            onClick={reset}
             size="sm"
             className="border-brand-cta bg-brand-cta text-white hover:opacity-90"
           >
