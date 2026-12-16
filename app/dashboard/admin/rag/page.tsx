@@ -151,7 +151,7 @@ export default function AdminRagPage() {
         <p className="text-sm text-neutral-500 mt-1">
           {STANDARDS_TEXT_TO_AI_PERMITTED
             ? "Operator ingest and health for the pgvector standards corpus. Paste plain text extracted from licensed PDFs — never commit verbatim standards into git."
-            : "Turned off. This page only shows whether any standards text is stored."}
+            : "Turned off. This page only shows whether this corpus holds any standards text."}
         </p>
       </div>
 
@@ -175,7 +175,7 @@ export default function AdminRagPage() {
           description={
             STANDARDS_TEXT_TO_AI_PERMITTED
               ? "Ingest licensed plain-text extracts below. Probe will return nothing until chunks exist — we never invent retrieval hits."
-              : "No standards text is stored, which is how it should be."
+              : "This corpus holds no standards text, which is how it should be."
           }
         />
       )}
@@ -191,7 +191,11 @@ export default function AdminRagPage() {
             <CardContent>
               <div className="flex items-center gap-2">
                 <p className="text-3xl font-bold">{data.total}</p>
-                <StatusBadge tone="success">Healthy</StatusBadge>
+                {STANDARDS_TEXT_TO_AI_PERMITTED ? (
+                  <StatusBadge tone="success">Healthy</StatusBadge>
+                ) : (
+                  <StatusBadge tone="warning">Should be empty</StatusBadge>
+                )}
               </div>
             </CardContent>
           </Card>

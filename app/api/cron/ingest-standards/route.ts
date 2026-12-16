@@ -218,6 +218,14 @@ export async function GET(request: NextRequest) {
 
     if (!query) return NextResponse.json({ total, byTier });
 
+    // A blocked lookup must not read as one that found nothing.
+    if (!STANDARDS_TEXT_TO_AI_PERMITTED) {
+      return NextResponse.json(
+        { error: STANDARDS_TEXT_BLOCKED_MESSAGE },
+        { status: 403 },
+      );
+    }
+
     const { retrieveForCitation, retrieveForReasoning } = await import(
       "@/lib/rag/retrieve"
     );
