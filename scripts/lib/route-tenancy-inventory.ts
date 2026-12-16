@@ -58,7 +58,6 @@ import path from "node:path";
 import ts from "typescript";
 import {
   EXEMPT_ROUTE_PREFIXES,
-  hasTestHelperEnvGuard,
   isGated,
   isPrefixMatch,
   isPublicTokenRoute,
@@ -305,7 +304,7 @@ export function listRouteFiles(root: string): string[] {
       if (name === "node_modules") continue;
       const full = path.join(dir, name);
       if (statSync(full).isDirectory()) visit(full);
-      else if (name === "route.ts") {
+      else if (/^route\.(ts|tsx|js|jsx|mjs|cjs)$/.test(name)) {
         out.push(path.relative(root, full).split(path.sep).join("/"));
       }
     }
@@ -350,6 +349,7 @@ interface RouteFacts {
   adminGated: boolean;
   /** Admin check awaited and no data access in its catch or finally. */
   adminStrict: boolean;
+  testHelperGated: boolean;
 }
 
 function methodsOf(sf: ts.SourceFile): string[] {
@@ -397,6 +397,10 @@ function unwrap(expr: ts.Expression): ts.Expression {
 
 function propertyName(name: ts.PropertyName | undefined): string | null {
   if (!name) return null;
+  if (ts.isComputedPropertyName(name)) {
+    const key = unwrap(name.expression);
+    return ts.isStringLiteral(key) ? key.text : null;
+  }
   if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
     return name.text;
   }
@@ -446,7 +450,7 @@ function declarationCounts(sf: ts.SourceFile): Map<string, number> {
 function importedNames(
   sf: ts.SourceFile,
   counts: ReadonlyMap<string, number>,
-  module: string,
+  module: string | ((specifier: string) => boolean),
   names: ReadonlySet<string>,
 ): Map<string, string> {
   const out = new Map<string, string>();
@@ -454,7 +458,7 @@ function importedNames(
     if (
       !ts.isImportDeclaration(stmt) ||
       !ts.isStringLiteral(stmt.moduleSpecifier) ||
-      stmt.moduleSpecifier.text !== module ||
+      (typeof module === "string" ? stmt.moduleSpecifier.text !== module : !module(stmt.moduleSpecifier.text)) ||
       stmt.importClause?.isTypeOnly
     ) {
       continue;
@@ -495,10 +499,10 @@ function isValueReference(id: ts.Identifier): boolean {
 /** A step statement that adds to a filter variable: a key and value, or an object of keys. */
 interface KeyStep {
   key: string;
-  value: ts.Expression;
+  value: ts.Expression | null; // null invalidates a key on a possible write
 }
 type Step = ts.ObjectLiteralExpression | KeyStep;
-const isKeyStep = (s: Step): s is KeyStep => !("kind" in s);
+const isKeyStep = (s: Step | ts.ObjectLiteralElementLike): s is KeyStep => !("kind" in s);
 
 /** One value an expression can hold: an object literal with its step-added keys, or nothing. */
 type Candidate = { literal: ts.ObjectLiteralExpression; steps: Step[] } | "empty";
@@ -507,15 +511,14 @@ type Candidate = { literal: ts.ObjectLiteralExpression; steps: Step[] } | "empty
  * The values a name can hold where `use` reads it, from the nearest enclosing
  * declaration before `use` in this function's scopes. For a `const` (or a
  * `let` never reassigned) that is its initialiser plus the unconditional
- * statements in the same block, before `use`, that add a NEW key to it
+ * statements in the same block, before `use`, that write keys to it
  * (`where.userId = ...`, `Object.assign(where, {...})`); an addition inside an
  * `if` or a callback is not proof. A reassigned `let` holds its initialiser or
  * any value assigned to it. Null - the scan cannot say what it holds - when
  * the name is a parameter or undeclared, or when, before `use`, it is
- * written in a way that could replace or remove a key: a write to a key it
- * already has, a nested or computed write, a `delete`, an `Object.assign` of
- * something not visible, any write to a reassigned `let`, or the name handed
- * to a function that could change it.
+ * written in a way the scan cannot order: a nested or dynamic write, a
+ * `delete`, an `Object.assign` of something not visible, any write to a
+ * reassigned `let`, or the name handed to a function that could change it.
  */
 function findDeclaration(
   use: ts.Identifier,
@@ -589,23 +592,16 @@ function resolveBinding(
     const isUnconditional = (node: ts.Node): boolean =>
       ts.isExpressionStatement(node.parent) && unconditional.has(node.parent);
 
-    const init = unwrap(declared.initializer);
-    const keys = new Set<string>();
-    if (ts.isObjectLiteralExpression(init)) {
-      for (const p of init.properties) {
-        const k = ts.isSpreadAssignment(p) ? null : propertyName(p.name);
-        if (k !== null) keys.add(k);
-      }
-    }
     const steps: Step[] = [];
     let unknown = false;
-    const addKey = (key: string, at: ts.BinaryExpression | ts.CallExpression): void => {
-      if (reassigned.length > 0 || keys.has(key)) {
+    const addKey = (key: string, at: ts.BinaryExpression): void => {
+      if (reassigned.length > 0) {
         unknown = true;
-      } else if (isUnconditional(at)) {
-        keys.add(key);
-        if (ts.isBinaryExpression(at)) steps.push({ key, value: at.right });
+        return;
       }
+      // Conditional and compound writes can invalidate proof but cannot supply it.
+      const definite = isUnconditional(at) && at.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+      steps.push({ key, value: definite ? at.right : null });
     };
     const scanWrites = (node: ts.Node): void => {
       if (unknown || node.pos >= use.pos || node === declared) return;
@@ -646,13 +642,14 @@ function resolveBinding(
               unknown = true;
               continue;
             }
-            const before = steps.length;
-            for (const p of lit.properties) {
-              const k = ts.isSpreadAssignment(p) ? null : propertyName(p.name);
-              if (k === null) unknown = true;
-              else addKey(k, node);
+            if (isUnconditional(node)) steps.push(lit);
+            else {
+              for (const prop of lit.properties) {
+                const key = propertyName(prop.name);
+                if (key === null) unknown = true;
+                else steps.push({ key, value: null });
+              }
             }
-            if (!unknown && isUnconditional(node) && steps.length === before) steps.push(lit);
           }
         }
       }
@@ -714,22 +711,42 @@ function candidatesOf(expr: ts.Expression, depth = 0): Candidate[] | null {
   return null;
 }
 
-/**
- * Whether everything a spread can add is visible: each candidate is an object
- * literal (or nothing) with no unknown spread of its own. A call or a parameter
- * could carry any key, including one that overwrites the owner key.
- */
-function spreadIsKnown(expr: ts.Expression, depth = 0): boolean {
-  if (depth > 8) return false;
-  const cands = candidatesOf(expr);
-  if (!cands) return false;
-  return cands.every(
-    (c) =>
-      c === "empty" ||
-      c.literal.properties.every(
-        (p) => !ts.isSpreadAssignment(p) || spreadIsKnown(p.expression, depth + 1),
-      ),
-  );
+/** Only keys whose last write proves in every possible branch survive. */
+function finalKeysProve(
+  obj: Exclude<Candidate, "empty">,
+  proves: (key: string, value: ts.Expression) => boolean,
+): boolean {
+  // A hidden spread anywhere inside a spread operand makes that operand opaque.
+  const apply = (candidate: Candidate, prior: Set<string>, depth: number): Set<string> | null => {
+    if (candidate === "empty") return prior;
+    if (depth > 8) return null;
+    let keys = new Set(prior);
+    const write = (key: string | null, value: ts.Expression | null): void => {
+      if (key === null) keys.clear();
+      else if (value && proves(key, value)) keys.add(key);
+      else keys.delete(key);
+    };
+    for (const prop of [...candidate.literal.properties, ...candidate.steps]) {
+      if (isKeyStep(prop)) {
+        write(prop.key, prop.value);
+      } else if (ts.isSpreadAssignment(prop) || ts.isObjectLiteralExpression(prop)) {
+        const branches = candidatesOf(ts.isSpreadAssignment(prop) ? prop.expression : prop);
+        const results = branches?.map((branch) => apply(branch, keys, depth + 1));
+        if (!results?.[0] || results.includes(null)) {
+          if (depth > 0) return null;
+          keys.clear();
+        } else {
+          keys = new Set([...results[0]].filter((key) => results.every((r) => r?.has(key))));
+        }
+      } else {
+        const value = ts.isPropertyAssignment(prop) ? prop.initializer
+          : ts.isShorthandPropertyAssignment(prop) ? prop.name : null;
+        write(propertyName(prop.name), value);
+      }
+    }
+    return keys;
+  };
+  return !!apply(obj, new Set(), 0)?.size;
 }
 
 /**
@@ -757,38 +774,17 @@ function literalProvesOwner(
   idIsOwner: boolean,
   depth: number,
 ): boolean {
-  const ownsKey = (key: string): boolean => OWNER_KEYS.has(key) || (key === "id" && idIsOwner);
-  let proven = false;
-  for (const prop of obj.literal.properties) {
-    if (ts.isSpreadAssignment(prop)) {
-      if (!spreadIsKnown(prop.expression)) proven = false;
-      else if (provesOwner(ctx, prop.expression, idIsOwner, depth + 1)) proven = true;
-      continue;
+  return finalKeysProve(obj, (key, value) => {
+    if (NON_CONFINING_KEYS.has(key)) return false;
+    if (OWNER_KEYS.has(key) || (key === "id" && idIsOwner)) return isCallerValue(ctx, value);
+    if (key === "AND") {
+      const v = unwrap(value);
+      const parts = ts.isArrayLiteralExpression(v) ? v.elements : [v];
+      return parts.some((part) => provesOwner(ctx, part, false, depth + 1));
     }
-    if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue;
-    const key = propertyName(prop.name);
-    if (key === null || NON_CONFINING_KEYS.has(key)) continue;
-    if (ownsKey(key)) {
-      if (isCallerValue(ctx, ts.isPropertyAssignment(prop) ? prop.initializer : prop.name)) proven = true;
-    } else if (ts.isPropertyAssignment(prop)) {
-      if (key === "AND") {
-        const v = unwrap(prop.initializer);
-        const parts = ts.isArrayLiteralExpression(v) ? [...v.elements] : [v];
-        if (parts.some((part) => provesOwner(ctx, part, false, depth + 1))) proven = true;
-      } else {
-        const childIdIsOwner =
-          OWNER_RELATIONS.has(key) || (idIsOwner && RELATION_PASS_THROUGH.has(key));
-        if (provesOwner(ctx, prop.initializer, childIdIsOwner, depth + 1)) proven = true;
-      }
-    }
-  }
-  for (const step of obj.steps) {
-    const scoped = isKeyStep(step)
-      ? ownsKey(step.key) && isCallerValue(ctx, step.value)
-      : provesOwner(ctx, step, idIsOwner, depth + 1);
-    if (scoped) proven = true;
-  }
-  return proven;
+    const childIdIsOwner = OWNER_RELATIONS.has(key) || (idIsOwner && RELATION_PASS_THROUGH.has(key));
+    return provesOwner(ctx, value, childIdIsOwner, depth + 1);
+  });
 }
 
 interface OwnerContext {
@@ -927,6 +923,7 @@ function isCallerValueId(ctx: OwnerContext, expr: ts.Expression, depth: number):
 function isCallerValue(ctx: OwnerContext, expr: ts.Expression, depth = 0): boolean {
   if (depth > 6) return false;
   const e = unwrap(expr);
+  if (e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === "undefined")) return false;
   if (helperDerived(ctx, e)) return true;
   if (ts.isIdentifier(e)) {
     const v = constValue(e);
@@ -1003,33 +1000,13 @@ function callIsScoped(
   const first = call.arguments[0];
   const cands = first ? candidatesOf(first) : null;
   if (!cands || cands.length !== 1 || cands[0] === "empty") return false;
-  const args = cands[0];
-  const key = CREATE_OPS.has(op) ? "data" : "where";
-  let value: ts.Expression | null = null;
-  for (const prop of args.literal.properties) {
-    if (ts.isSpreadAssignment(prop)) {
-      // Only a single visible object is followed; anything else may replace the filter.
-      const inner = candidatesOf(prop.expression);
-      if (!inner || inner.length !== 1 || inner[0] === "empty") {
-        value = null;
-        continue;
-      }
-      for (const p of inner[0].literal.properties) {
-        if (ts.isSpreadAssignment(p)) value = null;
-        else if (ts.isPropertyAssignment(p) && propertyName(p.name) === key) value = p.initializer;
-        else if (ts.isShorthandPropertyAssignment(p) && p.name.text === key) value = p.name;
-      }
-    } else if (ts.isPropertyAssignment(prop) && propertyName(prop.name) === key) {
-      value = prop.initializer;
-    } else if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === key) {
-      value = prop.name;
-    }
-  }
-  if (!value) return false;
-  if (CREATE_OPS.has(op)) return dataProvesOwner(ctx, value);
-  // A row's own `id` never counts (`id: params.id` is how one tenant reads
-  // another's row), except the caller's own user row, proven by parse.
-  return provesOwner(ctx, value, false) || isOwnUserRow(model, value, ctx.sessionFns);
+  const create = CREATE_OPS.has(op);
+  return finalKeysProve(cands[0], (key, value) => {
+    if (create) return key === "data" && dataProvesOwner(ctx, value);
+    // A row's own id only counts for a proven lookup of the caller's user row.
+    return key === "where" &&
+      (provesOwner(ctx, value, false) || isOwnUserRow(model, value, ctx.sessionFns));
+  });
 }
 
 /**
@@ -1046,46 +1023,16 @@ function dataProvesOwner(ctx: OwnerContext, expr: ts.Expression, depth = 0): boo
   }
   const cands = candidatesOf(e);
   if (!cands || cands.length === 0) return false;
-  return cands.every((c) => {
-    if (c === "empty") return false;
-    let proven = false;
-    for (const prop of c.literal.properties) {
-      if (ts.isSpreadAssignment(prop)) {
-        if (!spreadIsKnown(prop.expression)) proven = false;
-        else if (dataProvesOwner(ctx, prop.expression, depth + 1)) proven = true;
-        continue;
-      }
-      if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue;
-      const key = propertyName(prop.name);
-      if (key === null) continue;
-      if (OWNER_KEYS.has(key)) {
-        if (isCallerValue(ctx, ts.isPropertyAssignment(prop) ? prop.initializer : prop.name)) proven = true;
-      } else if (OWNER_RELATIONS.has(key) && ts.isPropertyAssignment(prop)) {
-        const rel = candidatesOf(prop.initializer);
-        const connects =
-          rel !== null &&
-          rel.length > 0 &&
-          rel.every(
-            (r) =>
-              r !== "empty" &&
-              r.literal.properties.some(
-                (q) =>
-                  ts.isPropertyAssignment(q) &&
-                  propertyName(q.name) === "connect" &&
-                  provesOwner(ctx, q.initializer, true, depth + 1),
-              ),
-          );
-        if (connects) proven = true;
-      }
-    }
-    for (const step of c.steps) {
-      const scoped = isKeyStep(step)
-        ? OWNER_KEYS.has(step.key) && isCallerValue(ctx, step.value)
-        : dataProvesOwner(ctx, step, depth + 1);
-      if (scoped) proven = true;
-    }
-    return proven;
-  });
+  return cands.every((c) => c !== "empty" && finalKeysProve(c, (key, value) => {
+    if (OWNER_KEYS.has(key)) return isCallerValue(ctx, value);
+    if (!OWNER_RELATIONS.has(key)) return false;
+    const relations = candidatesOf(value);
+    return !!relations?.length && relations.every((rel) =>
+      rel !== "empty" && finalKeysProve(rel, (name, target) =>
+        name === "connect" && provesOwner(ctx, target, true, depth + 1),
+      ),
+    );
+  }));
 }
 
 /**
@@ -1493,17 +1440,26 @@ function everyHandlerAdminGated(
     return false;
   };
 
-  // Handler name -> its body, or the handler it re-exports (`export const PATCH = PUT`).
+  return everyHandler(sf, methods, gated);
+}
+
+/** Resolve exported HTTP names separately from the local bindings they refer to. */
+function everyHandler(
+  sf: ts.SourceFile,
+  methods: readonly string[],
+  gated: (body: ts.Block) => boolean,
+): boolean {
+  if (!methods.length) return false;
   const bodies = new Map<string, ts.Block>();
   const aliases = new Map<string, string>();
+  const exported = new Map<string, string>();
   for (const stmt of sf.statements) {
     if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
-      if (HTTP_METHODS.includes(stmt.name.text)) bodies.set(stmt.name.text, stmt.body);
+      bodies.set(stmt.name.text, stmt.body);
     } else if (ts.isVariableStatement(stmt)) {
+      if (!(stmt.declarationList.flags & ts.NodeFlags.Const)) continue;
       for (const d of stmt.declarationList.declarations) {
-        if (!ts.isIdentifier(d.name) || !HTTP_METHODS.includes(d.name.text) || !d.initializer) {
-          continue;
-        }
+        if (!ts.isIdentifier(d.name) || !d.initializer) continue;
         const init = unwrap(d.initializer);
         if ((ts.isArrowFunction(init) || ts.isFunctionExpression(init)) && ts.isBlock(init.body)) {
           bodies.set(d.name.text, init.body);
@@ -1511,12 +1467,128 @@ function everyHandlerAdminGated(
           aliases.set(d.name.text, init.text);
         }
       }
+    } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly) {
+      if (!stmt.exportClause) return false; // A star export may add unknown handlers.
+      if (!ts.isNamedExports(stmt.exportClause)) continue;
+      for (const el of stmt.exportClause.elements) {
+        if (!methods.includes(el.name.text)) continue;
+        if (stmt.moduleSpecifier || el.isTypeOnly) return false;
+        exported.set(el.name.text, (el.propertyName ?? el.name).text);
+      }
     }
   }
-  return methods.every((m) => {
-    const body = bodies.get(aliases.get(m) ?? m);
+  return methods.every((method) => {
+    let name = exported.get(method) ?? method;
+    const seen = new Set<string>();
+    for (let target = aliases.get(name); target !== undefined; target = aliases.get(name)) {
+      if (seen.has(name)) return false;
+      seen.add(name);
+      name = target;
+    }
+    const body = bodies.get(name);
     return body !== undefined && gated(body);
   });
+}
+
+function everyHandlerTestGated(
+  sf: ts.SourceFile,
+  counts: ReadonlyMap<string, number>,
+  methods: readonly string[],
+  touchesData: (node: ts.Node) => boolean,
+): boolean {
+  const guards = importedNames(sf, counts, (spec) => spec.endsWith("_helpers"), new Set(["testHelpersBlocked"]));
+  const comparison = (left: ts.Expression, right: ts.Expression): boolean => {
+    const access = unwrap(left);
+    const value = unwrap(right);
+    if (!ts.isStringLiteral(value) || value.text !== "true") return false;
+    if (!ts.isPropertyAccessExpression(access) && !ts.isElementAccessExpression(access)) return false;
+    const key = ts.isPropertyAccessExpression(access) ? access.name.text
+      : ts.isStringLiteral(access.argumentExpression) ? access.argumentExpression.text : null;
+    const env = unwrap(access.expression);
+    if (key !== "ALLOW_TEST_HELPERS" || !ts.isPropertyAccessExpression(env) || env.name.text !== "env") return false;
+    const root = unwrap(env.expression);
+    return ts.isIdentifier(root) && root.text === "process" && !counts.has(root.text) && !hasOptionalChain(access);
+  };
+  const blocked = (expr: ts.Expression): boolean => {
+    const e = unwrap(expr);
+    if (ts.isCallExpression(e) && !e.questionDotToken && e.arguments.length === 0) {
+      const fn = unwrap(e.expression);
+      return ts.isIdentifier(fn) && guards.has(fn.text);
+    }
+    if (!ts.isBinaryExpression(e)) return false;
+    switch (e.operatorToken.kind) {
+      case ts.SyntaxKind.BarBarToken:
+        return blocked(e.left) || blocked(e.right);
+      case ts.SyntaxKind.ExclamationEqualsToken:
+      case ts.SyntaxKind.ExclamationEqualsEqualsToken:
+        return comparison(e.left, e.right) || comparison(e.right, e.left);
+      default:
+        return false;
+    }
+  };
+  return everyHandler(sf, methods, (body) => {
+    for (const stmt of body.statements) {
+      if (ts.isIfStatement(stmt) && blocked(stmt.expression)) {
+        const then = stmt.thenStatement;
+        const last = ts.isBlock(then) ? then.statements.at(-1) : then;
+        if (last && (ts.isReturnStatement(last) || ts.isThrowStatement(last))) return true;
+      }
+      if (touchesData(stmt)) return false;
+    }
+    return false;
+  });
+}
+
+/** Keep every declaration of a name, including nested ones. Imports stay outside the scan. */
+function localDataReferences(sf: ts.SourceFile, direct: (node: ts.Node) => boolean) {
+  const functions = new Map<string, ts.Node[]>();
+  const containers = new Map<string, ts.Node[]>();
+  const add = (map: Map<string, ts.Node[]>, name: string, node: ts.Node): void => {
+    const entries = map.get(name) ?? [];
+    entries.push(node);
+    map.set(name, entries);
+  };
+  const collect = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      add(functions, node.name.text, node.body);
+    } else if (ts.isClassDeclaration(node) && node.name) {
+      add(containers, node.name.text, node);
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = unwrap(node.initializer);
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        add(functions, node.name.text, init.body);
+      } else if (ts.isObjectLiteralExpression(init) || ts.isClassExpression(init) || ts.isNewExpression(init)) {
+        add(containers, node.name.text, init);
+      }
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(sf);
+
+  return (range: ts.Node): boolean => {
+    const visiting = new Set<ts.Node>();
+    const reaches = (node: ts.Node, depth: number): boolean => {
+      if (visiting.has(node)) return false;
+      if (depth >= 8 || direct(node)) return true;
+      visiting.add(node);
+      const visit = (n: ts.Node): boolean => {
+        if (ts.isIdentifier(n) && isValueReference(n)) {
+          if (functions.get(n.text)?.some((body) => reaches(body, depth + 1))) return true;
+          // Any method can touch data. For a stored instance follow its initializer to the class.
+          const ref = climbUp(n);
+          const parent = ref.parent;
+          if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) ||
+              ts.isNewExpression(parent)) && parent.expression === ref &&
+              containers.get(n.text)?.some((obj) => reaches(obj, depth + 1))) return true;
+        }
+        return ts.forEachChild(n, (child) => visit(child) || undefined) ?? false;
+      };
+      const result = visit(node);
+      visiting.delete(node);
+      return result;
+    };
+    return reaches(range, 0);
+  };
 }
 
 export function scanRoute(source: string, delegates: ReadonlySet<string>): RouteFacts {
@@ -1538,11 +1610,11 @@ function scanSourceFile(sf: ts.SourceFile, delegates: ReadonlySet<string>): Rout
       ts.isPropertyAccessExpression(node.tag) &&
       /^\$(query|execute)Raw$/.test(node.tag.name.text)) ||
     (ts.forEachChild(node, (child) => (isRaw(child) ? true : undefined)) ?? false);
-  const touchesData = (node: ts.Node): boolean => {
+  const touchesData = localDataReferences(sf, (node) => {
     const start = node.getStart(sf);
     const end = node.getEnd();
     return calls.some((c) => c.start >= start && c.end <= end) || (rawSql && isRaw(node));
-  };
+  });
   return {
     methods,
     calls,
@@ -1550,6 +1622,8 @@ function scanSourceFile(sf: ts.SourceFile, delegates: ReadonlySet<string>): Rout
     helpers: reachHelpersCalled(sf, helpers),
     adminGated: everyHandlerAdminGated(sf, counts, methods, touchesData),
     adminStrict: everyHandlerAdminGated(sf, counts, methods, touchesData, true),
+    testHelperGated: sf.fileName.startsWith("app/api/test/") &&
+      everyHandlerTestGated(sf, counts, methods, touchesData),
   };
 }
 
@@ -1776,8 +1850,10 @@ export interface ClassifyInput {
 
 export function classifyRoute(input: ClassifyInput): RouteRecord {
   const { file, raw, delegates, reviews } = input;
-  const source = stripComments(raw);
-  const sf = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX
+    : file.endsWith(".jsx") ? ts.ScriptKind.JSX
+    : /\.[mc]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+  const sf = ts.createSourceFile(file, stripComments(raw), ts.ScriptTarget.Latest, true, kind);
   const facts = scanSourceFile(sf, delegates);
   const tenantCalls = facts.calls.filter((c) => !NON_TENANT_MODELS.has(c.model));
   const base = {
@@ -1822,7 +1898,7 @@ export function classifyRoute(input: ClassifyInput): RouteRecord {
   if (file.startsWith("app/api/webhooks/")) return pathClass("webhook");
   if (file.startsWith("app/api/internal/")) return pathClass("internal-bearer");
   if (isPrefixMatch(file, EXEMPT_ROUTE_PREFIXES)) return pathClass("internal-bearer");
-  if (file.startsWith("app/api/test/") && hasTestHelperEnvGuard(source)) {
+  if (facts.testHelperGated) {
     return done("test-helper");
   }
 

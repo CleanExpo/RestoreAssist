@@ -80,14 +80,24 @@ describe("route tenancy inventory (live tree)", () => {
   });
 
   it("PENDING-repin: matching the current bytes cannot replace a person's review", () => {
-    const copy = structuredClone(pending);
-    const route = Object.keys(copy.needsReview)[0];
-    const changed = routeSha256(readFileSync(path.join(root, route), "utf8") + "\n// changed");
-    copy.needsReview[route].sha256 = changed;
-    const shas = currentRouteShas(root, Object.keys(copy.needsReview));
-    shas[route] = changed;
-    expect(pendingProblems(inventory, reviewFile.reviews, copy, shas)).toEqual([
-      expect.stringContaining(route),
+    const route = "app/api/widgets/route.ts";
+    const a = routeSha256("original");
+    const b = routeSha256("changed");
+    const fixture: Inventory = {
+      schema: 1,
+      summary: {},
+      routes: [{ route, class: "needs-review", methods: ["GET"], models: [], helpers: [] }],
+    };
+    const pins: PendingFile = {
+      about: "Re-pin fixture",
+      needsReview: { [route]: { sha256: a, ticket: "RA-9119", reason: "needs-review" } },
+      redundantReviews: {},
+    };
+    const repinBaseline = { needsReview: { [route]: a }, redundantReviews: [] };
+    expect(pendingProblems(fixture, {}, pins, { [route]: a }, repinBaseline)).toEqual([]);
+    pins.needsReview[route].sha256 = b;
+    expect(pendingProblems(fixture, {}, pins, { [route]: b }, repinBaseline)).toEqual([
+      `sha: ${route} was re-pinned without a person's review`,
     ]);
   });
 
