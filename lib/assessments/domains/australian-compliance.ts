@@ -260,7 +260,9 @@ function buildReport(args: {
       `Subsequent status updates at agreed intervals. Notification log ` +
       `is retained 7 years (matches NDB record-retention floor). ` +
       `Departures from the SLA must be recorded with rationale.`,
-    citations: [cite("General Insurance Code of Practice 2020", "§4.2")],
+    // No section number: the Code has no §4.2 on claim timeframes, and the
+    // PDF prints whatever section is given here.
+    citations: [cite("General Insurance Code of Practice 2020", "")],
   });
 
   if (args.hasLabourHire) {
