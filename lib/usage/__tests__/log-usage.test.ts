@@ -48,4 +48,27 @@ describe("estimateCostUsd — Anthropic model pricing", () => {
     );
     expect(opus47).toBe(opus48);
   });
+  it.each([
+    ["claude-fable-5-2", 48.0],
+    ["claude-opus-5-5", 24.0],
+    ["claude-sonnet-5-5", 12.0],
+    // A 1M-token prompt is over Haiku 5.5's 100K threshold: $0.50 + $2.50.
+    ["claude-haiku-5-5", 3.0],
+  ])("prices %s per official docs (1M in + 1M out = $%d)", (model, expected) => {
+    expect(estimateCostUsd("ANTHROPIC", model, 1_000_000, 1_000_000)).toBeCloseTo(
+      expected,
+      6,
+    );
+  });
+
+  it("prices claude-haiku-5-5 at the 5x tier when the prompt exceeds 100K tokens", () => {
+    // At or under 100K prompt tokens: $0.10 in + $0.50 out per MTok.
+    expect(
+      estimateCostUsd("ANTHROPIC", "claude-haiku-5-5", 100_000, 1_000_000),
+    ).toBeCloseTo(0.01 + 0.5, 6);
+    // Over 100K: $0.50 in + $2.50 out per MTok.
+    expect(
+      estimateCostUsd("ANTHROPIC", "claude-haiku-5-5", 100_001, 1_000_000),
+    ).toBeCloseTo(0.0500005 + 2.5, 6);
+  });
 });

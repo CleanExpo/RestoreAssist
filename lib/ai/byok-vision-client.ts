@@ -24,6 +24,9 @@ import {
 import {
   type AllowedModel,
 } from "@/mobile/constants/byok";
+import { firstText } from "@/lib/ai/first-text-block";
+import { BYOK_ALLOWED_MODELS } from "@/lib/ai/byok-client";
+import { modelRejectsSamplingParams } from "@/lib/anthropic-models";
 
 /** Connected provider cannot analyse photos (OpenRouter, unknown). */
 export class VisionProviderUnsupportedError extends Error {
@@ -237,14 +240,19 @@ async function callAnthropicVision(
 ): Promise<{ rawJson: string; model: string }> {
   const anthropic = new Anthropic({ apiKey });
 
+  // Honour an allowlisted Claude selection; default to Sonnet 4.6.
   const claudeModel =
-    modelOverride === "claude-opus-4-6"
-      ? "claude-opus-4-6"
+    modelOverride &&
+    modelOverride.startsWith("claude-") &&
+    (BYOK_ALLOWED_MODELS as readonly string[]).includes(modelOverride)
+      ? modelOverride
       : "claude-sonnet-4-6";
 
   const response = await anthropic.messages.create({
     model: claudeModel,
-    max_tokens: 1024,
+    // Thinking counts toward max_tokens, and Claude 5.x models think by
+    // default; leave room so the JSON answer isn't cut off.
+    max_tokens: modelRejectsSamplingParams(claudeModel) ? 4096 : 1024,
     system: S500_SYSTEM_PROMPT,
     messages: [
       {
@@ -268,7 +276,7 @@ async function callAnthropicVision(
   });
 
   const text =
-    response.content[0]?.type === "text" ? response.content[0].text : "";
+    firstText(response);
   return { rawJson: text, model: claudeModel };
 }
 

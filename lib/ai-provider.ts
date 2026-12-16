@@ -12,6 +12,7 @@ import {
   META_DEFAULT_CHAT_MODEL,
   type AiProvider,
 } from "./workspace/provider-connections";
+import { firstText, firstTextBlock } from "@/lib/ai/first-text-block";
 
 export type AIProvider = "anthropic" | "openai" | "gemini" | "openrouter" | "meta";
 
@@ -353,9 +354,9 @@ export async function callAIProvider(
       if (
         response.content &&
         response.content.length > 0 &&
-        response.content[0].type === "text"
+        firstTextBlock(response).type === "text"
       ) {
-        return response.content[0].text;
+        return firstText(response);
       }
 
       throw new Error("Unexpected response format from Anthropic");

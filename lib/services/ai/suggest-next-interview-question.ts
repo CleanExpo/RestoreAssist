@@ -21,6 +21,7 @@ import {
   callAnthropicWithFallback,
   type AnthropicReason,
 } from "./anthropic-gateway";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 const MAX_INPUT_ANSWERS = 40;
 const MAX_INPUT_REMAINING = 40;
@@ -139,7 +140,7 @@ Propose ONE follow-up question, or null if all covered.`;
   }
 
   const message = gatewayResult.data;
-  const firstBlock = message.content[0];
+  const firstBlock = firstTextBlock(message);
   const responseText =
     firstBlock?.type === "text" ? firstBlock.text.trim() : "";
 

@@ -18,6 +18,7 @@
  */
 
 import Anthropic from "@anthropic-ai/sdk";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 export const CLIENT_SUMMARY_MODEL = "claude-haiku-4-5-20251001";
 
@@ -169,7 +170,7 @@ async function callHaiku(
     ],
   });
 
-  const first = response.content[0];
+  const first = firstTextBlock(response);
   if (!first || first.type !== "text") {
     throw new Error("client-summary: model returned no text block");
   }

@@ -82,7 +82,15 @@ export function estimateCostUsd(
   inputTokens: number,
   outputTokens: number,
 ): number {
-  const pricing = MODEL_PRICING[provider]?.[model] ?? DEFAULT_PRICING[provider];
+  let pricing = MODEL_PRICING[provider]?.[model] ?? DEFAULT_PRICING[provider];
+  // Haiku 5.5 is priced by prompt length: prompts over 100K tokens pay 5x.
+  if (
+    provider === "ANTHROPIC" &&
+    model === "claude-haiku-5-5" &&
+    inputTokens > HAIKU_5_5_LONG_PROMPT_THRESHOLD
+  ) {
+    pricing = HAIKU_5_5_LONG_PROMPT_PRICING;
+  }
   if (!pricing) return 0;
   return (
     (inputTokens / 1_000_000) * pricing.inputPerMillion +
@@ -103,6 +111,12 @@ const DEFAULT_PRICING: Partial<Record<AiProvider, ModelPricing>> = {
   GEMMA: { inputPerMillion: 0.01, outputPerMillion: 0.02 }, // self-hosted Gemma estimate
 };
 
+const HAIKU_5_5_LONG_PROMPT_THRESHOLD = 100_000;
+const HAIKU_5_5_LONG_PROMPT_PRICING: ModelPricing = {
+  inputPerMillion: 0.5,
+  outputPerMillion: 2.5,
+};
+
 const MODEL_PRICING: Partial<Record<AiProvider, Record<string, ModelPricing>>> =
   {
     ANTHROPIC: {
@@ -115,6 +129,11 @@ const MODEL_PRICING: Partial<Record<AiProvider, Record<string, ModelPricing>>> =
       "claude-opus-4-7": { inputPerMillion: 5.0, outputPerMillion: 25.0 },
       "claude-opus-4-8": { inputPerMillion: 5.0, outputPerMillion: 25.0 },
       "claude-haiku-4-5-20251001": { inputPerMillion: 1.0, outputPerMillion: 5.0 },
+      // Claude 5.5 family — platform.claude.com/docs/en/about-claude/pricing (16/12/2026)
+      "claude-fable-5-2": { inputPerMillion: 8.0, outputPerMillion: 40.0 },
+      "claude-opus-5-5": { inputPerMillion: 4.0, outputPerMillion: 20.0 },
+      "claude-sonnet-5-5": { inputPerMillion: 2.0, outputPerMillion: 10.0 },
+      "claude-haiku-5-5": { inputPerMillion: 0.1, outputPerMillion: 0.5 }, // <=100K prompt
     },
     OPENAI: {
       "gpt-4o": { inputPerMillion: 2.5, outputPerMillion: 10.0 },

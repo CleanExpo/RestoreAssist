@@ -15,6 +15,7 @@ import {
   extractCacheMetrics,
   logCacheMetrics,
 } from "./anthropic/features/prompt-cache";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 export interface ClaimAnalysisResult {
   // Extracted claim information
@@ -295,7 +296,7 @@ Return the analysis as a JSON object matching this structure:
       throw new Error("Claude returned empty response");
     }
 
-    const content = response.content[0];
+    const content = firstTextBlock(response);
     if (content.type !== "text") {
       throw new Error("Unexpected response format from Claude");
     }
@@ -419,7 +420,7 @@ Return as JSON with structure, checklist, and line items.`;
       throw new Error("Claude returned empty response");
     }
 
-    const content = response.content[0];
+    const content = firstTextBlock(response);
     if (content.type !== "text") {
       throw new Error("Unexpected response format from Claude");
     }
