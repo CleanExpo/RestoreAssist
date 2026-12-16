@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { lockClientWrites } from "@/lib/clients/client-write-lock";
 import { sanitizeString } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -19,7 +20,6 @@ import { scheduleZohoCustomerPush } from "@/lib/integrations/zoho/queue";
 import {
   recordPulseAddressLock,
   recordPulseOptOut,
-  type PulseConsentDb,
 } from "@/lib/pulse/opt-out";
 import { moneySafe } from "@/lib/auth/redact-money";
 
@@ -242,22 +242,23 @@ export async function PUT(
     // Check if email is being changed and if it conflicts with another client
     // RA-8535: compared without case, so "Jo@X.com" and "jo@x.com" are one
     // person. The stored value is whatever this request sends.
-    if (email !== existingClient.email) {
-      const emailConflict = await prisma.client.findFirst({
+    const emailChanged = email !== existingClient.email;
+    const findEmailConflict = (db: Pick<typeof prisma, "client">) =>
+      db.client.findFirst({
         where: {
           email: { equals: email, mode: "insensitive" },
           userId: session.user.id,
           id: { not: id },
         },
       });
-
-      if (emailConflict) {
-        return apiError(request, {
-          code: "CONFLICT",
-          message: "Client with this email already exists",
-          status: 409,
-        });
-      }
+    const emailConflictResponse = () =>
+      apiError(request, {
+        code: "CONFLICT",
+        message: "Client with this email already exists",
+        status: 409,
+      });
+    if (emailChanged && (await findEmailConflict(prisma))) {
+      return emailConflictResponse();
     }
 
     const clientData = {
@@ -289,28 +290,7 @@ export async function PUT(
         },
       });
 
-    const lockReplacedAddress =
-      existingClient.pulseOptOut && email !== existingClient.email;
-
-    let client;
-    if (lockReplacedAddress) {
-      // Lock the withdrawn address and replace the email in one transaction:
-      // a missing writer must not leave the old address free to mail.
-      const lockThenReplace = async (db: PulseConsentDb) => {
-        await recordPulseAddressLock({
-          ownerUserId: session.user.id,
-          email: existingClient.email,
-          sourceClientId: id,
-          requireOrganisation: true,
-          db,
-        });
-        return writeClient(db);
-      };
-      client =
-        typeof prisma.$transaction === "function"
-          ? await prisma.$transaction(lockThenReplace)
-          : await lockThenReplace(prisma);
-    } else if (body.pulseOptOut === true && !existingClient.pulseOptOut) {
+    if (body.pulseOptOut === true && !existingClient.pulseOptOut) {
       console.info("[pulse:opt-out]", {
         clientId: id,
         source: "contractor",
@@ -322,10 +302,28 @@ export async function PUT(
         email,
         optOutNamedClient: true,
       });
-      client = await writeClient(prisma);
-    } else {
-      client = await writeClient(prisma);
     }
+
+    // Replacing an email: check it again once no other screen can add it, and
+    // lock a withdrawn address in the same transaction, because a missing
+    // writer must not leave the old address free to mail.
+    const client = emailChanged
+      ? await prisma.$transaction(async (tx) => {
+          await lockClientWrites(tx, session.user.id);
+          if (await findEmailConflict(tx)) return null;
+          if (existingClient.pulseOptOut) {
+            await recordPulseAddressLock({
+              ownerUserId: session.user.id,
+              email: existingClient.email,
+              sourceClientId: id,
+              requireOrganisation: true,
+              db: tx,
+            });
+          }
+          return writeClient(tx);
+        })
+      : await writeClient(prisma);
+    if (!client) return emailConflictResponse();
 
     scheduleZohoCustomerPush(session.user.id, {
       id: client.id,

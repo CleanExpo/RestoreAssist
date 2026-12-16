@@ -1,4 +1,5 @@
 import type { JobClientType, Prisma } from "@prisma/client";
+import { lockClientWrites } from "@/lib/clients/client-write-lock";
 import { encodeHtmlEntities } from "@/lib/sanitize";
 
 export interface IntakeClientInput {
@@ -27,9 +28,16 @@ const NOTE_SUPPORT = "RestoreAssist support can link this job once the client re
 
 /** The address as typed, plus the encoded ways a client record may hold it. */
 function storedSpellings(email: string): string[] {
-  const encoded = encodeHtmlEntities(email);
-  const quotes = ["&#x27;", "&#039;", "&#39;"].map((q) => encoded.replaceAll("&#x27;", q));
-  return [...new Set([email, ...quotes].map((e) => e.toLowerCase()))];
+  const spellings = [email];
+  for (const quote of ["&#x27;", "&#039;", "&#39;"]) {
+    let stored = encodeHtmlEntities(email).replaceAll("&#x27;", quote);
+    // Each save of the client form used to encode the address once more.
+    for (let saves = 0; saves < 5; saves++) {
+      spellings.push(stored);
+      stored = encodeHtmlEntities(stored);
+    }
+  }
+  return [...new Set(spellings.map((s) => s.toLowerCase()))];
 }
 
 // Compare literally so underscores and percent signs in email addresses
@@ -53,8 +61,8 @@ function clientsByEmail(
  * Match an office-logged job by email alone. Phone matching is deliberately
  * left for a later change. Only new clients receive the supplied phone.
  *
- * The advisory lock serialises intake per owner. Other screens can still
- * edit clients, so lock and re-check every existing row before linking it.
+ * The client write lock covers the screens that add or change a client email.
+ * CRM imports do not take it, so lock and re-check an existing row as well.
  */
 export async function matchClientForIntake(
   tx: Prisma.TransactionClient,
@@ -63,7 +71,7 @@ export async function matchClientForIntake(
 ): Promise<IntakeClientLink> {
   const email = input.email?.trim() || null;
 
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-match:${userId}`}))`;
+  await lockClientWrites(tx, userId);
 
   // Invoices go to the linked client. On these jobs that is not the insured.
   if (input.clientType !== "CLIENT") {

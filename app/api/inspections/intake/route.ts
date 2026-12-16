@@ -29,7 +29,7 @@ import {
 import { allocateJobNumber } from "@/lib/jobs/job-number";
 import { filledFieldNames, parseOfficeIntake } from "@/lib/jobs/office-intake";
 import { reportError } from "@/lib/observability";
-import { scheduleZohoCustomerPush, scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
+import { enqueueZohoCustomer, scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
 import { matchClientForIntake } from "@/lib/clients/match-client-for-intake";
 
 class IdempotencyReservationLostError extends Error {}
@@ -281,7 +281,7 @@ async function pushIntakeClient(userId: string, clientId: string): Promise<void>
       where: { id: clientId, userId },
       select: { id: true, name: true, email: true, phone: true, address: true, company: true },
     });
-    if (client) scheduleZohoCustomerPush(userId, client);
+    if (client) await enqueueZohoCustomer(userId, client);
   } catch (err) {
     console.error("[intake] client CRM push not queued:", err instanceof Error ? err.name : "error");
   }

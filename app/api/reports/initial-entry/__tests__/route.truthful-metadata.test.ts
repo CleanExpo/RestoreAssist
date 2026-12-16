@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   transaction: vi.fn(), inspectionFind: vi.fn(), inspectionUpdate: vi.fn(), inspectionWrite: vi.fn(),
   idemComplete: vi.fn(), idemFind: vi.fn(),
 }));
+vi.mock("@/lib/clients/client-write-lock", () => ({ lockClientWrites: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: mocks.session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({ prisma: {

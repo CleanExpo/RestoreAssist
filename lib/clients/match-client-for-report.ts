@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { lockClientWrites } from "@/lib/clients/client-write-lock";
 
 export interface ReportClientInput {
   name: string;
@@ -30,6 +31,7 @@ export async function matchClientForReport(
   input: ReportClientInput,
 ): Promise<ReportClientMatch> {
   const name = input.name.trim();
+  if (input.email) await lockClientWrites(tx, userId);
   const existing = input.email
     ? await tx.client.findFirst({
         where: {

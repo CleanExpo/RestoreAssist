@@ -58,7 +58,7 @@ vi.mock("@/lib/jobs/job-number", async () => {
 });
 vi.mock("@/lib/integrations/zoho/queue", () => ({
   scheduleZohoInspectionPush: (...a: unknown[]) => m.zohoPush(...a),
-  scheduleZohoCustomerPush: (...a: unknown[]) => m.customerPush(...a),
+  enqueueZohoCustomer: (...a: unknown[]) => m.customerPush(...a),
 }));
 vi.mock("@/lib/compliance/seed-make-safe", () => ({
   ensureMakeSafeSeeded: (...a: unknown[]) => m.seed(...a),
@@ -81,7 +81,7 @@ const validBody = {
   propertyPostcode: "2750",
   policyNumber: "POL-123",
   claimNumber: "CLM-987",
-  clientType: "LOSS_ADJUSTER",
+  clientType: "CLIENT",
   insuredName: SECRET_NAME,
   insuredPhone: SECRET_PHONE,
   insuredEmail: SECRET_EMAIL,
@@ -152,7 +152,7 @@ describe("POST /api/inspections/intake", () => {
     expect(data.jobNumberOrganizationId).toBe(DB_ORG);
     expect(data.jobNumber).toBe("DRC-0007");
     expect(data.userId).toBe("user-1");
-    expect(data.clientType).toBe("LOSS_ADJUSTER");
+    expect(data.clientType).toBe("CLIENT");
     expect(data.policyNumber).toBe("POL-123");
     expect(data.claimNumber).toBe("CLM-987");
   });

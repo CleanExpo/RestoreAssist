@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
+import { lockClientWrites } from "@/lib/clients/client-write-lock";
 import { withIdempotency } from "@/lib/idempotency";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -225,40 +226,43 @@ export async function POST(request: NextRequest) {
       // RA-8535: matched without case, as matchClientForReport and the Zoho
       // mirror already do, so the same person cannot be added twice under a
       // different capitalisation. The email is stored as typed.
-      const existingClient = await prisma.client.findFirst({
-        where: {
-          userId,
-          email: { equals: email, mode: "insensitive" },
-        },
-        select: { id: true },
+      const client = await prisma.$transaction(async (tx) => {
+        await lockClientWrites(tx, userId);
+        const existingClient = await tx.client.findFirst({
+          where: {
+            userId,
+            email: { equals: email, mode: "insensitive" },
+          },
+          select: { id: true },
+        });
+        if (existingClient) return null;
+        return tx.client.create({
+          data: {
+            name,
+            email,
+            phone,
+            address,
+            company,
+            contactPerson,
+            notes: notesResult.value,
+            status: status || "ACTIVE",
+            userId,
+          },
+          include: {
+            _count: {
+              select: { reports: true },
+            },
+          },
+        });
       });
 
-      if (existingClient) {
+      if (!client) {
         return apiError(request, {
           code: "CONFLICT",
           message: "Client with this email already exists",
           status: 400,
         });
       }
-
-      const client = await prisma.client.create({
-        data: {
-          name,
-          email,
-          phone,
-          address,
-          company,
-          contactPerson,
-          notes: notesResult.value,
-          status: status || "ACTIVE",
-          userId,
-        },
-        include: {
-          _count: {
-            select: { reports: true },
-          },
-        },
-      });
 
       scheduleZohoCustomerPush(userId, {
         id: client.id,

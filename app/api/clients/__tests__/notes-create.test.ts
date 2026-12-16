@@ -4,9 +4,10 @@ import { NextRequest } from "next/server";
 const session = vi.hoisted(() => vi.fn());
 const findFirst = vi.hoisted(() => vi.fn());
 const create = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/clients/client-write-lock", () => ({ lockClientWrites: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/prisma", () => ({ prisma: { client: { findFirst, create } } }));
+vi.mock("@/lib/prisma", () => ({ prisma: { $transaction: (fn: (tx: unknown) => unknown) => fn({ client: { findFirst, create } }) } }));
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: async (request: NextRequest, _userId: string, handler: (body: string) => Promise<Response>) =>
     handler(await request.text()),

@@ -6,7 +6,8 @@
  * jobNumberOrganizationId, organizationId, userId, ...) is never read.
  */
 import { ClaimType, JobClientType } from "@prisma/client";
-import { sanitizeForPostgresText } from "@/lib/sanitize";
+import { decodeSanitizedEntities, sanitizeForPostgresText } from "@/lib/sanitize";
+import { parseEmail } from "@/lib/validation/email";
 
 export const JOB_CLIENT_TYPES = Object.values(JobClientType) as JobClientType[];
 export const INTAKE_CLAIM_TYPES = Object.values(ClaimType) as ClaimType[];
@@ -28,9 +29,6 @@ export type ParseResult =
   | { ok: true; data: OfficeIntakeInput }
   | { ok: false; fields: Record<string, string> };
 
-const EMAIL = /^[^\s@<>()[\]\\,;:"]+@[a-z0-9.-]+\.[a-z0-9-]+$/i;
-// A dot at the start or end of either half, or two in a row.
-const EMAIL_STRAY_DOT = /^\.|\.\.|\.@|@\.|\.$/;
 // Digits, spaces, brackets, dashes and a leading plus; 8 to 15 digits in all.
 const PHONE_CHARS = /^\+?[0-9 ()-]+$/;
 const POSTCODE = /^[0-9]{4}$/;
@@ -76,14 +74,14 @@ export function parseOfficeIntake(body: unknown): ParseResult {
     }
   }
 
-  // Cutting or cleaning an email could turn it into a different client's.
+  // Checked as typed: cutting or cleaning an email could turn it into a
+  // different client's. Encoded quotes would be somebody else's address too.
   const insuredEmail = typeof b.insuredEmail === "string" ? b.insuredEmail.trim() : null;
   if (
     insuredEmail &&
     (insuredEmail.length > 254 ||
-      !EMAIL.test(insuredEmail) ||
-      EMAIL_STRAY_DOT.test(insuredEmail) ||
-      sanitizeForPostgresText(insuredEmail) !== insuredEmail)
+      !parseEmail(insuredEmail) ||
+      decodeSanitizedEntities(insuredEmail) !== insuredEmail)
   ) {
     fields.insuredEmail = "Enter a valid email address";
   }

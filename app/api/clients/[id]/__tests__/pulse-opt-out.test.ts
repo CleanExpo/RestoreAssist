@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   recordPulseAddressLock: vi.fn(),
 }));
 
+vi.mock("@/lib/clients/client-write-lock", () => ({ lockClientWrites: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: h.session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({
