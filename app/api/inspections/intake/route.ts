@@ -97,10 +97,9 @@ export async function POST(request: NextRequest) {
 
         const user = await prisma.user.findUnique({
           where: { id: userId },
-          select: { organizationId: true, organization: { select: { country: true } } },
+          select: { organizationId: true },
         });
         organizationId = user?.organizationId ?? null;
-        const country: "AU" | "NZ" = user?.organization?.country === "NZ" ? "NZ" : "AU";
         if (!organizationId) {
           return apiError(request, {
             code: "NO_ORGANISATION",
@@ -116,14 +115,12 @@ export async function POST(request: NextRequest) {
 
         const created = await prisma.$transaction(async (tx) => {
           const allocated = await allocateJobNumber(tx, orgId);
-          // Link the customer's client record, matched on email and phone,
-          // in the same commit as the job (no duplicate clients).
+          // Match by email in the same transaction as the job.
           const clientLink = await matchClientForIntake(tx, userId, {
             name: input.insuredName,
             email: input.insuredEmail,
             phone: input.insuredPhone,
             address: input.propertyAddress,
-            country,
           });
           let inspection;
           try {
