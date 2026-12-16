@@ -246,6 +246,11 @@ export function AiKeyCard({
     <Card>
       <CardHeader>
         <CardTitle>{title ?? SETUP_AI_KEY_OPTIONAL_TITLE}</CardTitle>
+        {!showKeyHelp && (
+          <p className="text-sm text-muted-foreground">
+            Optional. Basic reports need no key. You can add one later in Settings.
+          </p>
+        )}
       </CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">

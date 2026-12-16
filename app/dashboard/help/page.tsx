@@ -77,11 +77,7 @@ export default async function HelpIndexPage() {
               </h1>
               <p className="mt-2 text-sm leading-relaxed text-brand-slate dark:text-white/65 sm:text-base">
                 Professional guides for RestoreAssist — from first inspection to
-                insurer-ready reporting. Search anytime with{" "}
-                <kbd className="rounded border border-brand-mist dark:border-white/20 bg-brand-navy/5 dark:bg-white/10 px-1.5 py-0.5 text-xs font-medium text-brand-navy dark:text-white/90">
-                  ⌘K
-                </kbd>
-                .
+                insurer-ready reporting. Use the Search help button in the top bar to find an answer.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">

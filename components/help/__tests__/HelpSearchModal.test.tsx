@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, fireEvent, act, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import HelpSearchModal from "../HelpSearchModal";
@@ -38,19 +38,21 @@ describe("HelpSearchModal", () => {
     expect(screen.queryByPlaceholderText(/search/i)).not.toBeInTheDocument();
   });
 
-  it("opens on Cmd-K (Meta+K)", () => {
+  it("leaves Cmd/Ctrl+K to global search and closes on Escape", () => {
     render(<HelpSearchModal />);
-    act(() => {
-      fireEvent.keyDown(window, { key: "k", metaKey: true });
-    });
+    for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
+      fireEvent.keyDown(window, { key: "k", ...modifier });
+      expect(screen.queryByPlaceholderText(/search/i)).not.toBeInTheDocument();
+    }
+    fireEvent(window, new CustomEvent("open-help-search"));
     expect(screen.getByPlaceholderText(/search/i)).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByPlaceholderText(/search/i)).not.toBeInTheDocument();
   });
 
   it("returns fuzzy results matching 'photo'", async () => {
     render(<HelpSearchModal />);
-    act(() => {
-      fireEvent.keyDown(window, { key: "k", metaKey: true });
-    });
+    fireEvent(window, new CustomEvent("open-help-search"));
     const input = screen.getByPlaceholderText(/search/i);
     fireEvent.change(input, { target: { value: "photo" } });
     await waitFor(() => {
