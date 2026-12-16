@@ -195,11 +195,27 @@ describe("sketch POST - ceiling height persistence", () => {
     },
   );
 
-  it("does not overwrite a stored height when the save has no usable height", async () => {
+  it("the row follows the canvas: a save without a height clears the stored one", async () => {
     mockExistingSketch();
     await post([room({ ceilingHeightM: 0 })]);
-    const data = p.sketchRoom.update.mock.calls[0][0].data;
-    expect("heightM" in data).toBe(false);
+    expect(p.sketchRoom.update.mock.calls[0][0].data.heightM).toBeNull();
+  });
+
+  it("refuses an out-of-range height on a measured polygon that is not typed as a room", async () => {
+    const res = await post([
+      {
+        type: "polygon",
+        points: [
+          { x: 0, y: 0 },
+          { x: 400, y: 0 },
+          { x: 400, y: 300 },
+          { x: 0, y: 300 },
+        ],
+        data: { id: "poly-1", label: "Study", provenance: "operator_measured", ceilingHeightM: 12 },
+      },
+    ]);
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).toContain("Study");
   });
 });
 
@@ -263,7 +279,8 @@ describe("acceptance - 20 m2 room, 3.6 m measured ceiling", () => {
     ]);
     expect(fromRow).toHaveLength(1);
     expect(fromRow[0].quantity).toBeCloseTo(64.8, 1);
-    for (const w of fromCanvas) expect(w.quantity).toBeCloseTo(64.8, 1);
+    expect(fromCanvas).toHaveLength(1);
+    expect(fromCanvas[0].quantity).toBeCloseTo(64.8, 1);
   });
 
   it("an update after reload carries the same height", async () => {

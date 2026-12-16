@@ -14,6 +14,7 @@ import { isSaneCeilingHeightM } from "./ceiling-height";
 import {
   resolvePxPerMetre,
   resolveCeilingHeightM,
+  isMeasuredRoom,
   resolveRoomQuantities,
   type RoomGeometryObject,
 } from "./room-area-from-geometry";
@@ -98,7 +99,10 @@ export function findImplausibleCeilingRooms(sketchData: unknown): string[] {
   let roomIndex = 0;
   for (const raw of objects) {
     const obj = raw as FabricObject;
-    if (obj?.data?.type !== "room") continue;
+    // Every object the estimate bills as a room: data.type "room" or any
+    // measured polygon/polyline (isMeasuredRoom), so none is silently dropped.
+    if (!obj?.data) continue;
+    if (obj.data.type !== "room" && !isMeasuredRoom(obj as RoomGeometryObject)) continue;
     roomIndex++;
     const h = resolveCeilingHeightM(obj as RoomGeometryObject);
     if (h == null || isSaneCeilingHeightM(h)) continue;

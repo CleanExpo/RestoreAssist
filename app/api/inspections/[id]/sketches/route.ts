@@ -871,9 +871,10 @@ export async function POST(
                   name: node.name,
                   areaM2: node.areaM2,
                   perimeterM: node.perimeterM,
-                  // A save without a usable height keeps the stored one (spread omits
-                  // the key) rather than nulling it; a valid height always wins.
-                  ...(node.heightM != null ? { heightM: node.heightM } : {}),
+                  // The row follows the canvas it is saved with: the estimate bills
+                  // walls from the canvas, so a kept height the canvas no longer
+                  // has would let equipment and billing disagree.
+                  heightM: node.heightM,
                   materialSlug: node.materialSlug,
                   waterCategory: node.waterCategory,
                   provenance: resolved.provenance,
