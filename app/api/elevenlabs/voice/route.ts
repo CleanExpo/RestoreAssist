@@ -1,14 +1,16 @@
 /**
  * API Route: /api/elevenlabs/voice
  *
- * Proxies TTS requests to Synthex (which holds canonical ElevenLabs
- * credentials and the CEO voice clone jSuBIjxMKhqIfb0wCK1F).
+ * Text-to-speech on the calling workspace's OWN ElevenLabs account (Voice add-on).
+ * It used to proxy through Synthex on the platform's ElevenLabs credit; owner
+ * decision 17/12/2026: "Move to clients own key". Nothing here spends platform
+ * money, and there is no fallback to a platform key.
  *
- * POST body: { text: string, voice_id?: string }
- * Response: audio/mpeg stream or JSON with base64 audio
+ * POST body: { text: string, voice_id?: string }  → audio/mpeg
+ * GET  ?type=all                                  → the workspace's voices
  *
- * GET /api/elevenlabs/voice?type=all
- *   List available voices.
+ * Gates, in order: signed in → Voice add-on (402) → rate limit → active
+ * subscription → the add-on workspace's own ElevenLabs key (402 if none).
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -17,137 +19,113 @@ import { authOptions } from "@/lib/auth";
 import { fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { requireActiveSubscription } from "@/lib/billing/subscription-gate";
+import { requireAddon } from "@/lib/entitlements";
+import { VOICE_SKU } from "@/lib/billing/voice-addon";
 import {
-  generateVoice,
-  streamVoice,
-  listVoices,
-  withBrandVoice,
-} from "@/lib/synthex/client";
+  NoWorkspaceKeyError,
+  resolveWorkspaceElevenLabsKey,
+} from "@/lib/ai/resolve-workspace-ai-key";
+import { listVoices, textToSpeech, withBrandVoice } from "@/lib/elevenlabs/client";
 
-// RA-6940 — paid proxy hardening. TTS spends real ElevenLabs credit via
-// Synthex, so a bare session is not enough: gate on an active subscription
-// and rate limit fail-closed. No in-repo caller exists today — de-exposing
-// entirely is the better end-state, but the route stays functional-and-gated
-// for now because an out-of-repo Remotion pipeline may consume it.
+const NO_KEY_MESSAGE =
+  "Voice needs your own ElevenLabs API key — add one in Workspace Settings -> AI Providers.";
+
+/** Shared gates. Returns the workspace's own key, or the refusal to send. */
+async function gate(
+  request: NextRequest,
+  rateLimit: (userId: string) => Promise<NextResponse | null>,
+): Promise<{ ok: true; apiKey: string; voiceId?: string | null } | { ok: false; response: NextResponse }> {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) {
+    return { ok: false, response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) };
+  }
+  const addonGate = await requireAddon(session.user.id, VOICE_SKU);
+  if (!addonGate.allowed) return { ok: false, response: addonGate.response };
+
+  const rateLimited = await rateLimit(session.user.id);
+  if (rateLimited) return { ok: false, response: rateLimited };
+
+  const subscriptionGate = await requireActiveSubscription(session.user.id);
+  if (subscriptionGate) return { ok: false, response: subscriptionGate };
+
+  try {
+    // The key of the workspace whose add-on admitted the call, never another.
+    const key = await resolveWorkspaceElevenLabsKey(session.user.id, addonGate.workspaceId);
+    return { ok: true, apiKey: key.apiKey, voiceId: key.voiceId };
+  } catch (err) {
+    if (err instanceof NoWorkspaceKeyError) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: NO_KEY_MESSAGE, upgradeRequired: true }, { status: 402 }),
+      };
+    }
+    throw err;
+  }
+}
 
 export async function POST(request: NextRequest) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const g = await gate(request, (userId) =>
+      applyRateLimit(request, {
+        windowMs: 60 * 1000,
+        maxRequests: 10,
+        prefix: "elevenlabs-voice",
+        key: userId,
+        failClosedOnUpstashError: true, // RA-6940 — fail closed on limiter-store outage
+      }),
+    );
+    if (!g.ok) return g.response;
 
-    const rateLimited = await applyRateLimit(request, {
-      windowMs: 60 * 1000,
-      maxRequests: 10,
-      prefix: "elevenlabs-voice",
-      key: session.user.id,
-      failClosedOnUpstashError: true, // RA-6940 — fail closed on limiter-store outage
-    });
-    if (rateLimited) return rateLimited;
-
-    const subscriptionGate = await requireActiveSubscription(session.user.id);
-    if (subscriptionGate) return subscriptionGate;
-
-    const body = await request.json();
-    const { text, voice_id, stream = false } = body;
-
+    const body = (await request.json().catch(() => null)) as { text?: unknown; voice_id?: unknown } | null;
+    const text = body?.text;
     if (!text || typeof text !== "string") {
       return NextResponse.json({ error: "text is required" }, { status: 400 });
     }
-
     if (text.length > 5000) {
-      return NextResponse.json(
-        { error: "Text exceeds 5000 character limit" },
-        { status: 400 },
-      );
+      return NextResponse.json({ error: "Text exceeds 5000 character limit" }, { status: 400 });
     }
+    const voiceId =
+      typeof body?.voice_id === "string" && body.voice_id ? body.voice_id : g.voiceId ?? undefined;
 
-    const voiceReq = withBrandVoice({ text, voiceId: voice_id });
+    // Brand cadence settings; the voice is the request's, else the workspace's
+    // default, else the brand default.
+    const req = withBrandVoice({ text, ...(voiceId ? { voice_id: voiceId } : {}) });
+    const audio = await textToSpeech(req, { apiKey: g.apiKey, voiceId: g.voiceId ?? undefined });
 
-    // Stream mode: pipe Synthex stream directly to client
-    if (stream) {
-      const readable = await streamVoice(voiceReq);
-      return new NextResponse(readable, {
-        status: 200,
-        headers: {
-          "Content-Type": "audio/mpeg",
-          "Transfer-Encoding": "chunked",
-          "X-Voice-Id": voiceReq.voiceId ?? "default",
-        },
-      });
-    }
-
-    // Buffer mode: return base64 JSON (easier for client-side playback)
-    const result = await generateVoice(voiceReq);
-
-    if (!result.success || !result.audioBase64) {
-      return NextResponse.json(
-        { error: result.error || "Voice generation failed" },
-        { status: 500 },
-      );
-    }
-
-    // Decode base64 to Uint8Array and return as audio/mpeg
-    const binaryString = atob(result.audioBase64);
-    const bytes = new Uint8Array(binaryString.length);
-    for (let i = 0; i < binaryString.length; i++) {
-      bytes[i] = binaryString.charCodeAt(i);
-    }
-    return new NextResponse(bytes, {
+    return new NextResponse(new Uint8Array(audio), {
       status: 200,
       headers: {
-        "Content-Type": result.contentType ?? "audio/mpeg",
-        "Cache-Control": "public, max-age=86400",
-        "X-Voice-Id": result.voiceId ?? "default",
-        "X-Character-Count": String(result.characterCount ?? 0),
+        "Content-Type": "audio/mpeg",
+        "Cache-Control": "private, no-store",
+        "X-Voice-Id": req.voice_id ?? "default",
+        "X-Character-Count": String(text.length),
       },
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
-    console.error("[api/elevenlabs/voice] Error:", message);
     return fromException(request, error, { stage: "elevenlabs/voice" });
   }
 }
 
 export async function GET(request: NextRequest) {
   try {
-    const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const rateLimited = await applyRateLimit(request, {
-      windowMs: 60 * 1000,
-      maxRequests: 20,
-      prefix: "elevenlabs-voices-list",
-      key: session.user.id,
-      failClosedOnUpstashError: true, // RA-6940 — fail closed on limiter-store outage
-    });
-    if (rateLimited) return rateLimited;
-
-    const subscriptionGate = await requireActiveSubscription(session.user.id);
-    if (subscriptionGate) return subscriptionGate;
-
-    const { searchParams } = new URL(request.url);
-    const type = searchParams.get("type") ?? "all";
-
-    if (type === "all") {
-      const result = await listVoices();
-      return NextResponse.json({
-        voices: result.voices,
-        defaultVoices: result.defaultVoices,
-        brandVoice: withBrandVoice({}),
-      });
-    }
-
-    return NextResponse.json(
-      { error: "Unsupported type. Use ?type=all" },
-      { status: 400 },
+    const g = await gate(request, (userId) =>
+      applyRateLimit(request, {
+        windowMs: 60 * 1000,
+        maxRequests: 20,
+        prefix: "elevenlabs-voices-list",
+        key: userId,
+        failClosedOnUpstashError: true, // RA-6940 — fail closed on limiter-store outage
+      }),
     );
+    if (!g.ok) return g.response;
+
+    const type = new URL(request.url).searchParams.get("type") ?? "all";
+    if (type !== "all") {
+      return NextResponse.json({ error: "Unsupported type. Use ?type=all" }, { status: 400 });
+    }
+    const result = await listVoices(g.apiKey);
+    return NextResponse.json({ voices: result.voices, defaultVoiceId: g.voiceId ?? null });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
-    console.error("[api/elevenlabs/voice] GET error:", message);
     return fromException(request, error, { stage: "elevenlabs/voice" });
   }
 }
