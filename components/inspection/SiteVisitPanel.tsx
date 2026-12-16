@@ -140,6 +140,9 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  // Voice + Phone + SMS add-on: "on my way" text to the client.
+  const [texting, setTexting] = useState(false);
+  const [textNote, setTextNote] = useState<string | null>(null);
   const base = `/api/inspections/${inspectionId}/visits`;
 
   const load = useCallback(async () => {
@@ -208,6 +211,20 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
   // highest one shown, never the count of rows (the server numbers it the same).
   const nextVisitNumber =
     (visits ?? []).reduce((n, v) => Math.max(n, v.visitNumber), 0) + 1;
+
+  async function textOnMyWay() {
+    setTexting(true);
+    setTextNote(null);
+    try {
+      const res = await fetch(`/api/inspections/${inspectionId}/on-the-way`, { method: "POST" });
+      const json = await res.json().catch(() => null);
+      setTextNote(json?.data?.message ?? json?.error?.message ?? "The text could not be sent. Try again.");
+    } catch {
+      setTextNote("No connection. The text was not sent.");
+    } finally {
+      setTexting(false);
+    }
+  }
 
   async function startVisit() {
     setBusy(true);
@@ -510,6 +527,19 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
               ? "No site visit recorded yet."
               : "Every visit is submitted. Start a new visit when you return to site."}
           </p>
+          <button
+            type="button"
+            disabled={texting}
+            onClick={() => void textOnMyWay()}
+            className="w-full min-h-[48px] rounded-xl border border-brand-navy/20 dark:border-white/20 font-semibold disabled:opacity-60"
+          >
+            {texting ? "Texting…" : "Text client: on my way"}
+          </button>
+          {textNote && (
+            <p role="status" className="text-sm text-brand-slate dark:text-white/70">
+              {textNote}
+            </p>
+          )}
           <button
             type="button"
             disabled={busy}

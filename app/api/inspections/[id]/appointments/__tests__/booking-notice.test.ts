@@ -59,6 +59,13 @@ vi.mock("@/lib/scheduling/appointment-notice", () => ({
   notifyTechnicianOfBooking: (...a: unknown[]) => mockNotify(...a),
 }));
 
+// The client "visit booked" text (Voice + Phone + SMS) is a second after()
+// task on every booking; its own rules are tested in lib/sms.
+const mockClientText = vi.fn();
+vi.mock("@/lib/sms/client-texts", () => ({
+  sendClientText: (...a: unknown[]) => mockClientText(...a),
+}));
+
 import { GET, POST } from "../route";
 
 const params = { params: Promise.resolve({ id: "insp-1" }) };
@@ -187,7 +194,8 @@ describe("POST /api/inspections/[id]/appointments (RA-8497)", () => {
   it("starts the technician's notice only inside after(), once, for the new booking", async () => {
     const res = await post(booking);
     expect(res.status).toBe(201);
-    expect(mockAfter).toHaveBeenCalledTimes(1);
+    // The technician's notice, then the client's text.
+    expect(mockAfter).toHaveBeenCalledTimes(2);
     // Nothing has started yet: a booking cancelled before after() runs is
     // read as cancelled by the notice, not as the SCHEDULED it was at 201.
     expect(mockNotify).not.toHaveBeenCalled();
@@ -195,6 +203,11 @@ describe("POST /api/inspections/[id]/appointments (RA-8497)", () => {
     await task();
     expect(mockNotify).toHaveBeenCalledTimes(1);
     expect(mockNotify).toHaveBeenCalledWith({ appointmentId: "appt-1" });
+    expect(mockClientText).not.toHaveBeenCalled();
+    await (mockAfter.mock.calls[1][0] as () => Promise<unknown>)();
+    expect(mockClientText).toHaveBeenCalledWith(
+      expect.objectContaining({ inspectionId: "insp-1", kind: "VISIT_BOOKED", appointmentId: "appt-1" }),
+    );
   });
 
   it("sends without after() outside a request scope", async () => {
@@ -218,7 +231,8 @@ describe("POST /api/inspections/[id]/appointments (RA-8497)", () => {
     const res = await post({ ...booking, assignedUserId: undefined });
     expect(res.status).toBe(201);
     expect(mockNotify).not.toHaveBeenCalled();
-    expect(mockAfter).not.toHaveBeenCalled();
+    // Only the client's text is scheduled; it has its own rules.
+    expect(mockAfter).toHaveBeenCalledTimes(1);
   });
 
   it("still accepts startsAt and endsAt instants from older callers", async () => {
