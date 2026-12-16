@@ -50,7 +50,10 @@ const tx = {
     },
   },
   moistureReading: {
-    findFirst: async ({ where }: { where: Record<string, unknown> }) => db.readings.find((r) => matches(r, where)) ?? null,
+    // With an orderBy (newest first) the newest pushed row comes first.
+    findFirst: async ({ where, orderBy }: { where: Record<string, unknown>; orderBy?: unknown }) =>
+      (orderBy ? [...db.readings].reverse() : db.readings).find((r) => matches(r, where)) ?? null,
+    findMany: async ({ where }: { where: Record<string, unknown> }) => db.readings.filter((r) => matches(r, where)),
     count: async ({ where }: { where: Record<string, unknown> }) => db.readings.filter((r) => matches(r, where)).length,
     update: async ({ where, data }: { where: { id: string }; data: Partial<Reading> }) =>
       Object.assign(db.readings.find((r) => r.id === where.id)!, data),
@@ -74,6 +77,7 @@ const tx = {
     },
   },
   auditLog: { create: async ({ data }: { data: { action: string } }) => db.audits.push(data.action) },
+  dryingGoalRecord: { findUnique: async () => null },
 };
 
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
@@ -256,7 +260,17 @@ describe("reasons", () => {
     expect(res).toMatchObject({ ok: false, refusal: { status: 409 } });
   });
 
+  it("'Dry, monitoring stopped' needs a dry newest reading; a wet or missing one is refused", async () => {
+    const none = await setPointOutcome(SCOPE, { ...base, pointId: "p1", outcome: "DRY_STOPPED" });
+    expect(none).toMatchObject({ ok: false, refusal: { status: 409 } });
+    await saveReading(SCOPE, { ...base, pointId: "p1", moistureLevel: 19 }); // plasterboard: wet
+    const wet = await setPointOutcome(SCOPE, { ...base, pointId: "p1", outcome: "DRY_STOPPED" });
+    expect(wet).toMatchObject({ ok: false, refusal: { status: 409 } });
+    expect(db.points[0].status).toBe("ACTIVE");
+  });
+
   it("switching from 'Dry' to 'No access' reopens the point", async () => {
+    db.readings.push({ id: "r_dry", inspectionId: "insp_1", pointId: "p1", siteVisitId: "v1", moistureLevel: 0.5, invalidatedAt: null, surfaceType: "plasterboard" } as never);
     await setPointOutcome(SCOPE, { ...base, pointId: "p1", outcome: "DRY_STOPPED" });
     expect(db.points[0].status).toBe("STOPPED");
     await setPointOutcome(SCOPE, { ...base, pointId: "p1", outcome: "NO_ACCESS" });

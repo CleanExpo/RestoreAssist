@@ -19,6 +19,7 @@ const m = vi.hoisted(() => ({
   txFindUnique: vi.fn(),
   // The job's readings, read through inspectionFindFirst's fixture: once to
   // answer, and again under the lock before certifying.
+  openVisit: null as { visitNumber: number } | null,
   readings: async () => ((await m.inspectionFindFirst())?.moistureReadings ?? []) as unknown[],
 }));
 
@@ -38,6 +39,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
           dryingGoalRecord: { updateMany: m.txUpdateMany, findUnique: m.txFindUnique },
           moistureReading: { findMany: () => m.readings() },
           moisturePoint: { findMany: async () => [] },
+          siteVisit: { findFirst: async () => null },
         })
       : null,
 }));
@@ -47,6 +49,7 @@ vi.mock("@/lib/prisma", () => ({
     dryingGoalRecord: { findUnique: m.recordFindUnique },
     moistureReading: { findMany: () => m.readings() },
     moisturePoint: { findMany: async () => [] },
+    siteVisit: { findFirst: async () => m.openVisit },
   },
 }));
 
@@ -78,6 +81,7 @@ const put = (body: unknown) =>
 
 beforeEach(() => {
   vi.resetAllMocks();
+  m.openVisit = null;
   m.claim.mockResolvedValue(true);
   m.inspectionFindFirst.mockResolvedValue({
     id: "insp_1",
@@ -170,6 +174,18 @@ describe("drying-goal PUT certification (D-028)", () => {
     m.claim.mockResolvedValue(false);
     const res = await put({ signedOffBy: true });
     expect(res.status).toBe(404);
+    expect(m.txUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("an open site visit holds certification back until it is submitted", async () => {
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    grant(false);
+    m.openVisit = { visitNumber: 3 };
+    const res = await put({ signedOffBy: true });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.status).toBe("IN_PROGRESS");
+    expect(body.message).toContain("Visit 3 is still open");
     expect(m.txUpdateMany).not.toHaveBeenCalled();
   });
 

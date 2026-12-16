@@ -794,6 +794,7 @@ export async function generateIICRCReportPDF(
           moistureLevel: val,
           isBaseline: r.isBaseline,
           unit: r.unit,
+          pointTarget: typeof r.pointTarget === "number" ? r.pointTarget : null,
         },
         rowReferences,
       );

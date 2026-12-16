@@ -152,7 +152,12 @@ export function getMoistureStatus(
 
 // ── Reference readings ───────────────────────────────────────────────────────
 
-export type DryingGoalBasis = "reference" | "guide";
+/**
+ * reference: a reading from unaffected like material on this job.
+ * point:     a dry target the technician set for one monitoring point.
+ * guide:     a starting guide value (not a standard).
+ */
+export type DryingGoalBasis = "reference" | "point" | "guide";
 
 export interface DryingGoal {
   target: number;
@@ -254,7 +259,7 @@ export function resolveDryingGoal(
  */
 export function withPointTarget(goal: DryingGoal, pointTarget?: number | null): DryingGoal {
   return typeof pointTarget === "number" && Number.isFinite(pointTarget) && pointTarget < goal.target
-    ? { target: pointTarget, basis: "reference" }
+    ? { target: pointTarget, basis: "point" }
     : goal;
 }
 
@@ -344,6 +349,8 @@ export interface MoistureRowInput {
   isBaseline?: boolean | null;
   /** Required key: see ReferenceCandidate. */
   unit: string | null | undefined;
+  /** The permanent point's own dry target, when the reading is on one. */
+  pointTarget?: number | null;
 }
 
 /**
@@ -365,7 +372,7 @@ export function readingGoalStatus(
   const status = getMoistureStatus(
     reading.moistureLevel,
     reading.surfaceType,
-    goal.basis === "reference" ? goal.target : undefined,
+    goal.basis === "guide" ? undefined : goal.target,
   );
   return { goal, status };
 }
@@ -380,7 +387,8 @@ export function moistureRowGoal(
   references: Record<string, number>,
 ): { goalText: string; status: MoistureRowStatus; basis: DryingGoalBasis } {
   const material = row.surfaceType ?? row.material ?? "other";
-  const goal = resolveDryingGoal(material, references, undefined, row.unit);
+  // The same goal certification uses: a point's own stricter target included.
+  const goal = withPointTarget(resolveDryingGoal(material, references, undefined, row.unit), row.pointTarget);
   const goalText = `≤${goal.target}%`;
   if (row.isBaseline) return { goalText, status: "REFERENCE", basis: goal.basis };
   const level = typeof row.moistureLevel === "number" ? row.moistureLevel : parseFloat(String(row.moistureLevel ?? ""));
@@ -388,6 +396,8 @@ export function moistureRowGoal(
   const { status } = readingGoalStatus(
     { surfaceType: material, moistureLevel: level, unit: row.unit },
     references,
+    undefined,
+    row.pointTarget,
   );
   return {
     goalText,
@@ -501,10 +511,21 @@ export function chartReferenceLines(
 export function dryingGoalBasisText(bases: ReadonlyArray<DryingGoalBasis>): string {
   const ref = bases.includes("reference");
   const guide = bases.includes("guide");
-  if (ref && !guide) return "the job's reference readings from unaffected like material";
-  if (ref && guide)
-    return "the job's reference readings where recorded, and starting guide values (not a standard) for materials without one";
-  return "starting guide values only (not a standard); no reference reading was recorded";
+  const base =
+    ref && !guide
+      ? "the job's reference readings from unaffected like material"
+      : ref && guide
+        ? "the job's reference readings where recorded, and starting guide values (not a standard) for materials without one"
+        : guide
+          ? "starting guide values only (not a standard); no reference reading was recorded"
+          : null;
+  if (!bases.includes("point")) {
+    return base ?? "starting guide values only (not a standard); no reference reading was recorded";
+  }
+  // A technician's point target is stated as what it is, never as a reading
+  // from unaffected material.
+  const point = "dry targets set by the technician for individual monitoring points";
+  return base ? `${point}, and otherwise ${base}` : point;
 }
 
 export function dryingGoalProgressMessage(failingCount: number): string {

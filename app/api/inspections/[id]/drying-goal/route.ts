@@ -436,7 +436,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
  * an active point with no valid reading, or readings above their goal.
  */
 function notMetResponse(current: CurrentDrying): NextResponse | null {
-  const { readings, unreadPoints, evaluation } = current;
+  const { readings, unreadPoints, evaluation, openVisit } = current;
   if (readings.length === 0 && unreadPoints.length === 0) {
     return NextResponse.json({
       status: "IN_PROGRESS",
@@ -453,12 +453,16 @@ function notMetResponse(current: CurrentDrying): NextResponse | null {
     );
   }
   if (evaluation.failing.length > 0) parts.push(dryingGoalProgressMessage(evaluation.failing.length));
+  if (openVisit) {
+    parts.push(`Visit ${openVisit.visitNumber} is still open. Submit it before the drying goal is certified.`);
+  }
   return NextResponse.json({
     status: "IN_PROGRESS",
     message: parts.join(" "),
     readingsChecked: readings.length,
     failingReadings: evaluation.failing,
     unreadPoints: unreadPoints.map((p) => ({ id: p.id, room: p.room, position: p.position })),
+    openVisitNumber: openVisit?.visitNumber ?? null,
     goalBases: evaluation.bases,
   });
 }

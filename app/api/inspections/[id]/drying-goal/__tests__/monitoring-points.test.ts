@@ -31,10 +31,12 @@ vi.mock("@/lib/prisma", () => ({
       findMany: async () => (await m.inspectionFindFirst())?.moistureReadings ?? [],
     },
     moisturePoint: { findMany: async () => m.activePoints },
+    siteVisit: { findFirst: async () => null },
   },
 }));
 
 import { PUT } from "../route";
+import { dryingGoalBasisText, moistureRowGoal } from "@/lib/iicrc-dry-standards";
 
 const SCOPE = { id: "insp_1" };
 const at = new Date("2026-12-10T00:00:00Z");
@@ -117,7 +119,7 @@ describe("drying goal with monitoring points", () => {
     });
     const r = await evaluate();
     expect(r.body.status).toBe("IN_PROGRESS");
-    expect(r.body.failingReadings[0]).toMatchObject({ moistureLevel: 15, target: 12, basis: "reference" });
+    expect(r.body.failingReadings[0]).toMatchObject({ moistureLevel: 15, target: 12, basis: "point" });
   });
 
   it("a looser point target never relaxes the material goal", async () => {
@@ -150,5 +152,24 @@ describe("drying goal with monitoring points", () => {
     expect(r.body.status).toBe("IN_PROGRESS");
     expect(r.body.message).toContain("Hallway (north wall)");
     expect(r.body.unreadPoints).toEqual([{ id: "p_new", room: "Hallway", position: "north wall" }]);
+  });
+});
+
+describe("a point's own target, as reports state it", () => {
+  it("is a basis of its own, never called a reading from unaffected material", () => {
+    expect(dryingGoalBasisText(["point"])).toBe("dry targets set by the technician for individual monitoring points");
+    expect(dryingGoalBasisText(["point", "guide"])).not.toContain("unaffected like material");
+    expect(dryingGoalBasisText(["reference", "guide"])).toBe(
+      "the job's reference readings where recorded, and starting guide values (not a standard) for materials without one",
+    );
+  });
+
+  it("report rows apply the stricter point target, as certification does", () => {
+    const row = { surfaceType: "Drywall", moistureLevel: 15, isBaseline: false, unit: "%" };
+    // Without a point target, 15 is under the drywall guide... with one of 12 it is above goal.
+    const g = moistureRowGoal({ ...row, pointTarget: 12 }, {});
+    expect(g).toMatchObject({ goalText: "≤12%", basis: "point" });
+    expect(g.status).not.toBe("WITHIN GOAL"); // above the point's goal: never shown as within it
+    expect(moistureRowGoal({ ...row, pointTarget: 99 }, {}).basis).not.toBe("point");
   });
 });

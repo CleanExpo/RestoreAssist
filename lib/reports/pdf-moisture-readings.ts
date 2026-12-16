@@ -13,6 +13,8 @@ export type RelationalMoistureReading = {
   recordedAt?: Date | null;
   createdAt?: Date | null;
   depth?: string | null;
+  /** Return-visit round: the permanent point, for its own dry target. */
+  point?: { dryTarget: number | null } | null;
 };
 
 export function relationalMoistureToPdfRows(
@@ -26,6 +28,7 @@ export function relationalMoistureToPdfRows(
     unit: r.unit,
     isBaseline: r.isBaseline,
     isMonitoringPoint: r.isMonitoringPoint,
+    pointTarget: r.point?.dryTarget ?? null,
     date: (r.recordedAt ?? r.createdAt)?.toISOString?.() ?? null,
     role: r.isBaseline
       ? "Baseline"

@@ -13,6 +13,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createMoistureReadingInTransaction } from "@/lib/capture/moisture-reading-writer";
 import { completeIdempotentSuccessInTransaction } from "@/lib/idempotency";
+import { evaluateDryingGoal, pickReferenceReadings } from "@/lib/iicrc-dry-standards";
 import { underJobLock, openVisitInTx, VisitRefusal } from "./visit-writes";
 import {
   POINT_OUTCOME_LABEL,
@@ -235,6 +236,7 @@ export function setPointOutcome(
         throw new VisitRefusal(409, "CONFLICT", `${pointLabel(point)} already has a reading today.`);
       }
     }
+    if (outcome === "DRY_STOPPED") await assertPointIsDry(tx, inspectionId, pointId, pointLabel(point));
     await tx.siteVisitPointOutcome.upsert({
       where: { siteVisitId_pointId: { siteVisitId: visit.id, pointId } },
       create: { siteVisitId: visit.id, pointId, outcome, recordedById: userId },
@@ -251,6 +253,49 @@ export function setPointOutcome(
     });
     return { pointId, outcome, status };
   });
+}
+
+/**
+ * "Dry, monitoring stopped" needs the point's newest valid reading to be at or
+ * below its drying goal, judged exactly as certification judges it (the job's
+ * reference readings, the stored targets, the point's own stricter target).
+ * A stopped point is not read again, so stopping it while wet would leave a
+ * wet last reading that blocks the drying goal with no way to replace it.
+ */
+async function assertPointIsDry(
+  tx: Prisma.TransactionClient,
+  inspectionId: string,
+  pointId: string,
+  label: string,
+): Promise<void> {
+  const last = await tx.moistureReading.findFirst({
+    where: { inspectionId, pointId, invalidatedAt: null },
+    orderBy: [{ recordedAt: "desc" }, { id: "desc" }],
+    select: { location: true, surfaceType: true, moistureLevel: true, unit: true },
+  });
+  if (!last) {
+    throw new VisitRefusal(409, "CONFLICT", `${label} has no reading yet. Take a reading before marking it dry.`);
+  }
+  const [baselines, record, point] = await Promise.all([
+    tx.moistureReading.findMany({
+      where: { inspectionId, isBaseline: true, invalidatedAt: null },
+      select: { surfaceType: true, moistureLevel: true, isBaseline: true, unit: true, invalidatedAt: true },
+    }),
+    tx.dryingGoalRecord.findUnique({ where: { inspectionId }, select: { materialTargets: true } }),
+    tx.moisturePoint.findFirst({ where: { id: pointId, inspectionId }, select: { dryTarget: true } }),
+  ]);
+  const { failing } = evaluateDryingGoal(
+    [{ ...last, pointTarget: point?.dryTarget ?? null }],
+    (record?.materialTargets as Record<string, number> | null) ?? {},
+    pickReferenceReadings(baselines),
+  );
+  if (failing.length > 0) {
+    throw new VisitRefusal(
+      409,
+      "CONFLICT",
+      `${label} is still above its drying goal (last reading ${last.moistureLevel}, goal ≤${failing[0].target}). Take a dry reading before marking it dry.`,
+    );
+  }
 }
 
 /** Undo a reason recorded on this visit ("Undo removed"). */
