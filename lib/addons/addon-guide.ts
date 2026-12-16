@@ -157,12 +157,14 @@ export const ADDON_GUIDE: Readonly<Record<string, AddonGuideEntry>> = {
     comingSoon: null,
   },
   VOICE: {
-    purpose: "Generate voiceovers and sound effects.",
-    example: "Add a spoken walk-through to a client update video.",
-    doesNotDo: "It does not answer phone calls or transcribe them, and it does not send text messages yet.",
+    purpose: "Generate voiceovers and sound effects, and text clients from your own number.",
+    example:
+      "Tap \"Text client: on my way\" as you leave, and the homeowner gets a text when their next visit is booked.",
+    doesNotDo:
+      "It does not make or answer phone calls yet, and it only texts clients whose job has client updates turned on.",
     needs:
-      "Your own ElevenLabs key, which your business pays ElevenLabs for. It will not run without one. For text messages later, your own Twilio account and number.",
-    comingSoon: "Text messages to clients from your own Twilio number.",
+      "Your own ElevenLabs key and your own Twilio account and number, which your business pays them for. Nothing runs on RestoreAssist's accounts.",
+    comingSoon: "Phone calls from your own Twilio number.",
   },
   TECHNICIAN_SEATS: {
     purpose: "Add a field technician to your team so they can sign in and work on jobs.",
