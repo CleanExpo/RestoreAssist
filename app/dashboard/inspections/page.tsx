@@ -557,17 +557,17 @@ export default function InspectionsPage() {
         <EmptyState
           icon={<ClipboardCheck size={40} aria-hidden />}
           title={
-            inspections.length === 0
+            (inspections.length === 0 && !searchTerm.trim())
               ? "No inspections yet"
               : "No matching inspections"
           }
           description={
-            inspections.length === 0
+            (inspections.length === 0 && !searchTerm.trim())
               ? "Create your first National Inspection Report"
               : "Try adjusting your search or filters"
           }
           primaryAction={
-            inspections.length === 0
+            (inspections.length === 0 && !searchTerm.trim())
               ? {
                   label: "New Inspection",
                   onClick: () => router.push("/dashboard/inspections/new"),

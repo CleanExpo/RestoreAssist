@@ -96,7 +96,7 @@ export async function GET(request: NextRequest) {
     // finds a job by street plus technician. The raw text is kept for the exact
     // lookup because claim numbers such as CLM/123 carry punctuation.
     const rawQuery = (q || "").trim();
-    const words = query.split(/\s+/).filter(Boolean);
+    const words = query.split(/\s+/).filter(Boolean).slice(0, 5);
     const fieldsMatching = (text: string) => {
       const match = { contains: text, mode: "insensitive" } as const;
       return {
