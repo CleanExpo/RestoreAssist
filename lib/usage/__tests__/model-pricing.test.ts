@@ -54,7 +54,7 @@ it("prices 20 high-resolution manifest photos with the generation output cap", (
 describe("Gemini usage", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("counts thinking tokens as output, since Google bills them", async () => {
+  async function dispatchWithUsage(usageMetadata: Record<string, number>) {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -62,15 +62,28 @@ describe("Gemini usage", () => {
         status: 200,
         json: async () => ({
           candidates: [{ content: { parts: [{ text: "ok" }] } }],
-          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, thoughtsTokenCount: 300 },
+          usageMetadata,
         }),
       }),
     );
-    const res = await byokDispatch({
+    return byokDispatch({
       model: "gemini-3.1-pro",
       apiKey: "test-key",
       systemPrompt: "s",
       userPrompt: "u",
+    });
+  }
+
+  it("leaves usage undefined for empty metadata so the estimate applies", async () => {
+    const res = await dispatchWithUsage({});
+    expect(res.usage).toBeUndefined();
+  });
+
+  it("counts thinking tokens as output, since Google bills them", async () => {
+    const res = await dispatchWithUsage({
+      promptTokenCount: 100,
+      candidatesTokenCount: 20,
+      thoughtsTokenCount: 300,
     });
     expect(res.usage).toEqual({ inputTokens: 100, outputTokens: 320 });
   });

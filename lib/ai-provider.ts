@@ -354,7 +354,7 @@ export async function callAIProvider(
       if (
         response.content &&
         response.content.length > 0 &&
-        firstTextBlock(response).type === "text"
+        firstTextBlock(response)?.type === "text"
       ) {
         return firstText(response);
       }

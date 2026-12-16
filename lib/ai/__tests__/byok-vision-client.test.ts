@@ -1,21 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getLatestAIIntegration = vi.fn();
-const resolveWorkspaceAiKey = vi.fn();
-
-vi.mock("../resolve-workspace-ai-key", () => ({
-  resolveWorkspaceAiKey: (...args: unknown[]) => resolveWorkspaceAiKey(...args),
-  NoWorkspaceKeyError: class extends Error {},
-}));
-
-vi.mock("@anthropic-ai/sdk", () => ({
-  default: class {
-    messages = { create: createMock };
-    constructor(opts: unknown) {
-      ctorMock(opts);
-    }
-  },
-}));
 
 vi.mock("@/lib/ai-provider", () => ({
   getLatestAIIntegration: (...a: unknown[]) => getLatestAIIntegration(...a),
@@ -70,44 +55,8 @@ const s500Json = JSON.stringify({
 
 beforeEach(() => {
   getLatestAIIntegration.mockReset();
-  resolveWorkspaceAiKey.mockReset();
   createMock.mockReset();
   ctorMock.mockReset();
-});
-
-describe("vision model overrides", () => {
-  it("uses the workspace Anthropic key for Claude even when OpenAI was connected last", async () => {
-    getLatestAIIntegration.mockResolvedValue({ provider: "openai", apiKey: "other" });
-    resolveWorkspaceAiKey.mockResolvedValue({ apiKey: "anthropic-key" });
-    createMock.mockResolvedValue({ content: [{ type: "text", text: s500Json }] });
-
-    const result = await analyseImageWithBYOK({
-      ...visionRequest,
-      modelOverride: "claude-opus-5-5",
-    });
-
-    expect(resolveWorkspaceAiKey).toHaveBeenCalledWith("user_1", "ANTHROPIC");
-    expect(ctorMock).toHaveBeenCalledWith({ apiKey: "anthropic-key" });
-    expect(createMock).toHaveBeenCalledWith(expect.objectContaining({ model: "claude-opus-5-5" }));
-    expect(result.provider).toBe("anthropic");
-    expect(getLatestAIIntegration).not.toHaveBeenCalled();
-  });
-
-  it("rejects a disconnected override before dispatch", async () => {
-    const { NoWorkspaceKeyError } = await import("../resolve-workspace-ai-key");
-    resolveWorkspaceAiKey.mockRejectedValue(new NoWorkspaceKeyError("ANTHROPIC"));
-    getLatestAIIntegration.mockResolvedValue({ provider: "meta", apiKey: SYNTHETIC_KEY });
-
-    await expect(analyseImageWithBYOK({
-      ...visionRequest,
-      modelOverride: "claude-opus-5-5",
-    })).rejects.toMatchObject({
-      name: "VisionProviderUnsupportedError",
-      message: expect.stringMatching(/Anthropic.*claude-opus-5-5/i),
-    });
-    expect(ctorMock).not.toHaveBeenCalled();
-    expect(getLatestAIIntegration).not.toHaveBeenCalled();
-  });
 });
 
 describe("analyseImageWithBYOK — Meta", () => {

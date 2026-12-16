@@ -62,10 +62,10 @@ export async function generateDetailedReport(
       },
     );
 
-    if (firstTextBlock(response).type === "text") {
+    if (firstTextBlock(response)?.type === "text") {
       return firstText(response);
     } else {
-      console.error("Unexpected response type:", firstTextBlock(response).type);
+      console.error("Unexpected response type:", firstTextBlock(response)?.type);
       throw new Error("Unexpected response format from AI");
     }
   } catch (error) {
