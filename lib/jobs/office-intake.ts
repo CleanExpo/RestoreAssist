@@ -74,8 +74,10 @@ export function parseOfficeIntake(body: unknown): ParseResult {
     }
   }
 
-  const insuredEmail = text(b.insuredEmail, 254);
-  if (insuredEmail && !EMAIL.test(insuredEmail)) {
+  // Truncating an email could match a different client.
+  const insuredEmail =
+    typeof b.insuredEmail === "string" ? sanitizeForPostgresText(b.insuredEmail).trim() : null;
+  if (insuredEmail && (insuredEmail.length > 254 || !EMAIL.test(insuredEmail))) {
     fields.insuredEmail = "Enter a valid email address";
   }
 

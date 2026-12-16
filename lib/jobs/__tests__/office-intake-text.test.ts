@@ -42,6 +42,21 @@ describe("parseOfficeIntake keeps text as typed (RA-8515)", () => {
   });
 });
 
+describe("parseOfficeIntake email length", () => {
+  const email = `${"A".repeat(63)}@${("b".repeat(59) + ".").repeat(3)}example.co`;
+
+  it("rejects a 255-character email even when its first 254 characters are valid", () => {
+    const parsed = parseOfficeIntake({ ...base, insuredEmail: email + "m" });
+    expect(parsed).toEqual({ ok: false, fields: { insuredEmail: "Enter a valid email address" } });
+  });
+
+  it("keeps all 254 characters after trimming and lowercasing", () => {
+    expect(email).toHaveLength(254);
+    const parsed = parseOfficeIntake({ ...base, insuredEmail: `  ${email}  ` });
+    expect(parsed.ok && parsed.data.insuredEmail).toBe(email.toLowerCase());
+  });
+});
+
 describe("makeSafeStateFromResponse (RA-8515)", () => {
   it("reads true and false as they are", () => {
     expect(makeSafeStateFromResponse(true)).toBe("seeded");

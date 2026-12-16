@@ -64,13 +64,12 @@ describe("office intake make-safe notice (RA-8515)", () => {
 
 describe("office intake client link notice", () => {
   it("tells the office when the job was saved without a client", async () => {
-    stubFetch(true, {
-      status: "none",
-      clientId: null,
-      warning: "More than one client has this phone number. Job saved without a client; link the right one from the job.",
-    });
+    const warning =
+      "More than one client has this email. Job saved without a client. " +
+      "Check the customer's record in Clients; RestoreAssist support can link this job to the right client.";
+    stubFetch(true, { status: "none", clientId: null, warning });
     await saveJob();
-    expect(screen.getByText(/More than one client has this phone number/)).toBeInTheDocument();
+    expect(screen.getByText(warning)).toBeInTheDocument();
   });
 
   it("says nothing extra when the client was linked", async () => {
