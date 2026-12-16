@@ -76,7 +76,7 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
     enterWalkthroughReading();
 
     await waitFor(() =>
-      expect(screen.getByText(/Save failed — tap to retry/i)).toBeInTheDocument(),
+      expect(screen.getByText(/Save failed\. Check the value/i)).toBeInTheDocument(),
     );
     expect(screen.queryByText(/Saved on this device — will sync/i)).not.toBeInTheDocument();
     expect(onSaved).not.toHaveBeenCalled();
@@ -104,7 +104,7 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
         screen.getByText(/Saved on this device — will sync/i),
       ).toBeInTheDocument(),
     );
-    expect(screen.queryByText(/Save failed — tap to retry/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Save failed\. Check the value/i)).not.toBeInTheDocument();
     expect(operationFetch).not.toHaveBeenCalled();
     expect(onSaved).toHaveBeenCalledWith({
       location: "Floor - lounge",
@@ -215,7 +215,7 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
         screen.getByText(/Saved on this device — will sync/i),
       ).toBeInTheDocument(),
     );
-    expect(screen.queryByText(/Save failed — tap to retry/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Save failed\. Check the value/i)).not.toBeInTheDocument();
 
     const pending = await getPendingEntries(INSPECTION_ID);
     expect(pending).toHaveLength(1);
@@ -236,7 +236,7 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Saved" })).toBeInTheDocument(),
     );
-    expect(screen.queryByText(/Save failed — tap to retry/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Save failed\. Check the value/i)).not.toBeInTheDocument();
     await expect(getPendingEntries(INSPECTION_ID)).resolves.toHaveLength(0);
   });
 
@@ -255,7 +255,7 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
         screen.getByText(/Saved on this device — will sync/i),
       ).toBeInTheDocument(),
     );
-    expect(screen.queryByText(/Save failed — tap to retry/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Save failed\. Check the value/i)).not.toBeInTheDocument();
     await expect(getPendingEntries(INSPECTION_ID)).resolves.toHaveLength(1);
   });
 
@@ -270,11 +270,28 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
     enterWalkthroughReading();
 
     await waitFor(() =>
-      expect(screen.getByText(/Save failed — tap to retry/i)).toBeInTheDocument(),
+      expect(screen.getByText(/Save failed\. Check the value/i)).toBeInTheDocument(),
     );
     expect(
       screen.queryByText(/Saved on this device — will sync/i),
     ).not.toBeInTheDocument();
+    await expect(getPendingEntries(INSPECTION_ID)).resolves.toHaveLength(0);
+  });
+
+  it("says the session expired on a 401 and leaves the reading on screen", async () => {
+    operationFetch.mockResolvedValue({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: "Unauthorised" }),
+    });
+
+    render(<QuickMoistureEntry inspectionId={INSPECTION_ID} />);
+    enterWalkthroughReading();
+
+    await waitFor(() =>
+      expect(screen.getByText(/Your session has expired/i)).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("button", { name: /Save Reading/i })).toBeEnabled();
     await expect(getPendingEntries(INSPECTION_ID)).resolves.toHaveLength(0);
   });
 });

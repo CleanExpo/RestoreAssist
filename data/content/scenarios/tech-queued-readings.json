@@ -1,0 +1,31 @@
+{
+  "id": "tech-queued-readings",
+  "title": "Track moisture readings until they reach the server",
+  "persona": "technician",
+  "claimType": "water",
+  "country": "AU",
+  "region": "QLD",
+  "steps": [
+    {
+      "action": "Open Readings on a water job with one synced reading and disconnect the device.",
+      "expected": "The existing reading remains visible and the screen shows the device is offline."
+    },
+    {
+      "action": "Save two new readings at different locations and wait for the save message to clear.",
+      "expected": "All three readings remain visible. Only the two new entries show Waiting to send."
+    },
+    {
+      "action": "Open the pending items list.",
+      "expected": "The list identifies both unsent readings for this job."
+    },
+    {
+      "action": "Reconnect, allow synchronisation to finish and reload the job.",
+      "expected": "All three readings appear once each and none is marked Waiting to send."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-tech.md",
+    "finding": 9
+  },
+  "status": "capability"
+}

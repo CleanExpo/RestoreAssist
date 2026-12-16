@@ -16,7 +16,7 @@
  *
  * Output sections cover (where applicable):
  *   - WHS Act 2011 §19 — primary duty of care (officers' due diligence)
- *   - General Insurance Code of Practice 2020 §4.2 — claim notification SLAs
+ *   - General Insurance Code of Practice 2020 — claim notification SLAs
  *   - Fair Work + Super Guarantee 12% from 1 Jul 2025 (only when hasLabourHire)
  *   - Privacy Act 1988 (Cth) + Notifiable Data Breaches scheme
  *   - State EPA controlled-waste / clinical waste (only when hasBiohazard)
@@ -157,8 +157,8 @@ function buildScope(
   );
 
   add(
-    "GICOP §4.2 claim-status notification log",
-    "General Insurance Code of Practice 2020 §4.2",
+    "GICOP claim-status notification log",
+    "General Insurance Code of Practice 2020",
     1,
     "Claim acknowledgement within 1 day; first assessment update within 10 days; retention 7 years.",
   );
@@ -253,14 +253,16 @@ function buildReport(args: {
   });
 
   sections.push({
-    heading: "General Insurance Code of Practice 2020 §4.2 — claim SLAs",
+    heading: "General Insurance Code of Practice 2020 — claim SLAs",
     body:
       `Claim acknowledgement: within 1 business day of receipt. ` +
       `Initial assessment update: within 10 business days. ` +
       `Subsequent status updates at agreed intervals. Notification log ` +
       `is retained 7 years (matches NDB record-retention floor). ` +
       `Departures from the SLA must be recorded with rationale.`,
-    citations: [cite("General Insurance Code of Practice 2020", "§4.2")],
+    // No section number: the Code has no §4.2 on claim timeframes, and the
+    // PDF prints whatever section is given here.
+    citations: [cite("General Insurance Code of Practice 2020", "")],
   });
 
   if (args.hasLabourHire) {

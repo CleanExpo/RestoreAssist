@@ -1,0 +1,27 @@
+{
+  "id": "tech-offline-job",
+  "title": "Reopen a previously viewed storm job without signal",
+  "persona": "technician",
+  "claimType": "storm",
+  "country": "NZ",
+  "region": "Canterbury",
+  "steps": [
+    {
+      "action": "While online, open an assigned storm job in Field mode and note its number and address.",
+      "expected": "The job details match the assigned visit."
+    },
+    {
+      "action": "Return to the job list and disconnect the device.",
+      "expected": "The list identifies the saved snapshot and explains which jobs are available offline."
+    },
+    {
+      "action": "Open the same job and reload the page while offline.",
+      "expected": "The job still opens with the recorded number and address and an offline notice."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-tech.md",
+    "finding": 2
+  },
+  "status": "capability"
+}

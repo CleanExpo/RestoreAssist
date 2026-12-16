@@ -42,7 +42,7 @@ describe("sync-room-graph", () => {
     expect(nodes[0].captureAdapter).toBeNull();
   });
 
-  it("does not copy fabric ceiling height onto the room-graph node (billing)", () => {
+  it("copies a plausible fabric ceiling height onto the room-graph node", () => {
     const nodes = extractRoomGraphNodes({
       scaleConfig: { pxPerMetre: 100 },
       objects: [
@@ -68,7 +68,7 @@ describe("sync-room-graph", () => {
     });
 
     expect(nodes).toHaveLength(1);
-    expect("heightM" in nodes[0]).toBe(false);
+    expect(nodes[0].heightM).toBe(2.7);
   });
 
   it("extracts RoomPlan captureAdapter and stable roomplan fabric ids", () => {
@@ -260,5 +260,35 @@ describe("sync-room-graph", () => {
     expect(pins[0].roomName).toBe("Kitchen");
     expect(pins[1].roomName).toBeNull();
     expect(pins[2].roomName).toBeNull();
+  });
+});
+
+describe("sync-room-graph ceiling height", () => {
+  const poly = (data: Record<string, unknown>) => ({
+    type: "polygon",
+    points: [
+      { x: 0, y: 0 },
+      { x: 400, y: 0 },
+      { x: 400, y: 300 },
+      { x: 0, y: 300 },
+    ],
+    data: { type: "room", id: "r1", ...data },
+  });
+  it.each([
+    [{ ceilingHeightM: 2.7 }, 2.7],
+    [{ heightM: 2.4 }, 2.4],
+    [{ ceilingHeightM: 1.8 }, 1.8],
+    [{ ceilingHeightM: 8 }, 8],
+    [{ ceilingHeightM: 1.79 }, null],
+    [{ ceilingHeightM: 8.01 }, null],
+    [{ ceilingHeightM: 0 }, null],
+    [{ ceilingHeightM: Number.POSITIVE_INFINITY }, null],
+    [{}, null],
+  ])("%j -> heightM %s", (data, expected) => {
+    const nodes = extractRoomGraphNodes({
+      scaleConfig: { pxPerMetre: 100 },
+      objects: [poly(data)],
+    });
+    expect(nodes[0].heightM).toBe(expected);
   });
 });

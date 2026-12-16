@@ -22,6 +22,12 @@ const TENANT_ADMIN = "tenant-admin-platform-gate";
 const getServerSession = vi.fn();
 const downstream: string[] = [];
 
+// What happens if a licensor ever permits it. The shipped setting is off:
+// lib/standards/__tests__/ai-use-policy.test.ts.
+vi.mock("@/lib/standards/ai-use-policy", () => ({
+  STANDARDS_TEXT_TO_AI_PERMITTED: true,
+  STANDARDS_TEXT_BLOCKED_MESSAGE: "blocked",
+}));
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));

@@ -10,8 +10,10 @@
 import { createHash } from "node:crypto";
 import { SKETCH_ROOM_DEPENDENT_RELATIONS } from "./room-dependents";
 import { polygonAbsolutePoints } from "./fabric-absolute";
+import { isSaneCeilingHeightM } from "./ceiling-height";
 import {
   resolvePxPerMetre,
+  resolveCeilingHeightM,
   resolveRoomQuantities,
   type RoomGeometryObject,
 } from "./room-area-from-geometry";
@@ -52,6 +54,8 @@ export interface RoomGraphNodeInput {
   name: string;
   areaM2: number | null;
   perimeterM: number | null;
+  /** Ceiling height (m) from canvas data; null when absent or outside the sane range. */
+  heightM: number | null;
   materialSlug: string | null;
   waterCategory: string | null;
   provenance: string;
@@ -71,6 +75,14 @@ export interface EvidenceRoomLink {
   fabricObjectId: string | null;
   roomName: string;
   captureAdapter: string | null;
+}
+
+export { MIN_CEILING_HEIGHT_M, MAX_CEILING_HEIGHT_M } from "./ceiling-height";
+
+/** Ceiling height for the SketchRoom row: finite, within 1.8-8 m, else null. */
+export function resolveSaneCeilingHeightM(obj: RoomGeometryObject): number | null {
+  const h = resolveCeilingHeightM(obj);
+  return isSaneCeilingHeightM(h) ? h : null;
 }
 
 function xy(p: Point): { x: number; y: number } {
@@ -223,6 +235,7 @@ export function extractRoomGraphNodes(
       name,
       areaM2,
       perimeterM,
+      heightM: resolveSaneCeilingHeightM(obj as RoomGeometryObject),
       materialSlug,
       waterCategory:
         typeof obj.data.waterCategory === "string"

@@ -13,6 +13,10 @@ import {
   parseProvenance,
 } from "@/scripts/lib/ingest-iicrc";
 import type { RagIngestBody } from "@/lib/rag/ingest-body";
+import {
+  STANDARDS_TEXT_BLOCKED_MESSAGE,
+  STANDARDS_TEXT_TO_AI_PERMITTED,
+} from "@/lib/standards/ai-use-policy";
 
 export async function runStandardsIngest(body: RagIngestBody): Promise<{
   standard: string;
@@ -21,6 +25,9 @@ export async function runStandardsIngest(body: RagIngestBody): Promise<{
   chunksUpserted: number;
   chunksSkipped: number;
 }> {
+  if (!STANDARDS_TEXT_TO_AI_PERMITTED) {
+    throw new Error(STANDARDS_TEXT_BLOCKED_MESSAGE);
+  }
   const { standard, edition, jurisdiction, files } = body;
   const provenance = parseProvenance(body.provenance);
   const { embedBatch } = await import("@/lib/rag/embed");
