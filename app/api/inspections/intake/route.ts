@@ -30,6 +30,7 @@ import { allocateJobNumber } from "@/lib/jobs/job-number";
 import { filledFieldNames, parseOfficeIntake } from "@/lib/jobs/office-intake";
 import { reportError } from "@/lib/observability";
 import { scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
+import { matchClientForIntake } from "@/lib/clients/match-client-for-intake";
 
 class IdempotencyReservationLostError extends Error {}
 class JobNumberCollisionError extends Error {
@@ -114,6 +115,14 @@ export async function POST(request: NextRequest) {
 
         const created = await prisma.$transaction(async (tx) => {
           const allocated = await allocateJobNumber(tx, orgId);
+          // Link the customer's client record, matched on email and phone,
+          // in the same commit as the job (no duplicate clients).
+          const clientLink = await matchClientForIntake(tx, userId, {
+            name: input.insuredName,
+            email: input.insuredEmail,
+            phone: input.insuredPhone,
+            address: input.propertyAddress,
+          });
           let inspection;
           try {
             inspection = await tx.inspection.create({
@@ -131,6 +140,7 @@ export async function POST(request: NextRequest) {
                 officeNotes: input.officeNotes,
                 jobNumber: allocated.jobNumber,
                 jobNumberOrganizationId: orgId,
+                clientId: clientLink.clientId,
                 userId,
                 status: "DRAFT",
                 source: "OFFICE_INTAKE",
@@ -174,12 +184,16 @@ export async function POST(request: NextRequest) {
               // null = not known yet. Seeding runs after commit; the cached
               // body is replaced with the real outcome below (RA-8515), so a
               // retry that missed this answer still sees the warning.
-              responseBody: JSON.stringify({ inspection: responseInspection, makeSafeSeeded: null }),
+              responseBody: JSON.stringify({
+                inspection: responseInspection,
+                makeSafeSeeded: null,
+                clientLink,
+              }),
               responseStatus: 201,
             });
             if (!completed) throw new IdempotencyReservationLostError();
           }
-          return { responseInspection, claimType: inspection.claimType };
+          return { responseInspection, claimType: inspection.claimType, clientLink };
         }, TX_OPTIONS);
 
         // After commit: nothing here may turn a saved job into an error.
@@ -204,7 +218,11 @@ export async function POST(request: NextRequest) {
               method: "POST",
               path: request.nextUrl.pathname,
               rawBody,
-              responseBody: JSON.stringify({ inspection: created.responseInspection, makeSafeSeeded }),
+              responseBody: JSON.stringify({
+                inspection: created.responseInspection,
+                makeSafeSeeded,
+                clientLink: created.clientLink,
+              }),
             });
           } catch (cacheErr) {
             // The replay keeps makeSafeSeeded: null, which the page shows as
@@ -219,7 +237,7 @@ export async function POST(request: NextRequest) {
         scheduleZohoInspectionPush(created.responseInspection.id);
 
         return NextResponse.json(
-          { inspection: created.responseInspection, makeSafeSeeded },
+          { inspection: created.responseInspection, makeSafeSeeded, clientLink: created.clientLink },
           {
             status: 201,
             headers: { "X-RestoreAssist-Idempotency-Completed-In-Transaction": "true" },

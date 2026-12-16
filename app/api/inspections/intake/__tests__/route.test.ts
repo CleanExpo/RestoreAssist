@@ -35,6 +35,10 @@ vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => m.getServerSession(...a),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+// Client matching has its own tests (lib/clients/__tests__); here it links.
+vi.mock("@/lib/clients/match-client-for-intake", () => ({
+  matchClientForIntake: vi.fn(async () => ({ status: "linked", clientId: "client-1", matchedBy: "email" })),
+}));
 vi.mock("@/lib/prisma", () => ({ prisma: m.prismaMock }));
 vi.mock("@/lib/idempotency", async () => {
   const real = await vi.importActual<typeof import("@/lib/idempotency")>("@/lib/idempotency");
@@ -182,7 +186,11 @@ describe("POST /api/inspections/intake", () => {
     expect(json).toEqual({
       inspection: { id: "insp-1", jobNumber: "DRC-0007", inspectionNumber: expect.stringMatching(/^NIR-/) },
       makeSafeSeeded: true,
+      clientLink: { status: "linked", clientId: "client-1", matchedBy: "email" },
     });
+    expect(tx.inspection.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ clientId: "client-1" }) }),
+    );
     expect(completeInTx).toHaveBeenCalledWith(expect.objectContaining({ tx, scope: "user-1", responseStatus: 201 }));
     const cached = (completeInTx.mock.calls[0] as unknown as [{ responseBody: string }])[0].responseBody;
     const audit = JSON.stringify(tx.auditLog.create.mock.calls[0][0]);
