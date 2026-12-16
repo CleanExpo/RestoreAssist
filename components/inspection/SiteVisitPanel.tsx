@@ -335,6 +335,7 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
                   onClick={() =>
                     void save(open, { arrivedAt: new Date().toISOString() })
                   }
+                  aria-label="Set arrival time to now"
                 >
                   Now
                 </button>
@@ -362,6 +363,7 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
                   onClick={() =>
                     void save(open, { departedAt: new Date().toISOString() })
                   }
+                  aria-label="Set departure time to now"
                 >
                   Now
                 </button>

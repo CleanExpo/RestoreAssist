@@ -138,6 +138,12 @@ export default function PublicSigningPage() {
       }
       if (res.status === 400) {
         const data = await res.json().catch(() => ({}));
+        // A lost reply to an earlier attempt that did go through: the API
+        // answers 400 CONFLICT. The signature is recorded, so stop retrying.
+        if ((data as { error?: { code?: string } })?.error?.code === "CONFLICT") {
+          setPageState("already_signed");
+          return;
+        }
         setSubmitError(
           apiErrorMessage(data) ??
             "Please check your details and tap Try again.",
