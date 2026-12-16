@@ -423,10 +423,12 @@ export default async function InsurerPortalPage({ params }: PageProps) {
       </div>
 
       <footer className="max-w-3xl mx-auto px-4 py-6 text-center mt-4">
-        <p className="text-xs text-slate-400">
-          Reference standard:{" "}
-          <span className="font-semibold">AS-IICRC S500:2025</span>
-        </p>
+        {alignedCite && (
+          <p className="text-xs text-slate-400">
+            Reference standard:{" "}
+            <span className="font-semibold">{alignedCite}</span>
+          </p>
+        )}
         <p className="text-xs text-slate-300 mt-1">
           Powered by{" "}
           <span className="font-semibold text-brand-harbour-600">RestoreAssist</span>

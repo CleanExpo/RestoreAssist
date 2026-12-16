@@ -19,6 +19,7 @@ import {
 import { PrismaClient } from "@prisma/client";
 import { resolveAreaSqm } from "@/lib/units";
 import { getGstTreatment, type GstTreatment } from "@/lib/gst-rules";
+import { currentS500Citations } from "@/lib/nir-standards-mapping";
 
 // ── Brand colours ──────────────────────────────────────────────────────────────
 const NAVY = rgb(0.11, 0.18, 0.28); // #1C2E47
@@ -118,20 +119,7 @@ interface DisputePackData {
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
 /** Sanitize text for WinAnsi encoding (matches existing pattern) */
-/**
- * Stored scope text can carry an S500 citation saved under an older edition
- * or designation. Print it under the current one, AS-IICRC S500:2025 (founder
- * ruling, AGENTS.md, 14/12/2026).
- */
-export function currentS500Citations(
-  text: string | null | undefined,
-): string | undefined {
-  if (!text) return undefined;
-  return text.replace(
-    /(?:(?:ANSI\/|AS-)?IICRC\s+)?\bS500[-:]\s?\d{4}\b/g,
-    "AS-IICRC S500:2025",
-  );
-}
+export { currentS500Citations };
 
 function sanitize(text: string | null | undefined): string {
   if (!text) return "";
@@ -863,7 +851,10 @@ function drawCoverPage(w: PDFWriter, data: DisputePackData): void {
   if (data.classifications.length > 0) {
     const primary = data.classifications[0];
     w.subHeading("Primary Classification");
-    w.kvPair("Category", `${primary.category} (${primary.standardReference})`);
+    w.kvPair(
+      "Category",
+      `${primary.category} (${currentS500Citations(primary.standardReference)})`,
+    );
     w.kvPair("Class", primary.class);
     if (primary.confidence != null) {
       w.kvPair("Confidence", `${primary.confidence.toFixed(0)}%`);
@@ -894,7 +885,7 @@ function drawExecutiveSummary(w: PDFWriter, data: DisputePackData): void {
   // Classification details
   if (data.classifications.length > 0) {
     const primary = data.classifications[0];
-    w.subHeading("Damage Classification (AS-IICRC S500:2025");
+    w.subHeading("Damage Classification (AS-IICRC S500:2025)");
 
     const catDesc: Record<string, string> = {
       "1": "Category 1 - Clean Water (AS-IICRC S500:2025 \u00A76.1.1)",

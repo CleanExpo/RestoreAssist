@@ -328,7 +328,7 @@ export function transformNirToGuidewireClaim(
     .reduce((sum, li) => sum + li.unitRate! * li.quantity, 0);
 
   const citationText = nir.standardsCitations
-    .map((c) => `${c.standard} ${c.clauseRef} (${c.complianceStatus})`)
+    .map((c) => `Reference: ${c.standard} ${c.clauseRef}`)
     .join("; ");
 
   const locationFlags = nir.property.locationFlags;

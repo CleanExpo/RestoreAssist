@@ -1029,6 +1029,21 @@ export function customerStandardDesignation(std: StandardKey): string {
 }
 
 /**
+ * Stored text (scope justifications, classification refs, drying-plan
+ * citations) can carry an S500 citation saved under an older edition or
+ * designation. Rewrite it to the customer designation before printing.
+ */
+export function currentS500Citations(
+  text: string | null | undefined,
+): string | undefined {
+  if (!text) return undefined;
+  return text.replace(
+    /(?:(?:ANSI\/|AS-)?IICRC\s+)?\bS500[-:]\s?\d{4}\b/g,
+    AS_IICRC_ADOPTIONS.S500.designation,
+  );
+}
+
+/**
  * Short customer-facing citation: "AS-IICRC S500:2025" for water damage,
  * "IICRC S520:2024" style for the others.
  */

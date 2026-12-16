@@ -10,7 +10,10 @@ import {
   type NirEvidenceClearance,
 } from "@/lib/nir-guidewire-integration";
 import { getPropertyLocationFlags } from "@/lib/nir-location-services";
-import { standardEdition } from "@/lib/nir-standards-mapping";
+import {
+  currentS500Citations,
+  standardEdition,
+} from "@/lib/nir-standards-mapping";
 import { getNccEdition } from "@/lib/anz/ncc-edition";
 import { stateFromPostcode } from "@/lib/anz/postcode-state";
 // ─── STATE DERIVATION ─────────────────────────────────────────────────────────
@@ -228,9 +231,11 @@ export function buildNirReportOutput(
   // ── Loss classification ────────────────────────────────────────────────────
 
   const primaryCls = inspection.classifications?.[0];
-  const clauseRefs: string[] =
+  // Stored refs can carry an older S500 edition; insurers see the current one.
+  const clauseRefs: string[] = (
     ((primaryCls as any)?.clauseRefs as string[]) ??
-    (primaryCls?.standardReference ? [primaryCls.standardReference] : []);
+    (primaryCls?.standardReference ? [primaryCls.standardReference] : [])
+  ).map((ref) => currentS500Citations(ref) ?? ref);
 
   const lossClassification: NirLossClassification = {
     lossType: deriveLossType(primaryCls?.category ?? "1"),

@@ -17,8 +17,10 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { customerStandardDesignation } from "@/lib/nir-standards-mapping";
-import { currentS500Citations } from "@/lib/dispute-pack";
+import {
+  currentS500Citations,
+  customerStandardDesignation,
+} from "@/lib/nir-standards-mapping";
 import {
   reportPdfFooterLine,
   reportPdfHeaderStrap,
@@ -41,6 +43,8 @@ const CUSTOMER_SURFACES = [
   "lib/export/scope-narrative.ts",
   "lib/export/guidewire-report-output.ts",
   "lib/email-templates.ts",
+  "lib/restoration-invoice-types.ts",
+  "lib/nir-guidewire-integration.ts",
 ];
 
 const STD = ["S", "500"].join("");

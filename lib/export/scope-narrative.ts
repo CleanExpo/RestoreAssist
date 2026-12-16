@@ -8,7 +8,10 @@
  * routes via NHCover (Natural Hazards Insurance Act 2023). It references no
  * US/foreign estimating format.
  */
-import { customerStandardDesignation } from "@/lib/nir-standards-mapping";
+import {
+  currentS500Citations,
+  customerStandardDesignation,
+} from "@/lib/nir-standards-mapping";
 import type { ScopeExport } from "./scope-contract";
 
 const area = (m2: number) => `${m2.toFixed(1)} m²`;
@@ -65,7 +68,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   lines.push("");
 
   // ── Water category ──
-  lines.push("## Water category (AS-IICRC S500:2025");
+  lines.push("## Water category (AS-IICRC S500:2025)");
   if (scope.compliance.waterCategories.length === 0) {
     lines.push("No water category assigned.");
   }
@@ -86,7 +89,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   lines.push("");
 
   // ── Drying scope ──
-  lines.push("## Drying scope (AS-IICRC S500:2025");
+  lines.push("## Drying scope (AS-IICRC S500:2025)");
   if (scope.compliance.dryingLog.length === 0) {
     lines.push("No moisture readings recorded.");
   }
@@ -106,7 +109,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   // count and lose the S520 gate that makes it safe.
   const plan = scope.dryingPlan;
   lines.push(
-    `## Drying equipment (${plan ? plan.citation : `${customerStandardDesignation("S500")} §6`})`,
+    `## Drying equipment (${plan ? currentS500Citations(plan.citation) : `${customerStandardDesignation("S500")} §6`})`,
   );
   if (!plan) {
     lines.push(
