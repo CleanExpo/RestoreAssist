@@ -126,11 +126,21 @@ export default function PublicSigningPage() {
         return;
       }
 
-      if ([400, 401, 403, 404, 409, 410].includes(res.status)) {
+      if ([401, 403, 404, 409, 410].includes(res.status)) {
+        // Terminal: retrying cannot succeed, so show the API reason.
+        const data = await res.json().catch(() => ({}));
+        setErrorMessage(
+          apiErrorMessage(data) ??
+            "This signing link is no longer valid, or has already been used.",
+        );
+        setPageState("error");
+        return;
+      }
+      if (res.status === 400) {
         const data = await res.json().catch(() => ({}));
         setSubmitError(
           apiErrorMessage(data) ??
-            "This signing link is no longer valid, or has already been used.",
+            "Please check your details and tap Try again.",
         );
       } else {
         setSubmitError(
@@ -140,7 +150,11 @@ export default function PublicSigningPage() {
         );
       }
     } catch {
-      setSubmitError(noSignal);
+      setSubmitError(
+        navigator.onLine
+          ? "We could not send your signature just now. Your signature is kept. Tap Try again."
+          : noSignal,
+      );
     }
     setPageState("ready");
   };
