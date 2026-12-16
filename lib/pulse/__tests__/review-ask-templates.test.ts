@@ -36,7 +36,7 @@ describe("renderReviewAskEmail", () => {
       expect(body).not.toMatch(/do not reply/i);
     }
     for (const body of [rendered.html, rendered.text]) {
-      expect(body).toContain("Questions? Contact Acme Restoration directly.");
+      expect(body).toContain("Questions about your job? Contact the business directly.");
       expect(body).not.toMatch(/do not reply/i);
     }
   });

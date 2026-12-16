@@ -292,7 +292,7 @@ export function renderReviewAskEmail(
   const phone = orgPhone?.trim();
   const contact = phone
     ? `Questions about your job? Call ${orgName} on ${phone}.`
-    : `Questions? Contact ${orgName} directly.`;
+    : "Questions about your job? Contact the business directly.";
 
   const html = `<!DOCTYPE html>
 <html>
