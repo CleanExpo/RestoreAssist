@@ -6,7 +6,7 @@
  * Uses a custom number pad — no tiny keyboard popups in the field.
  */
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { CheckCircle2, AlertTriangle, XCircle, Delete } from "lucide-react";
 import {
@@ -69,6 +69,12 @@ export function QuickMoistureEntry({
   const [material, setMaterial] = useState("plasterboard");
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [lastSaved, setLastSaved] = useState<{
+    location: string;
+    value: number;
+    queued: boolean;
+  } | null>(null);
   const [queuedLocally, setQueuedLocally] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isBaseline, setIsBaseline] = useState(false);
@@ -86,6 +92,12 @@ export function QuickMoistureEntry({
         setValue((v) => v.slice(0, -1));
         return;
       }
+      if (!value) {
+        clearTimeout(savedTimer.current);
+        setSaved(false);
+        setLastSaved(null);
+        setQueuedLocally(false);
+      }
       // Max 5 chars e.g. "100.0"
       if (value.length >= 5) return;
       // Only one decimal point
@@ -102,6 +114,9 @@ export function QuickMoistureEntry({
 
   const handleSave = async () => {
     if (!isValid) return;
+    clearTimeout(savedTimer.current);
+    setSaved(false);
+    setLastSaved(null);
     if (!location) {
       setError("Select a location");
       return;
@@ -124,14 +139,14 @@ export function QuickMoistureEntry({
       globalThis.crypto?.randomUUID?.() ??
       `nir-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
-    const flashSuccess = () => {
+    const flashSuccess = (queued = false) => {
       setSaved(true);
+      setValue("");
+      setLastSaved({ location, value: numericValue, queued });
       onSaved?.({ location, moistureLevel: numericValue, material });
-      setTimeout(() => {
-        setValue("");
+      savedTimer.current = setTimeout(() => {
         setSaved(false);
-        setLocation("");
-      }, 1200);
+      }, 4000);
     };
 
     // RA-7568 — same fallback as CapturePhotoFab / RA-6997: the RA-1124
@@ -148,7 +163,7 @@ export function QuickMoistureEntry({
         inspectionId,
       });
       setQueuedLocally(true);
-      flashSuccess();
+      flashSuccess(true);
     };
 
     try {
@@ -181,11 +196,15 @@ export function QuickMoistureEntry({
         return;
       }
 
+      if (!res.ok && (res.status === 401 || res.status === 403)) {
+        setError("Your session has expired. Sign in again. Your reading is kept.");
+        return;
+      }
       if (!res.ok) throw new Error("Failed to save");
       await res.json().catch(() => ({}));
       flashSuccess();
     } catch {
-      setError("Save failed — tap to retry");
+      setError("Save failed. Check the value and tap Save Reading to try again.");
     } finally {
       setSaving(false);
     }
@@ -310,7 +329,7 @@ export function QuickMoistureEntry({
       </div>
 
       {queuedLocally && (
-        <p className="text-green-700 dark:text-green-400 text-sm text-center">
+        <p className="text-green-700 dark:text-green-400 text-sm font-medium text-center">
           Saved on this device — will sync
         </p>
       )}
@@ -331,6 +350,13 @@ export function QuickMoistureEntry({
       >
         {saved ? "Saved" : saving ? "Saving…" : "Save Reading"}
       </button>
+
+      {lastSaved && (
+        <p className="text-sm text-center text-green-700 dark:text-green-400">
+          Saved: {lastSaved.location} {lastSaved.value}%
+          {lastSaved.queued && " (on this device, will send when you have signal)"}
+        </p>
+      )}
 
       {/* Target range hint */}
       {std && (

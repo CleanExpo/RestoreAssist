@@ -317,15 +317,28 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
               <label htmlFor="visit-arrived" className={fieldLabel}>
                 Arrival time
               </label>
-              <input
-                id="visit-arrived"
-                type="datetime-local"
-                className={box}
-                value={toLocalInput(open.arrivedAt)}
-                onChange={(e) =>
-                  void save(open, { arrivedAt: fromLocalInput(e.target.value) })
-                }
-              />
+              <div className="flex gap-2">
+                <input
+                  id="visit-arrived"
+                  type="datetime-local"
+                  className={box}
+                  value={toLocalInput(open.arrivedAt)}
+                  onChange={(e) =>
+                    void save(open, {
+                      arrivedAt: fromLocalInput(e.target.value),
+                    })
+                  }
+                />
+                <button
+                  type="button"
+                  className="min-h-[44px] shrink-0 rounded-xl bg-brand-navy/5 dark:bg-white/10 px-3 text-sm font-medium"
+                  onClick={() =>
+                    void save(open, { arrivedAt: new Date().toISOString() })
+                  }
+                >
+                  Now
+                </button>
+              </div>
             </div>
             <div>
               <label htmlFor="visit-departed" className={fieldLabel}>
