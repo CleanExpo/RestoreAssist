@@ -16,7 +16,7 @@ vi.mock("@/lib/hooks/useFetch", () => ({
   useFetch: (url: string | null) => {
     h.urls.push(url);
     return {
-      data: { inspections: h.rows },
+      data: { inspections: h.rows, nextCursor: "JOB-1" },
       loading: false,
       error: null,
       refetch: () => {},
@@ -83,6 +83,36 @@ beforeEach(() => {
   h.replace.mockReset();
 });
 afterEach(cleanup);
+
+it("loads unique search matches for the selected status until the last page", async () => {
+  h.query = "status=DRAFT";
+  h.rows = [row("JOB-1", "DRAFT")];
+  const fetchMore = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      inspections: [...h.rows, row("JOB-2", "DRAFT")],
+      nextCursor: null,
+    }),
+  });
+  vi.stubGlobal("fetch", fetchMore);
+  try {
+    render(<InspectionsPage />);
+    expect(screen.queryByText("Load more")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Search inspections"), {
+      target: { value: "JOB" },
+    });
+    await screen.findByText("Showing 1 matching job");
+    fireEvent.click(screen.getByText("Load more"));
+    await screen.findByText("Showing 2 matching jobs");
+    const params = new URL(fetchMore.mock.calls[0][0], "http://localhost").searchParams;
+    expect(params.get("status")).toBe("DRAFT");
+    expect(params.get("search")).toBe("JOB");
+    expect(params.get("cursor")).toBe("JOB-1");
+    expect(screen.queryByText("Load more")).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("job status badges (RA-8146)", () => {
   it("reads the real enum, as a positive control", () => {

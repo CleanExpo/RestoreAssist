@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useFetch } from "@/lib/hooks/useFetch";
 import { useMobilePullRefreshHandler } from "@/components/mobile/MobilePullToRefresh";
@@ -166,7 +166,7 @@ export default function InspectionsPage() {
   // (assigned to them, plus unassigned). Wait for the session: fetching the
   // unscoped list first would flash every job in the workspace.
   const [searchTerm, setSearchTerm] = useState("");
-  // The list only holds one page, so a typed search also goes to the server;
+  // The initial list only holds one page, so a typed search also goes to the server;
   // otherwise an older job is never found. Debounced to spare the API.
   const [serverSearch, setServerSearch] = useState("");
   useEffect(() => {
@@ -178,6 +178,7 @@ export default function InspectionsPage() {
   if (serverSearch) {
     listParams.set("search", serverSearch);
     listParams.set("limit", "100");
+    if (statusFilter && !activeOnly) listParams.set("status", statusFilter);
   }
   const inspectionsUrl =
     sessionStatus === "loading"
@@ -185,13 +186,14 @@ export default function InspectionsPage() {
       : session?.user?.role === "USER"
         ? `/api/inspections?assignee=me${listParams.size ? `&${listParams}` : ""}`
         : `/api/inspections${listParams.size ? `?${listParams}` : ""}`;
+  type JobsPage = { inspections: Inspection[]; nextCursor?: string | null };
   const {
     data: inspectionsData,
     loading: fetchLoading,
     error: fetchError,
     refetch: refetchInspections,
     refresh: refreshInspections,
-  } = useFetch<{ inspections: Inspection[] }>(inspectionsUrl);
+  } = useFetch<JobsPage>(inspectionsUrl);
   const loading = fetchLoading || sessionStatus === "loading";
   useMobilePullRefreshHandler(async () =>
     (await refreshInspections())
@@ -201,10 +203,53 @@ export default function InspectionsPage() {
   const listError: ParsedApiError | null = fetchError
     ? { code: "UNKNOWN", message: fetchError, status: 0 }
     : null;
-  const inspections = useMemo(
-    () => inspectionsData?.inspections ?? [],
-    [inspectionsData],
-  );
+  const [extraInspections, setExtraInspections] = useState<Inspection[]>([]);
+  const [moreCursor, setMoreCursor] = useState<string | null | undefined>();
+  const [loadingMore, setLoadingMore] = useState(false);
+  const moreRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setExtraInspections([]);
+    setMoreCursor(undefined);
+    setLoadingMore(false);
+    return () => moreRequest.current?.abort();
+  }, [inspectionsUrl]);
+
+  const cursor =
+    moreCursor !== undefined ? moreCursor : inspectionsData?.nextCursor ?? null;
+  const inspections = useMemo(() => {
+    const seen = new Set<string>();
+    return [...(inspectionsData?.inspections ?? []), ...extraInspections].filter(
+      ({ id }) => {
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      },
+    );
+  }, [inspectionsData, extraInspections]);
+
+  const loadMore = async () => {
+    if (!inspectionsUrl || !cursor || loadingMore) return;
+    const controller = new AbortController();
+    moreRequest.current = controller;
+    setLoadingMore(true);
+    try {
+      const response = await fetch(
+        `${inspectionsUrl}${inspectionsUrl.includes("?") ? "&" : "?"}cursor=${encodeURIComponent(cursor)}`,
+        { credentials: "include", signal: controller.signal },
+      );
+      if (!response.ok) throw new Error("Failed to load jobs");
+      const page: JobsPage = await response.json();
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(page.inspections)) throw new Error("Invalid jobs page");
+      setExtraInspections((previous) => [...previous, ...page.inspections]);
+      setMoreCursor(page.nextCursor ?? null);
+    } catch {
+      if (!controller.signal.aborted)
+        toast.error("Could not load more jobs. Try again.");
+    } finally {
+      if (!controller.signal.aborted) setLoadingMore(false);
+    }
+  };
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -309,6 +354,7 @@ export default function InspectionsPage() {
             next.delete(deleteTarget.id!);
             return next;
           });
+          setExtraInspections((rows) => rows.filter((i) => i.id !== deleteTarget.id));
           toast.success("Inspection deleted");
           refetchInspections();
         } else {
@@ -323,6 +369,9 @@ export default function InspectionsPage() {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
+          setExtraInspections((rows) =>
+            rows.filter((i) => !visibleSelectedIds.includes(i.id)),
+          );
           setSelectedIds(new Set());
           toast.success(
             `${data.deletedCount ?? visibleSelectedIds.length} inspection(s) deleted`,
@@ -445,7 +494,7 @@ export default function InspectionsPage() {
           <input
             type="text"
             aria-label="Search inspections"
-            placeholder="Search by job number, claim number, client, inspection number, address or technician..."
+            placeholder="Search by inspection number, job number, claim number, client, address or technician..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-neutral-900 dark:text-white placeholder:text-neutral-600 dark:placeholder:text-neutral-400 focus:ring-2 focus:ring-brand-harbour-500/50 focus:border-brand-harbour-500 outline-none transition-all"
@@ -731,6 +780,24 @@ export default function InspectionsPage() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {serverSearch && !loading && !listError && (
+        <div className="flex items-center justify-center gap-4">
+          <span role="status" className="text-sm text-neutral-600 dark:text-neutral-400">
+            Showing {filtered.length} matching {filtered.length === 1 ? "job" : "jobs"}
+          </span>
+          {cursor && (
+            <button
+              type="button"
+              onClick={loadMore}
+              disabled={loadingMore}
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium bg-neutral-100 dark:bg-slate-800 text-neutral-700 dark:text-slate-300 hover:bg-neutral-200 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+            >
+              {loadingMore ? "Loading..." : "Load more"}
+            </button>
+          )}
         </div>
       )}
 
