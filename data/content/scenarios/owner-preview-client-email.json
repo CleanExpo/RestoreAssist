@@ -1,0 +1,31 @@
+{
+  "id": "owner-preview-client-email",
+  "title": "Review client updates without sending an invitation",
+  "persona": "owner",
+  "claimType": "water",
+  "country": "AU",
+  "region": "NSW",
+  "steps": [
+    {
+      "action": "Open a water job with a test mailbox and change the automatic update preference under Client communications.",
+      "expected": "The preference is saved and the mailbox receives no invitation."
+    },
+    {
+      "action": "Choose Send to client.",
+      "expected": "A preview shows the recipient, message and link expiry. The mailbox is still empty."
+    },
+    {
+      "action": "Close the preview and open it again.",
+      "expected": "The preview reopens without sending an email."
+    },
+    {
+      "action": "Choose Send email once.",
+      "expected": "Exactly one invitation reaches the previewed address."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-astra-navigation.md",
+    "finding": 5
+  },
+  "status": "capability"
+}
