@@ -196,6 +196,10 @@ export default function InspectionsPage() {
     refetch: refetchInspections,
     refresh: refreshInspections,
   } = useFetch<JobsPage>(inspectionsUrl);
+  // A delete can finish after the filters changed. Refetch what is on screen
+  // now, never the list it started from.
+  const refetchLatest = useRef(refetchInspections);
+  refetchLatest.current = refetchInspections;
   const loading = fetchLoading || sessionStatus === "loading";
   const listError: ParsedApiError | null = fetchError
     ? { code: "UNKNOWN", message: fetchError, status: 0 }
@@ -403,7 +407,7 @@ export default function InspectionsPage() {
           setExtraInspections([]);
           setMoreCursor(undefined);
           toast.success("Inspection deleted");
-          refetchInspections();
+          refetchLatest.current();
         } else {
           const data = await res.json().catch(() => ({}));
           toast.error(apiErrorMessage(data) || "Failed to delete inspection");
@@ -424,7 +428,7 @@ export default function InspectionsPage() {
           toast.success(
             `${data.deletedCount ?? visibleSelectedIds.length} inspection(s) deleted`,
           );
-          refetchInspections();
+          refetchLatest.current();
         } else {
           toast.error(apiErrorMessage(data) || "Failed to delete inspections");
         }

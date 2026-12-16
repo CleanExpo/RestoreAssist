@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import {
   resolveClientReach,
   resolveInspectionReach,
+  resolveReportFinancialReach,
   resolveReportReach,
 } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
@@ -37,7 +38,9 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const q = searchParams.get("q");
-    const limit = Math.min(parseInt(searchParams.get("limit") || "20"), 100);
+    // A negative "take" makes Prisma page backwards past the cap.
+    const asked = parseInt(searchParams.get("limit") || "20", 10);
+    const limit = asked > 0 ? Math.min(asked, 100) : 20;
 
     if ((q || "").trim().length > MAX_SEARCH_LENGTH) {
       return apiError(request, {
@@ -65,9 +68,12 @@ export async function GET(request: NextRequest) {
     // The shared reach, not a bare userId: it also drops records made for a
     // former employer. Linked names on jobs go through it too, because a job
     // may carry a bad link to another company's client or report.
-    const [clientReach, reportReach] = await Promise.all([
+    // Reports are listed under the rule their own page opens with, so nobody is
+    // offered a result that answers "not found".
+    const [clientReach, reportReach, openableReports] = await Promise.all([
       resolveClientReach(session),
       resolveReportReach(session),
+      resolveReportFinancialReach(session),
     ]);
     const perType = Math.ceil(limit / 3);
     // ILIKE with every wildcard escaped is a case-insensitive exact match.
@@ -108,18 +114,18 @@ export async function GET(request: NextRequest) {
         take: perType,
       });
     const [reports, clients] = await Promise.all([
-      reportReach.ok
+      openableReports.ok
         ? exactFirst(
             findReports,
             {
               AND: [
-                reportReach.data,
+                openableReports.data,
                 { OR: [{ reportNumber: exact }, { clientName: exact }] },
               ],
             },
             {
               AND: [
-                reportReach.data,
+                openableReports.data,
                 ...words.map((word) => ({
                   OR: [
                     { reportNumber: like(word) },
@@ -215,6 +221,7 @@ export async function GET(request: NextRequest) {
           ],
         },
         select: inspectionSelect,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
         take: perType,
       }),
       prisma.inspection.findMany({

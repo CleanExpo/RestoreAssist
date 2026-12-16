@@ -221,7 +221,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
           </div>
 
           {/* Results */}
-          {query.length >= 2 && (
+          {query.trim().length >= 2 && (
             <div
               ref={resultsRef}
               className="max-h-96 overflow-y-auto divide-y divide-slate-200"

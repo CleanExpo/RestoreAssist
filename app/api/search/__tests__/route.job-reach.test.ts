@@ -16,6 +16,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
   resolveInspectionReach: resolveReach,
   resolveClientReach: async () => ({ ok: true, data: { userId: "client-reach" } }),
   resolveReportReach: async () => ({ ok: true, data: { userId: "report-reach" } }),
+  resolveReportFinancialReach: async () => ({ ok: true, data: { userId: "openable-reports" } }),
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -74,7 +75,7 @@ describe("GET /api/search inspection results", () => {
     expect(findReports).toHaveBeenCalledTimes(2);
     expect(findClients).toHaveBeenCalledTimes(2);
     for (const [{ where }] of findReports.mock.calls)
-      expect(where.AND[0]).toEqual({ userId: "report-reach" });
+      expect(where.AND[0]).toEqual({ userId: "openable-reports" });
     for (const [{ where }] of findClients.mock.calls)
       expect(where.AND[0]).toEqual({ userId: "client-reach" });
   });
@@ -88,6 +89,14 @@ describe("GET /api/search inspection results", () => {
       .mockResolvedValueOnce([client("new", "JOB-42! Pty"), client("old", "JOB-42!")]);
     const { results } = await (await search()).json();
     expect(results.clients.map((c: { id: string }) => c.id)).toEqual(["old", "new"]);
+  });
+
+  it.each(["-50", "0", "abc"])("ignores limit=%s", async (limit) => {
+    const response = await GET(
+      new NextRequest(`http://localhost/api/search?q=Smith&limit=${limit}`),
+    );
+    expect(response.status).toBe(200);
+    expect(findMany.mock.calls[0][0].take).toBe(7);
   });
 
   it("accepts names outside the English alphabet", async () => {
