@@ -54,7 +54,7 @@ test('schema-valid PASS with only P2/P3 findings is success', () => {
   assert.equal(r.description, 'PASS reviewer=codex ci findings=2');
 });
 
-test('an introduced P0 or P1 fails even when the verdict says PASS', () => {
+test('any P0 or P1 fails even when the verdict says PASS', () => {
   for (const severity of ['P0', 'P1']) {
     const r = decide(verdict('PASS', [finding(severity, 'auth bypass')]), RAN);
     assert.equal(r.state, 'failure', severity);
@@ -65,27 +65,21 @@ test('an introduced P0 or P1 fails even when the verdict says PASS', () => {
   }
 });
 
-test('pre-existing P0 and P1 findings are counted but do not block a PASS', () => {
-  const raw = verdict('PASS', ['P0', 'P1'].map((s) => ({ ...finding(s), introducedByDiff: false })));
-  assert.deepEqual(decide(raw, RAN), { state: 'success', description: 'PASS reviewer=codex ci findings=2' });
-  const body = renderComment(raw, SHA, RUN_URL, RAN);
-  assert.ok(body.includes('| P0 | 1 |\n| P1 | 1 |'));
-  assert.ok(body.split('\n').includes(
-    'P0/P1 findings about code this PR does not change are reported in the counts but do not block.'
-  ));
+test('a P0 or P1 marked pre-existing still fails, whatever the verdict says', () => {
+  for (const v of ['PASS', 'BLOCK']) {
+    for (const severity of ['P0', 'P1']) {
+      const raw = verdict(v, [{ ...finding(severity), introducedByDiff: false }]);
+      assert.deepEqual(decide(raw, RAN), {
+        state: 'failure',
+        description: 'BLOCK reviewer=codex 1 P0/P1 finding(s); finding text withheld',
+      });
+    }
+  }
 });
 
-test('a BLOCK verdict fails even when every P0/P1 is marked pre-existing', () => {
-  const raw = verdict('BLOCK', [{ ...finding('P1'), introducedByDiff: false }]);
-  assert.deepEqual(decide(raw, RAN), { state: 'failure', description: 'Codex verdict was BLOCK' });
-});
-
-test('only the introduced P1 blocks alongside a pre-existing P0', () => {
-  const raw = verdict('BLOCK', [finding('P1'), { ...finding('P0'), introducedByDiff: false }]);
-  assert.deepEqual(decide(raw, RAN), {
-    state: 'failure',
-    description: 'BLOCK reviewer=codex 1 P0/P1 finding(s); finding text withheld',
-  });
+test('a pre-existing problem reported at P2 does not block', () => {
+  const raw = verdict('PASS', [{ ...finding('P2'), introducedByDiff: false }]);
+  assert.equal(decide(raw, RAN).state, 'success');
 });
 
 test('the schema requires all five finding fields', () => {
@@ -264,7 +258,7 @@ test('the status text and the comment are fixed wording plus counts', () => {
       '| P2 | 2 |',
       '| P3 | 0 |',
       '',
-      'Finding text is not posted: it is model output written next to a credential, so only counts leave the runner. Run the release-gate review on this commit locally to read the findings, fix every P0 and P1 this change introduces, and push; the review re-runs on the new commit.',
+      'Finding text is not posted: it is model output written next to a credential, so only counts leave the runner. Run the release-gate review on this commit locally to read the findings, fix every P0 and P1, and push; the review re-runs on the new commit.',
       '',
       `[Review run](${RUN_URL})`,
     ].join('\n')
