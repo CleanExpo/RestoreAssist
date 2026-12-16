@@ -18,7 +18,7 @@ export async function inspectionClientChange(
     where: { id, userId },
     select: { clientId: true },
   });
-  return current?.clientId === clientId ? {} : { clientId, smsUpdatesEnabled: false };
+  return current?.clientId === clientId ? {} : { clientId, smsUpdatesEnabled: false, smsConsentMobile: null };
 }
 
 /**

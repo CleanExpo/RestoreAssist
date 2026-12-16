@@ -84,6 +84,7 @@ beforeEach(() => {
     userId: "owner_1",
     createdAt: new Date("2026-12-01T00:00:00Z"),
     smsUpdatesEnabled: true,
+    smsConsentMobile: "+61412345678",
     insuredPhone: null,
     client: { id: "job_client", phone: "0412 345 678", pulseOptOut: false },
     report: null,
@@ -146,9 +147,18 @@ describe("on my way", () => {
     expect(m.owned).toHaveBeenCalledWith(expect.objectContaining({ where: { ownerId: "owner_2" }, take: 2 }));
   });
 
+  it("suppresses a changed mobile for the same client under the lock", async () => {
+    m.onLock.mockImplementationOnce(() => {
+      (m.job as { client: { phone: string } }).client.phone = "0499 123 456";
+    });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "NUMBER_CHANGED" });
+    expect(m.send).not.toHaveBeenCalled();
+    expect(m.rows).toMatchObject([{ status: "SUPPRESSED", suppressionReason: "NUMBER_CHANGED" }]);
+  });
+
   it("keeps the job cooldown and identifies a text sent to the previous client", async () => {
     await onTheWay();
-    Object.assign(m.job as object, { client: { id: "new", phone: "0499 123 456", pulseOptOut: false } });
+    Object.assign(m.job as object, { smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: false } });
     expect(await onTheWay()).toEqual({ status: "RECENTLY_SENT_OTHER" });
     expect(m.send).toHaveBeenCalledTimes(1);
   });
@@ -192,7 +202,7 @@ describe("on my way", () => {
   it("uses the client and mobile linked when the lock is acquired", async () => {
     Object.assign(m.job as object, { smsUpdatesEnabled: false, client: null });
     m.onLock.mockImplementationOnce(() => {
-      m.job = { smsUpdatesEnabled: true, client: { id: "new", phone: "0499 123 456", pulseOptOut: false } };
+      m.job = { smsUpdatesEnabled: true, smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: false } };
     });
     expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
     expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61499123456" }));
@@ -201,7 +211,7 @@ describe("on my way", () => {
 
   it("honours a client opt-out while waiting for the lock", async () => {
     m.onLock.mockImplementationOnce(() => {
-      m.job = { smsUpdatesEnabled: true, client: { id: "new", phone: "0499 123 456", pulseOptOut: true } };
+      m.job = { smsUpdatesEnabled: true, smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: true } };
     });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "CLIENT_OPTED_OUT" });
     expect(m.rows).toMatchObject([{ status: "SUPPRESSED", recipientClientId: "new", recipient: maskMobile("+61499123456") }]);
@@ -251,6 +261,7 @@ describe("on my way", () => {
 
   it("reads the number by the JOB's business country and names that business", async () => {
     m.org = { name: "Auckland Dry", timezone: "Pacific/Auckland", country: "NZ" };
+    Object.assign(m.job as object, { smsConsentMobile: "+64212345678" });
     (m.job as { client: { phone: string } }).client.phone = "021 234 5678";
     expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
     expect(m.tenant).toHaveBeenCalledWith("owner_1", expect.any(Date));

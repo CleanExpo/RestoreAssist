@@ -2354,6 +2354,7 @@ model Inspection {
   pulseEnabled Boolean @default(false)
   // Manual "On my way" texts require separate consent from email updates.
   smsUpdatesEnabled Boolean @default(false)
+  smsConsentMobile  String?
 
   // RA-261: Claim type stamped by per-assessment routes (water/fire/mould/etc).
   // Backs columns in app/api/inspections/[id]/{carpet,biohazard,hvac,fire-smoke,

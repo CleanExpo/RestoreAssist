@@ -77,7 +77,7 @@ describe("linkInspectionToReport", () => {
     });
     expect(tx.inspection.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { reportId: "r1", clientId: "c_mine", smsUpdatesEnabled: false },
+        data: { reportId: "r1", clientId: "c_mine", smsUpdatesEnabled: false, smsConsentMobile: null },
       }),
     );
   });
@@ -95,7 +95,7 @@ describe("linkInspectionToReport", () => {
     expect(tx.client.findFirst).not.toHaveBeenCalled();
     expect(tx.inspection.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { reportId: "r1", clientId: "c_report", smsUpdatesEnabled: false },
+        data: { reportId: "r1", clientId: "c_report", smsUpdatesEnabled: false, smsConsentMobile: null },
       }),
     );
   });

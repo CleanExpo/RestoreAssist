@@ -598,7 +598,7 @@ async function testProviderKey(
 
 /**
  * ElevenLabs: search the account's voices (GET /v2/voices, one result). Reads
- * only; no characters are spent. A 403 can be a key without voice listing permission. A pass
+ * only; no characters are spent. A scoped key may return 401 or 403. A pass
  * shows the key is accepted, not that it is allowed to generate speech: a
  * scoped key may still be refused when used.
  */
@@ -610,7 +610,12 @@ async function testElevenLabsKey(apiKey: string, signal: AbortSignal): Promise<v
       signal,
     }),
   );
-  if (res.status === 403) return;
+  if (res.status === 401 || res.status === 403) {
+    const body = await res.json().catch(() => null);
+    const detail = body?.detail;
+    if (detail?.status === "missing_permissions" || detail?.code === "missing_permissions" || detail === "missing_permissions") return;
+    if (res.status === 403) return;
+  }
   if (!res.ok) throw new Error(`ElevenLabs key check failed (${res.status})`);
 }
 
@@ -647,6 +652,11 @@ async function testTwilioCredentials(
   const base = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}`;
   const res = await reachProvider("Twilio", () => fetch(`${base}.json`, { method: "GET", headers: auth, signal }));
   if (!res.ok) throw new Error(`Twilio account check failed (${res.status})`);
+  const account = await res.json().catch(() => null);
+  const status = account?.status ?? "unknown";
+  if (status !== "active") {
+    throw new Error(`Your Twilio account isn't active (status: ${status}). Reactivate it in Twilio, then check again.`);
+  }
 
   // The sending number must be one of this account's own numbers, able to
   // send texts. Reads only: nothing is sent.

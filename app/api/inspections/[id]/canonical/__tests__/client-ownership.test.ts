@@ -224,16 +224,16 @@ describe("PATCH /api/inspections/[id]/canonical — client ownership (RA-8886)",
     [{ reportId: "rep_a" }, "client_a"],
     [{ reportId: "rep_a", clientId: null }, null],
   ] as const)("resets texts when the client changes via %j", async (body, clientId) => {
-    Object.assign(store.inspection, { clientId: "previous", smsUpdatesEnabled: true });
+    Object.assign(store.inspection, { clientId: "previous", smsUpdatesEnabled: true, smsConsentMobile: "+61412345678" });
     store.reports[0].clientId = "client_a";
     expect((await PATCH(patch(body), ctx)).status).toBe(200);
-    expect(store.inspection).toMatchObject({ clientId, smsUpdatesEnabled: false });
+    expect(store.inspection).toMatchObject({ clientId, smsUpdatesEnabled: false, smsConsentMobile: null });
   });
 
   it("keeps texts enabled for the same client", async () => {
-    Object.assign(store.inspection, { clientId: "client_a", smsUpdatesEnabled: true });
+    Object.assign(store.inspection, { clientId: "client_a", smsUpdatesEnabled: true, smsConsentMobile: "+61412345678" });
     expect((await PATCH(patch({ clientId: "client_a" }), ctx)).status).toBe(200);
-    expect(store.inspection.smsUpdatesEnabled).toBe(true);
+    expect(store.inspection).toMatchObject({ smsUpdatesEnabled: true, smsConsentMobile: "+61412345678" });
   });
 
   it("an empty clientId clears the client", async () => {

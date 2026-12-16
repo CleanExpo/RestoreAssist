@@ -9,6 +9,7 @@ import {
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canUseOwnerJobActions } from "@/lib/inspections/job-actions";
+import { jobOrganisation, toMobileE164 } from "@/lib/sms/client-texts";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
 import {
   auditRowsFor,
@@ -628,7 +629,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     if (typeof body.smsUpdatesEnabled === "boolean") {
       const inspection = await prisma.inspection.findUnique({
         where: tenancy.data.inspectionWhere,
-        select: { userId: true },
+        select: { userId: true, createdAt: true, client: { select: { phone: true } } },
       });
       if (!inspection || !canUseOwnerJobActions({
         role: session.user.role,
@@ -650,9 +651,19 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
             status: 400,
           });
         }
+        const org = await jobOrganisation(inspection.userId, inspection.createdAt);
+        const phone = inspection.client?.phone;
+        const smsConsentMobile = toMobileE164(phone, org?.country === "NZ" ? "NZ" : "AU");
+        if (!smsConsentMobile) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: "This client has no mobile number to text.",
+            status: 400,
+          });
+        }
         const { count } = await prisma.inspection.updateMany({
-          where: { ...tenancy.data.inspectionWhere, clientId: smsClientId },
-          data: { ...data, smsUpdatesEnabled: true },
+          where: { ...tenancy.data.inspectionWhere, clientId: smsClientId, client: { phone } },
+          data: { ...data, smsUpdatesEnabled: true, smsConsentMobile },
         });
         if (!count) {
           return apiError(request, {
@@ -664,6 +675,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         return NextResponse.json({ success: true });
       }
       data.smsUpdatesEnabled = false;
+      data.smsConsentMobile = null;
     }
 
     if (Object.keys(data).length === 0) {

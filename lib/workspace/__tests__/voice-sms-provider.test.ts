@@ -29,7 +29,7 @@ const twilioOk = (sms = true, found = true, phoneNumber = "+61412345678") =>
   vi.fn(async (url: string, _init: { method: string; headers: { Authorization: string } }) =>
     url.includes("IncomingPhoneNumbers")
       ? { ok: true, status: 200, json: async () => ({ incoming_phone_numbers: found ? [{ phone_number: phoneNumber, capabilities: { sms } }] : [] }) }
-      : { ok: true, status: 200, json: async () => ({}) },
+      : { ok: true, status: 200, json: async () => ({ status: "active" }) },
   );
 
 function stored(payload: Record<string, string>) {
@@ -78,6 +78,17 @@ describe("Voice & SMS connections", () => {
     expect(await getProviderCredentials("ws_1", "TWILIO")).toBeNull();
   });
 
+  it.each(["suspended", "closed", undefined])("fails before checking numbers for Twilio status %s", async (status) => {
+    stored({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61412345678" });
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ status }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await validateProviderKey("ws_1", "TWILIO");
+    expect(result.valid).toBe(false);
+    expect(result.errorMessage).toBe(`Your Twilio account isn't active (status: ${status ?? "unknown"}). Reactivate it in Twilio, then check again.`);
+    expect(updateMany.mock.calls[0][0].data.status).toBe("FAILED");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects a partial number match even with SMS enabled", async () => {
     stored({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61412345678" });
     vi.stubGlobal("fetch", twilioOk(true, true, "+614123456789"));
@@ -115,11 +126,15 @@ describe("Voice & SMS connections", () => {
   });
 
   it.each([
-    [401, false, "FAILED"],
-    [403, true, "ACTIVE"],
-  ] as const)("handles ElevenLabs voice listing status %i", async (status, valid, expected) => {
+    [401, { status: "invalid_api_key" }, false, "FAILED"],
+    [401, { status: "missing_permissions" }, true, "ACTIVE"],
+    [401, { code: "missing_permissions" }, true, "ACTIVE"],
+    [401, "missing_permissions", true, "ACTIVE"],
+    [403, { status: "missing_permissions" }, true, "ACTIVE"],
+    [403, undefined, true, "ACTIVE"],
+  ] as const)("handles ElevenLabs voice listing status %i", async (status, detail, valid, expected) => {
     stored({ apiKey: "sk_" + "a".repeat(48) });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ detail }, { status })));
     expect((await validateProviderKey("ws_1", "ELEVENLABS")).valid).toBe(valid);
     expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: expected, lastValidatedAt: expect.any(Date) }),

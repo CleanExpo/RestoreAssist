@@ -19,6 +19,7 @@ export type SuppressReason =
   | "UPDATES_OFF"
   | "CLIENT_OPTED_OUT"
   | "NO_MOBILE"
+  | "NUMBER_CHANGED"
   | "NOT_THIS_BUSINESS"
   | "BUSINESS_UNCLEAR"
   | "ADDON_INACTIVE"
@@ -38,6 +39,7 @@ export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
   UPDATES_OFF: "Texts are off for this job. Turn on \"Text the client too\" on the job page.",
   CLIENT_OPTED_OUT: "This client asked not to receive updates.",
   NO_MOBILE: "There's no mobile number for the client on this job.",
+  NUMBER_CHANGED: "The client's mobile changed since texts were turned on. Turn texts off and on again to confirm the new number.",
   NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
   BUSINESS_UNCLEAR: "We couldn't tell which business this job belongs to, so no text was sent. Check the job's business in Settings.",
   ADDON_INACTIVE: "Texts need the Voice + Phone + SMS add-on.",
@@ -85,7 +87,7 @@ type JobOrg = { name: string; country: string | null } | null;
  * date), for the business name and country in a text. Never the
  * creator's current organisation, which may be a later employer.
  */
-async function jobOrganisation(creatorId: string, createdAt: Date): Promise<JobOrg> {
+export async function jobOrganisation(creatorId: string, createdAt: Date): Promise<JobOrg> {
   const tenant = await getResourceTenant(creatorId, createdAt);
   if (!tenant) return null;
   const select = { name: true, country: true } as const;
@@ -156,6 +158,7 @@ export async function sendClientText(input: {
         where: { id: input.inspectionId },
         select: {
           smsUpdatesEnabled: true,
+          smsConsentMobile: true,
           client: { select: { id: true, phone: true, pulseOptOut: true } },
         },
       });
@@ -165,6 +168,7 @@ export async function sendClientText(input: {
       if (!current?.smsUpdatesEnabled) return { reason: "UPDATES_OFF", recipientClientId, mobile } as const;
       if (client?.pulseOptOut) return { reason: "CLIENT_OPTED_OUT", recipientClientId, mobile } as const;
       if (!mobile) return { reason: "NO_MOBILE", recipientClientId, mobile } as const;
+      if (mobile !== current.smsConsentMobile) return { reason: "NUMBER_CHANGED", recipientClientId, mobile } as const;
 
       const holder = await tx.clientCommsLog.findFirst({
         where: {

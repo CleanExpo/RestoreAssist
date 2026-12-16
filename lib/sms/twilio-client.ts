@@ -1,7 +1,6 @@
 /**
  * Voice & SMS add-on — send a text message through the CLIENT's own Twilio
- * account. Prepared, not wired: nothing in RestoreAssist calls this yet, so no
- * message is sent until a feature that uses it is built and switched on.
+ * account. Technicians use this to send "On my way" texts to the job's client.
  *
  * Rules that any caller inherits:
  *   - only for a workspace with the Voice & SMS add-on active
