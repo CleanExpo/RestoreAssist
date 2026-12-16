@@ -67,7 +67,7 @@ async function reachAiKey() {
   await screen.findByText(/Step 1 of 8: Welcome/);
   fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
   expect(screen.getByText(/Step 2 of 8: Business details/)).toBeInTheDocument();
-  for (let i = 2; i < 7; i++) {
+  for (let i = 2; i < 6; i++) {
     fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
   }
 }
@@ -96,7 +96,7 @@ describe("SetupShell — Skip setup for now (RA-7427)", () => {
 
     await reachAiKey();
     expect(
-      await screen.findByText(/Step 7 of 8: Your own AI key \(optional, skip any time\)/),
+      await screen.findByText(/Step 6 of 8: Your own AI key \(optional, skip any time\)/),
     ).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /^next$/i })).not.toBeDisabled();
@@ -127,7 +127,7 @@ describe("SetupShell — Skip setup for now (RA-7427)", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /^next$/i })).toBeDisabled();
     });
-    expect(screen.getByText(/Step 7 of 8: Add your AI key/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 6 of 8: Add your AI key/)).toBeInTheDocument();
     expect(screen.getByText(/complete this step to continue/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /skip setup for now/i }));

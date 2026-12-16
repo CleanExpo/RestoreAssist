@@ -158,7 +158,7 @@ export default function ConnectionsSettingsPage() {
       const data = await emailRes.value.json();
       setEmailState(
         data.hasPlatformFallback
-          ? { state: "connected", detail: "Email is set up and working" }
+          ? { state: "connected", detail: "Email is set up" }
           : { state: "missing", detail: "Email is not set up yet" },
       );
     } else if (

@@ -466,7 +466,7 @@ export default function NotificationsPage() {
       </Card>
 
       {/* ── Preferences section ── */}
-      <div id="preferences" className="scroll-mt-24">
+      <div>
         <Separator className="mb-8" />
 
         <div className="flex items-center justify-between mb-1">

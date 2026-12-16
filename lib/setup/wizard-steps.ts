@@ -29,8 +29,9 @@ export const WIZARD_STEPS: WizardStepDef[] = [
   { key: "branding", title: "Branding", required: false },
   { key: "pricing", title: "Pricing", required: false },
   { key: "add_ons", title: "Field Add-Ons", required: false },
-  { key: "integrations", title: "Integrations", required: false },
+  // Before Integrations, whose health check reports a missing key.
   { key: "ai_key", title: SETUP_AI_KEY_OPTIONAL_TITLE, required: false },
+  { key: "integrations", title: "Integrations", required: false },
   { key: "first_report", title: "Your first report", required: false },
 ];
 

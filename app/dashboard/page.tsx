@@ -394,7 +394,12 @@ function DashboardContent({
     } catch {
       // Private mode — still de-dupe this tick via toast id.
     }
-    const greeting = searchParams.get("welcome") === "1" ? "Welcome" : "Welcome back";
+    // Same first-visit links the welcome panel below recognises.
+    const firstVisit =
+      searchParams.get("welcome") === "1" ||
+      searchParams.get("firstRun") === "1" ||
+      searchParams.get("firstRun") === "tech";
+    const greeting = firstVisit ? "Welcome" : "Welcome back";
     toast.success(`${greeting}, ${session.user.name.split(" ")[0]}!`, {
       id: "dashboard-welcome",
     });

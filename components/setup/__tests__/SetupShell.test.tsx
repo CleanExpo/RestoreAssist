@@ -65,7 +65,7 @@ async function reachAiKey() {
   await screen.findByText(/Step 1 of 8: Welcome/);
   fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
   expect(screen.getByText(/Step 2 of 8: Business details/)).toBeInTheDocument();
-  for (let i = 2; i < 7; i++) {
+  for (let i = 2; i < 6; i++) {
     fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
   }
 }
@@ -167,7 +167,7 @@ describe("SetupShell — Field Add-Ons step (RA-8271)", () => {
     expect(screen.getByRole("button", { name: /next/i })).not.toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: /next/i }));
-    expect(screen.getByText(/Step 6 of 8: Integrations/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 6 of 8: Your own AI key/)).toBeInTheDocument();
   });
 });
 
@@ -238,7 +238,7 @@ describe("SetupShell — one-step wizard wiring", () => {
       }),
     );
     await reachAiKey();
-    expect(screen.getByText(/Step 7 of 8: Add your AI key/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 6 of 8: Add your AI key/)).toBeInTheDocument();
     expect(screen.getByText("AIKEY_BODY")).toBeInTheDocument();
     // Paid / expired: server says required:true → Next locks. title stays required.
     await waitFor(() => {
@@ -252,7 +252,7 @@ describe("SetupShell — one-step wizard wiring", () => {
   it("RA-7569: does not lock Next when status omits required (do not re-lock a trial)", async () => {
     await reachAiKey();
     expect(
-      screen.getByText(/Step 7 of 8: Your own AI key \(optional, skip any time\)/),
+      screen.getByText(/Step 6 of 8: Your own AI key \(optional, skip any time\)/),
     ).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /next/i })).not.toBeDisabled();
@@ -261,7 +261,7 @@ describe("SetupShell — one-step wizard wiring", () => {
       screen.queryByText(/complete this step to continue/i),
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
-    expect(screen.getByText(/Step 8 of 8: Your first report/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 7 of 8: Integrations/)).toBeInTheDocument();
   });
 
   it("RA-7569: funded trial with no platform key proceeds and names the platform fail", async () => {
@@ -285,7 +285,7 @@ describe("SetupShell — one-step wizard wiring", () => {
     await reachAiKey();
     await waitFor(() => {
       expect(
-        screen.getByText(/Step 7 of 8: Trial report generation is not ready/),
+        screen.getByText(/Step 6 of 8: Trial report generation is not ready/),
       ).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: /next/i })).not.toBeDisabled();
@@ -309,7 +309,7 @@ describe("SetupShell — one-step wizard wiring", () => {
     await reachAiKey();
     await waitFor(() => {
       expect(
-        screen.getByText(/Step 7 of 8: Your own AI key \(optional, skip any time\)/),
+        screen.getByText(/Step 6 of 8: Your own AI key \(optional, skip any time\)/),
       ).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: /next/i })).not.toBeDisabled();

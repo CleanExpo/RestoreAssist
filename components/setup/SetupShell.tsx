@@ -296,19 +296,6 @@ export function SetupShell({
       ),
     },
     {
-      key: 'integrations',
-      title: 'Integrations',
-      required: false,
-      complete: false,
-      description: 'Connect the tools you already use and confirm every feature is healthy.',
-      content: (
-        <div className="space-y-6">
-          <IntegrationsCard />
-          <FeatureHealthCard />
-        </div>
-      ),
-    },
-    {
       key: 'ai_key',
       title: aiKeyTitle,
       required: aiKeyRequired,
@@ -325,6 +312,19 @@ export function SetupShell({
           }
           showKeyHelp={aiKeyRequired}
         />
+      ),
+    },
+    {
+      key: 'integrations',
+      title: 'Integrations',
+      required: false,
+      complete: false,
+      description: 'Connect the tools you already use and confirm every feature is healthy.',
+      content: (
+        <div className="space-y-6">
+          <IntegrationsCard />
+          <FeatureHealthCard />
+        </div>
       ),
     },
     {

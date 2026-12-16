@@ -88,8 +88,8 @@ describe("WIZARD_STEPS canonical list", () => {
       "branding",
       "pricing",
       "add_ons",
-      "integrations",
       "ai_key",
+      "integrations",
       "first_report",
     ]);
     const addOns = WIZARD_STEPS.find((s) => s.key === "add_ons");

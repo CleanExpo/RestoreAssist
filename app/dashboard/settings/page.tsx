@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useState, useEffect, useCallback } from "react";
 import {
   User,
@@ -9,7 +8,6 @@ import {
   Zap,
   Shield,
   Download,
-  Bell,
   Key,
   Trash2,
   Edit,
@@ -573,11 +571,6 @@ export default function SettingsPage() {
             </h2>
 
             <div className="space-y-4">
-              <Link href="/dashboard/notifications#preferences" className="w-full flex items-center gap-3 px-4 py-3 border border-slate-600 rounded-lg hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors touch-manipulation">
-                <Bell className="w-4 h-4" />
-                <span>Notification Preferences</span>
-              </Link>
-
               <a href="/api/user/export" download className="w-full flex items-center gap-3 px-4 py-3 border border-slate-600 rounded-lg hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors touch-manipulation">
                 <Download className="w-4 h-4" />
                 <span>Export Data</span>

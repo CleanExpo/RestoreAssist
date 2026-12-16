@@ -40,9 +40,10 @@ describe("HelpSearchModal", () => {
 
   it("leaves Cmd/Ctrl+K to global search and closes on Escape", () => {
     render(<HelpSearchModal />);
-    fireEvent.keyDown(window, { key: "k", metaKey: true });
-    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    expect(screen.queryByPlaceholderText(/search/i)).not.toBeInTheDocument();
+    for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
+      fireEvent.keyDown(window, { key: "k", ...modifier });
+      expect(screen.queryByPlaceholderText(/search/i)).not.toBeInTheDocument();
+    }
     fireEvent(window, new CustomEvent("open-help-search"));
     expect(screen.getByPlaceholderText(/search/i)).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
