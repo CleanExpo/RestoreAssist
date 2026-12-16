@@ -34,23 +34,29 @@ export async function takeReading(args: TakeReadingArgs) {
     source,
   } = takeReadingSchema.parse(args);
 
-  const reading = await prisma.moistureReading.create({
-    data: {
-      inspectionId,
-      location,
-      surfaceType,
-      moistureLevel,
-      depth,
-      unit,
-      deviceVendor,
-      deviceModel,
-      source,
-    },
-    select: {
-      id: true,
-      location: true,
-      moistureLevel: true,
-    },
+  const reading = await prisma.$transaction(async (tx) => {
+    await tx.inspection.updateMany({
+      where: { id: inspectionId },
+      data: { updatedAt: new Date() },
+    });
+    return tx.moistureReading.create({
+      data: {
+        inspectionId,
+        location,
+        surfaceType,
+        moistureLevel,
+        depth,
+        unit,
+        deviceVendor,
+        deviceModel,
+        source,
+      },
+      select: {
+        id: true,
+        location: true,
+        moistureLevel: true,
+      },
+    });
   });
 
   void notifyClientDryingChange(inspectionId);

@@ -14,6 +14,9 @@ const m = vi.hoisted(() => ({
   findFirst: vi.fn(),
   updateMany: vi.fn(),
   txUpdateMany: vi.fn(),
+  txFindReading: vi.fn(),
+  reopen: vi.fn(),
+  clearOutcome: vi.fn(),
   txAudit: vi.fn(),
 }));
 const SCOPE = { id: "insp_1", OR: [{ userId: "u1" }] };
@@ -33,7 +36,10 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
   writeWithinInspectionScope: async (scope: unknown, data: unknown, work: (tx: unknown) => unknown) => {
     if (!(await m.claim(scope, data))) return null;
     return work({
+      moisturePoint: { updateMany: m.reopen },
+      siteVisitPointOutcome: { updateMany: m.clearOutcome },
       moistureReading: {
+        findFirst: m.txFindReading,
         updateMany: async (a: unknown) => {
           m.lockedWrites.push("moistureReading.updateMany");
           return m.txUpdateMany(a);
@@ -69,6 +75,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   m.lockedWrites = [];
   m.claim.mockResolvedValue(true);
+  m.txFindReading.mockResolvedValue({ pointId: null });
   m.txUpdateMany.mockResolvedValue({ count: 1 });
   m.updateMany.mockResolvedValue({ count: 1 });
   m.findFirst.mockResolvedValue({ id: "r1", invalidatedAt: null, pointId: null });
@@ -102,6 +109,52 @@ describe("invalidation takes the job lock", () => {
     const res = await DELETE(req("DELETE"), { params });
     expect(res.status).toBe(404);
     expect(m.lockedWrites).toEqual([]);
+  });
+});
+
+describe.each([
+  ["POST", INVALIDATE],
+  ["DELETE", DELETE],
+] as const)("%s invalidation on a monitoring point", (method, invalidate) => {
+  beforeEach(() => {
+    m.txFindReading.mockResolvedValue({ pointId: "p1" });
+  });
+
+  it("reopens a STOPPED point and clears only its open visit dry stop", async () => {
+    m.reopen.mockResolvedValue({ count: 1 });
+    const res = await invalidate(req(method, { reason: "Meter fault" }), { params });
+    expect(res.status).toBe(200);
+    expect(m.txFindReading).toHaveBeenCalledWith({
+      where: { id: "r1", inspectionId: "insp_1" },
+      select: { pointId: true },
+    });
+    expect(m.reopen).toHaveBeenCalledWith({
+      where: { id: "p1", inspectionId: "insp_1", status: "STOPPED" },
+      data: { status: "ACTIVE", closedInVisitId: null },
+    });
+    expect(m.clearOutcome).toHaveBeenCalledWith({
+      where: { pointId: "p1", outcome: "DRY_STOPPED", clearedAt: null, siteVisit: { submittedAt: null } },
+      data: { clearedAt: m.txUpdateMany.mock.calls[0][0].data.invalidatedAt },
+    });
+    expect(m.txAudit).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: "Monitoring point reopened: its reading was invalidated",
+        entityType: "MoisturePoint",
+        entityId: "p1",
+        inspectionId: "insp_1",
+        userId: "u1",
+      }),
+    });
+  });
+
+  it("leaves REMOVED and ACTIVE points and their outcomes untouched", async () => {
+    m.reopen.mockResolvedValue({ count: 0 });
+    const res = await invalidate(req(method, { reason: "Meter fault" }), { params });
+    expect(res.status).toBe(200);
+    expect(m.reopen.mock.calls[0][0].where.status).toBe("STOPPED");
+    expect(m.clearOutcome).not.toHaveBeenCalled();
+    expect(m.txAudit).toHaveBeenCalledTimes(1);
+    expect(m.txAudit.mock.calls[0][0].data.entityType).toBe("MoistureReading");
   });
 });
 

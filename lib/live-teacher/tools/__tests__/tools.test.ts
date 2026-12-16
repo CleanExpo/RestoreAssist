@@ -4,9 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    moistureReading: {
-      create: vi.fn(),
-    },
+    $transaction: (work: (client: typeof tx) => unknown) => work(tx),
     inspectionPhoto: {
       create: vi.fn(),
     },
@@ -45,8 +43,12 @@ import { flagWhsHazard } from "../flag-whs-hazard";
 import { checkReportGaps } from "../check-report-gaps";
 import { TOOL_HANDLERS } from "../index";
 
+const tx = {
+  inspection: { updateMany: vi.fn() },
+  moistureReading: { create: vi.fn() },
+};
+
 const mockPrisma = prisma as {
-  moistureReading: { create: ReturnType<typeof vi.fn> };
   inspectionPhoto: { create: ReturnType<typeof vi.fn> };
   scopeItem: { create: ReturnType<typeof vi.fn> };
   wHSIncident: { create: ReturnType<typeof vi.fn> };
@@ -61,8 +63,27 @@ beforeEach(() => {
 // ─── 1. takeReading ───────────────────────────────────────────────────────────
 
 describe("takeReading", () => {
+  it("claims the job row before creating the reading in the same transaction", async () => {
+    tx.moistureReading.create.mockResolvedValue({ id: "mr-1", location: "Hall", moistureLevel: 12 });
+    await takeReading({
+      inspectionId: "insp-1",
+      location: "Hall",
+      surfaceType: "plasterboard",
+      moistureLevel: 12,
+      unit: "PERCENT_MC",
+      depth: "surface",
+      source: "manual",
+    });
+
+    expect(tx.inspection.updateMany).toHaveBeenCalledWith({
+      where: { id: "insp-1" },
+      data: { updatedAt: expect.any(Date) },
+    });
+    expect(tx.inspection.updateMany).toHaveBeenCalledBefore(tx.moistureReading.create);
+  });
+
   it("creates a MoistureReading row and returns summary", async () => {
-    mockPrisma.moistureReading.create.mockResolvedValue({
+    tx.moistureReading.create.mockResolvedValue({
       id: "mr-1",
       location: "Kitchen",
       moistureLevel: 42.5,
@@ -78,8 +99,8 @@ describe("takeReading", () => {
       source: "manual",
     });
 
-    expect(mockPrisma.moistureReading.create).toHaveBeenCalledOnce();
-    expect(mockPrisma.moistureReading.create).toHaveBeenCalledWith(
+    expect(tx.moistureReading.create).toHaveBeenCalledOnce();
+    expect(tx.moistureReading.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           inspectionId: "insp-1",
@@ -98,7 +119,7 @@ describe("takeReading", () => {
   });
 
   it("persists unit / device / source to their real columns (not a notes blob)", async () => {
-    mockPrisma.moistureReading.create.mockResolvedValue({
+    tx.moistureReading.create.mockResolvedValue({
       id: "mr-2",
       location: "Bathroom",
       moistureLevel: 60,
@@ -115,7 +136,7 @@ describe("takeReading", () => {
       source: "ble",
     });
 
-    expect(mockPrisma.moistureReading.create).toHaveBeenCalledWith(
+    expect(tx.moistureReading.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           unit: "RH",
@@ -126,7 +147,7 @@ describe("takeReading", () => {
       }),
     );
     // Metadata must NOT be smuggled into a notes JSON blob.
-    const passedData = mockPrisma.moistureReading.create.mock.calls[0][0].data;
+    const passedData = tx.moistureReading.create.mock.calls[0][0].data;
     expect(passedData).not.toHaveProperty("notes");
   });
 });

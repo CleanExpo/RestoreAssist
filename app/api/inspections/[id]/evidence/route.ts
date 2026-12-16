@@ -492,6 +492,12 @@ export async function POST(
         writeStarted = true;
         const evidenceItem = plan
           ? await prisma.$transaction(async (tx) => {
+              if (plan.table === "moistureReading") {
+                await tx.inspection.updateMany({
+                  where: { id: inspectionId },
+                  data: { updatedAt: new Date() },
+                });
+              }
               const created = await tx.evidenceItem.create({
                 data: evidenceData,
               });

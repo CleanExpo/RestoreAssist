@@ -1,3 +1,4 @@
+import { reopenPointAfterInvalidation } from "@/lib/site-visits/reopen-point";
 import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { getServerSession } from "next-auth";
@@ -128,6 +129,7 @@ export async function POST(
           },
         });
         if (invalidated.count === 0) return "ALREADY" as const;
+        await reopenPointAfterInvalidation(tx, id, readingId, userId, now);
         await tx.auditLog.create({
           data: {
             inspectionId: id,

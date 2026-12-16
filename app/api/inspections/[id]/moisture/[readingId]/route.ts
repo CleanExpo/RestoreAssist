@@ -1,3 +1,4 @@
+import { reopenPointAfterInvalidation } from "@/lib/site-visits/reopen-point";
 import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { getServerSession } from "next-auth";
@@ -57,6 +58,7 @@ export async function DELETE(
           },
         });
         if (updated.count === 0) return false;
+        await reopenPointAfterInvalidation(tx, id, readingId, userId, now);
         await tx.auditLog.create({
           data: {
             inspectionId: id,

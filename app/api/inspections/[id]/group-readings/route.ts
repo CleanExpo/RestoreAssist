@@ -289,6 +289,10 @@ export async function PATCH(
 
     // updateMany with inspectionId guard prevents cross-inspection IDOR.
     const result = await prisma.$transaction(async (tx) => {
+      await tx.inspection.updateMany({
+        where: { id: inspectionId },
+        data: { updatedAt: new Date() },
+      });
       let updated = 0;
       for (const op of ops) {
         const r = await (tx.moistureReading.updateMany as any)({

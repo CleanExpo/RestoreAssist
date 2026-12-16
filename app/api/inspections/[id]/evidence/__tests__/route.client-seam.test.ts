@@ -49,6 +49,7 @@ vi.mock("@/lib/prisma", () => ({
         return row;
       }),
     },
+    inspection: { updateMany: vi.fn(async () => ({ count: 1 })) },
     moistureReading: { create: vi.fn(async ({ data }: { data: unknown }) => data) },
     environmentalData: { create: vi.fn(async ({ data }: { data: unknown }) => data) },
     inspectionPhoto: { create: vi.fn(async ({ data }: { data: unknown }) => data) },
