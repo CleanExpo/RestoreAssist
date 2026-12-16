@@ -8,6 +8,7 @@ import {
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
+import { canUseOwnerJobActions } from "@/lib/inspections/job-actions";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
 import {
   auditRowsFor,
@@ -625,6 +626,21 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
     // Per-job switch for texts to the client (Voice + Phone + SMS add-on).
     if (typeof body.smsUpdatesEnabled === "boolean") {
+      const inspection = await prisma.inspection.findUnique({
+        where: tenancy.data.inspectionWhere,
+        select: { userId: true },
+      });
+      if (!inspection || !canUseOwnerJobActions({
+        role: session.user.role,
+        callerId: session.user.id,
+        ownerId: inspection.userId,
+      })) {
+        return apiError(request, {
+          code: "FORBIDDEN",
+          message: "Only the job owner or a manager can change texts for this job.",
+          status: 403,
+        });
+      }
       data.smsUpdatesEnabled = body.smsUpdatesEnabled;
     }
 

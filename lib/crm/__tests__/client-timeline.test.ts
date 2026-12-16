@@ -35,7 +35,10 @@ describe("buildClientTimeline", () => {
 });
 
 describe("texts on the client timeline", () => {
-  it.each(["SUBMITTED", "SENT"])("shows %s texts and excludes submitted emails", (status) => {
+  it.each([
+    ["SUBMITTED", "Text handed to Twilio"],
+    ["SENT", "Text sent"],
+  ])("shows %s texts and excludes submitted emails", (status, label) => {
     const events = buildClientTimeline(
       [job("a", "2026-12-01T00:00:00Z")],
       [
@@ -45,8 +48,8 @@ describe("texts on the client timeline", () => {
       ],
     );
     expect(events.filter((e) => e.kind === "sms_sent").map((e) => e.title)).toEqual([
-      "Text sent: site visit booked (NIR-a)",
-      "Text sent: technician on the way (NIR-a)",
+      `${label}: site visit booked (NIR-a)`,
+      `${label}: technician on the way (NIR-a)`,
     ]);
     expect(events.some((e) => e.kind === "email_sent")).toBe(false);
   });

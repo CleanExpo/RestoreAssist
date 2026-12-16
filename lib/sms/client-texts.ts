@@ -58,7 +58,7 @@ export type ClientTextResult =
 
 /** Plain words for the person who pressed the button. */
 export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
-  UPDATES_OFF: "Texts are off for this job. Turn on \"Text the client too\" in the job's Share menu.",
+  UPDATES_OFF: "Texts are off for this job. Turn on \"Text the client too\" on the job page.",
   CLIENT_OPTED_OUT: "This client asked not to receive updates.",
   NO_MOBILE: "There's no mobile number for the client on this job.",
   NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
@@ -151,11 +151,8 @@ export async function sendClientText(input: {
     if (!job) return { status: "FAILED" };
     const org = await jobOrganisation(job.userId, job.createdAt);
     const country: "AU" | "NZ" = org?.country === "NZ" ? "NZ" : "AU";
-    const linked = [job.client, job.report?.client].filter(
-      (c): c is { phone: string | null; pulseOptOut: boolean } => Boolean(c),
-    );
-    const mobile =
-      linked.map((c) => toMobileE164(c.phone, country)).find(Boolean) ?? toMobileE164(job.insuredPhone, country);
+    const client = job.report?.client ?? job.client;
+    const mobile = toMobileE164(client ? client.phone : job.insuredPhone, country);
 
     const log = (data: { status: string; reason?: string | null; key: string; recipient?: string }) =>
       prisma.clientCommsLog.create({
@@ -177,7 +174,7 @@ export async function sendClientText(input: {
     };
 
     if (!job.smsUpdatesEnabled) return suppress("UPDATES_OFF");
-    if (linked.some((c) => c.pulseOptOut)) return suppress("CLIENT_OPTED_OUT");
+    if (job.client?.pulseOptOut || job.report?.client?.pulseOptOut) return suppress("CLIENT_OPTED_OUT");
     if (!mobile) return suppress("NO_MOBILE");
     if (!(await resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt }))) {
       return suppress("NOT_THIS_BUSINESS");

@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 // RA-6949 — the per-job Pulse toggle rides the existing inspection PATCH idiom.
 const getServerSession = vi.fn();
 const resolveInspectionWrite = vi.fn();
+const inspectionFindUnique = vi.fn();
 const inspectionUpdate = vi.fn();
 
 vi.mock("next-auth", () => ({
@@ -17,7 +18,10 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    inspection: { update: (...args: unknown[]) => inspectionUpdate(...args) },
+    inspection: {
+      findUnique: (...args: unknown[]) => inspectionFindUnique(...args),
+      update: (...args: unknown[]) => inspectionUpdate(...args),
+    },
   },
 }));
 
@@ -71,6 +75,31 @@ describe("PATCH /api/inspections/[id] — pulseEnabled toggle", () => {
     getServerSession.mockResolvedValue(null);
     const res = await PATCH(patch({ pulseEnabled: true }), ctx);
     expect(res.status).toBe(401);
+    expect(inspectionUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
+  it.each([
+    ["USER", "user_1"],
+    ["MANAGER", "owner_1"],
+  ])("allows a %s with owner actions", async (role, userId) => {
+    getServerSession.mockResolvedValue({ user: { id: "user_1", role } });
+    inspectionFindUnique.mockResolvedValue({ userId });
+    const res = await PATCH(patch({ smsUpdatesEnabled: true }), ctx);
+    expect(res.status).toBe(200);
+    expect(inspectionUpdate).toHaveBeenCalledWith({
+      where: { id: "insp_1" },
+      data: { smsUpdatesEnabled: true },
+    });
+  });
+
+  it("refuses the whole edit when a non-owner tries to disable texts", async () => {
+    getServerSession.mockResolvedValue({ user: { id: "user_1", role: "USER" } });
+    inspectionFindUnique.mockResolvedValue({ userId: "owner_1" });
+    const res = await PATCH(patch({ smsUpdatesEnabled: false, technicianName: "Sam" }), ctx);
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe("Only the job owner or a manager can change texts for this job.");
     expect(inspectionUpdate).not.toHaveBeenCalled();
   });
 });

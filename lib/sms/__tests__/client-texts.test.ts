@@ -160,6 +160,36 @@ describe("on my way", () => {
     expect(m.send).not.toHaveBeenCalled();
   });
 
+  it("uses the report client ahead of the job client", async () => {
+    (m.job as Record<string, unknown>).report = { client: { phone: "0499 123 456", pulseOptOut: false } };
+    await onTheWay();
+    expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61499123456" }));
+  });
+
+  it.each([
+    { report: { client: { phone: null, pulseOptOut: false } } },
+    { client: { phone: "02 9265 9333", pulseOptOut: false } },
+  ])("never falls back when the selected client has no mobile (%j)", async (links) => {
+    Object.assign(m.job as object, links, { insuredPhone: "0499 123 456" });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "NO_MOBILE" });
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it("uses the insured mobile when neither client is linked", async () => {
+    Object.assign(m.job as object, { client: null, insuredPhone: "0499 123 456" });
+    await onTheWay();
+    expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61499123456" }));
+  });
+
+  it("honours the job client's opt-out even with a report client", async () => {
+    Object.assign(m.job as object, {
+      client: { phone: null, pulseOptOut: true },
+      report: { client: { phone: "0499 123 456", pulseOptOut: false } },
+    });
+    expect(await onTheWay()).toMatchObject({ reason: "CLIENT_OPTED_OUT" });
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
   it("an opt-out on the report's client also stops it", async () => {
     (m.job as Record<string, unknown>).report = { client: { phone: null, pulseOptOut: true } };
     expect(await onTheWay()).toMatchObject({ reason: "CLIENT_OPTED_OUT" });

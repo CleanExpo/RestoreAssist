@@ -524,7 +524,7 @@ export async function validateProviderKey(
 
   // Persist the result only on the row that was checked: if the details were
   // replaced or disabled meanwhile, this stale result changes nothing.
-  await prisma.providerConnection.updateMany({
+  const { count } = await prisma.providerConnection.updateMany({
     where: { workspaceId, provider, updatedAt: row?.updatedAt, status: { not: "DISABLED" } },
     data: valid
       ? { status: "ACTIVE", lastValidatedAt: new Date(), lastError: null }
@@ -534,6 +534,15 @@ export async function validateProviderKey(
           lastValidatedAt: new Date(),
         },
   });
+
+  if (count === 0) {
+    return {
+      provider,
+      valid: false,
+      errorMessage: "Your details changed while we were checking. Check the account again.",
+      latencyMs,
+    };
+  }
 
   return { provider, valid, errorMessage, latencyMs };
 }

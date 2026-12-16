@@ -39,7 +39,7 @@ function stored(payload: Record<string, string>) {
 
 beforeEach(() => {
   findUnique.mockReset();
-  updateMany.mockReset();
+  updateMany.mockReset().mockResolvedValue({ count: 1 });
   decrypt.mockReset();
   vi.unstubAllGlobals();
 });
@@ -122,6 +122,17 @@ describe("Voice & SMS connections", () => {
     expect(result.valid).toBe(true);
     expect(fetchMock.mock.calls[0][0]).toBe("https://api.elevenlabs.io/v2/voices?page_size=1");
     expect(fetchMock.mock.calls[0][1].method).toBe("GET");
+  });
+
+  it("rejects a successful check if the details changed or were disabled", async () => {
+    stored({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61412345678" });
+    vi.stubGlobal("fetch", twilioOk());
+    updateMany.mockResolvedValueOnce({ count: 0 });
+
+    expect(await validateProviderKey("ws_1", "TWILIO")).toMatchObject({
+      valid: false,
+      errorMessage: "Your details changed while we were checking. Check the account again.",
+    });
   });
 
   it("can re-check a FAILED connection, and never revives a disabled one", async () => {

@@ -14,6 +14,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { canUseOwnerJobActions } from "@/lib/inspections/job-actions";
+import { prisma } from "@/lib/prisma";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { sendClientText, SUPPRESS_MESSAGE } from "@/lib/sms/client-texts";
 
@@ -28,6 +30,23 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         : apiError(request, { code: "NOT_FOUND", message: "Inspection not found", status: 404 });
     }
     const userId = session!.user!.id;
+    if (tenancy.data.viaAssignment !== true) {
+      const inspection = await prisma.inspection.findUnique({
+        where: tenancy.data.inspectionWhere,
+        select: { userId: true },
+      });
+      if (!inspection || !canUseOwnerJobActions({
+        role: session!.user!.role,
+        callerId: userId,
+        ownerId: inspection.userId,
+      })) {
+        return apiError(request, {
+          code: "FORBIDDEN",
+          message: "Only the technician assigned to this job, the owner or a manager can text the client.",
+          status: 403,
+        });
+      }
+    }
     const rateLimited = await applyRateLimit(request, {
       windowMs: 60 * 1000,
       maxRequests: 5,

@@ -1725,29 +1725,34 @@ export default function InspectionDetailPage({
                       </span>
                     </span>
                   </label>
-                  <label className="mt-3 flex items-start gap-3 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={inspection.smsUpdatesEnabled === true}
-                      disabled={pulseSaving}
-                      onChange={(e) => handleToggleSms(e.target.checked)}
-                      className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-harbour-600 focus-visible:ring-2 focus-visible:ring-brand-harbour-500"
-                      aria-label={SMS_JOB_TOGGLE_LABEL}
-                    />
-                    <span className="text-sm">
-                      <span className="font-medium text-neutral-800 dark:text-slate-200">
-                        {SMS_JOB_TOGGLE_LABEL}
-                      </span>
-                      <span className="block text-xs text-neutral-600 dark:text-slate-400">
-                        {SMS_JOB_TOGGLE_HINT}
-                      </span>
-                    </span>
-                  </label>
                 </div>
               )}
             </DialogContent>
           </Dialog>
       </header>
+
+      {ownerActions && (
+        <section className={cn(INSPECTION_HUB_CARD, "p-3 sm:p-4")}>
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={inspection.smsUpdatesEnabled === true}
+              disabled={pulseSaving}
+              onChange={(e) => handleToggleSms(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-harbour-600 focus-visible:ring-2 focus-visible:ring-brand-harbour-500"
+              aria-label={SMS_JOB_TOGGLE_LABEL}
+            />
+            <span className="text-sm">
+              <span className="font-medium text-neutral-800 dark:text-slate-200">
+                {SMS_JOB_TOGGLE_LABEL}
+              </span>
+              <span className="block text-xs text-neutral-600 dark:text-slate-400">
+                {SMS_JOB_TOGGLE_HINT}
+              </span>
+            </span>
+          </label>
+        </section>
+      )}
 
       <section className={cn(INSPECTION_HUB_CARD, "p-3 sm:p-4 space-y-3")}>
         <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-600 dark:text-slate-400 px-0.5">

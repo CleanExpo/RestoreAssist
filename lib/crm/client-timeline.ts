@@ -51,9 +51,15 @@ const EMAIL_LABEL: Record<string, string> = {
 };
 
 const SMS_LABEL: Record<string, string> = {
-  SMS_ON_THE_WAY: "Text sent: technician on the way",
-  SMS_VISIT_BOOKED: "Text sent: site visit booked",
+  SMS_ON_THE_WAY: "technician on the way",
+  SMS_VISIT_BOOKED: "site visit booked",
 };
+
+function smsTitle(c: TimelineComms): string {
+  const label = SMS_LABEL[c.eventType];
+  if (c.status === "SUBMITTED") return label ? `Text handed to Twilio: ${label}` : "Text handed to Twilio";
+  return label ? `Text sent: ${label}` : "Update texted";
+}
 
 export const MAX_TIMELINE_EVENTS = 100;
 
@@ -85,7 +91,7 @@ export function buildClientTimeline(inspections: TimelineInspection[], comms: Ti
       kind: sms ? "sms_sent" : "email_sent",
       at: c.createdAt.toISOString(),
       title: sms
-        ? `${SMS_LABEL[c.eventType] ?? "Update texted"} (${job.inspectionNumber})`
+        ? `${smsTitle(c)} (${job.inspectionNumber})`
         : `${EMAIL_LABEL[c.eventType] ?? "Update emailed"} (${job.inspectionNumber})`,
       inspectionId: c.inspectionId,
     });
