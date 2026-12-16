@@ -20,7 +20,7 @@ import {
   reportLinkableInTx,
   resolveInspectionReach,
 } from "@/lib/auth/assert-tenancy";
-import { escapeLike } from "@/lib/search-utils";
+import { MAX_SEARCH_LENGTH, escapeLike } from "@/lib/search-utils";
 import { parseInspectionDate } from "@/lib/parse-date";
 import {
   enumEqualityOrIn,
@@ -215,6 +215,13 @@ export async function GET(request: NextRequest) {
 
     // Get search and filter parameters
     const search = searchParams.get("search");
+    if (search && search.trim().length > MAX_SEARCH_LENGTH) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: `Search is limited to ${MAX_SEARCH_LENGTH} characters.`,
+        status: 400,
+      });
+    }
     const status = searchParams.get("status");
     const category = searchParams.get("category"); // e.g. "1", "2", "3"
     const from = searchParams.get("from"); // ISO date string

@@ -125,7 +125,8 @@ export async function GET(request: NextRequest) {
         ],
       };
     };
-    const exact = { equals: rawQuery, mode: "insensitive" } as const;
+    // ILIKE with every wildcard escaped is a case-insensitive exact match.
+    const exact = { equals: escapeLike(rawQuery), mode: "insensitive" } as const;
     const inspectionSelect = {
       id: true,
       inspectionNumber: true,

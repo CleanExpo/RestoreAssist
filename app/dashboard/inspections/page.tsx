@@ -214,7 +214,11 @@ export default function InspectionsPage() {
       ? { kind: "updated", message: "Inspections updated" }
       : { kind: "error", message: "Could not refresh inspections. Try again." };
   });
+  // The data on screen when the URL last changed. Until useFetch replaces it,
+  // its cursor belongs to the previous query and must not be followed.
+  const staleData = useRef<JobsPage | null>(null);
   useEffect(() => {
+    staleData.current = inspectionsData;
     setExtraInspections([]);
     setMoreCursor(undefined);
     setLoadingMore(false);
@@ -320,6 +324,7 @@ export default function InspectionsPage() {
       (dateFrom || dateTo) &&
       cursor &&
       !loading &&
+      inspectionsData !== staleData.current &&
       !loadingMore &&
       !loadMoreFailed &&
       inspections.length < MAX_DATE_SCAN_ROWS
@@ -328,7 +333,7 @@ export default function InspectionsPage() {
     }
     // loadMore is recreated each render; the guards above stop any loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverSearch, dateFrom, dateTo, cursor, loading, loadingMore, loadMoreFailed, inspections.length]);
+  }, [serverSearch, dateFrom, dateTo, cursor, loading, inspectionsData, loadingMore, loadMoreFailed, inspections.length]);
 
   // Bulk actions reach only what is on screen: a selection a filter has since
   // hidden must not be deleted unseen.
@@ -494,7 +499,7 @@ export default function InspectionsPage() {
               : "bg-neutral-100 dark:bg-slate-800 text-neutral-600 dark:text-slate-400 hover:bg-neutral-200 dark:hover:bg-slate-700",
           )}
         >
-          All{activeOnly ? "" : ` (${inspections.length})`}
+          All{activeOnly || serverSearch ? "" : ` (${inspections.length})`}
         </button>
         {activeOnly && (
           <button
