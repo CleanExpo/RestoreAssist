@@ -7,7 +7,8 @@ vi.mock("../../workspace/provider-connections", () => ({
 }));
 
 const byokDispatch = vi.fn();
-vi.mock("../byok-client", () => ({
+vi.mock("../byok-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../byok-client")>()),
   byokDispatch: (...args: unknown[]) => byokDispatch(...args),
 }));
 

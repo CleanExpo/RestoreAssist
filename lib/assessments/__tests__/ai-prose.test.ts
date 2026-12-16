@@ -55,6 +55,7 @@ beforeEach(() => {
 
 describe("enhanceReportProse", () => {
   it("degrades to original when workspace budget exhausted", async () => {
+    mockedKey.mockResolvedValueOnce({ workspaceId: "ws_1", apiKey: "sk-ant-test" });
     mockedBudget.mockResolvedValueOnce({
       ok: false,
       error: "Daily budget exhausted",
@@ -171,15 +172,8 @@ describe("enhanceReportProse", () => {
     messagesCreate.mockReset();
   });
 
-  it("releases the reservation at $0 when no API key is available", async () => {
+  it("holds nothing when no API key is available", async () => {
     mockedSettle.mockClear();
-    mockedBudget.mockResolvedValueOnce({
-      ok: true,
-      budgetUsd: 50,
-      spentTodayUsd: 0,
-      remainingUsd: 50,
-      reservationId: "res_10",
-    });
     mockedKey.mockRejectedValueOnce(new Error("no key"));
 
     await enhanceReportProse({
@@ -189,9 +183,25 @@ describe("enhanceReportProse", () => {
       userId: "u_1",
     });
 
+    expect(mockedBudget).not.toHaveBeenCalled();
+    expect(mockedSettle).not.toHaveBeenCalled();
+  });
+
+  it("keeps the estimate for a timed-out section but not for a refused one", async () => {
+    mockedSettle.mockClear();
+    mockedKey.mockResolvedValueOnce({ workspaceId: "ws_1", apiKey: "sk-ant-test" });
+    mockedBudget.mockResolvedValueOnce({ ok: true, budgetUsd: 50, spentTodayUsd: 0, remainingUsd: 50, reservationId: "res_11" });
+    messagesCreate
+      .mockRejectedValueOnce(Object.assign(new Error("Request timed out"), { status: undefined }))
+      .mockRejectedValueOnce(Object.assign(new Error("invalid x-api-key"), { status: 401 }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await enhanceReportProse({ domain: "WATER", sections: sampleSections, workspaceId: "ws_1", userId: "u_1" });
+
+    expect(mockedBudget).toHaveBeenCalledWith(expect.objectContaining({ estimatedCostUsd: 0.008 }));
     expect(mockedSettle).toHaveBeenCalledWith(
-      "res_10",
-      expect.objectContaining({ estimatedCostUsd: 0, success: false }),
+      "res_11",
+      expect.objectContaining({ estimatedCostUsd: 0.004, success: false }),
     );
   });
 
@@ -258,8 +268,9 @@ describe("enhanceReportProse", () => {
     expect(result.sections[0].body).toBe("Fenced prose.");
   });
 
-  it("skips the budget check when workspaceId is null", async () => {
-    mockedKey.mockResolvedValueOnce({ workspaceId: "ws_1", apiKey: "sk-ant-test" });
+  it("holds the budget of the workspace that owns the key, even when the caller has none", async () => {
+    mockedKey.mockResolvedValueOnce({ workspaceId: "ws_org_owner", apiKey: "sk-ant-test" });
+    mockedBudget.mockResolvedValueOnce({ ok: true, budgetUsd: 50, spentTodayUsd: 0, remainingUsd: 50, reservationId: "res_12" });
     messagesCreate.mockResolvedValue({
       content: [{ type: "text", text: '{"body":"ok"}' }],
       usage: { input_tokens: 10, output_tokens: 10 },
@@ -272,7 +283,7 @@ describe("enhanceReportProse", () => {
       userId: "u_1",
     });
 
-    expect(mockedBudget).not.toHaveBeenCalled();
+    expect(mockedBudget).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "ws_org_owner" }));
     expect(result.enhanced).toBe(true);
   });
 });

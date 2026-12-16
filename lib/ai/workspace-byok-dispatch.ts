@@ -16,6 +16,7 @@
 
 import {
   byokDispatch,
+  BYOK_ALLOWED_MODELS,
   type ByokRequest,
   type ByokResponse,
   type AllowedModel,
@@ -272,6 +273,28 @@ export async function workspaceByokDispatch(
   }
 
   // 1b. Central budget enforcement (before dispatch and before logging).
+  // A model outside the allowlist is refused here, before anything is
+  // reserved, with the same message byokDispatch gives. The refusal is still
+  // logged (at $0: no provider was called) so it shows in usage.
+  if (!(BYOK_ALLOWED_MODELS as readonly string[]).includes(req.model)) {
+    logAiUsage({
+      workspaceId,
+      memberId,
+      provider: connectionProviderToLogProvider(provider),
+      model: req.model,
+      taskType: taskType ?? "unknown",
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+      latencyMs: 0,
+      success: false,
+      errorType: "model_not_allowed",
+      metadata: { workspaceId },
+    });
+    throw new Error(
+      `Model "${req.model}" is not in the BYOK allowlist. Allowed: ${BYOK_ALLOWED_MODELS.join(", ")}`,
+    );
+  }
   const policy = taskType
     ? getAiTaskPolicy(taskType as AiTaskClass) ?? null
     : null;
@@ -484,7 +507,9 @@ export async function workspaceRouteAiRequest(
   const errorType = routeError ? classifyError(routeError) : undefined;
   const estimatedCostUsd = settledCostUsd({
     success,
-    hasUsage: Boolean(response?.usage) || response?.estimatedCostUsd != null,
+    // Only reported token usage proves the real cost. A tier that returns a
+    // cost without usage (computed from absent counts as $0) keeps the hold.
+    hasUsage: Boolean(response?.usage),
     actualUsd:
       response?.estimatedCostUsd ??
       estimateCostUsd(logProvider, modelUsed, inputTokens, outputTokens),

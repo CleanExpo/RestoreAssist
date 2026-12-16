@@ -28,9 +28,20 @@ import type { ReportSection, AssessmentDomain } from "./types";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
 const PROSE_MODEL = "claude-haiku-4-5-20251001";
-// Estimate the worst-case spend per assessment generation. Used by the
-// budget-guard pre-check; the real spend is recorded after the call.
-const PROSE_COST_ESTIMATE_USD = 0.01;
+// The most one section can cost on Haiku 4.5 ($1/$5 per MTok): ~2,000
+// input tokens and the 400-token output cap. Held per section while the
+// rewrite runs; the real cost replaces it when it finishes.
+const PROSE_SECTION_ESTIMATE_USD = 0.004;
+
+/**
+ * True when the API refused a call without doing billable work: bad request,
+ * bad key, no permission, not found, too large, rate limited or overloaded.
+ * Timeouts, dropped connections and other server errors may have been billed.
+ */
+function refusedWithoutBilling(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === "number" && [400, 401, 403, 404, 413, 429, 529].includes(status);
+}
 
 export interface EnhanceProseArgs {
   domain: AssessmentDomain;
@@ -123,29 +134,35 @@ export async function enhanceReportProse(
 ): Promise<EnhanceProseResult> {
   const original = args.sections;
 
-  // 1. Budget check and reservation (skipped for legacy null workspace).
-  // The estimate is held until the real cost is known (settle() below).
+  // 1. Resolve the workspace's own BYOK Anthropic key (RA-6963, P1). Never the
+  // platform ANTHROPIC_API_KEY. No key (NoWorkspaceKeyError) degrades to the
+  // original sections, exactly as before — no HTTP change.
+  let apiKey: string;
+  let keyWorkspaceId: string;
+  try {
+    const resolved = await resolveWorkspaceAiKey(args.userId, "ANTHROPIC");
+    apiKey = resolved.apiKey;
+    keyWorkspaceId = resolved.workspaceId;
+  } catch {
+    return {
+      sections: original,
+      enhanced: false,
+      degradedReason: "NO_API_KEY",
+      costUsd: null,
+      latencyMs: null,
+      modelUsed: null,
+    };
+  }
+
+  // 2. Reserve the most these rewrites can cost against the workspace that
+  // owns the key (it pays), so the daily budget can't be overrun. Skipped for
+  // pilot accounting and when there is nothing to rewrite.
   const startedAt = Date.now();
   let reservationId: string | null = null;
-  const settle = (costUsd: number, success: boolean, inputTokens = 0, outputTokens = 0, errorType?: string) => {
-    if (!reservationId || !args.workspaceId) return;
-    settleAiUsage(reservationId, {
-      workspaceId: args.workspaceId,
-      provider: "ANTHROPIC",
-      model: PROSE_MODEL,
-      taskType: "assessment_prose",
-      inputTokens,
-      outputTokens,
-      estimatedCostUsd: costUsd,
-      latencyMs: Date.now() - startedAt,
-      success,
-      errorType,
-    });
-  };
-  if (args.workspaceId && !args.pilotAccounting) {
+  if (!args.pilotAccounting && original.length > 0) {
     const budget = await reserveWorkspaceBudget({
-      workspaceId: args.workspaceId,
-      estimatedCostUsd: PROSE_COST_ESTIMATE_USD,
+      workspaceId: keyWorkspaceId,
+      estimatedCostUsd: original.length * PROSE_SECTION_ESTIMATE_USD,
       provider: "ANTHROPIC",
       model: PROSE_MODEL,
       taskType: "assessment_prose",
@@ -163,24 +180,6 @@ export async function enhanceReportProse(
     reservationId = budget.reservationId;
   }
 
-  // 2. Resolve the workspace's own BYOK Anthropic key (RA-6963, P1). Never the
-  // platform ANTHROPIC_API_KEY. No key (NoWorkspaceKeyError) degrades to the
-  // original sections, exactly as before — no HTTP change.
-  let apiKey: string;
-  try {
-    apiKey = (await resolveWorkspaceAiKey(args.userId, "ANTHROPIC")).apiKey;
-  } catch {
-    settle(0, false, 0, 0, "NO_API_KEY"); // no call made: release the hold
-    return {
-      sections: original,
-      enhanced: false,
-      degradedReason: "NO_API_KEY",
-      costUsd: null,
-      latencyMs: null,
-      modelUsed: null,
-    };
-  }
-
   const client = new Anthropic({ apiKey });
   const tone = DOMAIN_TONE[args.domain] ?? "restoration assessor";
   const systemPrompt = `You are a ${tone}. ${SYSTEM_PROMPT_BASE}`;
@@ -190,6 +189,8 @@ export async function enhanceReportProse(
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let allOk = true;
+  // Sections whose call failed in a way that may still have been billed.
+  let uncertainUsd = 0;
 
   for (const section of original) {
     try {
@@ -218,6 +219,7 @@ export async function enhanceReportProse(
         allOk = false;
       }
     } catch (err) {
+      if (!refusedWithoutBilling(err)) uncertainUsd += PROSE_SECTION_ESTIMATE_USD;
       console.error("[ai-prose] section enhancement failed", err);
       enhanced.push(section);
       allOk = false;
@@ -228,15 +230,22 @@ export async function enhanceReportProse(
   // Haiku 4.5 pricing: $1/MTok input, $5/MTok output (Apr 2026 reference).
   const costUsd =
     (totalInputTokens / 1_000_000) * 1 + (totalOutputTokens / 1_000_000) * 5;
-  // Real usage replaces the reserved estimate. When every section failed
-  // with no usage reported, keep the estimate: those calls may have billed.
-  settle(
-    totalInputTokens + totalOutputTokens > 0 ? costUsd : PROSE_COST_ESTIMATE_USD,
-    allOk,
-    totalInputTokens,
-    totalOutputTokens,
-    allOk ? undefined : "PARTIAL_PARSE_FAIL",
-  );
+  // Real usage replaces the reserved estimate, plus the estimate for any
+  // section that failed in a way that may still have been billed.
+  if (reservationId) {
+    settleAiUsage(reservationId, {
+      workspaceId: keyWorkspaceId,
+      provider: "ANTHROPIC",
+      model: PROSE_MODEL,
+      taskType: "assessment_prose",
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      estimatedCostUsd: costUsd + uncertainUsd,
+      latencyMs: Date.now() - startedAt,
+      success: allOk,
+      errorType: allOk ? undefined : "PARTIAL_PARSE_FAIL",
+    });
+  }
 
   return {
     sections: enhanced,

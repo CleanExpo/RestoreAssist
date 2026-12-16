@@ -219,6 +219,10 @@ export async function reserveWorkspaceBudget(
       if (!result.ok) return result;
       const row = await tx.aiUsageLog.create({
         data: {
+          // Stamped now, after the lock: a default would use the
+          // transaction's start time, which can fall in the previous UTC day
+          // when the lock wait crosses midnight.
+          createdAt: new Date(),
           workspaceId: args.workspaceId,
           memberId: args.memberId ?? null,
           provider: args.provider,

@@ -36,10 +36,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import {
-  checkWorkspaceBudget,
   reserveWorkspaceBudget,
 } from "@/lib/ai/budget-guard";
-import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import {
   logAiUsage,
   settleAiUsage,
@@ -86,11 +84,11 @@ import {
 import { withAiSuggestedRoomIds } from "@/lib/sketch/sketch-field-status";
 import { summariseReaderOutcome } from "@/lib/sketch/import-outcome-message";
 
-// RA-1707 / P0-2 — Vision call costs roughly $0.005-0.012 per image at
-// claude-sonnet-4-x pricing (depends on image dimensions). We assume the
-// upper bound for the pre-call budget check; actual cost is logged
-// post-call from the API response's token counts.
-const VISION_COST_ESTIMATE_USD = 0.012;
+// RA-1707 / P0-2 — the amount held against the daily budget while a read
+// runs: the most one read can cost on claude-sonnet-4-6 ($3/$15 per MTok):
+// up to ~3,000 input tokens (image + prompt) and the 2,048-token output cap
+// = $0.009 + $0.031. The real cost replaces it when the read finishes.
+const VISION_COST_ESTIMATE_USD = 0.04;
 
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024; // 10 MB file plus multipart overhead
 const ALLOWED_TYPES = ["image/jpeg", "image/png"] as const;
@@ -214,28 +212,9 @@ export async function POST(
     });
     if (rateLimited) return rateLimited;
 
-    // RA-1707 / P0-2 — workspace AI daily budget check. Resolves the user's
-    // active workspace and rejects when this Vision call would tip the org
-    // over its daily ceiling. Defensive: when getWorkspaceForUser returns
-    // null (user has no workspace bound) we still allow — pilots in legacy
-    // user-scoped accounts continue to work.
-    const workspace = await getWorkspaceForUser(userId);
-    if (workspace) {
-      const budget = await checkWorkspaceBudget({
-        workspaceId: workspace.id,
-        estimatedCostUsd: VISION_COST_ESTIMATE_USD,
-      });
-      if (!budget.ok) {
-        return NextResponse.json(
-          {
-            error: budget.error,
-            remainingUsd: budget.remainingUsd,
-            budgetUsd: budget.budgetUsd,
-          },
-          { status: 429 },
-        );
-      }
-    }
+    // The daily budget is reserved against the workspace that owns the AI
+    // key, right before the read (runRead). Set once the key is resolved.
+    let workspace: { id: string } | null = null;
 
     let photoBytes: Buffer | null = null;
     let photoType: (typeof ALLOWED_TYPES)[number] = "image/png";
@@ -308,7 +287,11 @@ export async function POST(
     // platform's ANTHROPIC_API_KEY on a client's sketch-import workload.
     let apiKey: string;
     try {
-      apiKey = (await resolveWorkspaceAiKey(userId, "ANTHROPIC")).apiKey;
+      const resolvedKey = await resolveWorkspaceAiKey(userId, "ANTHROPIC");
+      apiKey = resolvedKey.apiKey;
+      // Spend and budget belong to the workspace whose key pays (it can be
+      // the organisation owner's, not the caller's own workspace).
+      workspace = { id: resolvedKey.workspaceId };
     } catch (err) {
       if (!(err instanceof NoWorkspaceKeyError)) throw err;
       console.error("[InspectionsSketchImport]", {
@@ -326,6 +309,8 @@ export async function POST(
     }
 
     let providerFailureReason: string | null = null;
+    // True when the budget refused the read before any AI call was made.
+    let refusedBeforeRead = false;
     const runRead = async (
       imageBytes: Buffer,
       mediaType: (typeof ALLOWED_TYPES)[number],
@@ -351,6 +336,7 @@ export async function POST(
           metadata: { inspectionId },
         });
         if (!reserved.ok) {
+          refusedBeforeRead = true;
           return NextResponse.json(
             {
               error: reserved.error,
@@ -365,9 +351,7 @@ export async function POST(
       // Refusals the provider doesn't bill count nothing; any other failure
       // may have been billed, so it keeps the reserved estimate.
       const failureCostUsd = (reason: string | undefined) =>
-        reason === "KEY_MISSING" ||
-        reason === "RATE_LIMITED" ||
-        reason === "MODEL_OVERLOADED"
+        reason && providerRefusedWithoutReading(reason)
           ? 0
           : VISION_COST_ESTIMATE_USD;
       const recordUsage = (usage: AiUsageLogInput) => {
@@ -696,8 +680,9 @@ export async function POST(
             // no output frees the read for a retry; anything else may be billed.
             if (response.status !== 200) {
               if (
-                providerFailureReason &&
-                providerRefusedWithoutReading(providerFailureReason)
+                refusedBeforeRead ||
+                (providerFailureReason &&
+                  providerRefusedWithoutReading(providerFailureReason))
               ) {
                 await releasePaidRead(inspectionId, boundBinding, userId);
               }

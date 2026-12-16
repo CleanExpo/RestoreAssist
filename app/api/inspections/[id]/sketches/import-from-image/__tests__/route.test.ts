@@ -119,7 +119,7 @@ beforeEach(() => {
   claimSketchFindFirst.mockReset().mockResolvedValue(null);
   claimSketchUpdate.mockReset();
   claimSketchCreate.mockReset().mockResolvedValue({ id: "s_new" });
-  resolveWorkspaceAiKey.mockReset().mockResolvedValue({ apiKey: "sk-test" });
+  resolveWorkspaceAiKey.mockReset().mockResolvedValue({ apiKey: "sk-test", workspaceId: "ws_1" });
 });
 
 describe("POST /api/inspections/[id]/sketches/import-from-image", () => {
@@ -352,6 +352,27 @@ describe("POST /api/inspections/[id]/sketches/import-from-image", () => {
         model: "abliterated-model-large-flash",
       });
       expect(body.primaryFailure?.reason).toBe("MODEL_OVERLOADED");
+    });
+
+    it("holds the budget of the workspace that owns the key, at the most a read can cost", async () => {
+      getWorkspaceForUser.mockResolvedValue({ id: "ws_mine" });
+      resolveWorkspaceAiKey.mockResolvedValueOnce({ apiKey: "sk-org", workspaceId: "ws_org_owner" });
+      importSketchFromImage.mockResolvedValueOnce({
+        ok: false,
+        reason: "KEY_INVALID",
+        detail: "401",
+      });
+      vi.spyOn(console, "error").mockImplementation(() => {});
+
+      await POST(makeRequest(jpeg()), ctx());
+
+      expect(checkWorkspaceBudget).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "ws_org_owner", estimatedCostUsd: 0.04 }),
+      );
+      // A rejected key was never billed, so the hold is released at $0.
+      expect(logAiUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "ws_org_owner", estimatedCostUsd: 0, errorType: "KEY_INVALID" }),
+      );
     });
 
     it("a backup read returns ai-suggested rooms and logs only the primary failure under ANTHROPIC", async () => {
