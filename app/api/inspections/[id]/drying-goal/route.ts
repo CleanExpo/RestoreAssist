@@ -375,7 +375,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         // judge again on what is stored now, so a wet reading or an undone
         // removal that committed after the check above is never certified over.
         const locked = await loadCurrentDrying(tx, inspectionId, materialTargets);
-        if (!locked.met) return { refused: locked } as const;
+        if (!locked.met) return { kind: "refused", assessed: locked } as const;
         const readingSnapshot = locked.evaluation.snapshot;
         const claimed = await tx.dryingGoalRecord.updateMany({
           where: { inspectionId, goalAchieved: false },
@@ -390,11 +390,16 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         });
         if (claimed.count === 0) return null;
         const row = await tx.dryingGoalRecord.findUnique({ where: { inspectionId } });
-        return row ? ({ row, assessed: locked } as const) : null;
+        return row ? ({ kind: "certified", row, assessed: locked } as const) : null;
       },
     );
-    if (updated && "refused" in updated) {
-      return notMetResponse(updated.refused)!;
+    // A discriminant, so strict TypeScript narrows both shapes.
+    if (updated?.kind === "refused") {
+      return notMetResponse(updated.assessed) ?? apiError(request, {
+        code: "CONFLICT",
+        message: "The drying goal changed while it was being certified. Check again.",
+        status: 409,
+      });
     }
     if (!updated) {
       return apiError(request, {
