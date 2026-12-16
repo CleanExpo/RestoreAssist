@@ -40,8 +40,15 @@ describe("one rate table for every offered model", () => {
 
   it("the contents-manifest disclosure uses the same table (Opus 4.6 at $5/$25)", () => {
     const { estimatedCostUsd } = estimateManifestCost(2, "claude-opus-4-6" as never);
-    expect(estimatedCostUsd).toBeCloseTo(0.0815, 4); // 3800 in × $5 + 2500 out × $25 per MTok
+    expect(estimatedCostUsd).toBeCloseTo(0.0825, 4); // 4000 in × $5 + 2500 out × $25 per MTok
   });
+});
+
+it("prices 20 high-resolution manifest photos with the generation output cap", () => {
+  const model = "claude-opus-5-5";
+  expect(estimateManifestCost(20, model).estimatedCostUsd).toBeCloseTo(
+    estimateModelCostUsd(model, 20 * 4784 + 800, 8192), 4,
+  );
 });
 
 describe("Gemini usage", () => {

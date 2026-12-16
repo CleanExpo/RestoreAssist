@@ -23,6 +23,22 @@ import { apiError, fromException } from "@/lib/api-errors";
 
 const CONTENTS_MANIFEST_FAILURE_ERROR = "Contents manifest generation failed";
 
+function budgetRefusalMessage(err: BudgetExceededError): string {
+  if (err.reason === "per_call_cap") {
+    return "This photo set is too large for one AI request. Try fewer photos at a time.";
+  }
+  if (err.remainingUsd <= 0) {
+    return "Today's AI budget is used up. It resets at 10 am Brisbane time (11 am in Sydney and Melbourne during daylight saving), or you can raise the budget in Workspace Settings \u2192 AI Providers.";
+  }
+
+  const cost = err.estimatedCostUsd;
+  const remaining = err.remainingUsd;
+  // Keep sub-cent differences visible for small requests.
+  const digits = remaining < 0.01 || cost?.toFixed(2) === remaining.toFixed(2) ? 6 : 2;
+  const estimate = cost == null ? "" : ` (estimated $${cost.toFixed(digits)})`;
+  return `This request${estimate} is more than the $${remaining.toFixed(digits)} left today. Try fewer photos.`;
+}
+
 /**
  * [RA-405] Contents Manifest API
  * POST — Generate AI contents manifest from inspection photos
@@ -191,6 +207,11 @@ export async function POST(request: NextRequest) {
       knownDamageType: body.context?.knownDamageType,
     };
 
+    const member = await prisma.workspaceMember.findFirst({
+      where: { workspaceId: workspace.id, userId: session.user.id, status: "ACTIVE" },
+      select: { id: true },
+    });
+
     const manifest = await generateContentsManifest(
       body.inspectionId,
       photos,
@@ -198,6 +219,7 @@ export async function POST(request: NextRequest) {
       // Through the workspace chokepoint: daily budget enforced, usage logged.
       (req) =>
         workspaceRouteAiRequest(workspace.id, req, {
+          memberId: member?.id,
           preferredModel: body.model as AllowedModel,
         }),
     );
@@ -233,10 +255,7 @@ export async function POST(request: NextRequest) {
           })
         : apiError(request, {
             code: "RATE_LIMITED",
-            message:
-              err.reason === "per_call_cap"
-                ? "This photo set is too large for one AI request. Try fewer photos at a time."
-                : "Your workspace has reached its daily AI budget. It resets at 10 am Brisbane time (11 am in Sydney and Melbourne during daylight saving), or you can raise the budget in Workspace Settings → AI Providers.",
+            message: budgetRefusalMessage(err),
             status: 429,
             err,
             stage: "budget",

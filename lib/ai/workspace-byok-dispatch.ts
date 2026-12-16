@@ -53,7 +53,7 @@ import { modelRejectsSamplingParams } from "@/lib/anthropic-models";
 /**
  * Map a BYOK model name to its ProviderConnection AiProvider enum value.
  */
-function modelToConnectionProvider(model: AllowedModel): ConnectionAiProvider {
+export function modelToConnectionProvider(model: AllowedModel): "ANTHROPIC" | "GOOGLE" | "OPENAI" {
   if (model.startsWith("claude-")) return "ANTHROPIC";
   if (model.startsWith("gemini-")) return "GOOGLE";
   if (model.startsWith("gpt-")) return "OPENAI";
@@ -112,7 +112,7 @@ function estimateInputTokensFromText(...parts: (string | undefined)[]): number {
  * Claude models and other providers cap near 1,600.
  * https://platform.claude.com/docs/en/build-with-claude/vision
  */
-function estimateImageTokens(model: string, imageCount: number): number {
+export function estimateImageTokens(model: string, imageCount: number): number {
   if (imageCount <= 0) return 0;
   const perImage =
     model.startsWith("claude-") && modelRejectsSamplingParams(model)
@@ -197,6 +197,7 @@ async function enforceBudget(args: {
       : "check_unavailable";
     throw new BudgetExceededError({
       message: result.error,
+      estimatedCostUsd,
       budgetUsd: result.budgetUsd,
       spentTodayUsd: result.spentTodayUsd,
       remainingUsd: result.remainingUsd,

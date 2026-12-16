@@ -70,6 +70,7 @@ export class BudgetExceededError extends Error {
   readonly budgetUsd: number;
   readonly spentTodayUsd: number;
   readonly remainingUsd: number;
+  readonly estimatedCostUsd?: number;
   readonly reason: "over_budget" | "check_unavailable" | "per_call_cap";
 
   constructor(args: {
@@ -77,6 +78,7 @@ export class BudgetExceededError extends Error {
     budgetUsd: number;
     spentTodayUsd: number;
     remainingUsd: number;
+    estimatedCostUsd?: number;
     reason: "over_budget" | "check_unavailable" | "per_call_cap";
   }) {
     super(args.message);
@@ -84,6 +86,7 @@ export class BudgetExceededError extends Error {
     this.budgetUsd = args.budgetUsd;
     this.spentTodayUsd = args.spentTodayUsd;
     this.remainingUsd = args.remainingUsd;
+    this.estimatedCostUsd = args.estimatedCostUsd;
     this.reason = args.reason;
   }
 }
