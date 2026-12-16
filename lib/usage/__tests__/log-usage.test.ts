@@ -72,3 +72,11 @@ describe("estimateCostUsd — Anthropic model pricing", () => {
     ).toBeCloseTo(0.0500005 + 2.5, 6);
   });
 });
+
+describe("estimateCostUsd — Opus 4.6", () => {
+  it("prices claude-opus-4-6 at $5/$25 per MTok, not the Sonnet fallback", () => {
+    expect(
+      estimateCostUsd("ANTHROPIC", "claude-opus-4-6", 1_000_000, 1_000_000),
+    ).toBeCloseTo(30, 6);
+  });
+});
