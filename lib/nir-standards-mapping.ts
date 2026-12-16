@@ -1025,14 +1025,18 @@ export function customerStandardDesignation(
   return country === "NZ" ? "IICRC S500" : AS_IICRC_ADOPTIONS.S500.designation;
 }
 
-/** For citation fields only. Technician justifications are evidence. */
+/**
+ * For citation fields only, which the app fills in and no screen lets anyone
+ * type. Never pass a justification: a technician may have written it, and it is
+ * evidence. A citation without an edition gains the current one.
+ */
 export function currentS500Citations(
   text: string | null | undefined,
   country: string | null = "AU",
 ): string | undefined {
   if (!text) return undefined;
   return text.replace(
-    /(?:(?:ANSI\/|AS-)?IICRC\s+)?\bS500\s*[-:]\s*\d{4}\b/g,
+    /(?:(?:ANSI\/|AS-)?IICRC\s+S500(?:\s*[-:]\s*\d{4})?|\bS500\s*[-:]\s*\d{4})\b/g,
     customerStandardDesignation("S500", country),
   );
 }

@@ -328,7 +328,12 @@ export function transformNirToGuidewireClaim(
     .reduce((sum, li) => sum + li.unitRate! * li.quantity, 0);
 
   const citationText = nir.standardsCitations
-    .map((c) => `Reference: ${c.clauseRef}`)
+    // No compliance claim, but never hide from an insurer that work is needed.
+    .map((c) =>
+      c.complianceStatus === "COMPLIANT"
+        ? `Reference: ${c.clauseRef}`
+        : `Reference: ${c.clauseRef} (${c.complianceStatus})`,
+    )
     .join("; ");
 
   const locationFlags = nir.property.locationFlags;

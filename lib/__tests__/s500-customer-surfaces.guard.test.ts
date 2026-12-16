@@ -28,7 +28,10 @@ import {
   reportPdfHeaderStrap,
 } from "@/lib/generate-iicrc-report-pdf";
 import { describeClause } from "@/lib/reports/clause-descriptions";
-import { getRestorationInvoiceTypeById } from "@/lib/restoration-invoice-types";
+import {
+  getRestorationInvoiceTypeById,
+  templateLineKey,
+} from "@/lib/restoration-invoice-types";
 import { distinctClauseRefs } from "@/lib/generate-forensic-report-pdf";
 
 const REPO_ROOT = resolve(__dirname, "../..");
@@ -138,6 +141,24 @@ describe("customer and insurer surfaces (owner rulings 14/12 and 17/12/2026)", (
       "AS-IICRC S500:2025 §10.4.1",
     );
     expect(currentS500Citations(null)).toBeUndefined();
+  });
+
+  it("gives a citation with no edition the current one, and leaves others alone", () => {
+    expect(currentS500Citations(`IICRC ${STD} Sec 12.3.6`)).toBe(
+      "AS-IICRC S500:2025 Sec 12.3.6",
+    );
+    expect(currentS500Citations("AS-IICRC S500:2025 §7.1")).toBe("AS-IICRC S500:2025 §7.1");
+    expect(currentS500Citations(`IICRC ${STD} Sec 12.5`, "NZ")).toBe("IICRC S500 Sec 12.5");
+    expect(currentS500Citations("IICRC S520")).toBe("IICRC S520");
+  });
+
+  it("recognises an unchanged old invoice line, never an edited one", () => {
+    const key = templateLineKey("Treatment (reference: AS-IICRC S500:2025 §1.2)");
+    expect(templateLineKey(`Treatment per ANSI/IICRC ${STD}:${OLD_YEAR} §1.2`)).toBe(key);
+    expect(templateLineKey(`Treatment per ${STD} and S520`)).toBe(
+      templateLineKey("Treatment (reference: AS-IICRC S500:2025 and S520)"),
+    );
+    expect(templateLineKey(`Treatment, two visits, per ${STD} §1.2`)).not.toBe(key);
   });
 
   it("lists a clause saved under the old edition once in the forensic PDF", () => {

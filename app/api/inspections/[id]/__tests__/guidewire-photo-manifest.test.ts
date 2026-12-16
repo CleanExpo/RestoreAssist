@@ -1,3 +1,4 @@
+import { transformNirToGuidewireClaim } from "@/lib/nir-guidewire-integration";
 import { describe, expect, it, vi } from "vitest";
 
 // The route module pulls in next-auth/prisma/idempotency at import time.
@@ -58,6 +59,28 @@ describe("Guidewire photo manifest", () => {
     if (standard === "IICRC S500") {
       expect(JSON.stringify(generated)).not.toMatch(/AS-IICRC|S500[:-]\d{4}/);
     }
+  });
+
+  it("tells the insurer when work is needed, and never claims compliance", () => {
+    const nir = buildNirReportOutput(
+      makeInspection({ classifications: [{ standardReference: "IICRC S500 §7.1" }] }),
+      "Tech",
+      "user_1",
+    );
+    const text = (complianceStatus: "COMPLIANT" | "NON_COMPLIANT") =>
+      JSON.stringify(
+        transformNirToGuidewireClaim(
+          {
+            ...nir,
+            standardsCitations: nir.standardsCitations.map((c) => ({ ...c, complianceStatus })),
+          },
+          "POL-1",
+          "waterdamage",
+        ),
+      );
+    expect(nir.standardsCitations.length).toBeGreaterThan(0);
+    expect(text("NON_COMPLIANT")).toContain("(NON_COMPLIANT)");
+    expect(text("COMPLIANT")).not.toContain("COMPLIANT");
   });
 
   it("exports real GPS coordinates and category from damageCategory", () => {

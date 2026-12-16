@@ -5,6 +5,7 @@ import { useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import {
   RESTORATION_INVOICE_TYPES,
+  templateLineKey,
   getRestorationInvoiceTypeById,
   type RestorationInvoiceTypeLineItem,
 } from "@/lib/restoration-invoice-types";
@@ -213,7 +214,7 @@ export default function RestorationInvoiceForm({
         const original = RESTORATION_INVOICE_TYPES.find((t) => t.id === base.invoiceTypeId);
         base.lineItems = base.lineItems.map((item) => {
           const index = original?.defaultLineItems.findIndex(
-            (line) => line.description === item.description,
+            (line) => templateLineKey(line.description) === templateLineKey(item.description),
           ) ?? -1;
           return index < 0
             ? item

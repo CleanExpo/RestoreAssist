@@ -497,3 +497,16 @@ export function getRestorationInvoiceTypeById(
     })),
   };
 }
+
+/**
+ * A template line with the edition and the way it is cited taken out, so a line
+ * saved under an older edition is recognised as today's
+ * "... (reference: AS-IICRC S500:2025)". A line somebody edited matches nothing.
+ */
+export function templateLineKey(description: string): string {
+  return description
+    .replace(/ \(reference: ([^()]*)\)/, " per $1")
+    .replace(/ — Per (?=[^—]*$)/, " per ")
+    .replace(/(?:ANSI\/|AS-)?IICRC (?=S500)/g, "")
+    .replace(/\bS500[:-]\d{4}/g, "S500");
+}
