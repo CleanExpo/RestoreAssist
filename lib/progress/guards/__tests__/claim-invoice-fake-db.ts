@@ -82,6 +82,8 @@ export interface FakeDbOptions {
   paidRowsFor?: string[];
   pendingVariations?: number;
   openWhs?: number;
+  /** Inspection linked to the report, found when the claim has no inspectionId. */
+  reportInspectionId?: string | null;
   /** Drying goal records of the inspection (none = no drying requirement). */
   goalRecords?: {
     id: string;
@@ -134,6 +136,10 @@ export function fakeDb(options: FakeDbOptions = {}) {
     },
     wHSIncident: {
       count: async () => options.openWhs ?? 0,
+    },
+    inspection: {
+      findFirst: async () =>
+        options.reportInspectionId ? { id: options.reportInspectionId } : null,
     },
     dryingGoalRecord: {
       count: async () => (options.goalRecords ?? []).length,

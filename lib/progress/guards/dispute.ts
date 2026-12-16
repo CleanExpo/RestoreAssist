@@ -30,7 +30,10 @@
 
 import type { GuardFn } from "./types";
 import { loadClaimInvoices, settlementOf } from "./claim-invoices";
+import type { PrismaClient } from "@prisma/client";
 import { closeReadinessChecks } from "./close-readiness";
+
+type InspectionDb = Pick<PrismaClient, "inspection">;
 
 
 
@@ -65,18 +68,31 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
   }
   const invoice = settlement.invoices[0];
 
-  if (!ctx.inspectionId) {
-    // Without an inspection we cannot check WHS incidents, variations or
-    // drying, so the close must not pass on payment alone.
+  // Progress rows may be created without an inspection link. Resolve it
+  // through the report so the readiness checks still run. With no inspection
+  // at all there can be no WHS incidents, variations or drying records (all
+  // inspection-keyed), so the claim closes on settlement, as before.
+  const inspectionId =
+    ctx.inspectionId ??
+    (
+      await (db as InspectionDb).inspection.findFirst({
+        where: { reportId: ctx.reportId },
+        select: { id: true },
+      })
+    )?.id ??
+    null;
+  if (!inspectionId) {
     return {
-      passed: false,
-      reason:
-        "This claim has no linked inspection, so open WHS incidents, variations and drying can't be checked. Link the inspection before closing the job.",
-      snapshot: { invoiceId: invoice.id, note: "no_inspection_linked" },
+      passed: true,
+      snapshot: {
+        invoiceId: invoice.id,
+        status: invoice.status,
+        note: "no_inspection_linked",
+      },
     };
   }
 
-  const readiness = await closeReadinessChecks(db, ctx.inspectionId);
+  const readiness = await closeReadinessChecks(db, inspectionId);
   if (!readiness.passed) {
     return {
       passed: false,

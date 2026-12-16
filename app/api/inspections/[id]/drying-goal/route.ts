@@ -350,6 +350,41 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
 
     if (record.goalAchieved) {
+      // Retrospective sign-off: a goal achieved without sign-off would
+      // otherwise block Close Job forever (close readiness requires it).
+      // Sign-off is a certification, so the same rule as certifying applies:
+      // the owner's reach only, not the assigned technician (D-028). The
+      // write is scoped and conditional, so the first signatory wins.
+      if (signOffRequested && !record.signedOffBy) {
+        if (tenancy.data.viaAssignment) {
+          return apiError(request, {
+            code: "FORBIDDEN",
+            message: "The job owner or a manager signs off the drying goal.",
+            status: 403,
+          });
+        }
+        const signedAt = new Date();
+        const signed = await writeWithinInspectionScope(
+          tenancy.data.inspectionManyWhere,
+          { updatedAt: signedAt },
+          async (tx) => {
+            const claimed = await tx.dryingGoalRecord.updateMany({
+              where: { inspectionId, goalAchieved: true, signedOffBy: null },
+              data: { signedOffBy: session.user.id, signedOffAt: signedAt },
+            });
+            return claimed.count > 0 ? true : null;
+          },
+        );
+        if (signed) {
+          return NextResponse.json({
+            status: "ACHIEVED",
+            goalAchievedAt: record.goalAchievedAt,
+            totalDryingDays: record.totalDryingDays,
+            signedOffAt: signedAt,
+            message: "Drying Goal: ACHIEVED — signed off",
+          });
+        }
+      }
       return NextResponse.json({
         status: "ACHIEVED",
         goalAchievedAt: record.goalAchievedAt,

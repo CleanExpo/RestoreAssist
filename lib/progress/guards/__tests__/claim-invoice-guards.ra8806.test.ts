@@ -304,13 +304,22 @@ describe("close_claim — no linked inspection and drying", () => {
       ctx("close_claim"),
     );
 
-  it("blocks, rather than passes, when no inspection is linked", async () => {
+  it("resolves the inspection through the report when the claim has none, and runs the checks", async () => {
+    const res = await closeClaimGuard(
+      fakeDb({ invoices: [invoice()], reportInspectionId: "ins_r", pendingVariations: 1 }),
+      { ...ctx("close_claim"), inspectionId: null },
+    );
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("scope variation");
+  });
+
+  it("closes on settlement when no inspection exists at all (nothing inspection-keyed to check)", async () => {
     const res = await closeClaimGuard(fakeDb({ invoices: [invoice()] }), {
       ...ctx("close_claim"),
       inspectionId: null,
     });
-    expect(res.passed).toBe(false);
-    expect(res.reason).toContain("no linked inspection");
+    expect(res.passed).toBe(true);
+    expect(res.snapshot.note).toBe("no_inspection_linked");
   });
 
   it("passes when the job has no drying requirement", async () => {

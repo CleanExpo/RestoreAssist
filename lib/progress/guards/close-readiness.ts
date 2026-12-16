@@ -5,7 +5,7 @@
  * Shared by `closeClaimGuard` (claim Progress transition, report-keyed) and
  * the Close Job route (inspection-keyed), so both enforce the same rules:
  *   - No PENDING ScopeVariation
- *   - No OPEN WHSIncident of HIGH/CRITICAL severity
+ *   - No unresolved (not CLOSED) WHSIncident of HIGH/CRITICAL severity
  *   - When drying was formally started (a DryingGoalRecord exists), drying is
  *     certified: achieved, signed off, baseline and monitoring readings that
  *     have not been invalidated (see certifyDryingGuard)
@@ -43,7 +43,8 @@ export async function closeReadinessChecks(
       where: {
         inspectionId,
         severity: { in: ["HIGH", "CRITICAL"] },
-        status: "OPEN",
+        // OPEN, UNDER_REVIEW and REQUIRES_ESCALATION are all unresolved.
+        status: { not: "CLOSED" },
       },
     }),
     prisma.dryingGoalRecord.count({ where: { inspectionId } }),
@@ -61,7 +62,7 @@ export async function closeReadinessChecks(
     const one = openWhs === 1;
     return {
       passed: false,
-      reason: `${openWhs} high or critical WHS incident${one ? " is" : "s are"} still open. Resolve ${one ? "it" : "them"} before closing the job.`,
+      reason: `${openWhs} high or critical WHS incident${one ? " is" : "s are"} still unresolved. Close ${one ? "it" : "them"} before closing the job.`,
       snapshot: { openWhs },
     };
   }

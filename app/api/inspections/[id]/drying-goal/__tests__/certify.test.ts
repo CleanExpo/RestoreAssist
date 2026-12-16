@@ -166,3 +166,40 @@ describe("drying-goal PUT certification (D-028)", () => {
     expect(m.txUpdateMany).not.toHaveBeenCalled();
   });
 });
+
+describe("drying-goal PUT retrospective sign-off", () => {
+  const achievedUnsigned = {
+    inspectionId: "insp_1",
+    goalAchieved: true,
+    goalAchievedAt: new Date("2026-10-11T00:00:00Z"),
+    totalDryingDays: 3,
+    signedOffBy: null,
+    materialTargets: { Drywall: 20 },
+    startedAt: new Date("2026-10-08T00:00:00Z"),
+  };
+
+  it("lets the owner sign off a goal that was achieved without sign-off", async () => {
+    grant(false);
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    m.recordFindUnique.mockResolvedValue(achievedUnsigned);
+
+    const res = await put({ signedOffBy: "anyone" });
+
+    expect(res.status).toBe(200);
+    expect(m.txUpdateMany).toHaveBeenCalledWith({
+      where: { inspectionId: "insp_1", goalAchieved: true, signedOffBy: null },
+      data: expect.objectContaining({ signedOffBy: "owner_1" }),
+    });
+  });
+
+  it("refuses the assigned technician and writes nothing", async () => {
+    grant(true);
+    m.session.mockResolvedValue({ user: { id: "tech_1" } });
+    m.recordFindUnique.mockResolvedValue(achievedUnsigned);
+
+    const res = await put({ signedOffBy: "tech_1" });
+
+    expect(res.status).toBe(403);
+    expect(m.txUpdateMany).not.toHaveBeenCalled();
+  });
+});

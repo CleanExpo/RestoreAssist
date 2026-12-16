@@ -178,7 +178,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
               inspection: tenancy.data.childInspectionFilter,
             }),
           },
-          select: { currentState: true },
+          select: { currentState: true, version: true },
         });
         const fromState = progress?.currentState ?? ClaimState.INVOICE_PAID;
 
@@ -241,6 +241,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           previousState: fromState,
           currentState: ClaimState.CLOSED,
           closedAt: completedAt,
+          ...(progress ? { expectedVersion: progress.version } : {}),
         });
 
         return {
