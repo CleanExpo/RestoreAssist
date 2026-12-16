@@ -33,13 +33,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (tenancy.data.viaAssignment !== true) {
       const inspection = await prisma.inspection.findUnique({
         where: tenancy.data.inspectionWhere,
-        select: { userId: true },
+        select: { userId: true, technicianId: true },
       });
-      if (!inspection || !canUseOwnerJobActions({
+      // The assigned technician may text even when they also reach the job
+      // another way (then the tenancy check reports viaAssignment false).
+      if (!inspection || (inspection.technicianId !== userId && !canUseOwnerJobActions({
         role: session!.user!.role,
         callerId: userId,
         ownerId: inspection.userId,
-      })) {
+      }))) {
         return apiError(request, {
           code: "FORBIDDEN",
           message: "Only the technician assigned to this job, the owner or a manager can text the client.",

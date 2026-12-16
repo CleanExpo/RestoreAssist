@@ -160,15 +160,21 @@ describe("on my way", () => {
     expect(m.send).not.toHaveBeenCalled();
   });
 
-  it("uses the report client ahead of the job client", async () => {
+  it("uses the job's own client ahead of the report client (matches the client timeline)", async () => {
     (m.job as Record<string, unknown>).report = { client: { phone: "0499 123 456", pulseOptOut: false } };
+    await onTheWay();
+    expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61412345678" }));
+  });
+
+  it("uses the report client only when the job has none", async () => {
+    Object.assign(m.job as object, { client: null, report: { client: { phone: "0499 123 456", pulseOptOut: false } } });
     await onTheWay();
     expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61499123456" }));
   });
 
   it.each([
-    { report: { client: { phone: null, pulseOptOut: false } } },
-    { client: { phone: "02 9265 9333", pulseOptOut: false } },
+    { client: null, report: { client: { phone: null, pulseOptOut: false } } },
+    { client: { phone: "02 9265 9333", pulseOptOut: false }, report: { client: { phone: "0499 000 111", pulseOptOut: false } } },
   ])("never falls back when the selected client has no mobile (%j)", async (links) => {
     Object.assign(m.job as object, links, { insuredPhone: "0499 123 456" });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "NO_MOBILE" });

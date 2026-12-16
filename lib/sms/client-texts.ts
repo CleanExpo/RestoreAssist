@@ -69,6 +69,8 @@ export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
 };
 
 const ON_THE_WAY_COOLDOWN_MS = 30 * 60 * 1000;
+/** A send still "in progress" after this long is treated as uncertain. */
+const STALE_SENDING_MS = 5 * 60 * 1000;
 /** Rows that hold the claim: sent, being sent, or possibly sent. */
 const HOLDING = ["SUBMITTED", "SENT", "SENDING", "UNCERTAIN"];
 
@@ -151,7 +153,10 @@ export async function sendClientText(input: {
     if (!job) return { status: "FAILED" };
     const org = await jobOrganisation(job.userId, job.createdAt);
     const country: "AU" | "NZ" = org?.country === "NZ" ? "NZ" : "AU";
-    const client = job.report?.client ?? job.client;
+    // The job's own client first, matching the client timeline (which lists a
+    // client's jobs by Inspection.clientId); the report's client only when
+    // the job has none.
+    const client = job.client ?? job.report?.client;
     const mobile = toMobileE164(client ? client.phone : job.insuredPhone, country);
 
     const log = (data: { status: string; reason?: string | null; key: string; recipient?: string }) =>
@@ -216,8 +221,18 @@ export async function sendClientText(input: {
               }
             : { idempotencyKey: claimKey, status: { in: HOLDING } },
         orderBy: { createdAt: "desc" },
-        select: { status: true },
+        select: { id: true, status: true, createdAt: true },
       });
+      // A send that never finished (the server stopped mid-send) is not left
+      // "in progress" for ever: it becomes uncertain. It still blocks a resend,
+      // because the text may have gone.
+      if (holder?.status === "SENDING" && holder.createdAt.getTime() < now.getTime() - STALE_SENDING_MS) {
+        await tx.clientCommsLog.update({
+          where: { id: holder.id },
+          data: { status: "UNCERTAIN", suppressionReason: "no_reply" },
+        });
+        return { held: "UNCERTAIN" } as const;
+      }
       if (holder) return { held: holder.status } as const;
       const row = await tx.clientCommsLog.create({
         data: {

@@ -661,6 +661,12 @@ async function testTwilioCredentials(
   const body = (await owned.json().catch(() => null)) as
     | { incoming_phone_numbers?: Array<{ phone_number?: string; capabilities?: { sms?: boolean } }> }
     | null;
+  // An unreadable reply proves nothing about the number.
+  if (!body || !Array.isArray(body.incoming_phone_numbers)) {
+    throw new InconclusiveCheckError(
+      "Couldn't reach Twilio to check. Your saved details haven't changed; try again in a few minutes.",
+    );
+  }
   const numbers = (body?.incoming_phone_numbers ?? []).filter((n) => n.phone_number === fromNumber);
   if (numbers.length === 0) {
     throw new Error(`${fromNumber} isn't a number on this Twilio account. Check "Your Twilio number".`);

@@ -47,6 +47,14 @@ describe("POST on-the-way", () => {
     expect(m.send).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: id }));
   });
 
+  it("allows the assigned technician who also reaches the job another way", async () => {
+    m.session.mockResolvedValue({ user: { id: "tech_1", role: "USER" } });
+    m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" } } });
+    m.job.mockResolvedValue({ userId: "owner_1", technicianId: "tech_1" });
+    m.send.mockResolvedValue({ status: "SUBMITTED" });
+    expect((await call()).status).toBe(200);
+  });
+
   it("refuses an unassigned team member with write access", async () => {
     m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" } } });
     m.job.mockResolvedValue({ userId: "owner_1" });
