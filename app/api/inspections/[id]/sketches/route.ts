@@ -858,6 +858,9 @@ export async function POST(
                   name: node.name,
                   areaM2: node.areaM2,
                   perimeterM: node.perimeterM,
+                  // A save without a usable height keeps the stored one (spread omits
+                  // the key) rather than nulling it; a valid height always wins.
+                  ...(node.heightM != null ? { heightM: node.heightM } : {}),
                   materialSlug: node.materialSlug,
                   waterCategory: node.waterCategory,
                   provenance: resolved.provenance,
@@ -888,6 +891,7 @@ export async function POST(
                   name: node.name,
                   areaM2: node.areaM2,
                   perimeterM: node.perimeterM,
+                  heightM: node.heightM,
                   materialSlug: node.materialSlug,
                   waterCategory: node.waterCategory,
                   provenance: resolved.provenance,
