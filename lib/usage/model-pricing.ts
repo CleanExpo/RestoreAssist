@@ -55,6 +55,9 @@ export function modelRates(provider: AiProvider, model: string, inputTokens = 0)
   if (provider === "GOOGLE" && model === "gemini-3.1-pro" && inputTokens > 200_000) {
     return GEMINI_3_1_PRO_LONG_PROMPT_PRICING;
   }
+  if (provider === "OPENAI" && model === "gpt-5.4" && inputTokens > 272_000) {
+    return GPT_5_4_LONG_PROMPT_PRICING;
+  }
   return MODEL_PRICING[provider]?.[model] ?? providerCeiling(provider);
 }
 
@@ -64,6 +67,7 @@ function providerCeiling(provider: AiProvider): ModelPricing | undefined {
     ...Object.values(MODEL_PRICING[provider] ?? {}),
     ...(provider === "ANTHROPIC" ? [HAIKU_5_5_LONG_PROMPT_PRICING] : []),
     ...(provider === "GOOGLE" ? [GEMINI_3_1_PRO_LONG_PROMPT_PRICING] : []),
+    ...(provider === "OPENAI" ? [GPT_5_4_LONG_PROMPT_PRICING] : []),
   ];
   if (rates.length === 0) return undefined;
   return {
@@ -79,6 +83,12 @@ export interface ModelPricing {
 
 /** Self-hosted Gemma: an estimate, there is no list price. */
 const GEMMA_PRICING: ModelPricing = { inputPerMillion: 0.01, outputPerMillion: 0.02 };
+
+/**
+ * GPT-5.4 prompts over 272K tokens pay 2x input and 1.5x output for the whole
+ * request.
+ */
+const GPT_5_4_LONG_PROMPT_PRICING: ModelPricing = { inputPerMillion: 5.0, outputPerMillion: 22.5 };
 
 /** Gemini 3.1 Pro charges its higher rates once a prompt exceeds 200K tokens. */
 const GEMINI_3_1_PRO_LONG_PROMPT_PRICING: ModelPricing = { inputPerMillion: 4.0, outputPerMillion: 18.0 };
@@ -114,12 +124,10 @@ const MODEL_PRICING: Partial<Record<AiProvider, Record<string, ModelPricing>>> =
     OPENAI: {
       "gpt-4o": { inputPerMillion: 2.5, outputPerMillion: 10.0 },
       "gpt-4o-mini": { inputPerMillion: 0.15, outputPerMillion: 0.6 },
-      // GPT-5.4 and GPT-5.4 Mini are no longer on OpenAI's API pricing page
-      // (checked 17/12/2026), so no list price could be verified. Both are
-      // charged at the highest OpenAI rate configured here, the GPT-5.4 rate
-      // the app has always disclosed, so a budget check never under-counts.
-      "gpt-5.4": { inputPerMillion: 5.0, outputPerMillion: 15.0 },
-      "gpt-5.4-mini": { inputPerMillion: 5.0, outputPerMillion: 15.0 },
+      // developers.openai.com/api/docs/models/gpt-5.4 and .../gpt-5.4-mini
+      // (17/12/2026). GPT-5.4 prompts over 272K tokens use the long rate.
+      "gpt-5.4": { inputPerMillion: 2.5, outputPerMillion: 15.0 },
+      "gpt-5.4-mini": { inputPerMillion: 0.75, outputPerMillion: 4.5 },
     },
     GOOGLE: {
       // ai.google.dev/gemini-api/docs/pricing (17/12/2026), Gemini 3.1 Pro

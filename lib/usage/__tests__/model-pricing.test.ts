@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { estimateCostUsd, estimateModelCostUsd, modelRates } from "../model-pricing";
-import { estimateVisionCost } from "../../ai/byok-client";
+import { byokDispatch, estimateVisionCost } from "../../ai/byok-client";
 import { estimateManifestCost } from "../../ai/contents-manifest";
 
 const M = 1_000_000;
@@ -11,20 +11,22 @@ describe("one rate table for every offered model", () => {
     expect(estimateCostUsd("GOOGLE", "gemini-3.1-pro", 200_001, M)).toBeCloseTo(0.800004 + 18, 6);
   });
 
-  it.each(["gpt-5.4", "gpt-5.4-mini", "gemini-3.1-flash"])(
-    "%s has an explicit rate, never a cheaper generic provider default",
-    (model) => {
-      const provider = model.startsWith("gpt") ? "OPENAI" : "GOOGLE";
-      expect(modelRates(provider, model)).toBeDefined();
-      expect(estimateCostUsd(provider, model, M, M)).toBeGreaterThanOrEqual(provider === "OPENAI" ? 12.5 : 6.25);
-    },
-  );
+  it("prices GPT-5.4 and GPT-5.4 Mini at OpenAI's listed rates", () => {
+    expect(modelRates("OPENAI", "gpt-5.4")).toEqual({ inputPerMillion: 2.5, outputPerMillion: 15 });
+    expect(modelRates("OPENAI", "gpt-5.4-mini")).toEqual({ inputPerMillion: 0.75, outputPerMillion: 4.5 });
+  });
+
+  it("GPT-5.4 prompts over 272K tokens pay 2x input and 1.5x output", () => {
+    expect(estimateCostUsd("OPENAI", "gpt-5.4", 272_000, M)).toBeCloseTo(0.68 + 15, 6);
+    expect(estimateCostUsd("OPENAI", "gpt-5.4", 400_000, M)).toBeCloseTo(2 + 22.5, 6);
+  });
+
+  it("Gemini 3.1 Flash has a rate of its own (no list price found: Google's highest here)", () => {
+    expect(modelRates("GOOGLE", "gemini-3.1-flash")).toEqual({ inputPerMillion: 4, outputPerMillion: 18 });
+  });
 
   it("an unknown model pays its provider's highest configured rates", () => {
-    const openaiMax = Math.max(
-      ...["gpt-4o", "gpt-4o-mini", "gpt-5.4", "gpt-5.4-mini"].map((m) => estimateCostUsd("OPENAI", m, M, M)),
-    );
-    expect(estimateCostUsd("OPENAI", "gpt-unknown", M, M)).toBeGreaterThanOrEqual(openaiMax);
+    expect(estimateCostUsd("OPENAI", "gpt-unknown", M, M)).toBeCloseTo(5 + 22.5, 6);
     expect(estimateCostUsd("GOOGLE", "gemini-unknown", M, M)).toBeCloseTo(4 + 18, 6);
   });
 
@@ -39,5 +41,30 @@ describe("one rate table for every offered model", () => {
   it("the contents-manifest disclosure uses the same table (Opus 4.6 at $5/$25)", () => {
     const { estimatedCostUsd } = estimateManifestCost(2, "claude-opus-4-6" as never);
     expect(estimatedCostUsd).toBeCloseTo(0.0815, 4); // 3800 in × $5 + 2500 out × $25 per MTok
+  });
+});
+
+describe("Gemini usage", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("counts thinking tokens as output, since Google bills them", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{ content: { parts: [{ text: "ok" }] } }],
+          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, thoughtsTokenCount: 300 },
+        }),
+      }),
+    );
+    const res = await byokDispatch({
+      model: "gemini-3.1-pro",
+      apiKey: "test-key",
+      systemPrompt: "s",
+      userPrompt: "u",
+    });
+    expect(res.usage).toEqual({ inputTokens: 100, outputTokens: 320 });
   });
 });
