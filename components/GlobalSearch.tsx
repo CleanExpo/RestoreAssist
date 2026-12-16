@@ -98,6 +98,9 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
 
     setLoading(true);
     try {
+      // Wait for a pause in typing: searches are rate limited per person.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (id !== latestSearch.current) return;
       const response = await fetch(
         `/api/search?q=${encodeURIComponent(searchQuery)}&limit=12`,
       );
