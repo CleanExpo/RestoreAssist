@@ -2,7 +2,7 @@
 -- client. Email updates (pulseEnabled) and texts are separate consents, so
 -- connecting Twilio never starts texting jobs that only agreed to email.
 --
--- Additive only: one new column, default false, so every existing job stays
+-- Additive only: texts default to false, so every existing job stays
 -- untexted until someone turns it on. PostgreSQL 11+ adds a constant default
 -- without rewriting the table.
 --
@@ -12,3 +12,6 @@ SET lock_timeout = '5s';
 
 -- AlterTable
 ALTER TABLE "Inspection" ADD COLUMN "smsUpdatesEnabled" BOOLEAN NOT NULL DEFAULT false;
+
+ALTER TABLE "ClientCommsLog" ADD COLUMN "recipientClientId" TEXT;
+CREATE INDEX "ClientCommsLog_recipientClientId_idx" ON "ClientCommsLog"("recipientClientId");

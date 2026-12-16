@@ -146,16 +146,14 @@ export async function sendClientText(input: {
         createdAt: true,
         smsUpdatesEnabled: true,
         insuredPhone: true,
-        client: { select: { phone: true, pulseOptOut: true } },
-        report: { select: { client: { select: { phone: true, pulseOptOut: true } } } },
+        client: { select: { id: true, phone: true, pulseOptOut: true } },
+        report: { select: { client: { select: { id: true, phone: true, pulseOptOut: true } } } },
       },
     });
     if (!job) return { status: "FAILED" };
     const org = await jobOrganisation(job.userId, job.createdAt);
     const country: "AU" | "NZ" = org?.country === "NZ" ? "NZ" : "AU";
-    // The job's own client first, matching the client timeline (which lists a
-    // client's jobs by Inspection.clientId); the report's client only when
-    // the job has none.
+    // Prefer the job client and record the chosen recipient even if the job changes later.
     const client = job.client ?? job.report?.client;
     const mobile = toMobileE164(client ? client.phone : job.insuredPhone, country);
 
@@ -164,6 +162,7 @@ export async function sendClientText(input: {
         data: {
           inspectionId: input.inspectionId,
           channel: "SMS",
+          recipientClientId: client?.id ?? null,
           eventType,
           recipient: data.recipient ?? (mobile ? maskMobile(mobile) : "(none)"),
           status: data.status,
@@ -178,14 +177,14 @@ export async function sendClientText(input: {
       return { status: "SUPPRESSED", reason };
     };
 
-    if (!job.smsUpdatesEnabled) return suppress("UPDATES_OFF");
-    if (job.client?.pulseOptOut || job.report?.client?.pulseOptOut) return suppress("CLIENT_OPTED_OUT");
-    if (!mobile) return suppress("NO_MOBILE");
+    if (!job.smsUpdatesEnabled) return await suppress("UPDATES_OFF");
+    if (job.client?.pulseOptOut || job.report?.client?.pulseOptOut) return await suppress("CLIENT_OPTED_OUT");
+    if (!mobile) return await suppress("NO_MOBILE");
     if (!(await resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt }))) {
-      return suppress("NOT_THIS_BUSINESS");
+      return await suppress("NOT_THIS_BUSINESS");
     }
     const twilio = await resolveJobTwilio({ userId: job.userId, createdAt: job.createdAt });
-    if (!twilio.ok) return suppress(twilio.reason);
+    if (!twilio.ok) return await suppress(twilio.reason);
 
     let when: string | undefined;
     let claimKey: string;
@@ -199,7 +198,7 @@ export async function sendClientText(input: {
       if (!appt || appt.inspectionId !== input.inspectionId || appt.status !== "SCHEDULED") {
         return { status: "SUPPRESSED", reason: "NOT_SCHEDULED" };
       }
-      if (appt.startsAt <= now) return suppress("VISIT_PASSED");
+      if (appt.startsAt <= now) return await suppress("VISIT_PASSED");
       when = formatVisitWindow(appt.startsAt, appt.endsAt, resolveTimeZone(input.timeZone ?? org?.timezone), country);
       claimKey = `sms:visit-booked:${input.inspectionId}:${appt.startsAt.toISOString()}`;
     } else {
@@ -210,6 +209,20 @@ export async function sendClientText(input: {
     const claimed = await prisma.$transaction(async (tx) => {
       // $executeRaw: pg_advisory_xact_lock returns void, which $queryRaw cannot read.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-sms:${input.inspectionId}:${input.kind}`}))`;
+      const current = await tx.inspection.findUnique({
+        where: { id: input.inspectionId },
+        select: { smsUpdatesEnabled: true },
+      });
+      if (!current?.smsUpdatesEnabled) return { reason: "UPDATES_OFF" } as const;
+      if (input.kind === "VISIT_BOOKED") {
+        const visit = await tx.jobAppointment.findUnique({
+          where: { id: input.appointmentId },
+          select: { inspectionId: true, status: true },
+        });
+        if (!visit || visit.inspectionId !== input.inspectionId || visit.status !== "SCHEDULED") {
+          return { reason: "NOT_SCHEDULED" } as const;
+        }
+      }
       const holder = await tx.clientCommsLog.findFirst({
         where:
           input.kind === "ON_THE_WAY"
@@ -238,6 +251,7 @@ export async function sendClientText(input: {
         data: {
           inspectionId: input.inspectionId,
           channel: "SMS",
+          recipientClientId: client?.id ?? null,
           eventType,
           recipient: maskMobile(mobile),
           status: "SENDING",
@@ -249,7 +263,9 @@ export async function sendClientText(input: {
       });
       return { id: row.id } as const;
     });
-    if ("held" in claimed) return statusOfHolder(claimed.held);
+    if (claimed.reason === "UPDATES_OFF") return await suppress(claimed.reason);
+    if (claimed.reason === "NOT_SCHEDULED") return { status: "SUPPRESSED", reason: claimed.reason };
+    if (claimed.held !== undefined) return statusOfHolder(claimed.held);
 
     const business = (org?.name ?? "").trim() || "Your restoration company";
     try {

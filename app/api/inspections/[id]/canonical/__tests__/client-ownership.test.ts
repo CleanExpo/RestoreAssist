@@ -218,6 +218,24 @@ describe("PATCH /api/inspections/[id]/canonical — client ownership (RA-8886)",
     expect(store.inspection.claimNumber).toBeNull();
   });
 
+  it.each([
+    [{ clientId: "client_a" }, "client_a"],
+    [{ clientId: null }, null],
+    [{ reportId: "rep_a" }, "client_a"],
+    [{ reportId: "rep_a", clientId: null }, null],
+  ] as const)("resets texts when the client changes via %j", async (body, clientId) => {
+    Object.assign(store.inspection, { clientId: "previous", smsUpdatesEnabled: true });
+    store.reports[0].clientId = "client_a";
+    expect((await PATCH(patch(body), ctx)).status).toBe(200);
+    expect(store.inspection).toMatchObject({ clientId, smsUpdatesEnabled: false });
+  });
+
+  it("keeps texts enabled for the same client", async () => {
+    Object.assign(store.inspection, { clientId: "client_a", smsUpdatesEnabled: true });
+    expect((await PATCH(patch({ clientId: "client_a" }), ctx)).status).toBe(200);
+    expect(store.inspection.smsUpdatesEnabled).toBe(true);
+  });
+
   it("an empty clientId clears the client", async () => {
     store.inspection.clientId = "client_a";
     const res = await PATCH(patch({ clientId: "" }), ctx);

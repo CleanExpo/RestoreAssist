@@ -1,6 +1,6 @@
 /**
  * RA-8220: one client's history across every job, newest first: jobs opened
- * and completed, and the update emails the client was sent.
+ * and completed, and the emails and texts the client was sent.
  */
 
 export type TimelineEventKind = "job_opened" | "job_completed" | "email_sent" | "sms_sent";
@@ -28,6 +28,7 @@ export interface TimelineComms {
   eventType: string;
   /** "EMAIL" (default) or "SMS". */
   channel?: string | null;
+  inspection?: { inspectionNumber: string };
 }
 
 const CLAIM_LABEL: Record<string, string> = {
@@ -84,8 +85,9 @@ export function buildClientTimeline(inspections: TimelineInspection[], comms: Ti
     }
   }
   for (const c of comms) {
-    const job = byId.get(c.inspectionId);
     const sms = c.channel === "SMS";
+    // Recipient-filtered texts can predate a change of job client.
+    const job = byId.get(c.inspectionId) ?? (sms ? c.inspection : undefined);
     if (!job || (c.status !== "SENT" && !(sms && c.status === "SUBMITTED"))) continue;
     events.push({
       kind: sms ? "sms_sent" : "email_sent",

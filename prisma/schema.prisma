@@ -7931,6 +7931,7 @@ model ClientCommsLog {
   inspection        Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
   channel           String // "EMAIL" (SMS ships in P1)
   eventType         String // PulseEventType: STEP_TRANSITION | DRYING_GOAL_CHANGE
+  recipientClientId String?
   recipient         String // curated recipient address (homeowner email)
   status            String // "SENT" | "SUPPRESSED"
   suppressionReason String? // null when SENT; PulseSuppressionReason otherwise
@@ -7940,6 +7941,7 @@ model ClientCommsLog {
   createdAt         DateTime   @default(now())
 
   @@index([inspectionId])
+  @@index([recipientClientId])
   @@index([status])
   @@index([eventType])
   @@index([createdAt])

@@ -1045,7 +1045,7 @@ export default function InspectionDetailPage({
         body: JSON.stringify({ smsUpdatesEnabled: next }),
       });
       if (!res.ok) throw new Error("patch failed");
-      setInspection({ ...inspection, smsUpdatesEnabled: next });
+      setInspection(prev => prev && prev.id === inspection.id ? { ...prev, smsUpdatesEnabled: next } : prev);
       toast.success(next ? "Texts to the client turned on" : "Texts to the client turned off");
     } catch {
       toast.error("Couldn't change texts for this job. Try again.");

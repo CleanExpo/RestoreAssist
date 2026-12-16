@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({
   send: vi.fn(),
   bills: vi.fn(),
   twilio: vi.fn(),
+  onLock: vi.fn(),
   locks: [] as string[],
   org: null as unknown,
   tenant: vi.fn(),
@@ -36,6 +37,8 @@ vi.mock("@/lib/prisma", () => {
       [...m.rows].reverse().find((r) => matches(r, where)) ?? null,
   };
   const tx = {
+    inspection: { findUnique: async () => m.job },
+    jobAppointment: { findUnique: async () => m.appt },
     clientCommsLog,
     // The real lock returns void, which $queryRaw cannot read: it must not be used.
     $queryRaw: async () => {
@@ -43,6 +46,7 @@ vi.mock("@/lib/prisma", () => {
     },
     $executeRaw: async (_s: TemplateStringsArray, key: string) => {
       m.locks.push(key);
+      m.onLock();
       return 1;
     },
   };
@@ -94,7 +98,7 @@ beforeEach(() => {
     createdAt: new Date("2026-12-01T00:00:00Z"),
     smsUpdatesEnabled: true,
     insuredPhone: null,
-    client: { phone: "0412 345 678", pulseOptOut: false },
+    client: { id: "job_client", phone: "0412 345 678", pulseOptOut: false },
     report: null,
   };
   m.org = { name: "Brisbane Water Rescue", timezone: "Australia/Brisbane", country: "AU" };
@@ -134,7 +138,7 @@ describe("on my way", () => {
       to: "+61412345678",
       body: "Brisbane Water Rescue: your technician is on the way to your property now.",
     });
-    expect(m.rows[0]).toMatchObject({ channel: "SMS", status: "SUBMITTED", providerMessageId: "SM1", recipient: "+614•••••678" });
+    expect(m.rows[0]).toMatchObject({ channel: "SMS", status: "SUBMITTED", providerMessageId: "SM1", recipientClientId: "job_client", recipient: "+614•••••678" });
     expect(JSON.stringify(m.rows)).not.toContain("412345678");
     expect(m.locks).toEqual(["client-sms:insp_1:ON_THE_WAY"]);
   });
@@ -161,14 +165,15 @@ describe("on my way", () => {
   });
 
   it("uses the job's own client ahead of the report client (matches the client timeline)", async () => {
-    (m.job as Record<string, unknown>).report = { client: { phone: "0499 123 456", pulseOptOut: false } };
+    (m.job as Record<string, unknown>).report = { client: { id: "report_client", phone: "0499 123 456", pulseOptOut: false } };
     await onTheWay();
     expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61412345678" }));
   });
 
   it("uses the report client only when the job has none", async () => {
-    Object.assign(m.job as object, { client: null, report: { client: { phone: "0499 123 456", pulseOptOut: false } } });
+    Object.assign(m.job as object, { client: null, report: { client: { id: "report_client", phone: "0499 123 456", pulseOptOut: false } } });
     await onTheWay();
+    expect(m.rows[0].recipientClientId).toBe("report_client");
     expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61499123456" }));
   });
 
@@ -184,13 +189,14 @@ describe("on my way", () => {
   it("uses the insured mobile when neither client is linked", async () => {
     Object.assign(m.job as object, { client: null, insuredPhone: "0499 123 456" });
     await onTheWay();
+    expect(m.rows[0].recipientClientId).toBeNull();
     expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61499123456" }));
   });
 
   it("honours the job client's opt-out even with a report client", async () => {
     Object.assign(m.job as object, {
       client: { phone: null, pulseOptOut: true },
-      report: { client: { phone: "0499 123 456", pulseOptOut: false } },
+      report: { client: { id: "report_client", phone: "0499 123 456", pulseOptOut: false } },
     });
     expect(await onTheWay()).toMatchObject({ reason: "CLIENT_OPTED_OUT" });
     expect(m.send).not.toHaveBeenCalled();
@@ -207,6 +213,20 @@ describe("on my way", () => {
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "UPDATES_OFF" });
     (m.job as { smsUpdatesEnabled: boolean }).smsUpdatesEnabled = true;
     expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "SUBMITTED" });
+  });
+
+  it("suppresses when consent is withdrawn while waiting for the lock", async () => {
+    m.onLock.mockImplementationOnce(() => { m.job = { smsUpdatesEnabled: false }; });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "UPDATES_OFF" });
+    expect(m.rows).toMatchObject([{ status: "SUPPRESSED", recipientClientId: "job_client" }]);
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it("returns FAILED when the suppression log cannot be written", async () => {
+    Object.assign(m.job as object, { smsUpdatesEnabled: false });
+    await onTheWay();
+    // Same timestamp and reason collide on the unique log key.
+    await expect(onTheWay()).resolves.toEqual({ status: "FAILED" });
   });
 
   it("without the add-on or Twilio: nothing sent", async () => {
@@ -265,6 +285,17 @@ describe("visit booked", () => {
   it.each(["2026-12-23T01:00:00Z", "2026-12-23T03:00:00Z"])("suppresses a visit already started at %s", async (now) => {
     expect(await booked("appt_1", new Date(now))).toEqual({ status: "SUPPRESSED", reason: "VISIT_PASSED" });
     expect(m.rows[0]).toMatchObject({ status: "SUPPRESSED", suppressionReason: "VISIT_PASSED" });
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: "CANCELLED", inspectionId: "insp_1" },
+    { status: "SCHEDULED", inspectionId: "other" },
+    null,
+  ])("rechecks the booking after the lock (%j)", async (visit) => {
+    m.onLock.mockImplementationOnce(() => { m.appt = visit; });
+    expect(await booked()).toEqual({ status: "SUPPRESSED", reason: "NOT_SCHEDULED" });
+    expect(m.rows).toHaveLength(0);
     expect(m.send).not.toHaveBeenCalled();
   });
 

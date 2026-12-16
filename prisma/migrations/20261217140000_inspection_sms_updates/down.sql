@@ -1,3 +1,4 @@
--- Reverses 20261217140000_inspection_sms_updates. Loses only which jobs had
--- texts turned on; run only after the code reading the column is removed.
+-- Removes SMS consent and recipient history. Roll back the application first.
+DROP INDEX IF EXISTS "ClientCommsLog_recipientClientId_idx";
+ALTER TABLE "ClientCommsLog" DROP COLUMN IF EXISTS "recipientClientId";
 ALTER TABLE "Inspection" DROP COLUMN IF EXISTS "smsUpdatesEnabled";

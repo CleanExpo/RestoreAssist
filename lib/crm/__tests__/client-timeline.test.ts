@@ -35,6 +35,18 @@ describe("buildClientTimeline", () => {
 });
 
 describe("texts on the client timeline", () => {
+  it("shows a recipient's historical text without adding the reassigned job or its emails", () => {
+    const row = {
+      inspectionId: "old", inspection: { inspectionNumber: "NIR-old" },
+      createdAt: new Date(), status: "SENT",
+    };
+    const events = buildClientTimeline([], [
+      { ...row, channel: "SMS", eventType: "SMS_ON_THE_WAY" },
+      { ...row, channel: "EMAIL", eventType: "STEP_TRANSITION" },
+    ]);
+    expect(events.map(e => e.title)).toEqual(["Text sent: technician on the way (NIR-old)"]);
+  });
+
   it.each([
     ["SUBMITTED", "Text handed to Twilio"],
     ["SENT", "Text sent"],
