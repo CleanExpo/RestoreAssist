@@ -322,6 +322,28 @@ describe("close_claim — no linked inspection and drying", () => {
     expect(res.snapshot.note).toBe("no_inspection_linked");
   });
 
+  it("blocks an unreconciled paid variation until it is reconciled or cancelled", async () => {
+    const variation = invoice();
+    const invoices = [variation, invoice()];
+    const payments = { invoices, paidRowsFor: [variation.id], unreconciledFor: [variation.id] };
+    expect((await close(payments)).reason).toMatch(/reconcil/i);
+    expect((await close({ ...payments, unreconciledFor: [] })).passed).toBe(true);
+    variation.status = "CANCELLED";
+    expect((await close(payments)).passed).toBe(true);
+  });
+
+  it("judges unflagged readings at the same point without counting them as monitoring evidence", async () => {
+    const goalRecords = [goal({ materialTargets: { timber: 10 } })];
+    const point = { location: "Kitchen", surfaceType: "Timber" };
+    const pass = reading({ ...point, moistureLevel: 9 });
+    const readings = [liveSet[0], pass];
+    expect((await close({ goalRecords, readings })).reason).toMatch(/monitoring/);
+    readings.push({ ...pass, isMonitoringPoint: true }, reading({ ...point, moistureLevel: 15 }));
+    expect((await close({ goalRecords, readings })).reason).toMatch(/above its drying target/);
+    readings.push(pass);
+    expect((await close({ goalRecords, readings })).passed).toBe(true);
+  });
+
   it("passes when the job has no drying requirement", async () => {
     const res = await close({});
     expect(res.passed).toBe(true);

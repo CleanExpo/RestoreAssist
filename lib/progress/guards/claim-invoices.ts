@@ -212,6 +212,28 @@ export function settlementOf(
   return { settled: true, invoices: live };
 }
 
+export async function hasUnreconciledPayment(
+  db: Pick<PrismaClient, "invoicePayment">,
+  invoiceId: string | { in: string[] },
+): Promise<boolean> {
+  const payment = await db.invoicePayment.findFirst({
+    where: { invoiceId, reconciled: false },
+    select: { id: true },
+  });
+  return Boolean(payment);
+}
+
+/** Both close paths require reconciliation across all non-cancelled invoices. */
+export async function settlementForClose(db: unknown, claim: ClaimInvoices): Promise<Settlement> {
+  const settlement = settlementOf(claim, "paid_state");
+  if (!settlement.settled) return settlement;
+  const ids = settlement.invoices.map((invoice) => invoice.id);
+  if (await hasUnreconciledPayment(db as Db, { in: ids })) {
+    return { settled: false, reason: "Reconcile outstanding payments on this claim before closing." };
+  }
+  return settlement;
+}
+
 /**
  * The invoices, of those given, that have no InvoicePayment row. One read.
  */

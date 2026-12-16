@@ -31,7 +31,7 @@
  */
 
 import type { GuardFn } from "./types";
-import { loadClaimInvoices, settlementOf } from "./claim-invoices";
+import { loadClaimInvoices, settlementForClose } from "./claim-invoices";
 import type { PrismaClient } from "@prisma/client";
 import { closeReadinessChecks } from "./close-readiness";
 
@@ -56,7 +56,7 @@ export const writeOffGuard: GuardFn = async (_db, _ctx) => {
 
 export const closeClaimGuard: GuardFn = async (db, ctx) => {
   const claim = await loadClaimInvoices(db, ctx.reportId);
-  const settlement = settlementOf(claim, "paid_state");
+  const settlement = await settlementForClose(db, claim);
 
   if (!settlement.settled) {
     return {

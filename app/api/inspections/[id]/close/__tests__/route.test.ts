@@ -26,6 +26,7 @@ const closeReadinessChecks = vi.fn();
 const claimProgressFindFirst = vi.fn();
 const inspectionFindFirst = vi.fn();
 const invoiceFindMany = vi.fn();
+const paymentFindFirst = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
@@ -96,6 +97,7 @@ beforeEach(() => {
   claimProgressFindFirst.mockReset();
   inspectionFindFirst.mockReset();
   invoiceFindMany.mockReset();
+  paymentFindFirst.mockReset().mockResolvedValue(null);
   invoiceFindMany.mockResolvedValue([
     { id: "inv_1", invoiceNumber: "RA-1", status: "PAID", subtotalExGST: 1000, gstAmount: 100, totalIncGST: 1100, amountDue: 0 },
   ]);
@@ -113,6 +115,7 @@ beforeEach(() => {
         updateMany: claimProgressUpdateMany,
       },
       invoice: { findMany: invoiceFindMany },
+      invoicePayment: { findFirst: paymentFindFirst },
     }),
   );
   claimProgressFindFirst.mockResolvedValue({
@@ -528,6 +531,29 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(claimProgressUpdateMany).toHaveBeenLastCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ currentState: "CLOSED" }) }),
     );
+  });
+
+  it.each([true, false])("blocks an unreconciled paid variation with financial access %s", async (access) => {
+    getServerSession.mockResolvedValueOnce(session);
+    canSeeMoney.mockResolvedValueOnce(access);
+    invoiceFindMany.mockResolvedValue([
+      PAID, { ...PAID, id: "variation" }, { ...PAID, id: "void", status: "CANCELLED" },
+    ]);
+    paymentFindFirst.mockResolvedValue({ id: "payment" });
+
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    expect(paymentFindFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { invoiceId: { in: [PAID.id, "variation"] }, reconciled: false },
+    }));
+    const body = await res.json();
+    if (access) expect(body.reasons[0]).toMatch(/reconcil/i);
+    else {
+      expect(body.reasons).toEqual(["Ask the office to check the job before closing it."]);
+      expect(JSON.stringify(body)).not.toMatch(/invoice|paid|payment|reconcil/i);
+    }
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+    expect(writeLifecycleTransition).not.toHaveBeenCalled();
   });
 
   it.each(["INVOICE_PAID", "CLOSED", null])("blocks an unpaid variation with claim state %s", async (state) => {

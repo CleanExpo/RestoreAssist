@@ -15,7 +15,7 @@
 
 import type { PrismaClient } from "@prisma/client";
 import { evaluateDryingGoal, materialKey, pickReferenceReadings } from "@/lib/iicrc-dry-standards";
-import { latestMonitoringReadingsForDryingGoal, pointKey } from "@/lib/moisture/latest-monitoring-readings";
+import { latestMonitoringReadingsForDryingGoal, pointKey, type MoistureReadingRow } from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { GuardFn } from "./types";
 
@@ -28,7 +28,7 @@ export async function dryingEvidence(
   materialTargets: unknown,
 ) {
   const readings = await db.moistureReading.findMany({
-    where: { inspectionId, OR: [{ isBaseline: true }, { isMonitoringPoint: true }] },
+    where: { inspectionId },
     select: {
       id: true, location: true, surfaceType: true, moistureLevel: true, unit: true,
       isBaseline: true, isMonitoringPoint: true, invalidatedAt: true,
@@ -46,16 +46,17 @@ export async function dryingEvidence(
 
   // Without a stored target or applicable reference, keep the original
   // evidence checks. Do not substitute a default guide value.
-  const targeted = monitored.filter((r) => {
+  const hasTarget = (r: MoistureReadingRow) => {
     const key = materialKey(r.surfaceType);
     return Number.isFinite(targets[key]) ||
       (isMoistureContentUnit(r.unit) && Number.isFinite(references[key]));
-  });
-  const latest = latestMonitoringReadingsForDryingGoal(targeted);
+  };
+  // As on the drying-goal page, an unflagged reading can supersede a flagged one.
+  const latest = latestMonitoringReadingsForDryingGoal(readings);
   // An invalidated point must not disappear behind another point's pass.
   const validPoints = new Set(latest.map(pointKey));
-  const missing = targeted.some((r) => !validPoints.has(pointKey(r)));
-  const { failing } = evaluateDryingGoal(latest, targets, references);
+  const missing = monitored.some((r) => hasTarget(r) && !validPoints.has(pointKey(r)));
+  const { failing } = evaluateDryingGoal(latest.filter(hasTarget), targets, references);
   const reason = missing
     ? "A monitoring point has no valid reading. Record a new reading on the Drying page."
     : failing.length

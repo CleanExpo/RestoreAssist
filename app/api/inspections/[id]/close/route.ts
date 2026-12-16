@@ -37,7 +37,7 @@ import {
   ClaimProgressMirrorConflict,
   mirrorClaimProgressLifecycleState,
 } from "@/lib/claim-progress/mirror-lifecycle-state";
-import { loadClaimInvoices, settlementOf } from "@/lib/progress/guards/claim-invoices";
+import { loadClaimInvoices, settlementForClose } from "@/lib/progress/guards/claim-invoices";
 import { apiError, fromException } from "@/lib/api-errors";
 import { closeReadinessChecks } from "@/lib/progress/guards/close-readiness";
 import {
@@ -223,9 +223,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // A paid job invoice can hide an unpaid variation even before
         // Progress starts or after Progress has closed the claim.
         if (job?.reportId) {
-          const settlement = settlementOf(
+          const settlement = await settlementForClose(
+            tx,
             await loadClaimInvoices(tx, job.reportId),
-            "paid_state",
           );
           if (!settlement.settled) {
             return {

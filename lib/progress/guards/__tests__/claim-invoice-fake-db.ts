@@ -80,6 +80,7 @@ export interface FakeDbOptions {
   invoices?: FakeInvoice[];
   /** Ids of invoices that have at least one InvoicePayment row. */
   paidRowsFor?: string[];
+  unreconciledFor?: string[];
   pendingVariations?: number;
   openWhs?: number;
   /** Inspection linked to the report, found when the claim has no inspectionId. */
@@ -107,6 +108,7 @@ export function fakeDb(options: FakeDbOptions = {}) {
   const payments = (options.paidRowsFor ?? []).map((invoiceId, index) => ({
     id: `pay_${index}`,
     invoiceId,
+    reconciled: !options.unreconciledFor?.includes(invoiceId),
   }));
   const calls: { model: string; method: string; args: unknown }[] = [];
   const record = (model: string, method: string, args: unknown) =>
@@ -125,6 +127,8 @@ export function fakeDb(options: FakeDbOptions = {}) {
       },
     },
     invoicePayment: {
+      findFirst: async (args: FindManyArgs = {}) =>
+        query(payments, { ...args, take: 1 })[0] ?? null,
       count: async (args: FindManyArgs = {}) => {
         record("invoicePayment", "count", args);
         return query(payments as never[], args).length;

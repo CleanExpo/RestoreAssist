@@ -367,6 +367,7 @@ describe("closeClaimGuard", () => {
           },
         ],
       },
+      invoicePayment: { findFirst: async () => null },
       scopeVariation: {
         count: async () => opts.pendingVariations ?? 0,
       },
