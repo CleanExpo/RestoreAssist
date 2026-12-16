@@ -9,11 +9,13 @@ import {
   writeWithinInspectionScope,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
+import { CEILING_HEIGHT_RANGE_TEXT } from "@/lib/sketch/ceiling-height";
 import { decomposeElements } from "@/lib/sketch/decompose-elements";
 import { isDataLessRoomPolygon } from "@/lib/sketch/pending-sketch-load";
 import { pinsToMoistureReadingInputs } from "@/lib/sketch/moisture-readings-sync";
 import {
   extractRoomGraphNodes,
+  findImplausibleCeilingRooms,
   partitionStaleRooms,
   NO_ROOM_DEPENDENTS,
   applyRoomProvenanceToSketchData,
@@ -211,6 +213,17 @@ export async function POST(
         code: "VALIDATION",
         message:
           "A save that removes rooms must carry the floor's canvas objects.",
+        status: 400,
+      });
+    }
+
+    // A ceiling height outside 1.8-8 m would be dropped from the estimate, so
+    // refuse the save rather than report success for a height that is ignored.
+    const implausibleCeilings = findImplausibleCeilingRooms(sketchData);
+    if (implausibleCeilings.length > 0) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: `Ceiling height must be ${CEILING_HEIGHT_RANGE_TEXT}. Check: ${implausibleCeilings.join(", ")}.`,
         status: 400,
       });
     }

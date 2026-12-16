@@ -42,7 +42,7 @@ describe("sync-room-graph", () => {
     expect(nodes[0].captureAdapter).toBeNull();
   });
 
-  it("does not copy fabric ceiling height onto the room-graph node (billing)", () => {
+  it("copies a plausible fabric ceiling height onto the room-graph node", () => {
     const nodes = extractRoomGraphNodes({
       scaleConfig: { pxPerMetre: 100 },
       objects: [

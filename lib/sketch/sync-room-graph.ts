@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { SKETCH_ROOM_DEPENDENT_RELATIONS } from "./room-dependents";
 import { polygonAbsolutePoints } from "./fabric-absolute";
+import { isSaneCeilingHeightM } from "./ceiling-height";
 import {
   resolvePxPerMetre,
   resolveCeilingHeightM,
@@ -76,15 +77,38 @@ export interface EvidenceRoomLink {
   captureAdapter: string | null;
 }
 
-/** Plausible ceiling heights for AU/NZ buildings; anything else is treated as unknown. */
-export const MIN_CEILING_HEIGHT_M = 1.8;
-export const MAX_CEILING_HEIGHT_M = 8;
+export { MIN_CEILING_HEIGHT_M, MAX_CEILING_HEIGHT_M } from "./ceiling-height";
 
 /** Ceiling height for the SketchRoom row: finite, within 1.8-8 m, else null. */
 export function resolveSaneCeilingHeightM(obj: RoomGeometryObject): number | null {
   const h = resolveCeilingHeightM(obj);
-  if (h == null) return null;
-  return h >= MIN_CEILING_HEIGHT_M && h <= MAX_CEILING_HEIGHT_M ? h : null;
+  return isSaneCeilingHeightM(h) ? h : null;
+}
+
+/**
+ * Names of rooms on a canvas whose ceiling height is a positive number outside
+ * 1.8-8 m. The save refuses these, so it never reports success for a height
+ * the estimate would ignore. A missing or non-positive height is "unknown",
+ * not wrong, and is left alone, as before.
+ */
+export function findImplausibleCeilingRooms(sketchData: unknown): string[] {
+  const objects = (sketchData as { objects?: unknown } | null)?.objects;
+  if (!Array.isArray(objects)) return [];
+  const names: string[] = [];
+  let roomIndex = 0;
+  for (const raw of objects) {
+    const obj = raw as FabricObject;
+    if (obj?.data?.type !== "room") continue;
+    roomIndex++;
+    const h = resolveCeilingHeightM(obj as RoomGeometryObject);
+    if (h == null || isSaneCeilingHeightM(h)) continue;
+    const name =
+      (typeof obj.data.label === "string" && obj.data.label.trim()) ||
+      (typeof obj.data.name === "string" && obj.data.name.trim()) ||
+      `Room ${roomIndex}`;
+    names.push(name);
+  }
+  return names;
 }
 
 function xy(p: Point): { x: number; y: number } {

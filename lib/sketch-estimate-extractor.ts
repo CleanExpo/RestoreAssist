@@ -20,6 +20,7 @@ import {
 } from "@/lib/sketch/room-area-from-geometry";
 import { isOperatorMeasuredProvenance } from "@/lib/sketch/measured-provenance";
 import { resolveSaneCeilingHeightM } from "@/lib/sketch/sync-room-graph";
+import { isSaneCeilingHeightM } from "@/lib/sketch/ceiling-height";
 
 // Pixel-to-metre conversion uses each floor's own scaleConfig (RA-8237).
 const MIN_BILLED_AREA_M2 = 0.1;
@@ -324,9 +325,9 @@ function roomsFromSavedGraph(
     });
     const height = room.heightM;
     const peri = room.perimeterM;
+    // Same 1.8-8 m rule as the canvas path, so both bill the same walls.
     if (
-      typeof height === "number" &&
-      height > 0 &&
+      isSaneCeilingHeightM(height) &&
       typeof peri === "number" &&
       peri > 0
     ) {

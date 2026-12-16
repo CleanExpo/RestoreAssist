@@ -47,4 +47,23 @@ describe("estimate wall area uses the same ceiling range as the room record", ()
   it.each([0.5, 30])("bills no wall area for an implausible %s m ceiling", (h) => {
     expect(wallLines(h)).toHaveLength(0);
   });
+
+  // The saved-room fallback (no measured room on the canvas) uses the same rule.
+  const savedWalls = (heightM: number) =>
+    extractSketchEstimate([
+      {
+        floorLabel: "Ground",
+        sketchData: { objects: [] },
+        savedRooms: [{ name: "Lounge", areaM2: 9, perimeterM: 12, heightM, provenance: "operator_measured" }],
+      },
+    ] as Parameters<typeof extractSketchEstimate>[0]).lineItems.filter((l) => l.id.endsWith("-walls"));
+
+  it("saved-room fallback bills the same walls for a plausible ceiling", () => {
+    expect(savedWalls(2.7)).toHaveLength(1);
+    expect(savedWalls(2.7)[0].quantity).toBeCloseTo(32.4, 1);
+  });
+
+  it.each([0.5, 1.79, 8.01, 30])("saved-room fallback bills no wall area for %s m", (h) => {
+    expect(savedWalls(h)).toHaveLength(0);
+  });
 });

@@ -64,6 +64,7 @@ import { POST } from "../route";
 import { computeTargetCurve } from "@/lib/drying/target-curve";
 import { calculateHepaNegativeAir } from "@/lib/equipment-hepa-negative-air";
 import { metricsFromSketchRoom, volumeM3 } from "@/lib/sketch/room-derived-metrics";
+import { extractSketchEstimate } from "@/lib/sketch-estimate-extractor";
 
 const mockSession = getServerSession as unknown as ReturnType<typeof vi.fn>;
 const p = prisma as unknown as {
@@ -170,8 +171,22 @@ describe("sketch POST - ceiling height persistence", () => {
     expect(p.sketchRoom.update.mock.calls[0][0].data.heightM).toBe(3);
   });
 
-  it.each([0, -2, 1.5, 9, 250, "2.7", Number.NaN])(
-    "stores null on create for invalid height %s",
+  it.each([1.5, 1.79, 8.01, 9, 250])(
+    "refuses the save (400) for an out-of-range %s m ceiling, writing nothing",
+    async (bad) => {
+      // The check runs before any read, so nothing is queued on the mocks.
+      const res = await post([room({ ceilingHeightM: bad })]);
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(JSON.stringify(body)).toContain("between 1.8 m and 8 m");
+      expect(JSON.stringify(body)).toContain("Lounge");
+      expect(p.claimSketch.create).not.toHaveBeenCalled();
+      expect(p.sketchRoom.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([0, -2, "2.7", Number.NaN])(
+    "stores null on create for an unusable (not a positive number) height %s",
     async (bad) => {
       p.claimSketch.findFirst.mockResolvedValueOnce(null);
       p.claimSketch.create.mockResolvedValueOnce({ id: "s_new" });
@@ -182,7 +197,7 @@ describe("sketch POST - ceiling height persistence", () => {
 
   it("does not overwrite a stored height when the save has no usable height", async () => {
     mockExistingSketch();
-    await post([room({ ceilingHeightM: 99 })]);
+    await post([room({ ceilingHeightM: 0 })]);
     const data = p.sketchRoom.update.mock.calls[0][0].data;
     expect("heightM" in data).toBe(false);
   });
@@ -234,6 +249,21 @@ describe("acceptance - 20 m2 room, 3.6 m measured ceiling", () => {
         dehumidifierCapacityLpd: 50,
       });
     expect(curve(volume!).effectiveK).toBeLessThan(curve(25).effectiveK);
+
+    // Estimate: the canvas as saved, and the saved row as reloaded, bill the
+    // same wall area (perimeter 18 m x 3.6 m = 64.8 m2) through the real extractor.
+    const savedCanvas = JSON.parse(p.claimSketch.create.mock.calls[0][0].data.sketchData === undefined
+      ? JSON.stringify({ scaleConfig: { pxPerMetre: 100 }, objects: [big()] })
+      : JSON.stringify(p.claimSketch.create.mock.calls[0][0].data.sketchData));
+    const walls = (floors: Parameters<typeof extractSketchEstimate>[0]) =>
+      extractSketchEstimate(floors).lineItems.filter((l) => l.id.endsWith("-walls"));
+    const fromCanvas = walls([{ floorLabel: "Ground", sketchData: savedCanvas }]);
+    const fromRow = walls([
+      { floorLabel: "Ground", sketchData: { objects: [] }, savedRooms: [{ ...reloaded, name: "Hall", provenance: "operator_measured" }] },
+    ]);
+    expect(fromRow).toHaveLength(1);
+    expect(fromRow[0].quantity).toBeCloseTo(64.8, 1);
+    for (const w of fromCanvas) expect(w.quantity).toBeCloseTo(64.8, 1);
   });
 
   it("an update after reload carries the same height", async () => {
