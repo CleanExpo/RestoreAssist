@@ -79,6 +79,7 @@ describe("contractor control of the client's opt-out", () => {
       ownerUserId: "owner_1",
       email: "pat@example.test",
       optOutNamedClient: true,
+      db: expect.objectContaining({ client: expect.any(Object) }),
     });
   });
 
@@ -150,6 +151,29 @@ describe("contractor control of the client's opt-out", () => {
     expect(res.status).not.toBe(200);
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(h.update).not.toHaveBeenCalled();
+  });
+
+  it("records no withdrawal when another screen took the new email first", async () => {
+    let conflictChecks = 0;
+    h.findFirst.mockImplementation(async ({ where }: { where: { id?: string | { not: string } } }) => {
+      if (where.id && typeof where.id === "object") {
+        conflictChecks += 1;
+        return conflictChecks > 1 ? { id: "client_b" } : null;
+      }
+      return { id: "client_a", email: "old@example.test", pulseOptOut: false };
+    });
+
+    const res = await put({ email: "new@example.test", pulseOptOut: true });
+
+    expect(res.status).toBe(409);
+    expect(h.recordPulseOptOut).not.toHaveBeenCalled();
+    expect(h.update).not.toHaveBeenCalled();
+  });
+
+  it("does not write back an email that was not changed", async () => {
+    await put({});
+
+    expect(written()).not.toHaveProperty("email");
   });
 
   it("leaves it alone when the field is omitted", async () => {

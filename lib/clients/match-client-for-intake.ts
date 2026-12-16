@@ -1,6 +1,7 @@
 import type { JobClientType, Prisma } from "@prisma/client";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
 import { encodeHtmlEntities } from "@/lib/sanitize";
+import { parseEmail } from "@/lib/validation/email";
 
 export interface IntakeClientInput {
   clientType: JobClientType;
@@ -32,7 +33,7 @@ function storedSpellings(email: string): string[] {
   for (const quote of ["&#x27;", "&#039;", "&#39;"]) {
     let stored = encodeHtmlEntities(email).replaceAll("&#x27;", quote);
     // Each save of the client form used to encode the address once more.
-    for (let saves = 0; saves < 5; saves++) {
+    for (let saves = 0; saves < 20; saves++) {
       spellings.push(stored);
       stored = encodeHtmlEntities(stored);
     }
@@ -114,6 +115,12 @@ export async function matchClientForIntake(
   const byEmail = await clientsByEmail(tx, userId, spellings, 2);
   if (byEmail.length > 1) return none(`More than one client has this email. ${PICK}`);
   if (byEmail.length === 1) return linkExisting(byEmail[0].id);
+
+  // The shared check refuses a list, a doubled dot and the like. It is also
+  // stricter than mail itself, so it only stops a new client, never the job.
+  if (!parseEmail(email)) {
+    return none(`Job saved without a client: check the email address. ${NOTE_SUPPORT}`);
+  }
 
   const name = input.name?.trim();
   if (!name) {

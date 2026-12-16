@@ -6,8 +6,7 @@
  * jobNumberOrganizationId, organizationId, userId, ...) is never read.
  */
 import { ClaimType, JobClientType } from "@prisma/client";
-import { decodeSanitizedEntities, sanitizeForPostgresText } from "@/lib/sanitize";
-import { parseEmail } from "@/lib/validation/email";
+import { sanitizeForPostgresText } from "@/lib/sanitize";
 
 export const JOB_CLIENT_TYPES = Object.values(JobClientType) as JobClientType[];
 export const INTAKE_CLAIM_TYPES = Object.values(ClaimType) as ClaimType[];
@@ -29,6 +28,7 @@ export type ParseResult =
   | { ok: true; data: OfficeIntakeInput }
   | { ok: false; fields: Record<string, string> };
 
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Digits, spaces, brackets, dashes and a leading plus; 8 to 15 digits in all.
 const PHONE_CHARS = /^\+?[0-9 ()-]+$/;
 const POSTCODE = /^[0-9]{4}$/;
@@ -75,13 +75,14 @@ export function parseOfficeIntake(body: unknown): ParseResult {
   }
 
   // Checked as typed: cutting or cleaning an email could turn it into a
-  // different client's. Encoded quotes would be somebody else's address too.
+  // different client's. An unusual address never stops the job being saved;
+  // matchClientForIntake decides whether it is safe to make a client from.
   const insuredEmail = typeof b.insuredEmail === "string" ? b.insuredEmail.trim() : null;
   if (
     insuredEmail &&
     (insuredEmail.length > 254 ||
-      !parseEmail(insuredEmail) ||
-      decodeSanitizedEntities(insuredEmail) !== insuredEmail)
+      !EMAIL.test(insuredEmail) ||
+      sanitizeForPostgresText(insuredEmail) !== insuredEmail)
   ) {
     fields.insuredEmail = "Enter a valid email address";
   }

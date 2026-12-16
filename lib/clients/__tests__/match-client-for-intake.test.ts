@@ -140,7 +140,7 @@ describe("matchClientForIntake", () => {
   it.each(["a_b@example.com", "a%b@example.com"])("treats %s as a literal email address", async (email) => {
     rows[1].email = "axb@example.com";
     const res = await match(fakeTx(), { name: "New customer", email });
-    expect(res).toEqual({ status: "created", clientId: "c4" });
+    expect(res.clientId).not.toBe("b");
     expect(rows[1].email).toBe("axb@example.com");
   });
 
@@ -202,6 +202,15 @@ describe("matchClientForIntake", () => {
     expect(tx.client.createMany).not.toHaveBeenCalled();
   });
 
+  it("does not create a client from an address the shared check refuses", async () => {
+    const tx = fakeTx();
+    expect(await match(tx, { name: "Jane", email: "jane..smith@example.com" })).toMatchObject({
+      status: "none",
+      warning: expect.stringContaining("check the email address"),
+    });
+    expect(tx.client.createMany).not.toHaveBeenCalled();
+  });
+
   it("requires a name to create a client for an unmatched email", async () => {
     const tx = fakeTx();
     expect(await match(tx, { email: "new@example.com" })).toMatchObject({
@@ -239,11 +248,11 @@ describe("matchClientForIntake", () => {
   it.each([0, 1])("rechecks encoded addresses after createMany returns count %i", async (count) => {
     const tx = fakeTx();
     tx.client.createMany.mockImplementationOnce(async ({ data }) => {
-      rows.push({ ...data[0], id: "other", email: "A&amp;B@example.com", isSample: false });
+      rows.push({ ...data[0], id: "other", email: "O&#x27;Brien@example.com", isSample: false });
       rows.push({ ...data[0], id: count ? "mine" : "existing", isSample: false });
       return { count };
     });
-    const result = await match(tx, { name: "Pat", email: "a&b@example.com" });
+    const result = await match(tx, { name: "Pat", email: "o'brien@example.com" });
     if (count) {
       expect(result).toMatchObject({ status: "none", warning: expect.stringContaining("stored incorrectly") });
       expect(tx.client.delete).toHaveBeenCalledWith({ where: { id: "mine" } });

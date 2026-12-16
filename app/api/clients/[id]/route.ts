@@ -263,7 +263,8 @@ export async function PUT(
 
     const clientData = {
       name,
-      email,
+      // Left out when unchanged, so a slow save cannot undo a newer address.
+      ...(emailChanged ? { email } : {}),
       phone,
       address,
       company,
@@ -290,39 +291,43 @@ export async function PUT(
         },
       });
 
-    if (body.pulseOptOut === true && !existingClient.pulseOptOut) {
-      console.info("[pulse:opt-out]", {
-        clientId: id,
-        source: "contractor",
-        userId: session.user.id,
-      });
-      await recordPulseOptOut({
-        clientId: id,
-        ownerUserId: session.user.id,
-        email,
-        optOutNamedClient: true,
-      });
-    }
-
-    // Replacing an email: check it again once no other screen can add it, and
-    // lock a withdrawn address in the same transaction, because a missing
-    // writer must not leave the old address free to mail.
-    const client = emailChanged
-      ? await prisma.$transaction(async (tx) => {
-          await lockClientWrites(tx, session.user.id);
-          if (await findEmailConflict(tx)) return null;
-          if (existingClient.pulseOptOut) {
-            await recordPulseAddressLock({
-              ownerUserId: session.user.id,
-              email: existingClient.email,
-              sourceClientId: id,
-              requireOrganisation: true,
-              db: tx,
-            });
-          }
-          return writeClient(tx);
-        })
-      : await writeClient(prisma);
+    // One transaction, so a refused or failed edit records nothing. Replacing
+    // an email: check it again once no other screen can add it, and lock a
+    // withdrawn address, because a missing writer must not leave the old
+    // address free to mail.
+    const optingOut = body.pulseOptOut === true && !existingClient.pulseOptOut;
+    const client =
+      emailChanged || optingOut
+        ? await prisma.$transaction(async (tx) => {
+            if (emailChanged) {
+              await lockClientWrites(tx, session.user.id);
+              if (await findEmailConflict(tx)) return null;
+            }
+            if (optingOut) {
+              console.info("[pulse:opt-out]", {
+                clientId: id,
+                source: "contractor",
+                userId: session.user.id,
+              });
+              await recordPulseOptOut({
+                clientId: id,
+                ownerUserId: session.user.id,
+                email,
+                optOutNamedClient: true,
+                db: tx,
+              });
+            } else if (emailChanged && existingClient.pulseOptOut) {
+              await recordPulseAddressLock({
+                ownerUserId: session.user.id,
+                email: existingClient.email,
+                sourceClientId: id,
+                requireOrganisation: true,
+                db: tx,
+              });
+            }
+            return writeClient(tx);
+          })
+        : await writeClient(prisma);
     if (!client) return emailConflictResponse();
 
     scheduleZohoCustomerPush(session.user.id, {
