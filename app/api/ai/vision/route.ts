@@ -39,6 +39,12 @@ const VisionRequestSchema = z.object({
     .enum([
       "claude-opus-4-6",
       "claude-sonnet-4-6",
+      "claude-sonnet-5",
+      "claude-opus-4-8",
+      "claude-fable-5-2",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
       "gemini-3.1-pro",
       "gemini-3.1-flash",
       "gpt-5.4",

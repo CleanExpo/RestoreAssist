@@ -15,7 +15,7 @@ import { isPlatformTrialKey } from "@/lib/ai/platform-trial-credential";
 import { tryClaudeModels, getClaudeModels } from "@/lib/anthropic-models";
 import { createCachedSystemPrompt } from "@/lib/anthropic/features/prompt-cache";
 import type { AgentSlug, AIProviderType } from "./types";
-import { firstTextBlock } from "@/lib/ai/first-text-block";
+import { firstText } from "@/lib/ai/first-text-block";
 
 /**
  * RA-8001 / RA-8908: whose key a call may spend. Every agent, field assist
@@ -172,10 +172,7 @@ export async function callAI(params: AIBridgeParams): Promise<AIBridgeResult> {
     },
   );
 
-  const text =
-    response.content?.[0]?.type === "text"
-      ? (firstTextBlock(response) as { type: "text"; text: string }).text
-      : "";
+  const text = response.content?.length ? firstText(response) : "";
 
   const inputTokens = response.usage?.input_tokens ?? 0;
   const outputTokens = response.usage?.output_tokens ?? 0;
