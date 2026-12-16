@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
+import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
 import { withIdempotency } from "@/lib/idempotency";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -196,7 +197,7 @@ export async function POST(request: NextRequest) {
       }
       const {
         name,
-        email,
+        email: typedEmail,
         phone,
         address,
         company,
@@ -204,6 +205,8 @@ export async function POST(request: NextRequest) {
         notes,
         status,
       } = body;
+
+      const email = typeof typedEmail === "string" ? typedEmail.trim() : typedEmail;
 
       if (!name || !email) {
         return apiError(request, {
@@ -235,7 +238,7 @@ export async function POST(request: NextRequest) {
           },
           select: { id: true },
         });
-        if (existingClient) return null;
+        if (existingClient || (await clientsHoldingEmail(tx, userId, email)).length > 0) return null;
         return tx.client.create({
           data: {
             name,

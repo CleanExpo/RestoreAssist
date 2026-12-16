@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
+import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveClientReach } from "@/lib/auth/assert-tenancy";
@@ -85,7 +86,7 @@ export async function POST(
           where: { userId, email: { equals: email, mode: "insensitive" } },
           select: { id: true },
         });
-        if (emailTaken) return null;
+        if (emailTaken || (await clientsHoldingEmail(tx, userId, email)).length > 0) return null;
         return tx.client.create({
           data: {
             name: `${originalClient.name} (Copy)`,

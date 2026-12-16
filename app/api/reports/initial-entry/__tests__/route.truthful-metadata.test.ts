@@ -129,7 +129,7 @@ describe("truthful initial-entry metadata", () => {
     const response = await POST(request(base));
     expect(response.status).toBe(200);
     // WP-02: no email means no lookup at all. A name is never an identity.
-    expect(mocks.clientFind).not.toHaveBeenCalled();
+    expect(mocks.clientRaw).not.toHaveBeenCalled();
     expect(mocks.clientCreate).not.toHaveBeenCalled();
     expect(mocks.create.mock.calls[0][0].data.clientId).toBeNull();
     expect((await response.json()).clientLinkWarning).toMatch(/without a client link/);
@@ -144,14 +144,14 @@ describe("truthful initial-entry metadata", () => {
   });
   it("looks an existing client up by email only, never by name (WP-02)", async () => {
     await saved({ clientContactDetails: "Contact known@example.test" });
-    const where = mocks.clientFind.mock.calls[0][0].where;
-    expect(where.OR).toBeUndefined();
-    expect(where.name).toBeUndefined();
-    expect(where.email).toEqual({ equals: "known@example.test", mode: "insensitive" });
+    const [sql, owner, emails] = mocks.clientRaw.mock.calls[0];
+    expect(sql.join("?")).not.toMatch(/"name"/);
+    expect(owner).toBe("synthetic-owner");
+    expect(emails).toEqual(["known@example.test"]);
     expect(mocks.clientCreate.mock.calls[0][0].data.email).toBe("known@example.test");
   });
   it("links a client matched by email and never rewrites its email or address (WP-02)", async () => {
-    mocks.clientFind.mockResolvedValue({ id: "known-client", phone: "0400 111 222" });
+    mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: "0400 111 222" }]);
     const data = await saved({ clientContactDetails: "known@example.test" });
     expect(data.clientId).toBe("known-client");
     expect(mocks.clientUpdate).not.toHaveBeenCalled();
@@ -165,7 +165,7 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.transaction).toHaveBeenCalledOnce();
   });
   it("rolls back the whole report transaction if client detail update fails", async () => {
-    mocks.clientFind.mockResolvedValue({ id: "known-client", phone: null });
+    mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: null }]);
     mocks.clientUpdate.mockRejectedValue(new Error("synthetic update failure"));
     const response = await POST(request({ ...base, clientContactDetails: "known@example.test 0412 345 678" }));
     expect(response.status).toBe(500);
@@ -176,7 +176,7 @@ describe("truthful initial-entry metadata", () => {
     mocks.session.mockResolvedValue(null);
     expect((await POST(request(base))).status).toBe(401);
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.clientFind).not.toHaveBeenCalled();
+    expect(mocks.clientRaw).not.toHaveBeenCalled();
     expect(mocks.clientCreate).not.toHaveBeenCalled();
     expect(mocks.deduct).not.toHaveBeenCalled();
     expect(mocks.refund).not.toHaveBeenCalled();
@@ -185,7 +185,7 @@ describe("truthful initial-entry metadata", () => {
     mocks.deduct.mockRejectedValue(new Error("INSUFFICIENT_CREDITS"));
     expect((await POST(request(base))).status).toBe(402);
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.clientFind).not.toHaveBeenCalled();
+    expect(mocks.clientRaw).not.toHaveBeenCalled();
     expect(mocks.clientCreate).not.toHaveBeenCalled();
     expect(mocks.refund).not.toHaveBeenCalled();
   });
@@ -213,7 +213,7 @@ describe("truthful initial-entry metadata", () => {
     expect((await POST(request({ ...base, inspectionId: "synthetic-inspection" }))).status).toBe(409);
     expect(mocks.deduct).toHaveBeenCalledOnce();
     expect(mocks.create).toHaveBeenCalledOnce();
-    expect(mocks.clientFind).not.toHaveBeenCalled();
+    expect(mocks.clientRaw).not.toHaveBeenCalled();
     expect(mocks.inspectionUpdate.mock.calls[0][0].where.AND[1]).toEqual({
       userId: "synthetic-owner", reportId: null,
       propertyAddress: "1 Test Street", propertyPostcode: "4000",
@@ -221,7 +221,7 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.refund).not.toHaveBeenCalled();
   });
   it("links the matching owner job in the same transaction", async () => {
-    mocks.clientFind.mockResolvedValue({ id: "known-client", phone: "0400 111 222" });
+    mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: "0400 111 222" }]);
     const response = await POST(request({ ...base, clientContactDetails: "known@example.test", inspectionId: "synthetic-inspection" }));
     expect(response.status).toBe(200);
     const body = await response.json();
@@ -234,19 +234,27 @@ describe("truthful initial-entry metadata", () => {
   });
   it("warns when an insurer job has no client of its own", async () => {
     mocks.jobFind.mockResolvedValue({ clientId: null, clientType: "INSURANCE_COMPANY" });
-    mocks.clientFind.mockResolvedValue({ id: "known-client", phone: "0400 111 222" });
+    mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: "0400 111 222" }]);
     const response = await POST(request({ ...base, clientContactDetails: "known@example.test", inspectionId: "synthetic-inspection" }));
     expect((await response.json()).clientLinkWarning).toMatch(/would be made out to the person on this report/);
   });
   it("links no client when two hold the same email apart from spaces", async () => {
-    mocks.clientRaw.mockResolvedValue([{ id: "one" }, { id: "two" }]);
+    mocks.clientRaw.mockResolvedValue([
+      { id: "one", email: "known@example.test", phone: null },
+      { id: "two", email: "Known@example.test", phone: null },
+    ]);
     const data = await saved({ clientContactDetails: "known@example.test" });
     expect(data.clientId).toBeNull();
     expect(mocks.clientCreate).not.toHaveBeenCalled();
   });
+  it("neither links nor duplicates a client whose stored email is encoded", async () => {
+    mocks.clientRaw.mockResolvedValue([{ id: "encoded", email: "o&#x27;brien@example.test", phone: null }]);
+    const data = await saved({ clientContactDetails: "o'brien@example.test" });
+    expect(data.clientId).toBeNull();
+    expect(mocks.clientCreate).not.toHaveBeenCalled();
+  });
   it("finds a client whose email was saved with spaces around it", async () => {
-    mocks.clientRaw.mockResolvedValue([{ id: "padded-client" }]);
-    mocks.clientFind.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "padded-client", phone: "0400 111 222" });
+    mocks.clientRaw.mockResolvedValue([{ id: "padded-client", email: " known@example.test ", phone: "0400 111 222" }]);
     const data = await saved({ clientContactDetails: "known@example.test" });
     expect(data.clientId).toBe("padded-client");
     expect(mocks.clientCreate).not.toHaveBeenCalled();

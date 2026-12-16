@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
-import { clientsByEmail } from "@/lib/clients/match-client-for-intake";
+import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
 
 export interface ReportClientInput {
   name: string;
@@ -33,32 +33,24 @@ export async function matchClientForReport(
 ): Promise<ReportClientMatch> {
   const name = input.name.trim();
   if (input.email) await lockClientWrites(tx, userId);
-  let existing = input.email
-    ? await tx.client.findFirst({
-        where: {
-          userId,
-          isSample: false,
-          email: { equals: input.email, mode: "insensitive" },
-        },
-        select: { id: true, phone: true },
-      })
-    : null;
-  if (!existing && input.email) {
-    // Intake also finds an address saved with spaces around it. Find the same
-    // client here, or the job and its report end up with different ones.
-    const [padded, another] = await clientsByEmail(tx, userId, [input.email.toLowerCase()], 2);
-    if (another) {
-      return {
-        clientId: null,
-        warning: "Report saved without a client link, because more than one client has this email. Check the customer's record in Clients.",
-      };
-    }
-    if (padded) {
-      existing = await tx.client.findFirst({
-        where: { id: padded.id, userId, isSample: false, email: { contains: input.email, mode: "insensitive" } },
-        select: { id: true, phone: true },
-      });
-    }
+  // The same matching as intake, or a job and its report end up with
+  // different clients.
+  const [existing, another] = input.email
+    ? await clientsHoldingEmail(tx, userId, input.email)
+    : [];
+  if (another) {
+    return {
+      clientId: null,
+      warning:
+        "Report saved without a client link, because more than one client has this email. Check the customer's record in Clients.",
+    };
+  }
+  if (existing && !existing.asTyped) {
+    return {
+      clientId: null,
+      warning:
+        "Report saved without a client link, because this customer's email is stored incorrectly in Clients. Correct it there first.",
+    };
   }
   if (existing) {
     if (!existing.phone && input.phone) {

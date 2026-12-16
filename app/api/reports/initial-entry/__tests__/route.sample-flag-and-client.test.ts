@@ -30,7 +30,11 @@ vi.mock("@/lib/prisma", () => ({
         create: (...a: unknown[]) => clientCreate(...a),
         update: (...a: unknown[]) => clientUpdate(...a),
       },
-      $queryRaw: async () => [],
+      // A lookup that does not exclude samples finds the sample client.
+      $queryRaw: async (sql: TemplateStringsArray) =>
+        sql.join("?").includes('"isSample" = false')
+          ? []
+          : [{ id: "c-sample", email: "john.smith@abcco.com.au", phone: null }],
       idempotencyRecord: { updateMany: (...a: unknown[]) => idemComplete(...a) },
     }),
     user: { findUnique: (...a: unknown[]) => userFindUnique(...a) },
@@ -119,15 +123,8 @@ describe("POST /api/reports/initial-entry ignores a browser sample flag (RA-7711
 describe("POST /api/reports/initial-entry never binds a real job to a sample client (RA-7711)", () => {
   it("creates a real client when the only name match is a sample client", async () => {
     // The account holds a sample client with the same name (the setup demo,
-    // or a sample written before this change). The mock honours the where
-    // clause: a lookup that does not exclude samples finds it.
-    clientFindFirst.mockImplementation(
-      async (args: { where: { isSample?: boolean } }) =>
-        args.where.isSample === false
-          ? null
-          : { id: "c-sample", email: "sample@example.com", isSample: true },
-    );
-
+    // or a sample written before this change). The $queryRaw stand-in above
+    // returns it to any lookup that does not exclude samples.
     const res = await POST(req(QUICK_FILL_BODY));
     expect(res.status).toBe(200);
 

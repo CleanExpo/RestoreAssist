@@ -5,6 +5,7 @@ const h = vi.hoisted(() => ({
   findFirst: vi.fn(),
   update: vi.fn(),
   session: vi.fn(),
+  heldBy: vi.fn(),
   recordPulseOptOut: vi.fn(),
   recordPulseAddressLock: vi.fn(),
 }));
@@ -18,8 +19,9 @@ vi.mock("@/lib/prisma", () => ({
     $transaction: async (
       fn: (tx: {
         client: { findFirst: typeof h.findFirst; update: typeof h.update };
+        $queryRaw: typeof h.heldBy;
       }) => Promise<unknown>,
-    ) => fn({ client: { findFirst: h.findFirst, update: h.update } }),
+    ) => fn({ client: { findFirst: h.findFirst, update: h.update }, $queryRaw: h.heldBy }),
   },
 }));
 vi.mock("@/lib/pulse/opt-out", () => ({
@@ -56,6 +58,7 @@ beforeEach(() => {
     pulseOptOut: false,
   });
   h.update.mockResolvedValue({ id: "client_a", _count: { reports: 0 } });
+  h.heldBy.mockResolvedValue([]);
   h.recordPulseOptOut.mockResolvedValue({
     records: 1,
     organizationId: "org_1",
@@ -184,6 +187,16 @@ describe("contractor control of the client's opt-out", () => {
     expect((await put(body)).status).toBe(409);
     expect(h.recordPulseOptOut).not.toHaveBeenCalled();
     expect(h.recordPulseAddressLock).not.toHaveBeenCalled();
+    expect(h.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses an email another client holds in an encoded form", async () => {
+    h.findFirst.mockImplementation(async ({ where }: { where: { id?: string | { not: string } } }) =>
+      where.id && typeof where.id === "object" ? null : { id: "client_a", email: "pat@example.test", pulseOptOut: false },
+    );
+    h.heldBy.mockResolvedValue([{ id: "client_b", email: "o&#x27;brien@example.test", phone: null }]);
+
+    expect((await put({ email: "o'brien@example.test" })).status).toBe(409);
     expect(h.update).not.toHaveBeenCalled();
   });
 

@@ -43,7 +43,7 @@ function storedSpellings(email: string): string[] {
 
 // Compare literally so underscores and percent signs in email addresses
 // never act as wildcards.
-export function clientsByEmail(
+function clientsByEmail(
   tx: Prisma.TransactionClient,
   userId: string,
   spellings: string[],
@@ -56,6 +56,31 @@ export function clientsByEmail(
       AND lower(btrim("email", ' \t\n\r')) = ANY(${spellings})
     ORDER BY "createdAt" ASC
     LIMIT ${limit}`;
+}
+
+/**
+ * Clients already holding this address: in any capitalisation, with spaces
+ * around it, or encoded by an older save. At most two, locked for the caller.
+ */
+export async function clientsHoldingEmail(
+  tx: Pick<Prisma.TransactionClient, "$queryRaw">,
+  userId: string,
+  email: string,
+): Promise<Array<{ id: string; phone: string | null; asTyped: boolean }>> {
+  const spellings = storedSpellings(email.trim());
+  const rows = await tx.$queryRaw<Array<{ id: string; email: string; phone: string | null }>>`
+    SELECT "id", "email", "phone" FROM "Client"
+    WHERE "userId" = ${userId}
+      AND "isSample" = false
+      AND lower(btrim("email", ' \t\n\r')) = ANY(${spellings})
+    ORDER BY "createdAt" ASC
+    LIMIT 2
+    FOR UPDATE`;
+  return rows.map(({ id, email: stored, phone }) => ({
+    id,
+    phone,
+    asTyped: stored.trim().toLowerCase() === spellings[0],
+  }));
 }
 
 /**
