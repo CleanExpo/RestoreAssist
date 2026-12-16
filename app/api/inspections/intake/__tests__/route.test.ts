@@ -210,10 +210,11 @@ describe("POST /api/inspections/intake", () => {
   it("pushes a client created at intake to the CRM, like the Clients screen does", async () => {
     vi.mocked(matchClientForIntake).mockResolvedValueOnce({ status: "created", clientId: "client-new" });
     const row = { id: "client-new", name: "Pat", email: "p@example.com", phone: null, address: null, company: null };
-    prismaMock.client.findFirst.mockResolvedValueOnce(row);
+    // Resolve on the next turn so a fire-and-forget lookup would miss the assertion.
+    prismaMock.client.findFirst.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(row), 0)));
     m.customerPush.mockClear();
     expect((await POST(post(validBody))).status).toBe(201);
-    await vi.waitFor(() => expect(m.customerPush).toHaveBeenCalledWith("user-1", row));
+    expect(m.customerPush).toHaveBeenCalledWith("user-1", row);
     expect(prismaMock.client.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: "client-new", userId: "user-1" } }),
     );

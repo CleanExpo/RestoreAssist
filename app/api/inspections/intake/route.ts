@@ -236,7 +236,7 @@ export async function POST(request: NextRequest) {
         scheduleZohoInspectionPush(created.responseInspection.id);
         const link = created.clientLink;
         if (link.status === "created") {
-          void pushIntakeClient(userId, link.clientId);
+          await pushIntakeClient(userId, link.clientId);
         }
 
         return NextResponse.json(

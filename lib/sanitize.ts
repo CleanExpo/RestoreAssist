@@ -14,6 +14,10 @@ const HTML_ENTITY_MAP: Record<string, string> = {
   "'": "&#x27;",
 };
 
+export function encodeHtmlEntities(input: string): string {
+  return input.replace(/[&<>"']/g, (char) => HTML_ENTITY_MAP[char] || char);
+}
+
 /**
  * Sanitize a string by stripping HTML tags and encoding entities.
  */
@@ -22,12 +26,10 @@ export function sanitizeString(
   maxLength: number = 10000,
 ): string {
   if (typeof input !== "string") return "";
-  return input
+  const stripped = input
     .replaceAll(String.fromCharCode(0), "") // RA-1805: strip null bytes rejected by Postgres TEXT/VARCHAR
-    .replace(/<[^>]*>/g, "") // Strip HTML tags
-    .replace(/[&<>"']/g, (char) => HTML_ENTITY_MAP[char] || char)
-    .trim()
-    .slice(0, maxLength);
+    .replace(/<[^>]*>/g, ""); // Strip HTML tags
+  return encodeHtmlEntities(stripped).trim().slice(0, maxLength);
 }
 
 /**

@@ -20,23 +20,25 @@ function fakeTx(beforeLock?: (row: Row) => void) {
       expect(strings.join("?")).toContain("pg_advisory_xact_lock");
       return 0;
     }),
-    $queryRaw: vi.fn(async (strings: TemplateStringsArray, first: string, second: string, third: string | number) => {
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray, first: string, second: string, third: string, fourth: string | number) => {
       const sql = strings.join("?");
       expect(sql).toContain('"isSample" = false');
-      expect(sql).toContain('lower("email") = lower(?)');
+      expect(sql).toContain('AND (lower("email") = lower(?) OR lower("email") = lower(?))');
+      const matches = (row: Row, plain: string, encoded: string) =>
+        [plain.toLowerCase(), encoded.toLowerCase()].includes(row.email.toLowerCase());
       if (sql.includes("FOR UPDATE")) {
         expect(sql).toContain('WHERE "id" = ? AND "userId" = ?');
         const row = rows.find((r) => r.id === first);
         if (!row) return [];
         beforeLock?.(row);
-        return row.userId === second && !row.isSample && row.email.toLowerCase() === String(third).toLowerCase()
+        return row.userId === second && !row.isSample && matches(row, third, String(fourth))
           ? [{ id: row.id }]
           : [];
       }
       expect(sql).toContain('WHERE "userId" = ?');
       return rows
-        .filter((r) => r.userId === first && !r.isSample && r.email.toLowerCase() === second.toLowerCase())
-        .slice(0, Number(third))
+        .filter((r) => r.userId === first && !r.isSample && matches(r, second, third))
+        .slice(0, Number(fourth))
         .map(({ id }) => ({ id }));
     }),
     client: {
@@ -90,6 +92,30 @@ describe("matchClientForIntake", () => {
     });
     expect(tx.$executeRaw).toHaveBeenCalled();
     expect(tx.client.createMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["o'brien@example.com", "o&#x27;brien@example.com"],
+    ["a&b@example.com", "a&amp;b@example.com"],
+    ["o'brien@example.com", "o'brien@example.com"],
+  ])("links %s to the address stored as %s", async (email, stored) => {
+    rows[0].email = stored;
+    const tx = fakeTx();
+    expect(await match(tx, { name: "Pat", email })).toEqual({
+      status: "linked",
+      clientId: "a",
+      matchedBy: "email",
+    });
+    expect(tx.client.createMany).not.toHaveBeenCalled();
+  });
+
+  it("counts a case-variant encoded address and a plain address as two matches", async () => {
+    rows[0].email = "o'brien@example.com";
+    rows[1].email = "O&#x27;Brien@Example.com";
+    expect(await match(fakeTx(), { email: rows[0].email })).toMatchObject({
+      status: "none",
+      warning: expect.stringContaining("More than one client has this email."),
+    });
   });
 
   it.each(["a_b@example.com", "a%b@example.com"])("treats %s as a literal email address", async (email) => {
@@ -178,6 +204,23 @@ describe("matchClientForIntake", () => {
     expect(res).toEqual({ status: "linked", clientId: "other", matchedBy: "email" });
     expect(beforeLock).toHaveBeenCalledWith(expect.objectContaining({ id: "other" }));
     expect(rows.some((r) => r.id === "mine")).toBe(false);
+  });
+
+  it.each([0, 1])("rechecks encoded addresses after createMany returns count %i", async (count) => {
+    const tx = fakeTx();
+    tx.client.createMany.mockImplementationOnce(async ({ data }) => {
+      rows.push({ ...data[0], id: "other", email: "A&amp;B@example.com", isSample: false });
+      rows.push({ ...data[0], id: count ? "mine" : "existing", isSample: false });
+      return { count };
+    });
+    const result = await match(tx, { name: "Pat", email: "a&b@example.com" });
+    if (count) {
+      expect(result).toEqual({ status: "linked", clientId: "other", matchedBy: "email" });
+      expect(tx.client.delete).toHaveBeenCalledWith({ where: { id: "mine" } });
+    } else {
+      expect(result).toMatchObject({ status: "none", warning: expect.stringContaining("More than one client") });
+      expect(tx.client.delete).not.toHaveBeenCalled();
+    }
   });
 
   it("never links a sample client that holds the email", async () => {
