@@ -42,9 +42,20 @@ export async function dryingEvidence(
   const latest = latestMonitoringReadingsForDryingGoal(moisture);
   const validPoints = new Set(latest.map(pointKey));
   // A correction can move the point. Only accept live material readings on this job.
-  const validIds = new Set(moisture.filter((r) => !r.isBaseline && !r.invalidatedAt).map((r) => r.id));
+  const byId = new Map(moisture.map((r) => [r.id, r]));
+  function hasLiveReplacement(id: string | null): boolean {
+    const seen = new Set<string>();
+    while (id && !seen.has(id)) {
+      seen.add(id);
+      const reading = byId.get(id);
+      if (!reading) return false;
+      if (!reading.invalidatedAt) return !reading.isBaseline;
+      id = reading.replacementReadingId;
+    }
+    return false;
+  }
   const missing = monitored.some((r) =>
-    !validPoints.has(pointKey(r)) && !(r.replacementReadingId && validIds.has(r.replacementReadingId)),
+    !validPoints.has(pointKey(r)) && !hasLiveReplacement(r.replacementReadingId),
   );
   const { failing } = evaluateDryingGoal(
     latest, (materialTargets ?? {}) as Record<string, number>, pickReferenceReadings(moisture),

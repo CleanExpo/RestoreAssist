@@ -26,7 +26,7 @@ import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
 import { withIdempotency } from "@/lib/idempotency";
 import { canTransition } from "@/lib/lifecycle/inspection-state-machine";
 import { loadTransitionContext } from "@/lib/lifecycle/load-context";
-import { loadJobInvoiceOwnerIds } from "@/lib/lifecycle/inspection-invoice";
+import { jobInvoiceOwnerIds } from "@/lib/lifecycle/inspection-invoice";
 import { writeLifecycleTransition } from "@/lib/audit/lifecycle-event";
 import { exportClosedJobToBYOKStorage } from "@/lib/queue/exportClosedJobToBYOKStorage";
 import { deriveRestorationIncident } from "@/lib/analytics/deriveRestorationIncident";
@@ -45,12 +45,7 @@ import {
   resolveProgressRole,
 } from "@/lib/progress/permissions";
 
-// A report-only claim must have reached invoicing before Close Job can link it.
-const LINKABLE_CLAIM_STATES = new Set<ClaimState>([
-  ClaimState.INVOICE_ISSUED,
-  ClaimState.INVOICE_PAID,
-  ClaimState.CLOSED,
-]);
+// Jobs that skip Claim Progress can stay at INTAKE, so readiness evidence decides closure for both claim types.
 const UNCLOSABLE_CLAIM_STATES = new Set<ClaimState>([
   ClaimState.WHS_HOLD,
   ClaimState.DISPUTED,
@@ -150,9 +145,25 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     }
 
     try {
-      // Resolved before the transaction: it reads through the shared client.
-      const invoiceOwnerIds = await loadJobInvoiceOwnerIds(inspectionId);
+      // Resolve invoice accounts through the shared client before opening the transaction.
+      const owner = await prisma.inspection.findFirst({
+        where: tenancy.data.inspectionManyWhere,
+        select: { userId: true, workspaceId: true, createdAt: true },
+      });
+      if (!owner) return NextResponse.json({ error: "Inspection not found" }, { status: 404 });
+      const invoiceOwnerIds = await jobInvoiceOwnerIds(owner);
       const result = await prisma.$transaction(async (tx) => {
+        // Lock the scoped job and its report before reading evidence so new foreign keys wait.
+        const [job] = await tx.$queryRaw<Array<{ reportId: string | null }>>`
+          SELECT "reportId" FROM "Inspection"
+          WHERE id = ${inspectionId} AND "userId" = ${owner.userId}
+            AND "workspaceId" IS NOT DISTINCT FROM ${owner.workspaceId}
+          FOR UPDATE`;
+        if (!job) throw new ClaimProgressMirrorConflict("Inspection ownership changed");
+        if (job.reportId) {
+          await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${job.reportId} FOR UPDATE`;
+        }
+
         const ctx = await loadTransitionContext(
           tx,
           inspectionId,
@@ -193,11 +204,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           },
           select: progressSelect,
         });
-        const job = await tx.inspection.findFirst({
-          where: tenancy.data.inspectionManyWhere,
-          select: { reportId: true },
-        });
-        if (!progress && job?.reportId) {
+        if (!progress && job.reportId) {
           progress = await tx.claimProgress.findFirst({
             where: { reportId: job.reportId, inspectionId: null },
             select: progressSelect,
@@ -217,10 +224,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         }
         const closeGuardSnapshot = readiness.snapshot;
 
-        if (progress && (
-          UNCLOSABLE_CLAIM_STATES.has(progress.currentState) ||
-          (progress.inspectionId === null && !LINKABLE_CLAIM_STATES.has(progress.currentState))
-        )) {
+        if (progress && UNCLOSABLE_CLAIM_STATES.has(progress.currentState)) {
           return {
             code: 409 as const,
             error: "Job can't be closed yet",
@@ -231,7 +235,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
         // A paid job invoice can hide an unpaid variation even before
         // Progress starts or after Progress has closed the claim.
-        if (job?.reportId) {
+        if (job.reportId) {
           const settlement = await settlementForClose(
             tx,
             await loadClaimInvoices(tx, job.reportId),
@@ -322,7 +326,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             where: {
               OR: [
                 { inspectionId },
-                ...(job?.reportId ? [{ reportId: job.reportId, inspectionId: null }] : []),
+                ...(job.reportId ? [{ reportId: job.reportId, inspectionId: null }] : []),
               ],
             },
             select: { id: true },
@@ -345,7 +349,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           transitionId: transition.id,
           completedAt,
         };
-      }, { isolationLevel: "Serializable" });
+      });
 
       if (result.code !== 200) {
         const financial = "financial" in result && result.financial;

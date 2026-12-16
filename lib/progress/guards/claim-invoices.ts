@@ -62,7 +62,7 @@ export type ClaimInvoices =
   | { overCap: false; invoices: ClaimInvoice[] };
 
 /** The name a person can find on the Invoices page. */
-export function invoiceLabel(invoice: ClaimInvoice): string {
+export function invoiceLabel(invoice: Pick<ClaimInvoice, "id" | "invoiceNumber">): string {
   return invoice.invoiceNumber || invoice.id;
 }
 

@@ -377,6 +377,16 @@ describe("close_claim — no linked inspection and drying", () => {
     expect((await close({ goalRecords, readings: [...readings, reading({ ...fixed, moistureLevel: 15 })] })).passed).toBe(false);
   });
 
+  it("follows successive corrections to a live reading and rejects a loop", async () => {
+    const first = reading({ id: "first", location: "Laundry", isMonitoringPoint: true, invalidatedAt: new Date(), replacementReadingId: "second" });
+    const second = reading({ ...first, id: "second", location: "Kitchen", replacementReadingId: "last" });
+    const last = reading({ id: "last", location: "Bedroom", isMonitoringPoint: true });
+    const goalRecords = [goal()];
+    expect((await close({ goalRecords, readings: [...liveSet, first, second, last] })).passed).toBe(true);
+    const loop = reading({ ...second, replacementReadingId: "first" });
+    expect((await close({ goalRecords, readings: [...liveSet, first, loop] })).passed).toBe(false);
+  });
+
   it("uses the Drying page fallback without a stored target or matching reference", async () => {
     const readings = [...liveSet, reading({ surfaceType: "Timber", moistureLevel: 99 })];
     expect((await close({ goalRecords: [goal()], readings })).reason).toMatch(/above its drying target/);
