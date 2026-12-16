@@ -1,3 +1,5 @@
+import type { BusinessContact } from "@/lib/portal/business-contact";
+import { PortalBusinessContact } from "./PortalBusinessContact";
 import Link from "next/link";
 import { PORTAL_PATHS } from "@/lib/portal/recovery-paths";
 import { PortalAccessExplainer } from "@/components/portal/PortalAccessExplainer";
@@ -7,20 +9,20 @@ import {
   clientPortalPrimaryLink,
 } from "@/lib/portal/client-portal-theme";
 
-export function PortalNotReady() {
+export function PortalNotReady({ business }: { business?: BusinessContact | null }) {
   return (
     <div data-testid="portal-not-ready">
       <ClientPortalShell>
         <div className="mx-auto max-w-md space-y-4 py-8">
           <div className={`${clientPortalPanelPadding} text-center`}>
             <h1 className="mb-2 text-xl font-semibold text-white">
-              Your report is not ready yet
+              Your job page isn&apos;t ready yet
             </h1>
             <p className="mb-6 text-sm text-slate-400">
-              This job link is still valid. Your restoration team has not
-              published an inspection or report for this account yet. Check back
-              later, or sign in if a portal account was already created.
+              {business?.name || "Your restoration team"} is still setting up
+              your job. You&apos;ll get an email when there is something to see.
             </p>
+            <PortalBusinessContact business={business} />
             <div className="flex flex-col gap-3">
               <Link href={PORTAL_PATHS.login} className={clientPortalPrimaryLink}>
                 Sign in with a portal account

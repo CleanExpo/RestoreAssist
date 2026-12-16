@@ -104,6 +104,7 @@ export async function dispatchReviewAskNotification(
                 select: {
                   name: true,
                   tradingName: true,
+                  phone: true,
                   googleReviewUrl: true,
                 },
               },
@@ -208,6 +209,7 @@ export async function dispatchReviewAskNotification(
     job.inspectionNumber,
     reviewUrl,
     unsubscribeUrl,
+    org?.phone,
   );
 
   // Reserve the logical event atomically — mirrors dispatcher.ts. The unique

@@ -212,7 +212,8 @@ export function ClientPortalLiveHub({
       {error && !feed && !loading && (
         <section className={`${clientPortalPanelPadding} space-y-2`}>
           <p className="text-sm text-slate-300">
-            We couldn&apos;t refresh your claim status.
+            We couldn&apos;t load the latest update just now. Nothing is wrong
+            with your job. Please try again in a moment.
           </p>
           <button
             type="button"

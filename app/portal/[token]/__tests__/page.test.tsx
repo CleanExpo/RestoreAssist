@@ -17,6 +17,7 @@ vi.mock("@/lib/portal/lookup-portal-account", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    clientPortalAccount: { findUnique: vi.fn().mockResolvedValue(null) },
     inspection: { findFirst: vi.fn(), findUnique: vi.fn() },
   },
 }));
@@ -68,7 +69,7 @@ beforeEach(() => {
     createdAt: new Date("2026-06-01T00:00:00Z"),
     propertyAddress: "12 Test St, Brisbane",
     technicianName: "Alex Tech",
-    user: { organization: null },
+    user: { organization: { name: "Acme", phone: "07 5555 1234" } },
     affectedAreas: [
       {
         id: "area_1",
@@ -94,7 +95,7 @@ describe("ClientPortalPage — expired token recovery (RA-7551)", () => {
     render(jsx);
 
     expect(screen.getByTestId("portal-link-expired")).toBeInTheDocument();
-    expect(screen.getByText(/job link has expired/i)).toBeInTheDocument();
+    expect(screen.getByText(/this link has timed out/i)).toBeInTheDocument();
     const inviteLinks = screen.getAllByRole("link", {
       name: /request a new invite/i,
     });
@@ -126,10 +127,10 @@ describe("ClientPortalPage — account token with no inspection (RA-7606)", () =
 
     expect(screen.getByTestId("portal-not-ready")).toBeInTheDocument();
     expect(
-      screen.getByText(/your report is not ready yet/i),
+      screen.getByText(/your job page isn't ready yet/i),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("portal-link-expired")).not.toBeInTheDocument();
-    expect(screen.queryByText(/job link has expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/this link has timed out/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/expired or invalid/i)).not.toBeInTheDocument();
     expect(screen.queryByText("12 Test St, Brisbane")).not.toBeInTheDocument();
   });
@@ -151,6 +152,9 @@ describe("ClientPortalPage — view-only links (RA-7634)", () => {
 
   it("a legacy HMAC link is view-only too", async () => {
     render(await ClientPortalPage({ params }));
+
+    expect(screen.getByRole("link", { name: "Contact Acme on 07 5555 1234" }))
+      .toHaveAttribute("href", "tel:0755551234");
 
     expect(screen.getByText("12 Test St, Brisbane")).toBeInTheDocument();
     expect(screen.getByText("View only")).toBeInTheDocument();

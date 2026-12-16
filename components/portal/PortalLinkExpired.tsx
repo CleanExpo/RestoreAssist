@@ -1,3 +1,5 @@
+import type { BusinessContact } from "@/lib/portal/business-contact";
+import { PortalBusinessContact } from "./PortalBusinessContact";
 import Link from "next/link";
 import { PORTAL_PATHS } from "@/lib/portal/recovery-paths";
 import { PortalAccessExplainer } from "@/components/portal/PortalAccessExplainer";
@@ -7,20 +9,20 @@ import {
   clientPortalPrimaryLink,
 } from "@/lib/portal/client-portal-theme";
 
-export function PortalLinkExpired() {
+export function PortalLinkExpired({ business }: { business?: BusinessContact | null }) {
   return (
     <div data-testid="portal-link-expired">
       <ClientPortalShell>
         <div className="mx-auto max-w-md space-y-4 py-8">
           <div className={`${clientPortalPanelPadding} text-center`}>
             <h1 className="mb-2 text-xl font-semibold text-white">
-              This job link has expired
+              This link has timed out
             </h1>
             <p className="mb-6 text-sm text-slate-400">
-              Job links expire for safety. They are not a contractor login. If a
-              portal account was already created, sign in. Otherwise request a
-              new invite or ask your restoration team for a fresh job link.
+              Tap below and we&apos;ll email you a new one, or contact{" "}
+              {business?.name || "your restoration team"} directly.
             </p>
+            <PortalBusinessContact business={business} />
             <div className="flex flex-col gap-3">
               <Link href={PORTAL_PATHS.recovery} className={clientPortalPrimaryLink}>
                 Request a new invite

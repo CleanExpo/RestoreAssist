@@ -282,11 +282,17 @@ export function renderReviewAskEmail(
   jobReference: string,
   reviewUrl: string,
   unsubscribeUrl?: string,
+  orgPhone?: string | null,
 ): RenderedReviewAskEmail {
   const subject = `How did we do, from the team at ${orgName}?`;
   const safeOrg = escapeHtml(orgName);
   const safeRef = escapeHtml(jobReference);
   const safeUrl = escapeHtml(reviewUrl);
+
+  const phone = orgPhone?.trim();
+  const contact = phone
+    ? `If something wasn't right, please call ${orgName} on ${phone} first.`
+    : `Questions? Contact ${orgName} directly.`;
 
   const html = `<!DOCTYPE html>
 <html>
@@ -300,7 +306,7 @@ export function renderReviewAskEmail(
       <div style="text-align: center; margin: 32px 0 8px;">
         <a href="${safeUrl}" style="display: inline-block; background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%); color: #ffffff; text-decoration: none; padding: 14px 32px; border-radius: 10px; font-weight: 600; font-size: 15px;">Leave a review</a>
       </div>
-      <p style="font-size: 13px; color: #64748b; margin-top: 24px;">This is an automated message from ${safeOrg}. Please do not reply to this email.</p>
+      <p style="font-size: 13px; color: #64748b; margin-top: 24px;">This is an automated message from ${safeOrg}. ${escapeHtml(contact)}</p>
       ${unsubscribeFooterHtml(unsubscribeUrl)}
     </div>
   </body>
@@ -314,7 +320,7 @@ Your job (ref ${jobReference}) with ${orgName} is now complete. We'd value your 
 
 Leave a review: ${reviewUrl}
 
-This is an automated message from ${orgName}. Please do not reply to this email.`, unsubscribeUrl);
+This is an automated message from ${orgName}. ${contact}`, unsubscribeUrl);
 
   return { templateKey: "pulse-review-ask", subject, html, text };
 }
