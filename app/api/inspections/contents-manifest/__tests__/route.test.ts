@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 const getServerSession = vi.fn();
 const inspectionFindFirst = vi.fn();
 const inspectionUpdate = vi.fn();
+const memberFindFirst = vi.fn();
 const generateContentsManifest = vi.fn();
 const resolveWorkspaceRouterConfig = vi.fn();
 const getWorkspaceForUser = vi.fn();
@@ -15,6 +16,7 @@ vi.mock("next-auth", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    workspaceMember: { findFirst: (...args: unknown[]) => memberFindFirst(...args) },
     inspection: {
       findFirst: (...args: unknown[]) => inspectionFindFirst(...args),
       update: (...args: unknown[]) => inspectionUpdate(...args),
@@ -50,6 +52,7 @@ beforeEach(() => {
   getServerSession.mockReset();
   inspectionFindFirst.mockReset();
   inspectionUpdate.mockReset();
+  memberFindFirst.mockReset().mockResolvedValue({ id: "member_1" });
   generateContentsManifest.mockReset();
   resolveWorkspaceRouterConfig.mockReset();
   getWorkspaceForUser.mockReset();
@@ -196,13 +199,37 @@ describe("POST /api/inspections/contents-manifest — AI budget", () => {
     const dispatch = generateContentsManifest.mock.calls[0][3] as (
       req: unknown,
     ) => Promise<unknown>;
+    expect(memberFindFirst).toHaveBeenCalledWith({
+      where: { workspaceId: "ws_1", userId: "user_1", status: "ACTIVE" },
+      select: { id: true },
+    });
     expect(typeof dispatch).toBe("function");
     await dispatch({ taskType: "contents_manifest" });
     expect(workspaceRouteAiRequest).toHaveBeenCalledWith(
       "ws_1",
       { taskType: "contents_manifest" },
-      expect.objectContaining({ preferredModel: "claude-sonnet-4-6" }),
+      expect.objectContaining({ preferredModel: "claude-sonnet-4-6", memberId: "member_1" }),
     );
+  });
+
+  it("shows the projected cost and remaining budget when only this request is too expensive", async () => {
+    const { BudgetExceededError } = await import("@/lib/ai/budget-guard");
+    generateContentsManifest.mockRejectedValueOnce(
+      new BudgetExceededError({
+        message: "Daily AI budget exceeded",
+        budgetUsd: 50,
+        spentTodayUsd: 49.75,
+        remainingUsd: 0.25,
+        estimatedCostUsd: 0.4,
+        reason: "over_budget",
+      }),
+    );
+    const response = await POST(postRequest());
+    expect(response.status).toBe(429);
+    expect((await response.json()).error.message).toContain(
+      "This request (estimated $0.40) is more than the $0.25 left today",
+    );
+    expect(inspectionUpdate).not.toHaveBeenCalled();
   });
 
   it("returns 429 with a plain message when the daily budget is reached", async () => {
@@ -218,7 +245,7 @@ describe("POST /api/inspections/contents-manifest — AI budget", () => {
     );
     const response = await POST(postRequest());
     expect(response.status).toBe(429);
-    expect(JSON.stringify(await response.json())).toContain("daily AI budget");
+    expect(JSON.stringify(await response.json())).toContain("Today's AI budget is used up");
     expect(inspectionUpdate).not.toHaveBeenCalled();
   });
 });

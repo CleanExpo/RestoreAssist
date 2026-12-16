@@ -17,6 +17,9 @@ import type {
 } from "./model-router";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
+import { estimateImageTokens } from "./workspace-byok-dispatch";
+
+const MANIFEST_MAX_TOKENS = 8192;
 
 // ━━━ Types ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -251,7 +254,7 @@ export async function generateContentsManifest(
       userPrompt,
       visionInputs: photos,
       temperature: 0.2,
-      maxTokens: 8192,
+      maxTokens: MANIFEST_MAX_TOKENS,
       timeoutMs: 120000, // 2 min — large photo sets need time
     },
   );
@@ -640,10 +643,9 @@ export function estimateManifestCost(
   photoCount: number,
   model: AllowedModel,
 ): { estimatedCostUsd: number; estimatedDurationSec: number } {
-  // Token estimates: ~1500 tokens per photo input, ~200 tokens per output item
-  // Assume ~5 items identified per photo
-  const inputTokens = photoCount * 1500 + 800; // photos + system prompt
-  const outputTokens = photoCount * 5 * 200 + 500; // items + summary
+  const inputTokens = estimateImageTokens(model, photoCount) + 800; // photos + system prompt
+  // Allow five items per photo at 200 tokens each, plus a summary.
+  const outputTokens = Math.min(MANIFEST_MAX_TOKENS, photoCount * 5 * 200 + 500);
 
   // The same rates usage logs and budget checks use (one table).
   const costUsd = estimateModelCostUsd(model, inputTokens, outputTokens);
