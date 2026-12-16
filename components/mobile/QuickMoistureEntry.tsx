@@ -197,7 +197,9 @@ export function QuickMoistureEntry({
       }
 
       if (!res.ok && (res.status === 401 || res.status === 403)) {
-        setError("Your session has expired. Sign in again. Your reading is kept.");
+        setError(
+          "Your session has expired. Keep this screen open, sign in again in another tab, then tap Save Reading.",
+        );
         return;
       }
       if (!res.ok) throw new Error("Failed to save");

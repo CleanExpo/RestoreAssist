@@ -126,10 +126,11 @@ export default function PublicSigningPage() {
         return;
       }
 
-      if ([401, 403, 404, 410].includes(res.status)) {
+      if ([400, 401, 403, 404, 409, 410].includes(res.status)) {
         const data = await res.json().catch(() => ({}));
         setSubmitError(
-          apiErrorMessage(data) ?? "This signing link is no longer valid.",
+          apiErrorMessage(data) ??
+            "This signing link is no longer valid, or has already been used.",
         );
       } else {
         setSubmitError(

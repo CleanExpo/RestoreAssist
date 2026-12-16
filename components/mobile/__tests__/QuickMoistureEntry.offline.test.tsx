@@ -278,7 +278,7 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
     await expect(getPendingEntries(INSPECTION_ID)).resolves.toHaveLength(0);
   });
 
-  it("says the session expired on a 401 and keeps the reading", async () => {
+  it("says the session expired on a 401 and leaves the reading on screen", async () => {
     operationFetch.mockResolvedValue({
       ok: false,
       status: 401,
@@ -291,6 +291,7 @@ describe("QuickMoistureEntry — offline queue (RA-7568)", () => {
     await waitFor(() =>
       expect(screen.getByText(/Your session has expired/i)).toBeInTheDocument(),
     );
+    expect(screen.getByRole("button", { name: /Save Reading/i })).toBeEnabled();
     await expect(getPendingEntries(INSPECTION_ID)).resolves.toHaveLength(0);
   });
 });
