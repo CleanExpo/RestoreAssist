@@ -73,7 +73,8 @@ export async function closeReadinessChecks(
         where: { inspectionId, isBaseline: true, invalidatedAt: null },
       }),
       prisma.moistureReading.count({
-        where: { inspectionId, isMonitoringPoint: true, invalidatedAt: null },
+        // A baseline is reference only, even if also flagged as monitoring.
+        where: { inspectionId, isMonitoringPoint: true, isBaseline: false, invalidatedAt: null },
       }),
     ]);
     const hasBaseline = baselineCount > 0;

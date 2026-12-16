@@ -60,6 +60,8 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
       where: {
         inspectionId: ctx.inspectionId,
         isMonitoringPoint: true,
+        // A baseline is reference only, even if also flagged as monitoring.
+        isBaseline: false,
         invalidatedAt: null,
       },
     }),

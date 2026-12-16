@@ -334,6 +334,15 @@ describe("close_claim — no linked inspection and drying", () => {
     expect(res.snapshot.dryingStarted).toBe(true);
   });
 
+  it("a reading flagged as both baseline and monitoring is not monitoring evidence", async () => {
+    const res = await close({
+      goalRecords: [goal()],
+      readings: [reading({ isBaseline: true, isMonitoringPoint: true })],
+    });
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("no valid monitoring reading");
+  });
+
   it("allows stray readings when drying was never started", async () => {
     const res = await close({ readings: liveSet });
     expect(res.passed).toBe(true);
