@@ -1352,8 +1352,7 @@ export default function IICRCReportBuilder({
                 </h3>
               </div>
               <p className="text-success">
-                This report has been generated following ANSI/IICRC S500: 2021
-                Standard for Professional Water Damage Restoration procedures.
+                Reference standard: AS-IICRC S500:2025
               </p>
             </div>
 
@@ -1465,8 +1464,7 @@ export default function IICRCReportBuilder({
           IICRC S500 Report Builder
         </h1>
         <p className="text-slate-400">
-          Professional water damage restoration report following ANSI/IICRC
-          S500: 2021 standards
+          Professional water damage restoration report. Reference standard: AS-IICRC S500:2025
         </p>
       </div>
 

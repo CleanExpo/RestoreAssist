@@ -1017,6 +1017,28 @@ export function standardDesignation(std: StandardKey): string {
 }
 
 /**
+ * The designation a customer or insurer sees. Water damage is always
+ * AS-IICRC S500:2025 (founder ruling, AGENTS.md, 14/12/2026); every other
+ * standard uses its registry designation. Owner ruling 17/12/2026: surfaces
+ * show it as a reference ("Reference standard: ..."), never a compliance claim.
+ */
+export function customerStandardDesignation(std: StandardKey): string {
+  return std === "S500"
+    ? AS_IICRC_ADOPTIONS.S500.designation
+    : standardDesignation(std);
+}
+
+/**
+ * Short customer-facing citation: "AS-IICRC S500:2025" for water damage,
+ * "IICRC S520:2024" style for the others.
+ */
+export function customerStandardCite(std: StandardKey): string {
+  return std === "S500"
+    ? AS_IICRC_ADOPTIONS.S500.designation
+    : `IICRC ${standardCite(std)}`;
+}
+
+/**
  * Human-readable edition label for report/insurer text, e.g. `standardEdition("S500")`
  * → "5th Ed". Derives from STANDARDS_VERSIONS so an edition bump to the registry can't
  * leave a hard-coded label stale (CLAUDE.md rule #12).

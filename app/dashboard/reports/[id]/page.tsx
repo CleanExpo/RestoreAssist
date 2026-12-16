@@ -23,7 +23,7 @@ import {
   resolveClaimProfile,
 } from "@/lib/claims/claim-profiles";
 import {
-  standardCite,
+  customerStandardCite,
   type StandardKey,
 } from "@/lib/nir-standards-mapping";
 
@@ -33,7 +33,7 @@ import {
  */
 function pdfButtonTitle(std: StandardKey | null): string {
   return std
-    ? `Download the PDF report (aligned to IICRC ${standardCite(std)})`
+    ? `Download the PDF report (aligned to ${customerStandardCite(std)})`
     : "Download the PDF report";
 }
 import Link from "next/link";
