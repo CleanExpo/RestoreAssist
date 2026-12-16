@@ -22,28 +22,41 @@ function fakeTx() {
     $queryRaw: vi.fn(async (_s: TemplateStringsArray, userId: string, key: string) =>
       rows
         .filter((r) => r.userId === userId && !r.isSample && r.phone && digits9(r.phone) === key)
-        .slice(0, 2)
-        .map((r) => ({ id: r.id, email: r.email })),
+        .slice(0, 3)
+        .map((r) => ({ id: r.id, name: r.name, email: r.email })),
     ),
     client: {
+      // Case-insensitive email lookup, as the matcher asks for it.
+      findMany: vi.fn(
+        async ({ where, take }: { where: { userId: string; email: { equals: string } }; take: number }) =>
+          rows
+            .filter(
+              (r) =>
+                r.userId === where.userId &&
+                !r.isSample &&
+                r.email.toLowerCase() === where.email.equals.toLowerCase(),
+            )
+            .slice(0, take),
+      ),
+      // Exact email lookup after createMany.
       findFirst: vi.fn(
-        async ({ where }: { where: { userId: string; email: { equals: string } } }) =>
-          rows.find(
-            (r) =>
-              r.userId === where.userId &&
-              !r.isSample &&
-              r.email.toLowerCase() === where.email.equals.toLowerCase(),
-          ) ?? null,
+        async ({ where }: { where: { userId: string; email: string } }) =>
+          rows.find((r) => r.userId === where.userId && r.email === where.email) ?? null,
       ),
       update: vi.fn(async ({ where, data }: { where: { id: string }; data: { phone: string } }) => {
         const row = rows.find((r) => r.id === where.id)!;
         row.phone = data.phone;
         return row;
       }),
-      create: vi.fn(async ({ data }: { data: Omit<Row, "id" | "isSample"> }) => {
-        const row = { ...data, id: `c${rows.length + 1}`, isSample: false };
-        rows.push(row);
-        return { id: row.id };
+      // ON CONFLICT DO NOTHING on (userId, email), as Postgres would.
+      createMany: vi.fn(async ({ data }: { data: Array<Omit<Row, "id" | "isSample">> }) => {
+        let count = 0;
+        for (const d of data) {
+          if (rows.some((r) => r.userId === d.userId && r.email === d.email)) continue;
+          rows.push({ ...d, id: `c${rows.length + 1}`, isSample: false });
+          count++;
+        }
+        return { count };
       }),
     },
   };
@@ -74,6 +87,7 @@ describe("phoneKey", () => {
   });
   it("ignores numbers too short to identify anyone", () => {
     expect(phoneKey("1234")).toBeNull();
+    expect(phoneKey("9876 5432")).toBeNull(); // 8 digits: no area code
     expect(phoneKey(null)).toBeNull();
   });
 });
@@ -84,7 +98,7 @@ describe("matchClientForIntake", () => {
     const res = await match(tx, { name: "Aroha", email: "AROHA@example.com", phone: "+61 412 345 678" });
     expect(res).toEqual({ status: "linked", clientId: "a", matchedBy: "email_and_phone" });
     expect(tx.$executeRaw).toHaveBeenCalled(); // serialised per owner
-    expect(tx.client.create).not.toHaveBeenCalled();
+    expect(tx.client.createMany).not.toHaveBeenCalled();
   });
 
   it("links on email and fills in a blank phone, nothing else", async () => {
@@ -94,20 +108,33 @@ describe("matchClientForIntake", () => {
     expect(rows.find((r) => r.id === "b")).toMatchObject({ phone: "0400 111 222", name: "Ben Lee" });
   });
 
-  it("links on phone alone when no email is given", async () => {
-    const res = await match(fakeTx(), { name: "Aroha", phone: "0412345678" });
+  it("links on phone alone only when the name matches too", async () => {
+    const res = await match(fakeTx(), { name: "  aroha  NGATA ", phone: "0412345678" });
     expect(res).toEqual({ status: "linked", clientId: "a", matchedBy: "phone" });
+    expect((await match(fakeTx(), { name: "Aroha", phone: "0412345678" })).status).toBe("none");
+    expect((await match(fakeTx(), { phone: "0412345678" })).status).toBe("none");
+  });
+
+  it("does not link when the email's client has a different phone on file", async () => {
+    const res = await match(fakeTx(), { name: "Aroha", email: "aroha@example.com", phone: "0400 999 888" });
+    expect(res.status).toBe("none");
+    expect(res.status === "none" && res.warning).toMatch(/different phone/);
+  });
+
+  it("does not link when the email matches two clients (case variants)", async () => {
+    rows.push({ id: "a2", userId: "u1", name: "Aroha N", email: "Aroha@Example.com", phone: null, isSample: false });
+    const res = await match(fakeTx(), { name: "Aroha", email: "aroha@example.com" });
+    expect(res.status).toBe("none");
   });
 
   it("does not link when the phone is on file under a different email", async () => {
     const tx = fakeTx();
     const res = await match(tx, { name: "Tama", email: "tama@example.com", phone: "0412 345 678" });
     expect(res.status).toBe("none");
-    expect(tx.client.create).not.toHaveBeenCalled();
+    expect(tx.client.createMany).not.toHaveBeenCalled();
   });
 
   it("does not link when email and phone point at two different clients", async () => {
-    rows.find((r) => r.id === "b")!.phone = "0477 000 999";
     const res = await match(fakeTx(), { name: "Ben", email: "ben@example.com", phone: "0412 345 678" });
     expect(res.status).toBe("none");
     expect(res.status === "none" && res.warning).toMatch(/two different clients/);
@@ -123,9 +150,9 @@ describe("matchClientForIntake", () => {
     const tx = fakeTx();
     const res = await match(tx, { name: "Mia Wong", email: "mia@example.com", phone: "0433 222 111" });
     expect(res).toEqual({ status: "created", clientId: "c4" });
-    expect(tx.client.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ name: "Mia Wong", email: "mia@example.com", userId: "u1", address: ADDR }),
-      select: { id: true },
+    expect(tx.client.createMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({ name: "Mia Wong", email: "mia@example.com", userId: "u1", address: ADDR })],
+      skipDuplicates: true,
     });
     // The same customer logged again links rather than duplicating.
     expect(await match(fakeTx(), { name: "Mia", email: "mia@example.com", phone: "0433222111" })).toMatchObject({
@@ -148,6 +175,6 @@ describe("matchClientForIntake", () => {
       status: "none",
       warning: expect.stringMatching(/name/),
     });
-    expect(tx.client.create).not.toHaveBeenCalled();
+    expect(tx.client.createMany).not.toHaveBeenCalled();
   });
 });

@@ -11,7 +11,7 @@ vi.mock("@/components/brand/RAIcon", () => ({ RAIcon: () => null }));
 
 import OfficeIntakePage from "../page";
 
-function stubFetch(makeSafeSeeded: unknown) {
+function stubFetch(makeSafeSeeded: unknown, clientLink?: unknown) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -22,7 +22,7 @@ function stubFetch(makeSafeSeeded: unknown) {
       return {
         ok: true,
         status: 201,
-        json: async () => ({ inspection: { id: "insp-1", jobNumber: "DRC-0007" }, makeSafeSeeded }),
+        json: async () => ({ inspection: { id: "insp-1", jobNumber: "DRC-0007" }, makeSafeSeeded, clientLink }),
       };
     }),
   );
@@ -59,5 +59,23 @@ describe("office intake make-safe notice (RA-8515)", () => {
     stubFetch(null);
     await saveJob();
     expect(screen.getByText(/could not confirm the make-safe checklist/)).toBeInTheDocument();
+  });
+});
+
+describe("office intake client link notice", () => {
+  it("tells the office when the job was saved without a client", async () => {
+    stubFetch(true, {
+      status: "none",
+      clientId: null,
+      warning: "More than one client has this phone number. Job saved without a client; link the right one from the job.",
+    });
+    await saveJob();
+    expect(screen.getByText(/More than one client has this phone number/)).toBeInTheDocument();
+  });
+
+  it("says nothing extra when the client was linked", async () => {
+    stubFetch(true, { status: "linked", clientId: "c1", matchedBy: "email" });
+    await saveJob();
+    expect(screen.queryByText(/without a client/)).not.toBeInTheDocument();
   });
 });
