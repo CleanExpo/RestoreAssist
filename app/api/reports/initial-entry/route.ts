@@ -607,7 +607,9 @@ export async function POST(request: NextRequest) {
                 inspectionLinkWhere,
                 { userId, reportId: null, ...inspectionLinkProperty },
               ] },
-              data: { reportId: created.id },
+              // Invoices follow the job's client first, so a customer corrected
+              // on the report has to be corrected on the job as well.
+              data: { reportId: created.id, ...(linkedClientId ? { clientId: linkedClientId } : {}) },
             });
             if (linked.count !== 1) throw new InspectionLinkConflictError();
           }

@@ -53,7 +53,7 @@ function clientsByEmail(
     SELECT "id" FROM "Client"
     WHERE "userId" = ${userId}
       AND "isSample" = false
-      AND lower("email") = ANY(${spellings})
+      AND lower(btrim("email")) = ANY(${spellings})
     ORDER BY "createdAt" ASC
     LIMIT ${limit}`;
 }
@@ -72,8 +72,6 @@ export async function matchClientForIntake(
 ): Promise<IntakeClientLink> {
   const email = input.email?.trim() || null;
 
-  await lockClientWrites(tx, userId);
-
   // Invoices go to the linked client. On these jobs that is not the insured.
   if (input.clientType !== "CLIENT") {
     return none(
@@ -89,6 +87,13 @@ export async function matchClientForIntake(
     );
   }
 
+  // The shared check refuses a list, a doubled dot and the like. It is also
+  // stricter than mail itself, so it only stops the link, never the job.
+  if (!parseEmail(email)) {
+    return none(`Job saved without a client: check the email address. ${NOTE_SUPPORT}`);
+  }
+
+  await lockClientWrites(tx, userId);
   const spellings = storedSpellings(email);
 
   async function linkExisting(id: string): Promise<IntakeClientLink> {
@@ -96,7 +101,7 @@ export async function matchClientForIntake(
       SELECT "id", "email" FROM "Client"
       WHERE "id" = ${id} AND "userId" = ${userId}
         AND "isSample" = false
-        AND lower("email") = ANY(${spellings})
+        AND lower(btrim("email")) = ANY(${spellings})
       FOR UPDATE`;
     if (!client) return none(`The client record changed while saving. ${PICK}`);
     // Another client with this email may have been saved while waiting for the lock.
@@ -104,7 +109,7 @@ export async function matchClientForIntake(
     if (now.length > 1) return none(`More than one client has this email. ${PICK}`);
     // The Clients screen saves ' and & in an encoded form that mail cannot
     // reach, so linking would send this job's emails nowhere.
-    if (client.email.toLowerCase() !== spellings[0]) {
+    if (client.email.trim().toLowerCase() !== spellings[0]) {
       return none(
         "Job saved without a client: this customer's email is stored incorrectly in Clients. " + NOTE_SUPPORT,
       );
@@ -115,12 +120,6 @@ export async function matchClientForIntake(
   const byEmail = await clientsByEmail(tx, userId, spellings, 2);
   if (byEmail.length > 1) return none(`More than one client has this email. ${PICK}`);
   if (byEmail.length === 1) return linkExisting(byEmail[0].id);
-
-  // The shared check refuses a list, a doubled dot and the like. It is also
-  // stricter than mail itself, so it only stops a new client, never the job.
-  if (!parseEmail(email)) {
-    return none(`Job saved without a client: check the email address. ${NOTE_SUPPORT}`);
-  }
 
   const name = input.name?.trim();
   if (!name) {

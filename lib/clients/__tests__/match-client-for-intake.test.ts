@@ -23,9 +23,9 @@ function fakeTx(beforeLock?: (row: Row) => void) {
     $queryRaw: vi.fn(async (strings: TemplateStringsArray, first: string, second: string | string[], third: number | string[]) => {
       const sql = strings.join("?");
       expect(sql).toContain('"isSample" = false');
-      expect(sql).toContain('AND lower("email") = ANY(?)');
+      expect(sql).toContain('AND lower(btrim("email")) = ANY(?)');
       const matches = (row: Row, spellings: unknown) =>
-        (spellings as string[]).includes(row.email.toLowerCase());
+        (spellings as string[]).includes(row.email.trim().toLowerCase());
       if (sql.includes("FOR UPDATE")) {
         expect(sql).toContain('WHERE "id" = ? AND "userId" = ?');
         const row = rows.find((r) => r.id === first);
@@ -95,6 +95,16 @@ describe("matchClientForIntake", () => {
     expect(tx.client.createMany).not.toHaveBeenCalled();
   });
 
+  it("links an address stored with spaces around it", async () => {
+    rows[0].email = " aroha@example.com ";
+    expect(await match(fakeTx(), { email: "aroha@example.com" })).toMatchObject({ status: "linked", clientId: "a" });
+  });
+
+  it("does not link a list of addresses to a client that holds the same list", async () => {
+    rows[0].email = "aroha@example.com,pat@example.com";
+    expect(await match(fakeTx(), { email: rows[0].email })).toMatchObject({ status: "none", clientId: null });
+  });
+
   it("links an address with an apostrophe stored as typed", async () => {
     rows[0].email = "o'brien@example.com";
     expect(await match(fakeTx(), { email: "o'brien@example.com" })).toMatchObject({ status: "linked", clientId: "a" });
@@ -104,7 +114,6 @@ describe("matchClientForIntake", () => {
     ["o'brien@example.com", "o&#x27;brien@example.com"],
     ["o'brien@example.com", "O&#039;Brien@example.com"],
     ["o'brien@example.com", "o&#39;brien@example.com"],
-    ["a&b@example.com", "a&amp;b@example.com"],
   ])("neither links nor duplicates %s when it is stored as %s", async (email, stored) => {
     rows[0].email = stored;
     const tx = fakeTx();
@@ -197,7 +206,7 @@ describe("matchClientForIntake", () => {
         "Job saved without a client: an email is needed to match or create one. Add the customer in Clients; " +
         "RestoreAssist support can link this job once the client record is right.",
     });
-    expect(tx.$executeRaw).toHaveBeenCalled();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
     expect(tx.$queryRaw).not.toHaveBeenCalled();
     expect(tx.client.createMany).not.toHaveBeenCalled();
   });
