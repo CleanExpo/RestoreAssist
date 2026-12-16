@@ -29,7 +29,7 @@ import {
 import { allocateJobNumber } from "@/lib/jobs/job-number";
 import { filledFieldNames, parseOfficeIntake } from "@/lib/jobs/office-intake";
 import { reportError } from "@/lib/observability";
-import { scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
+import { scheduleZohoCustomerPush, scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
 import { matchClientForIntake } from "@/lib/clients/match-client-for-intake";
 
 class IdempotencyReservationLostError extends Error {}
@@ -97,9 +97,10 @@ export async function POST(request: NextRequest) {
 
         const user = await prisma.user.findUnique({
           where: { id: userId },
-          select: { organizationId: true },
+          select: { organizationId: true, organization: { select: { country: true } } },
         });
         organizationId = user?.organizationId ?? null;
+        const country: "AU" | "NZ" = user?.organization?.country === "NZ" ? "NZ" : "AU";
         if (!organizationId) {
           return apiError(request, {
             code: "NO_ORGANISATION",
@@ -122,6 +123,7 @@ export async function POST(request: NextRequest) {
             email: input.insuredEmail,
             phone: input.insuredPhone,
             address: input.propertyAddress,
+            country,
           });
           let inspection;
           try {
@@ -235,6 +237,12 @@ export async function POST(request: NextRequest) {
           }
         }
         scheduleZohoInspectionPush(created.responseInspection.id);
+        // A client created here, or given a phone, reaches the CRM the same
+        // way as one saved on the Clients screen. Never holds up the reply.
+        const link = created.clientLink;
+        if (link.status === "created" || (link.status === "linked" && link.phoneFilled)) {
+          void pushIntakeClient(userId, link.clientId);
+        }
 
         return NextResponse.json(
           { inspection: created.responseInspection, makeSafeSeeded, clientLink: created.clientLink },
@@ -269,4 +277,16 @@ export async function POST(request: NextRequest) {
     },
     { successCompletedInHandler: "when-marked" },
   );
+}
+
+async function pushIntakeClient(userId: string, clientId: string): Promise<void> {
+  try {
+    const client = await prisma.client.findFirst({
+      where: { id: clientId, userId },
+      select: { id: true, name: true, email: true, phone: true, address: true, company: true },
+    });
+    if (client) scheduleZohoCustomerPush(userId, client);
+  } catch (err) {
+    console.error("[intake] client CRM push not queued:", err instanceof Error ? err.name : "error");
+  }
 }

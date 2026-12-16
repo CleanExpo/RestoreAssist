@@ -12,18 +12,18 @@ type Row = {
 };
 
 let rows: Row[];
-const digits9 = (p: string) => p.replace(/[^0-9]/g, "").slice(-9);
+const tail8 = (p: string) => p.replace(/[^0-9]/g, "").slice(-8);
 
 // A fake transaction over an in-memory Client table. $queryRaw receives the
-// tagged-template values [userId, phoneKey], as Prisma passes them.
+// tagged-template values [userId, last 8 digits], as Prisma passes them.
 function fakeTx() {
   return {
     $executeRaw: vi.fn(async () => 0),
     $queryRaw: vi.fn(async (_s: TemplateStringsArray, userId: string, key: string) =>
       rows
-        .filter((r) => r.userId === userId && !r.isSample && r.phone && digits9(r.phone) === key)
-        .slice(0, 3)
-        .map((r) => ({ id: r.id, name: r.name, email: r.email })),
+        .filter((r) => r.userId === userId && !r.isSample && r.phone && tail8(r.phone) === key)
+        .slice(0, 50)
+        .map((r) => ({ id: r.id, name: r.name, email: r.email, phone: r.phone })),
     ),
     client: {
       // Case-insensitive email lookup, as the matcher asks for it.
@@ -43,11 +43,15 @@ function fakeTx() {
         async ({ where }: { where: { userId: string; email: string } }) =>
           rows.find((r) => r.userId === where.userId && r.email === where.email) ?? null,
       ),
-      update: vi.fn(async ({ where, data }: { where: { id: string }; data: { phone: string } }) => {
-        const row = rows.find((r) => r.id === where.id)!;
-        row.phone = data.phone;
-        return row;
-      }),
+      // Conditional on the phone still holding the value that was read.
+      updateMany: vi.fn(
+        async ({ where, data }: { where: { id: string; phone: string | null }; data: { phone: string } }) => {
+          const row = rows.find((r) => r.id === where.id && r.phone === where.phone);
+          if (!row) return { count: 0 };
+          row.phone = data.phone;
+          return { count: 1 };
+        },
+      ),
       // ON CONFLICT DO NOTHING on (userId, email), as Postgres would.
       createMany: vi.fn(async ({ data }: { data: Array<Omit<Row, "id" | "isSample">> }) => {
         let count = 0;
@@ -81,9 +85,15 @@ beforeEach(() => {
 
 describe("phoneKey", () => {
   it("treats the usual ways of writing one Australian mobile as the same number", () => {
-    expect(phoneKey("0412 345 678")).toBe("412345678");
-    expect(phoneKey("+61 412 345 678")).toBe("412345678");
-    expect(phoneKey("(04) 1234-5678")).toBe("412345678");
+    expect(phoneKey("0412 345 678")).toBe("61412345678");
+    expect(phoneKey("+61 412 345 678")).toBe("61412345678");
+    expect(phoneKey("(04) 1234-5678")).toBe("61412345678");
+    expect(phoneKey("0061 412 345 678")).toBe("61412345678");
+  });
+  it("keeps the whole number, so other countries never collide on the last digits", () => {
+    expect(phoneKey("+44 7412 345 678")).toBe("447412345678");
+    expect(phoneKey("021 234 5678", "NZ")).toBe("64212345678");
+    expect(phoneKey("021 234 5678", "AU")).not.toBe(phoneKey("021 234 5678", "NZ"));
   });
   it("ignores numbers too short to identify anyone", () => {
     expect(phoneKey("1234")).toBeNull();
@@ -104,8 +114,72 @@ describe("matchClientForIntake", () => {
   it("links on email and fills in a blank phone, nothing else", async () => {
     const tx = fakeTx();
     const res = await match(tx, { name: "Benjamin", email: "ben@example.com", phone: "0400 111 222" });
-    expect(res).toMatchObject({ status: "linked", clientId: "b", matchedBy: "email" });
+    expect(res).toMatchObject({ status: "linked", clientId: "b", matchedBy: "email", phoneFilled: true });
     expect(rows.find((r) => r.id === "b")).toMatchObject({ phone: "0400 111 222", name: "Ben Lee" });
+  });
+
+  it("never overwrites a phone on file, even one too short to compare", async () => {
+    rows.find((r) => r.id === "b")!.phone = "9876 5432";
+    const res = await match(fakeTx(), { name: "Ben", email: "ben@example.com", phone: "0400 111 222" });
+    expect(res.status).toBe("none");
+    expect(rows.find((r) => r.id === "b")!.phone).toBe("9876 5432");
+  });
+
+  it("does not fill a phone that was saved between the read and the write", async () => {
+    const tx = fakeTx();
+    tx.client.findMany.mockImplementationOnce(async () => {
+      const snapshot = { id: "b", phone: null };
+      rows.find((r) => r.id === "b")!.phone = "0411 000 000"; // saved from another screen
+      return [snapshot] as never;
+    });
+    const res = await match(tx, { name: "Ben", email: "ben@example.com", phone: "0400 111 222" });
+    expect(res).toMatchObject({ status: "linked", clientId: "b" });
+    expect(res).not.toHaveProperty("phoneFilled");
+    expect(rows.find((r) => r.id === "b")!.phone).toBe("0411 000 000");
+  });
+
+  it("an overseas number sharing the last digits is not the same phone", async () => {
+    const res = await match(fakeTx(), { name: "Aroha Ngata", phone: "+44 7412 345 678" });
+    expect(res.status).toBe("none");
+  });
+
+  it("reads national numbers in the business's country", async () => {
+    rows.push({ id: "nz", userId: "u1", name: "Hemi Parata", email: "hemi@example.co.nz", phone: "+64 21 234 5678", isSample: false });
+    const res = await matchClientForIntake(fakeTx() as unknown as Prisma.TransactionClient, "u1", {
+      name: "Hemi Parata",
+      email: null,
+      phone: "021 234 5678",
+      address: ADDR,
+      country: "NZ",
+    });
+    expect(res).toEqual({ status: "linked", clientId: "nz", matchedBy: "phone" });
+  });
+
+  it("never links a sample client that holds the email", async () => {
+    rows.push({ id: "s", userId: "u1", name: "Sample", email: "demo@example.com", phone: null, isSample: true });
+    const res = await match(fakeTx(), { name: "Demo Person", email: "demo@example.com", phone: "0400 222 333" });
+    expect(res.status).toBe("none");
+  });
+
+  it("re-checks a client saved elsewhere during intake before linking it", async () => {
+    const tx = fakeTx();
+    // Another screen saves this email (with a different phone) after the lookup.
+    tx.client.createMany.mockImplementationOnce(async () => {
+      rows.push({ id: "r", userId: "u1", name: "Rua", email: "rua@example.com", phone: "0411 999 999", isSample: false });
+      return { count: 0 };
+    });
+    const res = await match(tx, { name: "Rua", email: "rua@example.com", phone: "0400 222 333" });
+    expect(res.status).toBe("none");
+
+    const tx2 = fakeTx();
+    tx2.client.createMany.mockImplementationOnce(async () => {
+      rows.push({ id: "q", userId: "u1", name: "Quinn", email: "quinn@example.com", phone: "0400 222 444", isSample: false });
+      return { count: 0 };
+    });
+    expect(await match(tx2, { name: "Quinn", email: "quinn@example.com", phone: "0400 222 444" })).toMatchObject({
+      status: "linked",
+      clientId: "q",
+    });
   });
 
   it("links on phone alone only when the name matches too", async () => {
