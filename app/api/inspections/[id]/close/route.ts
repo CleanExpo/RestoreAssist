@@ -34,15 +34,26 @@ import { scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
 import { dispatchReviewAskNotification } from "@/lib/pulse/review-ask";
 import {
   ClaimProgressMirrorConflict,
-  claimProgressWhereForJob,
   mirrorClaimProgressLifecycleState,
 } from "@/lib/claim-progress/mirror-lifecycle-state";
+import { loadClaimInvoices, settlementOf } from "@/lib/progress/guards/claim-invoices";
 import { apiError, fromException } from "@/lib/api-errors";
 import { closeReadinessChecks } from "@/lib/progress/guards/close-readiness";
 import {
   canPerformTransition,
   resolveProgressRole,
 } from "@/lib/progress/permissions";
+
+const UNCLOSABLE_CLAIM_STATES = new Set<ClaimState>([
+  ClaimState.DISPUTED,
+  ClaimState.WITHDRAWN,
+  ClaimState.CLOSED,
+]);
+const UNCLOSABLE_REASON: Partial<Record<ClaimState, string>> = {
+  [ClaimState.DISPUTED]: "The claim is in dispute. Resolve the dispute before closing the job.",
+  [ClaimState.WITHDRAWN]: "The claim was withdrawn, so the job can't be closed as completed.",
+  [ClaimState.CLOSED]: "The claim is already closed.",
+};
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -175,23 +186,64 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // Record the claim's real current Progress state in the audit trail
         // (it was hard-coded to INVOICE_PAID). No row = progress never
         // started; INVOICE_PAID remains the lifecycle-mapped default.
-        // The claim may be keyed by the job's report only (older rows), so
-        // the lookup, the audit's fromState and the mirror all use the same
-        // job-or-its-report match. The report comes from the job row read in
-        // the caller's scope.
-        const job = await tx.inspection.findFirst({
-          where: tenancy.data.inspectionManyWhere,
-          select: { reportId: true },
+        // The job's claim: keyed by the job, or (older rows) only by the
+        // job's report. The report comes from the job row read in scope.
+        const progressSelect = {
+          id: true,
+          reportId: true,
+          inspectionId: true,
+          currentState: true,
+          version: true,
+        } as const;
+        let progress = await tx.claimProgress.findFirst({
+          where: {
+            inspectionId,
+            ...(tenancy.data.childInspectionFilter && {
+              inspection: tenancy.data.childInspectionFilter,
+            }),
+          },
+          select: progressSelect,
         });
-        const progressWhere = {
-          inspectionId,
-          reportId: job?.reportId ?? null,
-          childInspectionFilter: tenancy.data.childInspectionFilter,
-        };
-        const progress = await tx.claimProgress.findFirst({
-          where: claimProgressWhereForJob(progressWhere),
-          select: { currentState: true, version: true },
-        });
+        if (!progress) {
+          const job = await tx.inspection.findFirst({
+            where: tenancy.data.inspectionManyWhere,
+            select: { reportId: true },
+          });
+          if (job?.reportId) {
+            progress = await tx.claimProgress.findFirst({
+              where: { reportId: job.reportId, inspectionId: null },
+              select: progressSelect,
+            });
+          }
+        }
+
+        if (progress) {
+          // A disputed, withdrawn or already-closed claim is never closed by
+          // Close Job: those leave only through their own transitions.
+          if (UNCLOSABLE_CLAIM_STATES.has(progress.currentState)) {
+            return {
+              code: 409 as const,
+              error: "Job can't be closed yet",
+              missing: [] as string[],
+              reasons: [UNCLOSABLE_REASON[progress.currentState] ?? "The claim can't be closed from its current state."],
+            };
+          }
+          // The claim closes only when EVERY live invoice of its report is
+          // paid (as closeClaimGuard requires), not just the job's own
+          // invoice: a paid job invoice must not hide an unpaid variation.
+          const settlement = settlementOf(
+            await loadClaimInvoices(tx, progress.reportId),
+            "paid_state",
+          );
+          if (!settlement.settled) {
+            return {
+              code: 409 as const,
+              error: "Job can't be closed yet",
+              missing: [] as string[],
+              reasons: [`Every invoice on this claim must be paid first: ${settlement.reason}`],
+            };
+          }
+        }
         const fromState = progress?.currentState ?? ClaimState.INVOICE_PAID;
 
         // CAS — only flip from IN_BILLING. Concurrent calls or status drift
@@ -214,6 +266,19 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             error: "Inspection status drifted",
             missing: ["status_drift"],
           };
+        }
+
+        // An older claim keyed only by the report is linked to its job here,
+        // so the audit row (writeLifecycleTransition), the mirror below and
+        // a later reopen all find it by the job, as they do for every other
+        // claim. Conditional: a claim linked meanwhile is left alone and the
+        // close rolls back.
+        if (progress && progress.inspectionId === null) {
+          const linked = await tx.claimProgress.updateMany({
+            where: { id: progress.id, inspectionId: null, version: progress.version },
+            data: { inspectionId },
+          });
+          if (linked.count === 0) throw new ClaimProgressMirrorConflict();
         }
 
         const transition = await writeLifecycleTransition({
@@ -248,7 +313,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // inspection terminal state. This keeps the M-4 progress view
         // consistent with the inspection's lifecycle.
         await mirrorClaimProgressLifecycleState(tx, {
-          ...progressWhere,
+          inspectionId,
+          childInspectionFilter: tenancy.data.childInspectionFilter,
           previousState: fromState,
           currentState: ClaimState.CLOSED,
           closedAt: completedAt,

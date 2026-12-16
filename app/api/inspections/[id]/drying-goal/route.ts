@@ -34,7 +34,7 @@ import { computeTargetCurve } from "@/lib/drying/target-curve";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
-import { currentDryness } from "@/lib/drying/current-dryness";
+import { currentDryness, DRYNESS_READING_SELECT, type CurrentDryness } from "@/lib/drying/current-dryness";
 
 // Guide snapshot stored on the record at POST. At evaluation time a job's
 // reference reading for the material always wins over this snapshot.
@@ -364,31 +364,38 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             status: 403,
           });
         }
-        // Signing certifies the building is dry: check the readings as they
-        // are NOW, not as they were when the goal was first met.
-        const now = currentDryness(inspection.moistureReadings, record.materialTargets);
-        if (!now.dry) {
-          return apiError(request, {
-            code: "CONFLICT",
-            message:
-              now.readingsChecked === 0
-                ? "There are no current moisture readings, so drying can't be signed off. Record a reading first."
-                : `${now.failing.length} current reading${now.failing.length === 1 ? " is" : "s are"} above the drying goal, so drying can't be signed off. Take new readings once it's dry.`,
-            status: 409,
-          });
-        }
+        const wetMessage = (now: CurrentDryness) =>
+          now.readingsChecked === 0
+            ? "There are no current moisture readings, so drying can't be signed off. Record a reading first."
+            : `${now.failing.length} current reading${now.failing.length === 1 ? " is" : "s are"} above the drying goal, so drying can't be signed off. Take new readings once it's dry.`;
         const signedAt = new Date();
+        // Signing certifies the building is dry: the readings are read as
+        // they are NOW, inside the job's write claim, so a wet reading or an
+        // invalidation cannot land between the check and the signature.
         const signed = await writeWithinInspectionScope(
           tenancy.data.inspectionManyWhere,
           { updatedAt: signedAt },
           async (tx) => {
+            const readings = await tx.moistureReading.findMany({
+              where: { inspectionId, invalidatedAt: null },
+              select: DRYNESS_READING_SELECT,
+            });
+            const now = currentDryness(readings, record.materialTargets);
+            if (!now.dry) return { wet: now } as const;
             const claimed = await tx.dryingGoalRecord.updateMany({
               where: { inspectionId, goalAchieved: true, signedOffBy: null },
               data: { signedOffBy: session.user.id, signedOffAt: signedAt },
             });
-            return claimed.count > 0 ? true : null;
+            return claimed.count > 0 ? ({ wet: null } as const) : null;
           },
         );
+        if (signed?.wet) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message: wetMessage(signed.wet),
+            status: 409,
+          });
+        }
         if (signed) {
           return NextResponse.json({
             status: "ACHIEVED",

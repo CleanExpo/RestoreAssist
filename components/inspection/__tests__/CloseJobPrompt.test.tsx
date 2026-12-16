@@ -299,13 +299,24 @@ describe("CloseJobPrompt — active state", () => {
   }
 
   it("offers 'Sign off drying' when that is what blocks closing, and signs off", async () => {
-    await refusedForSignOff({ ok: true, status: 200, json: async () => ({ status: "ACHIEVED" }) });
+    await refusedForSignOff({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: "ACHIEVED", signedOffAt: "2026-12-17T00:00:00Z" }),
+    });
     expect(await screen.findByText(/Drying signed off. You can close the job now./)).toBeInTheDocument();
     const [url, init] = fetchMock.mock.calls[2] as [string, { method: string; body: string }];
     expect(url).toBe(`/api/inspections/${baseProps.inspectionId}/drying-goal`);
     expect(init.method).toBe("PUT");
     expect(JSON.parse(init.body)).toEqual({ signedOffBy: true });
     expect(screen.queryByRole("button", { name: /Sign off drying/i })).toBeNull();
+  });
+
+  it("a 200 IN_PROGRESS is not a sign-off", async () => {
+    await refusedForSignOff({ ok: true, status: 200, json: async () => ({ status: "IN_PROGRESS" }) });
+    expect(await screen.findByText(/wasn't signed off/)).toBeInTheDocument();
+    expect(screen.queryByText(/You can close the job now/)).toBeNull();
+    expect(screen.getByRole("button", { name: /Sign off drying/i })).toBeInTheDocument();
   });
 
   it("shows the server's reason when sign-off is refused (e.g. readings wet again)", async () => {

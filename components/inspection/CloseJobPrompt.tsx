@@ -148,10 +148,18 @@ function CloseJobPromptActive({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ signedOffBy: true }),
       });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as {
+        status?: string;
+        signedOffAt?: string;
+      };
+      // Only a signature counts: the endpoint also answers 200 IN_PROGRESS
+      // when the goal isn't met.
+      if (!res.ok || body.status !== "ACHIEVED" || !body.signedOffAt) {
         setSignOffNote(
-          apiErrorMessage(body) ?? "Drying wasn't signed off. Try again.",
+          apiErrorMessage(body) ??
+            (res.ok
+              ? "Drying isn't met yet, so it wasn't signed off."
+              : "Drying wasn't signed off. Try again."),
         );
         return;
       }
@@ -215,6 +223,7 @@ function CloseJobPromptActive({
     setSubmitting(true);
     setSubmitError(null);
     setMissingPreconditions([]);
+    setSignOffNote(null);
     try {
       const res = await fetch(`/api/inspections/${inspectionId}/close`, {
         method: "POST",

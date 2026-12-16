@@ -21,6 +21,7 @@ const prismaTransaction = vi.fn();
 const closeReadinessChecks = vi.fn();
 const claimProgressFindFirst = vi.fn();
 const inspectionFindFirst = vi.fn();
+const invoiceFindMany = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
@@ -89,6 +90,10 @@ beforeEach(() => {
   closeReadinessChecks.mockReset();
   claimProgressFindFirst.mockReset();
   inspectionFindFirst.mockReset();
+  invoiceFindMany.mockReset();
+  invoiceFindMany.mockResolvedValue([
+    { id: "inv_1", invoiceNumber: "RA-1", status: "PAID", subtotalExGST: 1000, gstAmount: 100, totalIncGST: 1100, amountDue: 0 },
+  ]);
 
   // Default: transaction runs the callback with a tx mock that mirrors
   // the writes a real Prisma client would do.
@@ -102,6 +107,7 @@ beforeEach(() => {
         findFirst: claimProgressFindFirst,
         updateMany: claimProgressUpdateMany,
       },
+      invoice: { findMany: invoiceFindMany },
     }),
   );
   claimProgressFindFirst.mockResolvedValue({
@@ -443,39 +449,66 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(exportClosedJobToBYOKStorage).not.toHaveBeenCalled();
   });
 
-  it("finds and closes a claim keyed only by the job's report", async () => {
+  const PAID = {
+    id: "inv_1", invoiceNumber: "RA-1", status: "PAID",
+    subtotalExGST: 1000, gstAmount: 100, totalIncGST: 1100, amountDue: 0,
+  };
+
+  it("links a claim keyed only by the job's report to the job, then closes it", async () => {
     getServerSession.mockResolvedValueOnce(session);
     inspectionFindFirst.mockResolvedValue({ reportId: "rep_9" });
-    claimProgressFindFirst.mockResolvedValue({ id: "cp_9", version: 4, currentState: "INVOICE_ISSUED" });
+    claimProgressFindFirst
+      .mockResolvedValueOnce(null) // nothing keyed by the job
+      .mockResolvedValueOnce({ id: "cp_9", reportId: "rep_9", inspectionId: null, version: 4, currentState: "INVOICE_ISSUED" })
+      .mockResolvedValue({ id: "cp_9", version: 4 }); // the mirror finds it by the job once linked
 
     const res = await POST(makeReq(), routeParams);
 
-    expect(res.status).toBe(200);
-    // The lookup, the audit and the mirror all match the job OR its report.
-    const where = claimProgressFindFirst.mock.calls[0][0].where;
-    expect(where).toEqual({
-      OR: [
-        { inspectionId: "ins_1" },
-        { reportId: "rep_9", OR: [{ inspectionId: null }, { inspectionId: "ins_1" }] },
-      ],
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(claimProgressFindFirst.mock.calls[1][0].where).toEqual({ reportId: "rep_9", inspectionId: null });
+    expect(inspectionFindFirst).toHaveBeenCalledWith({ where: { id: "ins_1" }, select: { reportId: true } });
+    // Linked to the job so the audit row, the mirror and a later reopen find it.
+    expect(claimProgressUpdateMany).toHaveBeenCalledWith({
+      where: { id: "cp_9", inspectionId: null, version: 4 },
+      data: { inspectionId: "ins_1" },
     });
-    expect(claimProgressFindFirst.mock.calls[1][0].where).toEqual(where);
     expect(writeLifecycleTransition).toHaveBeenCalledWith(
       expect.objectContaining({ fromState: "INVOICE_ISSUED" }),
     );
-    expect(claimProgressUpdateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "cp_9", version: 4 },
-        data: expect.objectContaining({ currentState: "CLOSED", previousState: "INVOICE_ISSUED" }),
-      }),
+    expect(claimProgressUpdateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ currentState: "CLOSED" }) }),
     );
-    // The report was read inside the caller's scope.
-    expect(inspectionFindFirst).toHaveBeenCalledWith({ where: { id: "ins_1" }, select: { reportId: true } });
+  });
+
+  it("409 when any invoice on the claim is unpaid, even if the job's own is paid", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    invoiceFindMany.mockResolvedValue([
+      { ...PAID, id: "inv_var", invoiceNumber: "RA-2", status: "SENT", amountDue: 500 },
+      PAID,
+    ]);
+
+    const res = await POST(makeReq(), routeParams);
+
+    expect(res.status).toBe(409);
+    expect((await res.json()).reasons[0]).toMatch(/Every invoice on this claim must be paid first: Invoice RA-2/);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+    expect(writeLifecycleTransition).not.toHaveBeenCalled();
+  });
+
+  it.each(["DISPUTED", "WITHDRAWN", "CLOSED"])("409 and no change for a %s claim", async (state) => {
+    getServerSession.mockResolvedValueOnce(session);
+    claimProgressFindFirst.mockResolvedValue({ id: "cp_1", reportId: "rep_1", inspectionId: "ins_1", version: 1, currentState: state });
+
+    const res = await POST(makeReq(), routeParams);
+
+    expect(res.status).toBe(409);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+    expect(claimProgressUpdateMany).not.toHaveBeenCalled();
   });
 
   it("409 'refresh and try again' when the claim moved on during the close", async () => {
     getServerSession.mockResolvedValueOnce(session);
-    claimProgressFindFirst.mockResolvedValue({ id: "cp_1", version: 1, currentState: "INVOICE_PAID" });
+    claimProgressFindFirst.mockResolvedValue({ id: "cp_1", reportId: "rep_1", inspectionId: "ins_1", version: 1, currentState: "INVOICE_PAID" });
     claimProgressUpdateMany.mockResolvedValue({ count: 0 });
 
     const res = await POST(makeReq(), routeParams);
@@ -484,7 +517,10 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(JSON.stringify(await res.json())).toContain("This job changed. Refresh and try again.");
   });
 
-  it("closes a job with no report or ClaimProgress row (office intake jobs) and keeps the INVOICE_PAID default", async () => {
+  // The payment gate (loadTransitionContext) is mocked as passed here; in
+  // production it needs the job's paid invoice, so this covers only the
+  // claim-progress side: no ClaimProgress row is not an error.
+  it("with no ClaimProgress row, closes and records the INVOICE_PAID default", async () => {
     getServerSession.mockResolvedValueOnce(session);
     claimProgressFindFirst.mockResolvedValue(null);
 

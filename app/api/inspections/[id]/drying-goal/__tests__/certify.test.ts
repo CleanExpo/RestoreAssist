@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
   recordFindUnique: vi.fn(),
   txUpdateMany: vi.fn(),
   txFindUnique: vi.fn(),
+  txReadings: vi.fn(),
 }));
 
 vi.mock("next-auth", () => ({ getServerSession: m.session }));
@@ -33,6 +34,8 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
     (await m.claim(scope, data))
       ? work({
           dryingGoalRecord: { updateMany: m.txUpdateMany, findUnique: m.txFindUnique },
+          // The sign-off re-reads the readings inside the write claim.
+          moistureReading: { findMany: m.txReadings },
         })
       : null,
 }));
@@ -93,6 +96,10 @@ beforeEach(() => {
     iicrcReference: "IICRC S500:2021 §11.4",
   });
   m.txUpdateMany.mockResolvedValue({ count: 1 });
+  // By default the readings inside the lock are the ones read before it.
+  m.txReadings.mockImplementation(
+    async () => (await m.inspectionFindFirst.mock.results.at(-1)?.value)?.moistureReadings ?? [],
+  );
   m.txFindUnique.mockImplementation(async () => ({
     goalAchievedAt: new Date("2026-10-11T00:00:00Z"),
     totalDryingDays: 3,
@@ -221,6 +228,23 @@ describe("drying-goal PUT retrospective sign-off", () => {
 
     expect(res.status).toBe(409);
     expect((await res.json()).error ?? "").toBeDefined();
+    expect(m.txUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("a wet reading that lands before the lock is taken still blocks the sign-off", async () => {
+    grant(false);
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    m.recordFindUnique.mockResolvedValue(achievedUnsigned);
+    // Dry when first read; wet by the time the write claim re-reads.
+    m.txReadings.mockResolvedValue([
+      { id: "r9", location: "Hall", surfaceType: "Drywall", moistureLevel: 40, isBaseline: false,
+        isMonitoringPoint: true, unit: null, invalidatedAt: null,
+        recordedAt: new Date("2026-10-15T00:00:00Z"), createdAt: new Date("2026-10-15T00:00:00Z") },
+    ]);
+
+    const res = await put({ signedOffBy: true });
+
+    expect(res.status).toBe(409);
     expect(m.txUpdateMany).not.toHaveBeenCalled();
   });
 
