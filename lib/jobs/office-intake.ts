@@ -28,7 +28,7 @@ export type ParseResult =
   | { ok: true; data: OfficeIntakeInput }
   | { ok: false; fields: Record<string, string> };
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL = /^[^\s@<>()[\]\\,;:"]+@[a-z0-9.-]+\.[a-z0-9-]+$/i;
 // A dot at the start or end of either half, or two in a row.
 const EMAIL_STRAY_DOT = /^\.|\.\.|\.@|@\.|\.$/;
 // Digits, spaces, brackets, dashes and a leading plus; 8 to 15 digits in all.

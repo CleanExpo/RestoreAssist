@@ -117,6 +117,7 @@ export async function POST(request: NextRequest) {
           const allocated = await allocateJobNumber(tx, orgId);
           // Match by email in the same transaction as the job.
           const clientLink = await matchClientForIntake(tx, userId, {
+            clientType: input.clientType,
             name: input.insuredName,
             email: input.insuredEmail,
             phone: input.insuredPhone,

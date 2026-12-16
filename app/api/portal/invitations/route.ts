@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { decodeSanitizedEntities } from "@/lib/sanitize";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -150,8 +149,7 @@ export async function POST(request: NextRequest) {
           }
           return await tx.portalInvitation.create({
             data: {
-              // The Clients screen stores this entity-encoded.
-              email: decodeSanitizedEntities(client.email),
+              email: client.email,
               clientId,
               userId: session.user.id,
               expiresAt,

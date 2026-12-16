@@ -59,6 +59,9 @@ describe("parseOfficeIntake email length", () => {
     "jane.@example.com",
     "jane@.example.com",
     "jane@example.com.",
+    "jane,pat@example.com",
+    "<jane@example.com>",
+    "o&#x27;brien@example.com",
   ])("rejects %j instead of cleaning it into another address", (insuredEmail) => {
     expect(parseOfficeIntake({ ...base, insuredEmail })).toEqual({
       ok: false,

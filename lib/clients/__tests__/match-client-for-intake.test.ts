@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Prisma } from "@prisma/client";
+import type { JobClientType, Prisma } from "@prisma/client";
 import { matchClientForIntake } from "../match-client-for-intake";
 
 type Row = {
@@ -20,25 +20,25 @@ function fakeTx(beforeLock?: (row: Row) => void) {
       expect(strings.join("?")).toContain("pg_advisory_xact_lock");
       return 0;
     }),
-    $queryRaw: vi.fn(async (strings: TemplateStringsArray, first: string, second: string, third: string, fourth: string | number) => {
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray, first: string, second: string | string[], third: number | string[]) => {
       const sql = strings.join("?");
       expect(sql).toContain('"isSample" = false');
-      expect(sql).toContain('AND (lower("email") = lower(?) OR lower("email") = lower(?))');
-      const matches = (row: Row, plain: string, encoded: string) =>
-        [plain.toLowerCase(), encoded.toLowerCase()].includes(row.email.toLowerCase());
+      expect(sql).toContain('AND lower("email") = ANY(?)');
+      const matches = (row: Row, spellings: unknown) =>
+        (spellings as string[]).includes(row.email.toLowerCase());
       if (sql.includes("FOR UPDATE")) {
         expect(sql).toContain('WHERE "id" = ? AND "userId" = ?');
         const row = rows.find((r) => r.id === first);
         if (!row) return [];
         beforeLock?.(row);
-        return row.userId === second && !row.isSample && matches(row, third, String(fourth))
-          ? [{ id: row.id }]
+        return row.userId === second && !row.isSample && matches(row, third)
+          ? [{ id: row.id, email: row.email }]
           : [];
       }
       expect(sql).toContain('WHERE "userId" = ?');
       return rows
-        .filter((r) => r.userId === first && !r.isSample && matches(r, second, third))
-        .slice(0, Number(fourth))
+        .filter((r) => r.userId === first && !r.isSample && matches(r, second))
+        .slice(0, Number(third))
         .map(({ id }) => ({ id }));
     }),
     client: {
@@ -66,8 +66,9 @@ function fakeTx(beforeLock?: (row: Row) => void) {
 }
 
 const ADDR = "12 Smith St, Parramatta NSW 2150";
-const match = (tx: ReturnType<typeof fakeTx>, input: { name?: string | null; email?: string | null; phone?: string | null }) =>
+const match = (tx: ReturnType<typeof fakeTx>, input: { name?: string | null; email?: string | null; phone?: string | null; clientType?: JobClientType }) =>
   matchClientForIntake(tx as unknown as Prisma.TransactionClient, "u1", {
+    clientType: input.clientType ?? "CLIENT",
     name: input.name ?? null,
     email: input.email ?? null,
     phone: input.phone ?? null,
@@ -94,20 +95,38 @@ describe("matchClientForIntake", () => {
     expect(tx.client.createMany).not.toHaveBeenCalled();
   });
 
+  it("links an address with an apostrophe stored as typed", async () => {
+    rows[0].email = "o'brien@example.com";
+    expect(await match(fakeTx(), { email: "o'brien@example.com" })).toMatchObject({ status: "linked", clientId: "a" });
+  });
+
   it.each([
     ["o'brien@example.com", "o&#x27;brien@example.com"],
+    ["o'brien@example.com", "O&#039;Brien@example.com"],
+    ["o'brien@example.com", "o&#39;brien@example.com"],
     ["a&b@example.com", "a&amp;b@example.com"],
-    ["o'brien@example.com", "o'brien@example.com"],
-  ])("links %s to the address stored as %s", async (email, stored) => {
+  ])("neither links nor duplicates %s when it is stored as %s", async (email, stored) => {
     rows[0].email = stored;
     const tx = fakeTx();
-    expect(await match(tx, { name: "Pat", email })).toEqual({
-      status: "linked",
-      clientId: "a",
-      matchedBy: "email",
+    expect(await match(tx, { name: "Pat", email })).toMatchObject({
+      status: "none",
+      warning: expect.stringContaining("stored incorrectly"),
     });
     expect(tx.client.createMany).not.toHaveBeenCalled();
   });
+
+  it.each(["BUILDER", "LOSS_ADJUSTER", "INSURANCE_COMPANY", "OTHER"] as const)(
+    "never makes the insured the invoice client on a %s job",
+    async (clientType) => {
+      const tx = fakeTx();
+      expect(await match(tx, { clientType, name: "Aroha", email: "aroha@example.com" })).toMatchObject({
+        status: "none",
+        clientId: null,
+        warning: expect.stringContaining("may not be who you invoice"),
+      });
+      expect(tx.client.createMany).not.toHaveBeenCalled();
+    },
+  );
 
   it("counts a case-variant encoded address and a plain address as two matches", async () => {
     rows[0].email = "o'brien@example.com";
@@ -226,7 +245,7 @@ describe("matchClientForIntake", () => {
     });
     const result = await match(tx, { name: "Pat", email: "a&b@example.com" });
     if (count) {
-      expect(result).toEqual({ status: "linked", clientId: "other", matchedBy: "email" });
+      expect(result).toMatchObject({ status: "none", warning: expect.stringContaining("stored incorrectly") });
       expect(tx.client.delete).toHaveBeenCalledWith({ where: { id: "mine" } });
     } else {
       expect(result).toMatchObject({ status: "none", warning: expect.stringContaining("More than one client") });
