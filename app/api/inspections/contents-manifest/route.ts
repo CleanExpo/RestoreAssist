@@ -11,7 +11,11 @@ import type {
   VisionInput,
   VisionMediaType,
 } from "@/lib/ai/byok-client";
-import { resolveWorkspaceRouterConfig } from "@/lib/ai/workspace-byok-dispatch";
+import {
+  resolveWorkspaceRouterConfig,
+  workspaceRouteAiRequest,
+} from "@/lib/ai/workspace-byok-dispatch";
+import { BudgetExceededError } from "@/lib/ai/budget-guard";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { BYOK_ALLOWED_MODELS } from "@/lib/ai/byok-client";
 import { visionManifestToDraft } from "@/lib/ai/contents-manifest-draft-bridge";
@@ -192,6 +196,11 @@ export async function POST(request: NextRequest) {
       photos,
       routerConfig,
       context,
+      // Through the workspace chokepoint: daily budget enforced, usage logged.
+      (req) =>
+        workspaceRouteAiRequest(workspace.id, req, {
+          preferredModel: body.model as AllowedModel,
+        }),
     );
 
     // Persist into the durable Contents Manifest draft so /contents and
@@ -213,6 +222,27 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (err) {
+    if (err instanceof BudgetExceededError) {
+      return err.reason === "check_unavailable"
+        ? apiError(request, {
+            code: "GOVERNOR_UNAVAILABLE",
+            message:
+              "The AI budget check is unavailable right now. Try again in a few minutes.",
+            status: 503,
+            err,
+            stage: "budget",
+          })
+        : apiError(request, {
+            code: "RATE_LIMITED",
+            message:
+              err.reason === "per_call_cap"
+                ? "This photo set is too large for one AI request. Try fewer photos at a time."
+                : "Your workspace has reached its daily AI budget. Try again tomorrow, or raise the budget in Workspace Settings → AI Providers.",
+            status: 429,
+            err,
+            stage: "budget",
+          });
+    }
     return apiError(request, {
       code: "INTERNAL",
       message: CONTENTS_MANIFEST_FAILURE_ERROR,

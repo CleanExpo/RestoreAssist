@@ -44,6 +44,7 @@ import {
   type AiTaskClass,
   type AiTaskPolicy,
 } from "./task-policy";
+import { modelRejectsSamplingParams } from "@/lib/anthropic-models";
 
 // ─── Provider Mapping ────────────────────────────────────────────────────────
 
@@ -101,6 +102,45 @@ function classifyError(err: unknown): string {
 function estimateInputTokensFromText(...parts: (string | undefined)[]): number {
   const chars = parts.reduce((n, p) => n + (p ? p.length : 0), 0);
   return Math.ceil(chars / 4);
+}
+
+/**
+ * Upper-bound image cost per image when dimensions are unknown. Claude 4.7+
+ * and 5.x use the high-resolution tier (up to 4,784 visual tokens); earlier
+ * Claude models and other providers cap near 1,600.
+ * https://platform.claude.com/docs/en/build-with-claude/vision
+ */
+function estimateImageTokens(model: string, imageCount: number): number {
+  if (imageCount <= 0) return 0;
+  const perImage =
+    model.startsWith("claude-") && modelRejectsSamplingParams(model)
+      ? 4784
+      : 1600;
+  return perImage * imageCount;
+}
+
+/**
+ * Pre-call token estimate for the budget guard: prompt text, images, and the
+ * output limit the request actually asks for (falling back to the task
+ * policy). Under-estimating here lets a call past the daily budget, and can
+ * keep a long Haiku 5.5 prompt in the cheaper pricing tier.
+ */
+export function estimatePreCallTokens(
+  req: {
+    systemPrompt?: string;
+    userPrompt?: string;
+    visionInputs?: unknown[];
+    maxTokens?: number;
+  },
+  model: string,
+  policyMaxOutputTokens: number | undefined,
+): { inputTokens: number; outputTokens: number } {
+  return {
+    inputTokens:
+      estimateInputTokensFromText(req.systemPrompt, req.userPrompt) +
+      estimateImageTokens(model, req.visionInputs?.length ?? 0),
+    outputTokens: req.maxTokens ?? policyMaxOutputTokens ?? 1024,
+  };
 }
 
 /**
@@ -197,16 +237,16 @@ export async function workspaceByokDispatch(
     ? getAiTaskPolicy(taskType as AiTaskClass) ?? null
     : null;
   const preCallLogProvider = connectionProviderToLogProvider(provider);
-  const estInputTokens = estimateInputTokensFromText(
-    req.systemPrompt,
-    req.userPrompt,
+  const preCall = estimatePreCallTokens(
+    req,
+    req.model,
+    policy?.maxOutputTokens,
   );
-  const estOutputTokens = policy?.maxOutputTokens ?? 1024;
   const preCallEstimateUsd = estimateCostUsd(
     preCallLogProvider,
     req.model,
-    estInputTokens,
-    estOutputTokens,
+    preCall.inputTokens,
+    preCall.outputTokens,
   );
   await enforceBudget({
     workspaceId,
@@ -347,16 +387,16 @@ export async function workspaceRouteAiRequest(
   } catch {
     preCallLogProvider = "GEMMA";
   }
-  const estInputTokens = estimateInputTokensFromText(
-    req.systemPrompt,
-    req.userPrompt,
+  const preCall = estimatePreCallTokens(
+    req,
+    config.byokModel,
+    policy?.maxOutputTokens,
   );
-  const estOutputTokens = policy?.maxOutputTokens ?? 1024;
   const preCallEstimateUsd = estimateCostUsd(
     preCallLogProvider,
     config.byokModel,
-    estInputTokens,
-    estOutputTokens,
+    preCall.inputTokens,
+    preCall.outputTokens,
   );
   await enforceBudget({
     workspaceId,

@@ -159,3 +159,29 @@ describe("workspaceByokDispatch — central budget enforcement", () => {
     expect(logAiUsage).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("estimatePreCallTokens", () => {
+  it("counts images, using the high-resolution tier for Claude 5.x", async () => {
+    const { estimatePreCallTokens } = await import("../workspace-byok-dispatch");
+    const req = {
+      systemPrompt: "",
+      userPrompt: "x".repeat(400),
+      visionInputs: [{}, {}],
+    };
+    expect(estimatePreCallTokens(req, "claude-haiku-5-5", 1024).inputTokens).toBe(
+      100 + 2 * 4784,
+    );
+    expect(estimatePreCallTokens(req, "claude-sonnet-4-6", 1024).inputTokens).toBe(
+      100 + 2 * 1600,
+    );
+  });
+
+  it("uses the output limit the request asks for, falling back to the policy", async () => {
+    const { estimatePreCallTokens } = await import("../workspace-byok-dispatch");
+    expect(
+      estimatePreCallTokens({ maxTokens: 8192 }, "claude-opus-5-5", 1024).outputTokens,
+    ).toBe(8192);
+    expect(estimatePreCallTokens({}, "claude-opus-5-5", 2048).outputTokens).toBe(2048);
+    expect(estimatePreCallTokens({}, "claude-opus-5-5", undefined).outputTokens).toBe(1024);
+  });
+});

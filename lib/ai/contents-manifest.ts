@@ -11,7 +11,11 @@
  */
 
 import type { VisionInput, AllowedModel } from "./byok-client";
-import type { RouterConfig, RoutedAiResponse } from "./model-router";
+import type {
+  RouterConfig,
+  RoutedAiRequest,
+  RoutedAiResponse,
+} from "./model-router";
 import { routeAiRequest } from "./model-router";
 import { toCsv } from "@/lib/csv/csv-cell";
 
@@ -202,6 +206,9 @@ RULES:
  * @param photos - Base64-encoded field photos
  * @param config - Router config with BYOK model + API key
  * @param context - Optional context (job type, rooms, known damage)
+ * @param dispatch - How the request is sent. Routes pass the workspace
+ *   dispatcher so the daily budget is enforced and usage is logged; the
+ *   default calls the router directly (tests, scripts).
  * @returns Complete ContentsManifest with all identified items
  */
 export async function generateContentsManifest(
@@ -213,6 +220,9 @@ export async function generateContentsManifest(
     rooms?: string[];
     knownDamageType?: string;
   },
+  dispatch: (
+    req: RoutedAiRequest,
+  ) => Promise<RoutedAiResponse> = (req) => routeAiRequest(req, config),
 ): Promise<ContentsManifest> {
   if (!photos.length) {
     throw new Error("At least one photo is required for contents manifest");
@@ -238,7 +248,7 @@ export async function generateContentsManifest(
   userPrompt +=
     "\nIdentify every visible item of personal property and assess its condition.";
 
-  const response: RoutedAiResponse = await routeAiRequest(
+  const response: RoutedAiResponse = await dispatch(
     {
       taskType: "contents_manifest",
       systemPrompt: CONTENTS_MANIFEST_SYSTEM_PROMPT,
@@ -248,7 +258,6 @@ export async function generateContentsManifest(
       maxTokens: 8192,
       timeoutMs: 120000, // 2 min — large photo sets need time
     },
-    config,
   );
 
   // Parse the AI response
