@@ -9,7 +9,9 @@
  * module's output, and the guard test regenerates it and compares it byte for
  * byte, so a hand edit or a stale file fails. A route with no classification
  * cannot exist: every route file is listed, and a route the scan cannot place
- * lands in `needs-review`, which the guard refuses.
+ * lands in `needs-review`, which the guard refuses unless the route is on the
+ * founder-approved, shrink-only pending list pinned to its bytes
+ * (`docs/security/route-tenancy-pending.json`).
  *
  * Classes (first match wins):
  *   auth-framework  /api/auth/*: the sign-in machinery itself.
@@ -19,23 +21,34 @@
  *   public-token    deliberate public or capability-token route (the owner of
  *                   that list is scripts/lib/audit-api-routes.ts).
  *   test-helper     /api/test/* behind the ALLOW_TEST_HELPERS gate.
- *   admin           verifyAdminFromDb: platform administrators, cross-tenant by design.
- *   reach-helper    calls an owner of D-023 reach (assert-tenancy helpers).
- *   scoped          every Prisma call on a tenant model carries an own/org filter.
- *   no-data         authenticated, no direct data access (delegates to lib/).
+ *   admin           every handler returns early on verifyAdminFromDb (imported from
+ *                   lib/admin-auth) before any data: platform administrators.
+ *   reach-helper    calls an owner of D-023 reach, imported from lib/auth/assert-tenancy.
+ *   scoped          every Prisma call on a tenant model has an owner KEY in its
+ *                   parsed where (or create data).
+ *   no-data         authenticated, no Prisma use at all (delegates to lib/).
  *   reviewed        a person read the route and recorded the verdict, pinned to
  *                   the exact bytes read (docs/security/route-tenancy-reviews.json).
  *   needs-review    authenticated, touches tenant data, no scope evidence. THE GAP
- *                   CLASS: the guard fails while any route is here.
+ *                   CLASS: the guard fails on any route here that is not on the
+ *                   shrink-only pending list (pendingProblems, below).
  *   no-gate         not exempt and not authenticated. Also a failure.
  *
+ * A settled class (admin, reach-helper, scoped, no-data) needs parsed proof:
+ * names resolve to their real imports, scope comes from the keys of the parsed
+ * filter, and a client use the scan cannot tie to a filter (an alias, a dynamic
+ * index, a delegate handed to a helper) is recorded as `unresolved` and lands
+ * in needs-review. Anything ambiguous fails closed.
+ *
  * NAMED LIMITS (the record is a floor, not proof):
- *   1. Evidence is textual. `scoped` means each Prisma call names an owner or
- *      organisation key (or a reach filter) in its arguments; it does not prove
- *      the key is the caller's. `reach-helper` means a helper is called, not
- *      that it runs before every write.
- *   2. Data access inside lib/ is not followed. A route that only calls lib/ is
- *      `no-data`: the lib function owns the scope, and is reviewed with its owner.
+ *   1. `scoped` means each Prisma call's filter has an owner or organisation
+ *      KEY; it does not prove the key's value is the caller's. A row's own `id`
+ *      never counts. `reach-helper` means a helper is called, not that it runs
+ *      before every write.
+ *   2. Data access inside lib/ is not followed. A route that only calls lib/,
+ *      or hands the bare client to it, is `no-data`: the lib function owns the
+ *      scope, and is reviewed with its owner. An admin gate inside a local
+ *      helper is not followed either; such a route needs a person.
  *   3. Raw SQL is reported as `raw-sql` and always needs a person.
  *   4. Authentication itself is audited by scripts/audit-api-routes.ts; this
  *      record reuses its gate decision rather than making a second one.
@@ -188,13 +201,92 @@ const PRISMA_OPS = new Set([
 
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
-/** The D-023 owners and the single-purpose gates built on them. */
-const REACH_HELPER_RE =
-  /\b(assert\w*Tenancy|assertInspection\w+|assertReport\w+|assertFinancialWriter|assertPortalReportTenancy|resolve\w*Reach|resolveInspectionWrite|resolveInspectionFinancialReach|resolveTenantScope|resolveInvoiceableJob|resolvePriceableReport|invoiceableJobStillHeld|writeWithinInspectionScope|canLinkRecord|requireOwner)\s*\(/g;
+/** The modules whose exports a route must import for its evidence to count. */
+const PRISMA_MODULE = "@/lib/prisma";
+const ADMIN_MODULE = "@/lib/admin-auth";
+export const TENANCY_MODULE = "@/lib/auth/assert-tenancy";
 
-/** A key that names whose record it is, or a filter built by a reach helper. */
-const SCOPE_EVIDENCE_RE =
-  /\b(userId|ownerId|createdById|organizationId|organisationId|workspaceId|orgId|ownerUserId|session|user|actorId)\b|\b\w+Where\b|\b\w+Filter\b|\breach\b|\bscope\b/;
+/** Where the caller's session comes from: function name -> the modules it may be imported from. */
+const SESSION_SOURCES: ReadonlyArray<{ name: string; modules: readonly string[] }> = [
+  { name: "getServerSession", modules: ["next-auth", "next-auth/next"] },
+  { name: "getApiSession", modules: ["@/lib/auth/get-api-session"] },
+];
+
+/**
+ * The D-023 owners and the single-purpose gates built on them. Every name is an
+ * export of TENANCY_MODULE (the guard test checks this), and only a call to the
+ * name as imported, unshadowed, from that module counts.
+ */
+export const REACH_HELPERS: ReadonlySet<string> = new Set([
+  "assertFinancialWriter",
+  "assertInspectionAssignedWrite",
+  "assertInspectionCapturable",
+  "assertInspectionReadable",
+  "assertInspectionTenancy",
+  "assertPortalReportTenancy",
+  "assertReportLinkable",
+  "assertReportTenancy",
+  "canLinkRecord",
+  "invoiceableJobStillHeld",
+  "resolveClientReach",
+  "resolveInspectionFinancialReach",
+  "resolveInspectionReach",
+  "resolveInspectionWrite",
+  "resolveInspectionWriteReach",
+  "resolveInvoiceReach",
+  "resolveInvoiceableJob",
+  "resolveLeadReach",
+  "resolveLeadWriteReach",
+  "resolveOwnReach",
+  "resolvePriceableReport",
+  "resolveReportFinancialReach",
+  "resolveReportReach",
+  "resolveTotalsReach",
+  "writeWithinInspectionScope",
+]);
+
+/**
+ * Keys that name whose record a row is. Only a KEY of the parsed filter counts:
+ * a value, a comment or a variable name proves nothing.
+ */
+const OWNER_KEYS: ReadonlySet<string> = new Set([
+  "userId",
+  "ownerId",
+  "createdById",
+  "organizationId",
+  "organisationId",
+  "workspaceId",
+  "orgId",
+  "ownerUserId",
+  "actorId",
+]);
+
+/** Relations to an owner: under one of these, the related row's `id` is an owner key. */
+const OWNER_RELATIONS: ReadonlySet<string> = new Set([
+  "user",
+  "owner",
+  "createdBy",
+  "organization",
+  "organisation",
+  "workspace",
+]);
+
+/** Relation filter operators that carry the relation's meaning down one level. */
+const RELATION_PASS_THROUGH: ReadonlySet<string> = new Set(["is", "connect"]);
+
+/**
+ * Filter operators that do not confine: a match under them can still be
+ * another tenant's row (`comments: { some: { userId } }` is any report I
+ * commented on, not my report).
+ */
+const NON_CONFINING_KEYS: ReadonlySet<string> = new Set([
+  "OR",
+  "NOT",
+  "none",
+  "every",
+  "some",
+  "isNot",
+]);
 
 export function normaliseForHash(source: string): string {
   return source.replace(/\r\n?/g, "\n");
@@ -229,10 +321,21 @@ export function modelDelegates(schemaSource: string): Set<string> {
   return names;
 }
 
+/** The operation recorded for a model use the scan could not tie to a filter. */
+export const UNRESOLVED_OP = "unresolved";
+
+/** The model recorded when the scan could not tell which model a client use reaches. */
+const UNKNOWN_MODEL = "?";
+
 interface CallFact {
+  /** Delegate name, or UNKNOWN_MODEL. */
   model: string;
+  /** Prisma operation, or UNRESOLVED_OP (alias, dynamic access, delegate handed on). */
   op: string;
   line: number;
+  /** Source range of the use, for "before any data" checks. */
+  start: number;
+  end: number;
   scoped: boolean;
 }
 
@@ -241,6 +344,8 @@ interface RouteFacts {
   calls: CallFact[];
   rawSql: boolean;
   helpers: string[];
+  /** Every exported handler returns early on a failed verifyAdminFromDb from ADMIN_MODULE. */
+  adminGated: boolean;
 }
 
 function methodsOf(sf: ts.SourceFile): string[] {
@@ -272,101 +377,806 @@ function methodsOf(sf: ts.SourceFile): string[] {
 
 const CREATE_OPS = new Set(["create", "createMany", "createManyAndReturn"]);
 
-function rootIdentifier(expr: ts.Expression): string | null {
-  let cur: ts.Expression = expr;
-  while (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
+function unwrap(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isSatisfiesExpression(cur) ||
+    ts.isNonNullExpression(cur) ||
+    ts.isTypeAssertionExpression(cur)
+  ) {
     cur = cur.expression;
   }
-  return ts.isIdentifier(cur) ? cur.text : null;
+  return cur;
 }
 
-/**
- * What a variable holds, as text: its initialiser plus every later assignment
- * into it (`where.userId = ...`, `Object.assign(where, ...)`). A filter built
- * in steps and passed as `where` is judged by all of its steps.
- */
-function variableTexts(sf: ts.SourceFile): Map<string, string> {
-  const texts = new Map<string, string>();
-  const add = (name: string, text: string): void => {
-    texts.set(name, `${texts.get(name) ?? ""} ${text}`);
+function propertyName(name: ts.PropertyName | undefined): string | null {
+  if (!name) return null;
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
+    return name.text;
+  }
+  return null;
+}
+
+const lineOf = (sf: ts.SourceFile, node: ts.Node): number =>
+  sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+
+/** How often the file declares each name. An import declared again anywhere is shadowed. */
+function declarationCounts(sf: ts.SourceFile): Map<string, number> {
+  const counts = new Map<string, number>();
+  const bump = (name: string): void => {
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  };
+  const bindName = (name: ts.BindingName): void => {
+    if (ts.isIdentifier(name)) bump(name.text);
+    else for (const el of name.elements) if (!ts.isOmittedExpression(el)) bindName(el.name);
   };
   const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      add(node.name.text, node.initializer.getText(sf));
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
+      bindName(node.name);
     } else if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      (ts.isFunctionDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isClassDeclaration(node) ||
+        ts.isClassExpression(node)) &&
+      node.name
     ) {
-      const root = rootIdentifier(node.left);
-      if (root) add(root, node.getText(sf));
+      bump(node.name.text);
     } else if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.expression.getText(sf) === "Object" &&
-      node.expression.name.text === "assign" &&
-      node.arguments.length > 1 &&
-      ts.isIdentifier(node.arguments[0])
+      (ts.isImportSpecifier(node) || ts.isImportClause(node) || ts.isNamespaceImport(node)) &&
+      node.name
     ) {
-      add(node.arguments[0].getText(sf), node.getText(sf));
+      bump(node.name.text);
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return texts;
+  return counts;
 }
 
 /**
- * The text that must name an owner for a call to count as scoped: the `where`
- * of a read, update, delete or upsert; the `data` of a create. A variable is
- * replaced by what it holds, one level deep.
+ * Local name -> imported name, for each of `names` imported as a value from
+ * `module` under a local name the file declares nowhere else.
  */
-function evidenceText(
-  call: ts.CallExpression,
-  op: string,
+function importedNames(
   sf: ts.SourceFile,
-  varTexts: ReadonlyMap<string, string>,
-): string {
-  const first = call.arguments[0];
-  if (!first || !ts.isObjectLiteralExpression(first)) return "";
-  const key = CREATE_OPS.has(op) ? "data" : "where";
-  let text = "";
-  for (const prop of first.properties) {
+  counts: ReadonlyMap<string, number>,
+  module: string,
+  names: ReadonlySet<string>,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const stmt of sf.statements) {
+    if (
+      !ts.isImportDeclaration(stmt) ||
+      !ts.isStringLiteral(stmt.moduleSpecifier) ||
+      stmt.moduleSpecifier.text !== module ||
+      stmt.importClause?.isTypeOnly
+    ) {
+      continue;
+    }
+    const bindings = stmt.importClause?.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    for (const el of bindings.elements) {
+      if (el.isTypeOnly) continue;
+      const imported = (el.propertyName ?? el.name).text;
+      const local = el.name.text;
+      if (names.has(imported) && counts.get(local) === 1) out.set(local, imported);
+    }
+  }
+  return out;
+}
+
+/** True when `id` reads a value (not a declaration, property name, label or type). */
+function isValueReference(id: ts.Identifier): boolean {
+  const parent = id.parent;
+  if (ts.isPropertyAccessExpression(parent) && parent.name === id) return false;
+  if (ts.isPropertyAssignment(parent) && parent.name === id) return false;
+  if (ts.isImportSpecifier(parent) || ts.isImportClause(parent)) return false;
+  if (
+    (ts.isVariableDeclaration(parent) ||
+      ts.isParameter(parent) ||
+      ts.isBindingElement(parent) ||
+      ts.isFunctionDeclaration(parent)) &&
+    parent.name === id
+  ) {
+    return false;
+  }
+  for (let cur: ts.Node = id; cur.parent; cur = cur.parent) {
+    if (ts.isTypeNode(cur)) return false;
+  }
+  return true;
+}
+
+/** A step statement that adds to a filter variable: a key name, or an object of keys. */
+type Step = ts.ObjectLiteralExpression | string;
+
+/** One value an expression can hold: an object literal with its step-added keys, or nothing. */
+type Candidate = { literal: ts.ObjectLiteralExpression; steps: Step[] } | "empty";
+
+/**
+ * The values a name can hold where `use` reads it, from the nearest enclosing
+ * declaration before `use` in this function's scopes. For a `const` (or a
+ * `let` never reassigned) that is its initialiser plus the unconditional
+ * statements in the same block, before `use`, that add a NEW key to it
+ * (`where.userId = ...`, `Object.assign(where, {...})`); an addition inside an
+ * `if` or a callback is not proof. A reassigned `let` holds its initialiser or
+ * any value assigned to it. Null - the scan cannot say what it holds - when
+ * the name is a parameter or undeclared, or when, before `use`, it is
+ * written in a way that could replace or remove a key: a write to a key it
+ * already has, a nested or computed write, a `delete`, an `Object.assign` of
+ * something not visible, any write to a reassigned `let`, or the name handed
+ * to a function that could change it.
+ */
+function findDeclaration(
+  use: ts.Identifier,
+): { decl: ts.VariableDeclaration; declIndex: number; scope: ts.Block | ts.SourceFile } | null {
+  const name = use.text;
+  for (let cur: ts.Node = use; cur.parent; cur = cur.parent) {
+    const scope = cur.parent;
+    if (ts.isFunctionLike(scope)) {
+      for (const p of scope.parameters) {
+        if (ts.isIdentifier(p.name) && p.name.text === name) return null;
+      }
+    }
+    if (!ts.isBlock(scope) && !ts.isSourceFile(scope)) continue;
+    let found: { decl: ts.VariableDeclaration; declIndex: number } | null = null;
+    scope.statements.forEach((stmt, i) => {
+      if (!ts.isVariableStatement(stmt) || stmt.end > use.pos) return;
+      for (const d of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(d.name) && d.name.text === name) found = { decl: d, declIndex: i };
+      }
+    });
+    if (found) return { ...(found as { decl: ts.VariableDeclaration; declIndex: number }), scope };
+  }
+  return null;
+}
+
+/** The initialiser of the `const` that `use` reads, or null (a param, a `let`, undeclared). */
+function constValue(use: ts.Identifier): ts.Expression | null {
+  const found = findDeclaration(use);
+  if (!found || !found.decl.initializer) return null;
+  const list = found.decl.parent;
+  return ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const) !== 0
+    ? found.decl.initializer
+    : null;
+}
+
+function resolveBinding(
+  use: ts.Identifier,
+): { values: ts.Expression[]; steps: Step[] } | null {
+  const name = use.text;
+  const isName = (e: ts.Expression): boolean => {
+    const u = unwrap(e);
+    return ts.isIdentifier(u) && u.text === name;
+  };
+  {
+    const found = findDeclaration(use);
+    if (!found) return null;
+    const { declIndex, scope } = found;
+    const stmts = scope.statements;
+    const declared: ts.VariableDeclaration = found.decl;
+    if (!declared.initializer) return null;
+
+    const reassigned: ts.Expression[] = [];
+    const scanReassign = (node: ts.Node): void => {
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+        isName(node.left)
+      ) {
+        reassigned.push(node.right);
+      }
+      ts.forEachChild(node, scanReassign);
+    };
+    scanReassign(scope);
+
+    // Statements that run unconditionally between the declaration and `use`.
+    const unconditional = new Set<ts.Node>();
+    for (let i = declIndex + 1; i < stmts.length && stmts[i].end <= use.pos; i++) {
+      if (ts.isExpressionStatement(stmts[i])) unconditional.add(stmts[i]);
+    }
+    const isUnconditional = (node: ts.Node): boolean =>
+      ts.isExpressionStatement(node.parent) && unconditional.has(node.parent);
+
+    const init = unwrap(declared.initializer);
+    const keys = new Set<string>();
+    if (ts.isObjectLiteralExpression(init)) {
+      for (const p of init.properties) {
+        const k = ts.isSpreadAssignment(p) ? null : propertyName(p.name);
+        if (k !== null) keys.add(k);
+      }
+    }
+    const steps: Step[] = [];
+    let unknown = false;
+    const addKey = (key: string, at: ts.Node, lit?: ts.ObjectLiteralExpression): void => {
+      if (reassigned.length > 0 || keys.has(key)) {
+        unknown = true;
+      } else if (isUnconditional(at)) {
+        keys.add(key);
+        if (!lit) steps.push(key);
+      }
+    };
+    const scanWrites = (node: ts.Node): void => {
+      if (unknown || node.pos >= use.pos || node === declared) return;
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      ) {
+        const left = unwrap(node.left);
+        if (
+          (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) &&
+          !isName(left) &&
+          rootIdentifierIs(left, name)
+        ) {
+          if (!isName(left.expression)) unknown = true; // nested write: where.a.b = ...
+          else if (ts.isPropertyAccessExpression(left)) addKey(left.name.text, node);
+          else if (ts.isStringLiteral(left.argumentExpression)) {
+            addKey(left.argumentExpression.text, node);
+          } else unknown = true; // computed key
+        }
+      } else if (ts.isDeleteExpression(node) && rootIdentifierIs(unwrap(node.expression), name)) {
+        unknown = true;
+      } else if (ts.isCallExpression(node)) {
+        const callee = unwrap(node.expression);
+        const isAssign =
+          ts.isPropertyAccessExpression(callee) &&
+          ts.isIdentifier(callee.expression) &&
+          callee.expression.text === "Object" &&
+          callee.name.text === "assign";
+        node.arguments.forEach((arg, i) => {
+          if (!isName(arg) || unwrap(arg) === use) return;
+          if (!(isAssign && i === 0)) unknown = true; // handed to a function that may change it
+        });
+        if (isAssign && node.arguments.length > 0 && isName(node.arguments[0])) {
+          for (const arg of node.arguments.slice(1)) {
+            const lit = unwrap(arg);
+            if (!ts.isObjectLiteralExpression(lit) || reassigned.length > 0) {
+              unknown = true;
+              continue;
+            }
+            const before = steps.length;
+            for (const p of lit.properties) {
+              const k = ts.isSpreadAssignment(p) ? null : propertyName(p.name);
+              if (k === null) unknown = true;
+              else addKey(k, node, lit);
+            }
+            if (!unknown && isUnconditional(node) && steps.length === before) steps.push(lit);
+          }
+        }
+      }
+      ts.forEachChild(node, scanWrites);
+    };
+    scanWrites(scope);
+    if (unknown) return null;
+    if (reassigned.length > 0) return { values: [declared.initializer, ...reassigned], steps: [] };
+    return { values: [declared.initializer], steps };
+  }
+}
+
+/** True when the innermost object of a property chain is the identifier `name`. */
+function rootIdentifierIs(expr: ts.Expression, name: string): boolean {
+  let cur = unwrap(expr);
+  while (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
+    cur = unwrap(cur.expression);
+  }
+  return ts.isIdentifier(cur) && cur.text === name;
+}
+
+/**
+ * Every value an expression can evaluate to: object literals (directly,
+ * through a resolved variable, or as a branch of `c ? a : b` or `c && a`) and
+ * nothing (`null`, `undefined`, `false`). Null when any branch is a call, a
+ * parameter or anything else the scan cannot see into.
+ */
+function candidatesOf(expr: ts.Expression, depth = 0): Candidate[] | null {
+  if (depth > 8) return null;
+  const e = unwrap(expr);
+  if (ts.isObjectLiteralExpression(e)) return [{ literal: e, steps: [] }];
+  if (
+    e.kind === ts.SyntaxKind.NullKeyword ||
+    e.kind === ts.SyntaxKind.FalseKeyword ||
+    (ts.isIdentifier(e) && e.text === "undefined")
+  ) {
+    return ["empty"];
+  }
+  const join = (parts: ts.Expression[], extraSteps: Step[]): Candidate[] | null => {
+    const out: Candidate[] = [];
+    for (const part of parts) {
+      const c = candidatesOf(part, depth + 1);
+      if (!c) return null;
+      for (const one of c) {
+        out.push(one === "empty" ? one : { literal: one.literal, steps: [...one.steps, ...extraSteps] });
+      }
+    }
+    return out;
+  };
+  if (ts.isConditionalExpression(e)) return join([e.whenTrue, e.whenFalse], []);
+  if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+    const right = candidatesOf(e.right, depth + 1);
+    return right ? [...right, "empty"] : null;
+  }
+  if (ts.isIdentifier(e)) {
+    const binding = resolveBinding(e);
+    return binding ? join(binding.values, binding.steps) : null;
+  }
+  return null;
+}
+
+/**
+ * Whether everything a spread can add is visible: each candidate is an object
+ * literal (or nothing) with no unknown spread of its own. A call or a parameter
+ * could carry any key, including one that overwrites the owner key.
+ */
+function spreadIsKnown(expr: ts.Expression, depth = 0): boolean {
+  if (depth > 8) return false;
+  const cands = candidatesOf(expr);
+  if (!cands) return false;
+  return cands.every(
+    (c) =>
+      c === "empty" ||
+      c.literal.properties.every(
+        (p) => !ts.isSpreadAssignment(p) || spreadIsKnown(p.expression, depth + 1),
+      ),
+  );
+}
+
+/**
+ * THE ONE OWNER of "this filter names whose record it is". It reads only the
+ * KEYS of the parsed object: an owner key at the top level, under AND, under a
+ * relation filter or inside a compound unique key; or `id` under an owner
+ * relation (the same claim as the owner key itself). Keys under OR, NOT,
+ * none, every or isNot do not confine. A spread the scan cannot see into,
+ * placed after the owner key, could overwrite it, so it cancels the proof.
+ * When the filter can hold several values, every one of them must prove.
+ */
+function provesOwner(expr: ts.Expression, idIsOwner: boolean, depth = 0): boolean {
+  if (depth > 8) return false;
+  const e = unwrap(expr);
+  if (ts.isArrayLiteralExpression(e)) {
+    return e.elements.length > 0 && e.elements.every((el) => provesOwner(el, idIsOwner, depth + 1));
+  }
+  const cands = candidatesOf(e);
+  if (!cands || cands.length === 0) return false;
+  return cands.every((c) => c !== "empty" && literalProvesOwner(c, idIsOwner, depth));
+}
+
+function literalProvesOwner(
+  obj: { literal: ts.ObjectLiteralExpression; steps: Step[] },
+  idIsOwner: boolean,
+  depth: number,
+): boolean {
+  const ownsKey = (key: string): boolean => OWNER_KEYS.has(key) || (key === "id" && idIsOwner);
+  let proven = false;
+  for (const prop of obj.literal.properties) {
     if (ts.isSpreadAssignment(prop)) {
-      text += ` ${prop.expression.getText(sf)} ${varTexts.get(prop.expression.getText(sf)) ?? ""}`;
-    } else if (prop.name && prop.name.getText(sf) === key) {
-      if (ts.isShorthandPropertyAssignment(prop)) {
-        text += ` ${key} ${varTexts.get(key) ?? ""}`;
-      } else if (ts.isPropertyAssignment(prop)) {
-        const init = prop.initializer;
-        text += ` ${init.getText(sf)}`;
-        if (ts.isIdentifier(init)) text += ` ${varTexts.get(init.text) ?? ""}`;
+      if (!spreadIsKnown(prop.expression)) proven = false;
+      else if (provesOwner(prop.expression, idIsOwner, depth + 1)) proven = true;
+      continue;
+    }
+    if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue;
+    const key = propertyName(prop.name);
+    if (key === null || NON_CONFINING_KEYS.has(key)) continue;
+    if (ownsKey(key)) {
+      proven = true;
+    } else if (ts.isPropertyAssignment(prop)) {
+      if (key === "AND") {
+        const v = unwrap(prop.initializer);
+        const parts = ts.isArrayLiteralExpression(v) ? [...v.elements] : [v];
+        if (parts.some((part) => provesOwner(part, false, depth + 1))) proven = true;
+      } else {
+        const childIdIsOwner =
+          OWNER_RELATIONS.has(key) || (idIsOwner && RELATION_PASS_THROUGH.has(key));
+        if (provesOwner(prop.initializer, childIdIsOwner, depth + 1)) proven = true;
       }
     }
   }
-  return text;
+  for (const step of obj.steps) {
+    if (typeof step === "string" ? ownsKey(step) : provesOwner(step, idIsOwner, depth + 1)) {
+      proven = true;
+    }
+  }
+  return proven;
 }
 
-export function scanRoute(source: string, delegates: ReadonlySet<string>): RouteFacts {
-  const sf = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const varTexts = variableTexts(sf);
+/**
+ * Whether a model call names its owner: the `where` of a read, update, delete
+ * or upsert; the `data` of a create (every row of a createMany). The call's
+ * argument object must be visible; a later spread the scan cannot see into
+ * may replace the filter.
+ */
+/**
+ * THE ONE OWNER of "this value is the caller's own user id": `S.user.id` where
+ * S is a const bound to `await getServerSession(...)` or `await
+ * getApiSession(...)`, imported unshadowed from its own module; or a const
+ * bound directly to that expression. Anything else - a param, the body, a
+ * reassigned variable, another object's `id` - is not the caller's id.
+ */
+function isCallerUserId(expr: ts.Expression, sessionFns: ReadonlySet<string>, depth = 0): boolean {
+  const e = unwrap(expr);
+  if (ts.isIdentifier(e)) {
+    if (depth > 0) return false;
+    const value = constValue(e);
+    return value !== null && isCallerUserId(value, sessionFns, depth + 1);
+  }
+  if (!ts.isPropertyAccessExpression(e) || e.name.text !== "id") return false;
+  const user = unwrap(e.expression);
+  if (!ts.isPropertyAccessExpression(user) || user.name.text !== "user") return false;
+  const session = unwrap(user.expression);
+  if (!ts.isIdentifier(session)) return false;
+  const value = constValue(session);
+  if (value === null) return false;
+  let init = unwrap(value);
+  if (!ts.isAwaitExpression(init)) return false;
+  init = unwrap(init.expression);
+  return ts.isCallExpression(init) && ts.isIdentifier(init.expression) && sessionFns.has(init.expression.text);
+}
+
+/**
+ * `user` read or written by its own `id`, when that id is the caller's (see
+ * isCallerUserId): the where holds that one key and nothing else.
+ */
+function isOwnUserRow(model: string, value: ts.Expression, sessionFns: ReadonlySet<string>): boolean {
+  if (model !== "user") return false;
+  const cands = candidatesOf(value);
+  if (!cands || cands.length !== 1 || cands[0] === "empty" || cands[0].steps.length > 0) {
+    return false;
+  }
+  const props = cands[0].literal.properties;
+  if (props.length !== 1) return false;
+  const only = props[0];
+  if (ts.isPropertyAssignment(only) && propertyName(only.name) === "id") {
+    return isCallerUserId(only.initializer, sessionFns);
+  }
+  if (ts.isShorthandPropertyAssignment(only) && only.name.text === "id") {
+    return isCallerUserId(only.name, sessionFns);
+  }
+  return false;
+}
+
+function callIsScoped(
+  call: ts.CallExpression,
+  model: string,
+  op: string,
+  sessionFns: ReadonlySet<string>,
+): boolean {
+  const first = call.arguments[0];
+  const cands = first ? candidatesOf(first) : null;
+  if (!cands || cands.length !== 1 || cands[0] === "empty") return false;
+  const args = cands[0];
+  const key = CREATE_OPS.has(op) ? "data" : "where";
+  let value: ts.Expression | null = null;
+  for (const prop of args.literal.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      // Only a single visible object is followed; anything else may replace the filter.
+      const inner = candidatesOf(prop.expression);
+      if (!inner || inner.length !== 1 || inner[0] === "empty") {
+        value = null;
+        continue;
+      }
+      for (const p of inner[0].literal.properties) {
+        if (ts.isSpreadAssignment(p)) value = null;
+        else if (ts.isPropertyAssignment(p) && propertyName(p.name) === key) value = p.initializer;
+        else if (ts.isShorthandPropertyAssignment(p) && p.name.text === key) value = p.name;
+      }
+    } else if (ts.isPropertyAssignment(prop) && propertyName(prop.name) === key) {
+      value = prop.initializer;
+    } else if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === key) {
+      value = prop.name;
+    }
+  }
+  if (!value) return false;
+  if (CREATE_OPS.has(op)) return dataProvesOwner(value);
+  // A row's own `id` never counts (`id: params.id` is how one tenant reads
+  // another's row), except the caller's own user row, proven by parse.
+  return provesOwner(value, false) || isOwnUserRow(model, value, sessionFns);
+}
+
+/**
+ * Whether the data of a create names the new row's owner: an owner key of the
+ * row itself, or `connect` to an owner relation (`user: { connect: { id } }`).
+ * A nested write (`items: { create: [{ userId }] }`) settles the child rows,
+ * not this one, so it never counts. Every row of a createMany must prove.
+ */
+function dataProvesOwner(expr: ts.Expression, depth = 0): boolean {
+  if (depth > 8) return false;
+  const e = unwrap(expr);
+  if (ts.isArrayLiteralExpression(e)) {
+    return e.elements.length > 0 && e.elements.every((el) => dataProvesOwner(el, depth + 1));
+  }
+  const cands = candidatesOf(e);
+  if (!cands || cands.length === 0) return false;
+  return cands.every((c) => {
+    if (c === "empty") return false;
+    let proven = false;
+    for (const prop of c.literal.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        if (!spreadIsKnown(prop.expression)) proven = false;
+        else if (dataProvesOwner(prop.expression, depth + 1)) proven = true;
+        continue;
+      }
+      const key = ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)
+        ? propertyName(prop.name)
+        : null;
+      if (key === null) continue;
+      if (OWNER_KEYS.has(key)) {
+        proven = true;
+      } else if (OWNER_RELATIONS.has(key) && ts.isPropertyAssignment(prop)) {
+        const rel = candidatesOf(prop.initializer);
+        const connects =
+          rel !== null &&
+          rel.length > 0 &&
+          rel.every(
+            (r) =>
+              r !== "empty" &&
+              r.literal.properties.some(
+                (q) =>
+                  ts.isPropertyAssignment(q) &&
+                  propertyName(q.name) === "connect" &&
+                  provesOwner(q.initializer, true, depth + 1),
+              ),
+          );
+        if (connects) proven = true;
+      }
+    }
+    for (const step of c.steps) {
+      if (typeof step === "string" ? OWNER_KEYS.has(step) : dataProvesOwner(step, depth + 1)) {
+        proven = true;
+      }
+    }
+    return proven;
+  });
+}
+
+/**
+ * THE ONE OWNER of "which Prisma model operations does this route make".
+ *
+ * `<anything>.<model>.<op>(...)` with a schema model and a Prisma operation is
+ * a model call. Every other use of the client (`prisma`, any name imported
+ * from PRISMA_MODULE, or a `$transaction` callback's client) is an operation
+ * the scan cannot tie to its filter: an alias (`const r = prisma.report`), a
+ * dynamic index (`prisma[name]`), a destructure, an unknown member, or a
+ * delegate handed to a helper. It is recorded as UNRESOLVED_OP, which no
+ * settled class accepts. The bare client handed to a function is delegation to
+ * lib/ (named limit 2).
+ */
+function modelFacts(
+  sf: ts.SourceFile,
+  delegates: ReadonlySet<string>,
+  counts: ReadonlyMap<string, number>,
+): { calls: CallFact[]; rawSql: boolean } {
   const calls: CallFact[] = [];
+  const sessionFns = new Set<string>();
+  for (const src of SESSION_SOURCES) {
+    for (const module of src.modules) {
+      for (const local of importedNames(sf, counts, module, new Set([src.name])).keys()) {
+        sessionFns.add(local);
+      }
+    }
+  }
   let rawSql = false;
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      const op = node.expression.name.text;
-      const target = node.expression.expression;
-      if (PRISMA_OPS.has(op) && ts.isPropertyAccessExpression(target)) {
-        const model = target.name.text;
-        if (delegates.has(model)) {
-          calls.push({
-            model,
-            op,
-            line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
-            scoped: SCOPE_EVIDENCE_RE.test(evidenceText(node, op, sf, varTexts)),
-          });
+  // The client: `prisma` by name wherever it comes from (a wider net fails
+  // closed), anything imported from PRISMA_MODULE, and $transaction clients.
+  const roots = new Set<string>(["prisma"]);
+  for (const stmt of sf.statements) {
+    if (
+      ts.isImportDeclaration(stmt) &&
+      ts.isStringLiteral(stmt.moduleSpecifier) &&
+      stmt.moduleSpecifier.text === PRISMA_MODULE &&
+      stmt.importClause?.namedBindings &&
+      ts.isNamedImports(stmt.importClause.namedBindings)
+    ) {
+      for (const el of stmt.importClause.namedBindings.elements) roots.add(el.name.text);
+    }
+  }
+  // This file's own functions: the client handed to one is followed, because
+  // its parameter becomes a client name (lib/ functions are named limit 2).
+  const localFns = new Map<string, ts.NodeArray<ts.ParameterDeclaration>>();
+  const collectFns = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name) {
+      localFns.set(node.name.text, node.parameters);
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      (ts.isArrowFunction(unwrap(node.initializer)) ||
+        ts.isFunctionExpression(unwrap(node.initializer)))
+    ) {
+      localFns.set(
+        node.name.text,
+        (unwrap(node.initializer) as ts.ArrowFunction | ts.FunctionExpression).parameters,
+      );
+    }
+    ts.forEachChild(node, collectFns);
+  };
+  collectFns(sf);
+  const isRoot = (e: ts.Expression): boolean => {
+    const u = unwrap(e);
+    return ts.isIdentifier(u) && roots.has(u.text);
+  };
+  // Grow the client names to a fixed point: plain aliases of the client,
+  // $transaction callback clients, and the parameters of local functions the
+  // client is handed to.
+  let grew = true;
+  const addRoots = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      isRoot(node.initializer) &&
+      !roots.has(node.name.text)
+    ) {
+      roots.add(node.name.text);
+      grew = true;
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = unwrap(node.expression);
+      if (
+        ts.isPropertyAccessExpression(callee) &&
+        callee.name.text === "$transaction" &&
+        isRoot(callee.expression)
+      ) {
+        for (const arg of node.arguments) {
+          const fn = unwrap(arg);
+          if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
+            const p = fn.parameters[0];
+            if (p && ts.isIdentifier(p.name) && !roots.has(p.name.text)) {
+              roots.add(p.name.text);
+              grew = true;
+            }
+          }
         }
-      } else if (/^\$(query|execute)Raw(Unsafe)?$/.test(op)) {
-        rawSql = true;
+      }
+      const params = ts.isIdentifier(callee) ? localFns.get(callee.text) : undefined;
+      if (params) {
+        node.arguments.forEach((arg, i) => {
+          const p = params[i];
+          if (isRoot(arg) && p && !p.dotDotDotToken && ts.isIdentifier(p.name) && !roots.has(p.name.text)) {
+            roots.add(p.name.text);
+            grew = true;
+          }
+        });
+      }
+    }
+    ts.forEachChild(node, addRoots);
+  };
+  while (grew) {
+    grew = false;
+    addRoots(sf);
+  }
+
+  const unresolved = (model: string, at: ts.Node): void => {
+    calls.push({
+      model,
+      op: UNRESOLVED_OP,
+      line: lineOf(sf, at),
+      start: at.getStart(sf),
+      end: at.getEnd(),
+      scoped: false,
+    });
+  };
+
+  // `(prisma as any).report` is still prisma.report: climb casts and parentheses.
+  const climb = (node: ts.Expression): ts.Expression => {
+    let self = node;
+    while (
+      (ts.isParenthesizedExpression(self.parent) ||
+        ts.isAsExpression(self.parent) ||
+        ts.isNonNullExpression(self.parent) ||
+        ts.isSatisfiesExpression(self.parent)) &&
+      self.parent.expression === self
+    ) {
+      self = self.parent;
+    }
+    return self;
+  };
+
+  const rootUse = (root: ts.Identifier): void => {
+    const self = climb(root);
+    const parent = self.parent;
+    // The bare client handed to a function, directly or as a field of an
+    // argument object: lib/ owns that scope (named limit 2). Handed to one of
+    // this file's functions, it is followed through a plain parameter and is
+    // unresolved otherwise (a rest or destructured parameter).
+    const callee = (call: ts.CallExpression): ts.Expression => unwrap(call.expression);
+    const local = (call: ts.CallExpression) => {
+      const c = callee(call);
+      return ts.isIdentifier(c) ? localFns.get(c.text) : undefined;
+    };
+    if (ts.isCallExpression(parent) && parent.arguments.some((a) => a === self)) {
+      const params = local(parent);
+      const p = params?.[parent.arguments.indexOf(self as ts.Expression)];
+      if (params && !(p && !p.dotDotDotToken && ts.isIdentifier(p.name))) {
+        unresolved(UNKNOWN_MODEL, self);
+      }
+      return;
+    }
+    if (
+      (ts.isShorthandPropertyAssignment(parent) ||
+        (ts.isPropertyAssignment(parent) && parent.initializer === self)) &&
+      ts.isObjectLiteralExpression(parent.parent) &&
+      ts.isCallExpression(climb(parent.parent).parent)
+    ) {
+      if (local(climb(parent.parent).parent as ts.CallExpression)) unresolved(UNKNOWN_MODEL, self);
+      return;
+    }
+    // A plain alias of the client is itself a client name (see addRoots).
+    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name) && parent.initializer === self) {
+      return;
+    }
+    // Probes that read no rows: `"chatMessage" in prisma`, `!prisma`,
+    // `typeof prisma.estimate`.
+    if (
+      ts.isBinaryExpression(parent) &&
+      parent.operatorToken.kind === ts.SyntaxKind.InKeyword &&
+      parent.right === self
+    ) {
+      return;
+    }
+    if (
+      ts.isPrefixUnaryExpression(parent) &&
+      parent.operator === ts.SyntaxKind.ExclamationToken
+    ) {
+      return;
+    }
+    if (ts.isTypeOfExpression(parent)) return;
+    if (
+      ts.isPropertyAccessExpression(parent) &&
+      parent.expression === self &&
+      ts.isTypeOfExpression(climb(parent).parent)
+    ) {
+      return;
+    }
+    if (ts.isPropertyAccessExpression(parent) && parent.expression === self) {
+      const member = parent.name.text;
+      if (member.startsWith("$")) {
+        if (!/^\$(transaction|(query|execute)Raw(Unsafe)?)$/.test(member)) {
+          unresolved(UNKNOWN_MODEL, parent);
+        }
+        return;
+      }
+      if (!delegates.has(member)) {
+        unresolved(UNKNOWN_MODEL, parent);
+        return;
+      }
+      const delegate = climb(parent);
+      const outer = delegate.parent;
+      const called = ts.isPropertyAccessExpression(outer) ? climb(outer) : null;
+      const direct =
+        ts.isPropertyAccessExpression(outer) &&
+        outer.expression === delegate &&
+        PRISMA_OPS.has(outer.name.text) &&
+        called !== null &&
+        ts.isCallExpression(called.parent) &&
+        called.parent.expression === called;
+      if (!direct) unresolved(member, parent);
+      return;
+    }
+    unresolved(UNKNOWN_MODEL, self);
+  };
+
+  const visit = (node: ts.Node): void => {
+    const callee = ts.isCallExpression(node) ? unwrap(node.expression) : null;
+    if (ts.isCallExpression(node) && callee && ts.isPropertyAccessExpression(callee)) {
+      const op = callee.name.text;
+      const target = unwrap(callee.expression);
+      if (/^\$(query|execute)Raw(Unsafe)?$/.test(op)) rawSql = true;
+      if (
+        PRISMA_OPS.has(op) &&
+        ts.isPropertyAccessExpression(target) &&
+        delegates.has(target.name.text)
+      ) {
+        const model = target.name.text;
+        calls.push({
+          model,
+          op,
+          line: lineOf(sf, node),
+          start: node.getStart(sf),
+          end: node.getEnd(),
+          scoped: callIsScoped(node, model, op, sessionFns),
+        });
       }
     } else if (
       ts.isTaggedTemplateExpression(node) &&
@@ -374,13 +1184,166 @@ export function scanRoute(source: string, delegates: ReadonlySet<string>): Route
       /^\$(query|execute)Raw$/.test(node.tag.name.text)
     ) {
       rawSql = true;
+    } else if (ts.isIdentifier(node) && roots.has(node.text) && isValueReference(node)) {
+      rootUse(node);
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  const helpers = new Set<string>();
-  for (const m of source.matchAll(REACH_HELPER_RE)) helpers.add(m[1]);
-  return { methods: methodsOf(sf), calls, rawSql, helpers: [...helpers].sort() };
+  return { calls, rawSql };
+}
+
+/** The reach helpers this route calls, as imported, unshadowed, from TENANCY_MODULE. */
+function reachHelpersCalled(sf: ts.SourceFile, counts: ReadonlyMap<string, number>): string[] {
+  const imported = importedNames(sf, counts, TENANCY_MODULE, REACH_HELPERS);
+  const called = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const callee = unwrap(node.expression);
+      const name = ts.isIdentifier(callee) ? imported.get(callee.text) : undefined;
+      if (name) called.add(name);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return [...called].sort();
+}
+
+/**
+ * THE ONE OWNER of the admin class. True only when every exported handler, at
+ * its own statement level (a top-level try counts), declares
+ * `const v = await verifyAdminFromDb(...)` - or that call wrapped in
+ * verifyPlatformSupportOperator - both imported, unshadowed, from
+ * ADMIN_MODULE, and then returns early on `v.response` before any Prisma use.
+ */
+function everyHandlerAdminGated(
+  sf: ts.SourceFile,
+  counts: ReadonlyMap<string, number>,
+  methods: readonly string[],
+  touchesData: (node: ts.Node) => boolean,
+): boolean {
+  const admin = importedNames(sf, counts, ADMIN_MODULE, new Set(["verifyAdminFromDb"]));
+  if (admin.size === 0 || methods.length === 0) return false;
+  const wrappers = importedNames(
+    sf,
+    counts,
+    ADMIN_MODULE,
+    new Set(["verifyPlatformSupportOperator"]),
+  );
+
+  const gated = (body: ts.Block): boolean => {
+    // Names holding the admin result: the call itself, the call wrapped in
+    // verifyPlatformSupportOperator, or `a.response ? a : wrap(a)` over one.
+    const gateVars = new Set<string>();
+    const adminResult = (expr: ts.Expression): boolean => {
+      let e = unwrap(expr);
+      if (ts.isAwaitExpression(e)) e = unwrap(e.expression);
+      if (ts.isIdentifier(e)) return gateVars.has(e.text);
+      if (ts.isConditionalExpression(e)) return adminResult(e.whenTrue) && adminResult(e.whenFalse);
+      if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression)) return false;
+      if (admin.has(e.expression.text)) return true;
+      return (
+        wrappers.has(e.expression.text) && e.arguments.length > 0 && adminResult(e.arguments[0])
+      );
+    };
+    // `v.response`, alone or as one side of `||`: true whenever the gate refused.
+    const checksResponse = (cond: ts.Expression): boolean => {
+      const c = unwrap(cond);
+      if (ts.isBinaryExpression(c) && c.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
+        return checksResponse(c.left) || checksResponse(c.right);
+      }
+      return (
+        ts.isPropertyAccessExpression(c) &&
+        ts.isIdentifier(c.expression) &&
+        gateVars.has(c.expression.text) &&
+        c.name.text === "response"
+      );
+    };
+    const returnsEarly = (stmt: ts.Statement): boolean =>
+      ts.isReturnStatement(stmt) ||
+      ts.isThrowStatement(stmt) ||
+      (ts.isBlock(stmt) &&
+        stmt.statements.length > 0 &&
+        returnsEarly(stmt.statements[stmt.statements.length - 1]));
+    const flatten = (stmts: readonly ts.Statement[]): ts.Statement[] =>
+      stmts.flatMap((s) => (ts.isTryStatement(s) ? flatten(s.tryBlock.statements) : [s]));
+
+    for (const stmt of flatten(body.statements)) {
+      if (
+        ts.isIfStatement(stmt) &&
+        !stmt.elseStatement &&
+        checksResponse(stmt.expression) &&
+        returnsEarly(stmt.thenStatement)
+      ) {
+        return true;
+      }
+      if (touchesData(stmt)) return false;
+      if (
+        ts.isVariableStatement(stmt) &&
+        (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0
+      ) {
+        for (const d of stmt.declarationList.declarations) {
+          if (ts.isIdentifier(d.name) && d.initializer && adminResult(d.initializer)) {
+            gateVars.add(d.name.text);
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  // Handler name -> its body, or the handler it re-exports (`export const PATCH = PUT`).
+  const bodies = new Map<string, ts.Block>();
+  const aliases = new Map<string, string>();
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
+      if (HTTP_METHODS.includes(stmt.name.text)) bodies.set(stmt.name.text, stmt.body);
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const d of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(d.name) || !HTTP_METHODS.includes(d.name.text) || !d.initializer) {
+          continue;
+        }
+        const init = unwrap(d.initializer);
+        if ((ts.isArrowFunction(init) || ts.isFunctionExpression(init)) && ts.isBlock(init.body)) {
+          bodies.set(d.name.text, init.body);
+        } else if (ts.isIdentifier(init)) {
+          aliases.set(d.name.text, init.text);
+        }
+      }
+    }
+  }
+  return methods.every((m) => {
+    const body = bodies.get(aliases.get(m) ?? m);
+    return body !== undefined && gated(body);
+  });
+}
+
+export function scanRoute(source: string, delegates: ReadonlySet<string>): RouteFacts {
+  const sf = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const counts = declarationCounts(sf);
+  const { calls, rawSql } = modelFacts(sf, delegates, counts);
+  const methods = methodsOf(sf);
+
+  const isRaw = (node: ts.Node): boolean =>
+    (ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      /^\$(query|execute)Raw(Unsafe)?$/.test(node.expression.name.text)) ||
+    (ts.isTaggedTemplateExpression(node) &&
+      ts.isPropertyAccessExpression(node.tag) &&
+      /^\$(query|execute)Raw$/.test(node.tag.name.text)) ||
+    (ts.forEachChild(node, (child) => (isRaw(child) ? true : undefined)) ?? false);
+  const touchesData = (node: ts.Node): boolean => {
+    const start = node.getStart(sf);
+    const end = node.getEnd();
+    return calls.some((c) => c.start >= start && c.end <= end) || (rawSql && isRaw(node));
+  };
+  return {
+    methods,
+    calls,
+    rawSql,
+    helpers: reachHelpersCalled(sf, counts),
+    adminGated: everyHandlerAdminGated(sf, counts, methods, touchesData),
+  };
 }
 
 export interface ClassifyInput {
@@ -399,7 +1362,7 @@ export function classifyRoute(input: ClassifyInput): RouteRecord {
   const base = {
     route: file,
     methods: facts.methods,
-    models: [...new Set(facts.calls.map((c) => c.model))].sort(),
+    models: [...new Set(facts.calls.map((c) => c.model))].filter((m) => m !== UNKNOWN_MODEL).sort(),
     helpers: facts.helpers,
   };
   const done = (cls: RouteClass): RouteRecord => ({ ...base, class: cls });
@@ -449,8 +1412,12 @@ export function classifyRoute(input: ClassifyInput): RouteRecord {
   }
 
   if (!gated) return done("no-gate");
-  if (source.includes("verifyAdminFromDb(")) return done("admin");
+  if (facts.adminGated) return done("admin");
 
+  // A client use the scan cannot tie to a filter outranks a reach helper: the
+  // helper says nothing about that use.
+  const untied = tenantCalls.filter((c) => c.op === UNRESOLVED_OP);
+  if (untied.length > 0) return reviewOrOpen(toUnscoped(tenantCalls.filter((c) => !c.scoped)));
   if (facts.helpers.length > 0) return done("reach-helper");
   if (facts.calls.length === 0 && !facts.rawSql) return done("no-data");
   const unscoped = toUnscoped(tenantCalls.filter((c) => !c.scoped));
@@ -505,4 +1472,213 @@ export function staleReviews(
 export function readReviews(root: string): ReviewFile {
   const file = path.join(root, "docs", "security", "route-tenancy-reviews.json");
   return JSON.parse(readFileSync(file, "utf8")) as ReviewFile;
+}
+
+// ---------------------------------------------------------------------------
+// Pending-review list (founder decision 17/12/2026): routes the classifier
+// cannot prove, recorded with a ticket and pinned to their bytes, plus reviews
+// the classifier now makes redundant. The list only shrinks. This is the one
+// owner of the rule; the guard test and the CLI both call pendingProblems.
+// ---------------------------------------------------------------------------
+
+export interface PendingNeedsReview {
+  /** routeSha256 of the route source when it was listed. */
+  sha256: string;
+  ticket: string;
+  reason: string;
+}
+
+export interface PendingRedundantReview {
+  ticket: string;
+  reason: string;
+}
+
+export interface PendingFile {
+  about: string;
+  needsReview: Record<string, PendingNeedsReview>;
+  redundantReviews: Record<string, PendingRedundantReview>;
+}
+
+export const PENDING_FILE = path.join("docs", "security", "route-tenancy-pending.json");
+
+/** Classes in which the classifier itself proves a route, so a person's review of it is redundant. */
+export const REDUNDANT_REVIEW_CLASSES: readonly RouteClass[] = ["reach-helper", "scoped"];
+
+const TICKET_RE = /^RA-\d+$/;
+const SHA_RE = /^[0-9a-f]{64}$/;
+
+function sortedByKey<T>(record: Record<string, T>): Record<string, T> {
+  return Object.fromEntries(
+    Object.keys(record)
+      .sort()
+      .map((k) => [k, record[k]]),
+  );
+}
+
+/** The exact text of the pending file. One writer, one format (keys sorted). */
+export function serialisePending(pending: PendingFile): string {
+  const out = {
+    about: pending.about,
+    needsReview: sortedByKey(pending.needsReview),
+    redundantReviews: sortedByKey(pending.redundantReviews),
+  };
+  return `${JSON.stringify(out, null, 2)}\n`;
+}
+
+function exactKeys(where: string, value: unknown, keys: readonly string[]): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`${where}: must be an object`);
+  }
+  const obj = value as Record<string, unknown>;
+  for (const k of Object.keys(obj)) {
+    if (!keys.includes(k)) throw new Error(`${where}: unknown key "${k}"`);
+  }
+  for (const k of keys) {
+    if (!(k in obj)) throw new Error(`${where}: missing key "${k}"`);
+  }
+  return obj;
+}
+
+function plainObject(where: string, value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`${where}: must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function stringField(where: string, obj: Record<string, unknown>, key: string): string {
+  const v = obj[key];
+  if (typeof v !== "string" || v.trim() === "") {
+    throw new Error(`${where}: "${key}" must be a non-empty string`);
+  }
+  return v;
+}
+
+function ticketField(where: string, obj: Record<string, unknown>): string {
+  const ticket = stringField(where, obj, "ticket");
+  if (!TICKET_RE.test(ticket)) throw new Error(`${where}: ticket "${ticket}" is not RA-NNNN`);
+  return ticket;
+}
+
+/**
+ * Parse and validate the pending file's text. Throws on unknown or missing keys,
+ * a sha256 that is not 64 lowercase hex, a ticket not like RA-123, and on text
+ * that is not the canonical serialisation (unsorted or duplicate keys).
+ */
+export function parsePending(text: string): PendingFile {
+  const top = exactKeys("pending", JSON.parse(text), ["about", "needsReview", "redundantReviews"]);
+  const about = stringField("pending", top, "about");
+  const needsReview: Record<string, PendingNeedsReview> = {};
+  for (const [route, raw] of Object.entries(plainObject("needsReview", top.needsReview))) {
+    const where = `needsReview["${route}"]`;
+    const e = exactKeys(where, raw, ["sha256", "ticket", "reason"]);
+    const sha256 = stringField(where, e, "sha256");
+    if (!SHA_RE.test(sha256)) throw new Error(`${where}: sha256 is not 64 lowercase hex`);
+    needsReview[route] = { sha256, ticket: ticketField(where, e), reason: stringField(where, e, "reason") };
+  }
+  const redundantReviews: Record<string, PendingRedundantReview> = {};
+  for (const [route, raw] of Object.entries(plainObject("redundantReviews", top.redundantReviews))) {
+    const where = `redundantReviews["${route}"]`;
+    const e = exactKeys(where, raw, ["ticket", "reason"]);
+    redundantReviews[route] = { ticket: ticketField(where, e), reason: stringField(where, e, "reason") };
+  }
+  const pending: PendingFile = { about, needsReview, redundantReviews };
+  if (serialisePending(pending) !== text) {
+    throw new Error(
+      "pending: file is not in canonical form (keys sorted, no duplicate keys, 2-space JSON)",
+    );
+  }
+  return pending;
+}
+
+export function readPending(root: string): PendingFile {
+  return parsePending(readFileSync(path.join(root, PENDING_FILE), "utf8"));
+}
+
+/**
+ * Current routeSha256 of each named route, or undefined when the file is gone:
+ * the bytes pendingProblems compares each pinned sha256 against.
+ */
+export function currentRouteShas(
+  root: string,
+  routes: Iterable<string>,
+): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const route of routes) {
+    let source: string | undefined;
+    try {
+      source = readFileSync(path.join(root, route), "utf8");
+    } catch {
+      source = undefined;
+    }
+    out[route] = source === undefined ? undefined : routeSha256(source);
+  }
+  return out;
+}
+
+/**
+ * Everything wrong with the inventory against the pending list; empty when clean.
+ * `shas` holds each listed route's current routeSha256 (see currentRouteShas);
+ * a listed route with no sha supplied is a problem, never a skip.
+ */
+export function pendingProblems(
+  inventory: Inventory,
+  reviews: Record<string, RouteReview>,
+  pending: PendingFile,
+  shas: Record<string, string | undefined>,
+): string[] {
+  const problems: string[] = [];
+  const byRoute = new Map(inventory.routes.map((r) => [r.route, r]));
+  const listed = (record: Record<string, unknown>, route: string): boolean =>
+    Object.prototype.hasOwnProperty.call(record, route);
+
+  // a. a gap route the list does not name
+  for (const r of inventory.routes) {
+    if (FAILING_CLASSES.includes(r.class) && !listed(pending.needsReview, r.route)) {
+      problems.push(`unlisted gap: ${r.route} is ${r.class} and not in the pending list`);
+    }
+  }
+  for (const [route, entry] of Object.entries(pending.needsReview)) {
+    const record = byRoute.get(route);
+    // b. resolved: the list only shrinks
+    if (!record) {
+      problems.push(`resolved: ${route} no longer exists; remove it from needsReview`);
+      continue;
+    }
+    if (!FAILING_CLASSES.includes(record.class)) {
+      problems.push(`resolved: ${route} is now ${record.class}; remove it from needsReview`);
+      continue;
+    }
+    // c. the route changed while it waited for a person
+    const current = shas[route];
+    if (current === undefined) {
+      problems.push(`sha: no current sha256 supplied for listed route ${route}`);
+    } else if (current !== entry.sha256) {
+      problems.push(
+        `sha: ${route} changed since it was listed (${entry.ticket}); a person must read it again`,
+      );
+    }
+  }
+
+  // d. a stale review the list does not name as redundant
+  const stale = new Set(staleReviews(inventory, reviews));
+  for (const route of stale) {
+    if (!listed(pending.redundantReviews, route)) {
+      problems.push(`stale review: ${route} is not in redundantReviews`);
+    }
+  }
+  // e. a listed redundant review that stopped being redundant
+  for (const route of Object.keys(pending.redundantReviews)) {
+    const record = byRoute.get(route);
+    if (!listed(reviews, route)) {
+      problems.push(`redundant: ${route} has no review in the reviews file; remove it from redundantReviews`);
+    } else if (!stale.has(route)) {
+      problems.push(`redundant: ${route} is no longer a stale review; remove it from redundantReviews`);
+    } else if (!record || !REDUNDANT_REVIEW_CLASSES.includes(record.class)) {
+      problems.push(
+        `redundant: ${route} is ${record ? record.class : "gone"}, not proved by the classifier; its review is not redundant`,
+      );
+    }
+  }
+  return problems;
 }

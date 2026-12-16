@@ -1,0 +1,158 @@
+{
+  "about": "Founder decision 17/12/2026 (RA-9119): the B1 classifier fix lands with this recorded, shrink-only list. needsReview names each route the classifier cannot prove scoped, pinned to the sha256 of its source and to the ticket that owns its review; redundantReviews names each person's review the classifier now makes redundant. The guard (scripts/lib/route-tenancy-inventory.ts pendingProblems) passes listed entries and fails any new unproven route, any listed route whose source changed, and any entry that is no longer needed. To remove an entry: fix or review the route (or delete the redundant review), run the guard, and delete the entry it reports as resolved. Never add an entry.",
+  "needsReview": {
+    "app/api/ascora/pricing-database/route.ts": {
+      "sha256": "f56d3d1fe2642a75ed183e95eb6befec90505019ce16abcf81f989b603c9367c",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on scopePricingDatabase.findMany, scopePricingDatabase.count, scopePricingDatabase.findUnique, scopePricingDatabase.update"
+    },
+    "app/api/authority-forms/route.ts": {
+      "sha256": "9372c699de384a1fcd3257e8dc891e2f6a85483666bc58284ba848d3afe95a29",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on authorityFormInstance.findMany"
+    },
+    "app/api/billing/connect/onboard/route.ts": {
+      "sha256": "470c9f6dbd3aa234aec41604ee4906ee5ece60e6d91707ec2c4245751e665643",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on workspace.findUnique, workspace.updateMany"
+    },
+    "app/api/check-active-subscription/route.ts": {
+      "sha256": "1fa3626fbc3b8c546ca6028354adfe612da045266e88ec0ac2f69686ec6f3585",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on user.update"
+    },
+    "app/api/claims/templates/route.ts": {
+      "sha256": "75ad3e95834920f6a9e779fe733c8e0bae288e801d1cc2c6f2caa478f97c6844",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on standardTemplate.findMany"
+    },
+    "app/api/feedback/route.ts": {
+      "sha256": "e6e4274d4a30ee661d06f279b4711897ade18cb2471f01dacfccdeb549317ba0",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on feedback.findMany, feedback.count"
+    },
+    "app/api/form-templates/[id]/route.ts": {
+      "sha256": "cbf7404d531910612aef739ff537ddf380cbf6727ceeb2c285ae1bee470c491a",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on formTemplate.findFirst"
+    },
+    "app/api/form-templates/route.ts": {
+      "sha256": "0d8722d39d8ab25775e531c2548cdcf90224941f9f7387b0588be73c2ec4e6e3",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on formTemplate.findMany"
+    },
+    "app/api/health/route.ts": {
+      "sha256": "4fbd1f2634b4deda921b48ae96e41fe2a55db9e03e877181e0d16636df6b568c",
+      "ticket": "RA-9172",
+      "reason": "needs-review: raw SQL, needs a person"
+    },
+    "app/api/inspections/intake/settings/route.ts": {
+      "sha256": "25e31498264db7f3af0dc2dd3bfb6f875dec3abc428f72308dbde2ae71083df4",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on user.findUnique, organization.update"
+    },
+    "app/api/insurer-profiles/[id]/route.ts": {
+      "sha256": "c6b93bbbc2ae491174d2b5bb3f57bead444bbf5550bb5be73646c08c91671a0c",
+      "ticket": "RA-9169",
+      "reason": "needs-review: no parsed owner scope on insurerProfile.findUnique, insurerProfile.update, insurerProfile.delete"
+    },
+    "app/api/insurer-profiles/route.ts": {
+      "sha256": "fc76ba24814b1694fdef37d72fca048f8ea3083aebb4eeb23b675e62bb43b53d",
+      "ticket": "RA-9169",
+      "reason": "needs-review: no parsed owner scope on insurerProfile.findMany, insurerProfile.create"
+    },
+    "app/api/integrations/sync-errors/route.ts": {
+      "sha256": "abac01a5d8beeb32f727fb66392724d086730a6b508bdcc1ad1db4904ae7ea39",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on integrationSyncLog.findMany, integrationSyncLog.count"
+    },
+    "app/api/live-teacher/audit/[sessionId]/route.ts": {
+      "sha256": "3c39667bd3f14109988aec19bc8aae32bbb6c08bd8b3ccc47975d2e8c9070873",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on liveTeacherSession.findUnique, user.findFirst"
+    },
+    "app/api/media/[id]/seo/route.ts": {
+      "sha256": "5c6714e48d131d93f9da1149fdf09a59f89dbbe2edd4821b517488d7592d0905",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on mediaAsset.findFirst, mediaAsset.update"
+    },
+    "app/api/onboarding/first-run/route.ts": {
+      "sha256": "7182bb3c80834333085cb25734e86eb22359d6b554106b65d587af149982a8c2",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on authorisation.findFirst"
+    },
+    "app/api/pilot/observations/route.ts": {
+      "sha256": "f03929ed7be09b719de43a61a7350e8087903a161301ebe3d0b00e12e6eb835c",
+      "ticket": "RA-9167",
+      "reason": "needs-review: no parsed owner scope on pilotObservation.create, pilotObservation.findMany"
+    },
+    "app/api/pilot/survey-status/route.ts": {
+      "sha256": "4018d4ed46ccadf1ecb2e8f3ebd0f8a8def0e0f7f7db24eeaa19a57436105f32",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on pilotObservation.count"
+    },
+    "app/api/pricing-config/route.ts": {
+      "sha256": "33fb65dfa8ca7ac969515b296296c9843b94fca5caa3598b403e0a2a642ec8f2",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on user.findUnique"
+    },
+    "app/api/reports/bulk-delete/route.ts": {
+      "sha256": "0464e33ebcaa3dcc7123a02b624900b724eca3d07807554316b72bf8f4acdc0c",
+      "ticket": "RA-9170",
+      "reason": "needs-review: no parsed owner scope on report.deleteMany"
+    },
+    "app/api/reports/generate-enhanced/route.ts": {
+      "sha256": "cc70a639510e8d49bd262bc91a36fff4bce4d89955a65f5594f1a22c4fb342b1",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on report.create"
+    },
+    "app/api/storage/restore/[jobId]/retry/route.ts": {
+      "sha256": "24a7aa3c4c1cc846560215e23213f2f3a501b78bc29b69abf48317ca8df9c83c",
+      "ticket": "RA-9171",
+      "reason": "needs-review: no parsed owner scope on storageRestoreJob.findUnique"
+    },
+    "app/api/storage/restore/route.ts": {
+      "sha256": "0d422d9bd1c9f2d74376c742850a0f7d7a2fce26bbe510a4f190e6246d070ac6",
+      "ticket": "RA-9171",
+      "reason": "needs-review: no parsed owner scope on organization.findUnique"
+    },
+    "app/api/support/tickets/mine/route.ts": {
+      "sha256": "b48984836e732df45202078e18059327e15925de32e18271f984d27e58f3f4ba",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on supportTicket.findMany"
+    },
+    "app/api/support/tickets/route.ts": {
+      "sha256": "1ad9003f1899e025d259eb573fb27c66e86ac47ca54c4fb4ba14f767834093dd",
+      "ticket": "RA-9168",
+      "reason": "needs-review: no parsed owner scope on supportTicket.findMany, supportTicket.count, supportTicket.create"
+    },
+    "app/api/team/training-records/[id]/route.ts": {
+      "sha256": "8fe1ea20b27905e5285795afcfbeac665d678ba9663187bb31fd19d43dbc3d97",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on staffTrainingRecord.findFirst, staffTrainingRecord.updateMany, staffTrainingRecord.deleteMany"
+    },
+    "app/api/user/profile/route.ts": {
+      "sha256": "03781d05685ed50af175f2cfb8a9a024b13331b922b14f8cc91c26a1bb3cf405",
+      "ticket": "RA-9172",
+      "reason": "needs-review: no parsed owner scope on userInvite.findFirst, user.create, user.findUnique, user.findFirst"
+    }
+  },
+  "redundantReviews": {
+    "app/api/analytics/dashboard-stats/route.ts": {
+      "ticket": "RA-9173",
+      "reason": "classifier proves it (reach-helper); review kept until a person removes it"
+    },
+    "app/api/dashboard/home-counts/route.ts": {
+      "ticket": "RA-9173",
+      "reason": "classifier proves it (reach-helper); review kept until a person removes it"
+    },
+    "app/api/dashboard/stats/route.ts": {
+      "ticket": "RA-9173",
+      "reason": "classifier proves it (reach-helper); review kept until a person removes it"
+    },
+    "app/api/invoices/analytics/route.ts": {
+      "ticket": "RA-9173",
+      "reason": "classifier proves it (reach-helper); review kept until a person removes it"
+    }
+  }
+}

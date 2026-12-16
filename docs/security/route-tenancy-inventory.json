@@ -1,15 +1,16 @@
 {
   "schema": 1,
   "summary": {
-    "admin": 69,
+    "admin": 57,
     "auth-framework": 18,
     "cron-secret": 32,
     "internal-bearer": 1,
-    "no-data": 50,
+    "needs-review": 27,
+    "no-data": 52,
     "public-token": 9,
-    "reach-helper": 153,
-    "reviewed": 125,
-    "scoped": 127,
+    "reach-helper": 157,
+    "reviewed": 121,
+    "scoped": 110,
     "test-helper": 10,
     "webhook": 13
   },
@@ -36,10 +37,6 @@
       "helpers": [],
       "class": "reviewed",
       "unscoped": [
-        {
-          "call": "invoice.updateMany",
-          "line": 180
-        },
         {
           "call": "report.updateMany",
           "line": 181
@@ -71,6 +68,10 @@
         {
           "call": "agentWorkflow.updateMany",
           "line": 212
+        },
+        {
+          "call": "user.delete",
+          "line": 217
         }
       ],
       "review": {
@@ -698,6 +699,10 @@
         {
           "call": "user.findUnique",
           "line": 53
+        },
+        {
+          "call": "report.findMany",
+          "line": 107
         }
       ],
       "review": {
@@ -749,26 +754,10 @@
         "invoice",
         "user"
       ],
-      "helpers": [],
-      "class": "reviewed",
-      "unscoped": [
-        {
-          "call": "inspection.count",
-          "line": 49
-        },
-        {
-          "call": "invoice.aggregate",
-          "line": 98
-        },
-        {
-          "call": "inspection.count",
-          "line": 119
-        }
+      "helpers": [
+        "resolveTotalsReach"
       ],
-      "review": {
-        "verdict": "confined",
-        "note": "resolveTotalsReach filters; user row read is the session user"
-      }
+      "class": "reach-helper"
     },
     {
       "route": "app/api/analytics/export/route.ts",
@@ -887,6 +876,10 @@
         {
           "call": "user.findUnique",
           "line": 143
+        },
+        {
+          "call": "report.findMany",
+          "line": 209
         }
       ],
       "review": {
@@ -917,7 +910,25 @@
         "scopePricingDatabase"
       ],
       "helpers": [],
-      "class": "admin",
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "scopePricingDatabase.findMany",
+          "line": 64
+        },
+        {
+          "call": "scopePricingDatabase.count",
+          "line": 87
+        },
+        {
+          "call": "scopePricingDatabase.findUnique",
+          "line": 126
+        },
+        {
+          "call": "scopePricingDatabase.update",
+          "line": 143
+        }
+      ],
       "finding": "ScopePricingDatabase has no tenant column and is pooled across businesses by design. Since RA-7664 (#2859) only a DB-verified platform operator can read or POST, so a business manager can no longer move shared acceptance statistics. Still open for the owner: keep the dataset pooled, or add a tenant key (migration)."
     },
     {
@@ -1258,12 +1269,20 @@
           "line": 94
         },
         {
+          "call": "authorityFormInstance.updateMany",
+          "line": 170
+        },
+        {
           "call": "authorityFormInstance.findUnique",
           "line": 194
         },
         {
           "call": "authorityFormInstance.findUnique",
           "line": 227
+        },
+        {
+          "call": "authorityFormInstance.deleteMany",
+          "line": 275
         }
       ],
       "review": {
@@ -1313,6 +1332,10 @@
           "line": 110
         },
         {
+          "call": "authorityFormSignature.updateMany",
+          "line": 144
+        },
+        {
           "call": "authorityFormSignature.findFirst",
           "line": 168
         },
@@ -1341,6 +1364,10 @@
         {
           "call": "authorityFormInstance.findUnique",
           "line": 60
+        },
+        {
+          "call": "authorityFormSignature.updateMany",
+          "line": 120
         },
         {
           "call": "authorityFormSignature.findFirst",
@@ -1374,12 +1401,20 @@
           "line": 59
         },
         {
+          "call": "authorityFormInstance.updateMany",
+          "line": 131
+        },
+        {
           "call": "authorityFormSignature.create",
           "line": 140
         },
         {
           "call": "authorityFormInstance.updateMany",
           "line": 149
+        },
+        {
+          "call": "authorityFormSignature.updateMany",
+          "line": 203
         },
         {
           "call": "authorityFormSignature.findFirst",
@@ -1424,7 +1459,13 @@
         "authorityFormInstance"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "authorityFormInstance.findMany",
+          "line": 37
+        }
+      ]
     },
     {
       "route": "app/api/authority-forms/sign/[token]/route.ts",
@@ -1497,7 +1538,21 @@
         "workspace"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "workspace.findUnique",
+          "line": 57
+        },
+        {
+          "call": "workspace.updateMany",
+          "line": 82
+        },
+        {
+          "call": "workspace.findUnique",
+          "line": 92
+        }
+      ]
     },
     {
       "route": "app/api/billing/connect/return/route.ts",
@@ -1634,7 +1689,17 @@
         "user"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "user.update",
+          "line": 101
+        },
+        {
+          "call": "user.update",
+          "line": 216
+        }
+      ]
     },
     {
       "route": "app/api/checkout-lifetime/route.ts",
@@ -1743,8 +1808,16 @@
       "class": "reviewed",
       "unscoped": [
         {
+          "call": "missingElement.count",
+          "line": 45
+        },
+        {
           "call": "missingElement.aggregate",
           "line": 46
+        },
+        {
+          "call": "missingElement.findMany",
+          "line": 57
         }
       ],
       "review": {
@@ -1761,7 +1834,13 @@
         "standardTemplate"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "standardTemplate.findMany",
+          "line": 41
+        }
+      ]
     },
     {
       "route": "app/api/clients/[id]/duplicate/route.ts",
@@ -2028,6 +2107,7 @@
         "POST"
       ],
       "models": [
+        "clientUser",
         "contractorProfile",
         "contractorReview",
         "report"
@@ -2054,6 +2134,10 @@
         {
           "call": "contractorReview.findFirst",
           "line": 268
+        },
+        {
+          "call": "contractorReview.create",
+          "line": 286
         },
         {
           "call": "contractorReview.aggregate",
@@ -2618,30 +2702,10 @@
         "invoice",
         "report"
       ],
-      "helpers": [],
-      "class": "reviewed",
-      "unscoped": [
-        {
-          "call": "inspection.count",
-          "line": 42
-        },
-        {
-          "call": "report.count",
-          "line": 48
-        },
-        {
-          "call": "invoice.count",
-          "line": 54
-        },
-        {
-          "call": "client.count",
-          "line": 60
-        }
+      "helpers": [
+        "resolveTotalsReach"
       ],
-      "review": {
-        "verdict": "confined",
-        "note": "resolveTotalsReach, AND-composed"
-      }
+      "class": "reach-helper"
     },
     {
       "route": "app/api/dashboard/stats/route.ts",
@@ -2653,46 +2717,10 @@
         "moistureReading",
         "scopeItem"
       ],
-      "helpers": [],
-      "class": "reviewed",
-      "unscoped": [
-        {
-          "call": "inspection.count",
-          "line": 69
-        },
-        {
-          "call": "inspection.count",
-          "line": 76
-        },
-        {
-          "call": "moistureReading.count",
-          "line": 84
-        },
-        {
-          "call": "moistureReading.count",
-          "line": 91
-        },
-        {
-          "call": "scopeItem.count",
-          "line": 98
-        },
-        {
-          "call": "scopeItem.count",
-          "line": 105
-        },
-        {
-          "call": "inspection.count",
-          "line": 124
-        },
-        {
-          "call": "inspection.count",
-          "line": 131
-        }
+      "helpers": [
+        "resolveTotalsReach"
       ],
-      "review": {
-        "verdict": "confined",
-        "note": "resolveTotalsReach; child models reached through inspection filter"
-      }
+      "class": "reach-helper"
     },
     {
       "route": "app/api/devices/signing-key/route.ts",
@@ -2828,7 +2856,17 @@
         "user"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "feedback.findMany",
+          "line": 117
+        },
+        {
+          "call": "feedback.count",
+          "line": 128
+        }
+      ]
     },
     {
       "route": "app/api/form-templates/[id]/route.ts",
@@ -2841,7 +2879,13 @@
         "formTemplate"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "formTemplate.findFirst",
+          "line": 35
+        }
+      ]
     },
     {
       "route": "app/api/form-templates/route.ts",
@@ -2853,7 +2897,17 @@
         "formTemplate"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "formTemplate.findMany",
+          "line": 54
+        },
+        {
+          "call": "formTemplate.findMany",
+          "line": 99
+        }
+      ]
     },
     {
       "route": "app/api/form-templates/seed/route.ts",
@@ -2972,6 +3026,10 @@
       "class": "reviewed",
       "unscoped": [
         {
+          "call": "formTemplate.findFirst",
+          "line": 103
+        },
+        {
           "call": "report.findUnique",
           "line": 125
         }
@@ -3048,7 +3106,13 @@
       ],
       "models": [],
       "helpers": [],
-      "class": "admin"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "raw-sql",
+          "line": 0
+        }
+      ]
     },
     {
       "route": "app/api/heygen/route.ts",
@@ -4248,7 +4312,7 @@
         "assertInspectionReadable",
         "assertInspectionTenancy"
       ],
-      "class": "admin"
+      "class": "reach-helper"
     },
     {
       "route": "app/api/inspections/[id]/sign/route.ts",
@@ -4262,7 +4326,7 @@
       "helpers": [
         "assertInspectionTenancy"
       ],
-      "class": "admin"
+      "class": "reach-helper"
     },
     {
       "route": "app/api/inspections/[id]/similar-jobs/route.ts",
@@ -4910,7 +4974,17 @@
         "user"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "user.findUnique",
+          "line": 10
+        },
+        {
+          "call": "organization.update",
+          "line": 79
+        }
+      ]
     },
     {
       "route": "app/api/inspections/route.ts",
@@ -4944,7 +5018,25 @@
         "insurerProfile"
       ],
       "helpers": [],
-      "class": "admin"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "insurerProfile.findUnique",
+          "line": 30
+        },
+        {
+          "call": "insurerProfile.update",
+          "line": 104
+        },
+        {
+          "call": "insurerProfile.findUnique",
+          "line": 130
+        },
+        {
+          "call": "insurerProfile.delete",
+          "line": 150
+        }
+      ]
     },
     {
       "route": "app/api/insurer-profiles/route.ts",
@@ -4956,7 +5048,17 @@
         "insurerProfile"
       ],
       "helpers": [],
-      "class": "admin"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "insurerProfile.findMany",
+          "line": 29
+        },
+        {
+          "call": "insurerProfile.create",
+          "line": 99
+        }
+      ]
     },
     {
       "route": "app/api/integrations/[id]/route.ts",
@@ -5204,7 +5306,17 @@
         "webhookEvent"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "integrationSyncLog.findMany",
+          "line": 40
+        },
+        {
+          "call": "integrationSyncLog.count",
+          "line": 60
+        }
+      ]
     },
     {
       "route": "app/api/integrations/xero/sync-status/route.ts",
@@ -5566,38 +5678,10 @@
       "models": [
         "invoice"
       ],
-      "helpers": [],
-      "class": "reviewed",
-      "unscoped": [
-        {
-          "call": "invoice.aggregate",
-          "line": 67
-        },
-        {
-          "call": "invoice.aggregate",
-          "line": 74
-        },
-        {
-          "call": "invoice.aggregate",
-          "line": 81
-        },
-        {
-          "call": "invoice.aggregate",
-          "line": 88
-        },
-        {
-          "call": "invoice.aggregate",
-          "line": 99
-        },
-        {
-          "call": "invoice.aggregate",
-          "line": 139
-        }
+      "helpers": [
+        "resolveTotalsReach"
       ],
-      "review": {
-        "verdict": "confined",
-        "note": "every aggregate spreads resolveTotalsReach read-financial"
-      }
+      "class": "reach-helper"
     },
     {
       "route": "app/api/invoices/credit-notes/route.ts",
@@ -5792,7 +5876,17 @@
         "user"
       ],
       "helpers": [],
-      "class": "admin"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "liveTeacherSession.findUnique",
+          "line": 48
+        },
+        {
+          "call": "user.findFirst",
+          "line": 101
+        }
+      ]
     },
     {
       "route": "app/api/live-teacher/hazard/confirm/route.ts",
@@ -5977,7 +6071,21 @@
         "mediaAsset"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "mediaAsset.findFirst",
+          "line": 44
+        },
+        {
+          "call": "mediaAsset.findFirst",
+          "line": 218
+        },
+        {
+          "call": "mediaAsset.update",
+          "line": 237
+        }
+      ]
     },
     {
       "route": "app/api/media/route.ts",
@@ -6021,7 +6129,7 @@
       ],
       "models": [],
       "helpers": [],
-      "class": "admin"
+      "class": "no-data"
     },
     {
       "route": "app/api/notifications/[id]/read/route.ts",
@@ -6057,7 +6165,7 @@
         "invoice"
       ],
       "helpers": [],
-      "class": "admin"
+      "class": "scoped"
     },
     {
       "route": "app/api/notifications/read-all/route.ts",
@@ -6247,7 +6355,13 @@
         "user"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "authorisation.findFirst",
+          "line": 43
+        }
+      ]
     },
     {
       "route": "app/api/onboarding/status/route.ts",
@@ -6262,6 +6376,10 @@
       "helpers": [],
       "class": "reviewed",
       "unscoped": [
+        {
+          "call": "user.findUnique",
+          "line": 74
+        },
         {
           "call": "user.findFirst",
           "line": 107
@@ -6331,6 +6449,14 @@
       "class": "reviewed",
       "unscoped": [
         {
+          "call": "organization.findUnique",
+          "line": 46
+        },
+        {
+          "call": "organization.findUnique",
+          "line": 80
+        },
+        {
           "call": "organization.update",
           "line": 153
         }
@@ -6387,7 +6513,17 @@
         "pilotObservation"
       ],
       "helpers": [],
-      "class": "admin"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "pilotObservation.create",
+          "line": 94
+        },
+        {
+          "call": "pilotObservation.findMany",
+          "line": 141
+        }
+      ]
     },
     {
       "route": "app/api/pilot/readiness/route.ts",
@@ -6410,7 +6546,13 @@
         "pilotObservation"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "pilotObservation.count",
+          "line": 20
+        }
+      ]
     },
     {
       "route": "app/api/pilot-tester/adjuster/recovery/[receiptId]/route.ts",
@@ -6939,7 +7081,17 @@
         "user"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "user.findUnique",
+          "line": 25
+        },
+        {
+          "call": "user.findUnique",
+          "line": 88
+        }
+      ]
     },
     {
       "route": "app/api/progress/[reportId]/attest/route.ts",
@@ -6965,6 +7117,10 @@
         {
           "call": "attestationConsentToken.updateMany",
           "line": 255
+        },
+        {
+          "call": "progressAttestation.create",
+          "line": 262
         }
       ],
       "review": {
@@ -7254,6 +7410,14 @@
         {
           "call": "report.findUnique",
           "line": 145
+        },
+        {
+          "call": "user.findUnique",
+          "line": 210
+        },
+        {
+          "call": "authorityFormInstance.create",
+          "line": 241
         },
         {
           "call": "authorityFormSignature.createMany",
@@ -7712,7 +7876,13 @@
         "report"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "report.deleteMany",
+          "line": 87
+        }
+      ]
     },
     {
       "route": "app/api/reports/bulk-duplicate/route.ts",
@@ -7851,7 +8021,13 @@
         "user"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "report.create",
+          "line": 410
+        }
+      ]
     },
     {
       "route": "app/api/reports/generate-inspection-report/route.ts",
@@ -8324,10 +8500,14 @@
       "models": [
         "storageRestoreJob"
       ],
-      "helpers": [
-        "requireOwner"
-      ],
-      "class": "reach-helper"
+      "helpers": [],
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "storageRestoreJob.findUnique",
+          "line": 18
+        }
+      ]
     },
     {
       "route": "app/api/storage/restore/route.ts",
@@ -8340,10 +8520,14 @@
         "storageRestoreJob",
         "user"
       ],
-      "helpers": [
-        "requireOwner"
-      ],
-      "class": "reach-helper"
+      "helpers": [],
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "organization.findUnique",
+          "line": 40
+        }
+      ]
     },
     {
       "route": "app/api/storage/thumbnail/route.ts",
@@ -8430,7 +8614,13 @@
         "supportTicket"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "supportTicket.findMany",
+          "line": 16
+        }
+      ]
     },
     {
       "route": "app/api/support/tickets/route.ts",
@@ -8442,7 +8632,21 @@
         "supportTicket"
       ],
       "helpers": [],
-      "class": "admin"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "supportTicket.findMany",
+          "line": 112
+        },
+        {
+          "call": "supportTicket.count",
+          "line": 123
+        },
+        {
+          "call": "supportTicket.create",
+          "line": 208
+        }
+      ]
     },
     {
       "route": "app/api/swms/activities/[activityId]/route.ts",
@@ -8607,7 +8811,29 @@
         "staffTrainingRecord"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "staffTrainingRecord.findFirst",
+          "line": 89
+        },
+        {
+          "call": "staffTrainingRecord.findFirst",
+          "line": 137
+        },
+        {
+          "call": "staffTrainingRecord.updateMany",
+          "line": 174
+        },
+        {
+          "call": "staffTrainingRecord.findFirst",
+          "line": 180
+        },
+        {
+          "call": "staffTrainingRecord.deleteMany",
+          "line": 207
+        }
+      ]
     },
     {
       "route": "app/api/team/training-records/route.ts",
@@ -8625,6 +8851,10 @@
         {
           "call": "staffTrainingRecord.findMany",
           "line": 67
+        },
+        {
+          "call": "user.findFirst",
+          "line": 130
         }
       ],
       "review": {
@@ -8836,6 +9066,7 @@
       "models": [
         "client",
         "estimate",
+        "inspection",
         "report",
         "user"
       ],
@@ -8866,7 +9097,29 @@
         "userInvite"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "userInvite.findFirst",
+          "line": 114
+        },
+        {
+          "call": "user.create",
+          "line": 124
+        },
+        {
+          "call": "user.findUnique",
+          "line": 223
+        },
+        {
+          "call": "user.findFirst",
+          "line": 439
+        },
+        {
+          "call": "user.findUnique",
+          "line": 516
+        }
+      ]
     },
     {
       "route": "app/api/user/quick-fill-credits/route.ts",
@@ -8916,7 +9169,7 @@
       ],
       "models": [],
       "helpers": [],
-      "class": "admin"
+      "class": "no-data"
     },
     {
       "route": "app/api/verify-subscription/route.ts",
@@ -9222,6 +9475,10 @@
         {
           "call": "user.findUnique",
           "line": 9
+        },
+        {
+          "call": "organization.findUnique",
+          "line": 14
         },
         {
           "call": "organization.update",

@@ -9,6 +9,8 @@
  * organisation must carry a person's review in
  * docs/security/route-tenancy-reviews.json, pinned to the route's bytes: edit
  * the route and the pin goes stale, which puts it back in front of a person.
+ * Until then it may sit only on the shrink-only pending list
+ * (docs/security/route-tenancy-pending.json), also pinned to its bytes.
  *
  * Method and named limits: scripts/lib/route-tenancy-inventory.ts.
  */
@@ -17,14 +19,23 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   FAILING_CLASSES,
+  REACH_HELPERS,
   buildInventory,
   classifyRoute,
+  currentRouteShas,
   modelDelegates,
+  parsePending,
+  pendingProblems,
+  readPending,
   readReviews,
   routeSha256,
   scanRoute,
   serialiseInventory,
+  serialisePending,
   staleReviews,
+  type Inventory,
+  type PendingFile,
+  type RouteClass,
 } from "../../../scripts/lib/route-tenancy-inventory";
 
 const root = path.resolve(__dirname, "..", "..", "..");
@@ -37,6 +48,60 @@ const inventory = buildInventory({
   reviews: reviewFile.reviews,
   findings: reviewFile.findings,
 });
+const pending = readPending(root);
+
+// Founder decision 17/12/2026 (RA-9119): the pending list may only shrink.
+// Every entry must be one of these; growing the list means editing this
+// constant, which a reviewer sees.
+const PENDING_BASELINE = {
+  needsReview: [
+    "app/api/ascora/pricing-database/route.ts",
+    "app/api/authority-forms/route.ts",
+    "app/api/billing/connect/onboard/route.ts",
+    "app/api/check-active-subscription/route.ts",
+    "app/api/claims/templates/route.ts",
+    "app/api/feedback/route.ts",
+    "app/api/form-templates/[id]/route.ts",
+    "app/api/form-templates/route.ts",
+    "app/api/health/route.ts",
+    "app/api/inspections/intake/settings/route.ts",
+    "app/api/insurer-profiles/[id]/route.ts",
+    "app/api/insurer-profiles/route.ts",
+    "app/api/integrations/sync-errors/route.ts",
+    "app/api/live-teacher/audit/[sessionId]/route.ts",
+    "app/api/media/[id]/seo/route.ts",
+    "app/api/onboarding/first-run/route.ts",
+    "app/api/pilot/observations/route.ts",
+    "app/api/pilot/survey-status/route.ts",
+    "app/api/pricing-config/route.ts",
+    "app/api/reports/bulk-delete/route.ts",
+    "app/api/reports/generate-enhanced/route.ts",
+    "app/api/storage/restore/[jobId]/retry/route.ts",
+    "app/api/storage/restore/route.ts",
+    "app/api/support/tickets/mine/route.ts",
+    "app/api/support/tickets/route.ts",
+    "app/api/team/training-records/[id]/route.ts",
+    "app/api/user/profile/route.ts",
+  ],
+  redundantReviews: [
+    "app/api/analytics/dashboard-stats/route.ts",
+    "app/api/dashboard/home-counts/route.ts",
+    "app/api/dashboard/stats/route.ts",
+    "app/api/invoices/analytics/route.ts",
+  ],
+} as const;
+
+/** Pending keys outside the frozen baseline, as "section route". */
+function outsideBaseline(list: PendingFile): string[] {
+  const out: string[] = [];
+  for (const section of ["needsReview", "redundantReviews"] as const) {
+    const allowed = new Set<string>(PENDING_BASELINE[section]);
+    for (const route of Object.keys(list[section])) {
+      if (!allowed.has(route)) out.push(`${section} ${route}`);
+    }
+  }
+  return out;
+}
 
 describe("route tenancy inventory (live tree)", () => {
   it("the committed inventory is exactly what the code generates", () => {
@@ -48,15 +113,19 @@ describe("route tenancy inventory (live tree)", () => {
     expect(serialiseInventory(inventory)).toBe(committed);
   });
 
-  it("no route is left unclassified or ungated", () => {
-    const gaps = inventory.routes
-      .filter((r) => FAILING_CLASSES.includes(r.class))
-      .map((r) => `${r.route} (${r.class})`);
-    expect(gaps).toEqual([]);
+  it("no route is left unclassified or ungated, and no review is stale, outside the pending list", () => {
+    // Gaps and stale reviews are allowed only as recorded in
+    // docs/security/route-tenancy-pending.json, pinned to the route's bytes.
+    const shas = currentRouteShas(root, Object.keys(pending.needsReview));
+    expect(pendingProblems(inventory, reviewFile.reviews, pending, shas)).toEqual([]);
   });
 
-  it("no review is stale or points at a route that no longer exists", () => {
-    expect(staleReviews(inventory, reviewFile.reviews)).toEqual([]);
+  it("the pending list only shrinks: every entry is in the founder-approved baseline", () => {
+    expect(outsideBaseline(pending)).toEqual([]);
+    expect(Object.keys(pending.needsReview).length).toBeLessThanOrEqual(27);
+    expect(Object.keys(pending.redundantReviews).length).toBeLessThanOrEqual(4);
+    expect(PENDING_BASELINE.needsReview.length).toBe(27);
+    expect(PENDING_BASELINE.redundantReviews.length).toBe(4);
   });
 
   it("every review carries a verdict and a note a person can read", () => {
@@ -116,8 +185,13 @@ describe("route tenancy inventory (controls on synthetic routes)", () => {
   });
 
   it("a review whose route changed or vanished is reported as stale", () => {
+    // The reviews the pending list records as redundant are stale by design;
+    // leave them out so only the vanished route is expected.
+    const live = Object.fromEntries(
+      Object.entries(reviewFile.reviews).filter(([route]) => !(route in pending.redundantReviews)),
+    );
     const stale = staleReviews(inventory, {
-      ...reviewFile.reviews,
+      ...live,
       "app/api/gone/route.ts": {
         sha256: "0".repeat(64),
         verdict: "confined",
@@ -133,5 +207,390 @@ describe("route tenancy inventory (controls on synthetic routes)", () => {
       delegates,
     );
     expect(JSON.stringify(facts)).toContain("report");
+  });
+});
+
+// RA-9119 review round B1: a settled class (no-data, scoped, admin) needs parsed
+// proof. Each regression below was given a settled class by name or text alone.
+describe("route tenancy inventory (B1: settled classes need parsed proof)", () => {
+  const classify = (raw: string, reviews = {}) =>
+    classifyRoute({ file: "app/api/widgets/route.ts", raw, delegates, reviews });
+
+  const session = `const session = await getServerSession(authOptions);
+    if (!session?.user?.id) return NextResponse.json({}, { status: 401 });`;
+
+  it("B1-alias: a query through a local delegate alias is judged like the direct call", () => {
+    const raw = `export async function GET() { ${session}
+      const r = prisma.report;
+      return NextResponse.json(await r.findMany({ where: { status: "OPEN" } })); }`;
+    const record = classify(raw);
+    expect(record.class).toBe("needs-review");
+    expect(record.models).toEqual(["report"]);
+  });
+
+  it("B1-literal: the text userId as a filter VALUE is not an ownership filter", () => {
+    const raw = `export async function GET() { ${session}
+      return NextResponse.json(await prisma.report.findMany({ where: { title: "userId" } })); }`;
+    expect(classify(raw).class).toBe("needs-review");
+  });
+
+  it("B1-name: a local function named verifyAdminFromDb is not the admin gate", () => {
+    const raw = `function verifyAdminFromDb(s: unknown) { return "Admin"; }
+      export async function GET() { ${session}
+      const label = verifyAdminFromDb(session);
+      return NextResponse.json({ label, rows: await prisma.report.findMany({ where: { status: "OPEN" } }) }); }`;
+    expect(classify(raw).class).toBe("needs-review");
+  });
+
+  it("B1-control-direct: the direct unscoped call is a gap", () => {
+    const raw = `export async function GET() { ${session}
+      return NextResponse.json(await prisma.report.findMany({ where: { status: "OPEN" } })); }`;
+    expect(classify(raw).class).toBe("needs-review");
+  });
+
+  it("B1-control-comment: an owner key named only in a comment is not scope", () => {
+    const raw = `export async function GET() { ${session}
+      // filtered by userId upstream
+      return NextResponse.json(await prisma.report.findMany({ where: { status: "OPEN" } })); }`;
+    expect(classify(raw).class).toBe("needs-review");
+  });
+
+  it("B1-alias: an alias stays a gap even when its filter names an owner (the scan cannot tie it)", () => {
+    const alias = `import { prisma } from "@/lib/prisma";
+      export async function GET() { ${session}
+      const r = prisma.report;
+      return NextResponse.json(await r.findMany({ where: { userId: session.user.id } })); }`;
+    expect(classify(alias).class).toBe("needs-review");
+  });
+
+  it("B1-untied: a dynamic index, a destructure, or a delegate handed to a helper is a gap", () => {
+    const imp = `import { prisma } from "@/lib/prisma";`;
+    for (const use of [
+      `await prisma[name].findMany({ where: { userId: session.user.id } });`,
+      `const { report } = prisma; await report.findMany({ where: { userId: session.user.id } });`,
+      `await loadAll(prisma.report);`,
+      `await prisma.notAModel.findMany({ where: { userId: session.user.id } });`,
+    ]) {
+      const raw = `${imp} export async function GET() { ${session} const name = "report"; ${use} return NextResponse.json({}); }`;
+      expect(classify(raw).class, use).toBe("needs-review");
+    }
+  });
+
+  it("B1-positive: a where built in a variable with an unconditional owner key is scoped", () => {
+    const built = `export async function GET() { ${session}
+      const where: Record<string, unknown> = { status: "OPEN" };
+      where.organizationId = session.user.organizationId;
+      return NextResponse.json(await prisma.report.findMany({ where })); }`;
+    expect(classify(built).class).toBe("scoped");
+  });
+
+  it("B1-positive: the real verifyAdminFromDb import used as an early-return gate is admin", () => {
+    const raw = `import { verifyAdminFromDb } from "@/lib/admin-auth";
+      export async function GET() { ${session}
+      const auth = await verifyAdminFromDb(session);
+      if (auth.response) return auth.response;
+      return NextResponse.json(await prisma.report.findMany({ where: { status: "OPEN" } })); }`;
+    expect(classify(raw).class).toBe("admin");
+  });
+
+  it("B1-scope: an owner key under OR, set only conditionally, or in another handler's filter is not scope", () => {
+    const orKey = `export async function GET() { ${session}
+      return NextResponse.json(await prisma.report.findMany({ where: { OR: [{ userId: session.user.id }, { isPublic: true }] } })); }`;
+    expect(classify(orKey).class).toBe("needs-review");
+    const conditional = `export async function GET() { ${session}
+      const where: Record<string, unknown> = { status: "OPEN" };
+      if (mine) where.userId = session.user.id;
+      return NextResponse.json(await prisma.report.findMany({ where })); }`;
+    expect(classify(conditional).class).toBe("needs-review");
+    const otherHandler = `export async function GET() { ${session}
+      const where = { userId: session.user.id };
+      return NextResponse.json(await prisma.report.findMany({ where })); }
+      export async function POST() { ${session}
+      const where = { status: "OPEN" };
+      return NextResponse.json(await prisma.report.findMany({ where })); }`;
+    expect(classify(otherHandler).class).toBe("needs-review");
+    const laterSpread = `export async function GET() { ${session}
+      return NextResponse.json(await prisma.report.findMany({ where: { userId: session.user.id, ...filters } })); }`;
+    expect(classify(laterSpread).class).toBe("needs-review");
+  });
+
+  it("B1-binding: a filter variable whose keys may be replaced, removed or overwritten is not scope", () => {
+    const read = `return NextResponse.json(await prisma.report.findMany({ where }));`;
+    for (const change of [
+      `if (all) where.report = {};`,
+      `delete where.report;`,
+      `Object.assign(where, opts);`,
+      `where.report.userId = undefined;`,
+      `widen(where);`,
+    ]) {
+      const raw = `export async function GET() { ${session}
+        const where: any = { report: { userId: session.user.id } };
+        ${change}
+        ${read} }`;
+      expect(classify(raw).class, change).toBe("needs-review");
+    }
+    const added = `export async function GET() { ${session}
+      const where: any = { report: { userId: session.user.id } };
+      if (status) where.status = status;
+      ${read} }`;
+    expect(classify(added).class).toBe("scoped");
+  });
+
+  it("B1-local-helper: the client handed to this file's own function is followed", () => {
+    const raw = `import { prisma } from "@/lib/prisma";
+      function load(db: typeof prisma) { const r = db.report; return r.findMany({ where: { status: "OPEN" } }); }
+      export async function GET() { ${session}
+      return NextResponse.json(await load(prisma)); }`;
+    expect(classify(raw).class).toBe("needs-review");
+  });
+
+  it("B1-relation: some and nested creates do not confine the row itself", () => {
+    const some = `export async function GET() { ${session}
+      return NextResponse.json(await prisma.report.findMany({ where: { comments: { some: { userId: session.user.id } } } })); }`;
+    expect(classify(some).class).toBe("needs-review");
+    const nested = `export async function POST() { ${session}
+      return NextResponse.json(await prisma.report.create({ data: { title: "t", items: { create: [{ userId: session.user.id }] } } })); }`;
+    expect(classify(nested).class).toBe("needs-review");
+    const own = `export async function POST() { ${session}
+      return NextResponse.json(await prisma.report.create({ data: { title: "t", userId: session.user.id } })); }`;
+    expect(classify(own).class).toBe("scoped");
+    const connect = `export async function POST() { ${session}
+      return NextResponse.json(await prisma.report.create({ data: { title: "t", user: { connect: { id: session.user.id } } } })); }`;
+    expect(classify(connect).class).toBe("scoped");
+  });
+
+  it("B1-reach-untied: a reach helper does not settle a client use the scan cannot tie", () => {
+    const raw = `import { assertReportTenancy } from "@/lib/auth/assert-tenancy";
+      import { prisma } from "@/lib/prisma";
+      export async function GET() { ${session}
+      await assertReportTenancy(session, "r1");
+      const r = prisma.report;
+      return NextResponse.json(await r.findMany({ where: { status: "OPEN" } })); }`;
+    expect(classify(raw).class).toBe("needs-review");
+  });
+
+  it("B1-own-row: the caller's own user row, by the session's own user id, is scoped", () => {
+    const imp = `import { getServerSession } from "next-auth";`;
+    const direct = `${imp} export async function GET() { ${session}
+      return NextResponse.json(await prisma.user.findUnique({ where: { id: session.user.id } })); }`;
+    expect(classify(direct).class).toBe("scoped");
+    const viaConst = `${imp} export async function GET() { ${session}
+      const userId = session.user.id;
+      return NextResponse.json(await prisma.user.update({ where: { id: userId }, data: { name: "n" } })); }`;
+    expect(classify(viaConst).class).toBe("scoped");
+  });
+
+  it("B1-own-row: any other id on the user model stays a gap", () => {
+    const imp = `import { getServerSession } from "next-auth";`;
+    const fromParams = `${imp} export async function GET(req: Request, { params }: { params: { id: string } }) { ${session}
+      return NextResponse.json(await prisma.user.findUnique({ where: { id: params.id } })); }`;
+    expect(classify(fromParams).class).toBe("needs-review");
+    const fromBody = `${imp} export async function POST(req: Request) { ${session}
+      const body = await req.json();
+      return NextResponse.json(await prisma.user.update({ where: { id: body.id }, data: { name: "n" } })); }`;
+    expect(classify(fromBody).class).toBe("needs-review");
+    const reassigned = `${imp} export async function GET(req: Request) { ${session}
+      let uid = session.user.id;
+      if (req.headers.get("x-as")) uid = req.headers.get("x-as") as string;
+      return NextResponse.json(await prisma.user.findUnique({ where: { id: uid } })); }`;
+    expect(classify(reassigned).class).toBe("needs-review");
+    const notImported = `export async function GET() { ${session}
+      return NextResponse.json(await prisma.user.findUnique({ where: { id: session.user.id } })); }`;
+    expect(classify(notImported).class).toBe("needs-review");
+  });
+
+  it("B1-reach: a local function named like a reach helper is not one; the real import is", () => {
+    const local = `async function assertReportTenancy() { return { ok: true }; }
+      export async function GET() { ${session}
+      await assertReportTenancy();
+      return NextResponse.json(await prisma.report.findMany({ where: { status: "OPEN" } })); }`;
+    expect(classify(local).class).toBe("needs-review");
+    const real = `import { assertReportTenancy } from "@/lib/auth/assert-tenancy";
+      export async function GET() { ${session}
+      await assertReportTenancy(session, "r1");
+      return NextResponse.json(await prisma.report.findMany({ where: { status: "OPEN" } })); }`;
+    expect(classify(real).class).toBe("reach-helper");
+  });
+
+  it("every reach helper name is a real export of lib/auth/assert-tenancy.ts", () => {
+    const owner = readFileSync(path.join(root, "lib", "auth", "assert-tenancy.ts"), "utf8");
+    for (const name of REACH_HELPERS) {
+      expect(owner, name).toMatch(new RegExp(`export async function ${name}\\b`));
+    }
+  });
+
+  it("B1-admin: admin needs the gate in every handler, before any data, from the real module", () => {
+    const imp = `import { verifyAdminFromDb } from "@/lib/admin-auth";`;
+    const gate = `const auth = await verifyAdminFromDb(session); if (auth.response) return auth.response;`;
+    const read = `return NextResponse.json(await prisma.report.findMany({ where: { status: "OPEN" } }));`;
+    const oneUngated = `${imp}
+      export async function GET() { ${session}
+        ${gate}
+        ${read}
+      }
+      export async function POST() { ${session}
+        ${read}
+      }`;
+    expect(classify(oneUngated).class).toBe("needs-review");
+    const bothGated = `${imp}
+      export async function GET() { ${session} ${gate} ${read} }
+      export async function POST() { ${session} ${gate} ${read} }`;
+    expect(classify(bothGated).class).toBe("admin");
+    const dataFirst = `${imp}
+      export async function GET() { ${session}
+      const rows = await prisma.report.findMany({ where: { status: "OPEN" } }); ${gate}
+      return NextResponse.json(rows); }`;
+    expect(classify(dataFirst).class).toBe("needs-review");
+    const shadowed = `${imp}
+      export async function GET() { ${session}
+      const verifyAdminFromDb = (s: unknown) => ({ response: null });
+      ${gate} ${read} }`;
+    expect(classify(shadowed).class).toBe("needs-review");
+    const wrapped = `import { verifyAdminFromDb as vadm, verifyPlatformSupportOperator } from "@/lib/admin-auth";
+      export async function GET() { ${session}
+      try {
+        const operator = verifyPlatformSupportOperator(await vadm(session));
+        if (operator.response) { return operator.response; }
+        ${read}
+      } catch { return NextResponse.json({}, { status: 500 }); } }`;
+    expect(classify(wrapped).class).toBe("admin");
+    const derived = `import { verifyAdminFromDb, verifyPlatformSupportOperator } from "@/lib/admin-auth";
+      export async function GET() { ${session}
+      const auth = await verifyAdminFromDb(session);
+      const gate = auth.response ? auth : verifyPlatformSupportOperator(auth);
+      if (gate.response || !gate.user) return NextResponse.json({}, { status: 403 });
+      ${read} }`;
+    expect(classify(derived).class).toBe("admin");
+  });
+
+  it("B1-gate: the real import called without gating the request is not admin", () => {
+    const raw = `import { verifyAdminFromDb } from "@/lib/admin-auth";
+      export async function GET() { ${session}
+      const auth = await verifyAdminFromDb(session);
+      return NextResponse.json({ admin: !auth.response, rows: await prisma.report.findMany({ where: { status: "OPEN" } }) }); }`;
+    expect(classify(raw).class).toBe("needs-review");
+  });
+});
+
+// RA-9119 founder decision 17/12/2026: the shrink-only pending list. Pure
+// inputs only; the live file is checked in the live-tree block above.
+describe("route tenancy inventory (pending list controls)", () => {
+  const GAP = "app/api/gap/route.ts";
+  const PROVED = "app/api/proved/route.ts";
+  const PERSON = "app/api/person/route.ts";
+  const PIN = "a".repeat(64);
+  const review = (note: string) => ({ sha256: "b".repeat(64), verdict: "confined" as const, note });
+
+  const fixture = (classes: Record<string, RouteClass> = {}) => {
+    const routes: Record<string, RouteClass> = {
+      [GAP]: "needs-review",
+      [PROVED]: "reach-helper",
+      [PERSON]: "reviewed",
+      ...classes,
+    };
+    const inv: Inventory = {
+      schema: 1,
+      summary: {},
+      routes: Object.entries(routes).map(([route, cls]) => ({
+        route,
+        methods: ["GET"],
+        class: cls,
+        models: [],
+        helpers: [],
+      })),
+    };
+    const reviews = { [PROVED]: review("A person read it before the classifier proved it."), [PERSON]: review("A person read it and it is confined.") };
+    const list: PendingFile = {
+      about: "synthetic",
+      needsReview: { [GAP]: { sha256: PIN, ticket: "RA-1", reason: "synthetic gap" } },
+      redundantReviews: { [PROVED]: { ticket: "RA-2", reason: "synthetic redundant review" } },
+    };
+    return { inv, reviews, list, shas: { [GAP]: PIN } as Record<string, string | undefined> };
+  };
+
+  it("a clean fixture has no problems (the controls below are not vacuous)", () => {
+    const { inv, reviews, list, shas } = fixture();
+    expect(pendingProblems(inv, reviews, list, shas)).toEqual([]);
+  });
+
+  it("PENDING-unlisted: a needs-review or no-gate route not on the list is a problem", () => {
+    const { inv, reviews, list, shas } = fixture({
+      "app/api/new/route.ts": "needs-review",
+      "app/api/open/route.ts": "no-gate",
+    });
+    const problems = pendingProblems(inv, reviews, list, shas);
+    expect(problems.some((p) => p.startsWith("unlisted gap: app/api/new/route.ts"))).toBe(true);
+    expect(problems.some((p) => p.startsWith("unlisted gap: app/api/open/route.ts"))).toBe(true);
+  });
+
+  it("PENDING-resolved: a listed route now scoped, or gone, must be removed", () => {
+    const scoped = fixture({ [GAP]: "scoped" });
+    expect(pendingProblems(scoped.inv, scoped.reviews, scoped.list, scoped.shas)).toEqual([
+      `resolved: ${GAP} is now scoped; remove it from needsReview`,
+    ]);
+    const gone = fixture();
+    gone.inv.routes = gone.inv.routes.filter((r) => r.route !== GAP);
+    expect(pendingProblems(gone.inv, gone.reviews, gone.list, gone.shas)).toEqual([
+      `resolved: ${GAP} no longer exists; remove it from needsReview`,
+    ]);
+  });
+
+  it("PENDING-sha: a listed route whose source changed, or has no current sha, is a problem", () => {
+    const { inv, reviews, list } = fixture();
+    const changed = pendingProblems(inv, reviews, list, { [GAP]: routeSha256("edited source") });
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toMatch(/^sha: app\/api\/gap\/route\.ts changed/);
+    const missing = pendingProblems(inv, reviews, list, {});
+    expect(missing).toEqual([`sha: no current sha256 supplied for listed route ${GAP}`]);
+  });
+
+  it("PENDING-redundant: a listed redundant review that is no longer stale, unproved or missing is a problem", () => {
+    const notStale = fixture({ [PROVED]: "reviewed" });
+    expect(pendingProblems(notStale.inv, notStale.reviews, notStale.list, notStale.shas)).toEqual([
+      `redundant: ${PROVED} is no longer a stale review; remove it from redundantReviews`,
+    ]);
+    const unproved = fixture({ [PROVED]: "no-data" });
+    expect(pendingProblems(unproved.inv, unproved.reviews, unproved.list, unproved.shas)).toEqual([
+      `redundant: ${PROVED} is no-data, not proved by the classifier; its review is not redundant`,
+    ]);
+    const noReview = fixture();
+    delete (noReview.reviews as Record<string, unknown>)[PROVED];
+    expect(pendingProblems(noReview.inv, noReview.reviews, noReview.list, noReview.shas)).toEqual([
+      `redundant: ${PROVED} has no review in the reviews file; remove it from redundantReviews`,
+    ]);
+    const unlisted = fixture();
+    unlisted.list.redundantReviews = {};
+    expect(pendingProblems(unlisted.inv, unlisted.reviews, unlisted.list, unlisted.shas)).toEqual([
+      `stale review: ${PROVED} is not in redundantReviews`,
+    ]);
+  });
+
+  it("PENDING-baseline: an entry outside the frozen baseline is caught", () => {
+    const grown: PendingFile = {
+      about: "synthetic",
+      needsReview: {
+        [PENDING_BASELINE.needsReview[0]]: { sha256: PIN, ticket: "RA-1", reason: "in baseline" },
+        "app/api/new/route.ts": { sha256: PIN, ticket: "RA-1", reason: "new" },
+      },
+      redundantReviews: {
+        [PENDING_BASELINE.redundantReviews[0]]: { ticket: "RA-2", reason: "in baseline" },
+        "app/api/other/route.ts": { ticket: "RA-2", reason: "new" },
+      },
+    };
+    expect(outsideBaseline(grown)).toEqual([
+      "needsReview app/api/new/route.ts",
+      "redundantReviews app/api/other/route.ts",
+    ]);
+  });
+
+  it("PENDING-baseline: the file parser refuses duplicates, unknown keys, a bad sha or a bad ticket", () => {
+    const { list } = fixture();
+    const good = serialisePending(list);
+    expect(parsePending(good)).toEqual(list);
+    const dup = good.replace(`"needsReview": {`, `"needsReview": {\n    "${GAP}": { "sha256": "${PIN}", "ticket": "RA-1", "reason": "dup" },`);
+    expect(() => parsePending(dup)).toThrow(/canonical/);
+    expect(() => parsePending(good.replace(`"about"`, `"extra": 1,\n  "about"`))).toThrow(/unknown key/);
+    expect(() => parsePending(good.replace(PIN, "A".repeat(64)))).toThrow(/sha256/);
+    expect(() => parsePending(good.replace(`"RA-1"`, `"JIRA-1"`))).toThrow(/ticket/);
   });
 });

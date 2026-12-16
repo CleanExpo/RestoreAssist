@@ -1,6 +1,7 @@
 // CLI entry for the route tenant-isolation inventory.
 //
-//   npx tsx scripts/route-tenancy-inventory.ts            check: exit 1 on drift or a gap
+//   npx tsx scripts/route-tenancy-inventory.ts            check: exit 1 on drift, or a gap or stale
+//                                                         review not covered by the pending list
 //   npx tsx scripts/route-tenancy-inventory.ts --write    regenerate docs/security/route-tenancy-inventory.json
 //   npx tsx scripts/route-tenancy-inventory.ts --pin <route> <verdict> <note>
 //        record a person's review of one route, pinned to the bytes just read
@@ -9,8 +10,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
-  FAILING_CLASSES,
   buildInventory,
+  currentRouteShas,
+  pendingProblems,
+  readPending,
   readReviews,
   routeSha256,
   serialiseInventory,
@@ -52,15 +55,23 @@ if (args[0] === "--write") {
   console.log(`wrote ${inventory.routes.length} routes`, inventory.summary);
   process.exit(0);
 }
-const gaps = inventory.routes.filter((r) => FAILING_CLASSES.includes(r.class));
+// Gaps and stale reviews are judged against the shrink-only pending list
+// (docs/security/route-tenancy-pending.json); the rule lives in pendingProblems.
+const pending = readPending(root);
+const problems = pendingProblems(
+  inventory,
+  reviewFile.reviews,
+  pending,
+  currentRouteShas(root, Object.keys(pending.needsReview)),
+);
 let committed = "";
 try {
   committed = readFileSync(inventoryFile, "utf8");
 } catch {
   /* missing file is drift */
 }
-if (gaps.length || committed !== text) {
-  for (const g of gaps) console.error(`${g.class}: ${g.route}`);
+if (problems.length || committed !== text) {
+  for (const p of problems) console.error(p);
   if (committed !== text) console.error("inventory file is out of date: run with --write");
   process.exit(1);
 }
