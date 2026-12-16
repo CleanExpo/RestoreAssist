@@ -7,7 +7,7 @@
  * money, and there is no fallback to a platform key.
  *
  * POST body: { text: string, voice_id?: string, stream?: boolean } → audio/mpeg
- *   Audio is returned whole. A request with stream=true gets X-Streaming: unsupported.
+ *   With stream=true, forward the audio as it arrives.
  * GET  ?type=all                                  → the workspace's voices
  *
  * Gates, in order: signed in → Voice add-on (402) → rate limit → active
@@ -26,7 +26,7 @@ import {
   NoWorkspaceKeyError,
   resolveWorkspaceElevenLabsKey,
 } from "@/lib/ai/resolve-workspace-ai-key";
-import { listVoices, textToSpeech, withBrandVoice } from "@/lib/elevenlabs/client";
+import { listVoices, streamVoice, textToSpeech, withBrandVoice } from "@/lib/elevenlabs/client";
 
 const NO_KEY_MESSAGE =
   "Voice needs your own ElevenLabs API key — add one in Workspace Settings -> AI Providers.";
@@ -91,14 +91,26 @@ export async function POST(request: NextRequest) {
     // Brand cadence settings; the voice is the request's, else the workspace's
     // default, else the brand default.
     const req = withBrandVoice({ text, ...(voiceId ? { voice_id: voiceId } : {}) });
-    const audio = await textToSpeech(req, { apiKey: g.apiKey, voiceId: g.voiceId ?? undefined });
+    const credentials = { apiKey: g.apiKey, voiceId: g.voiceId ?? undefined };
+    if (body?.stream === true) {
+      const readable = await streamVoice(req, credentials);
+      return new NextResponse(readable, {
+        status: 200,
+        headers: {
+          "Content-Type": "audio/mpeg",
+          "Transfer-Encoding": "chunked",
+          "X-Voice-Id": req.voice_id ?? "default",
+        },
+      });
+    }
+
+    const audio = await textToSpeech(req, credentials);
 
     return new NextResponse(new Uint8Array(audio), {
       status: 200,
       headers: {
         "Content-Type": "audio/mpeg",
         "Cache-Control": "private, no-store",
-        ...(body?.stream === true ? { "X-Streaming": "unsupported" } : {}),
         "X-Voice-Id": req.voice_id ?? "default",
         "X-Character-Count": String(text.length),
       },

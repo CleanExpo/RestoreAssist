@@ -1,33 +1,10 @@
 /**
- * Voice + Phone + SMS add-on — the first two client texts (owner decision
- * 17/12/2026):
- *   ON_THE_WAY    the technician taps "Text client: on my way"
- *   VISIT_BOOKED  a site visit (e.g. a drying check) is booked on the job
- *
- * A text goes only when ALL of these hold, else nothing is sent and a
- * SUPPRESSED row records why:
- *   - texts are turned on for the job (Inspection.smsUpdatesEnabled, default
- *     off; a separate consent from email updates) and NO client linked to
- *     the job (job or report) has opted out;
- *   - there is a mobile on the job, read by the country of the business the
- *     job belongs to (AU 04…, NZ 02…), never the creator's current one;
- *   - the job bills to the caller's business, and that business has the
- *     add-on and its own Twilio connected (resolveJobTwilio: the JOB's
- *     business, never whoever is signed in).
- *
- * At most once:
- *   - ON_THE_WAY: one per job in any rolling 30 minutes;
- *   - VISIT_BOOKED: one per job per visit start time, so a retried booking
- *     at the same time does not text again.
- * The claim is taken under a per-job lock in ClientCommsLog before sending.
- * A definite failure releases it for a retry; an uncertain one (timeout,
- * lost reply) keeps it, because the text may have gone.
- *
- * Privacy: the log keeps a masked number and a short error code, never the
- * full mobile or Twilio's message text. Never throws.
+ * A technician manually texts the job's linked client. Check consent and
+ * claim the rolling 30-minute slot under the same per-job lock.
+ * Definite failures release the claim. Uncertain sends keep it.
+ * Log only masked mobiles and short error codes.
  */
 import { prisma } from "@/lib/prisma";
-import { formatVisitWindow, resolveTimeZone } from "@/lib/calendar/zoned-time";
 import { getResourceTenant, resourceBillsToCaller } from "@/lib/organization-credits";
 import {
   isDefinitiveSmsFailure,
@@ -36,7 +13,7 @@ import {
   TwilioSendError,
 } from "./twilio-client";
 
-export type ClientTextKind = "ON_THE_WAY" | "VISIT_BOOKED";
+export type ClientTextKind = "ON_THE_WAY";
 
 export type SuppressReason =
   | "UPDATES_OFF"
@@ -44,9 +21,7 @@ export type SuppressReason =
   | "NO_MOBILE"
   | "NOT_THIS_BUSINESS"
   | "ADDON_INACTIVE"
-  | "NOT_CONNECTED"
-  | "NOT_SCHEDULED"
-  | "VISIT_PASSED";
+  | "NOT_CONNECTED";
 
 export type ClientTextResult =
   | { status: "SUBMITTED" }
@@ -64,8 +39,6 @@ export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
   NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
   ADDON_INACTIVE: "Texts need the Voice + Phone + SMS add-on.",
   NOT_CONNECTED: "Connect your Twilio account in Settings → AI Providers and click 'Check account' before texts can be sent.",
-  VISIT_PASSED: "That visit has already started, so no booking text was sent.",
-  NOT_SCHEDULED: "That visit is no longer booked.",
 };
 
 const ON_THE_WAY_COOLDOWN_MS = 30 * 60 * 1000;
@@ -94,28 +67,23 @@ export function maskMobile(e164: string): string {
   return `${e164.slice(0, 4)}${"•".repeat(Math.max(0, e164.length - 7))}${e164.slice(-3)}`;
 }
 
-export function clientTextBody(kind: ClientTextKind, business: string, when?: string): string {
-  if (kind === "ON_THE_WAY") return `${business}: your technician is on the way to your property now.`;
-  return `${business}: your next site visit is booked for ${when}.`;
-}
-
 function statusOfHolder(status: string): ClientTextResult {
   if (status === "SUBMITTED" || status === "SENT") return { status: "ALREADY_SENT" };
   if (status === "SENDING") return { status: "IN_PROGRESS" };
   return { status: "UNCONFIRMED" };
 }
 
-type JobOrg = { name: string; timezone: string | null; country: string | null } | null;
+type JobOrg = { name: string; country: string | null } | null;
 
 /**
  * The organisation the job belongs to (RA-7893: from its creator and creation
- * date), for the business name, country and time zone in a text. Never the
+ * date), for the business name and country in a text. Never the
  * creator's current organisation, which may be a later employer.
  */
 async function jobOrganisation(creatorId: string, createdAt: Date): Promise<JobOrg> {
   const tenant = await getResourceTenant(creatorId, createdAt);
   if (!tenant) return null;
-  const select = { name: true, timezone: true, country: true } as const;
+  const select = { name: true, country: true } as const;
   if (tenant.organizationId) {
     return prisma.organization.findUnique({ where: { id: tenant.organizationId }, select });
   }
@@ -131,9 +99,6 @@ export async function sendClientText(input: {
   /** The signed-in user who triggered it. The job must bill to their business. */
   actorUserId: string;
   kind: ClientTextKind;
-  appointmentId?: string;
-  /** The time zone the booking was made in (the route's). */
-  timeZone?: string;
   now?: Date;
 }): Promise<ClientTextResult> {
   const now = input.now ?? new Date();
@@ -141,69 +106,40 @@ export async function sendClientText(input: {
   try {
     const job = await prisma.inspection.findUnique({
       where: { id: input.inspectionId },
-      select: {
-        userId: true,
-        createdAt: true,
-        smsUpdatesEnabled: true,
-        insuredPhone: true,
-        client: { select: { id: true, phone: true, pulseOptOut: true } },
-        report: { select: { client: { select: { id: true, phone: true, pulseOptOut: true } } } },
-      },
+      select: { userId: true, createdAt: true },
     });
     if (!job) return { status: "FAILED" };
     const org = await jobOrganisation(job.userId, job.createdAt);
     const country: "AU" | "NZ" = org?.country === "NZ" ? "NZ" : "AU";
-    // Prefer the job client and record the chosen recipient even if the job changes later.
-    const client = job.client ?? job.report?.client;
-    const mobile = toMobileE164(client ? client.phone : job.insuredPhone, country);
-
-    const log = (data: { status: string; reason?: string | null; key: string; recipient?: string }) =>
-      prisma.clientCommsLog.create({
+    const suppress = async (
+      reason: SuppressReason,
+      recipientClientId: string | null = null,
+      mobile: string | null = null,
+    ): Promise<ClientTextResult> => {
+      await prisma.clientCommsLog.create({
         data: {
           inspectionId: input.inspectionId,
           channel: "SMS",
-          recipientClientId: client?.id ?? null,
+          recipientClientId,
           eventType,
-          recipient: data.recipient ?? (mobile ? maskMobile(mobile) : "(none)"),
-          status: data.status,
-          suppressionReason: data.reason ?? null,
+          recipient: mobile ? maskMobile(mobile) : "(none)",
+          status: "SUPPRESSED",
+          suppressionReason: reason,
           templateKey: eventType,
-          idempotencyKey: data.key,
+          idempotencyKey: `sms:${input.kind}:${input.inspectionId}:suppressed:${reason}:${now.getTime()}`,
         },
         select: { id: true },
       });
-    const suppress = async (reason: SuppressReason): Promise<ClientTextResult> => {
-      await log({ status: "SUPPRESSED", reason, key: `sms:${input.kind}:${input.inspectionId}:suppressed:${reason}:${now.getTime()}` });
       return { status: "SUPPRESSED", reason };
     };
 
-    if (!job.smsUpdatesEnabled) return await suppress("UPDATES_OFF");
-    if (job.client?.pulseOptOut || job.report?.client?.pulseOptOut) return await suppress("CLIENT_OPTED_OUT");
-    if (!mobile) return await suppress("NO_MOBILE");
     if (!(await resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt }))) {
       return await suppress("NOT_THIS_BUSINESS");
     }
     const twilio = await resolveJobTwilio({ userId: job.userId, createdAt: job.createdAt });
     if (!twilio.ok) return await suppress(twilio.reason);
 
-    let when: string | undefined;
-    let claimKey: string;
-    if (input.kind === "VISIT_BOOKED") {
-      const appt = input.appointmentId
-        ? await prisma.jobAppointment.findUnique({
-            where: { id: input.appointmentId },
-            select: { status: true, startsAt: true, endsAt: true, inspectionId: true },
-          })
-        : null;
-      if (!appt || appt.inspectionId !== input.inspectionId || appt.status !== "SCHEDULED") {
-        return { status: "SUPPRESSED", reason: "NOT_SCHEDULED" };
-      }
-      if (appt.startsAt <= now) return await suppress("VISIT_PASSED");
-      when = formatVisitWindow(appt.startsAt, appt.endsAt, resolveTimeZone(input.timeZone ?? org?.timezone), country);
-      claimKey = `sms:visit-booked:${input.inspectionId}:${appt.startsAt.toISOString()}`;
-    } else {
-      claimKey = `sms:on-the-way:${input.inspectionId}:${now.getTime()}`;
-    }
+    const claimKey = `sms:on-the-way:${input.inspectionId}:${now.getTime()}`;
 
     // Claim under a per-job lock: a second request waits, then sees the claim.
     const claimed = await prisma.$transaction(async (tx) => {
@@ -211,28 +147,25 @@ export async function sendClientText(input: {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-sms:${input.inspectionId}:${input.kind}`}))`;
       const current = await tx.inspection.findUnique({
         where: { id: input.inspectionId },
-        select: { smsUpdatesEnabled: true },
+        select: {
+          smsUpdatesEnabled: true,
+          client: { select: { id: true, phone: true, pulseOptOut: true } },
+        },
       });
-      if (!current?.smsUpdatesEnabled) return { reason: "UPDATES_OFF" } as const;
-      if (input.kind === "VISIT_BOOKED") {
-        const visit = await tx.jobAppointment.findUnique({
-          where: { id: input.appointmentId },
-          select: { inspectionId: true, status: true },
-        });
-        if (!visit || visit.inspectionId !== input.inspectionId || visit.status !== "SCHEDULED") {
-          return { reason: "NOT_SCHEDULED" } as const;
-        }
-      }
+      const client = current?.client;
+      const mobile = toMobileE164(client?.phone, country);
+      const recipientClientId = client?.id ?? null;
+      if (!current?.smsUpdatesEnabled) return { reason: "UPDATES_OFF", recipientClientId, mobile } as const;
+      if (client?.pulseOptOut) return { reason: "CLIENT_OPTED_OUT", recipientClientId, mobile } as const;
+      if (!mobile) return { reason: "NO_MOBILE", recipientClientId, mobile } as const;
+
       const holder = await tx.clientCommsLog.findFirst({
-        where:
-          input.kind === "ON_THE_WAY"
-            ? {
-                inspectionId: input.inspectionId,
-                eventType,
-                status: { in: HOLDING },
-                createdAt: { gt: new Date(now.getTime() - ON_THE_WAY_COOLDOWN_MS) },
-              }
-            : { idempotencyKey: claimKey, status: { in: HOLDING } },
+        where: {
+          inspectionId: input.inspectionId,
+          eventType,
+          status: { in: HOLDING },
+          createdAt: { gt: new Date(now.getTime() - ON_THE_WAY_COOLDOWN_MS) },
+        },
         orderBy: { createdAt: "desc" },
         select: { id: true, status: true, createdAt: true },
       });
@@ -251,7 +184,7 @@ export async function sendClientText(input: {
         data: {
           inspectionId: input.inspectionId,
           channel: "SMS",
-          recipientClientId: client?.id ?? null,
+          recipientClientId,
           eventType,
           recipient: maskMobile(mobile),
           status: "SENDING",
@@ -261,17 +194,16 @@ export async function sendClientText(input: {
         },
         select: { id: true },
       });
-      return { id: row.id } as const;
+      return { id: row.id, mobile } as const;
     });
-    if (claimed.reason === "UPDATES_OFF") return await suppress(claimed.reason);
-    if (claimed.reason === "NOT_SCHEDULED") return { status: "SUPPRESSED", reason: claimed.reason };
+    if (claimed.reason) return await suppress(claimed.reason, claimed.recipientClientId, claimed.mobile);
     if (claimed.held !== undefined) return statusOfHolder(claimed.held);
 
     const business = (org?.name ?? "").trim() || "Your restoration company";
     try {
       const sent = await sendResolvedSms(twilio.twilio, {
-        to: mobile,
-        body: clientTextBody(input.kind, business, when),
+        to: claimed.mobile,
+        body: `${business}: your technician is on the way to your property now.`,
       });
       await prisma.clientCommsLog.update({
         where: { id: claimed.id },

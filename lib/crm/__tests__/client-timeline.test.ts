@@ -55,12 +55,10 @@ describe("texts on the client timeline", () => {
       [job("a", "2026-12-01T00:00:00Z")],
       [
         { inspectionId: "a", createdAt: new Date("2026-12-02T00:00:00Z"), status, eventType: "SMS_ON_THE_WAY", channel: "SMS" },
-        { inspectionId: "a", createdAt: new Date("2026-12-03T00:00:00Z"), status, eventType: "SMS_VISIT_BOOKED", channel: "SMS" },
         { inspectionId: "a", createdAt: new Date("2026-12-04"), status: "SUBMITTED", eventType: "STEP_TRANSITION", channel: "EMAIL" },
       ],
     );
     expect(events.filter((e) => e.kind === "sms_sent").map((e) => e.title)).toEqual([
-      `${label}: site visit booked (NIR-a)`,
       `${label}: technician on the way (NIR-a)`,
     ]);
     expect(events.some((e) => e.kind === "email_sent")).toBe(false);

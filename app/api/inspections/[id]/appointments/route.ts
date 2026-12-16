@@ -10,7 +10,6 @@ import {
 import { sanitizeString } from "@/lib/sanitize";
 import { callerCanManageAppointments } from "@/lib/scheduling/can-manage-appointments";
 import { notifyTechnicianOfBooking } from "@/lib/scheduling/appointment-notice";
-import { sendClientText } from "@/lib/sms/client-texts";
 import {
   resolveTimeZone,
   zonedWallClockToInstant,
@@ -239,30 +238,6 @@ export async function POST(
       } catch {
         // Outside a request scope after() throws; send without it.
         void runNotice();
-      }
-    }
-
-    // Voice + Phone + SMS add-on: text the client that the visit is booked.
-    // Same rules as the notice above: after the response, never fails the
-    // booking, once per booking, and it re-reads the status so a booking
-    // cancelled meanwhile is not texted. Sent only if the job's client
-    // updates are on, there is a mobile, and the add-on and Twilio are set up.
-    {
-      const appointmentId = row.id;
-      const actorUserId = session!.user!.id;
-      const runText = () =>
-        Promise.resolve()
-          .then(() =>
-            sendClientText({ inspectionId: id, actorUserId, kind: "VISIT_BOOKED", appointmentId, timeZone }),
-          )
-          .then(
-            () => undefined,
-            (err) => console.error("[client-text] booking text failed:", err),
-          );
-      try {
-        after(runText);
-      } catch {
-        void runText();
       }
     }
 

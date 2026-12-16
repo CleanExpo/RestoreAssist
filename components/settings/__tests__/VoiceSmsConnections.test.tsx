@@ -72,6 +72,14 @@ describe("Voice and text messages settings", () => {
     expect(screen.queryByRole("button", { name: /Check account/ })).toBeNull();
   });
 
+  it("offers another check when the last check failed after a previous success", async () => {
+    stubFetch([{ provider: "TWILIO", status: "FAILED", lastValidatedAt: "2026-12-17T00:00:00Z", lastError: null }]);
+    render(<VoiceSmsConnections />);
+    expect(await screen.findByText("The last check failed. Click 'Check account' to see why.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check account" })).toBeEnabled();
+    expect(screen.queryByText("Connected")).toBeNull();
+  });
+
   it("shows a connected account", async () => {
     stubFetch([{ provider: "TWILIO", status: "ACTIVE", lastValidatedAt: "2026-12-17T00:00:00Z" }]);
     render(<VoiceSmsConnections />);

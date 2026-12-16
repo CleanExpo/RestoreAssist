@@ -53,7 +53,6 @@ const EMAIL_LABEL: Record<string, string> = {
 
 const SMS_LABEL: Record<string, string> = {
   SMS_ON_THE_WAY: "technician on the way",
-  SMS_VISIT_BOOKED: "site visit booked",
 };
 
 function smsTitle(c: TimelineComms): string {

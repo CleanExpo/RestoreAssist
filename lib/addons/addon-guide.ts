@@ -159,7 +159,7 @@ export const ADDON_GUIDE: Readonly<Record<string, AddonGuideEntry>> = {
   VOICE: {
     purpose: "Generate voiceovers and sound effects, and text clients from your own number.",
     example:
-      "Tap \"Text client: on my way\" as you leave, and the homeowner gets a text when their next visit is booked.",
+      "Tap \"Text client: on my way\" as you leave to let the client know you are on your way.",
     doesNotDo:
       "It does not make or answer phone calls yet, and it only texts clients whose job has client updates turned on.",
     needs:

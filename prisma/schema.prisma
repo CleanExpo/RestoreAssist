@@ -2352,8 +2352,7 @@ model Inspection {
   // mid-dispute kill switch, judge AC6). Additive + defaulted → safe on
   // existing rows.
   pulseEnabled Boolean @default(false)
-  // Voice + Phone + SMS add-on: texts to the client ("on my way", "visit
-  // booked"). A separate consent from email updates. Default off.
+  // Manual "On my way" texts require separate consent from email updates.
   smsUpdatesEnabled Boolean @default(false)
 
   // RA-261: Claim type stamped by per-assessment routes (water/fire/mould/etc).

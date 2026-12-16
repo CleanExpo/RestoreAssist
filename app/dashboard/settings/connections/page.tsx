@@ -126,12 +126,12 @@ export default function ConnectionsSettingsPage() {
         (c: { status?: string }) => c.status === "ACTIVE",
       );
       const errored = aiOnly.filter(
-        (c: { status?: string }) => c.status === "ERROR",
+        (c: { status?: string }) => c.status === "FAILED",
       );
       if (errored.length > 0 && active.length === 0) {
         setAiState({
           state: "error",
-          detail: `${errored.length} provider${errored.length === 1 ? "" : "s"} in error`,
+          detail: `${errored.length} provider check${errored.length === 1 ? "" : "s"} failed`,
         });
       } else if (active.length > 0) {
         setAiState({

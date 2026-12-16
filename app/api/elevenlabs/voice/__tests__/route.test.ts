@@ -3,7 +3,7 @@
  * ElevenLabs key behind the Voice add-on. It never calls Synthex or any
  * platform key, and fails closed (402) without the add-on or a key.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 
 const m = vi.hoisted(() => ({
@@ -39,6 +39,8 @@ import { GET, POST } from "../route";
 const post = (body: unknown) =>
   POST(new NextRequest("http://localhost/api/elevenlabs/voice", { method: "POST", body: JSON.stringify(body) }));
 
+afterEach(() => vi.unstubAllGlobals());
+
 beforeEach(() => {
   vi.clearAllMocks();
   m.session.mockResolvedValue({ user: { id: "user-1" } });
@@ -62,11 +64,31 @@ describe("/api/elevenlabs/voice on the client's own key", () => {
     expect(m.synthex).not.toHaveBeenCalled();
   });
 
-  it("returns whole audio and flags unsupported streaming when requested", async () => {
-    const res = await post({ text: "Hi", stream: true });
-    expect(res.headers.get("X-Streaming")).toBe("unsupported");
+  it("forwards audio before the stream ends using the workspace key", async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const audio = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        c.enqueue(new TextEncoder().encode("first"));
+      },
+    });
+    const upstream = vi.fn().mockResolvedValue(new Response(audio));
+    vi.stubGlobal("fetch", upstream);
+    const res = await post({ text: "Hi", stream: true, voice_id: "chosenVoice" });
+    expect(upstream).toHaveBeenCalledWith(
+      "https://api.elevenlabs.io/v1/text-to-speech/chosenVoice/stream",
+      expect.objectContaining({ headers: expect.objectContaining({ "xi-api-key": "client-key" }) }),
+    );
+    expect(m.tts).not.toHaveBeenCalled();
+    expect(m.synthex).not.toHaveBeenCalled();
     expect(res.headers.get("Content-Type")).toBe("audio/mpeg");
-    expect(await res.text()).toBe("mp3");
+    expect(res.headers.get("Transfer-Encoding")).toBe("chunked");
+    expect(res.headers.get("X-Voice-Id")).toBe("chosenVoice");
+    expect(res.headers.has("X-Streaming")).toBe(false);
+    const reader = res.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("first");
+    controller.close();
+    expect((await reader.read()).done).toBe(true);
   });
 
   it("refuses without the Voice add-on and spends nothing", async () => {

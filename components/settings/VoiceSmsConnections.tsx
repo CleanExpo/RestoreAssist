@@ -16,7 +16,6 @@ type Provider = "ELEVENLABS" | "TWILIO";
 type Conn = {
   provider: string;
   status: "ACTIVE" | "FAILED" | "DISABLED";
-  lastError?: string | null;
   lastValidatedAt?: string | null;
 };
 
@@ -30,7 +29,7 @@ function StatusLine({ conn }: { conn: Conn | undefined }) {
   if (conn.status === "FAILED") {
     return (
       <p className="text-xs text-destructive-subtle-foreground">
-        Check failed{conn.lastError ? `: ${conn.lastError}` : ""}. Re-enter the details.
+        The last check failed. Click 'Check account' to see why.
       </p>
     );
   }
@@ -196,8 +195,8 @@ export function VoiceSmsConnections() {
         <h3 className="text-sm font-medium">Twilio (text messages)</h3>
         <StatusLine conn={conn("TWILIO")} />
         <p className="text-xs text-muted-foreground">
-          Find these in the Twilio Console. Once connected, your technicians can text clients "on my way", and clients
-          get a text when a visit is booked, on jobs where "Text the client too" is turned on.
+          Find these in the Twilio Console. Once connected, technicians can send an "On my way"
+          text to the linked client on jobs where "Text the client too" is turned on.
         </p>
         <label className="block text-xs">
           Account SID
