@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const h = vi.hoisted(() => ({
   urls: [] as (string | null)[],
@@ -97,7 +97,6 @@ it("loads unique search matches for the selected status until the last page", as
   vi.stubGlobal("fetch", fetchMore);
   try {
     render(<InspectionsPage />);
-    expect(screen.queryByText("Load more")).toBeNull();
     fireEvent.change(screen.getByLabelText("Search inspections"), {
       target: { value: "JOB" },
     });
@@ -175,16 +174,31 @@ describe("the status pill lives in the URL (RA-8146)", () => {
   it("clears a chosen pill from the URL when it is clicked again", () => {
     h.query = "status=DRAFT";
     render(<InspectionsPage />);
-    fireEvent.click(screen.getByRole("button", { name: "Draft (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Draft" }));
     expect(h.replace).toHaveBeenCalledWith("/dashboard/inspections");
   });
 
-  it("opens a shared link on its filter, and still fetches the whole list", () => {
+  it("opens a shared link on its filter, and asks the server for that status", () => {
     h.query = "status=CLOSED";
     render(<InspectionsPage />);
     expect(screen.queryByText("JOB-DRAFT")).toBeNull();
     expect(screen.getByText("JOB-CLOSED")).toBeInTheDocument();
-    expect(h.urls.at(-1)).toBe("/api/inspections");
+    expect(h.urls.at(-1)).toBe("/api/inspections?status=CLOSED&limit=100");
+  });
+
+  it("keeps the status filter and its pills when the search is cleared", async () => {
+    // The newest page holds only drafts; the closed job is older.
+    h.query = "status=CLOSED";
+    h.rows = [row("JOB-DRAFT", "DRAFT")];
+    render(<InspectionsPage />);
+    const box = screen.getByLabelText("Search inspections");
+    fireEvent.change(box, { target: { value: "JOB" } });
+    await waitFor(() => expect(h.urls.at(-1)).toContain("search=JOB"));
+    fireEvent.change(box, { target: { value: "" } });
+    await waitFor(() => expect(h.urls.at(-1)).not.toContain("search="));
+    expect(h.urls.at(-1)).toBe("/api/inspections?status=CLOSED&limit=100");
+    expect(screen.getByRole("button", { name: "Closed" })).toBeInTheDocument();
+    expect(screen.getByText("Load more")).toBeInTheDocument();
   });
 
   it("ignores a status it does not know", () => {

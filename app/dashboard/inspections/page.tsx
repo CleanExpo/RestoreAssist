@@ -175,13 +175,13 @@ export default function InspectionsPage() {
     return () => clearTimeout(timer);
   }, [searchTerm]);
   const listParams = new URLSearchParams();
-  if (activeOnly) listParams.set("status", "active");
-  if (serverSearch) {
-    listParams.set("search", serverSearch);
-    listParams.set("limit", "100");
-    // Sent to the server so the filter covers every match, not just page one.
-    if (statusFilter && !activeOnly) listParams.set("status", statusFilter);
-  }
+  // Sent to the server, with or without a search, so the filter covers every
+  // job and not just the newest page.
+  if (statusFilter) listParams.set("status", statusFilter);
+  if (serverSearch) listParams.set("search", serverSearch);
+  // Rows on screen are then a filtered subset, so they cannot supply pill counts.
+  const serverFiltered = Boolean(serverSearch || (statusFilter && !activeOnly));
+  if (serverFiltered) listParams.set("limit", "100");
   const inspectionsUrl =
     sessionStatus === "loading"
       ? null
@@ -312,15 +312,15 @@ export default function InspectionsPage() {
     });
   }, [inspections, searchTerm, statusFilter, activeOnly, dateFrom, dateTo]);
 
-  // The API cannot filter by inspection date, so while a date filter and a
-  // search are both set, keep fetching pages (up to 500 rows) before filtering.
+  // The API cannot filter by inspection date, so while a date filter is set
+  // with a search or status, keep fetching pages (up to 500 rows) before filtering.
   const MAX_DATE_SCAN_ROWS = 500;
   const dateScanCapped =
-    Boolean(serverSearch && (dateFrom || dateTo) && cursor) &&
+    Boolean(serverFiltered && (dateFrom || dateTo) && cursor) &&
     inspections.length >= MAX_DATE_SCAN_ROWS;
   useEffect(() => {
     if (
-      serverSearch &&
+      serverFiltered &&
       (dateFrom || dateTo) &&
       cursor &&
       !loading &&
@@ -333,7 +333,7 @@ export default function InspectionsPage() {
     }
     // loadMore is recreated each render; the guards above stop any loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverSearch, dateFrom, dateTo, cursor, loading, inspectionsData, loadingMore, loadMoreFailed, inspections.length]);
+  }, [serverFiltered, dateFrom, dateTo, cursor, loading, inspectionsData, loadingMore, loadMoreFailed, inspections.length]);
 
   // Bulk actions reach only what is on screen: a selection a filter has since
   // hidden must not be deleted unseen.
@@ -499,7 +499,7 @@ export default function InspectionsPage() {
               : "bg-neutral-100 dark:bg-slate-800 text-neutral-600 dark:text-slate-400 hover:bg-neutral-200 dark:hover:bg-slate-700",
           )}
         >
-          All{activeOnly || serverSearch ? "" : ` (${inspections.length})`}
+          All{activeOnly || serverFiltered ? "" : ` (${inspections.length})`}
         </button>
         {activeOnly && (
           <button
@@ -511,7 +511,7 @@ export default function InspectionsPage() {
           </button>
         )}
         {Object.entries(STATUS_CONFIG).map(([key, cfg]) =>
-          serverSearch || statusCounts[key] ? (
+          serverFiltered || statusCounts[key] ? (
             <button
               key={key}
               onClick={() => setStatusFilter(statusFilter === key ? "" : key)}
@@ -522,7 +522,7 @@ export default function InspectionsPage() {
                   : cn(cfg.bg, cfg.color, "hover:opacity-80"),
               )}
             >
-              {serverSearch ? cfg.label : `${cfg.label} (${statusCounts[key]})`}
+              {serverFiltered ? cfg.label : `${cfg.label} (${statusCounts[key]})`}
             </button>
           ) : null,
         )}
@@ -836,7 +836,7 @@ export default function InspectionsPage() {
         </div>
       )}
 
-      {serverSearch && !loading && !listError && (
+      {serverFiltered && !loading && !listError && (
         <div className="flex items-center justify-center gap-4">
           <span role="status" className="text-sm text-neutral-600 dark:text-neutral-400">
             Showing {filtered.length} matching {filtered.length === 1 ? "job" : "jobs"}
