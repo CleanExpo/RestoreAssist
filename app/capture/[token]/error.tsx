@@ -22,7 +22,7 @@ export default function CaptureError({
         error={error}
         reset={reset}
         title="We could not load this page"
-        message="Something went wrong on our end. Try again, or open the link from your message once more. Photos you have already uploaded are safe."
+        message="Something went wrong on our end. Try again, or open the link from your message once more."
         hideErrorId
         showHomeLink
         homeHref="/"
