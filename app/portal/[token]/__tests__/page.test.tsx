@@ -105,7 +105,7 @@ describe("ClientPortalPage — expired token recovery (RA-7551)", () => {
     render(jsx);
 
     expect(screen.getByTestId("portal-link-expired")).toBeInTheDocument();
-    expect(screen.getByText(/this link has timed out/i)).toBeInTheDocument();
+    expect(screen.getByText(/this job link has expired/i)).toBeInTheDocument();
     const inviteLinks = screen.getAllByRole("link", {
       name: /request a new invite/i,
     });
@@ -140,7 +140,7 @@ describe("ClientPortalPage — account token with no inspection (RA-7606)", () =
       screen.getByText(/your job page isn't ready yet/i),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("portal-link-expired")).not.toBeInTheDocument();
-    expect(screen.queryByText(/this link has timed out/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/this job link has expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/expired or invalid/i)).not.toBeInTheDocument();
     expect(screen.queryByText("12 Test St, Brisbane")).not.toBeInTheDocument();
   });

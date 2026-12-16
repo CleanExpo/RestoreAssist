@@ -28,6 +28,7 @@ import { prisma } from "@/lib/prisma";
 import { reportError } from "@/lib/observability";
 import { sendPulseUpdateEmail } from "@/lib/email";
 import { requireAddonForResource } from "@/lib/entitlements";
+import { loadBusinessContactByOrganizationId } from "@/lib/portal/business-contact";
 import { renderReviewAskEmail } from "./templates";
 import {
   buildPulseOneClickUnsubscribeUrl,
@@ -104,7 +105,6 @@ export async function dispatchReviewAskNotification(
                 select: {
                   name: true,
                   tradingName: true,
-                  phone: true,
                   googleReviewUrl: true,
                 },
               },
@@ -209,7 +209,7 @@ export async function dispatchReviewAskNotification(
     job.inspectionNumber,
     reviewUrl,
     unsubscribeUrl,
-    org?.phone,
+    (await loadBusinessContactByOrganizationId(jobOrganizationId))?.phone,
   );
 
   // Reserve the logical event atomically — mirrors dispatcher.ts. The unique

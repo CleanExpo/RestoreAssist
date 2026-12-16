@@ -47,7 +47,7 @@ const job = { userId: "creator", createdAt: new Date("2026-06-01T00:00:00Z") };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(loadBusinessContactForJob).mockResolvedValue(null);
+  vi.mocked(loadBusinessContactForJob).mockResolvedValue({ name: "Acme Restore", phone: null });
   mSession.mockResolvedValue({ user: { id: "u_1" } });
   mTenancy.mockResolvedValue({ ok: true });
   p.inspection.findUnique.mockResolvedValue({

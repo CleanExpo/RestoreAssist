@@ -54,12 +54,6 @@ export async function POST(
         inspectionNumber: true,
         client: { select: { id: true, email: true, name: true } },
         report: { select: { client: { select: { id: true, email: true, name: true } } } },
-        user: {
-          select: {
-            businessName: true,
-            organization: { select: { name: true } },
-          },
-        },
       },
     });
     if (!inspection) {
@@ -120,11 +114,7 @@ export async function POST(
     const url = `${getAppUrl()}/portal/${token}`;
 
     const business = await loadBusinessContactForJob(inspection.userId, inspection.createdAt);
-    const contractorName =
-      business?.name ||
-      inspection.user.organization?.name ||
-      inspection.user.businessName ||
-      "Your restoration team";
+    const contractorName = business?.name || "Your restoration team";
 
     const messageId = await sendEmail({
       to: client.email,
