@@ -196,9 +196,15 @@ export function QuickMoistureEntry({
         return;
       }
 
-      if (!res.ok && (res.status === 401 || res.status === 403)) {
+      if (res.status === 401) {
         setError(
           "Your session has expired. Keep this screen open, sign in again in another tab, then tap Save Reading.",
+        );
+        return;
+      }
+      if (res.status === 403) {
+        setError(
+          "You don't have access to add readings to this job. Ask the job owner or a manager to check your access.",
         );
         return;
       }

@@ -126,7 +126,31 @@ export default function PublicSigningPage() {
         return;
       }
 
-      if ([401, 403, 404, 409, 410].includes(res.status)) {
+      // A conflict can mean an earlier attempt went through and its reply was
+      // lost, or that the form was closed meanwhile. Ask the link which.
+      const conflict = res.status === 409 || res.status === 400
+        ? await res.clone().json().then(
+            (d: { error?: { code?: string } }) => d?.error?.code === "CONFLICT" || res.status === 409,
+            () => res.status === 409,
+          )
+        : false;
+      if (conflict) {
+        const recheck = await fetch(`/api/authority-forms/sign/${token}`).catch(() => null);
+        const recheckData = recheck ? await recheck.json().catch(() => ({})) : {};
+        if (recheck && !recheck.ok && (recheckData as { error?: unknown }).error === "already_signed") {
+          setPageState("already_signed");
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        setErrorMessage(
+          apiErrorMessage(data) ??
+            "This signing link is no longer valid, or has already been used.",
+        );
+        setPageState("error");
+        return;
+      }
+
+      if ([401, 403, 404, 410].includes(res.status)) {
         // Terminal: retrying cannot succeed, so show the API reason.
         const data = await res.json().catch(() => ({}));
         setErrorMessage(
@@ -138,12 +162,6 @@ export default function PublicSigningPage() {
       }
       if (res.status === 400) {
         const data = await res.json().catch(() => ({}));
-        // A lost reply to an earlier attempt that did go through: the API
-        // answers 400 CONFLICT. The signature is recorded, so stop retrying.
-        if ((data as { error?: { code?: string } })?.error?.code === "CONFLICT") {
-          setPageState("already_signed");
-          return;
-        }
         setSubmitError(
           apiErrorMessage(data) ??
             "Please check your details and tap Try again.",
