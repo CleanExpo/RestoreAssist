@@ -69,7 +69,7 @@ export function parseClauseRef(raw: string): ParsedClauseRef | null {
   const left = inner
     .slice(0, sectionIdx)
     .trim()
-    .replace(/^IICRC\s+/i, "");
+    .replace(/^(?:AS-|ANSI\/)?IICRC\s+/i, "");
   const clause = inner.slice(sectionIdx + 1).trim();
   if (!left || !clause) return null;
 

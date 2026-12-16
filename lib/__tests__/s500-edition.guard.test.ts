@@ -63,14 +63,29 @@ const FORBIDDEN = new RegExp(
   "i",
 );
 
-/** "in accordance with" followed, in the same sentence, by S500. */
+/** A compliance phrase followed, in the same sentence, by S500. */
+const CLAIM_PHRASES = [
+  ["in", "accordance", "with"],
+  ["prepared", "per"],
+  ["compliant", "with"],
+  ["complies", "with"],
+  ["conforms", "to"],
+  ["dried", "to", "the"],
+].map((words) => words.join("\\s+"));
 const ACCORDANCE_CLAIM = new RegExp(
-  `${["in", "accordance", "with"].join("\\s+")}[^.\\n]{0,60}\\b${STD}\\b`,
+  `\\b(?:${CLAIM_PHRASES.join("|")})\\b[^.\\n]{0,60}\\b${STD}\\b`,
   "i",
 );
 
 /** Product surfaces customers and insurers can see (tests excluded). */
-const CLAIM_ROOTS = ["app", "components", "lib", "data/content", "public"];
+const CLAIM_ROOTS = [
+  "app",
+  "components",
+  "lib",
+  "data/content",
+  "public",
+  "prisma",
+];
 
 function walk(dir: string, out: string[]): void {
   let entries: string[];
@@ -160,6 +175,9 @@ describe("S500 edition guard (founder ruling 14/12/2026)", () => {
       ACCORDANCE_CLAIM.test(
         `This report has been prepared in accordance with IICRC ${STD}:2025`,
       ),
+    ).toBe(true);
+    expect(
+      ACCORDANCE_CLAIM.test(`Prepared per AS-IICRC ${STD}:2025 (5th ed.)`),
     ).toBe(true);
     expect(ACCORDANCE_CLAIM.test("Reference standard: AS-IICRC S500:2025")).toBe(
       false,

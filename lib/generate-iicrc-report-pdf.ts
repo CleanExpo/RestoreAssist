@@ -764,7 +764,7 @@ export async function generateIICRCReportPDF(
     w.sectionHeader("SECTION 4 — MOISTURE READINGS (S500:2025 §10)");
     w.gap(2);
     w.text(
-      "Moisture content measured per IICRC S500:2025 §10 using calibrated moisture meter equipment.",
+      "Moisture content measured using calibrated moisture meter equipment. Reference standard: AS-IICRC S500:2025 §10.",
       {
         size: 8,
         color: C_MUTED,

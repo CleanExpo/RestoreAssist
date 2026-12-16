@@ -280,7 +280,7 @@ async function main() {
 
 A water intrusion event was identified at the above property on 1 April 2026 resulting from a burst braided flexi-hose connector beneath the kitchen sink. The water loss has been classified as **Category 2** (grey water containing chemical or biological contaminants per IICRC S500:2025 §3) and **Class 2** damage (water has affected structural materials including particleboard subfloor per IICRC S500:2025 §7.1).
 
-Three rooms are affected: the kitchen (primary source), hallway (migration path), and living room (secondary exposure). Restorative drying was commenced on 1 April 2026 using LGR dehumidification and axial air movement in accordance with IICRC S500:2025 §5.
+Three rooms are affected: the kitchen (primary source), hallway (migration path), and living room (secondary exposure). Restorative drying was commenced on 1 April 2026 using LGR dehumidification and axial air movement (reference: AS-IICRC S500:2025 §5).
 
 ### 2. PROPERTY DETAILS
 
@@ -298,7 +298,7 @@ Three rooms are affected: the kitchen (primary source), hallway (migration path)
 
 The source of the water intrusion event was a failed braided stainless-steel flexi-hose connector on the cold water supply to the kitchen sink. The connector exhibited fatigue cracking at the ferrule crimp, a known failure mode in flexi-hoses exceeding 10 years of service. Water discharged under mains pressure into the base cabinet void and migrated across the particleboard subfloor into the hallway and living room.
 
-The water has been classified as **Category 2** in accordance with IICRC S500:2025 §3, as the discharge originated from a potable supply but contacted soiled surfaces within the cabinet void (cleaning chemicals, organic residue). Time since loss at initial attendance was approximately 6 hours.
+The water has been classified as **Category 2** (reference: AS-IICRC S500:2025 §3), as the discharge originated from a potable supply but contacted soiled surfaces within the cabinet void (cleaning chemicals, organic residue). Time since loss at initial attendance was approximately 6 hours.
 
 ### 4. DAMAGE CLASSIFICATION
 
@@ -356,7 +356,7 @@ Restoration works included emergency water extraction (truck-mounted unit, 2 hou
 
 ### 10. DECLARATION
 
-This inspection report has been prepared in accordance with IICRC S500:2025 Standard for Professional Water Damage Restoration and applicable Australian Standards (AS/NZS 3500, AS/NZS 3000:2018). All findings are based on visual inspection, instrument-based moisture assessment, and psychrometric monitoring conducted at the property.
+Reference standard: AS-IICRC S500:2025. Other standards referenced: AS/NZS 3500, AS/NZS 3000:2018. All findings are based on visual inspection, instrument-based moisture assessment, and psychrometric monitoring conducted at the property.
 
 **Prepared by:** Phill McGurk — IICRC WRT Certified Technician
 **Date:** 7 April 2026

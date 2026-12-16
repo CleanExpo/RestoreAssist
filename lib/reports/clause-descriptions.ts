@@ -79,7 +79,9 @@ export const CLAUSE_DESCRIPTIONS: Record<string, string> = {
  *   3. "Standards reference" for anything still unrecognised.
  */
 export function describeClause(clauseRef: string): string {
-  const normalised = clauseRef.trim();
+  // Refs saved before the edition switch carry an older S500 year. Read them
+  // under the current edition so their hand-written descriptions still apply.
+  const normalised = clauseRef.trim().replace(/^S500:\d{4}(?=\s)/, "S500:2025");
 
   const explicit = CLAUSE_DESCRIPTIONS[normalised];
   if (explicit !== undefined) return explicit;

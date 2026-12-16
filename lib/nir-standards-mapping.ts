@@ -1056,7 +1056,7 @@ export function reportStandardsFooterLine(
   asAt?: string,
 ): string {
   const parts = [
-    `IICRC ${standardCite("S500")}`,
+    standardDesignation("S500"),
     `S520 ${standardEdition("S520")} (${STANDARDS_VERSIONS.S520.year})`,
     `S700 ${standardEdition("S700")} (${STANDARDS_VERSIONS.S700.year})`,
   ];
@@ -1069,10 +1069,9 @@ export function reportStandardsFooterLine(
     // the S500 line carries its Australian adoption is inconsistent about which
     // document governs, and it is the S520 adoption that carries Appendix ZZ for
     // mould work.
-    parts.unshift(
-      AS_IICRC_ADOPTIONS.S500.designation,
-      AS_IICRC_ADOPTIONS.S520.designation,
-    );
+    // S500 is AS-IICRC S500:2025 in every jurisdiction (founder ruling,
+    // 14/12/2026), so only the S520 adoption is added here.
+    parts.splice(1, 0, AS_IICRC_ADOPTIONS.S520.designation);
   }
 
   const ncc = jurisdiction === "NZ" ? null : getNccEdition(state, asAt);

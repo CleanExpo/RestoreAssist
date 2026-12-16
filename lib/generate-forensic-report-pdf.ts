@@ -1793,9 +1793,7 @@ async function renderComplianceIndexPage(
 
   // ── Standard metadata footer ──────────────────────────────────────────────
   const footerY = margin + 20;
-  const footerText = `Prepared per ${standardDesignation(
-    "S500",
-  )} (5th ed.), Standard for Professional Water Damage Restoration.`;
+  const footerText = `Reference standard: ${standardDesignation("S500")}.`;
   const footerLines = wrapText(footerText, width - 2 * margin, helvetica, 8);
   footerLines.forEach((line: string, fi: number) => {
     page.drawText(sanitizeTextForPDF(line), {

@@ -208,11 +208,11 @@ function computeCostAudCents(
 // Clause reference extraction
 // ---------------------------------------------------------------------------
 
-// Allow the natural "[IICRC S500:2025 §10.5]" phrasing — an optional "IICRC "
-// prefix before the standard token. The whole bracketed match (prefix included)
+// Allow the natural "[IICRC S500:2025 §10.5]" and "[AS-IICRC S500:2025 §10.5]"
+// phrasing — an optional "IICRC " / "AS-IICRC " / "ANSI/IICRC " prefix before the standard token. The whole bracketed match (prefix included)
 // is stored in clauseRefs; parseClauseRef in citation-validity.ts strips the
 // prefix, so both agree on the parsed standard/clause/edition.
-const CLAUSE_REF_REGEX = /\[(?:IICRC\s+)?(S500|AS\/NZS|NZBS)[^\]]+\]/g;
+const CLAUSE_REF_REGEX = /\[(?:(?:AS-|ANSI\/)?IICRC\s+)?(S500|AS\/NZS|NZBS)[^\]]+\]/g;
 
 function extractClauseRefs(text: string): string[] {
   const matches = text.match(CLAUSE_REF_REGEX);

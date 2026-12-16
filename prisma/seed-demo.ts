@@ -890,7 +890,7 @@ Drying trajectory is within expected parameters for Class 2. Hallway has achieve
 **Company:** Whitfield Restoration Services Pty Ltd
 **Date:** ${day3.toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" })}
 
-This report has been prepared in accordance with IICRC S500:2025 — Standard and Reference Guide for Professional Water Damage Restoration (7th Edition). All measurements, classifications, and scope items reference published S500 clauses.
+Reference standard: AS-IICRC S500:2025. All measurements, classifications, and scope items reference published S500 clauses.
 `;
 }
 

@@ -23,7 +23,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
     `Report: ${scope.property.reportNumber || "—"} · Jurisdiction: ${scope.jurisdiction} · Contract v${scope.schemaVersion}`,
   );
   lines.push(
-    "Standard: AS-IICRC S500:2025 — Professional Water Damage Restoration",
+    "Reference standard: AS-IICRC S500:2025",
   );
   lines.push("");
 
