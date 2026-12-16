@@ -7,7 +7,7 @@ import { resolveClientRecipient } from "@/lib/client-recipient";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isDemoOrReservedRecipient } from "@/lib/email/reserved-recipient";
-import { pickBusinessContact } from "@/lib/portal/business-contact";
+import { loadBusinessContactForJob } from "@/lib/portal/business-contact";
 import { sendEmail } from "@/lib/email-send";
 import { getAppUrl } from "@/lib/app-url";
 import {
@@ -47,6 +47,8 @@ export async function POST(
     const inspection = await prisma.inspection.findUnique({
       where: { id },
       select: {
+        userId: true,
+        createdAt: true,
         clientId: true,
         propertyAddress: true,
         inspectionNumber: true,
@@ -55,8 +57,7 @@ export async function POST(
         user: {
           select: {
             businessName: true,
-            businessPhone: true,
-            organization: { select: { name: true, tradingName: true, phone: true } },
+            organization: { select: { name: true } },
           },
         },
       },
@@ -118,8 +119,12 @@ export async function POST(
 
     const url = `${getAppUrl()}/portal/${token}`;
 
-    const business = pickBusinessContact(inspection.user);
-    const contractorName = business.name || "Your restoration team";
+    const business = await loadBusinessContactForJob(inspection.userId, inspection.createdAt);
+    const contractorName =
+      business?.name ||
+      inspection.user.organization?.name ||
+      inspection.user.businessName ||
+      "Your restoration team";
 
     const messageId = await sendEmail({
       to: client.email,
@@ -127,7 +132,7 @@ export async function POST(
       html: buildClientPortalInviteEmailHtml({
         url,
         contractorName,
-        businessPhone: business.phone,
+        businessPhone: business?.phone,
         expiresAt,
         clientName: client.name,
         inspectionNumber: inspection.inspectionNumber,

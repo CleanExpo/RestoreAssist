@@ -1,3 +1,4 @@
+import { getResourceTenant } from "@/lib/organization-credits";
 import { prisma } from "@/lib/prisma";
 import { portalInspectionWhere } from "./portal-inspection-scope";
 
@@ -6,8 +7,6 @@ export { telHref } from "./tel-href";
 export type BusinessContact = { name: string | null; phone: string | null };
 
 type ContactUser = {
-  businessName?: string | null;
-  businessPhone?: string | null;
   organization?: {
     name?: string | null;
     tradingName?: string | null;
@@ -18,17 +17,12 @@ type ContactUser = {
 export function pickBusinessContact(user: ContactUser | null | undefined): BusinessContact {
   const org = user?.organization;
   return {
-    name: org?.tradingName?.trim() || org?.name?.trim() || user?.businessName?.trim() || null,
-    phone: org?.phone?.trim() || user?.businessPhone?.trim() || null,
+    name: org?.tradingName?.trim() || org?.name?.trim() || null,
+    phone: org?.phone?.trim() || null,
   };
 }
 
 const orgSelect = { name: true, tradingName: true, phone: true } as const;
-const userSelect = {
-  businessName: true,
-  businessPhone: true,
-  organization: { select: orgSelect },
-} as const;
 
 export async function loadBusinessContactByOrganizationId(
   orgId: string | null | undefined,
@@ -45,6 +39,27 @@ export async function loadBusinessContactByOrganizationId(
   }
 }
 
+export async function loadBusinessContactForJob(
+  creatorId: string,
+  createdAt: Date,
+): Promise<BusinessContact | null> {
+  try {
+    const tenant = await getResourceTenant(creatorId, createdAt);
+    if (!tenant) return null;
+    if (tenant.organizationId) {
+      return loadBusinessContactByOrganizationId(tenant.organizationId);
+    }
+
+    const owner = await prisma.user.findUnique({
+      where: { id: tenant.ownerId },
+      select: { organization: { select: orgSelect } },
+    });
+    return owner?.organization ? pickBusinessContact(owner) : null;
+  } catch {
+    return null;
+  }
+}
+
 // Expired links may display business contact details only. Never use for access.
 export async function loadBusinessContactForPortalToken(
   token: string,
@@ -52,20 +67,15 @@ export async function loadBusinessContactForPortalToken(
   try {
     const account = await prisma.clientPortalAccount.findUnique({
       where: { token, revokedAt: null },
-      select: {
-        clientId: true,
-        inspectionId: true,
-        client: { select: { user: { select: userSelect } } },
-      },
+      select: { clientId: true, inspectionId: true },
     });
-    if (!account) return null;
-    if (!account.inspectionId) return pickBusinessContact(account.client.user);
+    if (!account?.inspectionId) return null;
 
     const inspection = await prisma.inspection.findFirst({
       where: portalInspectionWhere(account),
-      select: { user: { select: userSelect } },
+      select: { userId: true, createdAt: true },
     });
-    return inspection ? pickBusinessContact(inspection.user) : null;
+    return inspection ? loadBusinessContactForJob(inspection.userId, inspection.createdAt) : null;
   } catch {
     return null;
   }
