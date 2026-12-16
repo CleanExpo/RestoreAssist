@@ -59,6 +59,13 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
   useEffect(() => {
     if (isOpen) {
       setTimeout(() => inputRef.current?.focus(), 100);
+    } else {
+      // However it was closed, reopening starts from a blank search.
+      latestSearch.current += 1;
+      setQuery("");
+      setResults([]);
+      setLoading(false);
+      setFailed(false);
     }
   }, [isOpen]);
 

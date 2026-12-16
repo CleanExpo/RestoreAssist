@@ -60,3 +60,13 @@ it("says a failed search failed, not that nothing was found", async () => {
   expect(screen.getByRole("alert").textContent).toContain("Search didn't work");
   expect(screen.queryByText(/No results found/)).toBeNull();
 });
+
+it("starts blank after being closed with the keyboard shortcut", async () => {
+  fetchMock.mockResolvedValue(answer("Smith"));
+  type("Smith");
+  await settle();
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  expect(screen.queryByText("Smith")).toBeNull();
+  expect((screen.getByPlaceholderText(/Search reports/) as HTMLInputElement).value).toBe("");
+});

@@ -208,6 +208,7 @@ export default function InspectionsPage() {
   useMobilePullRefreshHandler(async () => {
     moreRequest.current?.abort();
     setLoadingMore(false);
+    setLoadMoreFailed(false);
     setExtraInspections([]);
     setMoreCursor(undefined);
     return (await refreshInspections())
@@ -664,12 +665,16 @@ export default function InspectionsPage() {
           title={
             (inspections.length === 0 && !searchTerm.trim() && !statusFilter)
               ? "No inspections yet"
-              : "No matching inspections"
+              : cursor
+                ? "No matches in the jobs checked so far"
+                : "No matching inspections"
           }
           description={
             (inspections.length === 0 && !searchTerm.trim() && !statusFilter)
               ? "Create your first National Inspection Report"
-              : "Try adjusting your search or filters"
+              : cursor
+                ? "Load more to check older jobs, or adjust your filters"
+                : "Try adjusting your search or filters"
           }
           primaryAction={
             (inspections.length === 0 && !searchTerm.trim() && !statusFilter)
