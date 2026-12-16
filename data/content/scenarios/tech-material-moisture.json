@@ -1,0 +1,27 @@
+{
+  "id": "tech-material-moisture",
+  "title": "Show moisture status for the selected material",
+  "persona": "technician",
+  "claimType": "water",
+  "country": "AU",
+  "region": "WA",
+  "steps": [
+    {
+      "action": "On a test job without reference readings, enter 10% moisture content for timber and save.",
+      "expected": "The entry screen and the saved row both show the dry colour for timber under the starting guide."
+    },
+    {
+      "action": "Enter the same 10% for plasterboard and save.",
+      "expected": "The entry screen and the saved row both show the wet colour for plasterboard."
+    },
+    {
+      "action": "Reload the readings list and compare the two rows.",
+      "expected": "Both values remain 10% and each row retains the colour shown for its own material during entry."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-tech.md",
+    "finding": 22
+  },
+  "status": "capability"
+}

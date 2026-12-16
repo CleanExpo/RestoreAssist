@@ -1,0 +1,31 @@
+{
+  "id": "office-duplicate-address",
+  "title": "Spot a repeat storm call before logging a second job",
+  "persona": "office",
+  "claimType": "storm",
+  "country": "AU",
+  "region": "QLD",
+  "steps": [
+    {
+      "action": "Log a storm job at a test address with no open work.",
+      "expected": "The confirmation gives a job number and offers Book site visit, Assign technician and Log another job."
+    },
+    {
+      "action": "Choose Log another job.",
+      "expected": "A fresh intake form opens with the previous address cleared."
+    },
+    {
+      "action": "Enter the same address for a second storm call and attempt to save.",
+      "expected": "A warning identifies an open job at that address before a second job is created."
+    },
+    {
+      "action": "Leave the form without confirming and check My Jobs.",
+      "expected": "Only the original job is open at that address."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-office.md",
+    "finding": 20
+  },
+  "status": "capability"
+}

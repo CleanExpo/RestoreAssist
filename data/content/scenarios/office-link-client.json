@@ -1,0 +1,27 @@
+{
+  "id": "office-link-client",
+  "title": "Link a phone booking to the right client",
+  "persona": "office",
+  "claimType": "mould",
+  "country": "NZ",
+  "region": "Wellington",
+  "steps": [
+    {
+      "action": "Choose Log a job from the office dashboard.",
+      "expected": "The short intake form opens with fields for the caller and property."
+    },
+    {
+      "action": "Log a mould job using a new test contact and open Clients.",
+      "expected": "One client record contains the supplied phone and email and lists the new job."
+    },
+    {
+      "action": "Log a second mould job at another address with the same email and reopen Clients.",
+      "expected": "Both jobs appear under the original client and there is still only one record for that email."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-office.md",
+    "finding": 2
+  },
+  "status": "capability"
+}

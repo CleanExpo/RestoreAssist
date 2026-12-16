@@ -1,0 +1,31 @@
+{
+  "id": "office-move-visit",
+  "title": "Move a fire inspection without double-booking the technician",
+  "persona": "office",
+  "claimType": "fire",
+  "country": "AU",
+  "region": "SA",
+  "steps": [
+    {
+      "action": "As an office manager, open a booked fire inspection visit.",
+      "expected": "The visit shows Booked and offers Reschedule and Cancel visit. Only the assigned technician can acknowledge it."
+    },
+    {
+      "action": "Choose a time that overlaps another visit for the same technician.",
+      "expected": "A clash warning appears before the move is confirmed."
+    },
+    {
+      "action": "Choose a free time, confirm the move and refresh the appointments.",
+      "expected": "Only the new time is booked for this visit."
+    },
+    {
+      "action": "Choose Cancel visit and confirm.",
+      "expected": "The visit shows Cancelled and no active booking remains for it."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-office.md",
+    "finding": 3
+  },
+  "status": "capability"
+}

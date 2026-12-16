@@ -1,0 +1,27 @@
+{
+  "id": "tech-retry-signature",
+  "title": "Keep a client signature when the connection drops",
+  "persona": "technician",
+  "claimType": "contents",
+  "country": "AU",
+  "region": "NSW",
+  "steps": [
+    {
+      "action": "Open the contents collection form on a phone and have the test client sign and tick consent.",
+      "expected": "The signature is visible and the consent box is ticked."
+    },
+    {
+      "action": "Disconnect the phone and submit the form.",
+      "expected": "An inline message says the form could not be sent and offers a retry. The signature and consent remain in place."
+    },
+    {
+      "action": "Reconnect and choose Try again.",
+      "expected": "The form confirms submission without asking the client to sign again."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-tech.md",
+    "finding": 1
+  },
+  "status": "capability"
+}
