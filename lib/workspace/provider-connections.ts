@@ -28,7 +28,9 @@ export type AiProvider =
   | "GEMMA"
   | "ELEVENLABS"
   | "OPENROUTER"
-  | "META";
+  | "META"
+  /** Voice & SMS add-on: the client's own Twilio account. Not an AI provider. */
+  | "TWILIO";
 
 /**
  * Hosted Meta Llama API (Meta Model API). Checked against
@@ -61,6 +63,12 @@ interface CredentialPayload {
    * in the encrypted blob to avoid a schema column for a single provider.
    */
   model?: string;
+  /**
+   * TWILIO-only: the Account SID (apiKey holds the Auth Token) and the
+   * client's own number. Co-located in the encrypted blob, like voiceId.
+   */
+  accountSid?: string;
+  fromNumber?: string;
 }
 
 /** Decrypted credentials for a provider connection (server-side only). */
@@ -68,6 +76,8 @@ export interface ResolvedProviderCredentials {
   apiKey: string;
   voiceId?: string;
   model?: string;
+  accountSid?: string;
+  fromNumber?: string;
 }
 
 /** Safe public representation — no plaintext key exposed */
@@ -92,6 +102,9 @@ export interface UpsertProviderConnectionInput {
   voiceId?: string;
   /** OPENROUTER-only: optional default model slug stored alongside the key. */
   model?: string;
+  /** TWILIO-only: Account SID and the client's own number (plaintextApiKey is the Auth Token). */
+  accountSid?: string;
+  fromNumber?: string;
   /** Optional WorkspaceMember.id of the member saving the key */
   memberId?: string;
 }
@@ -256,6 +269,8 @@ export async function getProviderCredentials(
       apiKey,
       voiceId: payload.voiceId?.trim() || undefined,
       model: payload.model?.trim() || undefined,
+      accountSid: payload.accountSid?.trim() || undefined,
+      fromNumber: payload.fromNumber?.trim() || undefined,
     };
   } catch (err) {
     console.error(
@@ -367,7 +382,7 @@ export async function getFailedOperatingProviderConnection(
 export async function upsertProviderConnection(
   input: UpsertProviderConnectionInput,
 ): Promise<ProviderConnectionSummary> {
-  const { workspaceId, provider, plaintextApiKey, voiceId, model, memberId } =
+  const { workspaceId, provider, plaintextApiKey, voiceId, model, accountSid, fromNumber, memberId } =
     input;
 
   if (!plaintextApiKey?.trim()) {
@@ -378,6 +393,8 @@ export async function upsertProviderConnection(
     apiKey: plaintextApiKey.trim(),
     voiceId: voiceId?.trim() || undefined,
     model: model?.trim() || undefined,
+    accountSid: accountSid?.trim() || undefined,
+    fromNumber: fromNumber?.trim() || undefined,
   });
 
   const row = await prisma.providerConnection.upsert({
@@ -467,9 +484,11 @@ export async function validateProviderKey(
 
   let valid = false;
   let errorMessage: string | undefined;
-
   try {
-    await testProviderKey(provider, apiKey);
+    // Twilio's check needs the Account SID stored beside the Auth Token.
+    const accountSid =
+      provider === "TWILIO" ? (await getProviderCredentials(workspaceId, provider))?.accountSid : undefined;
+    await testProviderKey(provider, apiKey, { accountSid });
     valid = true;
   } catch (err) {
     const raw =
@@ -504,6 +523,7 @@ export async function validateProviderKey(
 async function testProviderKey(
   provider: AiProvider,
   apiKey: string,
+  extra: { accountSid?: string } = {},
 ): Promise<void> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
@@ -528,12 +548,52 @@ async function testProviderKey(
       case "META":
         await testMetaKey(apiKey, controller.signal);
         break;
+      case "ELEVENLABS":
+        await testElevenLabsKey(apiKey, controller.signal);
+        break;
+      case "TWILIO":
+        await testTwilioCredentials(extra.accountSid, apiKey, controller.signal);
+        break;
       default:
         throw new Error(`Unknown provider: ${provider}`);
     }
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * ElevenLabs: list the account's voices (GET /v1/voices, the same call
+ * lib/elevenlabs/client.ts makes). Reads only; no characters are spent.
+ */
+async function testElevenLabsKey(apiKey: string, signal: AbortSignal): Promise<void> {
+  const res = await fetch("https://api.elevenlabs.io/v1/voices", {
+    method: "GET",
+    headers: { "xi-api-key": apiKey },
+    signal,
+  });
+  if (!res.ok) throw new Error(`ElevenLabs key check failed (${res.status})`);
+}
+
+/**
+ * Twilio: fetch the account record (GET /2010-04-01/Accounts/{SID}.json) with
+ * the SID and Auth Token. Reads only: no message is sent and nothing is billed.
+ */
+async function testTwilioCredentials(
+  accountSid: string | undefined,
+  authToken: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!accountSid) throw new Error("Twilio Account SID is missing. Save it with the Auth Token.");
+  const res = await fetch(
+    `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}.json`,
+    {
+      method: "GET",
+      headers: { Authorization: `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString("base64")}` },
+      signal,
+    },
+  );
+  if (!res.ok) throw new Error(`Twilio account check failed (${res.status})`);
 }
 
 async function testAnthropicKey(

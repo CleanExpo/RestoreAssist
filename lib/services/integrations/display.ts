@@ -25,7 +25,7 @@ export interface AiIntegrationCard {
 const names: Record<AiProvider, string> = {
   ANTHROPIC: "Anthropic Claude", OPENAI: "OpenAI GPT", GOOGLE: "Google Gemini",
   GEMMA: "Self-hosted Gemma", OPENROUTER: "OpenRouter", ELEVENLABS: "ElevenLabs",
-  META: "Meta Llama",
+  META: "Meta Llama", TWILIO: "Twilio",
 };
 function keyType(provider: AiProvider): UiAiKeyType | null {
   // META and OPENROUTER are edited on the AI providers settings page.

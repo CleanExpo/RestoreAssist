@@ -159,10 +159,10 @@ export const ADDON_GUIDE: Readonly<Record<string, AddonGuideEntry>> = {
   VOICE: {
     purpose: "Generate voiceovers and sound effects.",
     example: "Add a spoken walk-through to a client update video.",
-    doesNotDo: "It does not answer phone calls or transcribe them.",
+    doesNotDo: "It does not answer phone calls or transcribe them, and it does not send text messages yet.",
     needs:
-      "Your own ElevenLabs key, which your business pays ElevenLabs for. It will not run without one.",
-    comingSoon: null,
+      "Your own ElevenLabs key, which your business pays ElevenLabs for. It will not run without one. For text messages later, your own Twilio account and number.",
+    comingSoon: "Text messages to clients from your own Twilio number.",
   },
   TECHNICIAN_SEATS: {
     purpose: "Add a field technician to your team so they can sign in and work on jobs.",

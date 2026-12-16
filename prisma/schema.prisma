@@ -6801,6 +6801,8 @@ enum AiProvider {
   ELEVENLABS
   OPENROUTER
   META
+  /// Voice & SMS add-on: the client's own Twilio account (not an AI model).
+  TWILIO
 }
 
 enum ProviderConnectionStatus {

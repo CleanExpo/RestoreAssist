@@ -1,0 +1,111 @@
+/**
+ * Voice & SMS add-on — send a text message through the CLIENT's own Twilio
+ * account. Prepared, not wired: nothing in RestoreAssist calls this yet, so no
+ * message is sent until a feature that uses it is built and switched on.
+ *
+ * Rules that any caller inherits:
+ *   - only for a workspace with the Voice & SMS add-on active
+ *     (FeatureEntitlement VOICE, A$11/month) AND its own Twilio connected;
+ *   - never a platform Twilio account (there isn't one);
+ *   - the Auth Token never appears in an error or log.
+ */
+import { requireAddon } from "@/lib/entitlements/require-addon";
+import { getProviderCredentials } from "@/lib/workspace/provider-connections";
+import { toE164 } from "./twilio-credentials";
+
+const TWILIO_API = "https://api.twilio.com/2010-04-01";
+/** Twilio's limit for one message body. */
+export const SMS_MAX_LENGTH = 1600;
+const E164 = /^\+[1-9][0-9]{7,14}$/;
+
+export interface WorkspaceTwilio {
+  workspaceId: string;
+  accountSid: string;
+  authToken: string;
+  fromNumber: string;
+}
+
+export type WorkspaceTwilioResult =
+  | { ok: true; twilio: WorkspaceTwilio }
+  | { ok: false; reason: "ADDON_INACTIVE" | "NOT_CONNECTED"; message: string };
+
+/**
+ * The workspace's own Twilio details, only when the add-on is active and the
+ * account is connected (status ACTIVE). Otherwise a plain reason.
+ */
+export async function resolveWorkspaceTwilio(userId: string): Promise<WorkspaceTwilioResult> {
+  const gate = await requireAddon(userId, "VOICE");
+  if (!gate.allowed) {
+    return {
+      ok: false,
+      reason: "ADDON_INACTIVE",
+      message: "Text messages need the Voice add-on. Turn it on from the Add-ons page.",
+    };
+  }
+  const creds = await getProviderCredentials(gate.workspaceId, "TWILIO");
+  if (!creds?.accountSid || !creds.fromNumber) {
+    return {
+      ok: false,
+      reason: "NOT_CONNECTED",
+      message: "Connect your Twilio account in Settings → AI Providers.",
+    };
+  }
+  return {
+    ok: true,
+    twilio: {
+      workspaceId: gate.workspaceId,
+      accountSid: creds.accountSid,
+      authToken: creds.apiKey,
+      fromNumber: creds.fromNumber,
+    },
+  };
+}
+
+export class TwilioSendError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null,
+    /** Twilio's error code, e.g. 21211 (invalid "To" number). */
+    readonly code: number | null,
+  ) {
+    super(message);
+    this.name = "TwilioSendError";
+  }
+}
+
+/** Send one SMS from the client's own Twilio number. Returns Twilio's message id. */
+export async function sendTwilioSms(
+  twilio: Pick<WorkspaceTwilio, "accountSid" | "authToken" | "fromNumber">,
+  msg: { to: string; body: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ sid: string; status: string }> {
+  const to = toE164(msg.to.trim());
+  if (!E164.test(to)) throw new TwilioSendError("The mobile number is not valid", null, null);
+  const body = msg.body.trim();
+  if (!body) throw new TwilioSendError("The message is empty", null, null);
+  if (body.length > SMS_MAX_LENGTH) {
+    throw new TwilioSendError(`The message is longer than ${SMS_MAX_LENGTH} characters`, null, null);
+  }
+
+  const res = await fetchImpl(`${TWILIO_API}/Accounts/${encodeURIComponent(twilio.accountSid)}/Messages.json`, {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${Buffer.from(`${twilio.accountSid}:${twilio.authToken}`).toString("base64")}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ To: to, From: twilio.fromNumber, Body: body }).toString(),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const json = (await res.json().catch(() => null)) as
+    | { sid?: string; status?: string; code?: number; message?: string }
+    | null;
+  if (!res.ok || !json?.sid) {
+    // Twilio's own message is safe to show (it never echoes the token).
+    throw new TwilioSendError(
+      `Twilio refused the message${json?.message ? `: ${json.message}` : ""} (${res.status})`,
+      res.status,
+      typeof json?.code === "number" ? json.code : null,
+    );
+  }
+  return { sid: json.sid, status: json.status ?? "queued" };
+}

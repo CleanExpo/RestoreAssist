@@ -1,0 +1,52 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("react-hot-toast", () => ({ default: { success: vi.fn(), error: vi.fn() } }));
+
+import { VoiceSmsConnections } from "../VoiceSmsConnections";
+
+const SID = "AC" + "0123456789abcdef".repeat(2);
+
+afterEach(() => vi.unstubAllGlobals());
+
+function stubFetch(connections: unknown[] = []) {
+  const calls: Array<{ url: string; body: unknown }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body ? JSON.parse(init.body as string) : null });
+      if (url.endsWith("/validate")) return { ok: true, json: async () => ({ valid: true }) };
+      if (init?.method === "POST") return { ok: true, json: async () => ({ connection: {} }) };
+      return { ok: true, json: async () => ({ connections }) };
+    }),
+  );
+  return calls;
+}
+
+describe("Voice and text messages settings", () => {
+  it("shows each account as not connected at first", async () => {
+    stubFetch();
+    render(<VoiceSmsConnections />);
+    expect(await screen.findAllByText("Not connected")).toHaveLength(2);
+  });
+
+  it("saves the business's own Twilio details, then checks the account", async () => {
+    const calls = stubFetch();
+    render(<VoiceSmsConnections />);
+    fireEvent.change(screen.getByLabelText("Account SID"), { target: { value: SID } });
+    fireEvent.change(screen.getByLabelText("Auth Token"), { target: { value: "f".repeat(32) } });
+    fireEvent.change(screen.getByLabelText("Your Twilio number"), { target: { value: "0412 345 678" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Save" })[1]);
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/validate"))).toBe(true));
+    const save = calls.find((c) => (c.body as { provider?: string } | null)?.provider === "TWILIO" && !c.url.endsWith("/validate"));
+    expect(save?.body).toEqual({ provider: "TWILIO", apiKey: "f".repeat(32), accountSid: SID, fromNumber: "0412 345 678" });
+  });
+
+  it("shows a connected account", async () => {
+    stubFetch([{ provider: "TWILIO", status: "ACTIVE" }]);
+    render(<VoiceSmsConnections />);
+    expect(await screen.findByText("Connected")).toBeInTheDocument();
+  });
+});
