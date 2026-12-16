@@ -43,9 +43,9 @@ describe("GET /api/search inspection results", () => {
     expect(findMany).toHaveBeenCalledTimes(2);
   });
 
-  it("matches job and claim numbers using the cleaned query", async () => {
+  it("matches job and claim numbers keeping the typed punctuation", async () => {
     await search();
-    const match = { contains: "JOB-42", mode: "insensitive" };
+    const match = { contains: "JOB-42!", mode: "insensitive" };
     const exact = { equals: "JOB-42!", mode: "insensitive" };
     expect(findMany.mock.calls[0][0].where.AND[1].OR).toEqual(
       expect.arrayContaining([{ jobNumber: exact }]),
