@@ -82,7 +82,7 @@ describe("GET /api/search inspection results", () => {
         title: "JOB-42",
         description: "INS-1 - Claim C-2 - 1 Queen St - Sam",
         metadata: { jobNumber: "JOB-42", claimNumber: "C-2" },
-        rank: 0,
+        rank: 0.1,
       },
       { title: "INS-2", description: "42 Job St" },
     ]);

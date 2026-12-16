@@ -108,6 +108,7 @@ export async function GET(request: NextRequest) {
           { propertyAddress: match },
           { technicianName: match },
           { client: { is: { name: match } } },
+          { report: { is: { clientName: match } } },
         ],
       };
     };
@@ -204,7 +205,7 @@ export async function GET(request: NextRequest) {
             i.technicianName,
           ].filter(Boolean).join(" - "),
           url: `/dashboard/inspections/${i.id}`,
-          rank: 0,
+          rank: exactIds.has(i.id) ? 1 : 0.1,
           metadata: {
             jobNumber: i.jobNumber,
             claimNumber: i.claimNumber,

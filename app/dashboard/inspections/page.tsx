@@ -175,7 +175,10 @@ export default function InspectionsPage() {
   }, [searchTerm]);
   const listParams = new URLSearchParams();
   if (activeOnly) listParams.set("status", "active");
-  if (serverSearch) listParams.set("search", serverSearch);
+  if (serverSearch) {
+    listParams.set("search", serverSearch);
+    listParams.set("limit", "100");
+  }
   const inspectionsUrl =
     sessionStatus === "loading"
       ? null
@@ -216,7 +219,7 @@ export default function InspectionsPage() {
   // Data fetching handled by useFetch above — auto-fetches on mount + abort on unmount
 
   const filtered = useMemo(() => {
-    const search = searchTerm.toLowerCase();
+    const search = searchTerm.trim().toLowerCase();
     const fromDate = dateFrom ? new Date(dateFrom) : null;
     const toDate = dateTo ? new Date(dateTo + "T23:59:59.999") : null;
     return inspections.filter((insp) => {
