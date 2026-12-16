@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
-import { decodeSanitizedEntities, sanitizeString } from "@/lib/sanitize";
+import { sanitizeForPostgresText, sanitizeString } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
@@ -164,7 +164,9 @@ export async function PUT(
     const body = await request.json();
     const name = sanitizeString(body.name, 200);
     // Kept as typed: an encoded apostrophe is an address mail cannot reach.
-    const email = decodeSanitizedEntities(sanitizeString(body.email, 320)).toLowerCase();
+    const email = sanitizeForPostgresText(typeof body.email === "string" ? body.email : "")
+      .trim()
+      .toLowerCase();
     const phone = sanitizeString(body.phone, 50);
     const address = sanitizeString(body.address, 500);
     const company = sanitizeString(body.company, 200);
@@ -181,6 +183,14 @@ export async function PUT(
       });
     }
     const notes = notesResult.value;
+    if (email.length > 320) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Enter a shorter email address",
+        status: 400,
+        fields: { email: "Enter a shorter email address" },
+      });
+    }
 
     if (!name || !email) {
       return apiError(request, {

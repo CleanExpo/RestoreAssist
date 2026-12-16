@@ -56,7 +56,7 @@ beforeEach(() => {
   mocks.deduct.mockResolvedValue(undefined);
   mocks.refund.mockResolvedValue({ refunded: true });
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
-    report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate },
+    report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate, findFirst: async () => ({ clientId: "synthetic-job-client" }) },
     client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
     idempotencyRecord: { updateMany: mocks.idemComplete },
   }));
@@ -219,8 +219,12 @@ describe("truthful initial-entry metadata", () => {
   it("links the matching owner job in the same transaction", async () => {
     const response = await POST(request({ ...base, inspectionId: "synthetic-inspection" }));
     expect(response.status).toBe(200);
-    expect((await response.json()).inspectionLinked).toBe(true);
+    const body = await response.json();
+    expect(body.inspectionLinked).toBe(true);
+    // The job keeps its own client, and the person saving is told.
+    expect(body.clientLinkWarning).toMatch(/different client/);
     expect(mocks.inspectionUpdate).toHaveBeenCalledOnce();
+    expect(mocks.inspectionUpdate.mock.calls[0][0].data).not.toHaveProperty("clientId");
     expect(mocks.deduct.mock.calls[0][1]).toBeDefined();
   });
   it("completes the owner-scoped success cache inside the charge and report transaction", async () => {

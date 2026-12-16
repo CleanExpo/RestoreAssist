@@ -607,11 +607,19 @@ export async function POST(request: NextRequest) {
                 inspectionLinkWhere,
                 { userId, reportId: null, ...inspectionLinkProperty },
               ] },
-              // Invoices follow the job's client first, so a customer corrected
-              // on the report has to be corrected on the job as well.
-              data: { reportId: created.id, ...(linkedClientId ? { clientId: linkedClientId } : {}) },
+              data: { reportId: created.id },
             });
             if (linked.count !== 1) throw new InspectionLinkConflictError();
+            // Invoices follow the job's client. Never switch it from here: it
+            // may be the insurer or builder on purpose. Say so instead.
+            const job = await tx.inspection.findFirst({
+              where: { reportId: created.id },
+              select: { clientId: true },
+            });
+            if (job?.clientId && linkedClientId && job.clientId !== linkedClientId) {
+              clientLinkWarning =
+                "This job has a different client from this report. Invoices go to the job's client, so check it before invoicing.";
+            }
           }
           const payload = {
             initialEntry: true,
