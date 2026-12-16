@@ -5,6 +5,9 @@ const spies = vi.hoisted(() => ({
   downloadDriveFile: vi.fn(),
   embedBatch: vi.fn(),
   reportError: vi.fn(),
+  embedText: vi.fn(),
+  queryRaw: vi.fn(),
+  findChunks: vi.fn(),
 }));
 vi.mock("@/lib/google-drive", () => ({
   getStandardsFolderId: () => "folder",
@@ -12,11 +15,28 @@ vi.mock("@/lib/google-drive", () => ({
   downloadDriveFile: spies.downloadDriveFile,
   searchDriveFiles: vi.fn(),
 }));
-vi.mock("@/lib/rag/embed", () => ({ embedBatch: spies.embedBatch }));
+vi.mock("@/lib/rag/embed", () => ({
+  embedBatch: spies.embedBatch,
+  embedText: spies.embedText,
+}));
 vi.mock("@/lib/observability", () => ({ reportError: spies.reportError }));
-vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+vi.mock("@/lib/prisma", () => ({
+  prisma: {
+    $queryRawUnsafe: spies.queryRaw,
+    iicrcChunk: { findMany: spies.findChunks },
+    evidenceItem: {
+      findUnique: vi.fn(async () => ({
+        evidenceClass: "MOISTURE_READING",
+        structuredData: null,
+      })),
+      findMany: vi.fn(async () => []),
+    },
+  },
+}));
 
 import { retrieveRelevantStandards } from "@/lib/standards-retrieval";
+import { retrieveForCitation, retrieveForReasoning } from "@/lib/rag/retrieve";
+import { findRelated } from "@/lib/knowledge";
 import { runStandardsIngest } from "@/lib/rag/run-standards-ingest";
 import { STANDARDS_TEXT_TO_AI_PERMITTED } from "@/lib/standards/ai-use-policy";
 import { main as ingestIicrc } from "@/scripts/lib/ingest-iicrc";
@@ -59,4 +79,24 @@ it.each([
   expect(await main()).toBe(1);
   expect(error).toHaveBeenCalledWith(expect.stringMatching(/written permission/));
   error.mockRestore();
+});
+
+it.each([
+  ["citations", retrieveForCitation],
+  ["reasoning", retrieveForReasoning],
+])("hands no stored standards text to %s, even if the table has rows", async (_name, retrieve) => {
+  spies.embedText.mockResolvedValue([0.1]);
+  spies.queryRaw.mockResolvedValue([{ id: "c1", content: "stored text" }]);
+  expect(await retrieve("drying", { apiKey: "a-key" })).toEqual([]);
+  expect(spies.embedText).not.toHaveBeenCalled();
+  expect(spies.queryRaw).not.toHaveBeenCalled();
+});
+
+it("keeps stored standards out of the job knowledge graph", async () => {
+  spies.findChunks.mockResolvedValue([{ id: "c1", standard: "S500" }]);
+  await findRelated({
+    entity: { type: "EvidenceItem", id: "e1" },
+    relation: "similarTo",
+  });
+  expect(spies.findChunks).not.toHaveBeenCalled();
 });
