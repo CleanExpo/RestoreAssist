@@ -64,6 +64,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         return NextResponse.json({ data: { status: "SUBMITTED", message: "Text handed to Twilio for delivery." } });
       case "ALREADY_SENT":
         return NextResponse.json({ data: { status: "ALREADY_SENT", message: "Already texted in the last 30 minutes." } });
+      case "RECENTLY_SENT_OTHER":
+        return NextResponse.json({
+          data: {
+            status: result.status,
+            message: "A text went to the previous client on this job less than 30 minutes ago. Try again shortly.",
+          },
+        });
       case "IN_PROGRESS":
         return NextResponse.json({ data: { status: "IN_PROGRESS", message: "A text is already being sent." } });
       case "UNCONFIRMED":

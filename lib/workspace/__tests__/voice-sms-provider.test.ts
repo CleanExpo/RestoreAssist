@@ -114,6 +114,18 @@ describe("Voice & SMS connections", () => {
     expect((await validateProviderKey("ws_1", "TWILIO")).errorMessage).toMatch(/can't send text messages/);
   });
 
+  it.each([
+    [401, false, "FAILED"],
+    [403, true, "ACTIVE"],
+  ] as const)("handles ElevenLabs voice listing status %i", async (status, valid, expected) => {
+    stored({ apiKey: "sk_" + "a".repeat(48) });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status }));
+    expect((await validateProviderKey("ws_1", "ELEVENLABS")).valid).toBe(valid);
+    expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: expected, lastValidatedAt: expect.any(Date) }),
+    }));
+  });
+
   it("checks an ElevenLabs key by listing voices (no characters spent)", async () => {
     stored({ apiKey: "sk_" + "a".repeat(48) });
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });

@@ -598,7 +598,7 @@ async function testProviderKey(
 
 /**
  * ElevenLabs: search the account's voices (GET /v2/voices, one result). Reads
- * only; no characters are spent. A 401/403 means the key was refused. A pass
+ * only; no characters are spent. A 403 can be a key without voice listing permission. A pass
  * shows the key is accepted, not that it is allowed to generate speech: a
  * scoped key may still be refused when used.
  */
@@ -610,6 +610,7 @@ async function testElevenLabsKey(apiKey: string, signal: AbortSignal): Promise<v
       signal,
     }),
   );
+  if (res.status === 403) return;
   if (!res.ok) throw new Error(`ElevenLabs key check failed (${res.status})`);
 }
 

@@ -641,7 +641,29 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
           status: 403,
         });
       }
-      data.smsUpdatesEnabled = body.smsUpdatesEnabled;
+      if (body.smsUpdatesEnabled) {
+        const { smsClientId } = body;
+        if (typeof smsClientId !== "string" || !smsClientId.trim()) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: "Link a client to this job before turning on texts.",
+            status: 400,
+          });
+        }
+        const { count } = await prisma.inspection.updateMany({
+          where: { ...tenancy.data.inspectionWhere, clientId: smsClientId },
+          data: { ...data, smsUpdatesEnabled: true },
+        });
+        if (!count) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message: "The client on this job changed. Refresh the page and check before turning texts on.",
+            status: 409,
+          });
+        }
+        return NextResponse.json({ success: true });
+      }
+      data.smsUpdatesEnabled = false;
     }
 
     if (Object.keys(data).length === 0) {

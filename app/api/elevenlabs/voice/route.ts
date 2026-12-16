@@ -17,6 +17,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { parseVoiceId } from "@/lib/sms/twilio-credentials";
 import { fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { requireActiveSubscription } from "@/lib/billing/subscription-gate";
@@ -85,8 +86,11 @@ export async function POST(request: NextRequest) {
     if (text.length > 5000) {
       return NextResponse.json({ error: "Text exceeds 5000 character limit" }, { status: 400 });
     }
-    const voiceId =
-      typeof body?.voice_id === "string" && body.voice_id ? body.voice_id : g.voiceId ?? undefined;
+    const parsed = parseVoiceId(body?.voice_id);
+    if (!parsed.ok) {
+      return NextResponse.json({ error: "That voice ID isn't valid." }, { status: 400 });
+    }
+    const voiceId = parsed.value ?? g.voiceId ?? undefined;
 
     // Brand cadence settings; the voice is the request's, else the workspace's
     // default, else the brand default.

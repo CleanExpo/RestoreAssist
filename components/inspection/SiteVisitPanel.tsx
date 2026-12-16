@@ -217,10 +217,14 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
     setTextNote(null);
     try {
       const res = await fetch(`/api/inspections/${inspectionId}/on-the-way`, { method: "POST" });
+      if (res.status === 429) {
+        setTextNote("Too many texts just now. Wait a minute and try again.");
+        return;
+      }
       const json = await res.json().catch(() => null);
       setTextNote(
         json?.data?.message ??
-          json?.error?.message ??
+          (typeof json?.error === "string" ? json.error : json?.error?.message) ??
           "We couldn't confirm whether the text went. Check with the client before trying again.",
       );
     } catch {

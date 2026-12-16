@@ -36,6 +36,17 @@ function stubFetch(visits: () => SiteVisitRow[], extra: (url: string, init?: Req
 beforeEach(() => vi.restoreAllMocks());
 
 describe("SiteVisitPanel (RA-8498)", () => {
+  it.each([
+    [429, "Rate limited", "Too many texts just now. Wait a minute and try again."],
+    [503, "Service unavailable", "Service unavailable"],
+    [403, { message: "Permission denied" }, "Permission denied"],
+  ] as const)("shows the SMS error for status %i", async (status, error, message) => {
+    stubFetch(() => [], url => url.endsWith("/on-the-way") ? json({ error }, status) : null);
+    render(<SiteVisitPanel inspectionId="i1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Text client: on my way" }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
   it("shows the empty state and starts visit 1", async () => {
     let list: SiteVisitRow[] = [];
     const f = stubFetch(

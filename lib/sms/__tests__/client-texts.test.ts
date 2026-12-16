@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
   onLock: vi.fn(),
   locks: [] as string[],
   org: null as unknown,
+  owned: vi.fn(),
   tenant: vi.fn(),
 }));
 
@@ -51,8 +52,7 @@ vi.mock("@/lib/prisma", () => {
   return {
     prisma: {
       inspection: { findUnique: async () => m.job },
-      organization: { findUnique: async () => m.org },
-      user: { findUnique: async () => ({ organization: m.org }) },
+      organization: { findUnique: async () => m.org, findMany: m.owned },
       clientCommsLog,
       $transaction: async (work: (t: typeof tx) => unknown) => work(tx),
     },
@@ -129,6 +129,28 @@ describe("on my way", () => {
     expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "ALREADY_SENT" });
     expect(m.send).toHaveBeenCalledTimes(1);
     expect(await onTheWay(new Date(T0.getTime() + 31 * 60 * 1000))).toEqual({ status: "SUBMITTED" });
+  });
+
+  it.each([0, 2])("suppresses texts when the tenant has no organisation and the owner owns %i", async (count) => {
+    m.tenant.mockResolvedValue({ ownerId: "owner_1", organizationId: null });
+    m.owned.mockResolvedValue(Array(count).fill(m.org));
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "BUSINESS_UNCLEAR" });
+    expect(m.twilio).not.toHaveBeenCalled();
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it("uses the tenant owner's only organisation", async () => {
+    m.tenant.mockResolvedValue({ ownerId: "owner_2", organizationId: null });
+    m.owned.mockResolvedValue([m.org]);
+    expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
+    expect(m.owned).toHaveBeenCalledWith(expect.objectContaining({ where: { ownerId: "owner_2" }, take: 2 }));
+  });
+
+  it("keeps the job cooldown and identifies a text sent to the previous client", async () => {
+    await onTheWay();
+    Object.assign(m.job as object, { client: { id: "new", phone: "0499 123 456", pulseOptOut: false } });
+    expect(await onTheWay()).toEqual({ status: "RECENTLY_SENT_OTHER" });
+    expect(m.send).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the cooldown for older SENT rows", async () => {

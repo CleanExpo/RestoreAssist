@@ -27,6 +27,14 @@ beforeEach(() => {
 });
 
 describe("POST on-the-way", () => {
+  it("explains the cooldown after a client change", async () => {
+    m.send.mockResolvedValue({ status: "RECENTLY_SENT_OTHER" });
+    expect((await (await call()).json()).data).toEqual({
+      status: "RECENTLY_SENT_OTHER",
+      message: "A text went to the previous client on this job less than 30 minutes ago. Try again shortly.",
+    });
+  });
+
   it("texts as the signed-in technician and says so", async () => {
     m.send.mockResolvedValue({ status: "SUBMITTED" });
     const res = await call();

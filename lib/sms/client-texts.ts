@@ -20,12 +20,14 @@ export type SuppressReason =
   | "CLIENT_OPTED_OUT"
   | "NO_MOBILE"
   | "NOT_THIS_BUSINESS"
+  | "BUSINESS_UNCLEAR"
   | "ADDON_INACTIVE"
   | "NOT_CONNECTED";
 
 export type ClientTextResult =
   | { status: "SUBMITTED" }
   | { status: "ALREADY_SENT" }
+  | { status: "RECENTLY_SENT_OTHER" }
   | { status: "IN_PROGRESS" }
   | { status: "UNCONFIRMED" }
   | { status: "SUPPRESSED"; reason: SuppressReason }
@@ -37,6 +39,7 @@ export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
   CLIENT_OPTED_OUT: "This client asked not to receive updates.",
   NO_MOBILE: "There's no mobile number for the client on this job.",
   NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
+  BUSINESS_UNCLEAR: "We couldn't tell which business this job belongs to, so no text was sent. Check the job's business in Settings.",
   ADDON_INACTIVE: "Texts need the Voice + Phone + SMS add-on.",
   NOT_CONNECTED: "Connect your Twilio account in Settings → AI Providers and click 'Check account' before texts can be sent.",
 };
@@ -67,8 +70,10 @@ export function maskMobile(e164: string): string {
   return `${e164.slice(0, 4)}${"•".repeat(Math.max(0, e164.length - 7))}${e164.slice(-3)}`;
 }
 
-function statusOfHolder(status: string): ClientTextResult {
-  if (status === "SUBMITTED" || status === "SENT") return { status: "ALREADY_SENT" };
+function statusOfHolder(status: string, sameClient: boolean): ClientTextResult {
+  if (status === "SUBMITTED" || status === "SENT") {
+    return sameClient ? { status: "ALREADY_SENT" } : { status: "RECENTLY_SENT_OTHER" };
+  }
   if (status === "SENDING") return { status: "IN_PROGRESS" };
   return { status: "UNCONFIRMED" };
 }
@@ -87,11 +92,12 @@ async function jobOrganisation(creatorId: string, createdAt: Date): Promise<JobO
   if (tenant.organizationId) {
     return prisma.organization.findUnique({ where: { id: tenant.organizationId }, select });
   }
-  const owner = await prisma.user.findUnique({
-    where: { id: tenant.ownerId },
-    select: { organization: { select } },
+  const owned = await prisma.organization.findMany({
+    where: { ownerId: tenant.ownerId },
+    select,
+    take: 2,
   });
-  return owner?.organization ?? null;
+  return owned.length === 1 ? owned[0] : null;
 }
 
 export async function sendClientText(input: {
@@ -110,7 +116,6 @@ export async function sendClientText(input: {
     });
     if (!job) return { status: "FAILED" };
     const org = await jobOrganisation(job.userId, job.createdAt);
-    const country: "AU" | "NZ" = org?.country === "NZ" ? "NZ" : "AU";
     const suppress = async (
       reason: SuppressReason,
       recipientClientId: string | null = null,
@@ -133,6 +138,8 @@ export async function sendClientText(input: {
       return { status: "SUPPRESSED", reason };
     };
 
+    if (!org) return await suppress("BUSINESS_UNCLEAR");
+    const country = org.country === "NZ" ? "NZ" : "AU";
     if (!(await resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt }))) {
       return await suppress("NOT_THIS_BUSINESS");
     }
@@ -167,7 +174,7 @@ export async function sendClientText(input: {
           createdAt: { gt: new Date(now.getTime() - ON_THE_WAY_COOLDOWN_MS) },
         },
         orderBy: { createdAt: "desc" },
-        select: { id: true, status: true, createdAt: true },
+        select: { id: true, status: true, createdAt: true, recipientClientId: true },
       });
       // A send that never finished (the server stopped mid-send) is not left
       // "in progress" for ever: it becomes uncertain. It still blocks a resend,
@@ -177,9 +184,11 @@ export async function sendClientText(input: {
           where: { id: holder.id },
           data: { status: "UNCERTAIN", suppressionReason: "no_reply" },
         });
-        return { held: "UNCERTAIN" } as const;
+        return { held: { status: "UNCONFIRMED" } } as const;
       }
-      if (holder) return { held: holder.status } as const;
+      if (holder) {
+        return { held: statusOfHolder(holder.status, holder.recipientClientId === recipientClientId) };
+      }
       const row = await tx.clientCommsLog.create({
         data: {
           inspectionId: input.inspectionId,
@@ -197,9 +206,9 @@ export async function sendClientText(input: {
       return { id: row.id, mobile } as const;
     });
     if (claimed.reason) return await suppress(claimed.reason, claimed.recipientClientId, claimed.mobile);
-    if (claimed.held !== undefined) return statusOfHolder(claimed.held);
+    if (claimed.held !== undefined) return claimed.held;
 
-    const business = (org?.name ?? "").trim() || "Your restoration company";
+    const business = org.name.trim() || "Your restoration company";
     try {
       const sent = await sendResolvedSms(twilio.twilio, {
         to: claimed.mobile,

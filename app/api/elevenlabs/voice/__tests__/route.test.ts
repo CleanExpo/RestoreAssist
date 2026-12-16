@@ -52,6 +52,13 @@ beforeEach(() => {
 });
 
 describe("/api/elevenlabs/voice on the client's own key", () => {
+  it.each(["invalid/id", "short", 123])("rejects invalid voice ID %j before synthesis", async (voice_id) => {
+    const res = await post({ text: "Hi", voice_id });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "That voice ID isn't valid." });
+    expect(m.tts).not.toHaveBeenCalled();
+  });
+
   it("speaks with the add-on workspace's own key and its default voice", async () => {
     const res = await post({ text: "Drying check booked for Tuesday." });
     expect(res.status).toBe(200);
