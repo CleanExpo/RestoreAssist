@@ -32,6 +32,8 @@ describe("certifyDryingGuard", () => {
     } | null;
     baselineCount?: number;
     monitoringCount?: number;
+    /** Counts of readings that are invalidated (never returned when the query filters invalidatedAt: null). */
+    invalidatedOnly?: boolean;
   }) {
     return {
       dryingGoalRecord: {
@@ -51,8 +53,10 @@ describe("certifyDryingGuard", () => {
             inspectionId: string;
             isBaseline?: boolean;
             isMonitoringPoint?: boolean;
+            invalidatedAt?: null;
           };
         }) => {
+          if (opts.invalidatedOnly && q.where.invalidatedAt === null) return 0;
           if (q.where.isBaseline) return opts.baselineCount ?? 1;
           if (q.where.isMonitoringPoint) return opts.monitoringCount ?? 1;
           return 0;
@@ -64,6 +68,12 @@ describe("certifyDryingGuard", () => {
   it("passes with goal achieved, signed off, and baseline + monitoring readings", async () => {
     const res = await certifyDryingGuard(db({}), ctx());
     expect(res.passed).toBe(true);
+  });
+
+  it("does not count invalidated readings as baseline or monitoring evidence", async () => {
+    const res = await certifyDryingGuard(db({ invalidatedOnly: true }), ctx());
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("baseline");
   });
 
   it("fails when no DryingGoalRecord exists", async () => {
@@ -349,6 +359,8 @@ describe("closeClaimGuard", () => {
       wHSIncident: {
         count: async () => opts.openWhs ?? 0,
       },
+      dryingGoalRecord: { count: async () => 0, findFirst: async () => null },
+      moistureReading: { count: async () => 0 },
     };
   }
 
@@ -371,7 +383,7 @@ describe("closeClaimGuard", () => {
       ctx({ key: "close_claim" }),
     );
     expect(res.passed).toBe(false);
-    expect(res.reason).toContain("PENDING");
+    expect(res.reason).toContain("awaiting approval");
   });
 
   it("fails when WHS still open", async () => {
@@ -380,6 +392,6 @@ describe("closeClaimGuard", () => {
       ctx({ key: "close_claim" }),
     );
     expect(res.passed).toBe(false);
-    expect(res.reason).toContain("WHSIncident");
+    expect(res.reason).toContain("WHS incident");
   });
 });

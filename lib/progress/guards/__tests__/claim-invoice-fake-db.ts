@@ -82,6 +82,19 @@ export interface FakeDbOptions {
   paidRowsFor?: string[];
   pendingVariations?: number;
   openWhs?: number;
+  /** Drying goal records of the inspection (none = no drying requirement). */
+  goalRecords?: {
+    id: string;
+    goalAchieved: boolean;
+    signedOffBy: string | null;
+    signedOffAt: Date | null;
+  }[];
+  /** Moisture readings of the inspection. */
+  readings?: {
+    isBaseline: boolean;
+    isMonitoringPoint: boolean;
+    invalidatedAt: Date | null;
+  }[];
 }
 
 export function fakeDb(options: FakeDbOptions = {}) {
@@ -121,6 +134,29 @@ export function fakeDb(options: FakeDbOptions = {}) {
     },
     wHSIncident: {
       count: async () => options.openWhs ?? 0,
+    },
+    dryingGoalRecord: {
+      count: async () => (options.goalRecords ?? []).length,
+      findFirst: async () => (options.goalRecords ?? [])[0] ?? null,
+    },
+    moistureReading: {
+      count: async (args: {
+        where?: {
+          isBaseline?: boolean;
+          isMonitoringPoint?: boolean;
+          invalidatedAt?: null;
+        };
+      }) => {
+        const w = args.where ?? {};
+        return (options.readings ?? []).filter(
+          (r) =>
+            (w.isBaseline === undefined || r.isBaseline === w.isBaseline) &&
+            (w.isMonitoringPoint === undefined ||
+              r.isMonitoringPoint === w.isMonitoringPoint) &&
+            (w.invalidatedAt === undefined ||
+              r.invalidatedAt === w.invalidatedAt),
+        ).length;
+      },
     },
   };
 }

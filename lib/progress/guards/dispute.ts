@@ -20,16 +20,19 @@
  *      belong to the claim is owned by ./claim-invoices)
  *    - No open WHSIncident HIGH/CRITICAL
  *    - No PENDING ScopeVariation
+ *    - Linked inspection required (otherwise blocked, not passed)
+ *    - Drying certified (achieved, signed, live readings) once drying started
+ *    (shared with the Close Job route via ./close-readiness)
  *
  *  any non-terminal → WITHDRAWN (withdraw)
  *    - State-machine already enforces NON_WITHDRAWABLE_STATES; no DB gate.
  */
 
-import type { PrismaClient } from "@prisma/client";
 import type { GuardFn } from "./types";
 import { loadClaimInvoices, settlementOf } from "./claim-invoices";
+import { closeReadinessChecks } from "./close-readiness";
 
-type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident">;
+
 
 export const raiseDisputeGuard: GuardFn = async (_db, _ctx) => {
   // Evidence + reason enforced at API layer (min 20 char reason +
@@ -47,8 +50,6 @@ export const writeOffGuard: GuardFn = async (_db, _ctx) => {
 };
 
 export const closeClaimGuard: GuardFn = async (db, ctx) => {
-  const prisma = db as Db;
-
   const claim = await loadClaimInvoices(db, ctx.reportId);
   const settlement = settlementOf(claim, "paid_state");
 
@@ -65,43 +66,22 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
   const invoice = settlement.invoices[0];
 
   if (!ctx.inspectionId) {
-    // Without an inspection link we can't check WHS/variations — allow
-    // close given invoice is PAID, but note the gap.
+    // Without an inspection we cannot check WHS incidents, variations or
+    // drying, so the close must not pass on payment alone.
     return {
-      passed: true,
-      snapshot: {
-        invoiceId: invoice.id,
-        status: invoice.status,
-        note: "no_inspection_linked",
-      },
+      passed: false,
+      reason:
+        "This claim has no linked inspection, so open WHS incidents, variations and drying can't be checked. Link the inspection before closing the job.",
+      snapshot: { invoiceId: invoice.id, note: "no_inspection_linked" },
     };
   }
 
-  const [pendingVariations, openWhs] = await Promise.all([
-    prisma.scopeVariation.count({
-      where: { inspectionId: ctx.inspectionId, status: "PENDING" },
-    }),
-    prisma.wHSIncident.count({
-      where: {
-        inspectionId: ctx.inspectionId,
-        severity: { in: ["HIGH", "CRITICAL"] },
-        status: "OPEN",
-      },
-    }),
-  ]);
-
-  if (pendingVariations > 0) {
+  const readiness = await closeReadinessChecks(db, ctx.inspectionId);
+  if (!readiness.passed) {
     return {
       passed: false,
-      reason: `${pendingVariations} PENDING ScopeVariation(s) must be resolved before claim close`,
-      snapshot: { invoiceId: invoice.id, pendingVariations },
-    };
-  }
-  if (openWhs > 0) {
-    return {
-      passed: false,
-      reason: `${openWhs} open HIGH/CRITICAL WHSIncident(s) must be resolved before claim close`,
-      snapshot: { invoiceId: invoice.id, openWhs },
+      reason: readiness.reason,
+      snapshot: { invoiceId: invoice.id, ...readiness.snapshot },
     };
   }
 
@@ -110,8 +90,7 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
     snapshot: {
       invoiceId: invoice.id,
       status: invoice.status,
-      pendingVariations: 0,
-      openWhs: 0,
+      ...readiness.snapshot,
     },
   };
 };

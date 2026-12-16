@@ -9,8 +9,10 @@
  * Returns 200 on success and fires SP-E's `exportClosedJobToBYOKStorage`
  * fire-and-forget (rule 13 — failures don't propagate to the user).
  *
- * Returns 409 with `{ error, missing[] }` when a precondition is unmet
- * (mirrors rule 23 evidence-gated promotion).
+ * Returns 409 with `{ error, missing[], reasons[] }` when a precondition is
+ * unmet (mirrors rule 23 evidence-gated promotion). `reasons` carries the
+ * plain-English close-readiness blockers (open WHS incidents, pending
+ * variations, uncertified drying) so the office can act on them.
  *
  * Plan ref: docs/superpowers/plans/2026-05-14-sp-a-job-close.md Task 7.
  */
@@ -32,6 +34,7 @@ import { scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
 import { dispatchReviewAskNotification } from "@/lib/pulse/review-ask";
 import { mirrorClaimProgressLifecycleState } from "@/lib/claim-progress/mirror-lifecycle-state";
 import { apiError, fromException } from "@/lib/api-errors";
+import { closeReadinessChecks } from "@/lib/progress/guards/close-readiness";
 import {
   canPerformTransition,
   resolveProgressRole,
@@ -146,6 +149,39 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           };
         }
 
+        // Close readiness (rule 23): the inspection-level conditions shared
+        // with closeClaimGuard — no pending variations, no open high/critical
+        // WHS incidents, and certified drying once drying was started. Keyed
+        // on the inspection, so it holds whether or not a report or
+        // ClaimProgress row exists (payment is checked above on the
+        // inspection's own invoice).
+        const readiness = await closeReadinessChecks(tx, inspectionId);
+        if (!readiness.passed) {
+          return {
+            code: 409 as const,
+            error: "Job can't be closed yet",
+            missing: [] as string[],
+            reasons: [
+              readiness.reason ?? "This job can't be closed yet. Check the job.",
+            ],
+          };
+        }
+        const closeGuardSnapshot = readiness.snapshot;
+
+        // Record the claim's real current Progress state in the audit trail
+        // (it was hard-coded to INVOICE_PAID). No row = progress never
+        // started; INVOICE_PAID remains the lifecycle-mapped default.
+        const progress = await tx.claimProgress.findFirst({
+          where: {
+            inspectionId,
+            ...(tenancy.data.childInspectionFilter && {
+              inspection: tenancy.data.childInspectionFilter,
+            }),
+          },
+          select: { currentState: true },
+        });
+        const fromState = progress?.currentState ?? ClaimState.INVOICE_PAID;
+
         // CAS — only flip from IN_BILLING. Concurrent calls or status drift
         // surface as a 409 with the synthetic missing key 'status_drift'.
         const completedAt = new Date();
@@ -170,7 +206,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
         const transition = await writeLifecycleTransition({
           inspectionId,
-          fromState: ClaimState.INVOICE_PAID,
+          fromState,
           toState: ClaimState.CLOSED,
           transitionKey: "close_claim",
           actorUserId: userId,
@@ -178,6 +214,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           actorName: session.user.name ?? "User",
           guardSnapshot: {
             softGaps: gate.softGaps,
+            closeReadiness: closeGuardSnapshot,
             preconditions: {
               invoice_paid:
                 ctx.invoiceStatus === "PAID" &&
@@ -201,7 +238,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         await mirrorClaimProgressLifecycleState(tx, {
           inspectionId,
           childInspectionFilter: tenancy.data.childInspectionFilter,
-          previousState: ClaimState.INVOICE_PAID,
+          previousState: fromState,
           currentState: ClaimState.CLOSED,
           closedAt: completedAt,
         });
@@ -215,7 +252,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
       if (result.code !== 200) {
         return NextResponse.json(
-          { error: result.error, missing: result.missing },
+          {
+            error: result.error,
+            missing: result.missing,
+            reasons: "reasons" in result ? result.reasons : [],
+          },
           { status: result.code },
         );
       }

@@ -18,6 +18,9 @@ const inspectionUpdate = vi.fn();
 const claimProgressUpdateMany = vi.fn();
 const userFindUnique = vi.fn();
 const prismaTransaction = vi.fn();
+const closeReadinessChecks = vi.fn();
+const claimProgressFindFirst = vi.fn();
+const inspectionFindFirst = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
@@ -30,6 +33,9 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
 vi.mock("@/lib/queue/exportClosedJobToBYOKStorage", () => ({
   exportClosedJobToBYOKStorage: (...a: unknown[]) =>
     exportClosedJobToBYOKStorage(...a),
+}));
+vi.mock("@/lib/progress/guards/close-readiness", () => ({
+  closeReadinessChecks: (...a: unknown[]) => closeReadinessChecks(...a),
 }));
 vi.mock("@/lib/audit/lifecycle-event", () => ({
   writeLifecycleTransition: (...a: unknown[]) => writeLifecycleTransition(...a),
@@ -80,18 +86,32 @@ beforeEach(() => {
   claimProgressUpdateMany.mockReset();
   userFindUnique.mockReset();
   prismaTransaction.mockReset();
+  closeReadinessChecks.mockReset();
+  claimProgressFindFirst.mockReset();
+  inspectionFindFirst.mockReset();
 
   // Default: transaction runs the callback with a tx mock that mirrors
   // the writes a real Prisma client would do.
   prismaTransaction.mockImplementation(async (fn) =>
     fn({
-      inspection: { updateMany: inspectionUpdateMany },
+      inspection: {
+        updateMany: inspectionUpdateMany,
+        findFirst: inspectionFindFirst,
+      },
       claimProgress: {
-        findFirst: vi.fn().mockResolvedValue({ id: "cp_1", version: 1 }),
+        findFirst: claimProgressFindFirst,
         updateMany: claimProgressUpdateMany,
       },
     }),
   );
+  claimProgressFindFirst.mockResolvedValue({
+    id: "cp_1",
+    version: 1,
+    reportId: "rep_1",
+    currentState: "INVOICE_PAID",
+  });
+  inspectionFindFirst.mockResolvedValue({ reportId: null });
+  closeReadinessChecks.mockResolvedValue({ passed: true, snapshot: { openWhs: 0 } });
   inspectionUpdateMany.mockResolvedValue({ count: 1 });
   claimProgressUpdateMany.mockResolvedValue({ count: 1 });
   resolveInspectionWrite.mockResolvedValue({
@@ -377,5 +397,62 @@ describe("POST /api/inspections/[id]/close — happy path", () => {
     const res = await POST(makeReq(), routeParams);
     expect(res.status).toBe(200);
     await new Promise((r) => setTimeout(r, 10));
+  });
+});
+
+describe("POST /api/inspections/[id]/close — close readiness", () => {
+  const session = { user: { id: "u_1", name: "Alice", role: "USER" } };
+
+  it("runs the readiness checks on the inspection and records the real ClaimProgress state as fromState", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    claimProgressFindFirst.mockResolvedValue({ currentState: "INVOICE_ISSUED" });
+
+    const res = await POST(makeReq(), routeParams);
+
+    expect(res.status).toBe(200);
+    expect(closeReadinessChecks).toHaveBeenCalledWith(expect.anything(), "ins_1");
+    expect(writeLifecycleTransition).toHaveBeenCalledWith(
+      expect.objectContaining({ fromState: "INVOICE_ISSUED" }),
+    );
+    expect(claimProgressUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ previousState: "INVOICE_ISSUED" }),
+      }),
+    );
+  });
+
+  it("409 with plain-English reasons, and no state change or audit row, when a check fails", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    closeReadinessChecks.mockResolvedValue({
+      passed: false,
+      reason: "2 high or critical WHS incidents are still open.",
+      snapshot: { openWhs: 2 },
+    });
+
+    const res = await POST(makeReq(), routeParams);
+
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.reasons).toEqual([
+      "2 high or critical WHS incidents are still open.",
+    ]);
+    expect(body.missing).toEqual([]);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+    expect(writeLifecycleTransition).not.toHaveBeenCalled();
+    expect(claimProgressUpdateMany).not.toHaveBeenCalled();
+    expect(exportClosedJobToBYOKStorage).not.toHaveBeenCalled();
+  });
+
+  it("closes a job with no report or ClaimProgress row (office intake jobs) and keeps the INVOICE_PAID default", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    claimProgressFindFirst.mockResolvedValue(null);
+
+    const res = await POST(makeReq(), routeParams);
+
+    expect(res.status).toBe(200);
+    expect(closeReadinessChecks).toHaveBeenCalledWith(expect.anything(), "ins_1");
+    expect(writeLifecycleTransition).toHaveBeenCalledWith(
+      expect.objectContaining({ fromState: "INVOICE_PAID" }),
+    );
   });
 });

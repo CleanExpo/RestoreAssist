@@ -7,6 +7,7 @@
  *    - DryingGoalRecord.goalAchieved = true AND signedOffBy set
  *    - At least one MoistureReading with isBaseline = true (unaffected baseline)
  *    - At least one MoistureReading with isMonitoringPoint = true
+ *    - Invalidated readings (invalidatedAt set) never count
  *
  *  SCOPE_APPROVED → DRYING_ACTIVE (commence_drying)
  *    - Minimal guard; drying start doesn't need heavy evidence
@@ -49,10 +50,18 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
       },
     }),
     prisma.moistureReading.count({
-      where: { inspectionId: ctx.inspectionId, isBaseline: true },
+      where: {
+        inspectionId: ctx.inspectionId,
+        isBaseline: true,
+        invalidatedAt: null,
+      },
     }),
     prisma.moistureReading.count({
-      where: { inspectionId: ctx.inspectionId, isMonitoringPoint: true },
+      where: {
+        inspectionId: ctx.inspectionId,
+        isMonitoringPoint: true,
+        invalidatedAt: null,
+      },
     }),
   ]);
 

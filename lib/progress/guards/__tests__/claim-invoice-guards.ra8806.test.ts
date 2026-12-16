@@ -280,6 +280,115 @@ describe("RA-8806 close_claim", () => {
   });
 });
 
+describe("close_claim — no linked inspection and drying", () => {
+  const goal = (over = {}) => ({
+    id: "g_1",
+    goalAchieved: true,
+    signedOffBy: "u_senior",
+    signedOffAt: new Date(),
+    ...over,
+  });
+  const reading = (over = {}) => ({
+    isBaseline: false,
+    isMonitoringPoint: false,
+    invalidatedAt: null as Date | null,
+    ...over,
+  });
+  const liveSet = [
+    reading({ isBaseline: true }),
+    reading({ isMonitoringPoint: true }),
+  ];
+  const close = (opts: Parameters<typeof fakeDb>[0]) =>
+    closeClaimGuard(
+      fakeDb({ invoices: [invoice()], ...opts }),
+      ctx("close_claim"),
+    );
+
+  it("blocks, rather than passes, when no inspection is linked", async () => {
+    const res = await closeClaimGuard(fakeDb({ invoices: [invoice()] }), {
+      ...ctx("close_claim"),
+      inspectionId: null,
+    });
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("no linked inspection");
+  });
+
+  it("passes when the job has no drying requirement", async () => {
+    const res = await close({});
+    expect(res.passed).toBe(true);
+    expect(res.snapshot.dryingStarted).toBe(false);
+  });
+
+  it("passes with achieved, signed drying on live readings", async () => {
+    const res = await close({ goalRecords: [goal()], readings: liveSet });
+    expect(res.passed).toBe(true);
+    expect(res.snapshot.dryingStarted).toBe(true);
+  });
+
+  it("does not require certification when readings exist but drying was never started (no goal record)", async () => {
+    // Deliberate: blocking every job with a stray reading would stop existing
+    // customers closing small jobs. Certification is required once a drying
+    // goal exists; readings-only jobs are a product decision for later.
+    const res = await close({ readings: liveSet });
+    expect(res.passed).toBe(true);
+    expect(res.snapshot.dryingStarted).toBe(false);
+  });
+
+  it("explains drying blockers in plain English, not field names", async () => {
+    const res = await close({
+      goalRecords: [goal({ goalAchieved: false })],
+      readings: liveSet,
+    });
+    expect(res.reason).toContain("the drying goal hasn't been met");
+    expect(res.reason).not.toMatch(/DryingGoalRecord|goalAchieved/);
+  });
+
+  it("blocks when the drying goal is not achieved", async () => {
+    const res = await close({
+      goalRecords: [goal({ goalAchieved: false })],
+      readings: liveSet,
+    });
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("Drying isn't certified");
+  });
+
+  it("blocks when drying is not signed off", async () => {
+    const res = await close({
+      goalRecords: [goal({ signedOffBy: null, signedOffAt: null })],
+      readings: liveSet,
+    });
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("signed off");
+  });
+
+  it("blocks when the baseline or monitoring reading was invalidated", async () => {
+    const invalidated = new Date();
+    const noBaseline = await close({
+      goalRecords: [goal()],
+      readings: [
+        reading({ isBaseline: true, invalidatedAt: invalidated }),
+        reading({ isMonitoringPoint: true }),
+      ],
+    });
+    const noMonitoring = await close({
+      goalRecords: [goal()],
+      readings: [
+        reading({ isBaseline: true }),
+        reading({ isMonitoringPoint: true, invalidatedAt: invalidated }),
+      ],
+    });
+    expect(noBaseline.passed).toBe(false);
+    expect(noMonitoring.passed).toBe(false);
+  });
+
+  it("treats a job whose only readings are invalidated, with no goal record, as no drying requirement", async () => {
+    const res = await close({
+      readings: [reading({ isBaseline: true, invalidatedAt: new Date() })],
+    });
+    expect(res.passed).toBe(true);
+  });
+});
+
 describe("RA-8806 issue_invoice past the read cap", () => {
   it("refuses when the report holds more invoices than were read, even with an issued one among them", async () => {
     const many = Array.from({ length: 51 }, () =>
