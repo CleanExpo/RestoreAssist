@@ -10,6 +10,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatusBadge } from "@/components/StatusBadge";
 import { EmptyState } from "@/components/EmptyState";
 import { RAIcon } from "@/components/brand/RAIcon";
+import {
+  STANDARDS_TEXT_BLOCKED_MESSAGE,
+  STANDARDS_TEXT_TO_AI_PERMITTED,
+} from "@/lib/standards/ai-use-policy";
 
 interface TierRow {
   kind: string;
@@ -145,9 +149,9 @@ export default function AdminRagPage() {
           RAG corpus (IICRC)
         </h1>
         <p className="text-sm text-neutral-500 mt-1">
-          Operator ingest and health for the pgvector standards corpus. Paste
-          plain text extracted from licensed PDFs — never commit verbatim
-          standards into git.
+          {STANDARDS_TEXT_TO_AI_PERMITTED
+            ? "Operator ingest and health for the pgvector standards corpus. Paste plain text extracted from licensed PDFs — never commit verbatim standards into git."
+            : "Turned off. This page only shows whether this corpus holds any standards text."}
         </p>
       </div>
 
@@ -168,7 +172,11 @@ export default function AdminRagPage() {
         <EmptyState
           icon={<RAIcon name="ai" size={40} decorative className="h-10 w-10" />}
           title="Corpus is empty"
-          description="Ingest licensed plain-text extracts below. Probe will return nothing until chunks exist — we never invent retrieval hits."
+          description={
+            STANDARDS_TEXT_TO_AI_PERMITTED
+              ? "Ingest licensed plain-text extracts below. Probe will return nothing until chunks exist — we never invent retrieval hits."
+              : "This corpus holds no standards text, which is how it should be."
+          }
         />
       )}
 
@@ -183,7 +191,11 @@ export default function AdminRagPage() {
             <CardContent>
               <div className="flex items-center gap-2">
                 <p className="text-3xl font-bold">{data.total}</p>
-                <StatusBadge tone="success">Healthy</StatusBadge>
+                {STANDARDS_TEXT_TO_AI_PERMITTED ? (
+                  <StatusBadge tone="success">Healthy</StatusBadge>
+                ) : (
+                  <StatusBadge tone="warning">Should be empty</StatusBadge>
+                )}
               </div>
             </CardContent>
           </Card>
@@ -227,95 +239,110 @@ export default function AdminRagPage() {
         </Card>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Ingest plain text</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <Label htmlFor="standard">Standard</Label>
-              <Input
-                id="standard"
-                value={standard}
-                onChange={(e) => setStandard(e.target.value)}
-              />
-            </div>
-            <div>
-              <Label htmlFor="edition">Edition</Label>
-              <Input
-                id="edition"
-                value={edition}
-                onChange={(e) => setEdition(e.target.value)}
-              />
-            </div>
-            <div>
-              <Label htmlFor="fileName">File name</Label>
-              <Input
-                id="fileName"
-                value={fileName}
-                onChange={(e) => setFileName(e.target.value)}
-              />
-            </div>
-          </div>
-          <div>
-            <Label htmlFor="text">Extracted text</Label>
-            <textarea
-              id="text"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              rows={10}
-              className="mt-1 w-full rounded-md border border-neutral-300 dark:border-slate-700 bg-transparent px-3 py-2 text-sm"
-              placeholder="Paste pdftotext output here…"
-            />
-          </div>
-          {ingestError && (
-            <p className="text-sm text-destructive">{ingestError}</p>
-          )}
-          {ingestResult && (
-            <p className="text-sm text-success">
-              Upserted {ingestResult.chunksUpserted}, skipped{" "}
-              {ingestResult.chunksSkipped} across {ingestResult.filesProcessed}{" "}
-              file(s).
-            </p>
-          )}
-          <Button
-            type="button"
-            disabled={ingesting || !text.trim()}
-            onClick={() => void handleIngest()}
-          >
-            {ingesting ? "Ingesting…" : "Run ingest"}
-          </Button>
-        </CardContent>
-      </Card>
+      {!STANDARDS_TEXT_TO_AI_PERMITTED && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Adding standards text is turned off</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <p className="text-sm">{STANDARDS_TEXT_BLOCKED_MESSAGE}</p>
+          </CardContent>
+        </Card>
+      )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Retrieval probe</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="flex gap-2">
-            <Input
-              value={probeQ}
-              onChange={(e) => setProbeQ(e.target.value)}
-              placeholder="e.g. Category 3 water drying goals"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              disabled={probing || !probeQ.trim()}
-              onClick={() => void handleProbe()}
-            >
-              {probing ? "…" : "Probe"}
-            </Button>
-          </div>
-          {probeResult != null && (
-            <pre className="text-xs overflow-auto max-h-64 rounded border border-neutral-200 dark:border-slate-700 p-3 bg-neutral-50 dark:bg-slate-900">
-              {JSON.stringify(probeResult, null, 2)}
-            </pre>
-          )}
-        </CardContent>
-      </Card>
+      {STANDARDS_TEXT_TO_AI_PERMITTED && (
+        <>
+          <Card>
+            <CardHeader>
+              <CardTitle>Ingest plain text</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <Label htmlFor="standard">Standard</Label>
+                  <Input
+                    id="standard"
+                    value={standard}
+                    onChange={(e) => setStandard(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="edition">Edition</Label>
+                  <Input
+                    id="edition"
+                    value={edition}
+                    onChange={(e) => setEdition(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="fileName">File name</Label>
+                  <Input
+                    id="fileName"
+                    value={fileName}
+                    onChange={(e) => setFileName(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div>
+                <Label htmlFor="text">Extracted text</Label>
+                <textarea
+                  id="text"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  rows={10}
+                  className="mt-1 w-full rounded-md border border-neutral-300 dark:border-slate-700 bg-transparent px-3 py-2 text-sm"
+                  placeholder="Paste pdftotext output here…"
+                />
+              </div>
+              {ingestError && (
+                <p className="text-sm text-destructive">{ingestError}</p>
+              )}
+              {ingestResult && (
+                <p className="text-sm text-success">
+                  Upserted {ingestResult.chunksUpserted}, skipped{" "}
+                  {ingestResult.chunksSkipped} across {ingestResult.filesProcessed}{" "}
+                  file(s).
+                </p>
+              )}
+              <Button
+                type="button"
+                disabled={ingesting || !text.trim()}
+                onClick={() => void handleIngest()}
+              >
+                {ingesting ? "Ingesting…" : "Run ingest"}
+              </Button>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Retrieval probe</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex gap-2">
+                <Input
+                  value={probeQ}
+                  onChange={(e) => setProbeQ(e.target.value)}
+                  placeholder="e.g. Category 3 water drying goals"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={probing || !probeQ.trim()}
+                  onClick={() => void handleProbe()}
+                >
+                  {probing ? "…" : "Probe"}
+                </Button>
+              </div>
+              {probeResult != null && (
+                <pre className="text-xs overflow-auto max-h-64 rounded border border-neutral-200 dark:border-slate-700 p-3 bg-neutral-50 dark:bg-slate-900">
+                  {JSON.stringify(probeResult, null, 2)}
+                </pre>
+              )}
+            </CardContent>
+          </Card>
+        </>
+      )}
     </div>
   );
 }

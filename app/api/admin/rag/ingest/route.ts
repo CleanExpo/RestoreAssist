@@ -8,6 +8,10 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { ragIngestBodySchema } from "@/lib/rag/ingest-body";
 import { runStandardsIngest } from "@/lib/rag/run-standards-ingest";
+import {
+  STANDARDS_TEXT_BLOCKED_MESSAGE,
+  STANDARDS_TEXT_TO_AI_PERMITTED,
+} from "@/lib/standards/ai-use-policy";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -19,6 +23,14 @@ export async function POST(request: NextRequest) {
   // Platform-owned surface: tenant ADMIN is every self-registered owner.
   const operator = verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
+
+  if (!STANDARDS_TEXT_TO_AI_PERMITTED) {
+    return apiError(request, {
+      code: "FORBIDDEN",
+      message: STANDARDS_TEXT_BLOCKED_MESSAGE,
+      status: 403,
+    });
+  }
 
   try {
     const body = ragIngestBodySchema.safeParse(await request.json());

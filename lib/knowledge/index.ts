@@ -17,6 +17,7 @@
  */
 
 import { prisma } from "@/lib/prisma";
+import { STANDARDS_TEXT_TO_AI_PERMITTED } from "@/lib/standards/ai-use-policy";
 import { EvidenceClass, EvidenceItemStatus } from "@prisma/client";
 
 // ---------------------------------------------------------------------------
@@ -265,7 +266,7 @@ async function _traverseOne(
       });
       if (item) {
         const standard = _evidenceClassToIicrcStandard(item.evidenceClass);
-        if (standard) {
+        if (standard && STANDARDS_TEXT_TO_AI_PERMITTED) {
           const chunks = await prisma.iicrcChunk.findMany({
             where: { standard },
             take: Math.min(limit, 3),
@@ -462,7 +463,7 @@ export async function expandContext(
   const iicrcNodeIds = new Set<string>();
   for (const [evidenceClass] of evidenceByClass) {
     const standard = _evidenceClassToIicrcStandard(evidenceClass);
-    if (!standard) continue;
+    if (!standard || !STANDARDS_TEXT_TO_AI_PERMITTED) continue;
 
     const chunks = await prisma.iicrcChunk.findMany({
       where: { standard },
