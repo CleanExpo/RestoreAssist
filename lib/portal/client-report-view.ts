@@ -159,7 +159,6 @@ export const CLIENT_REPORT_SELECT = {
           isBaseline: true,
           recordedAt: true,
           createdAt: true,
-          point: { select: { dryTarget: true } },
         },
       },
       scopeItems: {
@@ -401,7 +400,6 @@ function moisture(
       moistureLevel: num(r.moistureLevel, r.value, r.reading, r.moisture),
       unit: str(r.unit),
       isBaseline: r.isBaseline === true,
-      pointTarget: num(r.pointTarget),
       date: dateText(r.date, r.readingDate),
     }))
     .filter((r) => r.moistureLevel !== null);
@@ -431,7 +429,6 @@ function moisture(
             moistureLevel: r.moistureLevel as number,
             isBaseline: r.isBaseline,
             unit: r.unit,
-            pointTarget: r.pointTarget,
           },
           references,
         )

@@ -338,7 +338,6 @@ export async function GET(request: NextRequest, context: RouteContext) {
             depth: true,
             notes: true,
             photoUrl: true,
-            point: { select: { dryTarget: true } },
             unit: true,
             deviceVendor: true,
             deviceModel: true,

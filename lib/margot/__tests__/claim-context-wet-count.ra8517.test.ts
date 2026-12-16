@@ -4,7 +4,7 @@ import { loadClaimContext } from "@/lib/margot/claim-context";
 // RA-8517 item 6: Margot's claim context counted "wet" readings with a fixed
 // 15%, which names no source and ignores the job's reference readings. It now
 // asks the drying-goal owner (reference reading first, else the guide value).
-// PR 2872 release gate: permanent points (own dry target, REMOVED left out)
+// PR 2872 release gate: permanent points (REMOVED left out)
 // and no row cap that can drop a baseline or an older location.
 
 type Row = {
@@ -19,7 +19,7 @@ type Row = {
   recordedAt: Date;
   createdAt: Date;
   pointId: string | null;
-  point: { dryTarget: number | null; status: string } | null;
+  point: { status: string } | null;
 };
 
 const at = (d: string) => new Date(`2026-11-${d}T09:00:00Z`);
@@ -140,26 +140,14 @@ describe("loadClaimContext wetReadingCount (RA-8517 item 6)", () => {
 });
 
 describe("loadClaimContext with permanent monitoring points (PR 2872 release gate)", () => {
-  it("applies a point's own stricter dry target, as certification does", async () => {
-    // Timber 15%: under the timber guide, but above this point's target of 12%.
-    const ctx = await loadClaimContext(
-      prismaWith(
-        [row({ id: "p1r1", location: "Hall", surfaceType: "timber", moistureLevel: 15, pointId: "p1", point: { dryTarget: 12, status: "ACTIVE" } })],
-        1,
-      ),
-      { inspectionId: "insp-1" },
-    );
-    expect(ctx?.wetReadingCount).toBe(1);
-  });
-
   it("one newest reading per point; two points in one room stay separate; REMOVED left out", async () => {
     const ctx = await loadClaimContext(
       prismaWith(
         [
-          row({ id: "p1r1", location: "Hall", surfaceType: "timber", moistureLevel: 30, pointId: "p1", point: { dryTarget: null, status: "ACTIVE" }, recordedAt: at("10") }),
-          row({ id: "p1r2", location: "Hall", surfaceType: "timber", moistureLevel: 9, pointId: "p1", point: { dryTarget: null, status: "ACTIVE" }, recordedAt: at("12") }),
-          row({ id: "p2r1", location: "Hall", surfaceType: "timber", moistureLevel: 30, pointId: "p2", point: { dryTarget: null, status: "ACTIVE" } }),
-          row({ id: "p3r1", location: "Hall", surfaceType: "timber", moistureLevel: 40, pointId: "p3", point: { dryTarget: null, status: "REMOVED" } }),
+          row({ id: "p1r1", location: "Hall", surfaceType: "timber", moistureLevel: 30, pointId: "p1", point: { status: "ACTIVE" }, recordedAt: at("10") }),
+          row({ id: "p1r2", location: "Hall", surfaceType: "timber", moistureLevel: 9, pointId: "p1", point: { status: "ACTIVE" }, recordedAt: at("12") }),
+          row({ id: "p2r1", location: "Hall", surfaceType: "timber", moistureLevel: 30, pointId: "p2", point: { status: "ACTIVE" } }),
+          row({ id: "p3r1", location: "Hall", surfaceType: "timber", moistureLevel: 40, pointId: "p3", point: { status: "REMOVED" } }),
         ],
         2,
       ),

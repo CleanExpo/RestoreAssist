@@ -33,7 +33,6 @@ const POINT_SELECT = {
   room: true,
   position: true,
   material: true,
-  dryTarget: true,
   status: true,
   closedInVisitId: true,
   sketchRoomId: true,
@@ -101,12 +100,11 @@ export function addPoint(
         room: data.room,
         position: data.position,
         material: data.material,
-        dryTarget: data.dryTarget,
         sketchRoomId: data.sketchRoomId,
         createdInVisitId: visit.id,
         createdById: userId,
       },
-      select: { id: true, room: true, position: true, material: true, dryTarget: true, status: true, sketchRoomId: true },
+      select: { id: true, room: true, position: true, material: true, status: true, sketchRoomId: true },
     });
     await audit(tx, inspectionId, userId, "Monitoring point added", "MoisturePoint", point.id, {
       visitNumber: visit.visitNumber,
@@ -223,7 +221,6 @@ export function saveReading(
         surfaceType: reading.surfaceType,
         unit: reading.unit,
         moistureLevel,
-        pointTarget: point.dryTarget,
       });
       if (gap) {
         await tx.moisturePoint.update({
@@ -260,7 +257,7 @@ export function setPointOutcome(
         throw new VisitRefusal(409, "CONFLICT", `${pointLabel(point)} already has a reading today.`);
       }
     }
-    if (outcome === "DRY_STOPPED") await assertPointIsDry(tx, inspectionId, pointId, pointLabel(point), point.dryTarget);
+    if (outcome === "DRY_STOPPED") await assertPointIsDry(tx, inspectionId, pointId, pointLabel(point));
     await tx.siteVisitPointOutcome.upsert({
       where: { siteVisitId_pointId: { siteVisitId: visit.id, pointId } },
       create: { siteVisitId: visit.id, pointId, outcome, recordedById: userId },
@@ -282,7 +279,7 @@ export function setPointOutcome(
 /**
  * "Dry, monitoring stopped" needs the point's newest valid reading to be at or
  * below its drying goal, judged exactly as certification judges it (the job's
- * reference readings, the stored targets, the point's own stricter target).
+ * reference readings and stored material targets).
  * A stopped point is not read again, so stopping it while wet would leave a
  * wet last reading that blocks the drying goal with no way to replace it.
  */
@@ -291,7 +288,6 @@ async function assertPointIsDry(
   inspectionId: string,
   pointId: string,
   label: string,
-  pointTarget: number | null,
 ): Promise<void> {
   const last = await tx.moistureReading.findFirst({
     where: { inspectionId, pointId, invalidatedAt: null },
@@ -301,7 +297,7 @@ async function assertPointIsDry(
   if (!last) {
     throw new VisitRefusal(409, "CONFLICT", `${label} has no reading yet. Take a reading before marking it dry.`);
   }
-  const gap = await pointDryingGap(tx, inspectionId, { ...last, pointTarget });
+  const gap = await pointDryingGap(tx, inspectionId, last);
   if (gap) {
     throw new VisitRefusal(
       409,
@@ -364,7 +360,6 @@ export interface RoundRow {
   room: string;
   position: string | null;
   material: string;
-  dryTarget: number | null;
   status: "ACTIVE" | "REMOVED" | "STOPPED";
   last: { moistureLevel: number; recordedAt: Date; visitNumber: number | null } | null;
   today: { readingId: string; moistureLevel: number } | null;
@@ -430,7 +425,6 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
       room: p.room,
       position: p.position,
       material: p.material,
-      dryTarget: p.dryTarget,
       // As it stood on this visit, not as it stands today.
       status: statusOnVisitNumber(p, visit.visitNumber) as typeof p.status,
       last: last

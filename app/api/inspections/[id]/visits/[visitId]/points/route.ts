@@ -2,7 +2,7 @@
  * Return-visit round — POST /api/inspections/[id]/visits/[visitId]/points
  *
  * Add a monitoring point on an open visit: room, material, optional position,
- * dry target, drawn room and first reading. An Idempotency-Key header makes a
+ * drawn room and first reading. An Idempotency-Key header makes a
  * resend after a dropped connection return the first answer, not a second point.
  */
 import { NextRequest, NextResponse } from "next/server";

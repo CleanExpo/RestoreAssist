@@ -117,7 +117,6 @@ export interface NewPoint {
   room: string;
   position: string | null;
   material: string;
-  dryTarget: number | null;
   sketchRoomId: string | null;
   /** Optional first reading, taken now on this visit. */
   moistureLevel: number | null;
@@ -131,11 +130,6 @@ export function parseNewPoint(body: unknown): NewPointParse {
   if (!room) return { ok: false, error: "Room is required" };
   const material = text(b.material, 100);
   if (!material) return { ok: false, error: "Material is required" };
-  let dryTarget: number | null = null;
-  if (b.dryTarget !== undefined && b.dryTarget !== null) {
-    dryTarget = parseMoistureLevel(b.dryTarget);
-    if (dryTarget === null) return { ok: false, error: "Dry target must be a number from 0 to 100" };
-  }
   let moistureLevel: number | null = null;
   if (b.moistureLevel !== undefined && b.moistureLevel !== null) {
     moistureLevel = parseMoistureLevel(b.moistureLevel);
@@ -147,7 +141,6 @@ export function parseNewPoint(body: unknown): NewPointParse {
       room,
       position: text(b.position, 200),
       material,
-      dryTarget,
       sketchRoomId: text(b.sketchRoomId, 64),
       moistureLevel,
     },

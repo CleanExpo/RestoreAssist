@@ -26,9 +26,15 @@ vi.mock("@/lib/prisma", () => ({
     $transaction: vi.fn(),
   },
 }));
-const buildScopeUserMessage = vi.fn((_input: unknown) => "scope user message");
 vi.mock("@/lib/scope-narrative-prompts", () => ({
-  buildScopeUserMessage: (input: unknown) => buildScopeUserMessage(input),
+  buildScopeUserMessage: () => "scope user message",
+}));
+vi.mock("@/lib/iicrc-dry-standards", () => ({
+  getDryStandard: () => ({ dryThreshold: 16 }),
+  getMoistureStatus: () => "dry",
+  isProgressReading: (r: { isBaseline?: boolean; invalidatedAt?: unknown }) => !r.isBaseline && !r.invalidatedAt,
+  pickReferenceReadings: () => ({}),
+  resolveDryingGoal: () => ({ target: 16, basis: "guide" }),
 }));
 vi.mock("@/lib/ai/rag-context", () => ({
   safeRetrieveSimilarJobs: (...args: unknown[]) =>
@@ -63,7 +69,6 @@ beforeEach(() => {
   generateScopeStream.mockReset();
   assessS500IntakeComplete.mockReset();
   getClaimTypePrompt.mockClear();
-  buildScopeUserMessage.mockClear();
   assessS500IntakeComplete.mockResolvedValue({ ok: true });
 
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
@@ -144,30 +149,6 @@ describe("POST /api/inspections/[id]/generate-scope", () => {
       "INCIDENT_DATE",
     ]);
     expect(generateScopeStream).not.toHaveBeenCalled();
-  });
-
-  it("passes the stricter point target and status to the scope prompt", async () => {
-    inspectionFindFirst.mockResolvedValueOnce({
-      propertyAddress: "1 Test St, Brisbane, QLD",
-      moistureReadings: [
-        { location: "Hall", surfaceType: "timber", moistureLevel: 14, unit: "%", point: { dryTarget: 12 } },
-      ],
-      environmentalData: [],
-      classifications: [{ category: "2", class: "2" }],
-      scopeItems: [],
-    });
-    generateScopeStream.mockResolvedValueOnce({ ok: true, data: emptyStream() });
-    const response = await POST(postRequest(), {
-      params: Promise.resolve({ id: "inspection_1" }),
-    });
-    await response.text();
-    expect(response.status).toBe(200);
-    expect(inspectionFindFirst.mock.calls[0][0].include.moistureReadings.select.point).toEqual({
-      select: { dryTarget: true },
-    });
-    expect(buildScopeUserMessage).toHaveBeenCalledWith(expect.objectContaining({
-      moistureReadings: [expect.objectContaining({ target: 12, targetBasis: "point", status: "DRYING" })],
-    }));
   });
 
   it("threads the resolved workspace key into generateScopeStream", async () => {

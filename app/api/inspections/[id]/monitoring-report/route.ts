@@ -26,7 +26,7 @@ import {
   DRYING_GOAL_BASIS_SHORT,
   isProgressReading,
   pickReferenceReadings,
-  readingGoalStatus,
+  resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
 
 /** Format a Date to a YYYY-MM-DD string in local time */
@@ -43,7 +43,6 @@ interface RawReading {
   depth: string;
   notes: string | null;
   isBaseline: boolean;
-  point: { dryTarget: number | null } | null;
   unit: string | null;
   invalidatedAt: Date | null;
   recordedAt: Date;
@@ -59,7 +58,6 @@ interface ReadingSnapshot {
   depth: string;
   /** Recorded unit; a reference applies only to a moisture-content reading. */
   unit: string | null;
-  pointTarget: number | null;
   target: number;
   aboveTarget: boolean;
   notes: string | null;
@@ -125,7 +123,6 @@ async function buildReport(
           depth: true,
           notes: true,
           isBaseline: true,
-          point: { select: { dryTarget: true } },
           unit: true,
           invalidatedAt: true,
           recordedAt: true,
@@ -165,8 +162,12 @@ async function buildReport(
     const dayReadings = byDate.get(date)!;
 
     const snapshots: ReadingSnapshot[] = dayReadings.map((r: RawReading) => {
-      const pointTarget = r.point?.dryTarget ?? null;
-      const { target } = readingGoalStatus(r, references, undefined, pointTarget).goal;
+      const target = resolveDryingGoal(
+        r.surfaceType,
+        references,
+        undefined,
+        r.unit,
+      ).target;
       return {
         id: r.id,
         location: r.location,
@@ -174,7 +175,6 @@ async function buildReport(
         moistureLevel: r.moistureLevel,
         depth: r.depth,
         unit: r.unit,
-        pointTarget,
         target,
         aboveTarget: r.moistureLevel > target,
         notes: r.notes,

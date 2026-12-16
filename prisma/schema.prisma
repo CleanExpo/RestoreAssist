@@ -9206,8 +9206,6 @@ model MoisturePoint {
   position         String?
   /// The material measured (plasterboard, timber, concrete ...).
   material         String
-  /// The job's own dry reference for this material, in the readings' unit.
-  dryTarget        Float?
   /// Optional link to the drawn room. The plan is never required.
   sketchRoomId     String?
   sketchRoom       SketchRoom?         @relation("MoisturePointRoom", fields: [sketchRoomId], references: [id], onDelete: SetNull)

@@ -70,7 +70,7 @@ export interface MoistureReadingInput {
    * RA-8508: "reference" = the job's reading from unaffected like material;
    * "guide" = a starting guide value that is not a published standard.
    */
-  targetBasis?: "reference" | "point" | "guide";
+  targetBasis?: "reference" | "guide";
   status: "DRY" | "DRYING" | "WET";
 }
 
@@ -214,9 +214,7 @@ export function buildScopeUserMessage(input: ScopeNarrativeInput): string {
       const basis =
         r.targetBasis === "reference"
           ? "reference reading from unaffected like material"
-          : r.targetBasis === "point"
-            ? "dry target set for this monitoring point"
-            : "starting guide, not a standard";
+          : "starting guide, not a standard";
       lines.push(
         `- ${r.location} (${r.surfaceType}): ${r.moistureLevel}% [goal ≤${r.target}%, ${basis}] ${statusEmoji} ${r.status}`,
       );

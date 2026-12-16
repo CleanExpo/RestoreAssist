@@ -53,7 +53,6 @@ export async function loadClaimContext(
     recordedAt: true,
     createdAt: true,
     pointId: true,
-    point: { select: { dryTarget: true } },
   } as const;
   const job = { inspectionId: args.inspectionId, invalidatedAt: null };
   // No sampling anywhere: each query returns exactly the rows it needs, in a
@@ -93,16 +92,13 @@ export async function loadClaimContext(
 
   const latest = latestMonitoringReadingsForDryingGoal([...pointRows, ...legacyRows]);
   // RA-8517: no fixed number here. The drying goal owner decides, using the
-  // job's reference readings first and the guide only without one, and (as
-  // certification does) a point's own stricter dry target.
+  // job's reference readings first and the guide only without one.
   const references = pickReferenceReadings(baselines);
   const wetReadingCount = latest.filter(
     (r) =>
       readingGoalStatus(
         { surfaceType: r.surfaceType, moistureLevel: r.moistureLevel, unit: r.unit },
         references,
-        undefined,
-        r.point?.dryTarget ?? null,
       ).status !== "dry",
   ).length;
   const baselineCaptured = baselines.length > 0;

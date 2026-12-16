@@ -38,7 +38,6 @@ interface MoistureReading {
   recordedAt: string;
   /** Recorded unit; a reference applies only to a moisture-content reading. */
   unit?: string | null;
-  pointTarget?: number | null;
 }
 
 interface MoistureTrendChartProps {
@@ -49,14 +48,16 @@ interface MoistureTrendChartProps {
 }
 
 function goalFor(
-  r: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit" | "pointTarget">,
+  r: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit">,
   references: Record<string, number>,
 ): ChartReadingGoal {
-  return chartReadingGoal(r, references, GUIDE_MATERIAL, r.pointTarget);
+  return chartReadingGoal(r, references, GUIDE_MATERIAL);
 }
 
 function goalText(goal: ChartReadingGoal): string {
-  return `${goal.basis === "point" ? "point target" : goal.basis} ≤${goal.target}%`;
+  return goal.basis === "reference"
+    ? `reference ≤${goal.target}%`
+    : `guide ≤${goal.target}%`;
 }
 
 const STATUS_TEXT = {
@@ -135,14 +136,13 @@ function CustomTooltip({ active, payload, label, readings, references }: any) {
       </p>
       {payload.map((entry: any) => {
         const source = (readings as MoistureReading[] | undefined)?.find(
-          (r) => r.location === entry.dataKey && new Date(r.recordedAt).getTime() === entry.payload?.time,
+          (r) => r.location === entry.dataKey,
         );
         const goal = goalFor(
           {
             surfaceType: source?.surfaceType ?? GUIDE_MATERIAL,
             moistureLevel: entry.value,
             unit: source?.unit,
-            pointTarget: source?.pointTarget,
           },
           references ?? {},
         );
@@ -415,7 +415,9 @@ export default function MoistureTrendChart({
                         {/* Without a reference reading this is guide-relative
                             only, so it never calls a location dry (RA-8508). */}
                         <CheckCircle2 size={11} />{" "}
-                        At or below {goal.basis === "point" ? "point target" : goal.basis}
+                        {goal.basis === "reference"
+                          ? "At or below reference"
+                          : "At or below guide"}
                       </span>
                     ) : goal.status === "drying" ? (
                       <span className="inline-flex items-center gap-1 text-xs text-warning-subtle-foreground bg-warning-subtle px-2 py-0.5 rounded-full">

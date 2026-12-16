@@ -175,7 +175,6 @@ export async function renderReportPdf(
               isMonitoringPoint: true,
               recordedAt: true,
               createdAt: true,
-              point: { select: { dryTarget: true } },
             },
           },
           // RA-7006 Gap 6: uploaded floor-plan image, appended to the PDF.

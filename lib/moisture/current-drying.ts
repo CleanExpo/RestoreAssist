@@ -5,7 +5,6 @@
  *
  *  - Readings on a REMOVED point (material cut out) leave the evaluation;
  *    their history stays.
- *  - Each point's own dry target applies when stricter (withPointTarget).
  *  - Every ACTIVE or STOPPED point needs a valid reading: one unmeasured point, or one
  *    whose readings were all invalidated, keeps the goal open.
  *  - No visit may be open: an open round can still change (a removal undone,
@@ -27,7 +26,7 @@ export const CURRENT_DRYING_READING_SELECT = {
   recordedAt: true,
   createdAt: true,
   pointId: true,
-  point: { select: { status: true, dryTarget: true } },
+  point: { select: { status: true } },
 } as const;
 
 export type CurrentDryingRow = Prisma.MoistureReadingGetPayload<{
@@ -43,7 +42,7 @@ export function assessCurrentDrying(
 ) {
   const readings = latestMonitoringReadingsForDryingGoal(
     rows.filter((r) => r.point?.status !== "REMOVED"),
-  ).map((r) => ({ ...r, pointTarget: r.point?.dryTarget ?? null }));
+  );
   const read = new Set(readings.map((r) => r.pointId).filter(Boolean));
   const unreadPoints = requiredPoints.filter((p) => !read.has(p.id));
   const evaluation = evaluateDryingGoal(readings, materialTargets, pickReferenceReadings(rows));

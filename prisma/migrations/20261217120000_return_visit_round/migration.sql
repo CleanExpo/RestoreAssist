@@ -34,7 +34,6 @@ CREATE TABLE "MoisturePoint" (
     "room" TEXT NOT NULL,
     "position" TEXT,
     "material" TEXT NOT NULL,
-    "dryTarget" DOUBLE PRECISION,
     "sketchRoomId" TEXT,
     "status" "MoisturePointStatus" NOT NULL DEFAULT 'ACTIVE',
     "createdInVisitId" TEXT,

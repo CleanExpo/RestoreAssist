@@ -10,7 +10,7 @@ import {
 } from "../visit-round";
 
 // ─── In-memory job for the write helpers ─────────────────────────────────────
-type Point = PointForRound & { inspectionId: string; material: string; dryTarget?: number | null };
+type Point = PointForRound & { inspectionId: string; material: string };
 type Reading = { id: string; inspectionId: string; pointId: string; siteVisitId: string; moistureLevel: number; invalidatedAt: Date | null };
 type Outcome = { siteVisitId: string; pointId: string; outcome: string; clearedAt?: Date | null };
 
@@ -38,7 +38,7 @@ const tx = {
     create: async ({ data }: { data: Omit<Point, "id" | "status" | "closedInVisitId"> }) => {
       const p = { ...data, id: `p${db.points.length + 1}`, status: "ACTIVE" as const, closedInVisitId: null };
       db.points.push(p as Point);
-      return { ...p, dryTarget: null };
+      return p;
     },
     findFirst: async ({ where }: { where: Record<string, unknown> }) => db.points.find((p) => matches(p, where)) ?? null,
     update: async ({ where, data }: { where: { id: string }; data: Partial<Point> }) =>
@@ -158,13 +158,12 @@ describe("the round rule", () => {
   });
 
   it("parses a new point and refuses bad values", () => {
-    expect(parseNewPoint({ room: " Hallway ", material: "plasterboard", dryTarget: 16, moistureLevel: 28 })).toEqual({
+    expect(parseNewPoint({ room: " Hallway ", material: "plasterboard", moistureLevel: 28 })).toEqual({
       ok: true,
-      data: { room: "Hallway", position: null, material: "plasterboard", dryTarget: 16, sketchRoomId: null, moistureLevel: 28 },
+      data: { room: "Hallway", position: null, material: "plasterboard", sketchRoomId: null, moistureLevel: 28 },
     });
     expect(parseNewPoint({ material: "x" })).toMatchObject({ ok: false });
     expect(parseNewPoint({ room: "a", material: "x", moistureLevel: 140 })).toMatchObject({ ok: false });
-    expect(parseNewPoint({ room: "a", material: "x", dryTarget: "16" })).toMatchObject({ ok: false });
   });
 });
 
@@ -292,8 +291,7 @@ describe("reasons", () => {
     }
   });
 
-  it("keeps a dry edit stopped and reopens a wet edit above the point target", async () => {
-    db.points[0].dryTarget = 1;
+  it("keeps a dry edit stopped and reopens a wet edit above the drying goal", async () => {
     const args = { ...base, pointId: "p1" };
     await saveReading(SCOPE, { ...args, moistureLevel: 0.5 });
     await setPointOutcome(SCOPE, { ...args, outcome: "DRY_STOPPED" });
@@ -301,7 +299,7 @@ describe("reasons", () => {
     expect(db.points[0]).toMatchObject({ status: "STOPPED", closedInVisitId: "v2" });
     expect(db.outcomes[0].clearedAt).toBeUndefined();
 
-    await saveReading(SCOPE, { ...args, moistureLevel: 1.2 });
+    await saveReading(SCOPE, { ...args, moistureLevel: 24 });
     expect(db.points[0]).toMatchObject({ status: "ACTIVE", closedInVisitId: null });
     expect(db.outcomes[0]).toMatchObject({ outcome: "DRY_STOPPED", clearedAt: base.now });
     expect(db.audits).toContain("Monitoring point reopened above drying goal");
@@ -334,7 +332,7 @@ describe("reasons", () => {
 });
 
 describe("adding a point", () => {
-  const data = { room: "Kitchen", position: null, material: "plasterboard", dryTarget: null, sketchRoomId: null, moistureLevel: 24 };
+  const data = { room: "Kitchen", position: null, material: "plasterboard", sketchRoomId: null, moistureLevel: 24 };
   const idem = { key: "key-12345678", method: "POST", path: "/api/inspections/insp_1/visits/v2/points", rawBody: "{}" };
 
   it("completes the retry record in the same save, with the answer the route sends", async () => {
