@@ -316,6 +316,7 @@ export async function GET(request: NextRequest) {
         { inspectionNumber: match },
         { jobNumber: match },
         { claimNumber: match },
+        { insuredName: match },
         { propertyAddress: match },
         { technicianName: match },
         { client: { is: { name: match } } },

@@ -92,35 +92,77 @@ export async function GET(request: NextRequest) {
       });
     }
     const inspectionLimit = Math.ceil(limit / 3);
-    const match = { contains: query, mode: "insensitive" } as const;
-    const inspections = await prisma.inspection.findMany({
-      where: {
-        AND: [
-          reach.data,
-          {
-            OR: [
-              { inspectionNumber: match },
-              { jobNumber: match },
-              { claimNumber: match },
-              { propertyAddress: match },
-              { technicianName: match },
-            ],
-          },
+    // Every word must match somewhere on the job, so "queen st sam" still
+    // finds a job by street plus technician. The raw text is kept for the exact
+    // lookup because claim numbers such as CLM/123 carry punctuation.
+    const rawQuery = (q || "").trim();
+    const words = query.split(/\s+/).filter(Boolean);
+    const fieldsMatching = (text: string) => {
+      const match = { contains: text, mode: "insensitive" } as const;
+      return {
+        OR: [
+          { inspectionNumber: match },
+          { jobNumber: match },
+          { claimNumber: match },
+          { insuredName: match },
+          { propertyAddress: match },
+          { technicianName: match },
+          { client: { is: { name: match } } },
         ],
-      },
-      select: {
-        id: true,
-        inspectionNumber: true,
-        jobNumber: true,
-        claimNumber: true,
-        propertyAddress: true,
-        technicianName: true,
-        status: true,
-        createdAt: true,
-      },
-      orderBy: { updatedAt: "desc" },
-      take: inspectionLimit,
-    });
+      };
+    };
+    const exact = { equals: rawQuery, mode: "insensitive" } as const;
+    const inspectionSelect = {
+      id: true,
+      inspectionNumber: true,
+      jobNumber: true,
+      claimNumber: true,
+      propertyAddress: true,
+      technicianName: true,
+      status: true,
+      createdAt: true,
+    } as const;
+    // Exact job, claim or inspection numbers come first so a newer partial
+    // match can never push them out of the limited result list.
+    const [exactMatches, partialMatches] = await Promise.all([
+      prisma.inspection.findMany({
+        where: {
+          AND: [
+            reach.data,
+            {
+              OR: [
+                { jobNumber: exact },
+                { claimNumber: exact },
+                { inspectionNumber: exact },
+              ],
+            },
+          ],
+        },
+        select: inspectionSelect,
+        take: inspectionLimit,
+      }),
+      prisma.inspection.findMany({
+        where: {
+          AND: [
+            reach.data,
+            {
+              OR: [
+                fieldsMatching(rawQuery),
+                { AND: words.map(fieldsMatching) },
+              ],
+            },
+          ],
+        },
+        select: inspectionSelect,
+        orderBy: { updatedAt: "desc" },
+        take: inspectionLimit,
+      }),
+    ]);
+    const exactIds = new Set(exactMatches.map((i) => i.id));
+    const inspections = [
+      ...exactMatches,
+      ...partialMatches.filter((i) => !exactIds.has(i.id)),
+    ].slice(0, inspectionLimit);
 
     const results = {
       query,

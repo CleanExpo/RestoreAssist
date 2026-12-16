@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import { useFetch } from "@/lib/hooks/useFetch";
 import { useMobilePullRefreshHandler } from "@/components/mobile/MobilePullToRefresh";
@@ -47,6 +47,7 @@ interface Inspection {
   inspectionNumber: string;
   jobNumber?: string | null;
   claimNumber?: string | null;
+  insuredName?: string | null;
   client?: { name: string } | null;
   report?: { clientName: string } | null;
   propertyAddress: string;
@@ -164,12 +165,23 @@ export default function InspectionsPage() {
   // D-028: a technician (role USER) works their own jobs, so ask for those
   // (assigned to them, plus unassigned). Wait for the session: fetching the
   // unscoped list first would flash every job in the workspace.
+  const [searchTerm, setSearchTerm] = useState("");
+  // The list only holds one page, so a typed search also goes to the server;
+  // otherwise an older job is never found. Debounced to spare the API.
+  const [serverSearch, setServerSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setServerSearch(searchTerm.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+  const listParams = new URLSearchParams();
+  if (activeOnly) listParams.set("status", "active");
+  if (serverSearch) listParams.set("search", serverSearch);
   const inspectionsUrl =
     sessionStatus === "loading"
       ? null
       : session?.user?.role === "USER"
-        ? `/api/inspections?assignee=me${activeOnly ? "&status=active" : ""}`
-        : `/api/inspections${activeOnly ? "?status=active" : ""}`;
+        ? `/api/inspections?assignee=me${listParams.size ? `&${listParams}` : ""}`
+        : `/api/inspections${listParams.size ? `?${listParams}` : ""}`;
   const {
     data: inspectionsData,
     loading: fetchLoading,
@@ -190,7 +202,6 @@ export default function InspectionsPage() {
     () => inspectionsData?.inspections ?? [],
     [inspectionsData],
   );
-  const [searchTerm, setSearchTerm] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -215,6 +226,7 @@ export default function InspectionsPage() {
           insp.inspectionNumber,
           insp.jobNumber,
           insp.claimNumber,
+          insp.insuredName,
           insp.client?.name,
           insp.report?.clientName,
           insp.propertyAddress,

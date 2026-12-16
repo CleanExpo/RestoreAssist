@@ -37,15 +37,21 @@ describe("GET /api/search inspection results", () => {
   it("uses the owner's full reach, including technician-created jobs", async () => {
     expect((await search()).status).toBe(200);
     expect(resolveReach).toHaveBeenCalledWith(session);
-    const { where } = findMany.mock.calls[0][0];
-    expect(where.AND[0]).toBe(scope);
-    expect(where).toEqual({ AND: [scope, { OR: expect.any(Array) }] });
+    for (const [{ where }] of findMany.mock.calls) {
+      expect(where.AND[0]).toBe(scope);
+    }
+    expect(findMany).toHaveBeenCalledTimes(2);
   });
 
   it("matches job and claim numbers using the cleaned query", async () => {
     await search();
     const match = { contains: "JOB-42", mode: "insensitive" };
+    const exact = { equals: "JOB-42!", mode: "insensitive" };
     expect(findMany.mock.calls[0][0].where.AND[1].OR).toEqual(
+      expect.arrayContaining([{ jobNumber: exact }]),
+    );
+    const partial = findMany.mock.calls[1][0].where.AND[1].OR[1].AND[0].OR;
+    expect(partial).toEqual(
       expect.arrayContaining([{ jobNumber: match }, { claimNumber: match }]),
     );
   });
@@ -60,7 +66,7 @@ describe("GET /api/search inspection results", () => {
   });
 
   it("leads with the job number and falls back to the inspection number", async () => {
-    findMany.mockResolvedValueOnce([
+    findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([
       {
         id: "a", inspectionNumber: "INS-1", jobNumber: "JOB-42", claimNumber: "C-2",
         propertyAddress: "1 Queen St", technicianName: "Sam",
