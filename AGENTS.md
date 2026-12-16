@@ -26,3 +26,7 @@ This applies to every page a customer can see. It is enforced in CI by `check-vi
 - **Standard edition.** Where the water damage standard is cited, it is AS-IICRC S500:2025. Never S500:2021.
 - **Customer surfaces.** This does not override RA-8844 (Phill, 03/12/2026): no IICRC name or S500 designation is added to
   anything customers see. Until Phill rules on that conflict, only internal lines change edition.
+- **Ruled 17/12/2026 (Phill McGurk): "Reference 2025, no claim".** Where a customer or insurer surface already
+  names the water damage standard, it shows "Reference standard: AS-IICRC S500:2025" and never claims the job or
+  report complies ("in accordance with", "compliant with", "meets"). This applies to every jurisdiction,
+  New Zealand included. RA-8844 still stands for new surfaces: do not add the standard where none is shown.

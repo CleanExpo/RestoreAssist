@@ -201,9 +201,8 @@ export default function CompliancePage() {
             <div className={`space-y-4 leading-relaxed ${muted}`}>
               <p>
                 The IICRC S500 is the internationally recognised standard for
-                professional water damage restoration. The current edition,{" "}
-                <strong className={text}>AS-IICRC S500:2025</strong>, is
-                adopted in Australia as{" "}
+                professional water damage restoration. The 5th edition of
+                the ANSI/IICRC S500 is adopted in Australia as{" "}
                 <strong className={text}>AS-IICRC S500:2025</strong>. It sets the
                 minimum documentation, classification, drying verification, and
                 equipment requirements that restoration contractors must follow

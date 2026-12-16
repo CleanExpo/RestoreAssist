@@ -7,8 +7,11 @@
 
 import { getS500Section } from "@/lib/standards/s500-sections";
 
-/** Matches an S500:2025 clause ref and captures the bare section number. */
-const S500_CLAUSE = /^S500:2025\s+§?\s*([\d.]+)$/;
+/**
+ * Matches an S500 clause ref and captures the bare section number. Any year is
+ * accepted so refs saved before the 2025 edition switch still get a description.
+ */
+const S500_CLAUSE = /^S500:\d{4}\s+§?\s*([\d.]+)$/;
 
 export const CLAUSE_DESCRIPTIONS: Record<string, string> = {
   // IICRC S500:2025 (Australian edition)

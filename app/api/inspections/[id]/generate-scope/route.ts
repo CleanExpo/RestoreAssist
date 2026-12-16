@@ -270,7 +270,7 @@ export async function POST(
         label: s.description.split(" — ")[0],
         quantity: s.quantity ?? 1,
         iicrcReference:
-          s.justification?.match(/IICRC S500:\d{4} §[\d.]+/)?.[0] ??
+          s.justification?.match(/IICRC S500:2025 §[\d.]+/)?.[0] ??
           "IICRC S500:2025",
         justification: s.justification ?? s.description,
         estimatedAmpsTotal: parseFloat(

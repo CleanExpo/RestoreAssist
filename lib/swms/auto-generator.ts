@@ -61,7 +61,7 @@ const ELECTRICAL_HAZARD: SwmsHazard = {
     "Do not operate electrical equipment in wet zones until clearance obtained",
   ],
   clauseRefs: [
-    "AS-IICRC S500:2025 §7.1 — Stabilisation: electrical hazard isolation",
+    "AS-IICRC S500:2025 §8.12 — Control of hazardous energy: electrical isolation",
     "AS-IICRC S500:2025 §6.2 — Safety and personal protective equipment",
   ],
 };
@@ -77,7 +77,7 @@ const GAS_HAZARD: SwmsHazard = {
     "Contact gas utility if meter is inaccessible",
   ],
   clauseRefs: [
-    "AS-IICRC S500:2025 §7.1 — Stabilisation: gas isolation",
+    "AS-IICRC S500:2025 §8.12 — Control of hazardous energy: gas isolation",
     "AS-IICRC S500:2025 §6.2 — Safety and personal protective equipment",
   ],
 };
