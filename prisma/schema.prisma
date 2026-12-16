@@ -2488,6 +2488,7 @@ model Inspection {
   authorisations  Authorisation[]
   jobAppointments JobAppointment[]
   siteVisits      SiteVisit[]
+  moisturePoints  MoisturePoint[]
 
   // RA-261 NIR phase 1 — re-modelled here per issue #963.
   // Tables existed on prod (via repair hotfix #960) but had no Prisma models.
@@ -2753,6 +2754,15 @@ model MoistureReading {
   evidenceItemId String?       @unique
   evidenceItem   EvidenceItem? @relation(fields: [evidenceItemId], references: [id], onDelete: NoAction)
 
+  // Return-visit round: the monitoring point this reading was taken at, and the
+  // visit it was taken on. Both null for readings recorded any other way.
+  // pointId ON DELETE NO ACTION: a point is closed (removed or stopped), never
+  // deleted, and its readings are retained for audit.
+  pointId     String?
+  point       MoisturePoint? @relation("MoisturePointReadings", fields: [pointId], references: [id], onDelete: NoAction)
+  siteVisitId String?
+  siteVisit   SiteVisit?     @relation("SiteVisitReadings", fields: [siteVisitId], references: [id], onDelete: SetNull)
+
   recordedAt DateTime @default(now())
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
@@ -2764,6 +2774,8 @@ model MoistureReading {
   @@index([inspectionId, isMonitoringPoint])
   @@index([inspectionId, affectedArea])
   @@index([sketchRoomId])
+  @@index([pointId, recordedAt])
+  @@index([siteVisitId])
 }
 
 // ─── RA-261 NIR phase 1 enums (per issue #963) ────────────────────────────────
@@ -7462,6 +7474,7 @@ model SketchRoom {
   evidencePins         EvidencePin[]
   moistureReadings     SketchMoistureReading[]
   jobMoistureReadings  MoistureReading[]       @relation("JobMoistureReadings")
+  moisturePoints       MoisturePoint[]         @relation("MoisturePointRoom")
   scopeItems           ScopeItem[]             @relation("ScopeItemSketchRoom")
   hazards              Hazard[]
   roomObservations     RoomObservation[]
@@ -9151,10 +9164,89 @@ model SiteVisit {
   createdAt        DateTime                   @default(now())
   updatedAt        DateTime                   @updatedAt
 
+  readings          MoistureReading[]       @relation("SiteVisitReadings")
+  pointOutcomes     SiteVisitPointOutcome[]
+  pointsCreatedHere MoisturePoint[]         @relation("MoisturePointCreatedIn")
+  pointsClosedHere  MoisturePoint[]         @relation("MoisturePointClosedIn")
+
   @@unique([inspectionId, visitNumber])
   @@index([frontPhotoId])
   @@index([technicianId])
   @@index([submittedById])
+}
+
+/// Return-visit round. Whether a monitoring point is still measured.
+enum MoisturePointStatus {
+  /// Measured on every visit.
+  ACTIVE
+  /// The material was cut out. Kept, with its readings, for the report.
+  REMOVED
+  /// Dry; monitoring stopped.
+  STOPPED
+}
+
+/// Return-visit round. Why a point has no reading on a visit.
+enum VisitPointOutcome {
+  NO_ACCESS
+  MATERIAL_REMOVED
+  DRY_STOPPED
+}
+
+/// Return-visit round: a fixed place on the job where moisture is measured on
+/// every visit until it is dry or the material is removed. Readings link to it
+/// (MoistureReading.pointId), so "last reading" never depends on matching a
+/// free-text location. Closed, never deleted.
+model MoisturePoint {
+  id               String              @id @default(cuid())
+  inspectionId     String
+  inspection       Inspection          @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  /// Room or zone, as the technician names it ("Hallway").
+  room             String
+  /// Where in the room ("north wall, 300 mm up"). Optional.
+  position         String?
+  /// The material measured (plasterboard, timber, concrete ...).
+  material         String
+  /// The job's own dry reference for this material, in the readings' unit.
+  dryTarget        Float?
+  /// Optional link to the drawn room. The plan is never required.
+  sketchRoomId     String?
+  sketchRoom       SketchRoom?         @relation("MoisturePointRoom", fields: [sketchRoomId], references: [id], onDelete: SetNull)
+  status           MoisturePointStatus @default(ACTIVE)
+  /// The visit that added the point, and the visit that removed or stopped it.
+  createdInVisitId String?
+  createdInVisit   SiteVisit?          @relation("MoisturePointCreatedIn", fields: [createdInVisitId], references: [id], onDelete: SetNull)
+  closedInVisitId  String?
+  closedInVisit    SiteVisit?          @relation("MoisturePointClosedIn", fields: [closedInVisitId], references: [id], onDelete: SetNull)
+  /// Who added it. Plain id, no foreign key: removing a staff account keeps the point.
+  createdById      String?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  readings MoistureReading[]       @relation("MoisturePointReadings")
+  outcomes SiteVisitPointOutcome[]
+
+  @@index([inspectionId, status])
+  @@index([sketchRoomId])
+  @@index([createdInVisitId])
+  @@index([closedInVisitId])
+}
+
+/// Return-visit round: the reason a point has no reading on one visit. One per
+/// point per visit. Submit visit is refused until every point measured on that
+/// visit has a reading or one of these.
+model SiteVisitPointOutcome {
+  id           String            @id @default(cuid())
+  siteVisitId  String
+  siteVisit    SiteVisit         @relation(fields: [siteVisitId], references: [id], onDelete: Cascade)
+  pointId      String
+  point        MoisturePoint     @relation(fields: [pointId], references: [id], onDelete: Cascade)
+  outcome      VisitPointOutcome
+  /// Who recorded it. Plain id, no foreign key (as createdById above).
+  recordedById String?
+  createdAt    DateTime          @default(now())
+
+  @@unique([siteVisitId, pointId])
+  @@index([pointId])
 }
 
 /// V1 Phase 5 — minimum scheduling model (P5-1)

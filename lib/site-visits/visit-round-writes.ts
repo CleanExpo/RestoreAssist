@@ -1,0 +1,288 @@
+/**
+ * Return-visit round — reads and writes for monitoring points on a visit.
+ *
+ * Every write runs under the job's row lock (underJobLock) on an open visit
+ * (openVisitInTx refuses a submitted one), so nothing lands between the
+ * submit check and the submit. The rules live in ./visit-round.ts.
+ *
+ * Before submit, a reading on a point is edited in place. After submit the
+ * visit is read-only; a later correction uses the reading invalidation flow
+ * (the original stays, D-003).
+ */
+import type { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { createMoistureReadingInTransaction } from "@/lib/capture/moisture-reading-writer";
+import { underJobLock, openVisitInTx, VisitRefusal } from "./visit-writes";
+import {
+  POINT_OUTCOME_LABEL,
+  STATUS_AFTER_OUTCOME,
+  pointLabel,
+  pointsDueOnVisit,
+  type NewPoint,
+  type PointOutcome,
+} from "./visit-round";
+
+const SUBMITTED = "This visit has been submitted and can no longer be changed.";
+const POINT_SELECT = { id: true, room: true, position: true, material: true, status: true, closedInVisitId: true } as const;
+
+type Scope = Prisma.InspectionWhereInput;
+
+/** The point, if it belongs to this job and is measured on this visit. */
+async function duePointInTx(tx: Prisma.TransactionClient, inspectionId: string, visitId: string, pointId: string) {
+  const point = await tx.moisturePoint.findFirst({ where: { id: pointId, inspectionId }, select: POINT_SELECT });
+  if (!point) throw new VisitRefusal(404, "NOT_FOUND", "Monitoring point not found");
+  if (pointsDueOnVisit([point], visitId).length === 0) {
+    throw new VisitRefusal(409, "CONFLICT", `${pointLabel(point)} is no longer being measured.`);
+  }
+  return point;
+}
+
+const audit = (
+  tx: Prisma.TransactionClient,
+  inspectionId: string,
+  userId: string,
+  action: string,
+  entityType: string,
+  entityId: string,
+  changes: Record<string, unknown>,
+) => tx.auditLog.create({ data: { inspectionId, action, entityType, entityId, userId, changes: JSON.stringify(changes) } });
+
+/** Add a monitoring point on an open visit, with an optional first reading. */
+export function addPoint(
+  scope: Scope,
+  args: { inspectionId: string; visitId: string; userId: string; data: NewPoint; now: Date },
+) {
+  const { inspectionId, visitId, userId, data } = args;
+  return underJobLock(scope, args.now, inspectionId, async (tx) => {
+    const visit = await openVisitInTx(tx, inspectionId, visitId, SUBMITTED);
+    if (data.sketchRoomId) {
+      const room = await tx.sketchRoom.findFirst({
+        where: { id: data.sketchRoomId, detachedAt: null, sketch: { inspectionId } },
+        select: { id: true },
+      });
+      if (!room) throw new VisitRefusal(422, "VALIDATION", "The selected room does not belong to this job.");
+    }
+    const point = await tx.moisturePoint.create({
+      data: {
+        inspectionId,
+        room: data.room,
+        position: data.position,
+        material: data.material,
+        dryTarget: data.dryTarget,
+        sketchRoomId: data.sketchRoomId,
+        createdInVisitId: visit.id,
+        createdById: userId,
+      },
+      select: { id: true, room: true, position: true, material: true, dryTarget: true, status: true },
+    });
+    await audit(tx, inspectionId, userId, "Monitoring point added", "MoisturePoint", point.id, {
+      visitNumber: visit.visitNumber,
+    });
+    let readingId: string | null = null;
+    if (data.moistureLevel !== null) {
+      const reading = await createMoistureReadingInTransaction(tx, {
+        inspectionId,
+        userId,
+        data: readingData(inspectionId, point, visit.id, data.moistureLevel),
+        idempotency: null,
+      });
+      readingId = reading.id;
+    }
+    return { point, readingId };
+  });
+}
+
+function readingData(
+  inspectionId: string,
+  point: { id: string; room: string; position: string | null; material: string },
+  siteVisitId: string,
+  moistureLevel: number,
+): Record<string, unknown> {
+  return {
+    inspectionId,
+    location: pointLabel(point).slice(0, 200),
+    surfaceType: point.material.slice(0, 100),
+    moistureLevel,
+    depth: "Surface",
+    source: "manual",
+    isMonitoringPoint: true,
+    pointId: point.id,
+    siteVisitId,
+  };
+}
+
+/**
+ * Save today's reading on a point. A second save on the same visit (before
+ * submit) changes it. A reading replaces "No access today" for this visit.
+ */
+export function saveReading(
+  scope: Scope,
+  args: { inspectionId: string; visitId: string; pointId: string; userId: string; moistureLevel: number; now: Date },
+) {
+  const { inspectionId, visitId, pointId, userId, moistureLevel } = args;
+  return underJobLock(scope, args.now, inspectionId, async (tx) => {
+    const visit = await openVisitInTx(tx, inspectionId, visitId, SUBMITTED);
+    const point = await duePointInTx(tx, inspectionId, visit.id, pointId);
+
+    await tx.siteVisitPointOutcome.deleteMany({ where: { siteVisitId: visit.id, pointId, outcome: "NO_ACCESS" } });
+
+    const existing = await tx.moistureReading.findFirst({
+      where: { inspectionId, pointId, siteVisitId: visit.id, invalidatedAt: null },
+      select: { id: true, moistureLevel: true },
+    });
+    if (existing) {
+      if (existing.moistureLevel !== moistureLevel) {
+        await tx.moistureReading.update({ where: { id: existing.id }, data: { moistureLevel } });
+        await audit(tx, inspectionId, userId, "Moisture reading changed", "MoistureReading", existing.id, {
+          from: existing.moistureLevel,
+          to: moistureLevel,
+          visitNumber: visit.visitNumber,
+        });
+      }
+      return { readingId: existing.id, moistureLevel, changed: existing.moistureLevel !== moistureLevel };
+    }
+    const reading = await createMoistureReadingInTransaction(tx, {
+      inspectionId,
+      userId,
+      data: readingData(inspectionId, point, visit.id, moistureLevel),
+      idempotency: null,
+    });
+    return { readingId: reading.id as string, moistureLevel, changed: true };
+  });
+}
+
+/** Record why a point has no reading today. Material removed and dry close it. */
+export function setPointOutcome(
+  scope: Scope,
+  args: { inspectionId: string; visitId: string; pointId: string; userId: string; outcome: PointOutcome; now: Date },
+) {
+  const { inspectionId, visitId, pointId, userId, outcome } = args;
+  return underJobLock(scope, args.now, inspectionId, async (tx) => {
+    const visit = await openVisitInTx(tx, inspectionId, visitId, SUBMITTED);
+    const point = await duePointInTx(tx, inspectionId, visit.id, pointId);
+    if (outcome === "NO_ACCESS") {
+      const read = await tx.moistureReading.count({
+        where: { inspectionId, pointId, siteVisitId: visit.id, invalidatedAt: null },
+      });
+      if (read > 0) {
+        throw new VisitRefusal(409, "CONFLICT", `${pointLabel(point)} already has a reading today.`);
+      }
+    }
+    await tx.siteVisitPointOutcome.upsert({
+      where: { siteVisitId_pointId: { siteVisitId: visit.id, pointId } },
+      create: { siteVisitId: visit.id, pointId, outcome, recordedById: userId },
+      update: { outcome, recordedById: userId },
+    });
+    const status = STATUS_AFTER_OUTCOME[outcome];
+    await tx.moisturePoint.update({
+      where: { id: pointId },
+      data: { status, closedInVisitId: status === "ACTIVE" ? null : visit.id },
+    });
+    await audit(tx, inspectionId, userId, `Monitoring point: ${POINT_OUTCOME_LABEL[outcome]}`, "MoisturePoint", pointId, {
+      outcome,
+      visitNumber: visit.visitNumber,
+    });
+    return { pointId, outcome, status };
+  });
+}
+
+/** Undo a reason recorded on this visit ("Undo removed"). */
+export function clearPointOutcome(
+  scope: Scope,
+  args: { inspectionId: string; visitId: string; pointId: string; userId: string; now: Date },
+) {
+  const { inspectionId, visitId, pointId, userId } = args;
+  return underJobLock(scope, args.now, inspectionId, async (tx) => {
+    const visit = await openVisitInTx(tx, inspectionId, visitId, SUBMITTED);
+    await duePointInTx(tx, inspectionId, visit.id, pointId);
+    const removed = await tx.siteVisitPointOutcome.deleteMany({ where: { siteVisitId: visit.id, pointId } });
+    // Only a close made by this visit is undone; an earlier visit's stands.
+    await tx.moisturePoint.updateMany({
+      where: { id: pointId, inspectionId, closedInVisitId: visit.id },
+      data: { status: "ACTIVE", closedInVisitId: null },
+    });
+    if (removed.count > 0) {
+      await audit(tx, inspectionId, userId, "Monitoring point reason undone", "MoisturePoint", pointId, {
+        visitNumber: visit.visitNumber,
+      });
+    }
+    return { pointId, status: "ACTIVE" as const };
+  });
+}
+
+export interface RoundRow {
+  id: string;
+  room: string;
+  position: string | null;
+  material: string;
+  dryTarget: number | null;
+  status: "ACTIVE" | "REMOVED" | "STOPPED";
+  last: { moistureLevel: number; recordedAt: Date; visitNumber: number | null } | null;
+  today: { readingId: string; moistureLevel: number } | null;
+  outcome: PointOutcome | null;
+}
+
+/**
+ * The round for one visit: each point measured on it, with its last reading
+ * from an earlier visit, today's reading or reason, and a count. Reads only.
+ */
+export async function loadVisitRound(inspectionId: string, visitId: string) {
+  const visit = await prisma.siteVisit.findFirst({
+    where: { id: visitId, inspectionId },
+    select: { id: true, visitNumber: true, submittedAt: true },
+  });
+  if (!visit) return null;
+
+  const points = pointsDueOnVisit(
+    await prisma.moisturePoint.findMany({
+      where: { inspectionId, OR: [{ status: "ACTIVE" }, { closedInVisitId: visit.id }] },
+      select: { ...POINT_SELECT, dryTarget: true, createdAt: true },
+      orderBy: [{ room: "asc" }, { createdAt: "asc" }],
+    }),
+    visit.id,
+  );
+  const ids = points.map((p) => p.id);
+  const [readings, outcomes] = ids.length
+    ? await Promise.all([
+        prisma.moistureReading.findMany({
+          where: { inspectionId, pointId: { in: ids }, invalidatedAt: null },
+          select: {
+            id: true,
+            pointId: true,
+            moistureLevel: true,
+            recordedAt: true,
+            siteVisitId: true,
+            siteVisit: { select: { visitNumber: true } },
+          },
+          orderBy: { recordedAt: "desc" },
+        }),
+        prisma.siteVisitPointOutcome.findMany({
+          where: { siteVisitId: visit.id, pointId: { in: ids } },
+          select: { pointId: true, outcome: true },
+        }),
+      ])
+    : [[], []];
+
+  const outcomeBy = new Map(outcomes.map((o) => [o.pointId, o.outcome as PointOutcome]));
+  const rows: RoundRow[] = points.map((p) => {
+    const mine = readings.filter((r) => r.pointId === p.id);
+    const today = mine.find((r) => r.siteVisitId === visit.id) ?? null;
+    // The most recent reading not taken on this visit.
+    const last = mine.find((r) => r.siteVisitId !== visit.id) ?? null;
+    return {
+      id: p.id,
+      room: p.room,
+      position: p.position,
+      material: p.material,
+      dryTarget: p.dryTarget,
+      status: p.status,
+      last: last
+        ? { moistureLevel: last.moistureLevel, recordedAt: last.recordedAt, visitNumber: last.siteVisit?.visitNumber ?? null }
+        : null,
+      today: today ? { readingId: today.id, moistureLevel: today.moistureLevel } : null,
+      outcome: outcomeBy.get(p.id) ?? null,
+    };
+  });
+  const done = rows.filter((r) => r.today || r.outcome).length;
+  return { visit, points: rows, done, total: rows.length };
+}

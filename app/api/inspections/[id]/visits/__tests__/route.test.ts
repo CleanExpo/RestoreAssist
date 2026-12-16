@@ -37,6 +37,10 @@ const m = vi.hoisted(() => ({
   photoFindFirst: vi.fn(),
   evidenceFindMany: vi.fn(),
   auditCreate: vi.fn(),
+  // Return-visit round: no monitoring points unless a test adds them.
+  pointFindMany: vi.fn(async (..._a: unknown[]) => [] as unknown[]),
+  readingFindMany: vi.fn(async (..._a: unknown[]) => [] as unknown[]),
+  outcomeFindMany: vi.fn(async (..._a: unknown[]) => [] as unknown[]),
   // Root-client reads and writes a visit write handler must never make.
   rootInspectionFindUnique: vi.fn(),
   rootVisitFindFirst: vi.fn(),
@@ -67,6 +71,9 @@ vi.mock("@/lib/prisma", () => {
     inspectionPhoto: { findFirst: m.photoFindFirst },
     evidenceItem: { findMany: m.evidenceFindMany },
     auditLog: { create: m.auditCreate },
+    moisturePoint: { findMany: m.pointFindMany },
+    moistureReading: { findMany: m.readingFindMany },
+    siteVisitPointOutcome: { findMany: m.outcomeFindMany },
   };
   return {
     prisma: {
@@ -426,6 +433,42 @@ describe("POST /visits/[visitId]/submit", () => {
 });
 
 // RA-8498 review round 1, P1: the submit and its audit row commit together.
+describe("POST /visits/[visitId]/submit — return-visit round", () => {
+  const POINTS = [
+    { id: "p1", room: "Hallway", position: "north wall", status: "ACTIVE", closedInVisitId: null },
+    { id: "p2", room: "Kitchen", position: null, status: "ACTIVE", closedInVisitId: null },
+    { id: "p3", room: "Laundry", position: null, status: "REMOVED", closedInVisitId: "v1" },
+  ];
+
+  it("422 naming each point with no reading or reason, and submits nothing", async () => {
+    m.visitFindFirst.mockResolvedValue(openVisit());
+    m.pointFindMany.mockResolvedValueOnce(POINTS);
+    m.readingFindMany.mockResolvedValueOnce([{ pointId: "p1" }]);
+    m.outcomeFindMany.mockResolvedValueOnce([{ pointId: "p3" }]);
+    const res = await SUBMIT(req("POST"), vctx);
+    // Kitchen only: Hallway has a reading, Laundry was removed on this visit.
+    await expectRefused(res, 422, /cannot be submitted yet: Kitchen: reading or reason\."/);
+    expect(m.visitUpdate).not.toHaveBeenCalled();
+    // Only points still measured, or closed on this visit, are asked for.
+    expect(m.pointFindMany.mock.calls[0][0]).toMatchObject({
+      where: { inspectionId: "insp_1", OR: [{ status: "ACTIVE" }, { closedInVisitId: "v1" }] },
+    });
+    // Invalidated readings and readings from other visits don't count.
+    expect(m.readingFindMany.mock.calls[0][0]).toMatchObject({
+      where: { siteVisitId: "v1", invalidatedAt: null },
+    });
+  });
+
+  it("200 once every point has a reading or a reason", async () => {
+    m.visitFindFirst.mockResolvedValue(openVisit());
+    m.pointFindMany.mockResolvedValueOnce(POINTS);
+    m.readingFindMany.mockResolvedValueOnce([{ pointId: "p1" }]);
+    m.outcomeFindMany.mockResolvedValueOnce([{ pointId: "p2" }, { pointId: "p3" }]);
+    const res = await SUBMIT(req("POST"), vctx);
+    expect(res.status).toBe(200);
+  });
+});
+
 describe("POST /visits/[visitId]/submit audit failure", () => {
   it("a failed audit insert fails the request inside the transaction", async () => {
     m.visitFindFirst.mockResolvedValue(openVisit());

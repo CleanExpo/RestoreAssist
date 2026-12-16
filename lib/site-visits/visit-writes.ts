@@ -27,6 +27,7 @@ import { apiError } from "@/lib/api-errors";
 import { writeWithinInspectionScope } from "@/lib/auth/assert-tenancy";
 import { FILE_EVIDENCE_STATUS_SELECT, rejectedOnlyFileUrls } from "@/lib/evidence/countable-evidence";
 import { evaluateVisitSubmission, isVisitLockedStatus, type MissingItem, type VisitPatch } from "./visit-gate";
+import { evaluateVisitRound } from "./visit-round";
 
 export const JOB_CLOSED_MESSAGE = "This job is closed. Reopen it before recording or changing a site visit.";
 
@@ -50,7 +51,7 @@ export type VisitWriteResult<T> = { ok: true; value: T } | { ok: false; refusal:
 const SCOPE_LOST = () => new VisitRefusal(404, "NOT_FOUND", "Inspection not found");
 
 /** Claim the job, run `work` under its lock, and turn a refusal into a result. */
-async function underJobLock<T>(
+export async function underJobLock<T>(
   scope: Prisma.InspectionWhereInput,
   now: Date,
   inspectionId: string,
@@ -116,7 +117,7 @@ const VISIT_SELECT = {
   submittedAt: true,
 } as const;
 
-async function openVisitInTx(tx: Prisma.TransactionClient, inspectionId: string, visitId: string, submitted: string) {
+export async function openVisitInTx(tx: Prisma.TransactionClient, inspectionId: string, visitId: string, submitted: string) {
   const visit = await tx.siteVisit.findFirst({ where: { id: visitId, inspectionId }, select: VISIT_SELECT });
   if (!visit) throw new VisitRefusal(404, "NOT_FOUND", "Site visit not found");
   if (visit.submittedAt) throw new VisitRefusal(409, "CONFLICT", submitted);
@@ -178,12 +179,40 @@ export function submitVisit(
     }
 
     const gate = evaluateVisitSubmission(visit, { frontPhotoUsable });
-    if (!gate.ok) {
+    const missing: MissingItem[] = gate.ok ? [] : [...gate.missing];
+
+    // Return-visit round: every monitoring point measured on this visit needs
+    // a reading taken on it (not invalidated) or a reason. Jobs without points
+    // are unaffected.
+    const points = await tx.moisturePoint.findMany({
+      where: { inspectionId, OR: [{ status: "ACTIVE" }, { closedInVisitId: visit.id }] },
+      select: { id: true, room: true, position: true, status: true, closedInVisitId: true },
+      orderBy: [{ room: "asc" }, { createdAt: "asc" }],
+    });
+    if (points.length > 0) {
+      const [readings, outcomes] = await Promise.all([
+        tx.moistureReading.findMany({
+          where: { inspectionId, siteVisitId: visit.id, invalidatedAt: null, pointId: { not: null } },
+          select: { pointId: true },
+        }),
+        tx.siteVisitPointOutcome.findMany({ where: { siteVisitId: visit.id }, select: { pointId: true } }),
+      ]);
+      missing.push(
+        ...evaluateVisitRound(
+          points,
+          visit.id,
+          new Set(readings.map((r) => r.pointId as string)),
+          new Set(outcomes.map((o) => o.pointId)),
+        ),
+      );
+    }
+
+    if (missing.length > 0) {
       throw new VisitRefusal(
         422,
         "VALIDATION",
-        `Visit ${visit.visitNumber} cannot be submitted yet: ${gate.missing.map((m) => m.label).join(", ")}.`,
-        gate.missing,
+        `Visit ${visit.visitNumber} cannot be submitted yet: ${missing.map((m) => m.label).join(", ")}.`,
+        missing,
       );
     }
 
