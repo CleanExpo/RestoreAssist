@@ -17,7 +17,6 @@ export function RouteLoading({ label, className, children }: RouteLoadingProps) 
   return (
     <div
       role="status"
-      aria-busy="true"
       aria-live="polite"
       className={cn(
         "space-y-6 p-6 motion-reduce:[&_[data-slot=skeleton]]:animate-none",

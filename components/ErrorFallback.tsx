@@ -54,7 +54,7 @@ export function ErrorFallback({
         <button
           type="button"
           onClick={reset}
-          className="flex items-center gap-2 px-5 py-2.5 bg-brand-harbour-500 hover:bg-brand-harbour-600 text-white rounded-lg font-medium transition-colors"
+          className="flex items-center gap-2 px-5 py-2.5 bg-brand-cta hover:bg-brand-cta-hover text-white rounded-lg font-medium transition-colors"
         >
           <ChromeRefresh className="h-4 w-4" />
           Try Again

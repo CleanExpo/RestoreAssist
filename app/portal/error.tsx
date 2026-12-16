@@ -6,10 +6,10 @@ import { reportClientError } from "@/lib/observability";
 
 export default function PortalError({
   error,
-  reset,
+  retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry: () => void;
 }) {
   useEffect(() => {
     console.error("[PortalError]", error);
@@ -25,7 +25,7 @@ export default function PortalError({
       <div className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900/90 p-6 text-slate-100 shadow-lg shadow-black/30">
         <ErrorFallback
           error={error}
-          reset={reset}
+          reset={retry}
           title="Portal error"
           showHomeLink
           hideErrorId

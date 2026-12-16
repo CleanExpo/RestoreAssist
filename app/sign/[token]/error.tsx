@@ -6,10 +6,10 @@ import { reportClientError } from "@/lib/observability";
 
 export default function SignError({
   error,
-  reset,
+  retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry: () => void;
 }) {
   useEffect(() => {
     // Token-gated public route: report server-side only, never render details.
@@ -20,9 +20,9 @@ export default function SignError({
     <div className="flex min-h-[60vh] items-center justify-center px-4">
       <ErrorFallback
         error={error}
-        reset={reset}
-        title="We could not load this document"
-        message="Something went wrong on our end. Try again, or use the link from your email once more. If it keeps happening, contact the business that sent it."
+        reset={retry}
+        title="This document could not load"
+        message="Try again or reopen your link. If it keeps happening, contact the business that sent it."
         hideErrorId
         showHomeLink
         homeHref="/"

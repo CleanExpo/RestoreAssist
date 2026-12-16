@@ -6,10 +6,10 @@ import { reportClientError } from "@/lib/observability";
 
 export default function CaptureError({
   error,
-  reset,
+  retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  retry: () => void;
 }) {
   useEffect(() => {
     // Token-gated public route: report server-side only, never render details.
@@ -20,9 +20,9 @@ export default function CaptureError({
     <div className="flex min-h-[60vh] items-center justify-center px-4">
       <ErrorFallback
         error={error}
-        reset={reset}
-        title="We could not load this page"
-        message="Something went wrong on our end. Try again, or open the link from your message once more."
+        reset={retry}
+        title="This page could not load"
+        message="Try again or reopen your link from the message."
         hideErrorId
         showHomeLink
         homeHref="/"
