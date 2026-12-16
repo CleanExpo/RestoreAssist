@@ -10,7 +10,6 @@ import {
 } from "./measured-provenance";
 import {
   canonicalRoomAreaFields,
-  isMeasuredRoom,
   resolveRoomAreaM2,
   type RoomGeometryObject,
 } from "./room-area-from-geometry";
@@ -85,9 +84,6 @@ export function fabricObjectToSelected(
     wallThicknessM:
       typeof data.wallThicknessM === "number" ? data.wallThicknessM : undefined,
     ceilingHeightM: typeof ceilingHeightM === "number" ? ceilingHeightM : undefined,
-    ...(obj?.type?.toLowerCase() === "polyline" && isMeasuredRoom({ type: obj.type, data })
-      ? { measuredPolyline: true }
-      : {}),
     ...(data.voiceRaisedAcm === true ? { voiceRaisedAcm: true as const } : {}),
     ...(data.detailsLost === true ? { detailsLost: true as const } : {}),
   };

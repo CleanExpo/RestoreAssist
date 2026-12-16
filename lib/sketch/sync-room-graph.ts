@@ -14,7 +14,6 @@ import { isSaneCeilingHeightM } from "./ceiling-height";
 import {
   resolvePxPerMetre,
   resolveCeilingHeightM,
-  isMeasuredRoom,
   resolveRoomQuantities,
   type RoomGeometryObject,
 } from "./room-area-from-geometry";
@@ -84,46 +83,6 @@ export { MIN_CEILING_HEIGHT_M, MAX_CEILING_HEIGHT_M } from "./ceiling-height";
 export function resolveSaneCeilingHeightM(obj: RoomGeometryObject): number | null {
   const h = resolveCeilingHeightM(obj);
   return isSaneCeilingHeightM(h) ? h : null;
-}
-
-/** Only new or changed out-of-range heights block a save. */
-export function findImplausibleCeilingRooms(
-  sketchData: unknown,
-  storedSketchData?: unknown,
-): string[] {
-  const objects = (sketchData as SketchData | null)?.objects;
-  if (!Array.isArray(objects)) return [];
-
-  const storedObjects = (storedSketchData as SketchData | null)?.objects;
-  const storedHeights = new Map<string, number>();
-  if (Array.isArray(storedObjects)) {
-    for (const obj of storedObjects) {
-      const id = obj?.data?.id;
-      if (typeof id !== "string" || !id) continue;
-      const height = resolveCeilingHeightM(obj);
-      if (height != null) storedHeights.set(id, height);
-    }
-  }
-
-  const names: string[] = [];
-  let roomIndex = 0;
-  for (const raw of objects) {
-    const obj = raw as FabricObject;
-    // Every object the estimate bills as a room: data.type "room" or any
-    // measured polygon/polyline (isMeasuredRoom), so none is silently dropped.
-    if (!obj?.data) continue;
-    if (obj.data.type !== "room" && !isMeasuredRoom(obj as RoomGeometryObject)) continue;
-    roomIndex++;
-    const h = resolveCeilingHeightM(obj as RoomGeometryObject);
-    if (h == null || isSaneCeilingHeightM(h)) continue;
-    if (obj.data.id && storedHeights.get(obj.data.id) === h) continue;
-    const name =
-      (typeof obj.data.label === "string" && obj.data.label.trim()) ||
-      (typeof obj.data.name === "string" && obj.data.name.trim()) ||
-      `Room ${roomIndex}`;
-    names.push(name);
-  }
-  return names;
 }
 
 function xy(p: Point): { x: number; y: number } {

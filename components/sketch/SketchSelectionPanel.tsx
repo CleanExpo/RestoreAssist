@@ -127,7 +127,6 @@ export interface SelectedObject {
   wallThicknessM?: number;
   /** Room ceiling height in metres. */
   ceilingHeightM?: number;
-  measuredPolyline?: boolean;
   /**
    * Voice-note ACM latch (raise-only). Set when an accepted voice material
    * has isPotentialAcm. A later non-ACM accept must not clear it.
@@ -924,7 +923,7 @@ export function SketchSelectionPanel({
         </div>
       )}
 
-      {(isRoom || selected.measuredPolyline) && (
+      {isRoom && (
         <div>
           <label className="block text-xs text-white/50 mb-1">
             Ceiling height (m, {MIN_CEILING_HEIGHT_M}–{MAX_CEILING_HEIGHT_M})
@@ -960,6 +959,11 @@ export function SketchSelectionPanel({
             aria-label={`Ceiling height in metres, ${CEILING_HEIGHT_RANGE_TEXT}`}
             title={`Allowed: ${CEILING_HEIGHT_RANGE_TEXT}`}
           />
+          {selected.ceilingHeightM != null && !isSaneCeilingHeightM(selected.ceilingHeightM) && (
+            <p role="status" className="mt-1 text-xs text-amber-300">
+              Height outside 1.8–8 m: walls not charged. Enter a new height or clear it.
+            </p>
+          )}
         </div>
       )}
 

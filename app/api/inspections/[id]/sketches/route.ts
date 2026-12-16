@@ -9,13 +9,11 @@ import {
   writeWithinInspectionScope,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
-import { CEILING_HEIGHT_RANGE_TEXT } from "@/lib/sketch/ceiling-height";
 import { decomposeElements } from "@/lib/sketch/decompose-elements";
 import { isDataLessRoomPolygon } from "@/lib/sketch/pending-sketch-load";
 import { pinsToMoistureReadingInputs } from "@/lib/sketch/moisture-readings-sync";
 import {
   extractRoomGraphNodes,
-  findImplausibleCeilingRooms,
   partitionStaleRooms,
   NO_ROOM_DEPENDENTS,
   applyRoomProvenanceToSketchData,
@@ -262,19 +260,6 @@ export async function POST(
     const existing = await (prisma as any).claimSketch.findFirst({
       where: { inspectionId: id, floorNumber },
     });
-
-    // Allow unrelated edits to sketches with legacy heights that bill no walls.
-    const implausibleCeilings = findImplausibleCeilingRooms(
-      sketchData,
-      existing?.sketchData,
-    );
-    if (implausibleCeilings.length > 0) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: `Ceiling height must be ${CEILING_HEIGHT_RANGE_TEXT}. Check: ${implausibleCeilings.join(", ")}.`,
-        status: 400,
-      });
-    }
 
     // RA-8056: the editor sends the floor revision it loaded. A save based on
     // any other revision is refused before storage, verification or database
