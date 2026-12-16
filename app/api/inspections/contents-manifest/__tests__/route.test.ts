@@ -100,14 +100,20 @@ describe("POST /api/inspections/contents-manifest", () => {
       "ws_1",
       "claude-sonnet-4-6",
     );
-    const routerConfigArg = generateContentsManifest.mock.calls[0][2] as {
-      byokApiKey: string;
-    };
-    expect(routerConfigArg.byokApiKey).toBe("server-resolved-key");
-    // the forged body key must never reach the dispatch layer
-    expect(JSON.stringify(generateContentsManifest.mock.calls[0])).not.toContain(
-      "forged-client-key",
-    );
+    // The key is resolved server-side by the workspace dispatcher (from the
+    // workspace id), and the forged body key never reaches the AI layer.
+    workspaceRouteAiRequest.mockResolvedValue({ text: "{}" });
+    const dispatch = generateContentsManifest.mock.calls[0][3] as (
+      req: unknown,
+    ) => Promise<unknown>;
+    await dispatch({ taskType: "contents_manifest" });
+    expect(workspaceRouteAiRequest.mock.calls[0][0]).toBe("ws_1");
+    expect(
+      JSON.stringify([
+        generateContentsManifest.mock.calls[0],
+        workspaceRouteAiRequest.mock.calls[0],
+      ]),
+    ).not.toContain("forged-client-key");
   });
 
   it("succeeds when the request omits apiKey entirely", async () => {
@@ -187,7 +193,7 @@ describe("POST /api/inspections/contents-manifest — AI budget", () => {
     const response = await POST(postRequest());
     expect(response.status).toBe(200);
 
-    const dispatch = generateContentsManifest.mock.calls[0][4] as (
+    const dispatch = generateContentsManifest.mock.calls[0][3] as (
       req: unknown,
     ) => Promise<unknown>;
     expect(typeof dispatch).toBe("function");

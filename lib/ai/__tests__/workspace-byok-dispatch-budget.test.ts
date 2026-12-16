@@ -182,6 +182,6 @@ describe("estimatePreCallTokens", () => {
       estimatePreCallTokens({ maxTokens: 8192 }, "claude-opus-5-5", 1024).outputTokens,
     ).toBe(8192);
     expect(estimatePreCallTokens({}, "claude-opus-5-5", 2048).outputTokens).toBe(2048);
-    expect(estimatePreCallTokens({}, "claude-opus-5-5", undefined).outputTokens).toBe(1024);
+    expect(estimatePreCallTokens({}, "claude-opus-5-5", undefined).outputTokens).toBe(4096);
   });
 });

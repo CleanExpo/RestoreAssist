@@ -12,11 +12,9 @@
 
 import type { VisionInput, AllowedModel } from "./byok-client";
 import type {
-  RouterConfig,
   RoutedAiRequest,
   RoutedAiResponse,
 } from "./model-router";
-import { routeAiRequest } from "./model-router";
 import { toCsv } from "@/lib/csv/csv-cell";
 
 // ━━━ Types ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -204,25 +202,20 @@ RULES:
  *
  * @param inspectionId - The inspection this manifest belongs to
  * @param photos - Base64-encoded field photos
- * @param config - Router config with BYOK model + API key
  * @param context - Optional context (job type, rooms, known damage)
- * @param dispatch - How the request is sent. Routes pass the workspace
- *   dispatcher so the daily budget is enforced and usage is logged; the
- *   default calls the router directly (tests, scripts).
+ * @param dispatch - How the request is sent. Required, so every call goes
+ *   through the workspace dispatcher (daily budget enforced, usage logged).
  * @returns Complete ContentsManifest with all identified items
  */
 export async function generateContentsManifest(
   inspectionId: string,
   photos: VisionInput[],
-  config: RouterConfig,
   context?: {
     jobType?: string;
     rooms?: string[];
     knownDamageType?: string;
   },
-  dispatch: (
-    req: RoutedAiRequest,
-  ) => Promise<RoutedAiResponse> = (req) => routeAiRequest(req, config),
+  dispatch: (req: RoutedAiRequest) => Promise<RoutedAiResponse>,
 ): Promise<ContentsManifest> {
   if (!photos.length) {
     throw new Error("At least one photo is required for contents manifest");

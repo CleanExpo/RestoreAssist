@@ -194,7 +194,6 @@ export async function POST(request: NextRequest) {
     const manifest = await generateContentsManifest(
       body.inspectionId,
       photos,
-      routerConfig,
       context,
       // Through the workspace chokepoint: daily budget enforced, usage logged.
       (req) =>
@@ -237,7 +236,7 @@ export async function POST(request: NextRequest) {
             message:
               err.reason === "per_call_cap"
                 ? "This photo set is too large for one AI request. Try fewer photos at a time."
-                : "Your workspace has reached its daily AI budget. Try again tomorrow, or raise the budget in Workspace Settings → AI Providers.",
+                : "Your workspace has reached its daily AI budget. It resets at 10 am Brisbane time (11 am in Sydney and Melbourne during daylight saving), or you can raise the budget in Workspace Settings → AI Providers.",
             status: 429,
             err,
             stage: "budget",

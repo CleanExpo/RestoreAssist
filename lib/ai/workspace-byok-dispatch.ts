@@ -139,7 +139,8 @@ export function estimatePreCallTokens(
     inputTokens:
       estimateInputTokensFromText(req.systemPrompt, req.userPrompt) +
       estimateImageTokens(model, req.visionInputs?.length ?? 0),
-    outputTokens: req.maxTokens ?? policyMaxOutputTokens ?? 1024,
+    // 4096 matches the BYOK client's own default output limit.
+    outputTokens: req.maxTokens ?? policyMaxOutputTokens ?? 4096,
   };
 }
 
@@ -272,12 +273,12 @@ export async function workspaceByokDispatch(
   const inputTokens = response?.usage?.inputTokens ?? 0;
   const outputTokens = response?.usage?.outputTokens ?? 0;
   const logProvider = connectionProviderToLogProvider(provider);
-  const estimatedCostUsd = estimateCostUsd(
-    logProvider,
-    req.model,
-    inputTokens,
-    outputTokens,
-  );
+  // A successful call that reports no usage still cost money: count the
+  // pre-call estimate rather than zero so the daily budget stays honest.
+  const estimatedCostUsd =
+    success && !response?.usage
+      ? preCallEstimateUsd
+      : estimateCostUsd(logProvider, req.model, inputTokens, outputTokens);
 
   logAiUsage({
     workspaceId,
@@ -432,7 +433,9 @@ export async function workspaceRouteAiRequest(
   const outputTokens = response?.usage?.outputTokens ?? 0;
   const estimatedCostUsd =
     response?.estimatedCostUsd ??
-    estimateCostUsd(logProvider, modelUsed, inputTokens, outputTokens);
+    (success && !response?.usage
+      ? preCallEstimateUsd
+      : estimateCostUsd(logProvider, modelUsed, inputTokens, outputTokens));
 
   logAiUsage({
     workspaceId,
