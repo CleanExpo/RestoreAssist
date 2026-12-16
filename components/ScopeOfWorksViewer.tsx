@@ -133,6 +133,7 @@ export default function ScopeOfWorksViewer({
             setReport((prev: any) => ({
               ...data.report,
               lawJurisdiction: prev?.lawJurisdiction,
+              standardCountry: prev?.standardCountry,
             }));
           }
 
@@ -616,6 +617,7 @@ export default function ScopeOfWorksViewer({
             <div className="w-full p-0 px-4 space-y-8">
               {scopeData ? (
                 <VisualScopeOfWorksViewer
+                  country={report?.standardCountry}
                   data={convertToVisualScopeData(
                     scopeData,
                     businessInfo,

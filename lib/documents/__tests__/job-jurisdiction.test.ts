@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveJobJurisdiction } from "../job-jurisdiction";
+import { standardsWordingCountry } from "../job-jurisdiction";
 import { authorityTemplate } from "../authority-catalogue";
 import { buildProvenanceBlock } from "../provenance";
 
@@ -117,5 +118,18 @@ describe("provenance under an uncertain jurisdiction", () => {
     expect(block.notices.some((n) => /defaults to Australia/i.test(n))).toBe(
       false,
     );
+  });
+});
+
+describe("standardsWordingCountry", () => {
+  // Inspection.propertyCountry defaults to "AU" and no screen writes it, so an
+  // NZ company's jobs all carry "AU" there.
+  it.each([
+    ["AU", "NZ", "NZ"],
+    ["NZ", "AU", "NZ"],
+    ["AU", "AU", "AU"],
+    [null, undefined, "AU"],
+  ])("job %s, company %s prints %s wording", (job, company, expected) => {
+    expect(standardsWordingCountry(job, company)).toBe(expected);
   });
 });

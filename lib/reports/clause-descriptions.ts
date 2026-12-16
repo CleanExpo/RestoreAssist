@@ -81,7 +81,7 @@ export function describeClause(clauseRef: string): string {
   // the lookup below is keyed by the registry citation, so read either form.
   const normalised = clauseRef
     .trim()
-    .replace(/^(?:(?:ANSI\/|AS-)?IICRC\s+)?S500:\d{4}(?=\s)/, `S500:${STANDARDS_VERSIONS.S500.year}`);
+    .replace(/^(?:(?:ANSI\/|AS-)?IICRC\s+)?S500(?::\d{4})?(?=\s)/, `S500:${STANDARDS_VERSIONS.S500.year}`);
 
   const explicit = CLAUSE_DESCRIPTIONS[normalised];
   if (explicit !== undefined) return explicit;

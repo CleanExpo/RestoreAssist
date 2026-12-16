@@ -1016,40 +1016,33 @@ export function standardDesignation(std: StandardKey): string {
   return STANDARDS_VERSIONS[std].designation;
 }
 
-/**
- * The designation a customer or insurer sees. Water damage is always
- * AS-IICRC S500:2025 (founder ruling, AGENTS.md, 14/12/2026); every other
- * standard uses its registry designation. Owner ruling 17/12/2026: surfaces
- * show it as a reference ("Reference standard: ..."), never a compliance claim.
- */
-export function customerStandardDesignation(std: StandardKey): string {
-  return std === "S500"
-    ? AS_IICRC_ADOPTIONS.S500.designation
-    : standardDesignation(std);
+/** Customer and insurer references (owner ruling 17/12/2026). */
+export function customerStandardDesignation(
+  std: StandardKey,
+  country: string | null = "AU",
+): string {
+  if (std !== "S500") return standardDesignation(std);
+  return country === "NZ" ? "IICRC S500" : AS_IICRC_ADOPTIONS.S500.designation;
 }
 
-/**
- * Stored text (scope justifications, classification refs, drying-plan
- * citations) can carry an S500 citation saved under an older edition or
- * designation. Rewrite it to the customer designation before printing.
- */
+/** For citation fields only. Technician justifications are evidence. */
 export function currentS500Citations(
   text: string | null | undefined,
+  country: string | null = "AU",
 ): string | undefined {
   if (!text) return undefined;
   return text.replace(
-    /(?:(?:ANSI\/|AS-)?IICRC\s+)?\bS500[-:]\s?\d{4}\b/g,
-    AS_IICRC_ADOPTIONS.S500.designation,
+    /(?:(?:ANSI\/|AS-)?IICRC\s+)?\bS500\s*[-:]\s*\d{4}\b/g,
+    customerStandardDesignation("S500", country),
   );
 }
 
-/**
- * Short customer-facing citation: "AS-IICRC S500:2025" for water damage,
- * "IICRC S520:2024" style for the others.
- */
-export function customerStandardCite(std: StandardKey): string {
+export function customerStandardCite(
+  std: StandardKey,
+  country: string | null = "AU",
+): string {
   return std === "S500"
-    ? AS_IICRC_ADOPTIONS.S500.designation
+    ? customerStandardDesignation(std, country)
     : `IICRC ${standardCite(std)}`;
 }
 

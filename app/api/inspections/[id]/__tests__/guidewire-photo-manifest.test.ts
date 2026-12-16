@@ -36,6 +36,30 @@ function makeInspection(overrides: Record<string, unknown> = {}) {
 }
 
 describe("Guidewire photo manifest", () => {
+  it.each([
+    ["NZ", "AU", "IICRC S500"],
+    [null, "NZ", "IICRC S500"],
+    ["AU", "NZ", "IICRC S500"],
+    [null, null, "AS-IICRC S500:2025"],
+  ])("prints the wording for property %s, organisation %s and preserves evidence", (propertyCountry, country, standard) => {
+    const justification = "Original assessment used ANSI/IICRC S500:2021";
+    const inspection = makeInspection({
+      propertyCountry,
+      user: { organization: { country } },
+      classifications: [{ standardReference: "ANSI/IICRC S500:2021 §7.1" }],
+      scopeItems: [{ justification }],
+      photos: [{ id: "p1" }],
+    });
+    const { scopeLineItems, ...generated } = buildNirReportOutput(inspection, "Tech", "user_1");
+    expect(scopeLineItems[0].standardsJustification).toBe(justification);
+    expect(generated.lossClassification.clauseRefs).toEqual([`${standard} §7.1`]);
+    expect(generated.standardsCitations[0].clauseRef).toBe(`${standard} §7.1`);
+    expect(generated.photoManifest.photos[0].standardRef).toBe(`${standard} §12.2`);
+    if (standard === "IICRC S500") {
+      expect(JSON.stringify(generated)).not.toMatch(/AS-IICRC|S500[:-]\d{4}/);
+    }
+  });
+
   it("exports real GPS coordinates and category from damageCategory", () => {
     const inspection = makeInspection({
       photos: [

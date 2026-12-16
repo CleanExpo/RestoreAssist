@@ -3,6 +3,8 @@
  * Each type has its own title, default line items, and applicable standards.
  */
 
+import { currentS500Citations } from "@/lib/nir-standards-mapping";
+
 export interface RestorationInvoiceTypeLineItem {
   description: string;
   qty: string;
@@ -480,6 +482,18 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
 
 export function getRestorationInvoiceTypeById(
   id: string,
+  country?: string | null,
 ): RestorationInvoiceTypeConfig | undefined {
-  return RESTORATION_INVOICE_TYPES.find((t) => t.id === id);
+  const config = RESTORATION_INVOICE_TYPES.find((t) => t.id === id);
+  if (!config) return undefined;
+  const cite = (text: string) => currentS500Citations(text, country) ?? text;
+  return {
+    ...config,
+    standardApplied: cite(config.standardApplied),
+    applicableStandards: config.applicableStandards.map(cite),
+    defaultLineItems: config.defaultLineItems.map((item) => ({
+      ...item,
+      description: cite(item.description),
+    })),
+  };
 }

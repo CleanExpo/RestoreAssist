@@ -1,5 +1,6 @@
 "use client";
 
+import { currentS500Citations } from "@/lib/nir-standards-mapping";
 import { useState } from "react";
 import {
   Droplets,
@@ -386,7 +387,7 @@ export default function QuotePage() {
                     {jt.label}
                   </span>
                   <span className="text-[10px] text-brand-slate dark:text-slate-500 text-center leading-tight">
-                    {jt.standard}
+                    {currentS500Citations(jt.standard, gstTreatment.country)}
                   </span>
                 </button>
               );

@@ -8,6 +8,7 @@
  * Follows existing pdf-lib patterns from generate-enhanced-report-pdf.ts.
  */
 
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import {
   PDFDocument,
   rgb,
@@ -19,7 +20,7 @@ import {
 import { PrismaClient } from "@prisma/client";
 import { resolveAreaSqm } from "@/lib/units";
 import { getGstTreatment, type GstTreatment } from "@/lib/gst-rules";
-import { currentS500Citations } from "@/lib/nir-standards-mapping";
+import { currentS500Citations, customerStandardDesignation } from "@/lib/nir-standards-mapping";
 
 // ── Brand colours ──────────────────────────────────────────────────────────────
 const NAVY = rgb(0.11, 0.18, 0.28); // #1C2E47
@@ -43,6 +44,8 @@ const CONTENT_WIDTH = PAGE_W - MARGIN * 2;
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 interface DisputePackData {
+  country?: string | null;
+  waterStandard: string;
   gstTreatment: GstTreatment;
   inspection: {
     id: string;
@@ -220,25 +223,25 @@ function evidenceClassLabel(cls: string): string {
 }
 
 /** S500 section reference for evidence class */
-function s500SectionForEvidenceClass(cls: string): string {
+function s500SectionForEvidenceClass(cls: string, water: string): string {
   const refs: Record<string, string> = {
-    MOISTURE_READING: "AS-IICRC S500:2025 \u00A77.2",
-    THERMAL_IMAGE: "AS-IICRC S500:2025 \u00A77.3",
-    AMBIENT_ENVIRONMENTAL: "AS-IICRC S500:2025 \u00A77.1",
-    PHOTO_DAMAGE: "AS-IICRC S500:2025 \u00A710.2",
-    PHOTO_EQUIPMENT: "AS-IICRC S500:2025 \u00A712.4",
-    PHOTO_PROGRESS: "AS-IICRC S500:2025 \u00A710.3",
-    PHOTO_COMPLETION: "AS-IICRC S500:2025 \u00A710.4",
-    VIDEO_WALKTHROUGH: "AS-IICRC S500:2025 \u00A710.2",
-    FLOOR_PLAN: "AS-IICRC S500:2025 \u00A710.1",
-    SCOPE_DOCUMENT: "AS-IICRC S500:2025 \u00A711.1",
-    LAB_RESULT: "AS-IICRC S500:2025 \u00A78.5",
-    AUTHORITY_FORM: "AS-IICRC S500:2025 \u00A79.1",
-    EQUIPMENT_LOG: "AS-IICRC S500:2025 \u00A712.3",
-    TECHNICIAN_NOTE: "AS-IICRC S500:2025 \u00A710.5",
-    VOICE_MEMO: "AS-IICRC S500:2025 \u00A710.5",
+    MOISTURE_READING: `${water} \u00A77.2`,
+    THERMAL_IMAGE: `${water} \u00A77.3`,
+    AMBIENT_ENVIRONMENTAL: `${water} \u00A77.1`,
+    PHOTO_DAMAGE: `${water} \u00A710.2`,
+    PHOTO_EQUIPMENT: `${water} \u00A712.4`,
+    PHOTO_PROGRESS: `${water} \u00A710.3`,
+    PHOTO_COMPLETION: `${water} \u00A710.4`,
+    VIDEO_WALKTHROUGH: `${water} \u00A710.2`,
+    FLOOR_PLAN: `${water} \u00A710.1`,
+    SCOPE_DOCUMENT: `${water} \u00A711.1`,
+    LAB_RESULT: `${water} \u00A78.5`,
+    AUTHORITY_FORM: `${water} \u00A79.1`,
+    EQUIPMENT_LOG: `${water} \u00A712.3`,
+    TECHNICIAN_NOTE: `${water} \u00A710.5`,
+    VOICE_MEMO: `${water} \u00A710.5`,
   };
-  return refs[cls] ?? "AS-IICRC S500:2025";
+  return refs[cls] ?? water;
 }
 
 /** Moisture standard target for a surface type */
@@ -597,6 +600,7 @@ export async function generateDisputePack(
     select: {
       id: true,
       inspectionNumber: true,
+      propertyCountry: true,
       propertyAddress: true,
       propertyPostcode: true,
       technicianName: true,
@@ -694,7 +698,10 @@ export async function generateDisputePack(
     throw new Error("Unauthorised: not the owner of this inspection");
   }
 
+  const country = standardsWordingCountry(inspection.propertyCountry, inspection.user?.organization?.country);
   const data: DisputePackData = {
+    country,
+    waterStandard: customerStandardDesignation("S500", country),
     gstTreatment: getGstTreatment(
       inspection.user?.organization?.country === "NZ" ? "NZ" : "AU",
     ),
@@ -854,7 +861,7 @@ function drawCoverPage(w: PDFWriter, data: DisputePackData): void {
     w.kvPair(
       "Category",
       primary.standardReference
-        ? `${primary.category} (${currentS500Citations(primary.standardReference)})`
+        ? `${primary.category} (${currentS500Citations(primary.standardReference, data.country)})`
         : primary.category,
     );
     w.kvPair("Class", primary.class);
@@ -872,7 +879,7 @@ function drawCoverPage(w: PDFWriter, data: DisputePackData): void {
     color: SECONDARY,
   });
   w.drawText(
-    "Reference standard: AS-IICRC S500:2025",
+    `Reference standard: ${data.waterStandard}`,
     { size: 8, color: SECONDARY },
   );
   w.drawText(
@@ -887,18 +894,18 @@ function drawExecutiveSummary(w: PDFWriter, data: DisputePackData): void {
   // Classification details
   if (data.classifications.length > 0) {
     const primary = data.classifications[0];
-    w.subHeading("Damage Classification (AS-IICRC S500:2025)");
+    w.subHeading(`Damage Classification (${data.waterStandard})`);
 
     const catDesc: Record<string, string> = {
-      "1": "Category 1 - Clean Water (AS-IICRC S500:2025 \u00A76.1.1)",
-      "2": "Category 2 - Grey Water (AS-IICRC S500:2025 \u00A76.1.2)",
-      "3": "Category 3 - Black Water (AS-IICRC S500:2025 \u00A76.1.3)",
+      "1": `Category 1 - Clean Water (${data.waterStandard} \u00A76.1.1)`,
+      "2": `Category 2 - Grey Water (${data.waterStandard} \u00A76.1.2)`,
+      "3": `Category 3 - Black Water (${data.waterStandard} \u00A76.1.3)`,
     };
     const classDesc: Record<string, string> = {
-      "1": "Class 1 - Least amount of water absorption (AS-IICRC S500:2025 \u00A76.2.1)",
-      "2": "Class 2 - Significant water absorption (AS-IICRC S500:2025 \u00A76.2.2)",
-      "3": "Class 3 - Greatest amount of water absorption (AS-IICRC S500:2025 \u00A76.2.3)",
-      "4": "Class 4 - Specialty drying situations (AS-IICRC S500:2025 \u00A76.2.4)",
+      "1": `Class 1 - Least amount of water absorption (${data.waterStandard} \u00A76.2.1)`,
+      "2": `Class 2 - Significant water absorption (${data.waterStandard} \u00A76.2.2)`,
+      "3": `Class 3 - Greatest amount of water absorption (${data.waterStandard} \u00A76.2.3)`,
+      "4": `Class 4 - Specialty drying situations (${data.waterStandard} \u00A76.2.4)`,
     };
 
     w.kvPair(
@@ -910,7 +917,7 @@ function drawExecutiveSummary(w: PDFWriter, data: DisputePackData): void {
       classDesc[primary.class] ?? `Class ${primary.class}`,
     );
     w.skip(4);
-    w.drawText(currentS500Citations(primary.justification) ?? "", {
+    w.drawText(primary.justification ?? "", {
       size: 8,
       color: SECONDARY,
     });
@@ -962,7 +969,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
 
   w.heading("Evidence Timeline");
   w.drawText(
-    "All evidence items captured during the inspection, ordered chronologically. Each item includes AS-IICRC S500:2025 section references and chain-of-custody hash.",
+    `All evidence items captured during the inspection, ordered chronologically. Each item includes ${data.waterStandard} section references and chain-of-custody hash.`,
     { size: 8, color: SECONDARY },
   );
   // RA-7090 round 2 (MUST-FIX 1): make the distinction explicit in the
@@ -978,7 +985,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
     { label: "Timestamp", x: MARGIN, width: 80 },
     { label: "Evidence Class", x: MARGIN + 82, width: 70 },
     { label: "Description", x: MARGIN + 154, width: 130 },
-    // The intro line names AS-IICRC S500:2025; the column carries the clause
+    // The intro line names the standard; the column carries the clause
     // only, so a 75pt cell never truncates the section number away.
     { label: "S500 Section", x: MARGIN + 286, width: 75 },
     { label: "GPS", x: MARGIN + 363, width: 80 },
@@ -1009,8 +1016,8 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
       { text: item.title, x: cols[2].x, width: cols[2].width },
       {
         text:
-          s500SectionForEvidenceClass(item.evidenceClass).replace(
-            /^AS-IICRC S500:2025\s+/,
+          s500SectionForEvidenceClass(item.evidenceClass, data.waterStandard).replace(
+            /^(?:AS-)?IICRC S500(?::2025)?\s+/,
             "",
           ),
         x: cols[3].x,
@@ -1036,7 +1043,7 @@ function drawMoistureProgression(w: PDFWriter, data: DisputePackData): void {
 
   w.heading("Moisture Reading Progression");
   w.drawText(
-    "Moisture readings grouped by location/room, showing progression over time against AS-IICRC S500:2025 target levels (AS-IICRC S500:2025 \u00A77.2).",
+    `Moisture readings grouped by location/room, showing progression over time against ${data.waterStandard} target levels (${data.waterStandard} \u00A77.2).`,
     { size: 8, color: SECONDARY },
   );
   w.skip(8);
@@ -1098,7 +1105,7 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
 
   w.heading("Scope of Works");
   w.drawText(
-    "All selected scope items with quantities, rates, and AS-IICRC S500:2025 references. Rates sourced from cost library or manual entry.",
+    `All selected scope items with quantities, rates, and ${data.waterStandard} references. Rates sourced from cost library or manual entry.`,
     { size: 8, color: SECONDARY },
   );
   w.skip(8);
@@ -1135,9 +1142,8 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
         { text: fmtCurrency(item.rate), x: cols[3].x, width: cols[3].width },
         { text: fmtCurrency(item.total), x: cols[4].x, width: cols[4].width },
         {
-          // Justifications saved before the edition switch can carry an older
-          // S500 designation; print them under the current one.
-          text: currentS500Citations(scopeMatch?.justification) ?? "AS-IICRC S500:2025",
+          // Printed as stored: a justification can be the technician's own.
+          text: scopeMatch?.justification ?? data.waterStandard,
           x: cols[5].x,
           width: cols[5].width,
         },
@@ -1194,7 +1200,7 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
         { size: 8 },
       );
       if (item.justification) {
-        w.drawText(`  Justification: ${currentS500Citations(item.justification)}`, {
+        w.drawText(`  Justification: ${item.justification}`, {
           size: 7,
           color: SECONDARY,
         });
@@ -1208,7 +1214,7 @@ function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
   w.skip(8);
 
   const attestation =
-    "Reference standard: AS-IICRC S500:2025. All evidence items are time-stamped, GPS-tagged " +
+    `Reference standard: ${data.waterStandard}. All evidence items are time-stamped, GPS-tagged ` +
     "where device capabilities permit, and cryptographically hashed (SHA-256) for chain-of-custody " +
     "integrity. Clauses referenced: \u00A710 (Documentation) and \u00A77 (Monitoring and Evaluation).";
 
@@ -1217,7 +1223,7 @@ function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
 
   w.subHeading("Applicable Standards");
   w.drawText(
-    "- AS-IICRC S500:2025 Standard and Reference Guide for Professional Water Damage Restoration",
+    `- ${data.waterStandard} Standard and Reference Guide for Professional Water Damage Restoration`,
     { size: 8 },
   );
   w.drawText(
@@ -1235,7 +1241,7 @@ function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
     `I, ${sanitize(data.inspection.technicianName) || "[Technician Name]"}, declare that the information ` +
       "contained in this Dispute Defence Pack is true and correct to the best of my knowledge. " +
       "All measurements were taken using calibrated instruments in accordance with manufacturer " +
-      "specifications. Reference standard: AS-IICRC S500:2025 \u00A77.",
+      `specifications. Reference standard: ${data.waterStandard} \u00A77.`,
     { size: 9 },
   );
 
@@ -1257,7 +1263,7 @@ function drawChainOfCustody(w: PDFWriter, data: DisputePackData): void {
   w.heading("Appendix: Chain of Custody — SHA-256 Hashes");
   w.drawText(
     "Full cryptographic hashes for all evidence items. These hashes can be used to verify " +
-      "that evidence has not been modified since capture (AS-IICRC S500:2025 \u00A710.6).",
+      `that evidence has not been modified since capture (${data.waterStandard} \u00A710.6).`,
     { size: 8, color: SECONDARY },
   );
   w.skip(8);

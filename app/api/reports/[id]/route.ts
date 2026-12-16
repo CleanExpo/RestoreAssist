@@ -1,3 +1,4 @@
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import {
   reportHoldsNoSignedFormWhere,
   reportsHoldingSignedForms,
@@ -104,6 +105,7 @@ export async function GET(
     // Parse JSON fields back to objects for frontend use
     const parsedReport = {
       ...publicReport,
+      standardCountry: standardsWordingCountry(report.inspection?.propertyCountry, report.user?.organization?.country),
       psychrometricReadings: report.psychrometricReadings
         ? JSON.parse(report.psychrometricReadings)
         : null,

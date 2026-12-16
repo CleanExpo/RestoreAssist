@@ -1,5 +1,5 @@
 /**
- * Customer and insurer surfaces cite AS-IICRC S500:2025 as a reference only.
+ * Customer and insurer surfaces cite IICRC S500 in NZ and AS-IICRC S500:2025 in AU.
  *
  * Founder ruling (AGENTS.md, Phill McGurk, 14/12/2026): where the water damage
  * standard is cited, it is AS-IICRC S500:2025, never the older 5th-edition
@@ -14,6 +14,7 @@
  *
  * The forbidden year is assembled from pieces so this file never matches it.
  */
+import { PDFParse } from "pdf-parse";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -22,9 +23,12 @@ import {
   customerStandardDesignation,
 } from "@/lib/nir-standards-mapping";
 import {
+  generateIICRCReportPDF,
   reportPdfFooterLine,
   reportPdfHeaderStrap,
 } from "@/lib/generate-iicrc-report-pdf";
+import { describeClause } from "@/lib/reports/clause-descriptions";
+import { getRestorationInvoiceTypeById } from "@/lib/restoration-invoice-types";
 import { distinctClauseRefs } from "@/lib/generate-forensic-report-pdf";
 
 const REPO_ROOT = resolve(__dirname, "../..");
@@ -92,6 +96,38 @@ describe("customer and insurer surfaces (owner rulings 14/12 and 17/12/2026)", (
     expect(customerStandardDesignation("S500")).toBe("AS-IICRC S500:2025");
     expect(reportPdfHeaderStrap("S500")).toContain("AS-IICRC S500:2025");
     expect(reportPdfFooterLine("S500")).toContain("AS-IICRC S500:2025");
+  });
+
+  it("uses yearless NZ references in both PDFs and preserves section titles", () => {
+    expect(reportPdfHeaderStrap("S500", "NZ")).toBe("Inspection Report | Aligned to IICRC S500");
+    expect(reportPdfFooterLine("S500", "NZ")).toBe("References IICRC S500 | Alignment, not certification");
+    expect(distinctClauseRefs([
+      { clauseRef: "AS-IICRC S500:2025 §7.1" },
+      { clauseRef: `ANSI/IICRC ${STD}:${OLD_YEAR} §12.2` },
+    ], "NZ")).toEqual(["IICRC S500 §10.1", "IICRC S500 §12.2", "IICRC S500 §7.1"]);
+    const title = describeClause("IICRC S500 §7.1");
+    expect(title).not.toBe("Standards reference");
+    expect(title).toBe(describeClause("AS-IICRC S500:2025 §7.1"));
+  });
+
+  it("keeps the NZ water classification and declaration yearless in the rendered PDF", async () => {
+    const data = await generateIICRCReportPDF({
+      id: "nz-water",
+      country: "NZ",
+      hazardType: "Water",
+      waterCategory: "2",
+      waterClass: "2",
+    });
+    const { text } = await new PDFParse({ data }).getText();
+    expect(text).toContain("IICRC S500");
+    expect(text).not.toMatch(/AS-IICRC|S500[:-]\d{4}/);
+  });
+
+  it("localises invoice defaults without changing the AU template", () => {
+    const nz = getRestorationInvoiceTypeById("water", "NZ");
+    expect(nz?.standardApplied).toBe("IICRC S500");
+    expect(JSON.stringify(nz)).not.toMatch(/AS-IICRC|S500:/);
+    expect(getRestorationInvoiceTypeById("water", "AU")?.standardApplied).toBe("AS-IICRC S500:2025");
   });
 
   it("rewrite stored S500 citations to the current designation", () => {

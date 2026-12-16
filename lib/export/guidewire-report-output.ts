@@ -1,3 +1,4 @@
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import { prisma } from "@/lib/prisma";
 import {
   type NirReportOutput,
@@ -12,6 +13,7 @@ import {
 import { getPropertyLocationFlags } from "@/lib/nir-location-services";
 import {
   currentS500Citations,
+  customerStandardDesignation,
   standardEdition,
 } from "@/lib/nir-standards-mapping";
 import { getNccEdition } from "@/lib/anz/ncc-edition";
@@ -80,6 +82,7 @@ export async function fetchInspectionForGuidewire(id: string) {
   return prisma.inspection.findUnique({
     where: { id },
     include: {
+      user: { select: { organization: { select: { country: true } } } },
       classifications: {
         select: {
           category: true,
@@ -230,12 +233,13 @@ export function buildNirReportOutput(
 
   // ── Loss classification ────────────────────────────────────────────────────
 
+  const country = standardsWordingCountry(inspection.propertyCountry, inspection.user?.organization?.country);
   const primaryCls = inspection.classifications?.[0];
   // Stored refs can carry an older S500 edition; insurers see the current one.
   const clauseRefs: string[] = (
     ((primaryCls as any)?.clauseRefs as string[]) ??
     (primaryCls?.standardReference ? [primaryCls.standardReference] : [])
-  ).map((ref) => currentS500Citations(ref) ?? ref);
+  ).map((ref) => currentS500Citations(ref, country) ?? ref);
 
   const lossClassification: NirLossClassification = {
     lossType: deriveLossType(primaryCls?.category ?? "1"),
@@ -259,7 +263,7 @@ export function buildNirReportOutput(
       lineItemId: si.id,
       category: mapItemTypeToCategory(si.itemType ?? ""),
       description: si.description,
-      standardsJustification: currentS500Citations(si.justification) ?? "",
+      standardsJustification: si.justification ?? "",
       quantity: si.quantity ?? 1,
       unit: si.unit ?? "item",
       unitRate: costMatch?.rate ?? undefined,
@@ -315,7 +319,7 @@ export function buildNirReportOutput(
       longitude: p.gpsLongitude ?? null,
       sequenceNumber: idx + 1,
       category: mapPhotoCategory(p.damageCategory),
-      standardRef: "AS-IICRC S500:2025 §12.2",
+      standardRef: `${customerStandardDesignation("S500", country)} §12.2`,
     })),
   };
 

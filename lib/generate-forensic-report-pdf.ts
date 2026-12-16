@@ -100,6 +100,7 @@ interface TimelineDataResult {
 }
 
 interface ReportData {
+  country?: string | null;
   report: any; // Prisma Report with 110+ fields + parsed JSON blobs — fully typed in a future refactor
   analysis: any;
   tier1: any;
@@ -263,6 +264,7 @@ export async function generateForensicReportPDF(
     colors: { darkBlue, black, white, lightGray, darkGray },
     jobRef,
     scopeItems,
+    country: data.country,
     report,
     equipmentSelection,
     pricingConfig: data.report.pricingConfig,
@@ -290,6 +292,7 @@ export async function generateForensicReportPDF(
     helveticaBold,
     colors: { darkBlue, black, white, lightGray, darkGray },
     scopeItems,
+    country: data.country,
   });
 
   // PAGE 5: Authorisation & Terms
@@ -687,6 +690,7 @@ async function renderPage2(
     colors: PdfColors;
     jobRef: string;
     scopeItems: ScopeItem[];
+    country?: string | null;
     report: any;
     equipmentSelection?: unknown;
     pricingConfig?: JsonRecord;
@@ -876,7 +880,7 @@ async function renderPage2(
 
     // Standard Reference
     const stdLines = wrapText(
-      item.standardReference,
+      currentS500Citations(item.standardReference, options.country) ?? "",
       colWidths.standard - 10,
       helvetica,
       9,
@@ -896,7 +900,7 @@ async function renderPage2(
 
     // Clause reference — small grey annotation below standard reference
     if (item.clauseRef) {
-      const clauseLabel = `[${currentS500Citations(item.clauseRef)}]`;
+      const clauseLabel = `[${currentS500Citations(item.clauseRef, options.country)}]`;
       const clauseLines = wrapText(
         clauseLabel,
         colWidths.standard - 10,
@@ -1704,14 +1708,15 @@ async function renderPage3(
  */
 export function distinctClauseRefs(
   scopeItems: ReadonlyArray<{ clauseRef?: string }>,
+  country?: string | null,
 ): string[] {
-  // Always include core AS-IICRC S500:2025 references
+  const water = customerStandardDesignation("S500", country);
   const clauses = new Set([
-    "AS-IICRC S500:2025 §7.1",
-    "AS-IICRC S500:2025 §10.1",
+    `${water} §7.1`,
+    `${water} §10.1`,
   ]);
   scopeItems.forEach((item) => {
-    const clause = currentS500Citations(item.clauseRef?.trim());
+    const clause = currentS500Citations(item.clauseRef?.trim(), country);
     if (clause) clauses.add(clause);
   });
   return Array.from(clauses).sort();
@@ -1735,6 +1740,7 @@ async function renderComplianceIndexPage(
       darkGray: RGB;
     };
     scopeItems: ScopeItem[];
+    country?: string | null;
   },
 ): Promise<void> {
   const { helvetica, helveticaBold, colors, scopeItems } = options;
@@ -1779,7 +1785,7 @@ async function renderComplianceIndexPage(
   yPosition -= 16;
 
   // ── Collect distinct clause refs from scope items ─────────────────────────
-  const clauses = distinctClauseRefs(scopeItems);
+  const clauses = distinctClauseRefs(scopeItems, options.country);
 
   // ── Bullet list ───────────────────────────────────────────────────────────
   clauses.forEach((clauseRef) => {
@@ -1808,7 +1814,7 @@ async function renderComplianceIndexPage(
 
   // ── Standard metadata footer ──────────────────────────────────────────────
   const footerY = margin + 20;
-  const footerText = `Reference standard: ${customerStandardDesignation("S500")}.`;
+  const footerText = `Reference standard: ${customerStandardDesignation("S500", options.country)}.`;
   const footerLines = wrapText(footerText, width - 2 * margin, helvetica, 8);
   footerLines.forEach((line: string, fi: number) => {
     page.drawText(sanitizeTextForPDF(line), {

@@ -2,7 +2,7 @@
  * Scope-of-works narrative generator (spec §11 — the human deliverable).
  *
  * Deterministically renders the versioned scope contract (`ScopeExport`) into a
- * plain-English, AS-IICRC S500:2025-grounded scope-of-works document (Markdown).
+ * plain-English, S500-grounded scope-of-works document (Markdown).
  * It is a FAITHFUL rendering of already-verified contract data — no LLM, no
  * inference, nothing fabricated. ANZ-native: AU reinstatement cites the NCC; NZ
  * routes via NHCover (Natural Hazards Insurance Act 2023). It references no
@@ -17,6 +17,7 @@ import type { ScopeExport } from "./scope-contract";
 const area = (m2: number) => `${m2.toFixed(1)} m²`;
 
 export function buildScopeNarrative(scope: ScopeExport): string {
+  const water = customerStandardDesignation("S500", scope.jurisdiction);
   const lines: string[] = [];
 
   // ── Header ──
@@ -25,9 +26,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   lines.push(
     `Report: ${scope.property.reportNumber || "—"} · Jurisdiction: ${scope.jurisdiction} · Contract v${scope.schemaVersion}`,
   );
-  lines.push(
-    "Reference standard: AS-IICRC S500:2025",
-  );
+  lines.push(`Reference standard: ${water}`);
   lines.push("");
 
   // ── Affected areas ──
@@ -68,7 +67,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   lines.push("");
 
   // ── Water category ──
-  lines.push("## Water category (AS-IICRC S500:2025)");
+  lines.push(`## Water category (${water})`);
   if (scope.compliance.waterCategories.length === 0) {
     lines.push("No water category assigned.");
   }
@@ -89,7 +88,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   lines.push("");
 
   // ── Drying scope ──
-  lines.push("## Drying scope (AS-IICRC S500:2025)");
+  lines.push(`## Drying scope (${water})`);
   if (scope.compliance.dryingLog.length === 0) {
     lines.push("No moisture readings recorded.");
   }
@@ -109,7 +108,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   // count and lose the S520 gate that makes it safe.
   const plan = scope.dryingPlan;
   lines.push(
-    `## Drying equipment (${plan ? currentS500Citations(plan.citation) : `${customerStandardDesignation("S500")} §6`})`,
+    `## Drying equipment (${plan ? currentS500Citations(plan.citation, scope.jurisdiction) : `${water} §6`})`,
   );
   if (!plan) {
     lines.push(
@@ -123,7 +122,9 @@ export function buildScopeNarrative(scope: ScopeExport): string {
       lines.push("");
     }
     for (const phase of plan.phases) {
-      lines.push(`### Phase ${phase.phase} — ${phase.label}`);
+      // The planner also embeds a section citation in its generated phase label.
+      const label = currentS500Citations(phase.label, scope.jurisdiction) ?? phase.label;
+      lines.push(`### Phase ${phase.phase} — ${label}`);
       lines.push(`- Dehumidifiers: ${phase.equipment.dehumidifier}`);
       lines.push(
         `- Air movers: ${phase.equipment.airMover}${phase.airMoversAllowed ? "" : " (NONE this phase — gated behind PRV clearance)"}`,
