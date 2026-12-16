@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { resolveInspectionReach } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
 import { parseSearchQuery, toPostgresTsquery } from "@/lib/search-utils";
 import { applyRateLimit } from "@/lib/rate-limiter";
@@ -82,23 +83,44 @@ export async function GET(request: NextRequest) {
     `;
 
     // Search inspections
+    const reach = await resolveInspectionReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: "UNAUTHORIZED",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
     const inspectionLimit = Math.ceil(limit / 3);
-    const inspections = await prisma.$queryRaw<any[]>`
-      SELECT
-        id,
-        inspectionNumber,
-        propertyAddress,
-        technicianName,
-        status,
-        createdAt,
-        ts_rank(search_vector, to_tsquery('english', ${tsquery})) as rank
-      FROM "Inspection"
-      WHERE
-        "userId" = ${session.user.id}
-        AND search_vector @@ to_tsquery('english', ${tsquery})
-      ORDER BY rank DESC
-      LIMIT ${inspectionLimit}
-    `;
+    const match = { contains: query, mode: "insensitive" } as const;
+    const inspections = await prisma.inspection.findMany({
+      where: {
+        AND: [
+          reach.data,
+          {
+            OR: [
+              { inspectionNumber: match },
+              { jobNumber: match },
+              { claimNumber: match },
+              { propertyAddress: match },
+              { technicianName: match },
+            ],
+          },
+        ],
+      },
+      select: {
+        id: true,
+        inspectionNumber: true,
+        jobNumber: true,
+        claimNumber: true,
+        propertyAddress: true,
+        technicianName: true,
+        status: true,
+        createdAt: true,
+      },
+      orderBy: { updatedAt: "desc" },
+      take: inspectionLimit,
+    });
 
     const results = {
       query,
@@ -132,11 +154,18 @@ export async function GET(request: NextRequest) {
         inspections: inspections.map((i) => ({
           id: i.id,
           type: "inspection" as const,
-          title: i.inspectionNumber,
-          description: `${i.propertyAddress}${i.technicianName ? ` - ${i.technicianName}` : ""}`,
+          title: i.jobNumber ?? i.inspectionNumber,
+          description: [
+            i.jobNumber && i.inspectionNumber,
+            i.claimNumber && `Claim ${i.claimNumber}`,
+            i.propertyAddress,
+            i.technicianName,
+          ].filter(Boolean).join(" - "),
           url: `/dashboard/inspections/${i.id}`,
-          rank: i.rank,
+          rank: 0,
           metadata: {
+            jobNumber: i.jobNumber,
+            claimNumber: i.claimNumber,
             status: i.status,
             propertyAddress: i.propertyAddress,
             technicianName: i.technicianName,

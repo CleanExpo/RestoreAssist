@@ -45,6 +45,10 @@ import {
 interface Inspection {
   id: string;
   inspectionNumber: string;
+  jobNumber?: string | null;
+  claimNumber?: string | null;
+  client?: { name: string } | null;
+  report?: { clientName: string } | null;
   propertyAddress: string;
   propertyPostcode: string;
   technicianName: string | null;
@@ -201,19 +205,21 @@ export default function InspectionsPage() {
   // Data fetching handled by useFetch above — auto-fetches on mount + abort on unmount
 
   const filtered = useMemo(() => {
+    const search = searchTerm.toLowerCase();
     const fromDate = dateFrom ? new Date(dateFrom) : null;
     const toDate = dateTo ? new Date(dateTo + "T23:59:59.999") : null;
     return inspections.filter((insp) => {
       const matchesSearch =
-        !searchTerm ||
-        insp.inspectionNumber
-          .toLowerCase()
-          .includes(searchTerm.toLowerCase()) ||
-        insp.propertyAddress.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (insp.technicianName
-          ?.toLowerCase()
-          .includes(searchTerm.toLowerCase()) ??
-          false);
+        !search ||
+        [
+          insp.inspectionNumber,
+          insp.jobNumber,
+          insp.claimNumber,
+          insp.client?.name,
+          insp.report?.clientName,
+          insp.propertyAddress,
+          insp.technicianName,
+        ].some((value) => value?.toLowerCase().includes(search));
       const matchesStatus =
         !statusFilter ||
         (activeOnly
@@ -424,7 +430,7 @@ export default function InspectionsPage() {
           <input
             type="text"
             aria-label="Search inspections"
-            placeholder="Search by inspection number, address, or technician..."
+            placeholder="Search by job number, claim number, client, inspection number, address or technician..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-neutral-900 dark:text-white placeholder:text-neutral-600 dark:placeholder:text-neutral-400 focus:ring-2 focus:ring-brand-harbour-500/50 focus:border-brand-harbour-500 outline-none transition-all"
@@ -584,7 +590,12 @@ export default function InspectionsPage() {
                       onClick={(e) => e.stopPropagation()}
                       className="font-mono text-sm font-semibold text-brand-harbour-700 dark:text-brand-harbour-400 rounded focus-visible:ring-2 focus-visible:ring-brand-harbour-500 focus-visible:outline-none hover:underline"
                     >
-                      {insp.inspectionNumber}
+                      {insp.jobNumber ?? insp.inspectionNumber}
+                      {insp.jobNumber && (
+                        <span className="block text-xs font-normal text-neutral-500 dark:text-slate-400">
+                          {insp.inspectionNumber}
+                        </span>
+                      )}
                     </Link>
                     <span
                       className={cn(

@@ -309,12 +309,17 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // Search filter (inspection number, property address, technician name)
+    // Search job references, property, technician and client names.
     if (search && search.trim()) {
+      const match = { contains: search, mode: "insensitive" } as const;
       where.OR = [
-        { inspectionNumber: { contains: search, mode: "insensitive" } },
-        { propertyAddress: { contains: search, mode: "insensitive" } },
-        { technicianName: { contains: search, mode: "insensitive" } },
+        { inspectionNumber: match },
+        { jobNumber: match },
+        { claimNumber: match },
+        { propertyAddress: match },
+        { technicianName: match },
+        { client: { is: { name: match } } },
+        { report: { is: { clientName: match } } },
       ];
     }
 
@@ -377,6 +382,8 @@ export async function GET(request: NextRequest) {
           id: true,
           reportId: true,
           inspectionNumber: true,
+          jobNumber: true,
+          claimNumber: true,
           propertyAddress: true,
           propertyPostcode: true,
           inspectionDate: true,
@@ -404,6 +411,8 @@ export async function GET(request: NextRequest) {
     const inspections = await prisma.inspection.findMany({
       where,
       include: {
+        client: { select: { name: true } },
+        report: { select: { clientName: true } },
         // RA-7744: a stable order, so the latest reading is well defined.
         environmentalData: {
           orderBy: [{ recordedAt: "asc" }, { createdAt: "asc" }],

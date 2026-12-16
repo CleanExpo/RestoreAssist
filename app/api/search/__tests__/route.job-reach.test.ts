@@ -1,0 +1,84 @@
+import { NextRequest } from "next/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GET } from "../route";
+
+const { session, resolveReach, findMany, queryRaw } = vi.hoisted(() => ({
+  session: { user: { id: "owner" } },
+  resolveReach: vi.fn(),
+  findMany: vi.fn(),
+  queryRaw: vi.fn(),
+}));
+vi.mock("next-auth", () => ({ getServerSession: async () => session }));
+vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({
+  resolveInspectionReach: resolveReach,
+}));
+vi.mock("@/lib/prisma", () => ({
+  prisma: { inspection: { findMany }, $queryRaw: queryRaw },
+}));
+vi.mock("@/lib/api-errors", () => ({
+  apiError: (_request: unknown, options: { status: number }) =>
+    Response.json(options, { status: options.status }),
+  fromException: (_request: unknown, error: unknown) => { throw error; },
+}));
+
+const scope = { AND: [{ OR: [{ userId: "owner" }, { userId: "technician" }] }] };
+const search = () => GET(new NextRequest("http://localhost/api/search?q=%20JOB-42!%20"));
+
+describe("GET /api/search inspection results", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resolveReach.mockResolvedValue({ ok: true, data: scope });
+    queryRaw.mockResolvedValue([]);
+    findMany.mockResolvedValue([]);
+  });
+
+  it("uses the owner's full reach, including technician-created jobs", async () => {
+    expect((await search()).status).toBe(200);
+    expect(resolveReach).toHaveBeenCalledWith(session);
+    const { where } = findMany.mock.calls[0][0];
+    expect(where.AND[0]).toBe(scope);
+    expect(where).toEqual({ AND: [scope, { OR: expect.any(Array) }] });
+  });
+
+  it("matches job and claim numbers using the cleaned query", async () => {
+    await search();
+    const match = { contains: "JOB-42", mode: "insensitive" };
+    expect(findMany.mock.calls[0][0].where.AND[1].OR).toEqual(
+      expect.arrayContaining([{ jobNumber: match }, { claimNumber: match }]),
+    );
+  });
+
+  it("returns the reach failure without querying inspections", async () => {
+    resolveReach.mockResolvedValueOnce({ ok: false, status: 403, reason: "Denied" });
+    const response = await search();
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "UNAUTHORIZED", message: "Denied" });
+    expect(findMany).not.toHaveBeenCalled();
+    expect(queryRaw).toHaveBeenCalledTimes(2); // Reports and clients only.
+  });
+
+  it("leads with the job number and falls back to the inspection number", async () => {
+    findMany.mockResolvedValueOnce([
+      {
+        id: "a", inspectionNumber: "INS-1", jobNumber: "JOB-42", claimNumber: "C-2",
+        propertyAddress: "1 Queen St", technicianName: "Sam",
+      },
+      {
+        id: "b", inspectionNumber: "INS-2", jobNumber: null, claimNumber: null,
+        propertyAddress: "42 Job St", technicianName: null,
+      },
+    ]);
+    const { results } = await (await search()).json();
+    expect(results.inspections).toMatchObject([
+      {
+        title: "JOB-42",
+        description: "INS-1 - Claim C-2 - 1 Queen St - Sam",
+        metadata: { jobNumber: "JOB-42", claimNumber: "C-2" },
+        rank: 0,
+      },
+      { title: "INS-2", description: "42 Job St" },
+    ]);
+  });
+});
