@@ -125,7 +125,7 @@ export function schemaError(v) {
       return 'a finding has bad fields';
     if (!SEVERITIES.has(f.severity)) return 'a finding has an unknown severity';
     if (typeof f.title !== 'string' || typeof f.file !== 'string') return 'a finding is malformed';
-    if (typeof f.introducedByDiff !== 'boolean' || typeof f.evidence !== 'string')
+    if (typeof f.introducedByDiff !== 'boolean' || typeof f.evidence !== 'string' || !f.evidence.trim())
       return 'a finding is malformed';
   }
   return null;

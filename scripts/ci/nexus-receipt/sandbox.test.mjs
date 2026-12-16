@@ -195,6 +195,7 @@ test('the review prompt requires evidence of an introduced defect and keeps both
   assert.match(prompt, /introducedByDiff/);
   assert.match(prompt, /evidence/);
   assert.match(prompt, /at most P2/);
+  assert.match(prompt, /adds, changes or removes/);
   assert.match(prompt, /wrong result or blocks them in a normal workflow/);
   assert.match(prompt, /base branch that this diff does not change/);
   assert.ok(prompt.includes('Never quote credentials, tokens or file contents from outside the repository.'));

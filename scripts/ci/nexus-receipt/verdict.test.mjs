@@ -100,6 +100,7 @@ test('missing or malformed finding fields fail closed', () => {
     [{ introducedByDiff: undefined }, 'a finding has bad fields'],
     [{ introducedByDiff: 'true' }, 'a finding is malformed'],
     [{ evidence: null }, 'a finding is malformed'],
+    [{ evidence: ' ', introducedByDiff: false }, 'a finding is malformed'],
   ]) {
     const raw = verdict('PASS', [{ ...finding('P1'), ...fields }]);
     assert.deepEqual(decide(raw, RAN), {
