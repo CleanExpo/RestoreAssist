@@ -47,12 +47,10 @@ import {
 const UNCLOSABLE_CLAIM_STATES = new Set<ClaimState>([
   ClaimState.DISPUTED,
   ClaimState.WITHDRAWN,
-  ClaimState.CLOSED,
 ]);
 const UNCLOSABLE_REASON: Partial<Record<ClaimState, string>> = {
   [ClaimState.DISPUTED]: "The claim is in dispute. Resolve the dispute before closing the job.",
   [ClaimState.WITHDRAWN]: "The claim was withdrawn, so the job can't be closed as completed.",
-  [ClaimState.CLOSED]: "The claim is already closed.",
 };
 
 interface RouteParams {
@@ -204,35 +202,31 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           },
           select: progressSelect,
         });
-        if (!progress) {
-          const job = await tx.inspection.findFirst({
-            where: tenancy.data.inspectionManyWhere,
-            select: { reportId: true },
+        const job = await tx.inspection.findFirst({
+          where: tenancy.data.inspectionManyWhere,
+          select: { reportId: true },
+        });
+        if (!progress && job?.reportId) {
+          progress = await tx.claimProgress.findFirst({
+            where: { reportId: job.reportId, inspectionId: null },
+            select: progressSelect,
           });
-          if (job?.reportId) {
-            progress = await tx.claimProgress.findFirst({
-              where: { reportId: job.reportId, inspectionId: null },
-              select: progressSelect,
-            });
-          }
         }
 
-        if (progress) {
-          // A disputed, withdrawn or already-closed claim is never closed by
-          // Close Job: those leave only through their own transitions.
-          if (UNCLOSABLE_CLAIM_STATES.has(progress.currentState)) {
-            return {
-              code: 409 as const,
-              error: "Job can't be closed yet",
-              missing: [] as string[],
-              reasons: [UNCLOSABLE_REASON[progress.currentState] ?? "The claim can't be closed from its current state."],
-            };
-          }
-          // The claim closes only when EVERY live invoice of its report is
-          // paid (as closeClaimGuard requires), not just the job's own
-          // invoice: a paid job invoice must not hide an unpaid variation.
+        if (progress && UNCLOSABLE_CLAIM_STATES.has(progress.currentState)) {
+          return {
+            code: 409 as const,
+            error: "Job can't be closed yet",
+            missing: [] as string[],
+            reasons: [UNCLOSABLE_REASON[progress.currentState] ?? "The claim can't be closed from its current state."],
+          };
+        }
+
+        // A paid job invoice can hide an unpaid variation even before
+        // Progress starts or after Progress has closed the claim.
+        if (job?.reportId) {
           const settlement = settlementOf(
-            await loadClaimInvoices(tx, progress.reportId),
+            await loadClaimInvoices(tx, job.reportId),
             "paid_state",
           );
           if (!settlement.settled) {
@@ -268,12 +262,16 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           };
         }
 
+        // Progress can close first. Keep CLOSED as the audit's fromState
+        // for JOB_CLOSED, leaving the claim's link and closedAt untouched.
+        const alreadyClosed = fromState === ClaimState.CLOSED;
+
         // An older claim keyed only by the report is linked to its job here,
         // so the audit row (writeLifecycleTransition), the mirror below and
         // a later reopen all find it by the job, as they do for every other
         // claim. Conditional: a claim linked meanwhile is left alone and the
         // close rolls back.
-        if (progress && progress.inspectionId === null) {
+        if (!alreadyClosed && progress?.inspectionId === null) {
           const linked = await tx.claimProgress.updateMany({
             where: { id: progress.id, inspectionId: null, version: progress.version },
             data: { inspectionId },
@@ -309,17 +307,16 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           prismaTx: tx,
         });
 
-        // Update ClaimProgress.currentState + closedAt to mirror the
-        // inspection terminal state. This keeps the M-4 progress view
-        // consistent with the inspection's lifecycle.
-        await mirrorClaimProgressLifecycleState(tx, {
-          inspectionId,
-          childInspectionFilter: tenancy.data.childInspectionFilter,
-          previousState: fromState,
-          currentState: ClaimState.CLOSED,
-          closedAt: completedAt,
-          ...(progress ? { expectedVersion: progress.version } : {}),
-        });
+        if (!alreadyClosed) {
+          await mirrorClaimProgressLifecycleState(tx, {
+            inspectionId,
+            childInspectionFilter: tenancy.data.childInspectionFilter,
+            previousState: fromState,
+            currentState: ClaimState.CLOSED,
+            closedAt: completedAt,
+            ...(progress ? { expectedVersion: progress.version } : {}),
+          });
+        }
 
         return {
           code: 200 as const,

@@ -304,7 +304,7 @@ describe("CloseJobPrompt — active state", () => {
       status: 200,
       json: async () => ({ status: "ACHIEVED", signedOffAt: "2026-12-17T00:00:00Z" }),
     });
-    expect(await screen.findByText(/Drying signed off. You can close the job now./)).toBeInTheDocument();
+    expect(await screen.findByText("Drying signed off. Try closing the job again.")).toBeInTheDocument();
     const [url, init] = fetchMock.mock.calls[2] as [string, { method: string; body: string }];
     expect(url).toBe(`/api/inspections/${baseProps.inspectionId}/drying-goal`);
     expect(init.method).toBe("PUT");
@@ -315,7 +315,7 @@ describe("CloseJobPrompt — active state", () => {
   it("a 200 IN_PROGRESS is not a sign-off", async () => {
     await refusedForSignOff({ ok: true, status: 200, json: async () => ({ status: "IN_PROGRESS" }) });
     expect(await screen.findByText(/wasn't signed off/)).toBeInTheDocument();
-    expect(screen.queryByText(/You can close the job now/)).toBeNull();
+    expect(screen.queryByText(/Try closing the job again/)).toBeNull();
     expect(screen.getByRole("button", { name: /Sign off drying/i })).toBeInTheDocument();
   });
 

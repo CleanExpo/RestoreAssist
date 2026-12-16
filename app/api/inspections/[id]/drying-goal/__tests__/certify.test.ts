@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
   recordFindUnique: vi.fn(),
   txUpdateMany: vi.fn(),
   txFindUnique: vi.fn(),
+  txLock: vi.fn(),
   txReadings: vi.fn(),
 }));
 
@@ -33,6 +34,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
   ) =>
     (await m.claim(scope, data))
       ? work({
+          $executeRaw: m.txLock,
           dryingGoalRecord: { updateMany: m.txUpdateMany, findUnique: m.txFindUnique },
           // The sign-off re-reads the readings inside the write claim.
           moistureReading: { findMany: m.txReadings },
@@ -193,6 +195,16 @@ describe("drying-goal PUT retrospective sign-off", () => {
     const res = await put({ signedOffBy: "anyone" });
 
     expect(res.status).toBe(200);
+    const locks = m.txLock.mock.calls.map(([sql, id]) => [
+      sql.join("?").replace(/\s+/g, " ").trim(), id,
+    ]);
+    expect(locks).toEqual([
+      ['SELECT "id" FROM "Inspection" WHERE "id" = ? FOR UPDATE', "insp_1"],
+      ['SELECT "id" FROM "MoistureReading" WHERE "inspectionId" = ? AND "invalidatedAt" IS NULL FOR SHARE', "insp_1"],
+    ]);
+    expect(m.claim).toHaveBeenCalledBefore(m.txLock);
+    expect(m.txLock.mock.invocationCallOrder[1]).toBeLessThan(m.txReadings.mock.invocationCallOrder[0]);
+    expect(m.txReadings).toHaveBeenCalledBefore(m.txUpdateMany);
     expect(m.txUpdateMany).toHaveBeenCalledWith({
       where: { inspectionId: "insp_1", goalAchieved: true, signedOffBy: null },
       data: expect.objectContaining({ signedOffBy: "owner_1" }),

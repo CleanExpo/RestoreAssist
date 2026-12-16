@@ -167,7 +167,7 @@ function CloseJobPromptActive({
         items.filter((r) => !/hasn't been signed off/.test(r)),
       );
       setSubmitError(null);
-      setSignOffNote("Drying signed off. You can close the job now.");
+      setSignOffNote("Drying signed off. Try closing the job again.");
     } catch {
       setSignOffNote("No connection. Drying wasn't signed off.");
     } finally {

@@ -116,7 +116,7 @@ beforeEach(() => {
     reportId: "rep_1",
     currentState: "INVOICE_PAID",
   });
-  inspectionFindFirst.mockResolvedValue({ reportId: null });
+  inspectionFindFirst.mockResolvedValue({ reportId: "rep_1" });
   closeReadinessChecks.mockResolvedValue({ passed: true, snapshot: { openWhs: 0 } });
   inspectionUpdateMany.mockResolvedValue({ count: 1 });
   claimProgressUpdateMany.mockResolvedValue({ count: 1 });
@@ -480,8 +480,9 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     );
   });
 
-  it("409 when any invoice on the claim is unpaid, even if the job's own is paid", async () => {
+  it.each(["INVOICE_PAID", "CLOSED", null])("blocks an unpaid variation with claim state %s", async (state) => {
     getServerSession.mockResolvedValueOnce(session);
+    claimProgressFindFirst.mockResolvedValue(state && { currentState: state, inspectionId: "ins_1" });
     invoiceFindMany.mockResolvedValue([
       { ...PAID, id: "inv_var", invoiceNumber: "RA-2", status: "SENT", amountDue: 500 },
       PAID,
@@ -490,12 +491,40 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const res = await POST(makeReq(), routeParams);
 
     expect(res.status).toBe(409);
+    expect(invoiceFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { reportId: "rep_1" } }));
     expect((await res.json()).reasons[0]).toMatch(/Every invoice on this claim must be paid first: Invoice RA-2/);
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
     expect(writeLifecycleTransition).not.toHaveBeenCalled();
   });
 
-  it.each(["DISPUTED", "WITHDRAWN", "CLOSED"])("409 and no change for a %s claim", async (state) => {
+  it.each(["ins_1", null])("closes without changing a CLOSED claim linked to %s", async (inspectionId) => {
+    getServerSession.mockResolvedValueOnce(session);
+    if (!inspectionId) claimProgressFindFirst.mockResolvedValueOnce(null);
+    claimProgressFindFirst.mockResolvedValue({
+      id: "cp_1", reportId: "rep_1", inspectionId, version: 2, currentState: "CLOSED",
+    });
+
+    const res = await POST(makeReq(), routeParams);
+
+    expect(res.status).toBe(200);
+    expect(inspectionUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "CLOSED" }) }),
+    );
+    expect(claimProgressUpdateMany).not.toHaveBeenCalled();
+    expect(writeLifecycleTransition).toHaveBeenCalledWith(
+      expect.objectContaining({ fromState: "CLOSED", toState: "CLOSED", auditAction: "JOB_CLOSED" }),
+    );
+  });
+
+  it("uses only the job payment gate when the inspection has no report", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    inspectionFindFirst.mockResolvedValue({ reportId: null });
+
+    expect((await POST(makeReq(), routeParams)).status).toBe(200);
+    expect(invoiceFindMany).not.toHaveBeenCalled();
+  });
+
+  it.each(["DISPUTED", "WITHDRAWN"])("409 and no change for a %s claim", async (state) => {
     getServerSession.mockResolvedValueOnce(session);
     claimProgressFindFirst.mockResolvedValue({ id: "cp_1", reportId: "rep_1", inspectionId: "ins_1", version: 1, currentState: state });
 
