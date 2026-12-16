@@ -51,8 +51,8 @@ const EMAIL_LABEL: Record<string, string> = {
 };
 
 const SMS_LABEL: Record<string, string> = {
-  SMS_ON_THE_WAY: "Texted: technician on the way",
-  SMS_VISIT_BOOKED: "Texted: site visit booked",
+  SMS_ON_THE_WAY: "Text sent: technician on the way",
+  SMS_VISIT_BOOKED: "Text sent: site visit booked",
 };
 
 export const MAX_TIMELINE_EVENTS = 100;
@@ -79,8 +79,8 @@ export function buildClientTimeline(inspections: TimelineInspection[], comms: Ti
   }
   for (const c of comms) {
     const job = byId.get(c.inspectionId);
-    if (!job || c.status !== "SENT") continue; // suppressed emails never reached the client
     const sms = c.channel === "SMS";
+    if (!job || (c.status !== "SENT" && !(sms && c.status === "SUBMITTED"))) continue;
     events.push({
       kind: sms ? "sms_sent" : "email_sent",
       at: c.createdAt.toISOString(),

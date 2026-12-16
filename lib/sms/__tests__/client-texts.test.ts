@@ -75,12 +75,13 @@ const T0 = new Date("2026-12-17T00:29:59Z");
 const TWILIO = { workspaceId: "ws_job", accountSid: "AC1", authToken: "t", fromNumber: "+61400000000" };
 const onTheWay = (now = T0) =>
   sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", kind: "ON_THE_WAY", now });
-const booked = (appointmentId = "appt_1") =>
+const booked = (appointmentId = "appt_1", now = T0) =>
   sendClientText({
     inspectionId: "insp_1",
     actorUserId: "owner_1",
     kind: "VISIT_BOOKED",
     appointmentId,
+    now,
     timeZone: "Australia/Perth",
   });
 
@@ -127,13 +128,13 @@ describe("client mobiles, read by the business's country", () => {
 
 describe("on my way", () => {
   it("texts from the JOB's business account, with a masked number in the log", async () => {
-    expect(await onTheWay()).toEqual({ status: "SENT" });
+    expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
     expect(m.twilio).toHaveBeenCalledWith({ userId: "owner_1", createdAt: expect.any(Date) });
     expect(m.send).toHaveBeenCalledWith(TWILIO, {
       to: "+61412345678",
       body: "Brisbane Water Rescue: your technician is on the way to your property now.",
     });
-    expect(m.rows[0]).toMatchObject({ channel: "SMS", status: "SENT", recipient: "+614•••••678" });
+    expect(m.rows[0]).toMatchObject({ channel: "SMS", status: "SUBMITTED", providerMessageId: "SM1", recipient: "+614•••••678" });
     expect(JSON.stringify(m.rows)).not.toContain("412345678");
     expect(m.locks).toEqual(["client-sms:insp_1:ON_THE_WAY"]);
   });
@@ -142,7 +143,14 @@ describe("on my way", () => {
     await onTheWay(T0);
     expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "ALREADY_SENT" });
     expect(m.send).toHaveBeenCalledTimes(1);
-    expect(await onTheWay(new Date(T0.getTime() + 31 * 60 * 1000))).toEqual({ status: "SENT" });
+    expect(await onTheWay(new Date(T0.getTime() + 31 * 60 * 1000))).toEqual({ status: "SUBMITTED" });
+  });
+
+  it("keeps the cooldown for older SENT rows", async () => {
+    await onTheWay();
+    m.rows[0].status = "SENT";
+    expect(await onTheWay()).toEqual({ status: "ALREADY_SENT" });
+    expect(m.send).toHaveBeenCalledTimes(1);
   });
 
   it("a job of another business is never texted or billed from here", async () => {
@@ -162,7 +170,7 @@ describe("on my way", () => {
     Object.assign(m.job as object, { pulseEnabled: true, smsUpdatesEnabled: false });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "UPDATES_OFF" });
     (m.job as { smsUpdatesEnabled: boolean }).smsUpdatesEnabled = true;
-    expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "SENT" });
+    expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "SUBMITTED" });
   });
 
   it("without the add-on or Twilio: nothing sent", async () => {
@@ -175,7 +183,7 @@ describe("on my way", () => {
     m.send.mockRejectedValueOnce(new TwilioSendError("Twilio refused the message (400)", 400, 21211));
     expect(await onTheWay()).toEqual({ status: "FAILED" });
     expect(m.rows[0]).toMatchObject({ status: "FAILED", suppressionReason: "twilio_21211" });
-    expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "SENT" });
+    expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "SUBMITTED" });
   });
 
   it("a Twilio 5xx is uncertain (a gateway may fail after Twilio took it): never resent", async () => {
@@ -188,7 +196,7 @@ describe("on my way", () => {
   it("reads the number by the JOB's business country and names that business", async () => {
     m.org = { name: "Auckland Dry", timezone: "Pacific/Auckland", country: "NZ" };
     (m.job as { client: { phone: string } }).client.phone = "021 234 5678";
-    expect(await onTheWay()).toEqual({ status: "SENT" });
+    expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
     expect(m.tenant).toHaveBeenCalledWith("owner_1", expect.any(Date));
     expect(m.send.mock.calls[0][1]).toEqual({
       to: "+64212345678",
@@ -206,7 +214,7 @@ describe("on my way", () => {
 
 describe("visit booked", () => {
   it("states the time in the zone the booking was made in", async () => {
-    expect(await booked()).toEqual({ status: "SENT" });
+    expect(await booked()).toEqual({ status: "SUBMITTED" });
     const body = m.send.mock.calls[0][1].body as string;
     expect(body).toMatch(/^Brisbane Water Rescue: your next site visit is booked for /);
     expect(body).toMatch(/9:00/); // 01:00 UTC is 9:00 am in Perth
@@ -216,6 +224,12 @@ describe("visit booked", () => {
     await booked("appt_1");
     expect(await booked("appt_2")).toEqual({ status: "ALREADY_SENT" });
     expect(m.send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["2026-12-23T01:00:00Z", "2026-12-23T03:00:00Z"])("suppresses a visit already started at %s", async (now) => {
+    expect(await booked("appt_1", new Date(now))).toEqual({ status: "SUPPRESSED", reason: "VISIT_PASSED" });
+    expect(m.rows[0]).toMatchObject({ status: "SUPPRESSED", suppressionReason: "VISIT_PASSED" });
+    expect(m.send).not.toHaveBeenCalled();
   });
 
   it("not sent for a booking cancelled before the text went", async () => {

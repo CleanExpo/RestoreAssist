@@ -60,7 +60,7 @@ describe("resolveWorkspaceTwilio", () => {
 
   it("returns the workspace's own account from the add-on's workspace", async () => {
     m.requireAddon.mockResolvedValue({ allowed: true, workspaceId: "ws_1" });
-    m.getProviderCredentials.mockResolvedValue({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61412345678" });
+    m.getProviderCredentials.mockResolvedValue({ lastValidatedAt: new Date(), apiKey: TOKEN, accountSid: SID, fromNumber: "+61412345678" });
     expect(await resolveWorkspaceTwilio("u1")).toEqual({
       ok: true,
       twilio: { workspaceId: "ws_1", accountSid: SID, authToken: TOKEN, fromNumber: "+61412345678" },
@@ -72,7 +72,7 @@ describe("resolveWorkspaceTwilio", () => {
 describe("sendWorkspaceSms", () => {
   beforeEach(() => {
     m.requireAddon.mockResolvedValue({ allowed: true, workspaceId: "ws_1" });
-    m.getProviderCredentials.mockResolvedValue({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61400000000" });
+    m.getProviderCredentials.mockResolvedValue({ lastValidatedAt: new Date(), apiKey: TOKEN, accountSid: SID, fromNumber: "+61400000000" });
   });
   const sendTwilioSms = async (_t: unknown, msg: { to: string; body: string }, f: typeof fetch) => {
     const r = await sendWorkspaceSms("u1", msg, f);
@@ -80,6 +80,17 @@ describe("sendWorkspaceSms", () => {
     return { sid: r.sid, status: r.status };
   };
   const twilio = null;
+
+  it("blocks newly saved details until the account check passes", async () => {
+    m.getProviderCredentials.mockResolvedValue({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61400000000", lastValidatedAt: null });
+    const fetchImpl = vi.fn();
+    expect(await sendWorkspaceSms("u1", { to: "0412345678", body: "Hi" }, fetchImpl)).toEqual({
+      ok: false,
+      reason: "NOT_CONNECTED",
+      message: "Connect your Twilio account in Settings → AI Providers and click 'Check account' before texts can be sent.",
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 
   it("sends nothing without the add-on", async () => {
     m.requireAddon.mockResolvedValue({ allowed: false });

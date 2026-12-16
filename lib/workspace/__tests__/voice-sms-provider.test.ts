@@ -19,16 +19,16 @@ vi.mock("../../credential-vault", () => ({
   decrypt: (...a: unknown[]) => decrypt(...a),
 }));
 
-import { listProviderConnections, validateProviderKey, OPERATING_PROVIDERS } from "../provider-connections";
+import { getProviderCredentials, listProviderConnections, validateProviderKey, OPERATING_PROVIDERS } from "../provider-connections";
 
 const SID = "AC" + "0123456789abcdef".repeat(2);
 const TOKEN = "f".repeat(32);
 
 /** Twilio answers: the account, then the number lookup. */
-const twilioOk = (sms = true, found = true) =>
-  vi.fn(async (url: string) =>
+const twilioOk = (sms = true, found = true, phoneNumber = "+61412345678") =>
+  vi.fn(async (url: string, _init: { method: string; headers: { Authorization: string } }) =>
     url.includes("IncomingPhoneNumbers")
-      ? { ok: true, status: 200, json: async () => ({ incoming_phone_numbers: found ? [{ capabilities: { sms } }] : [] }) }
+      ? { ok: true, status: 200, json: async () => ({ incoming_phone_numbers: found ? [{ phone_number: phoneNumber, capabilities: { sms } }] : [] }) }
       : { ok: true, status: 200, json: async () => ({}) },
   );
 
@@ -66,6 +66,22 @@ describe("Voice & SMS connections", () => {
     expect(url).toBe(`https://api.twilio.com/2010-04-01/Accounts/${SID}.json`);
     expect(init.method).toBe("GET");
     expect(init.headers.Authorization).toBe(`Basic ${Buffer.from(`${SID}:${TOKEN}`).toString("base64")}`);
+  });
+
+  it("returns the validation time only for active credentials", async () => {
+    stored({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61412345678" });
+    const row = { encryptedCredentials: "enc", lastValidatedAt: new Date(1) };
+    findUnique.mockResolvedValue({ ...row, status: "ACTIVE" });
+    expect(await getProviderCredentials("ws_1", "TWILIO")).toMatchObject({ lastValidatedAt: row.lastValidatedAt });
+    expect(findUnique.mock.calls[0][0].select.lastValidatedAt).toBe(true);
+    findUnique.mockResolvedValue({ ...row, status: "FAILED" });
+    expect(await getProviderCredentials("ws_1", "TWILIO")).toBeNull();
+  });
+
+  it("rejects a partial number match even with SMS enabled", async () => {
+    stored({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61412345678" });
+    vi.stubGlobal("fetch", twilioOk(true, true, "+614123456789"));
+    expect((await validateProviderKey("ws_1", "TWILIO")).valid).toBe(false);
   });
 
   it("marks Twilio failed on 401 without echoing the token", async () => {

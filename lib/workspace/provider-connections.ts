@@ -73,6 +73,7 @@ interface CredentialPayload {
 
 /** Decrypted credentials for a provider connection (server-side only). */
 export interface ResolvedProviderCredentials {
+  lastValidatedAt?: Date | null;
   apiKey: string;
   voiceId?: string;
   model?: string;
@@ -256,7 +257,7 @@ export async function getProviderCredentials(
 ): Promise<ResolvedProviderCredentials | null> {
   const row = await prisma.providerConnection.findUnique({
     where: { workspaceId_provider: { workspaceId, provider } },
-    select: { status: true, encryptedCredentials: true },
+    select: { status: true, lastValidatedAt: true, encryptedCredentials: true },
   });
 
   if (!row || row.status !== "ACTIVE" || !row.encryptedCredentials) {
@@ -269,6 +270,7 @@ export async function getProviderCredentials(
     if (!apiKey) return null;
     return {
       apiKey,
+      lastValidatedAt: row.lastValidatedAt,
       voiceId: payload.voiceId?.trim() || undefined,
       model: payload.model?.trim() || undefined,
       accountSid: payload.accountSid?.trim() || undefined,
@@ -648,9 +650,9 @@ async function testTwilioCredentials(
   );
   if (!owned.ok) throw new Error(`Twilio number check failed (${owned.status})`);
   const body = (await owned.json().catch(() => null)) as
-    | { incoming_phone_numbers?: Array<{ capabilities?: { sms?: boolean } }> }
+    | { incoming_phone_numbers?: Array<{ phone_number?: string; capabilities?: { sms?: boolean } }> }
     | null;
-  const numbers = body?.incoming_phone_numbers ?? [];
+  const numbers = (body?.incoming_phone_numbers ?? []).filter((n) => n.phone_number === fromNumber);
   if (numbers.length === 0) {
     throw new Error(`${fromNumber} isn't a number on this Twilio account. Check "Your Twilio number".`);
   }

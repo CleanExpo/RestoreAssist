@@ -7,7 +7,7 @@
  * money, and there is no fallback to a platform key.
  *
  * POST body: { text: string, voice_id?: string, stream?: boolean } → audio/mpeg
- *   (`stream` is accepted for older callers; the audio is returned whole.)
+ *   Audio is returned whole. A request with stream=true gets X-Streaming: unsupported.
  * GET  ?type=all                                  → the workspace's voices
  *
  * Gates, in order: signed in → Voice add-on (402) → rate limit → active
@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
     );
     if (!g.ok) return g.response;
 
-    const body = (await request.json().catch(() => null)) as { text?: unknown; voice_id?: unknown } | null;
+    const body = (await request.json().catch(() => null)) as { text?: unknown; voice_id?: unknown; stream?: unknown } | null;
     const text = body?.text;
     if (!text || typeof text !== "string") {
       return NextResponse.json({ error: "text is required" }, { status: 400 });
@@ -98,6 +98,7 @@ export async function POST(request: NextRequest) {
       headers: {
         "Content-Type": "audio/mpeg",
         "Cache-Control": "private, no-store",
+        ...(body?.stream === true ? { "X-Streaming": "unsupported" } : {}),
         "X-Voice-Id": req.voice_id ?? "default",
         "X-Character-Count": String(text.length),
       },

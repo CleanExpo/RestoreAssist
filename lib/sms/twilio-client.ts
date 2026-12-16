@@ -31,7 +31,7 @@ export type WorkspaceTwilioResult =
 
 /**
  * The workspace's own Twilio details, only when the add-on is active and the
- * account is connected (status ACTIVE). Otherwise a plain reason.
+ * account is active and checked. Otherwise a plain reason.
  */
 export async function resolveWorkspaceTwilio(userId: string): Promise<WorkspaceTwilioResult> {
   return twilioForGate(await requireAddon(userId, "VOICE"));
@@ -55,11 +55,12 @@ async function twilioForGate(gate: AddonGateResult): Promise<WorkspaceTwilioResu
     };
   }
   const creds = await getProviderCredentials(gate.workspaceId, "TWILIO");
-  if (!creds?.accountSid || !creds.fromNumber) {
+  // getProviderCredentials already requires ACTIVE, even for newly saved details.
+  if (!creds?.lastValidatedAt || !creds.accountSid || !creds.fromNumber) {
     return {
       ok: false,
       reason: "NOT_CONNECTED",
-      message: "Connect your Twilio account in Settings → AI Providers.",
+      message: "Connect your Twilio account in Settings → AI Providers and click 'Check account' before texts can be sent.",
     };
   }
   return {

@@ -39,8 +39,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const result = await sendClientText({ inspectionId: id, actorUserId: userId, kind: "ON_THE_WAY" });
     switch (result.status) {
-      case "SENT":
-        return NextResponse.json({ data: { status: "SENT", message: "Text sent to the client." } });
+      case "SUBMITTED":
+        return NextResponse.json({ data: { status: "SUBMITTED", message: "Text handed to Twilio for delivery." } });
       case "ALREADY_SENT":
         return NextResponse.json({ data: { status: "ALREADY_SENT", message: "Already texted in the last 30 minutes." } });
       case "IN_PROGRESS":

@@ -45,10 +45,11 @@ export type SuppressReason =
   | "NOT_THIS_BUSINESS"
   | "ADDON_INACTIVE"
   | "NOT_CONNECTED"
-  | "NOT_SCHEDULED";
+  | "NOT_SCHEDULED"
+  | "VISIT_PASSED";
 
 export type ClientTextResult =
-  | { status: "SENT" }
+  | { status: "SUBMITTED" }
   | { status: "ALREADY_SENT" }
   | { status: "IN_PROGRESS" }
   | { status: "UNCONFIRMED" }
@@ -62,13 +63,14 @@ export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
   NO_MOBILE: "There's no mobile number for the client on this job.",
   NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
   ADDON_INACTIVE: "Texts need the Voice + Phone + SMS add-on.",
-  NOT_CONNECTED: "Connect your Twilio account in Settings → AI Providers.",
+  NOT_CONNECTED: "Connect your Twilio account in Settings → AI Providers and click 'Check account' before texts can be sent.",
+  VISIT_PASSED: "That visit has already started, so no booking text was sent.",
   NOT_SCHEDULED: "That visit is no longer booked.",
 };
 
 const ON_THE_WAY_COOLDOWN_MS = 30 * 60 * 1000;
 /** Rows that hold the claim: sent, being sent, or possibly sent. */
-const HOLDING = ["SENT", "SENDING", "UNCERTAIN"];
+const HOLDING = ["SUBMITTED", "SENT", "SENDING", "UNCERTAIN"];
 
 /**
  * The client's mobile in international form, read by the business's country,
@@ -96,7 +98,7 @@ export function clientTextBody(kind: ClientTextKind, business: string, when?: st
 }
 
 function statusOfHolder(status: string): ClientTextResult {
-  if (status === "SENT") return { status: "ALREADY_SENT" };
+  if (status === "SUBMITTED" || status === "SENT") return { status: "ALREADY_SENT" };
   if (status === "SENDING") return { status: "IN_PROGRESS" };
   return { status: "UNCONFIRMED" };
 }
@@ -195,6 +197,7 @@ export async function sendClientText(input: {
       if (!appt || appt.inspectionId !== input.inspectionId || appt.status !== "SCHEDULED") {
         return { status: "SUPPRESSED", reason: "NOT_SCHEDULED" };
       }
+      if (appt.startsAt <= now) return suppress("VISIT_PASSED");
       when = formatVisitWindow(appt.startsAt, appt.endsAt, resolveTimeZone(input.timeZone ?? org?.timezone), country);
       claimKey = `sms:visit-booked:${input.inspectionId}:${appt.startsAt.toISOString()}`;
     } else {
@@ -244,9 +247,9 @@ export async function sendClientText(input: {
       });
       await prisma.clientCommsLog.update({
         where: { id: claimed.id },
-        data: { status: "SENT", providerMessageId: sent.sid },
+        data: { status: "SUBMITTED", providerMessageId: sent.sid },
       });
-      return { status: "SENT" };
+      return { status: "SUBMITTED" };
     } catch (err) {
       const code =
         err instanceof TwilioSendError ? `twilio_${err.code ?? err.status ?? "refused"}` : "no_reply";

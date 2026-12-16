@@ -56,7 +56,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     });
     const comms = inspections.length
       ? await prisma.clientCommsLog.findMany({
-          where: { inspectionId: { in: inspections.map((i) => i.id) }, status: "SENT" },
+          where: {
+            inspectionId: { in: inspections.map((i) => i.id) },
+            OR: [{ status: "SENT" }, { channel: "SMS", status: "SUBMITTED" }],
+          },
           select: { inspectionId: true, createdAt: true, status: true, eventType: true, channel: true },
           orderBy: { createdAt: "desc" },
           take: MAX_COMMS,

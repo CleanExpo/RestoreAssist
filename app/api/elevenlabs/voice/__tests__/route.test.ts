@@ -53,12 +53,20 @@ describe("/api/elevenlabs/voice on the client's own key", () => {
   it("speaks with the add-on workspace's own key and its default voice", async () => {
     const res = await post({ text: "Drying check booked for Tuesday." });
     expect(res.status).toBe(200);
+    expect(res.headers.has("X-Streaming")).toBe(false);
     expect(m.resolve).toHaveBeenCalledWith("user-1", "ws-1");
     expect(m.tts).toHaveBeenCalledWith(
       expect.objectContaining({ text: "Drying check booked for Tuesday.", voice_id: "clientVoice123" }),
       { apiKey: "client-key", voiceId: "clientVoice123" },
     );
     expect(m.synthex).not.toHaveBeenCalled();
+  });
+
+  it("returns whole audio and flags unsupported streaming when requested", async () => {
+    const res = await post({ text: "Hi", stream: true });
+    expect(res.headers.get("X-Streaming")).toBe("unsupported");
+    expect(res.headers.get("Content-Type")).toBe("audio/mpeg");
+    expect(await res.text()).toBe("mp3");
   });
 
   it("refuses without the Voice add-on and spends nothing", async () => {

@@ -35,18 +35,19 @@ describe("buildClientTimeline", () => {
 });
 
 describe("texts on the client timeline", () => {
-  it("shows a sent text as texted, never as emailed", () => {
+  it.each(["SUBMITTED", "SENT"])("shows %s texts and excludes submitted emails", (status) => {
     const events = buildClientTimeline(
       [job("a", "2026-12-01T00:00:00Z")],
       [
-        { inspectionId: "a", createdAt: new Date("2026-12-02T00:00:00Z"), status: "SENT", eventType: "SMS_ON_THE_WAY", channel: "SMS" },
-        { inspectionId: "a", createdAt: new Date("2026-12-03T00:00:00Z"), status: "SENT", eventType: "SMS_VISIT_BOOKED", channel: "SMS" },
+        { inspectionId: "a", createdAt: new Date("2026-12-02T00:00:00Z"), status, eventType: "SMS_ON_THE_WAY", channel: "SMS" },
+        { inspectionId: "a", createdAt: new Date("2026-12-03T00:00:00Z"), status, eventType: "SMS_VISIT_BOOKED", channel: "SMS" },
+        { inspectionId: "a", createdAt: new Date("2026-12-04"), status: "SUBMITTED", eventType: "STEP_TRANSITION", channel: "EMAIL" },
       ],
     );
     expect(events.filter((e) => e.kind === "sms_sent").map((e) => e.title)).toEqual([
-      "Texted: site visit booked (NIR-a)",
-      "Texted: technician on the way (NIR-a)",
+      "Text sent: site visit booked (NIR-a)",
+      "Text sent: technician on the way (NIR-a)",
     ]);
-    expect(events.some((e) => /emailed/.test(e.title))).toBe(false);
+    expect(events.some((e) => e.kind === "email_sent")).toBe(false);
   });
 });

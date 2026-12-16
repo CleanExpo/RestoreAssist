@@ -26,11 +26,11 @@ beforeEach(() => {
 
 describe("POST on-the-way", () => {
   it("texts as the signed-in technician and says so", async () => {
-    m.send.mockResolvedValue({ status: "SENT" });
+    m.send.mockResolvedValue({ status: "SUBMITTED" });
     const res = await call();
     expect(res.status).toBe(200);
     expect(m.send).toHaveBeenCalledWith({ inspectionId: "insp_1", actorUserId: "tech_1", kind: "ON_THE_WAY" });
-    expect((await res.json()).data.message).toBe("Text sent to the client.");
+    expect((await res.json()).data).toEqual({ status: "SUBMITTED", message: "Text handed to Twilio for delivery." });
   });
 
   it("explains in plain words why nothing was sent", async () => {
