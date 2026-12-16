@@ -77,9 +77,16 @@ describe("/api/elevenlabs/voice on the client's own key", () => {
   });
 
   it("lists the workspace's own voices", async () => {
-    m.list.mockResolvedValue({ voices: [{ voice_id: "v1", name: "Aussie" }] });
+    m.list.mockResolvedValue({ voices: [{ voice_id: "v1", name: "Aussie", category: "cloned" }] });
     const res = await GET(new NextRequest("http://localhost/api/elevenlabs/voice?type=all"));
     expect(res.status).toBe(200);
     expect(m.list).toHaveBeenCalledWith("client-key");
+    // The response keeps its earlier shape for existing callers.
+    const body = await res.json();
+    expect(body.voices).toEqual([{ voiceId: "v1", name: "Aussie", category: "cloned" }]);
+    expect(body.defaultVoices).toEqual({});
+    expect(Object.keys(body.brandVoice).sort()).toEqual(
+      ["modelId", "similarityBoost", "stability", "style", "text", "voiceId"],
+    );
   });
 });

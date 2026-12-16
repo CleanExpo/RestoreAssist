@@ -13,7 +13,12 @@ import { Check, Loader2, RefreshCw } from "lucide-react";
 import toast from "react-hot-toast";
 
 type Provider = "ELEVENLABS" | "TWILIO";
-type Conn = { provider: string; status: "ACTIVE" | "FAILED" | "DISABLED"; lastError?: string | null };
+type Conn = {
+  provider: string;
+  status: "ACTIVE" | "FAILED" | "DISABLED";
+  lastError?: string | null;
+  lastValidatedAt?: string | null;
+};
 
 const inputClass =
   "w-full rounded-lg border px-3 py-2 text-sm bg-white dark:bg-slate-900 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-ring";
@@ -28,6 +33,10 @@ function StatusLine({ conn }: { conn: Conn | undefined }) {
         Check failed{conn.lastError ? `: ${conn.lastError}` : ""}. Re-enter the details.
       </p>
     );
+  }
+  // Saved but never passed a check (for example the check timed out).
+  if (!conn.lastValidatedAt) {
+    return <p className="text-xs text-muted-foreground">Saved, not checked yet. Click "Check account".</p>;
   }
   return (
     <p className="text-xs text-success">
@@ -160,7 +169,7 @@ export function VoiceSmsConnections() {
           >
             {busy === "save-ELEVENLABS" ? <Loader2 size={12} className="animate-spin" /> : "Save"}
           </button>
-          {conn("ELEVENLABS") && (
+          {connected("ELEVENLABS") && (
             <button
               type="button"
               disabled={busy !== null}
@@ -211,7 +220,7 @@ export function VoiceSmsConnections() {
           >
             {busy === "save-TWILIO" ? <Loader2 size={12} className="animate-spin" /> : "Save"}
           </button>
-          {conn("TWILIO") && (
+          {connected("TWILIO") && (
             <button
               type="button"
               disabled={busy !== null}

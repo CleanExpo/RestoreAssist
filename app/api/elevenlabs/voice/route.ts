@@ -125,12 +125,21 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Unsupported type. Use ?type=all" }, { status: 400 });
     }
     const result = await listVoices(g.apiKey);
-    // Same shape as before the move off Synthex, for any outside caller:
-    // defaultVoices is now always empty (there are no platform voices).
+    // The same shape as before the move off Synthex (camelCase, defaultVoices
+    // an object), so existing callers keep working. defaultVoices is empty:
+    // there are no platform voices any more.
+    const brand = withBrandVoice({});
     return NextResponse.json({
-      voices: result.voices,
-      defaultVoices: [],
-      brandVoice: withBrandVoice({}),
+      voices: result.voices.map((v) => ({ voiceId: v.voice_id, name: v.name, category: v.category })),
+      defaultVoices: {},
+      brandVoice: {
+        text: brand.text,
+        voiceId: brand.voice_id,
+        modelId: brand.model_id,
+        stability: brand.stability,
+        similarityBoost: brand.similarity_boost,
+        style: brand.style,
+      },
       defaultVoiceId: g.voiceId ?? null,
     });
   } catch (error) {

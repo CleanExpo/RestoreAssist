@@ -505,7 +505,7 @@ export async function validateProviderKey(
   let errorMessage: string | undefined;
   try {
     // Twilio's check needs the Account SID saved beside the Auth Token.
-    await testProviderKey(provider, apiKey, { accountSid: snapshot?.accountSid });
+    await testProviderKey(provider, apiKey, { accountSid: snapshot?.accountSid, fromNumber: snapshot?.fromNumber });
     valid = true;
   } catch (err) {
     // The provider could not be reached or was busy: that says nothing about
@@ -546,7 +546,7 @@ export async function validateProviderKey(
 async function testProviderKey(
   provider: AiProvider,
   apiKey: string,
-  extra: { accountSid?: string } = {},
+  extra: { accountSid?: string; fromNumber?: string } = {},
 ): Promise<void> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
@@ -575,7 +575,7 @@ async function testProviderKey(
         await testElevenLabsKey(apiKey, controller.signal);
         break;
       case "TWILIO":
-        await testTwilioCredentials(extra.accountSid, apiKey, controller.signal);
+        await testTwilioCredentials(extra.accountSid, apiKey, controller.signal, extra.fromNumber);
         break;
       default:
         throw new Error(`Unknown provider: ${provider}`);
@@ -628,16 +628,35 @@ async function testTwilioCredentials(
   accountSid: string | undefined,
   authToken: string,
   signal: AbortSignal,
+  fromNumber?: string,
 ): Promise<void> {
   if (!accountSid) throw new Error("Twilio Account SID is missing. Save it with the Auth Token.");
-  const res = await reachProvider("Twilio", () =>
-    fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}.json`, {
+  const auth = { Authorization: `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString("base64")}` };
+  const base = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}`;
+  const res = await reachProvider("Twilio", () => fetch(`${base}.json`, { method: "GET", headers: auth, signal }));
+  if (!res.ok) throw new Error(`Twilio account check failed (${res.status})`);
+
+  // The sending number must be one of this account's own numbers, able to
+  // send texts. Reads only: nothing is sent.
+  if (!fromNumber) throw new Error("Your Twilio number is missing. Save it with the Auth Token.");
+  const owned = await reachProvider("Twilio", () =>
+    fetch(`${base}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(fromNumber)}`, {
       method: "GET",
-      headers: { Authorization: `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString("base64")}` },
+      headers: auth,
       signal,
     }),
   );
-  if (!res.ok) throw new Error(`Twilio account check failed (${res.status})`);
+  if (!owned.ok) throw new Error(`Twilio number check failed (${owned.status})`);
+  const body = (await owned.json().catch(() => null)) as
+    | { incoming_phone_numbers?: Array<{ capabilities?: { sms?: boolean } }> }
+    | null;
+  const numbers = body?.incoming_phone_numbers ?? [];
+  if (numbers.length === 0) {
+    throw new Error(`${fromNumber} isn't a number on this Twilio account. Check "Your Twilio number".`);
+  }
+  if (!numbers.some((n) => n.capabilities?.sms === true)) {
+    throw new Error(`${fromNumber} can't send text messages. Choose a Twilio number with SMS.`);
+  }
 }
 
 async function testAnthropicKey(

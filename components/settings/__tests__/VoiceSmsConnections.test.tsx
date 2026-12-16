@@ -59,8 +59,21 @@ describe("Voice and text messages settings", () => {
     expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
   });
 
+  it("says saved-but-unchecked until an account passes a check", async () => {
+    stubFetch([{ provider: "TWILIO", status: "ACTIVE", lastValidatedAt: null }]);
+    render(<VoiceSmsConnections />);
+    expect(await screen.findByText(/Saved, not checked yet/)).toBeInTheDocument();
+  });
+
+  it("offers no account check for a disconnected account", async () => {
+    stubFetch([{ provider: "TWILIO", status: "DISABLED" }]);
+    render(<VoiceSmsConnections />);
+    await screen.findAllByText("Not connected");
+    expect(screen.queryByRole("button", { name: /Check account/ })).toBeNull();
+  });
+
   it("shows a connected account", async () => {
-    stubFetch([{ provider: "TWILIO", status: "ACTIVE" }]);
+    stubFetch([{ provider: "TWILIO", status: "ACTIVE", lastValidatedAt: "2026-12-17T00:00:00Z" }]);
     render(<VoiceSmsConnections />);
     expect(await screen.findByText("Connected")).toBeInTheDocument();
   });

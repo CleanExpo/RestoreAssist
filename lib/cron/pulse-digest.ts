@@ -144,7 +144,9 @@ export async function runPulseDigest(): Promise<CronJobResult> {
         : Promise.resolve([]),
       prisma.clientCommsLog.groupBy({
         by: ["inspectionId"],
-        where: { inspectionId: { in: inspectionIds }, status: "SENT" },
+        // Emails only: an SMS ("on my way", "visit booked") is not a status
+        // update, so it must not reset the update clock.
+        where: { inspectionId: { in: inspectionIds }, status: "SENT", NOT: { channel: "SMS" } },
         _max: { createdAt: true },
       }),
     ]);
