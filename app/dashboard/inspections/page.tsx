@@ -194,11 +194,6 @@ export default function InspectionsPage() {
     refresh: refreshInspections,
   } = useFetch<JobsPage>(inspectionsUrl);
   const loading = fetchLoading || sessionStatus === "loading";
-  useMobilePullRefreshHandler(async () =>
-    (await refreshInspections())
-      ? { kind: "updated", message: "Inspections updated" }
-      : { kind: "error", message: "Could not refresh inspections. Try again." },
-  );
   const listError: ParsedApiError | null = fetchError
     ? { code: "UNKNOWN", message: fetchError, status: 0 }
     : null;
@@ -206,6 +201,15 @@ export default function InspectionsPage() {
   const [moreCursor, setMoreCursor] = useState<string | null | undefined>();
   const [loadingMore, setLoadingMore] = useState(false);
   const moreRequest = useRef<AbortController | null>(null);
+  useMobilePullRefreshHandler(async () => {
+    moreRequest.current?.abort();
+    setLoadingMore(false);
+    setExtraInspections([]);
+    setMoreCursor(undefined);
+    return (await refreshInspections())
+      ? { kind: "updated", message: "Inspections updated" }
+      : { kind: "error", message: "Could not refresh inspections. Try again." };
+  });
   useEffect(() => {
     setExtraInspections([]);
     setMoreCursor(undefined);

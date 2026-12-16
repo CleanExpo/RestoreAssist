@@ -351,18 +351,22 @@ export async function GET(request: NextRequest) {
     }
 
     // Build orderBy clause
-    const orderBy: Prisma.InspectionOrderByWithRelationInput = {};
+    const primary: Prisma.InspectionOrderByWithRelationInput = {};
     if (
       sortBy === "createdAt" ||
       sortBy === "submittedAt" ||
       sortBy === "processedAt"
     ) {
-      orderBy[sortBy] = sortOrder;
+      primary[sortBy] = sortOrder;
     } else if (sortBy === "address") {
-      orderBy.propertyAddress = sortOrder;
+      primary.propertyAddress = sortOrder;
     } else {
-      orderBy.createdAt = "desc"; // Default
+      primary.createdAt = "desc"; // Default
     }
+    const orderBy: Prisma.InspectionOrderByWithRelationInput[] = [
+      primary,
+      { id: sortOrder },
+    ];
 
     // Cursor-based pagination: fetch one extra row to determine if there is a next page
     const isCursorMode = Boolean(cursor);
