@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { portalInspectionWhere } from "./portal-inspection-scope";
 
 export { telHref } from "./tel-href";
 
@@ -52,6 +53,7 @@ export async function loadBusinessContactForPortalToken(
     const account = await prisma.clientPortalAccount.findUnique({
       where: { token, revokedAt: null },
       select: {
+        clientId: true,
         inspectionId: true,
         client: { select: { user: { select: userSelect } } },
       },
@@ -59,8 +61,8 @@ export async function loadBusinessContactForPortalToken(
     if (!account) return null;
     if (!account.inspectionId) return pickBusinessContact(account.client.user);
 
-    const inspection = await prisma.inspection.findUnique({
-      where: { id: account.inspectionId },
+    const inspection = await prisma.inspection.findFirst({
+      where: portalInspectionWhere(account),
       select: { user: { select: userSelect } },
     });
     return inspection ? pickBusinessContact(inspection.user) : null;

@@ -20,7 +20,7 @@ export function PortalNotReady({ business }: { business?: BusinessContact | null
             </h1>
             <p className="mb-6 text-sm text-slate-400">
               {business?.name || "Your restoration team"} is still setting up
-              your job. You&apos;ll get an email when there is something to see.
+              your job. Please check back soon, or contact them directly.
             </p>
             <PortalBusinessContact business={business} />
             <div className="flex flex-col gap-3">

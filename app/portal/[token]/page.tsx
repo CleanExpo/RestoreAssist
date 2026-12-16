@@ -1,5 +1,5 @@
 import { resolvePortalAccess } from "@/lib/portal/resolve-portal-inspection";
-import { loadBusinessContactForPortalToken, telHref } from "@/lib/portal/business-contact";
+import { loadBusinessContactForPortalToken, pickBusinessContact, telHref } from "@/lib/portal/business-contact";
 import { PortalLinkExpired } from "@/components/portal/PortalLinkExpired";
 import { PortalTokenAccessFallback } from "@/components/portal/PortalTokenAccessFallback";
 import { prisma } from "@/lib/prisma";
@@ -69,9 +69,12 @@ export default async function ClientPortalPage({ params }: PageProps) {
       },
       user: {
         select: {
+          businessName: true,
+          businessPhone: true,
           organization: {
             select: {
               name: true,
+              tradingName: true,
               phone: true,
               logoUrl: true,
               aboutCopy: true,
@@ -107,6 +110,7 @@ export default async function ClientPortalPage({ params }: PageProps) {
     : null;
 
   const org = inspection.user.organization;
+  const contact = pickBusinessContact(inspection.user);
 
   const inspectionDate =
     formatAttendanceDateEnAuLong(inspection.inspectionDate) ?? undefined;
@@ -138,11 +142,11 @@ export default async function ClientPortalPage({ params }: PageProps) {
           <p className="text-sm font-semibold text-white/90">View only</p>
           <p className="mt-1 text-sm text-slate-400">
             This link cannot be used to upload or sign. Ask{" "}
-            {org?.name || "your restoration team"} for a new link if you need to respond.
+            {contact.name || "your restoration team"} for a new link if you need to respond.
           </p>
-          {org?.phone?.trim() && (
-            <a className="mt-2 inline-block text-sm underline" href={telHref(org.phone)}>
-              Contact {org.name || "your restoration team"} on {org.phone}
+          {contact.phone && (
+            <a className="mt-2 inline-block text-sm underline" href={telHref(contact.phone)}>
+              Contact {contact.name || "your restoration team"} on {contact.phone}
             </a>
           )}
         </ClientPortalPanel>
@@ -150,7 +154,7 @@ export default async function ClientPortalPage({ params }: PageProps) {
 
       {showInteractiveActions && (
         <div id={PORTAL_SECTION_IDS.approvals} className="scroll-mt-6">
-          <ClientPortalAuthorities token={token} businessPhone={org?.phone} />
+          <ClientPortalAuthorities token={token} businessPhone={contact.phone} />
         </div>
       )}
 

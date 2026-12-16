@@ -19,7 +19,7 @@ export function PortalLinkExpired({ business }: { business?: BusinessContact | n
               This link has timed out
             </h1>
             <p className="mb-6 text-sm text-slate-400">
-              Tap below and we&apos;ll email you a new one, or contact{" "}
+              Tap below to ask for a new invite, or contact{" "}
               {business?.name || "your restoration team"} directly.
             </p>
             <PortalBusinessContact business={business} />
