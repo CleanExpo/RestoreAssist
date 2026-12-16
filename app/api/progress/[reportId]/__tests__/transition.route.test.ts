@@ -25,7 +25,7 @@ vi.mock("@/lib/idempotency", () => ({
 
 const transition = vi.fn();
 vi.mock("@/lib/progress/service", () => ({
-  TRANSITION_KEYS: ["submit_report"],
+  TRANSITION_KEYS: ["submit_report", "close_claim"],
   transition: (...a: unknown[]) => transition(...a),
 }));
 const resolveProgressAuthority = vi.fn();
@@ -99,6 +99,14 @@ describe("POST /api/progress/[reportId]/transition", () => {
       ctx,
     );
     expect(res.status).toBe(409);
+    expect(res.headers.has("X-RestoreAssist-Idempotency-No-Cache")).toBe(false);
+  });
+
+  it("lets the same close request retry after a lock conflict", async () => {
+    transition.mockResolvedValueOnce({ ok: false, code: "STALE_VERSION", message: "Refresh and retry" });
+    const res = await POST(postReq({ key: "close_claim" }), ctx);
+    expect(res.status).toBe(409);
+    expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
   });
 
   it("returns 403 when the junior-technician guard forbids the transition", async () => {

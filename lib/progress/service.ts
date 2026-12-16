@@ -38,6 +38,8 @@ import {
   recordTransitionSuccess,
 } from "@/lib/telemetry/progress";
 import { classifyGaps } from "./gate-policy";
+import type { GuardContext, GuardResult } from "./guards/types";
+import { isCloseConflict, lockCloseEvidence } from "./lock-close-evidence";
 import {
   assertInspectionTenancy,
   assertReportTenancy,
@@ -296,37 +298,49 @@ export async function transition(
 
   // Run guard (M-21 v1 ships a minimal guard; M-2 Stage×Evidence contract
   // fleshes this out in a follow-up PR — see .claude/board-2026-04-18/00-board-minutes.md §5.2)
-  const guardSnapshot = await runGuard({
+  const context = {
     claimProgressId: cp.id,
     reportId: cp.reportId,
     inspectionId: cp.inspectionId,
     fromState: cp.currentState,
     toState,
     key: args.key,
-  });
-  if (!guardSnapshot.passed) {
+  };
+  const guardFailure = (guard: GuardResult): ServiceResult<ProgressTransition> => {
     void recordTransitionBlocked({
       claimProgressId: cp.id,
       transitionKey: args.key,
       userId: args.actorUserId,
       payload: {
         code: "GUARD_FAILED",
-        reason: guardSnapshot.reason ?? null,
+        reason: guard.reason ?? null,
       },
     });
     return {
       ok: false,
       code: "GUARD_FAILED",
-      message: guardSnapshot.reason ?? "Guard function rejected transition",
+      message: guard.reason ?? "Guard function rejected transition",
     };
-  }
+  };
+  const initial = await runGuard(prisma, context);
+  if (!initial.passed) return guardFailure(initial);
 
   // Optimistic-locked write (CLAUDE.md rule 9 analogue — never read-then-write).
   const expectedVersion = args.expectedVersion ?? cp.version;
   try {
     const result = await prisma.$transaction(async (tx) => {
+      let guardSnapshot = initial;
+      if (args.key === "close_claim") {
+        const locked = await lockCloseEvidence(tx, context);
+        if (!locked) throw new StaleVersionError();
+        guardSnapshot = await runGuard(tx, { ...context, inspectionId: locked.inspectionId });
+        if (!guardSnapshot.passed) return { failed: guardSnapshot };
+      }
       const updated = await tx.claimProgress.updateMany({
-        where: { id: cp.id, version: expectedVersion },
+        where: {
+          id: cp.id, version: expectedVersion,
+          ...(args.key === "close_claim" && { inspectionId: cp.inspectionId, reportId: cp.reportId }),
+        },
         data: {
           currentState: toState,
           previousState: cp.currentState,
@@ -390,6 +404,7 @@ export async function transition(
 
       return { trans, buckets };
     });
+    if (result.failed) return guardFailure(result.failed);
 
     // M-17: success event — fire-and-forget, must not block return.
     void recordTransitionSuccess({
@@ -434,7 +449,7 @@ export async function transition(
 
     return { ok: true, data: result.trans };
   } catch (err) {
-    if (err instanceof StaleVersionError) {
+    if (err instanceof StaleVersionError || (args.key === "close_claim" && isCloseConflict(err))) {
       void recordTransitionBlocked({
         claimProgressId: cp.id,
         transitionKey: args.key,
@@ -552,17 +567,10 @@ function computeIntegrityHash(args: {
  * Guards implement the Stage × Required Evidence matrix from Board
  * minutes §5.2 — see lib/progress/guards/ for the 20 per-key handlers.
  */
-async function runGuard(ctx: {
-  claimProgressId: string;
-  reportId: string;
-  inspectionId: string | null;
-  fromState: ClaimState;
-  toState: ClaimState;
-  key: TransitionKey;
-}): Promise<import("./guards/types").GuardResult> {
+async function runGuard(db: Prisma.TransactionClient, ctx: GuardContext): Promise<GuardResult> {
   const { guardFor } = await import("./guards");
   const guard = guardFor(ctx.key);
-  return guard(prisma, ctx);
+  return guard(db, ctx);
 }
 
 async function dispatchIntegrations(transitionId: string, key: TransitionKey) {

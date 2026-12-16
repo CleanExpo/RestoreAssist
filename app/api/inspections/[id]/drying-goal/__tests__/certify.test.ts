@@ -102,6 +102,23 @@ beforeEach(() => {
 });
 
 describe("drying-goal PUT certification (D-028)", () => {
+  it("uses the lower baseline when both timestamps tie, in either order", async () => {
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    grant(false);
+    const time = new Date("2026-10-10T00:00:00Z");
+    const point = { location: "Hall", surfaceType: "Drywall", recordedAt: time, createdAt: time };
+    const low = { ...point, id: "a", isBaseline: true, moistureLevel: 5 };
+    const high = { ...low, id: "b", moistureLevel: 20 };
+    for (const pair of [[low, high], [high, low]]) {
+      m.inspectionFindFirst.mockResolvedValue({
+        id: "insp_1",
+        moistureReadings: [...pair, { ...point, id: "c", isBaseline: false, moistureLevel: 10 }],
+      });
+      expect((await (await put({})).json()).status).toBe("IN_PROGRESS");
+    }
+    expect(m.txUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("refuses the assigned technician when the readings would certify, and writes nothing", async () => {
     m.session.mockResolvedValue({ user: { id: "tech_1" } });
     grant(true);

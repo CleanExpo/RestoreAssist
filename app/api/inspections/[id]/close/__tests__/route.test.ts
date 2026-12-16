@@ -430,10 +430,19 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const [inspection, report] = queryRaw.mock.calls;
     expect(inspection[0].join("?").replace(/\s+/g, " ")).toMatch(/FROM "Inspection".*"userId".*"workspaceId".*FOR UPDATE/);
     expect(inspection.slice(1)).toEqual(["ins_1", "owner", "ws_1"]);
-    expect(report[0].join("?")).toMatch(/FROM "Report".*FOR UPDATE/);
+    expect(report[0].join("?")).toMatch(/FROM "Report".*FOR SHARE/);
     expect(report[1]).toBe("rep_1");
+    const tables = ["WHSIncident", "ScopeVariation", "DryingGoalRecord", "MoistureReading", "Invoice", "InvoicePayment", "ClaimProgress"];
+    for (const [index, table] of tables.entries()) {
+      const [sql, ...params] = queryRaw.mock.calls[index + 2];
+      const statement = sql.join("?").replace(/\s+/g, " ");
+      expect(statement).toContain(`FROM "${table}"`);
+      expect(statement).toMatch(/ORDER BY .*id.* FOR /);
+      expect(statement).toContain(table === "ClaimProgress" ? "FOR UPDATE NOWAIT" : "FOR SHARE NOWAIT");
+      expect(params).toContain(table.startsWith("Invoice") ? "rep_1" : "ins_1");
+    }
     for (const read of [loadTransitionContext, claimProgressFindFirst, closeReadinessChecks]) {
-      expect(queryRaw.mock.invocationCallOrder[1]).toBeLessThan(read.mock.invocationCallOrder[0]);
+      expect(queryRaw.mock.invocationCallOrder[8]).toBeLessThan(read.mock.invocationCallOrder[0]);
     }
     expect(closeReadinessChecks).toHaveBeenCalledWith(
       expect.objectContaining({ inspection: expect.objectContaining({ updateMany: inspectionUpdateMany }) }),
@@ -513,9 +522,15 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(invoiceFindMany.mock.calls[0][0].select.currency).toBe(true);
   });
 
-  it("allows a fresh attempt after a deadlock", async () => {
+  it.each([
+    { code: "P2034" },
+    { code: "P2010", meta: { code: "40P01" } },
+    { code: "P2010", meta: { code: "55P03" } },
+    { code: "P2010", meta: { driverAdapterError: { cause: { originalCode: "55P03" } } } },
+    { code: "P2028" },
+  ])("allows a fresh attempt after a lock conflict %j", async (error) => {
     getServerSession.mockResolvedValueOnce(session);
-    prismaTransaction.mockRejectedValueOnce({ code: "P2034" });
+    prismaTransaction.mockRejectedValueOnce(error);
     const res = await POST(makeReq(), routeParams);
     expect(res.status).toBe(409);
     expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
@@ -679,7 +694,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     queryRaw.mockResolvedValueOnce([{ reportId: null }]);
 
     expect((await POST(makeReq(), routeParams)).status).toBe(200);
-    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(queryRaw).toHaveBeenCalledTimes(6);
     expect(invoiceFindMany).not.toHaveBeenCalled();
   });
 

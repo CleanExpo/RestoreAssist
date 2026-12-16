@@ -127,7 +127,12 @@ export async function POST(
             error: status === 500 ? "Internal server error" : result.message,
             code: result.code,
           },
-          { status },
+          {
+            status,
+            headers: body.key === "close_claim" && status === 409
+              ? { "X-RestoreAssist-Idempotency-No-Cache": "true" }
+              : undefined,
+          },
         );
       }
       return NextResponse.json({ data: result.data });

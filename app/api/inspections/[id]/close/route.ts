@@ -40,6 +40,7 @@ import {
 import { loadClaimInvoices, settlementForClose } from "@/lib/progress/guards/claim-invoices";
 import { apiError, fromException } from "@/lib/api-errors";
 import { closeReadinessChecks } from "@/lib/progress/guards/close-readiness";
+import { isCloseConflict, lockCloseEvidence } from "@/lib/progress/lock-close-evidence";
 import {
   canPerformTransition,
   resolveProgressRole,
@@ -153,16 +154,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       if (!owner) return NextResponse.json({ error: "Inspection not found" }, { status: 404 });
       const invoiceOwnerIds = await jobInvoiceOwnerIds(owner);
       const result = await prisma.$transaction(async (tx) => {
-        // Lock the scoped job and its report before reading evidence so new foreign keys wait.
-        const [job] = await tx.$queryRaw<Array<{ reportId: string | null }>>`
-          SELECT "reportId" FROM "Inspection"
-          WHERE id = ${inspectionId} AND "userId" = ${owner.userId}
-            AND "workspaceId" IS NOT DISTINCT FROM ${owner.workspaceId}
-          FOR UPDATE`;
+        const job = await lockCloseEvidence(tx, { inspectionId, owner });
         if (!job) throw new ClaimProgressMirrorConflict("Inspection ownership changed");
-        if (job.reportId) {
-          await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${job.reportId} FOR UPDATE`;
-        }
 
         const ctx = await loadTransitionContext(
           tx,
@@ -418,8 +411,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       });
     } catch (err) {
       // A concurrent change rolled back the close. The user can refresh and retry.
-      if (err instanceof ClaimProgressMirrorConflict ||
-          (err && typeof err === "object" && "code" in err && err.code === "P2034")) {
+      if (err instanceof ClaimProgressMirrorConflict || isCloseConflict(err)) {
         const response = apiError(request, {
           code: "CONFLICT",
           message: "This job changed. Refresh and try again.",

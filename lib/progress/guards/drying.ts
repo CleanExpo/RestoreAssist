@@ -14,7 +14,7 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
-import { evaluateDryingGoal, pickReferenceReadings } from "@/lib/iicrc-dry-standards";
+import { evaluateDryingGoal, isValidBaseline, pickReferenceReadings } from "@/lib/iicrc-dry-standards";
 import { latestMonitoringReadingsForDryingGoal, pointKey } from "@/lib/moisture/latest-monitoring-readings";
 import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { GuardFn } from "./types";
@@ -36,7 +36,7 @@ export async function dryingEvidence(
     },
   });
   const moisture = readings.filter((r) => isMoistureContentUnit(r.unit));
-  const baselineCount = moisture.filter((r) => r.isBaseline && !r.invalidatedAt).length;
+  const baselineCount = readings.filter(isValidBaseline).length;
   const monitored = moisture.filter((r) => r.isMonitoringPoint && !r.isBaseline);
   const monitoringCount = monitored.filter((r) => !r.invalidatedAt).length;
   const latest = latestMonitoringReadingsForDryingGoal(moisture);

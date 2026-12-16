@@ -351,6 +351,18 @@ describe("close_claim — no linked inspection and drying", () => {
     expect((await close({ goalRecords: [goal()], readings: [liveSet[0], environmental] })).passed).toBe(false);
   });
 
+  it("uses creation time second and keeps the lower baseline on an exact tie", async () => {
+    const time = new Date(1);
+    const baseline = { recordedAt: time, createdAt: time, isBaseline: true };
+    const low = reading({ ...baseline, moistureLevel: 5 });
+    const high = reading({ ...baseline, moistureLevel: 20 });
+    const point = reading({ isMonitoringPoint: true, moistureLevel: 10 });
+    const check = (...rows: typeof liveSet) => close({ goalRecords: [goal()], readings: [...rows, point] });
+    expect((await check(low, high)).reason).toMatch(/above its drying target/);
+    expect((await check(high, low)).reason).toMatch(/above its drying target/);
+    expect((await check(reading({ ...high, createdAt: new Date(2) }), low)).passed).toBe(true);
+  });
+
   it("uses creation time second and keeps the wetter reading on an exact tie", async () => {
     const recordedAt = new Date(1);
     const wet = reading({ recordedAt, createdAt: recordedAt, isMonitoringPoint: true, moistureLevel: 15 });
