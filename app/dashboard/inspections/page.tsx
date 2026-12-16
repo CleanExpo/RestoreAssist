@@ -659,17 +659,17 @@ export default function InspectionsPage() {
         <EmptyState
           icon={<ClipboardCheck size={40} aria-hidden />}
           title={
-            (inspections.length === 0 && !searchTerm.trim())
+            (inspections.length === 0 && !searchTerm.trim() && !statusFilter)
               ? "No inspections yet"
               : "No matching inspections"
           }
           description={
-            (inspections.length === 0 && !searchTerm.trim())
+            (inspections.length === 0 && !searchTerm.trim() && !statusFilter)
               ? "Create your first National Inspection Report"
               : "Try adjusting your search or filters"
           }
           primaryAction={
-            (inspections.length === 0 && !searchTerm.trim())
+            (inspections.length === 0 && !searchTerm.trim() && !statusFilter)
               ? {
                   label: "New Inspection",
                   onClick: () => router.push("/dashboard/inspections/new"),
@@ -836,11 +836,13 @@ export default function InspectionsPage() {
         </div>
       )}
 
-      {serverFiltered && !loading && !listError && (
+      {(serverFiltered || cursor) && !loading && !listError && (
         <div className="flex items-center justify-center gap-4">
-          <span role="status" className="text-sm text-neutral-600 dark:text-neutral-400">
-            Showing {filtered.length} matching {filtered.length === 1 ? "job" : "jobs"}
-          </span>
+          {serverFiltered && (
+            <span role="status" className="text-sm text-neutral-600 dark:text-neutral-400">
+              Showing {filtered.length} matching {filtered.length === 1 ? "job" : "jobs"}
+            </span>
+          )}
           {dateScanCapped && (
             <span className="text-sm text-neutral-600 dark:text-neutral-400">
               Showing matches from the newest 500 jobs. Narrow your search to

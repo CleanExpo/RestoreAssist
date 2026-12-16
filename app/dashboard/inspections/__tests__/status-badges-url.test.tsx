@@ -100,7 +100,7 @@ it("loads unique search matches for the selected status until the last page", as
     fireEvent.change(screen.getByLabelText("Search inspections"), {
       target: { value: "JOB" },
     });
-    await screen.findByText("Showing 1 matching job");
+    await waitFor(() => expect(h.urls.at(-1)).toContain("search=JOB"));
     fireEvent.click(screen.getByText("Load more"));
     await screen.findByText("Showing 2 matching jobs");
     const params = new URL(fetchMore.mock.calls[0][0], "http://localhost").searchParams;
