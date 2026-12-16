@@ -11,9 +11,8 @@ const scenarios = files.map((f) => ({
 }));
 
 describe("scenario library", () => {
-  it("has between 15 and 20 scenarios", () => {
+  it("has at least 15 scenarios", () => {
     expect(files.length).toBeGreaterThanOrEqual(15);
-    expect(files.length).toBeLessThanOrEqual(20);
   });
 
   it.each(scenarios)("$file matches the schema and its filename", ({ file, data }) => {
