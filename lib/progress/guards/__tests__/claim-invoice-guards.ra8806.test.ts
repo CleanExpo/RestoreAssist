@@ -9,6 +9,7 @@
 
 import { describe, it, expect } from "vitest";
 import { issueInvoiceGuard, recordPaymentGuard } from "../invoice";
+import { closeReadinessChecks } from "../close-readiness";
 import { closeClaimGuard } from "../dispute";
 import type { GuardContext } from "../types";
 import { fakeDb, invoice } from "./claim-invoice-fake-db";
@@ -322,6 +323,14 @@ describe("close_claim — no linked inspection and drying", () => {
     expect(res.snapshot.note).toBe("no_inspection_linked");
   });
 
+  it("blocks active drying without a goal even when readings exist", async () => {
+    const res = await closeReadinessChecks(fakeDb({ readings: liveSet }), "i_1", {
+      claimState: "DRYING_ACTIVE",
+    });
+    expect(res.passed).toBe(false);
+    expect(res.reason).toBe("Drying was started on this claim but there's no drying goal. Set up and finish drying on the Drying page before closing the job.");
+  });
+
   it("passes when the job has no drying requirement", async () => {
     const res = await close({});
     expect(res.passed).toBe(true);
@@ -343,10 +352,7 @@ describe("close_claim — no linked inspection and drying", () => {
     expect(res.reason).toContain("above the drying goal");
   });
 
-  it("does not require certification when readings exist but drying was never started (no goal record)", async () => {
-    // Deliberate: blocking every job with a stray reading would stop existing
-    // customers closing small jobs. Certification is required once a drying
-    // goal exists; readings-only jobs are a product decision for later.
+  it("allows stray readings when drying was never started", async () => {
     const res = await close({ readings: liveSet });
     expect(res.passed).toBe(true);
     expect(res.snapshot.dryingStarted).toBe(false);
@@ -367,16 +373,15 @@ describe("close_claim — no linked inspection and drying", () => {
       readings: liveSet,
     });
     expect(res.passed).toBe(false);
-    expect(res.reason).toContain("Drying isn't certified");
+    expect(res.reason).toContain("Drying isn't finished");
   });
 
-  it("blocks when drying is not signed off", async () => {
+  it("allows closing without sign-off when the goal is met and readings are dry", async () => {
     const res = await close({
       goalRecords: [goal({ signedOffBy: null, signedOffAt: null })],
       readings: liveSet,
     });
-    expect(res.passed).toBe(false);
-    expect(res.reason).toContain("signed off");
+    expect(res.passed).toBe(true);
   });
 
   it("blocks when the baseline or monitoring reading was invalidated", async () => {
@@ -396,7 +401,9 @@ describe("close_claim — no linked inspection and drying", () => {
       ],
     });
     expect(noBaseline.passed).toBe(false);
+    expect(noBaseline.reason).toContain("no valid baseline reading");
     expect(noMonitoring.passed).toBe(false);
+    expect(noMonitoring.reason).toContain("no valid monitoring reading");
   });
 
   it("treats a job whose only readings are invalidated, with no goal record, as no drying requirement", async () => {

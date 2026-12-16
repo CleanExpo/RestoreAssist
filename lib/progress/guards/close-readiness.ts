@@ -6,39 +6,26 @@
  * the Close Job route (inspection-keyed), so both enforce the same rules:
  *   - No PENDING ScopeVariation
  *   - No unresolved (not CLOSED) WHSIncident of HIGH/CRITICAL severity
- *   - When drying was formally started (a DryingGoalRecord exists), drying is
- *     certified: achieved, signed off, baseline and monitoring readings that
- *     have not been invalidated (see certifyDryingGuard), AND the current
- *     readings still meet the goal: newer wet readings after certification
- *     block closing until the job is dry again
+ *   - An active drying claim needs a goal. Where a goal exists, the latest
+ *     goal must be met and supported by valid baseline and monitoring
+ *     readings that still show the job is dry.
  *
  * Reasons are plain English for the office: they are shown in the UI.
  */
 import { ClaimState, type PrismaClient } from "@prisma/client";
 import type { GuardResult } from "./types";
-import { certifyDryingGuard } from "./drying";
 import { currentDryness, DRYNESS_READING_SELECT } from "@/lib/drying/current-dryness";
 
 type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident" | "dryingGoalRecord" | "moistureReading">;
 
-/** Map certifyDryingGuard's internal reasons to wording the office can act on. */
-export function plainDryingReason(reason: string | undefined): string {
-  const r = reason ?? "";
-  if (/No DryingGoalRecord/i.test(r)) return "there is no drying goal record";
-  if (/goalAchieved=false/i.test(r)) return "the drying goal hasn't been met";
-  if (/signed off/i.test(r)) return "the drying goal hasn't been signed off";
-  if (/baseline/i.test(r)) return "there is no valid baseline reading";
-  if (/monitoring/i.test(r)) return "there is no valid monitoring reading";
-  return "check the drying record";
-}
-
 export async function closeReadinessChecks(
   db: unknown,
   inspectionId: string,
+  { claimState }: { claimState?: ClaimState | null } = {},
 ): Promise<GuardResult> {
   const prisma = db as Db;
 
-  const [pendingVariations, openWhs, goalRecords] = await Promise.all([
+  const [pendingVariations, openWhs, goal] = await Promise.all([
     prisma.scopeVariation.count({
       where: { inspectionId, status: "PENDING" },
     }),
@@ -50,7 +37,11 @@ export async function closeReadinessChecks(
         status: { not: "CLOSED" },
       },
     }),
-    prisma.dryingGoalRecord.count({ where: { inspectionId } }),
+    prisma.dryingGoalRecord.findFirst({
+      where: { inspectionId },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, goalAchieved: true, materialTargets: true },
+    }),
   ]);
 
   if (pendingVariations > 0) {
@@ -70,44 +61,45 @@ export async function closeReadinessChecks(
     };
   }
 
-  const dryingStarted = goalRecords > 0;
-  if (dryingStarted) {
-    const drying = await certifyDryingGuard(db, {
-      claimProgressId: "",
-      reportId: "",
-      inspectionId,
-      fromState: ClaimState.DRYING_ACTIVE,
-      toState: ClaimState.DRYING_CERTIFIED,
-      key: "certify_drying",
-    });
-    if (!drying.passed) {
+  if (!goal && claimState === ClaimState.DRYING_ACTIVE) {
+    return {
+      passed: false,
+      reason: "Drying was started on this claim but there's no drying goal. Set up and finish drying on the Drying page before closing the job.",
+      snapshot: { claimState, dryingStarted: true },
+    };
+  }
+
+  if (goal) {
+    // Sign-off belongs to the DRYING_CERTIFIED transition only.
+    if (!goal.goalAchieved) {
       return {
         passed: false,
-        reason: `Drying isn't certified: ${plainDryingReason(drying.reason)}. Complete and sign off drying before closing the job.`,
-        snapshot: { drying: drying.snapshot },
+        reason: "Drying isn't finished: the drying goal hasn't been met. Finish drying on the Drying page before closing the job.",
+        snapshot: { goalRecordId: goal.id, goalAchieved: false },
       };
     }
-    // Certified once is not enough: the readings as they are now must still
-    // meet the goal the certificate states.
-    const [goal, readings] = await Promise.all([
-      prisma.dryingGoalRecord.findFirst({
-        where: { inspectionId },
-        orderBy: { createdAt: "desc" },
-        select: { materialTargets: true },
-      }),
-      prisma.moistureReading.findMany({
-        where: { inspectionId, invalidatedAt: null },
-        select: DRYNESS_READING_SELECT,
-      }),
-    ]);
-    const now = currentDryness(readings, goal?.materialTargets);
+    const readings = await prisma.moistureReading.findMany({
+      where: { inspectionId, invalidatedAt: null },
+      select: DRYNESS_READING_SELECT,
+    });
+    const hasBaseline = readings.some((r) => r.isBaseline);
+    const hasMonitoring = readings.some((r) => r.isMonitoringPoint);
+    if (!hasBaseline || !hasMonitoring) {
+      const missing = !hasBaseline ? "baseline" : "monitoring";
+      return {
+        passed: false,
+        reason: `Drying isn't finished: there is no valid ${missing} reading. Record one on the Drying page before closing the job.`,
+        snapshot: { goalRecordId: goal.id, hasBaseline, hasMonitoring },
+      };
+    }
+    const now = currentDryness(readings, goal.materialTargets);
     if (!now.dry) {
       return {
         passed: false,
         reason:
           now.readingsChecked === 0
-            ? "Drying isn't certified: there are no current moisture readings. Record a reading before closing the job."
-            : `Drying isn't certified: ${now.failing.length} current reading${now.failing.length === 1 ? " is" : "s are"} above the drying goal. Take new readings once it's dry before closing the job.`,
+            ? "Drying isn't finished: there are no current moisture readings. Record a reading before closing the job."
+            : `Drying isn't finished: ${now.failing.length} current reading${now.failing.length === 1 ? " is" : "s are"} above the drying goal. Take new readings once it's dry before closing the job.`,
         snapshot: { failing: now.failing.length, readingsChecked: now.readingsChecked },
       };
     }
@@ -115,6 +107,6 @@ export async function closeReadinessChecks(
 
   return {
     passed: true,
-    snapshot: { pendingVariations: 0, openWhs: 0, dryingStarted },
+    snapshot: { pendingVariations: 0, openWhs: 0, dryingStarted: !!goal },
   };
 }

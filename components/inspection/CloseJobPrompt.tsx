@@ -129,51 +129,6 @@ function CloseJobPromptActive({
   );
   const [dialogOpen, setDialogOpen] = useState<boolean>(false);
   const [dismissed, setDismissed] = useState<boolean>(false);
-  const [signingOff, setSigningOff] = useState<boolean>(false);
-  const [signOffNote, setSignOffNote] = useState<string | null>(null);
-
-  // Close was refused only because drying was met but never signed off: the
-  // owner or a manager can sign it here (the server re-checks the readings
-  // and refuses the assigned technician).
-  const needsDryingSignOff = missingPreconditions.some((r) =>
-    /hasn't been signed off/.test(r),
-  );
-
-  async function signOffDrying() {
-    setSigningOff(true);
-    setSignOffNote(null);
-    try {
-      const res = await fetch(`/api/inspections/${inspectionId}/drying-goal`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ signedOffBy: true }),
-      });
-      const body = (await res.json().catch(() => ({}))) as {
-        status?: string;
-        signedOffAt?: string;
-      };
-      // Only a signature counts: the endpoint also answers 200 IN_PROGRESS
-      // when the goal isn't met.
-      if (!res.ok || body.status !== "ACHIEVED" || !body.signedOffAt) {
-        setSignOffNote(
-          apiErrorMessage(body) ??
-            (res.ok
-              ? "Drying isn't met yet, so it wasn't signed off."
-              : "Drying wasn't signed off. Try again."),
-        );
-        return;
-      }
-      setMissingPreconditions((items) =>
-        items.filter((r) => !/hasn't been signed off/.test(r)),
-      );
-      setSubmitError(null);
-      setSignOffNote("Drying signed off. Try closing the job again.");
-    } catch {
-      setSignOffNote("No connection. Drying wasn't signed off.");
-    } finally {
-      setSigningOff(false);
-    }
-  }
 
   // Fetch the draft on mount.
   useEffect(() => {
@@ -223,7 +178,6 @@ function CloseJobPromptActive({
     setSubmitting(true);
     setSubmitError(null);
     setMissingPreconditions([]);
-    setSignOffNote(null);
     try {
       const res = await fetch(`/api/inspections/${inspectionId}/close`, {
         method: "POST",
@@ -310,26 +264,6 @@ function CloseJobPromptActive({
 
           {missingPreconditions.length > 0 ? (
             <MissingPreconditionsBanner items={missingPreconditions} />
-          ) : null}
-
-          {needsDryingSignOff ? (
-            <Button
-              type="button"
-              variant="outline"
-              className="mt-2"
-              onClick={() => void signOffDrying()}
-              disabled={signingOff}
-            >
-              {signingOff ? (
-                <Loader2 className="h-4 w-4 animate-spin mr-1.5" aria-hidden="true" />
-              ) : null}
-              Sign off drying
-            </Button>
-          ) : null}
-          {signOffNote ? (
-            <p role="status" className="mt-2 text-sm text-muted-foreground">
-              {signOffNote}
-            </p>
           ) : null}
 
           {submitError && missingPreconditions.length === 0 ? (

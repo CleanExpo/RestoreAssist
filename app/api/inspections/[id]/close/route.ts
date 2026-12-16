@@ -144,6 +144,12 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       // Resolved before the transaction: it reads through the shared client.
       const invoiceOwnerIds = await loadJobInvoiceOwnerIds(inspectionId);
       const result = await prisma.$transaction(async (tx) => {
+        // FOR UPDATE conflicts with the foreign key's FOR KEY SHARE on
+        // new moisture readings, scope variations and WHS incidents.
+        await tx.$executeRaw`SELECT "id" FROM "Inspection" WHERE "id" = ${inspectionId} FOR UPDATE`;
+        // Keep valid readings from being edited or invalidated during close.
+        await tx.$executeRaw`SELECT "id" FROM "MoistureReading" WHERE "inspectionId" = ${inspectionId} AND "invalidatedAt" IS NULL FOR SHARE`;
+
         const ctx = await loadTransitionContext(
           tx,
           inspectionId,
@@ -161,25 +167,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             missing: gate.missing,
           };
         }
-
-        // Close readiness (rule 23): the inspection-level conditions shared
-        // with closeClaimGuard — no pending variations, no open high/critical
-        // WHS incidents, and certified drying once drying was started. Keyed
-        // on the inspection, so it holds whether or not a report or
-        // ClaimProgress row exists (payment is checked above on the
-        // inspection's own invoice).
-        const readiness = await closeReadinessChecks(tx, inspectionId);
-        if (!readiness.passed) {
-          return {
-            code: 409 as const,
-            error: "Job can't be closed yet",
-            missing: [] as string[],
-            reasons: [
-              readiness.reason ?? "This job can't be closed yet. Check the job.",
-            ],
-          };
-        }
-        const closeGuardSnapshot = readiness.snapshot;
 
         // Record the claim's real current Progress state in the audit trail
         // (it was hard-coded to INVOICE_PAID). No row = progress never
@@ -212,6 +199,22 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             select: progressSelect,
           });
         }
+
+        // Drying can start on the claim before a goal is recorded.
+        const readiness = await closeReadinessChecks(tx, inspectionId, {
+          claimState: progress?.currentState,
+        });
+        if (!readiness.passed) {
+          return {
+            code: 409 as const,
+            error: "Job can't be closed yet",
+            missing: [] as string[],
+            reasons: [
+              readiness.reason ?? "This job can't be closed yet. Check the job.",
+            ],
+          };
+        }
+        const closeGuardSnapshot = readiness.snapshot;
 
         if (progress && UNCLOSABLE_CLAIM_STATES.has(progress.currentState)) {
           return {
@@ -263,7 +266,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         }
 
         // Progress can close first. Keep CLOSED as the audit's fromState
-        // for JOB_CLOSED, leaving the claim's link and closedAt untouched.
+        // for JOB_CLOSED, preserving the claim's original closedAt.
         const alreadyClosed = fromState === ClaimState.CLOSED;
 
         // An older claim keyed only by the report is linked to its job here,
@@ -271,7 +274,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // a later reopen all find it by the job, as they do for every other
         // claim. Conditional: a claim linked meanwhile is left alone and the
         // close rolls back.
-        if (!alreadyClosed && progress?.inspectionId === null) {
+        if (progress?.inspectionId === null) {
           const linked = await tx.claimProgress.updateMany({
             where: { id: progress.id, inspectionId: null, version: progress.version },
             data: { inspectionId },

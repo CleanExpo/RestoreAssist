@@ -18,6 +18,7 @@ const inspectionUpdate = vi.fn();
 const claimProgressUpdateMany = vi.fn();
 const userFindUnique = vi.fn();
 const prismaTransaction = vi.fn();
+const executeRaw = vi.fn();
 const closeReadinessChecks = vi.fn();
 const claimProgressFindFirst = vi.fn();
 const inspectionFindFirst = vi.fn();
@@ -87,6 +88,7 @@ beforeEach(() => {
   claimProgressUpdateMany.mockReset();
   userFindUnique.mockReset();
   prismaTransaction.mockReset();
+  executeRaw.mockReset().mockResolvedValue(0);
   closeReadinessChecks.mockReset();
   claimProgressFindFirst.mockReset();
   inspectionFindFirst.mockReset();
@@ -99,6 +101,7 @@ beforeEach(() => {
   // the writes a real Prisma client would do.
   prismaTransaction.mockImplementation(async (fn) =>
     fn({
+      $executeRaw: executeRaw,
       inspection: {
         updateMany: inspectionUpdateMany,
         findFirst: inspectionFindFirst,
@@ -409,6 +412,27 @@ describe("POST /api/inspections/[id]/close — happy path", () => {
 describe("POST /api/inspections/[id]/close — close readiness", () => {
   const session = { user: { id: "u_1", name: "Alice", role: "USER" } };
 
+  it("locks the job and valid readings before loading context and checking readiness", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    claimProgressFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: "cp_1", reportId: "rep_1", inspectionId: null, version: 1, currentState: "DRYING_ACTIVE",
+    });
+    closeReadinessChecks.mockResolvedValueOnce({ passed: false, reason: "Missing goal" });
+
+    expect((await POST(makeReq(), routeParams)).status).toBe(409);
+    expect(executeRaw.mock.calls.map(([sql, id]) => [sql.join("?"), id])).toEqual([
+      ['SELECT "id" FROM "Inspection" WHERE "id" = ? FOR UPDATE', "ins_1"],
+      ['SELECT "id" FROM "MoistureReading" WHERE "inspectionId" = ? AND "invalidatedAt" IS NULL FOR SHARE', "ins_1"],
+    ]);
+    const lastLock = executeRaw.mock.invocationCallOrder[1];
+    expect(lastLock).toBeLessThan(loadTransitionContext.mock.invocationCallOrder[0]);
+    expect(lastLock).toBeLessThan(closeReadinessChecks.mock.invocationCallOrder[0]);
+    expect(closeReadinessChecks).toHaveBeenCalledWith(expect.anything(), "ins_1", {
+      claimState: "DRYING_ACTIVE",
+    });
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("runs the readiness checks on the inspection and records the real ClaimProgress state as fromState", async () => {
     getServerSession.mockResolvedValueOnce(session);
     claimProgressFindFirst.mockResolvedValue({ currentState: "INVOICE_ISSUED" });
@@ -416,7 +440,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const res = await POST(makeReq(), routeParams);
 
     expect(res.status).toBe(200);
-    expect(closeReadinessChecks).toHaveBeenCalledWith(expect.anything(), "ins_1");
+    expect(closeReadinessChecks).toHaveBeenCalledWith(expect.anything(), "ins_1", { claimState: "INVOICE_ISSUED" });
     expect(writeLifecycleTransition).toHaveBeenCalledWith(
       expect.objectContaining({ fromState: "INVOICE_ISSUED" }),
     );
@@ -497,7 +521,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(writeLifecycleTransition).not.toHaveBeenCalled();
   });
 
-  it.each(["ins_1", null])("closes without changing a CLOSED claim linked to %s", async (inspectionId) => {
+  it.each(["ins_1", null])("preserves CLOSED and links the claim if needed (inspectionId %s)", async (inspectionId) => {
     getServerSession.mockResolvedValueOnce(session);
     if (!inspectionId) claimProgressFindFirst.mockResolvedValueOnce(null);
     claimProgressFindFirst.mockResolvedValue({
@@ -510,10 +534,32 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(inspectionUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: "CLOSED" }) }),
     );
-    expect(claimProgressUpdateMany).not.toHaveBeenCalled();
+    if (inspectionId) {
+      expect(claimProgressUpdateMany).not.toHaveBeenCalled();
+    } else {
+      expect(claimProgressUpdateMany).toHaveBeenCalledTimes(1);
+      expect(claimProgressUpdateMany).toHaveBeenCalledWith({
+        where: { id: "cp_1", inspectionId: null, version: 2 },
+        data: { inspectionId: "ins_1" },
+      });
+      expect(claimProgressUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        writeLifecycleTransition.mock.invocationCallOrder[0],
+      );
+    }
     expect(writeLifecycleTransition).toHaveBeenCalledWith(
       expect.objectContaining({ fromState: "CLOSED", toState: "CLOSED", auditAction: "JOB_CLOSED" }),
     );
+  });
+
+  it("returns 409 before auditing if a CLOSED report-only claim could not be linked", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    claimProgressFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: "cp_1", reportId: "rep_1", inspectionId: null, version: 2, currentState: "CLOSED",
+    });
+    claimProgressUpdateMany.mockResolvedValueOnce({ count: 0 });
+
+    expect((await POST(makeReq(), routeParams)).status).toBe(409);
+    expect(writeLifecycleTransition).not.toHaveBeenCalled();
   });
 
   it("uses only the job payment gate when the inspection has no report", async () => {
@@ -556,7 +602,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const res = await POST(makeReq(), routeParams);
 
     expect(res.status).toBe(200);
-    expect(closeReadinessChecks).toHaveBeenCalledWith(expect.anything(), "ins_1");
+    expect(closeReadinessChecks).toHaveBeenCalledWith(expect.anything(), "ins_1", { claimState: undefined });
     expect(writeLifecycleTransition).toHaveBeenCalledWith(
       expect.objectContaining({ fromState: "INVOICE_PAID" }),
     );

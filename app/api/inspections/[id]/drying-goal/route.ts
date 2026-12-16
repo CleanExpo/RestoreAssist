@@ -34,7 +34,6 @@ import { computeTargetCurve } from "@/lib/drying/target-curve";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
-import { currentDryness, DRYNESS_READING_SELECT, type CurrentDryness } from "@/lib/drying/current-dryness";
 
 // Guide snapshot stored on the record at POST. At evaluation time a job's
 // reference reading for the material always wins over this snapshot.
@@ -351,77 +350,6 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
 
     if (record.goalAchieved) {
-      // Retrospective sign-off: a goal achieved without sign-off would
-      // otherwise block Close Job forever (close readiness requires it).
-      // Sign-off is a certification, so the same rule as certifying applies:
-      // the owner's reach only, not the assigned technician (D-028). The
-      // write is scoped and conditional, so the first signatory wins.
-      if (signOffRequested && !record.signedOffBy) {
-        if (tenancy.data.viaAssignment) {
-          return apiError(request, {
-            code: "FORBIDDEN",
-            message: "The job owner or a manager signs off the drying goal.",
-            status: 403,
-          });
-        }
-        const wetMessage = (now: CurrentDryness) =>
-          now.readingsChecked === 0
-            ? "There are no current moisture readings, so drying can't be signed off. Record a reading first."
-            : `${now.failing.length} current reading${now.failing.length === 1 ? " is" : "s are"} above the drying goal, so drying can't be signed off. Take new readings once it's dry.`;
-        const signedAt = new Date();
-        const signed = await writeWithinInspectionScope(
-          tenancy.data.inspectionManyWhere,
-          { updatedAt: signedAt },
-          async (tx) => {
-            // The scoped updatedAt write takes NO KEY UPDATE, compatible
-            // with the KEY SHARE lock every MoistureReading insert takes
-            // via its inspectionId foreign key. Upgrade to FOR UPDATE so
-            // even direct inserts (capture, evidence, live teacher) wait.
-            await tx.$executeRaw`SELECT "id" FROM "Inspection" WHERE "id" = ${inspectionId} FOR UPDATE`;
-            // Protect existing evidence from edits and invalidations too.
-            // Read separately after any wait for a fresh committed snapshot.
-            await tx.$executeRaw`
-              SELECT "id" FROM "MoistureReading"
-              WHERE "inspectionId" = ${inspectionId} AND "invalidatedAt" IS NULL
-              FOR SHARE
-            `;
-            const readings = await tx.moistureReading.findMany({
-              where: { inspectionId, invalidatedAt: null },
-              select: DRYNESS_READING_SELECT,
-            });
-            const now = currentDryness(readings, record.materialTargets);
-            if (!now.dry) return { wet: now } as const;
-            const claimed = await tx.dryingGoalRecord.updateMany({
-              where: { inspectionId, goalAchieved: true, signedOffBy: null },
-              data: { signedOffBy: session.user.id, signedOffAt: signedAt },
-            });
-            return claimed.count > 0 ? ({ wet: null } as const) : null;
-          },
-        );
-        if (signed?.wet) {
-          return apiError(request, {
-            code: "CONFLICT",
-            message: wetMessage(signed.wet),
-            status: 409,
-          });
-        }
-        if (signed) {
-          return NextResponse.json({
-            status: "ACHIEVED",
-            goalAchievedAt: record.goalAchievedAt,
-            totalDryingDays: record.totalDryingDays,
-            signedOffAt: signedAt,
-            message: "Drying Goal: ACHIEVED — signed off",
-          });
-        }
-        // Nothing was written: someone else signed first, or the job moved
-        // out of reach. Never report a sign-off that did not happen.
-        return apiError(request, {
-          code: "CONFLICT",
-          message: "Drying wasn't signed off: the job changed. Refresh and try again.",
-          status: 409,
-        });
-      }
       return NextResponse.json({
         status: "ACHIEVED",
         goalAchievedAt: record.goalAchievedAt,

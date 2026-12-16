@@ -274,60 +274,6 @@ describe("CloseJobPrompt — active state", () => {
     ).toBeInTheDocument();
   });
 
-  const UNSIGNED =
-    "Drying isn't certified: the drying goal hasn't been signed off. Complete and sign off drying before closing the job.";
-
-  async function refusedForSignOff(signOffReply: { ok: boolean; status: number; json: () => Promise<unknown> }) {
-    fetchMock
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ draft: { text: "draft", inspectionNumber: "NIR-1" }, source: "ai" }),
-      })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 409,
-        json: async () => ({ error: "Job can't be closed yet", missing: [], reasons: [UNSIGNED] }),
-      })
-      .mockResolvedValueOnce(signOffReply);
-    render(<CloseJobPrompt {...baseProps} />);
-    await waitFor(() => screen.getByLabelText(/Close summary draft/i));
-    fireEvent.click(screen.getByRole("button", { name: /Looks right, close job/i }));
-    await waitFor(() => screen.getByText(/Confirm close/i));
-    fireEvent.click(screen.getByRole("button", { name: /Confirm close/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /Sign off drying/i }));
-  }
-
-  it("offers 'Sign off drying' when that is what blocks closing, and signs off", async () => {
-    await refusedForSignOff({
-      ok: true,
-      status: 200,
-      json: async () => ({ status: "ACHIEVED", signedOffAt: "2026-12-17T00:00:00Z" }),
-    });
-    expect(await screen.findByText("Drying signed off. Try closing the job again.")).toBeInTheDocument();
-    const [url, init] = fetchMock.mock.calls[2] as [string, { method: string; body: string }];
-    expect(url).toBe(`/api/inspections/${baseProps.inspectionId}/drying-goal`);
-    expect(init.method).toBe("PUT");
-    expect(JSON.parse(init.body)).toEqual({ signedOffBy: true });
-    expect(screen.queryByRole("button", { name: /Sign off drying/i })).toBeNull();
-  });
-
-  it("a 200 IN_PROGRESS is not a sign-off", async () => {
-    await refusedForSignOff({ ok: true, status: 200, json: async () => ({ status: "IN_PROGRESS" }) });
-    expect(await screen.findByText(/wasn't signed off/)).toBeInTheDocument();
-    expect(screen.queryByText(/Try closing the job again/)).toBeNull();
-    expect(screen.getByRole("button", { name: /Sign off drying/i })).toBeInTheDocument();
-  });
-
-  it("shows the server's reason when sign-off is refused (e.g. readings wet again)", async () => {
-    await refusedForSignOff({
-      ok: false,
-      status: 409,
-      json: async () => ({ error: { message: "1 current reading is above the drying goal, so drying can't be signed off." } }),
-    });
-    expect(await screen.findByText(/above the drying goal/)).toBeInTheDocument();
-  });
-
   it("happy-path confirm fires onClosed callback", async () => {
     fetchMock
       .mockResolvedValueOnce({
