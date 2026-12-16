@@ -3,7 +3,7 @@ import { getResourceTenant } from "@/lib/organization-credits";
 import { loadBusinessContactForJob, loadBusinessContactForPortalToken, telHref } from "../business-contact";
 
 const prisma = vi.hoisted(() => ({
-  organization: { findUnique: vi.fn() },
+  organization: { findUnique: vi.fn(), findMany: vi.fn() },
   user: { findUnique: vi.fn() },
   clientPortalAccount: { findUnique: vi.fn() },
   inspection: { findFirst: vi.fn() },
@@ -29,16 +29,19 @@ describe("loadBusinessContactForJob", () => {
     expect(prisma.user.findUnique).not.toHaveBeenCalled();
   });
 
-  it("uses only the owner's organisation when the tenant has no organisation ID", async () => {
+  it("uses the owner's organisation only when the owner owns exactly one", async () => {
     tenant.mockResolvedValue({ organizationId: null, ownerId: "owner" });
-    prisma.user.findUnique.mockResolvedValue({
-      businessPhone: "0400 123 456",
-      organization: { tradingName: " ", name: " Legal ", phone: " " },
-    });
+    prisma.organization.findMany.mockResolvedValue([{ tradingName: " ", name: " Legal ", phone: " " }]);
     expect(await loadBusinessContactForJob("creator", createdAt)).toEqual({ name: "Legal", phone: null });
-    expect(prisma.user.findUnique).toHaveBeenCalledWith({
-      where: { id: "owner" }, select: { organization: { select } },
-    });
+    expect(prisma.organization.findMany).toHaveBeenCalledWith({ where: { ownerId: "owner" }, select, take: 2 });
+  });
+
+  it("returns no contact when the owner owns none or several organisations", async () => {
+    tenant.mockResolvedValue({ organizationId: null, ownerId: "owner" });
+    prisma.organization.findMany.mockResolvedValueOnce([]);
+    expect(await loadBusinessContactForJob("creator", createdAt)).toBeNull();
+    prisma.organization.findMany.mockResolvedValueOnce([{ name: "A" }, { name: "B" }]);
+    expect(await loadBusinessContactForJob("creator", createdAt)).toBeNull();
   });
 
   it("returns no contact for an unresolved tenant or a failed lookup", async () => {

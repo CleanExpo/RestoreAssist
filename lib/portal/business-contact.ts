@@ -50,11 +50,13 @@ export async function loadBusinessContactForJob(
       return loadBusinessContactByOrganizationId(tenant.organizationId);
     }
 
-    const owner = await prisma.user.findUnique({
-      where: { id: tenant.ownerId },
-      select: { organization: { select: orgSelect } },
+    // An owner of several organisations does not prove which one owns the job.
+    const owned = await prisma.organization.findMany({
+      where: { ownerId: tenant.ownerId },
+      select: orgSelect,
+      take: 2,
     });
-    return owner?.organization ? pickBusinessContact(owner) : null;
+    return owned.length === 1 ? pickBusinessContact({ organization: owned[0] }) : null;
   } catch {
     return null;
   }
