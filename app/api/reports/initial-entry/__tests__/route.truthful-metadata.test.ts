@@ -232,6 +232,14 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.inspectionUpdate.mock.calls[0][0].data).not.toHaveProperty("clientId");
     expect(mocks.deduct.mock.calls[0][1]).toBeDefined();
   });
+  it("says who the report would go to when its own client is unclear", async () => {
+    mocks.clientRaw.mockResolvedValue([
+      { id: "one", email: "known@example.test", phone: null },
+      { id: "two", email: "Known@example.test", phone: null },
+    ]);
+    const response = await POST(request({ ...base, clientContactDetails: "known@example.test", inspectionId: "synthetic-inspection" }));
+    expect((await response.json()).clientLinkWarning).toMatch(/sent to the job's client/);
+  });
   it("warns when an insurer job has no client of its own", async () => {
     mocks.jobFind.mockResolvedValue({ clientId: null, clientType: "INSURANCE_COMPANY" });
     mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: "0400 111 222" }]);

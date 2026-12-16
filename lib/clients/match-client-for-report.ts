@@ -35,9 +35,10 @@ export async function matchClientForReport(
   if (input.email) await lockClientWrites(tx, userId);
   // The same matching as intake, or a job and its report end up with
   // different clients.
-  const [existing, another] = input.email
-    ? await clientsHoldingEmail(tx, userId, input.email)
-    : [];
+  let held = input.email ? await clientsHoldingEmail(tx, userId, input.email) : [];
+  // An import may have added a second one while this waited for the first.
+  if (held.length === 1 && input.email) held = await clientsHoldingEmail(tx, userId, input.email);
+  const [existing, another] = held;
   if (another) {
     return {
       clientId: null,

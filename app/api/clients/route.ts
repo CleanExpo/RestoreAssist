@@ -216,6 +216,15 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      if (typeof email !== "string" || email.length > 320) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Enter a valid email address",
+          status: 400,
+          fields: { email: "Enter a valid email address" },
+        });
+      }
+
       const notesResult = validateClientNotes(notes);
       if (!notesResult.ok) {
         return apiError(request, {
