@@ -215,11 +215,15 @@ export async function PATCH(
       }
       // pointId: null re-checks at write time: a reading tied to a point in
       // between is left alone.
-      const updated = await prisma.moistureReading.updateMany({
-        where: { ...where, pointId: null, inspection: tenancy.data.childInspectionFilter },
-        data,
-      });
-      if (updated.count === 0) {
+      const updated = await writeWithinInspectionScope(
+        tenancy.data.inspectionManyWhere,
+        { updatedAt: new Date() },
+        (tx) => tx.moistureReading.updateMany({
+          where: { ...where, pointId: null, inspection: tenancy.data.childInspectionFilter },
+          data,
+        }),
+      );
+      if (!updated?.count) {
         return apiError(request, {
           code: "NOT_FOUND",
           message: "Reading not found",

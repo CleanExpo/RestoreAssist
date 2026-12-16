@@ -111,13 +111,16 @@ describe("PATCH flags on a permanent point's reading", () => {
     const res = await PATCH(req("PATCH", { isBaseline: true }), { params });
     expect(res.status).toBe(409);
     expect((await res.json()).error.message).toMatch(/monitoring point/);
+    expect(m.txUpdateMany).not.toHaveBeenCalled();
     expect(m.updateMany).not.toHaveBeenCalled();
   });
 
   it("an older reading without a point can still change role, and the write re-checks pointId", async () => {
     const res = await PATCH(req("PATCH", { isMonitoringPoint: false }), { params });
     expect(res.status).toBe(200);
-    expect(m.updateMany).toHaveBeenCalledWith(
+    expect(m.claim).toHaveBeenCalledWith(SCOPE, { updatedAt: expect.any(Date) });
+    expect(m.updateMany).not.toHaveBeenCalled();
+    expect(m.txUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ pointId: null }), data: { isMonitoringPoint: false } }),
     );
   });

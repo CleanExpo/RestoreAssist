@@ -334,7 +334,7 @@ export function evaluateDryingGoal(
       });
     }
   }
-  const bases = (["reference", "guide"] as const).filter((b) => used.has(b));
+  const bases = (["reference", "point", "guide"] as const).filter((b) => used.has(b));
   return { failing, snapshot, bases };
 }
 
@@ -454,18 +454,22 @@ export interface ChartReadingGoal {
  * `pickReferenceReadings`). Without one, the guide row for `guideMaterial`
  * applies, exactly as the chart did before RA-8509. `guideMaterial` defaults
  * to the reading's surface type; a chart that maps surface types to guide rows
- * its own way passes its own key.
+ * its own way passes its own key. A stricter point target takes precedence.
  */
 export function chartReadingGoal(
   reading: { surfaceType: string; moistureLevel: number; unit?: string | null },
   references: Record<string, number> = {},
   guideMaterial: string = reading.surfaceType,
+  pointTarget?: number | null,
 ): ChartReadingGoal {
-  const goal = resolveDryingGoal(reading.surfaceType, references, undefined, reading.unit);
-  if (goal.basis === "reference") {
+  const goal = withPointTarget(
+    resolveDryingGoal(reading.surfaceType, references, undefined, reading.unit),
+    pointTarget,
+  );
+  if (goal.basis !== "guide") {
     return {
       target: goal.target,
-      basis: "reference",
+      basis: goal.basis,
       status: getMoistureStatus(reading.moistureLevel, guideMaterial, goal.target),
     };
   }

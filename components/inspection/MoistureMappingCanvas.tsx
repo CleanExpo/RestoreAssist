@@ -35,6 +35,7 @@ interface MoistureReading {
   sketchRoom?: { id: string; name: string } | null;
   /** Recorded unit; a reference applies only to a moisture-content reading. */
   unit?: string | null;
+  point?: { dryTarget: number | null } | null;
 }
 
 interface MoisturePoint {
@@ -124,10 +125,10 @@ function getEquipmentConfig(type: string) {
 const NO_REFERENCES: Record<string, number> = {};
 
 function getMoistureColor(
-  reading: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit">,
+  reading: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit" | "point">,
   references: Record<string, number>,
 ): string {
-  return STATUS_COLORS[chartReadingGoal(reading, references).status].dot;
+  return STATUS_COLORS[chartReadingGoal(reading, references, undefined, reading.point?.dryTarget).status].dot;
 }
 
 function readingLabel(reading: MoistureReading): string {
@@ -135,14 +136,15 @@ function readingLabel(reading: MoistureReading): string {
 }
 
 function getMoistureLabel(
-  reading: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit">,
+  reading: Pick<MoistureReading, "surfaceType" | "moistureLevel" | "unit" | "point">,
   references: Record<string, number>,
 ): string {
-  const goal = chartReadingGoal(reading, references);
-  if (goal.basis === "reference") {
-    if (goal.status === "dry") return `Dry (reference ≤${goal.target}%)`;
-    if (goal.status === "drying") return `Drying (above reference ${goal.target}%)`;
-    return `Wet (above reference ${goal.target}%)`;
+  const goal = chartReadingGoal(reading, references, undefined, reading.point?.dryTarget);
+  if (goal.basis !== "guide") {
+    const basis = goal.basis === "point" ? "point target" : "reference";
+    if (goal.status === "dry") return `Dry (${basis} ≤${goal.target}%)`;
+    if (goal.status === "drying") return `Drying (above ${basis} ${goal.target}%)`;
+    return `Wet (above ${basis} ${goal.target}%)`;
   }
   const std = getDryStandard(reading.surfaceType);
   if (goal.status === "dry") return `Dry (guide ≤${std.dryThreshold}%)`;

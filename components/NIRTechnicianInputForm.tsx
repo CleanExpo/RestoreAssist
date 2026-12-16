@@ -505,6 +505,7 @@ export default function NIRTechnicianInputForm({
       // readings. A reading added in this form has neither (no unit means a
       // moisture-content reading; not invalidated).
       unit?: string | null;
+      point?: { dryTarget: number | null } | null;
       invalidatedAt?: string | null;
       recordedAt?: string | null;
       createdAt?: string | null;
@@ -1061,6 +1062,8 @@ export default function NIRTechnicianInputForm({
                     moistureLevel: r.moistureLevel,
                     depth: r.depth,
                     notes: r.notes || null,
+                    unit: r.unit,
+                    point: r.point,
                   },
                 };
               });
@@ -2867,6 +2870,7 @@ export default function NIRTechnicianInputForm({
                 depth: r.depth,
                 notes: null,
                 unit: r.unit,
+                point: r.point,
               }))}
               references={moistureReferences}
               initialPoints={moistureMapPoints}
@@ -3697,6 +3701,7 @@ export default function NIRTechnicianInputForm({
               depth: r.depth,
               notes: null,
               unit: r.unit,
+              point: r.point,
             }))}
             references={moistureReferences}
             initialPoints={moistureMapPoints}

@@ -13,7 +13,8 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createMoistureReadingInTransaction } from "@/lib/capture/moisture-reading-writer";
 import { completeIdempotentSuccessInTransaction } from "@/lib/idempotency";
-import { evaluateDryingGoal, pickReferenceReadings } from "@/lib/iicrc-dry-standards";
+import { CURRENT_DRYING_READING_SELECT } from "@/lib/moisture/current-drying";
+import { evaluateDryingGoal, pickReferenceReadings, type MonitoredReading } from "@/lib/iicrc-dry-standards";
 import { underJobLock, openVisitInTx, VisitRefusal } from "./visit-writes";
 import {
   POINT_OUTCOME_LABEL,
@@ -32,6 +33,7 @@ const POINT_SELECT = {
   room: true,
   position: true,
   material: true,
+  dryTarget: true,
   status: true,
   closedInVisitId: true,
   sketchRoomId: true,
@@ -188,10 +190,11 @@ export function saveReading(
 
     const existing = await tx.moistureReading.findFirst({
       where: { inspectionId, pointId, siteVisitId: visit.id, invalidatedAt: null },
-      select: { id: true, moistureLevel: true },
+      select: { id: true, location: true, surfaceType: true, moistureLevel: true, unit: true },
     });
+    const changed = existing?.moistureLevel !== moistureLevel;
     if (existing) {
-      if (existing.moistureLevel !== moistureLevel) {
+      if (changed) {
         // Only while still valid: an invalidation that commits first wins,
         // and the technician is asked to take the reading again.
         const edited = await tx.moistureReading.updateMany({
@@ -207,15 +210,36 @@ export function saveReading(
           visitNumber: visit.visitNumber,
         });
       }
-      return { readingId: existing.id, moistureLevel, changed: existing.moistureLevel !== moistureLevel };
     }
-    const reading = await createMoistureReadingInTransaction(tx, {
+    const reading = existing ?? await createMoistureReadingInTransaction(tx, {
       inspectionId,
       userId,
       data: readingData(inspectionId, point, visit.id, moistureLevel),
       idempotency: null,
     });
-    return { readingId: reading.id as string, moistureLevel, changed: true };
+    if (point.status === "STOPPED" && point.closedInVisitId === visit.id) {
+      const gap = await pointDryingGap(tx, inspectionId, {
+        location: reading.location,
+        surfaceType: reading.surfaceType,
+        unit: reading.unit,
+        moistureLevel,
+        pointTarget: point.dryTarget,
+      });
+      if (gap) {
+        await tx.moisturePoint.update({
+          where: { id: pointId },
+          data: { status: "ACTIVE", closedInVisitId: null },
+        });
+        await tx.siteVisitPointOutcome.updateMany({
+          where: { siteVisitId: visit.id, pointId, outcome: "DRY_STOPPED", clearedAt: null },
+          data: { clearedAt: args.now },
+        });
+        await audit(tx, inspectionId, userId, "Monitoring point reopened above drying goal", "MoisturePoint", pointId, {
+          visitNumber: visit.visitNumber, readingId: reading.id, moistureLevel, target: gap.target,
+        });
+      }
+    }
+    return { readingId: reading.id as string, moistureLevel, changed };
   });
 }
 
@@ -236,7 +260,7 @@ export function setPointOutcome(
         throw new VisitRefusal(409, "CONFLICT", `${pointLabel(point)} already has a reading today.`);
       }
     }
-    if (outcome === "DRY_STOPPED") await assertPointIsDry(tx, inspectionId, pointId, pointLabel(point));
+    if (outcome === "DRY_STOPPED") await assertPointIsDry(tx, inspectionId, pointId, pointLabel(point), point.dryTarget);
     await tx.siteVisitPointOutcome.upsert({
       where: { siteVisitId_pointId: { siteVisitId: visit.id, pointId } },
       create: { siteVisitId: visit.id, pointId, outcome, recordedById: userId },
@@ -267,6 +291,7 @@ async function assertPointIsDry(
   inspectionId: string,
   pointId: string,
   label: string,
+  pointTarget: number | null,
 ): Promise<void> {
   const last = await tx.moistureReading.findFirst({
     where: { inspectionId, pointId, invalidatedAt: null },
@@ -276,26 +301,34 @@ async function assertPointIsDry(
   if (!last) {
     throw new VisitRefusal(409, "CONFLICT", `${label} has no reading yet. Take a reading before marking it dry.`);
   }
-  const [baselines, record, point] = await Promise.all([
-    tx.moistureReading.findMany({
-      where: { inspectionId, isBaseline: true, invalidatedAt: null },
-      select: { surfaceType: true, moistureLevel: true, isBaseline: true, unit: true, invalidatedAt: true },
-    }),
-    tx.dryingGoalRecord.findUnique({ where: { inspectionId }, select: { materialTargets: true } }),
-    tx.moisturePoint.findFirst({ where: { id: pointId, inspectionId }, select: { dryTarget: true } }),
-  ]);
-  const { failing } = evaluateDryingGoal(
-    [{ ...last, pointTarget: point?.dryTarget ?? null }],
-    (record?.materialTargets as Record<string, number> | null) ?? {},
-    pickReferenceReadings(baselines),
-  );
-  if (failing.length > 0) {
+  const gap = await pointDryingGap(tx, inspectionId, { ...last, pointTarget });
+  if (gap) {
     throw new VisitRefusal(
       409,
       "CONFLICT",
-      `${label} is still above its drying goal (last reading ${last.moistureLevel}, goal ≤${failing[0].target}). Take a dry reading before marking it dry.`,
+      `${label} is still above its drying goal (last reading ${last.moistureLevel}, goal ≤${gap.target}). Take a dry reading before marking it dry.`,
     );
   }
+}
+
+async function pointDryingGap(
+  tx: Prisma.TransactionClient,
+  inspectionId: string,
+  reading: MonitoredReading,
+) {
+  const [baselines, record] = await Promise.all([
+    tx.moistureReading.findMany({
+      where: { inspectionId, isBaseline: true, invalidatedAt: null },
+      select: CURRENT_DRYING_READING_SELECT,
+    }),
+    tx.dryingGoalRecord.findUnique({ where: { inspectionId }, select: { materialTargets: true } }),
+  ]);
+  const { failing } = evaluateDryingGoal(
+    [reading],
+    (record?.materialTargets as Record<string, number> | null) ?? {},
+    pickReferenceReadings(baselines),
+  );
+  return failing[0];
 }
 
 /** Undo a reason recorded on this visit ("Undo removed"). */
@@ -356,7 +389,6 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
       where: { inspectionId },
       select: {
         ...POINT_SELECT,
-        dryTarget: true,
         createdAt: true,
         createdInVisit: { select: { visitNumber: true } },
         closedInVisit: { select: { visitNumber: true } },

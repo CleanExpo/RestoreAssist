@@ -165,6 +165,7 @@ export async function POST(
             surfaceType: true,
             moistureLevel: true,
             isBaseline: true,
+            point: { select: { dryTarget: true } },
             unit: true,
             invalidatedAt: true,
             recordedAt: true,
@@ -252,7 +253,7 @@ export async function POST(
     const moistureInputs: MoistureReadingInput[] = inspection.moistureReadings
       .filter(isProgressReading)
       .map((r) => {
-        const { goal, status } = readingGoalStatus(r, references);
+        const { goal, status } = readingGoalStatus(r, references, undefined, r.point?.dryTarget);
         return {
           location: r.location,
           surfaceType: r.surfaceType,

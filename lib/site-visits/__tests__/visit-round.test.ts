@@ -10,7 +10,7 @@ import {
 } from "../visit-round";
 
 // ─── In-memory job for the write helpers ─────────────────────────────────────
-type Point = PointForRound & { inspectionId: string; material: string };
+type Point = PointForRound & { inspectionId: string; material: string; dryTarget?: number | null };
 type Reading = { id: string; inspectionId: string; pointId: string; siteVisitId: string; moistureLevel: number; invalidatedAt: Date | null };
 type Outcome = { siteVisitId: string; pointId: string; outcome: string; clearedAt?: Date | null };
 
@@ -267,6 +267,55 @@ describe("reasons", () => {
     const wet = await setPointOutcome(SCOPE, { ...base, pointId: "p1", outcome: "DRY_STOPPED" });
     expect(wet).toMatchObject({ ok: false, refusal: { status: 409 } });
     expect(db.points[0].status).toBe("ACTIVE");
+  });
+
+  it("uses the newest baseline for stopping and reopening even when returned first", async () => {
+    const args = { ...base, pointId: "p1" };
+    await saveReading(SCOPE, { ...args, moistureLevel: 0.8 });
+    const baseline = { ...db.readings[0], pointId: "other", isBaseline: true, unit: "PERCENT_MC", surfaceType: "plasterboard" };
+    const rows = [
+      { ...baseline, id: "new", moistureLevel: 0.8, recordedAt: new Date("2026-12-02") },
+      { ...baseline, id: "old", moistureLevel: 0.5, recordedAt: new Date("2026-12-01") },
+    ];
+    const find = vi.spyOn(tx.moistureReading, "findMany").mockResolvedValue(rows);
+    try {
+      await setPointOutcome(SCOPE, { ...args, outcome: "DRY_STOPPED" });
+      expect(db.points[0].status).toBe("STOPPED");
+      await saveReading(SCOPE, { ...args, moistureLevel: 0.9 });
+      expect(db.points[0].status).toBe("ACTIVE");
+      expect(find).toHaveBeenCalledTimes(2);
+      for (const [query] of find.mock.calls) {
+        expect(query).toMatchObject({ select: { recordedAt: true, createdAt: true } });
+      }
+    } finally {
+      find.mockRestore();
+    }
+  });
+
+  it("keeps a dry edit stopped and reopens a wet edit above the point target", async () => {
+    db.points[0].dryTarget = 1;
+    const args = { ...base, pointId: "p1" };
+    await saveReading(SCOPE, { ...args, moistureLevel: 0.5 });
+    await setPointOutcome(SCOPE, { ...args, outcome: "DRY_STOPPED" });
+    await saveReading(SCOPE, { ...args, moistureLevel: 1 });
+    expect(db.points[0]).toMatchObject({ status: "STOPPED", closedInVisitId: "v2" });
+    expect(db.outcomes[0].clearedAt).toBeUndefined();
+
+    await saveReading(SCOPE, { ...args, moistureLevel: 1.2 });
+    expect(db.points[0]).toMatchObject({ status: "ACTIVE", closedInVisitId: null });
+    expect(db.outcomes[0]).toMatchObject({ outcome: "DRY_STOPPED", clearedAt: base.now });
+    expect(db.audits).toContain("Monitoring point reopened above drying goal");
+  });
+
+  it("reopens on a new wet reading after stopping against a previous visit", async () => {
+    const args = { ...base, pointId: "p1" };
+    await saveReading(SCOPE, { ...args, moistureLevel: 0.5 });
+    db.readings[0].siteVisitId = "v1";
+    await setPointOutcome(SCOPE, { ...args, outcome: "DRY_STOPPED" });
+    expect(db.points[0].status).toBe("STOPPED");
+    await saveReading(SCOPE, { ...args, moistureLevel: 19 });
+    expect(db.points[0].status).toBe("ACTIVE");
+    expect(db.outcomes[0].clearedAt).toEqual(base.now);
   });
 
   it("switching from 'Dry' to 'No access' reopens the point", async () => {

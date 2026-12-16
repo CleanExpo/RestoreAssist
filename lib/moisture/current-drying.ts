@@ -6,7 +6,7 @@
  *  - Readings on a REMOVED point (material cut out) leave the evaluation;
  *    their history stays.
  *  - Each point's own dry target applies when stricter (withPointTarget).
- *  - Every ACTIVE point needs a valid reading: one unmeasured point, or one
+ *  - Every ACTIVE or STOPPED point needs a valid reading: one unmeasured point, or one
  *    whose readings were all invalidated, keeps the goal open.
  *  - No visit may be open: an open round can still change (a removal undone,
  *    a reading replaced), so a certificate waits until it is submitted.
@@ -37,7 +37,7 @@ export type ActivePoint = { id: string; room: string; position: string | null; m
 
 export function assessCurrentDrying(
   rows: CurrentDryingRow[],
-  activePoints: ActivePoint[],
+  requiredPoints: ActivePoint[],
   materialTargets: Record<string, number>,
   openVisit: { visitNumber: number } | null = null,
 ) {
@@ -45,7 +45,7 @@ export function assessCurrentDrying(
     rows.filter((r) => r.point?.status !== "REMOVED"),
   ).map((r) => ({ ...r, pointTarget: r.point?.dryTarget ?? null }));
   const read = new Set(readings.map((r) => r.pointId).filter(Boolean));
-  const unreadPoints = activePoints.filter((p) => !read.has(p.id));
+  const unreadPoints = requiredPoints.filter((p) => !read.has(p.id));
   const evaluation = evaluateDryingGoal(readings, materialTargets, pickReferenceReadings(rows));
   return {
     readings,
@@ -67,10 +67,10 @@ export async function loadCurrentDrying(
   inspectionId: string,
   materialTargets: Record<string, number>,
 ): Promise<CurrentDrying> {
-  const [rows, activePoints, openVisit] = await Promise.all([
+  const [rows, requiredPoints, openVisit] = await Promise.all([
     db.moistureReading.findMany({ where: { inspectionId }, select: CURRENT_DRYING_READING_SELECT }),
     db.moisturePoint.findMany({
-      where: { inspectionId, status: "ACTIVE" },
+      where: { inspectionId, status: { in: ["ACTIVE", "STOPPED"] } },
       select: { id: true, room: true, position: true, material: true },
       orderBy: [{ room: "asc" }, { createdAt: "asc" }],
     }),
@@ -79,7 +79,7 @@ export async function loadCurrentDrying(
       select: { visitNumber: true },
     }),
   ]);
-  return assessCurrentDrying(rows, activePoints, materialTargets, openVisit);
+  return assessCurrentDrying(rows, requiredPoints, materialTargets, openVisit);
 }
 
 /** "Hallway (north wall)" — how a technician named the point. */

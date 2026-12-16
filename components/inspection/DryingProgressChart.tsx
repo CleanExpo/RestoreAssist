@@ -70,6 +70,7 @@ export interface DryingMoistureReading {
   meterType?: string;
   /** Recorded unit; a reference applies only to a moisture-content reading. */
   unit?: string | null;
+  pointTarget?: number | null;
 }
 
 interface DryingProgressChartProps {
@@ -135,10 +136,10 @@ function toMaterial(surfaceType: string): string {
 
 /** Goal for a reading: its reference when one exists, else its guide row. */
 function goalFor(
-  r: { surfaceType: string; moistureLevel: number; unit?: string | null },
+  r: Pick<DryingMoistureReading, "surfaceType" | "moistureLevel" | "unit" | "pointTarget">,
   references: Record<string, number>,
 ): ChartReadingGoal {
-  return chartReadingGoal(r, references, toMaterial(r.surfaceType));
+  return chartReadingGoal(r, references, toMaterial(r.surfaceType), r.pointTarget);
 }
 
 /** Day label relative to a start date */
@@ -158,6 +159,7 @@ function buildChartData(readings: DryingMoistureReading[], startMs: number) {
   // Group readings into day buckets per series
   const dayMap: Record<string, SeriesPoint> = {};
   const seriesSet = new Set<string>();
+  const sources: Record<string, Record<string, DryingMoistureReading>> = {};
 
   // Sort chronologically
   const sorted = [...readings].sort(
@@ -179,6 +181,7 @@ function buildChartData(readings: DryingMoistureReading[], startMs: number) {
     const existing = dayMap[day][key] as number | undefined;
     if (existing === undefined || r.moistureLevel > 0) {
       dayMap[day][key] = r.moistureLevel;
+      (sources[day] ??= {})[key] = r;
     }
 
     seriesSet.add(key);
@@ -189,6 +192,7 @@ function buildChartData(readings: DryingMoistureReading[], startMs: number) {
       (a, b) => (a.dayNum as number) - (b.dayNum as number),
     ),
     series: Array.from(seriesSet),
+    sources,
   };
 }
 
@@ -226,7 +230,7 @@ function seriesColor(
 
 // ── Custom Tooltip ────────────────────────────────────────────────
 
-function CustomTooltip({ active, payload, label, latestMap, references }: any) {
+function CustomTooltip({ active, payload, label, sources, references }: any) {
   if (!active || !payload?.length) return null;
 
   return (
@@ -239,11 +243,9 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
         const match = entry.dataKey.match(/^(.+) \((.+)\)$/);
         const location = match?.[1] ?? entry.dataKey;
         const surfaceType = match?.[2] ?? "";
-        const source = (
-          latestMap as Record<string, DryingMoistureReading> | undefined
-        )?.[entry.dataKey];
+        const source = sources?.[label]?.[entry.dataKey] as DryingMoistureReading | undefined;
         const goal = goalFor(
-          { surfaceType, moistureLevel: entry.value, unit: source?.unit },
+          { surfaceType, moistureLevel: entry.value, unit: source?.unit, pointTarget: source?.pointTarget },
           references ?? {},
         );
         const colors = STATUS_COLORS[goal.status];
@@ -263,7 +265,7 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
                   {entry.value}%
                 </span>
                 <span className="text-neutral-600 dark:text-slate-500">
-                  / {goal.basis === "reference" ? "reference" : "guide"} ≤
+                  / {goal.basis === "point" ? "point target" : goal.basis} ≤
                   {goal.target}%
                 </span>
               </div>
@@ -314,7 +316,7 @@ export default function DryingProgressChart({
     ? new Date(inspectionStartDate).getTime()
     : Math.min(...readings.map((r) => new Date(r.recordedAt).getTime()));
 
-  const { data, series } = buildChartData(readings, startMs);
+  const { data, series, sources } = buildChartData(readings, startMs);
   const latestMap = getLatestReadings(readings);
 
   // Summary stats
@@ -516,7 +518,7 @@ export default function DryingProgressChart({
             />
             <Tooltip
               content={
-                <CustomTooltip latestMap={latestMap} references={references} />
+                <CustomTooltip sources={sources} references={references} />
               }
             />
             <Legend
@@ -668,7 +670,7 @@ export default function DryingProgressChart({
                     <td className="px-4 py-2.5 text-right text-neutral-600 dark:text-slate-500 tabular-nums">
                       ≤{goal.target}%{" "}
                       <span className="text-[10px]">
-                        ({goal.basis === "reference" ? "reference" : "guide"})
+                        ({goal.basis === "point" ? "point target" : goal.basis})
                       </span>
                     </td>
                     <td className="px-4 py-2.5 text-right">

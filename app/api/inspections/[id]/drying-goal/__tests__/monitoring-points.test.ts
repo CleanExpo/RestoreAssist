@@ -14,7 +14,7 @@ const m = vi.hoisted(() => ({
   gate: vi.fn(),
   inspectionFindFirst: vi.fn(),
   recordFindUnique: vi.fn(),
-  activePoints: [] as Array<{ id: string; room: string; position: string | null; material: string }>,
+  findPoints: vi.fn(),
 }));
 
 vi.mock("next-auth", () => ({ getServerSession: m.session }));
@@ -30,13 +30,13 @@ vi.mock("@/lib/prisma", () => ({
     moistureReading: {
       findMany: async () => (await m.inspectionFindFirst())?.moistureReadings ?? [],
     },
-    moisturePoint: { findMany: async () => m.activePoints },
+    moisturePoint: { findMany: m.findPoints },
     siteVisit: { findFirst: async () => null },
   },
 }));
 
 import { PUT } from "../route";
-import { dryingGoalBasisText, moistureRowGoal } from "@/lib/iicrc-dry-standards";
+import { chartReadingGoal, dryingGoalBasisText, evaluateDryingGoal, moistureRowGoal } from "@/lib/iicrc-dry-standards";
 
 const SCOPE = { id: "insp_1" };
 const at = new Date("2026-12-10T00:00:00Z");
@@ -70,7 +70,7 @@ const evaluate = async () => {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  m.activePoints = [];
+  m.findPoints.mockResolvedValue([]);
   m.session.mockResolvedValue({ user: { id: "tech_1" } });
   m.gate.mockResolvedValue({
     ok: true,
@@ -134,28 +134,50 @@ describe("drying goal with monitoring points", () => {
     expect(r.body.failingReadings[0]).toMatchObject({ target: 20 });
   });
 
-  it("an ACTIVE point with no valid reading keeps the goal open, named plainly", async () => {
-    m.activePoints = [
+  it.each(["ACTIVE", "STOPPED"])("names an unread %s point and keeps the goal open", async (status) => {
+    m.findPoints.mockResolvedValue([
       { id: "p_ok", room: "Bedroom", position: null, material: "Drywall" },
       { id: "p_new", room: "Hallway", position: "north wall", material: "Drywall" },
-    ];
+    ]);
     m.inspectionFindFirst.mockResolvedValue({
       id: "insp_1",
       moistureReadings: [
         reading({ id: "r1", location: "Bedroom", moistureLevel: 8, pointId: "p_ok", point: { status: "ACTIVE", dryTarget: null } }),
         // Its only reading was invalidated: not a valid reading.
-        reading({ id: "r2", moistureLevel: 8, pointId: "p_new", point: { status: "ACTIVE", dryTarget: null }, invalidatedAt: at }),
+        reading({ id: "r2", moistureLevel: 8, pointId: "p_new", point: { status, dryTarget: null }, invalidatedAt: at }),
       ],
     });
     const r = await evaluate();
     expect(r.status).toBe(200);
     expect(r.body.status).toBe("IN_PROGRESS");
+    expect(m.findPoints).toHaveBeenCalledWith(expect.objectContaining({
+      where: { inspectionId: "insp_1", status: { in: ["ACTIVE", "STOPPED"] } },
+    }));
     expect(r.body.message).toContain("Hallway (north wall)");
     expect(r.body.unreadPoints).toEqual([{ id: "p_new", room: "Hallway", position: "north wall" }]);
   });
 });
 
 describe("a point's own target, as reports state it", () => {
+  it("lists each basis once in reference, point, guide order", () => {
+    const row = { location: "Hall", surfaceType: "timber", moistureLevel: 14, unit: null };
+    const result = evaluateDryingGoal([
+      { ...row, surfaceType: "plasterboard" },
+      { ...row, pointTarget: 12 },
+      row,
+    ], {}, { timber: 16 });
+    expect(result.bases).toEqual(["reference", "point", "guide"]);
+  });
+
+  it("charts honour stricter point targets and retain the chart guide otherwise", () => {
+    const row = { surfaceType: "timber", moistureLevel: 14 };
+    const point = { target: 12, basis: "point", status: "drying" };
+    expect(chartReadingGoal(row, {}, undefined, 12)).toEqual(point);
+    expect(chartReadingGoal(row, { timber: 16 }, undefined, 12)).toEqual(point);
+    expect(chartReadingGoal(row, { timber: 12 }, undefined, 16).basis).toBe("reference");
+    expect(chartReadingGoal(row, {}, "plasterboard", 30)).toMatchObject({ basis: "guide", target: 1.5 });
+  });
+
   it("is a basis of its own, never called a reading from unaffected material", () => {
     expect(dryingGoalBasisText(["point"])).toBe("dry targets set by the technician for individual monitoring points");
     expect(dryingGoalBasisText(["point", "guide"])).not.toContain("unaffected like material");
