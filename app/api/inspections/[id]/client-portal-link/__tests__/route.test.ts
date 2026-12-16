@@ -166,6 +166,17 @@ describe("POST /api/inspections/[id]/client-portal-link", () => {
     );
   });
 
+  it("emails the real address when the Clients screen stored it encoded", async () => {
+    p.inspection.findUnique.mockResolvedValueOnce({
+      ...job,
+      report: { client: { id: "c_1", email: "o&#x27;brien@restoreassist.com.au", name: "Pat" } },
+    });
+    expect((await POST(req(), params)).status).toBe(200);
+    expect(mEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ to: "o'brien@restoreassist.com.au" }),
+    );
+  });
+
   it("does not claim the client was emailed without a provider receipt", async () => {
     mEmail.mockResolvedValueOnce(null);
     const res = await POST(req(), params);

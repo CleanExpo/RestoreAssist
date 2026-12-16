@@ -150,6 +150,17 @@ describe("matchClientForIntake", () => {
     expect(await match(tx, { email: "aroha@example.com" })).toMatchObject(changed);
   });
 
+  it("leaves the job unlinked when a second match is saved while waiting for the lock", async () => {
+    const tx = fakeTx((row) => {
+      rows.push({ ...row, id: "late", email: "Aroha@Example.com" });
+    });
+    expect(await match(tx, { email: "aroha@example.com" })).toMatchObject({
+      status: "none",
+      clientId: null,
+      warning: expect.stringContaining("More than one client has this email."),
+    });
+  });
+
   it("ignores a different phone even if it belongs to another client and leaves both records unchanged", async () => {
     rows[1].phone = "0400 111 222";
     const res = await match(fakeTx(), { email: "ben@example.com", phone: rows[0].phone });

@@ -29,6 +29,8 @@ export type ParseResult =
   | { ok: false; fields: Record<string, string> };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// A dot at the start or end of either half, or two in a row.
+const EMAIL_STRAY_DOT = /^\.|\.\.|\.@|@\.|\.$/;
 // Digits, spaces, brackets, dashes and a leading plus; 8 to 15 digits in all.
 const PHONE_CHARS = /^\+?[0-9 ()-]+$/;
 const POSTCODE = /^[0-9]{4}$/;
@@ -74,10 +76,15 @@ export function parseOfficeIntake(body: unknown): ParseResult {
     }
   }
 
-  // Truncating an email could match a different client.
-  const insuredEmail =
-    typeof b.insuredEmail === "string" ? sanitizeForPostgresText(b.insuredEmail).trim() : null;
-  if (insuredEmail && (insuredEmail.length > 254 || !EMAIL.test(insuredEmail))) {
+  // Cutting or cleaning an email could turn it into a different client's.
+  const insuredEmail = typeof b.insuredEmail === "string" ? b.insuredEmail.trim() : null;
+  if (
+    insuredEmail &&
+    (insuredEmail.length > 254 ||
+      !EMAIL.test(insuredEmail) ||
+      EMAIL_STRAY_DOT.test(insuredEmail) ||
+      sanitizeForPostgresText(insuredEmail) !== insuredEmail)
+  ) {
     fields.insuredEmail = "Enter a valid email address";
   }
 

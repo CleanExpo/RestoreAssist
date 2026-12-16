@@ -76,6 +76,9 @@ export async function matchClientForIntake(
         AND (lower("email") = lower(${email}) OR lower("email") = lower(${encodedEmail}))
       FOR UPDATE`;
     if (!client) return none(`The client record changed while saving. ${PICK}`);
+    // Another client with this email may have been saved while waiting for the lock.
+    const now = await clientsByEmail(tx, userId, email!, encodedEmail, 2);
+    if (now.length > 1) return none(`More than one client has this email. ${PICK}`);
     return { status: "linked", clientId: client.id, matchedBy: "email" };
   }
 

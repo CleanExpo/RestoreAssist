@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { resolveClientRecipient } from "@/lib/client-recipient";
+import { decodeSanitizedEntities } from "@/lib/sanitize";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isDemoOrReservedRecipient } from "@/lib/email/reserved-recipient";
@@ -63,12 +64,11 @@ export async function POST(
         status: 404,
       });
     }
-    const client =
-      resolveClientRecipient({
-        reportClient: inspection.report?.client,
-        inspectionClient: inspection.client,
-      })?.client ?? null;
-    if (!client?.id || !client.email) {
+    const recipient = resolveClientRecipient({
+      reportClient: inspection.report?.client,
+      inspectionClient: inspection.client,
+    });
+    if (!recipient?.client.id) {
       return apiError(request, {
         code: "VALIDATION",
         message:
@@ -76,7 +76,10 @@ export async function POST(
         status: 422,
       });
     }
-    if (isDemoOrReservedRecipient(client.email)) {
+    const { client } = recipient;
+    // The Clients screen stores addresses entity-encoded.
+    const email = decodeSanitizedEntities(recipient.email);
+    if (isDemoOrReservedRecipient(email)) {
       return apiError(request, {
         code: "VALIDATION",
         message:
@@ -118,7 +121,7 @@ export async function POST(
     const contractorName = business?.name || "Your restoration team";
 
     const messageId = await sendEmail({
-      to: client.email,
+      to: email,
       subject: clientPortalInviteSubject(contractorName),
       html: buildClientPortalInviteEmailHtml({
         url,

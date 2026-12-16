@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveClientRecipient } from "@/lib/client-recipient";
+import { decodeSanitizedEntities } from "@/lib/sanitize";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -108,11 +109,12 @@ export async function POST(
         });
       }
 
-      const recipient =
-        resolveClientRecipient({
-          reportClient: report.client,
-          inspectionClient: report.inspection?.client,
-        })?.email ?? "";
+      const resolvedRecipient = resolveClientRecipient({
+        reportClient: report.client,
+        inspectionClient: report.inspection?.client,
+      });
+      // The Clients screen stores addresses entity-encoded.
+      const recipient = decodeSanitizedEntities(resolvedRecipient?.email ?? "");
       if (!EMAIL_SHAPE.test(recipient)) {
         return apiError(request, {
           code: "CONFLICT",

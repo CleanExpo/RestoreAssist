@@ -50,6 +50,22 @@ describe("parseOfficeIntake email length", () => {
     expect(parsed).toEqual({ ok: false, fields: { insuredEmail: "Enter a valid email address" } });
   });
 
+  it.each([
+    "jane\u0000@example.com",
+    "jane\uD800@example.com",
+    "jane..smith@example.com",
+    "jane@example..com",
+    ".jane@example.com",
+    "jane.@example.com",
+    "jane@.example.com",
+    "jane@example.com.",
+  ])("rejects %j instead of cleaning it into another address", (insuredEmail) => {
+    expect(parseOfficeIntake({ ...base, insuredEmail })).toEqual({
+      ok: false,
+      fields: { insuredEmail: "Enter a valid email address" },
+    });
+  });
+
   it("keeps all 254 characters after trimming and lowercasing", () => {
     expect(email).toHaveLength(254);
     const parsed = parseOfficeIntake({ ...base, insuredEmail: `  ${email}  ` });
