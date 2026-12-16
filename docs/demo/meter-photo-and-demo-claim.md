@@ -90,7 +90,7 @@ pre-fills 0, because a fabricated 0% would read as bone dry.
 `GET /api/inspections/[id]/monitoring-report`.
 
 The seeded log holds three monitoring points across seven visits over three
-days, each converging on its IICRC S500:2021 dry standard:
+days, each converging on its IICRC S500:2025 dry standard:
 
 | Monitoring point | Surface | Start | Finish | S500 target |
 | --- | --- | --- | --- | --- |
@@ -103,7 +103,7 @@ programme. The reading captured in step 2 shows up here as a fourth point.
 
 ## 4. S500-cited scope
 
-**Inspection -> Scope**. Five items; four carry an `IICRC S500:2021 §…` clause
+**Inspection -> Scope**. Five items; four carry an `IICRC S500:2025 §…` clause
 reference in the `clauseRef` field that the report's clause column reads.
 
 To show *live* scope generation instead of the seeded items, use

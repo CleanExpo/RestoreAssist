@@ -2,7 +2,7 @@
  * RA-427: Admin Demo Seed Trigger
  *
  * POST /api/admin/seed-demo
- *   Creates a complete S500:2021 demo job — client, report, inspection, a
+ *   Creates a complete S500:2025 demo job — client, report, inspection, a
  *   3-day drying log and an S500-cited scope.
  *   Admin-only — requires session with role === "ADMIN".
  *   Idempotent: re-running is safe (skips if demo data already present).
@@ -171,7 +171,7 @@ export async function POST(_req: NextRequest) {
             affectedArea: 150,
             totalCost: 8750.0,
             dryingPlan:
-              "Structural drying per IICRC S500:2021 §5. 2× LGR dehumidifiers positioned centrally in the living room and kitchen; 3× air movers directed at the affected timber flooring and hallway slab. Daily moisture monitoring until every material meets its S500 dry standard.",
+              "Structural drying per IICRC S500:2025 §5. 2× LGR dehumidifiers positioned centrally in the living room and kitchen; 3× air movers directed at the affected timber flooring and hallway slab. Daily moisture monitoring until every material meets its S500 dry standard.",
             airmoversCount: 3,
             dehumidificationCapacity: 160,
             estimatedDryingTime: 72,
@@ -203,7 +203,7 @@ export async function POST(_req: NextRequest) {
             processedAt: day3,
             completedAt: day3,
             lossDescription:
-              "Washing machine hose failure caused a grey water release. Subfloor cavity affected — moisture readings confirm Category 2 classification. IICRC S500:2021 §6.3 applied.",
+              "Washing machine hose failure caused a grey water release. Subfloor cavity affected — moisture readings confirm Category 2 classification. IICRC S500:2025 §6.3 applied.",
           },
         });
 
@@ -254,7 +254,7 @@ export async function POST(_req: NextRequest) {
                   visitIdx === 0
                     ? "Initial reading — pre-drying baseline for this monitoring point."
                     : visitIdx === readingDays.length - 1
-                      ? "Drying goal achieved — reading is at or below the IICRC S500:2021 dry standard for this material."
+                      ? "Drying goal achieved — reading is at or below the IICRC S500:2025 dry standard for this material."
                       : null,
               },
             });
@@ -272,7 +272,7 @@ export async function POST(_req: NextRequest) {
             description: "Remove and dispose of affected skirting boards",
             unit: "LM",
             quantity: 42,
-            clauseRef: "IICRC S500:2021 §7.2",
+            clauseRef: "IICRC S500:2025 §7.2",
             justification:
               "Category 2 water contact with porous timber skirting — contaminated porous material is removed rather than dried.",
             autoDetermined: true,
@@ -283,7 +283,7 @@ export async function POST(_req: NextRequest) {
               "Deploy 2× LGR dehumidifiers for the 3-day structural drying program",
             unit: "DAY",
             quantity: 3,
-            clauseRef: "IICRC S500:2021 §8.1",
+            clauseRef: "IICRC S500:2025 §8.1",
             justification:
               "Class 2 evaporation load across 150 m² requires a minimum 120 L/day LGR capacity; 2× 80 L/day units deployed.",
             autoDetermined: true,
@@ -293,7 +293,7 @@ export async function POST(_req: NextRequest) {
             description: "Deploy 3× axial air movers for evaporative drying",
             unit: "DAY",
             quantity: 3,
-            clauseRef: "IICRC S500:2021 §8.2",
+            clauseRef: "IICRC S500:2025 §8.2",
             justification:
               "Airflow across affected timber flooring and hallway slab to maintain the evaporation rate for the Class 2 load.",
             autoDetermined: true,
@@ -304,7 +304,7 @@ export async function POST(_req: NextRequest) {
               "Apply antimicrobial treatment to affected areas post-extraction",
             unit: "M2",
             quantity: 150,
-            clauseRef: "IICRC S500:2021 §10.3",
+            clauseRef: "IICRC S500:2025 §10.3",
             justification:
               "Mandatory Category 2 sanitation of affected surfaces prior to reinstatement.",
             autoDetermined: true,

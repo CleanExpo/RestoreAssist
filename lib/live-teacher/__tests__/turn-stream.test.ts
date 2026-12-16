@@ -11,7 +11,7 @@ describe("parseTurnFrames", () => {
   it("decodes a token then done frame, stripping the data: prefix", () => {
     const buf =
       `data: ${JSON.stringify({ type: "token", content: "Cat 2 water." })}\n\n` +
-      `data: ${JSON.stringify({ type: "done", utteranceId: "u1", clauseRefs: ["S500:2021 §10.5"], confidence: 0.83 })}\n\n`;
+      `data: ${JSON.stringify({ type: "done", utteranceId: "u1", clauseRefs: ["S500:2025 §10.5"], confidence: 0.83 })}\n\n`;
     const { events, rest } = parseTurnFrames(buf);
     expect(rest).toBe("");
     expect(events).toHaveLength(2);

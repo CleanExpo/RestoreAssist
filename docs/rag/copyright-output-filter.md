@@ -25,7 +25,7 @@ IICRC/CARSI membership. Founder-confirmed policy:
    (a canary tripwire) — this module is the complementary check on generated
    **output**.
 2. **Customer output cites + applies in our own words.** A report may cite a
-   clause (`S500:2021 §12.5`) and restate the requirement, but must not paste the
+   clause (`S500:2025 §12.5`) and restate the requirement, but must not paste the
    copyrighted passage beyond incidental fair-use overlap.
 3. **Marketing = zero verbatim.** Marketing may reference the framework and cite a
    clause number, but must never reproduce the standard's wording — not even a

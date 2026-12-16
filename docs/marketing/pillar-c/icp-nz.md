@@ -137,7 +137,7 @@ bodies and NZ trade sites actually use, and they are safe to write from.
 
 > The two designations in the next sentence are **Standards Australia** publications, not the
 > ANSI/IICRC editions `standardCite()` owns. Naming them exactly is the point of this section:
-> they are a different document from ANSI/IICRC S500:2021 and S520:2024, and citing them in a
+> they are a different document from ANSI/IICRC S500:2021 and S520:2024, and citing them in a <!-- standards-cite-ignore: NZ research record; the product cites AS-IICRC S500:2025 (AGENTS.md) -->
 > New Zealand report is the mistake being described. Rewriting them to the editions the gate
 > expects would delete the finding, so the literals are exempted on their own line.
 
@@ -145,7 +145,7 @@ bodies and NZ trade sites actually use, and they are safe to write from.
  Standards Australia published them via committee ME-094, whose membership is entirely
 Australian bodies. **No Standards New Zealand adoption was found.** New Zealand practitioners
 cite **ANSI/IICRC S500 (2021, 5th ed.)** and **ANSI/IICRC S520 (2024, 4th ed.)** directly, and
-NZQA unit standard 29390 requires evidence reflecting ANSI/IICRC S500:2021 and S520, plus
+NZQA unit standard 29390 requires evidence reflecting ANSI/IICRC S500:2021 and S520, plus <!-- standards-cite-ignore: quoting the NZQA requirement as found -->
 **AS/NZS 3733:2018**. A New Zealand supplier states it plainly: S520-2024 "is not a legally
 binding regulation in New Zealand, but it serves as the definitive 'standard of care'."
 `[primary — NZQA, IICRC, Standards Australia front matter]`

@@ -50,7 +50,7 @@ function buildRequest(
 
 const VALID_BODY = {
   standard: "S500",
-  edition: "2021",
+  edition: "2025",
   files: [{ name: "007 - Principles.txt", text: "x".repeat(600) }],
 };
 
@@ -97,7 +97,7 @@ describe("POST /api/cron/ingest-standards", () => {
     const json = await res.json();
     expect(json).toMatchObject({
       standard: "S500",
-      edition: "2021",
+      edition: "2025",
       filesProcessed: 1,
     });
     expect(json.chunksUpserted).toBeGreaterThan(0);
@@ -106,7 +106,7 @@ describe("POST /api/cron/ingest-standards", () => {
       expect.anything(),
       expect.objectContaining({
         standard: "S500",
-        edition: "2021",
+        edition: "2025",
         provenance: "AUTHORITATIVE_STANDARD",
         jurisdiction: "AU",
       }),
@@ -128,7 +128,7 @@ function buildGetRequest(
 
 const CHUNK = {
   id: "c1",
-  edition: "2021",
+  edition: "2025",
   heading: "",
   content: "Category 3 water is grossly contaminated…",
 };

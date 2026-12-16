@@ -9,7 +9,7 @@
  * unset — so this is not a corner case.
  *
  * The prompt demands IICRC citations unconditionally: a required "IICRC Water
- * Damage Standards" subsection, "Reference IICRC S500:2021 and S520 standards
+ * Damage Standards" subsection, "Reference IICRC S500:2025 and S520 standards
  * explicitly", and a certification line asserting compliance. None of that is
  * conditioned on retrieval having succeeded. An existing "do not invent clause
  * numbers" instruction exists but only on four material-specific bullets.

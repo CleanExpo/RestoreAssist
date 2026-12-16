@@ -400,7 +400,7 @@ interface MoisturePin {
 }
 ```
 
-IICRC class derivation (from S500:2021):
+IICRC class derivation (from S500:2025):
 
 - Class 1: value < 16% on timber / < 1% on plasterboard
 - Class 2: value 16–25% on timber / 1–5% on plasterboard

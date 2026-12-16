@@ -1,8 +1,8 @@
 /**
  * Regression guard — IICRC S500 citations carry the edition year (RA-6793 follow-up).
  *
- * CLAUDE.md rule #12 requires IICRC citations in full form, e.g. `IICRC S500:2021 §12.7.1`.
- * RA-6793 standardised `S500_FIELD_MAP` to the `S500:2021 §X` form and added a guard
+ * CLAUDE.md rule #12 requires IICRC citations in full form, e.g. `IICRC S500:2025 §12.7.1`.
+ * RA-6793 standardised `S500_FIELD_MAP` to the `S500:2025 §X` form and added a guard
  * (see nir-standards-mapping.test.ts). Several hardcoded citation *data* strings still
  * shipped the legacy year-less `S500 §X` form — including into report scope items,
  * the tiered-completion field map, the jurisdictional matrix, and the Guidewire insurer
@@ -41,10 +41,10 @@ describe("IICRC S500 citations carry the :2021 edition year", () => {
     expect(clauseRefs.length).toBeGreaterThan(0);
 
     for (const ref of clauseRefs) {
-      expect(ref, `${ref} must cite the S500:2021 edition`).not.toMatch(
+      expect(ref, `${ref} must cite the S500:2025 edition`).not.toMatch(
         LEGACY_YEARLESS_S500,
       );
-      expect(ref).toContain("S500:2021");
+      expect(ref).toContain("S500:2025");
     }
   });
 
@@ -52,13 +52,13 @@ describe("IICRC S500 citations carry the :2021 edition year", () => {
     const s500Refs = [
       ...collectStrings(JURISDICTIONAL_MATRIX),
       ...collectStrings(NZ_JURISDICTIONAL_MATRIX),
-    ].filter((s) => s.includes("S500 §") || s.includes("S500:2021 §"));
+    ].filter((s) => s.includes("S500 §") || s.includes("S500:2025 §"));
 
     // Sanity: at least one S500 citation exists in the matrices.
     expect(s500Refs.length).toBeGreaterThan(0);
 
     for (const ref of s500Refs) {
-      expect(ref, `${ref} must cite the S500:2021 edition`).not.toMatch(
+      expect(ref, `${ref} must cite the S500:2025 edition`).not.toMatch(
         LEGACY_YEARLESS_S500,
       );
     }

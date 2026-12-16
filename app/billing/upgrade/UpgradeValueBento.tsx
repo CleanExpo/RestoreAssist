@@ -12,7 +12,7 @@ const PILLARS = [
   },
   {
     title: "Standards-aware",
-    body: "Report structure aligned to IICRC S500:2021 sections — built for restoration workflows.",
+    body: "Report structure aligned to IICRC S500:2025 sections — built for restoration workflows.",
   },
   {
     title: "Team-ready",

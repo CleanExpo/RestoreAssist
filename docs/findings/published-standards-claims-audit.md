@@ -13,7 +13,7 @@ put properly, not because this settles it. See
 
 Two claims that look similar and are not:
 
-- **"Aligned with IICRC S500:2021"** — a statement about how the product is built.
+- **"Aligned with IICRC S500:2025"** — a statement about how the product is built.
   Defensible: `S500_FIELD_MAP` implements the S500 field structure, and
   `lib/standards/s500-sections.ts` carries the section index. It describes the
   product accurately.
@@ -55,7 +55,7 @@ is ahead of the evidence, and that gap is the exposure — not the word itself.
 |---|---|---|
 | `docs/distribution/app-store/store-listings.md` | 11 | "IICRC-compliant water damage restoration platform for Australian professionals" — **the store subtitle** |
 | `docs/distribution/app-store/store-listings.md` | 17 | "**IICRC-Compliant Workflow**" — section heading |
-| `docs/distribution/app-store/store-listings.md` | 18 | "aligned with IICRC S500:2021, S520:2024, and S700:2025 standards" |
+| `docs/distribution/app-store/store-listings.md` | 18 | "aligned with IICRC S500:2025, S520:2024, and S700:2025 standards" |
 | `docs/distribution/app-store/app-store-submission-package.md` | 89 | "the full IICRC-compliant inspection workflow" — in reviewer notes to Apple |
 | `docs/distribution/app-store/app-store-submission-package.md` | 101 | "IICRC S500/S520/S700 compliant inspection workflows" — promotional text |
 | `docs/distribution/app-store/app-store-submission-package.md` | 103 | `IICRC` as a store **keyword** |
@@ -88,7 +88,7 @@ demonstrable.
 |---|---|---|
 | Subtitle | "IICRC-compliant water damage restoration platform for Australian professionals" | "Water damage restoration platform built to the Australian standard, AS-IICRC S500:2025" |
 | Heading | "IICRC-Compliant Workflow" | "Standards-Aligned Workflow" |
-| Body | "aligned with IICRC S500:2021, S520:2024, and S700:2025 standards" | "structured to AS-IICRC S500:2025 and AS-IICRC S520:2025, Australia's adoptions of ANSI/IICRC S500:2021 and S520:2024, and to ANSI/IICRC S700:2025" |
+| Body | "aligned with IICRC S500:2025, S520:2024, and S700:2025 standards" | "structured to AS-IICRC S500:2025 and AS-IICRC S520:2025, Australia's adoptions of AS-IICRC S500:2025 and S520:2024, and to ANSI/IICRC S700:2025" |
 | Promotional text | "IICRC S500/S520/S700 compliant inspection workflows" | "Inspection workflows structured to the Australian and international restoration standards" |
 | What's new | "IICRC S500, S520, and S700 compliant inspection workflow" | "Inspection workflow structured to AS-IICRC S500:2025, AS-IICRC S520:2025 and ANSI/IICRC S700:2025" |
 | Reviewer notes | "the full IICRC-compliant inspection workflow" | "the full standards-aligned inspection workflow" |

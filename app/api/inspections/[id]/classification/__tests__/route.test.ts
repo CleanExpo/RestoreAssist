@@ -94,7 +94,7 @@ describe("classification route", () => {
       category: "2",
       class: "3",
       justification: "Grey water from dishwasher",
-      standardReference: "IICRC S500:2021 §7.1 (technician recorded)",
+      standardReference: "IICRC S500:2025 §7.1 (technician recorded)",
       confidence: 100,
       isFinal: true,
     };

@@ -18,7 +18,7 @@ import { STANDARDS_VERSIONS } from "../../nir-standards-mapping";
  * adoption. It is a MODIFIED adoption whose Australian changes sit in Appendix
  * ZZ, so citing the ANSI original does not merely lose precision -- it omits
  * requirements. The two also carry different years: AS-IICRC S500:2025 adopts
- * ANSI/IICRC S500-2021. A certificate is exactly the document someone reads
+ * AS-IICRC S500:2025. A certificate is exactly the document someone reads
  * later to decide whether the works met the standard in force, so naming the
  * wrong one is not a cosmetic error.
  */
@@ -46,13 +46,14 @@ describe("the certificate names the standard that governs THIS job", () => {
     expect(resolved.some((r) => r.isAustralianAdoption)).toBe(false);
   });
 
-  it("keeps the two countries' designations genuinely different", () => {
-    // The property, not just the strings: if these ever coincide, the test
-    // above would pass while proving nothing about jurisdiction-awareness.
+  it("cites AS-IICRC S500:2025 in both countries, and keeps S520 jurisdiction-aware", () => {
+    // Founder ruling (AGENTS.md, 14/12/2026): S500 is always AS-IICRC S500:2025.
+    // S520 still differs: Australia has an adoption, New Zealand cites ANSI.
     const au = citedStandards(cert(), "AU").map((r) => r.designation);
     const nz = citedStandards(cert(), "NZ").map((r) => r.designation);
-    expect(au).not.toEqual(nz);
-    for (let i = 0; i < au.length; i++) expect(au[i]).not.toBe(nz[i]);
+    expect(au[0]).toBe("AS-IICRC S500:2025");
+    expect(nz[0]).toBe("AS-IICRC S500:2025");
+    expect(au[1]).not.toBe(nz[1]);
   });
 
   it("names nothing when the job's country was never recorded", () => {
@@ -64,7 +65,7 @@ describe("the certificate names the standard that governs THIS job", () => {
     const prose = templateProse(cert());
     expect(STANDARD_DESIGNATION_IN_PROSE.test(prose)).toBe(false);
     // And the guard is not vacuous: it catches both forms it exists for.
-    expect(STANDARD_DESIGNATION_IN_PROSE.test("works under ANSI/IICRC S500-2021")).toBe(true);
+    expect(STANDARD_DESIGNATION_IN_PROSE.test("works under AS-IICRC S500:2025")).toBe(true);
     expect(STANDARD_DESIGNATION_IN_PROSE.test("completed per S520:2024")).toBe(true);
     expect(STANDARD_DESIGNATION_IN_PROSE.test("AS-IICRC adoption applies")).toBe(true);
     // ...and does not fire on ordinary prose that merely mentions a key.

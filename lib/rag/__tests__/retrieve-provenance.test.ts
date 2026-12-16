@@ -29,7 +29,7 @@ const queryRawUnsafe = (
 const AUTHORITATIVE_ROW = {
   id: "c1",
   standard: "S500",
-  edition: "2021",
+  edition: "2025",
   section: "§7.1",
   heading: "Category 2 Water",
   content: "Authoritative standards text.",
@@ -68,7 +68,7 @@ describe("retrieveForCitation", () => {
     // Each result carries what a citation needs.
     expect(results[0]).toMatchObject({
       standard: "S500",
-      edition: "2021",
+      edition: "2025",
       section: "§7.1",
       jurisdiction: "AU",
     });

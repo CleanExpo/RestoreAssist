@@ -2,7 +2,7 @@
  * RA-7053 — citation-error classification for Live Teacher answers (pure).
  *
  * Assistant utterances persist their clause references in
- * `TeacherUtterance.clauseRefs` as bracketed tokens, e.g. "[S500:2021 §10.3.2]"
+ * `TeacherUtterance.clauseRefs` as bracketed tokens, e.g. "[S500:2025 §10.3.2]"
  * — the shape produced by lib/live-teacher/claude-cloud.ts:165 and asserted by
  * lib/live-teacher/__tests__/claude-cloud.test.ts:272. Trust those over the
  * schema comment (which shows an un-bracketed form and is stale).
@@ -27,7 +27,7 @@ export type CitationVerdict =
 export interface ParsedClauseRef {
   standard: string; // StandardsChunk.standard value, e.g. "IICRC_S500"
   clause: string; // e.g. "10.3.2"
-  edition: string | null; // e.g. "2021" — optional in the stored token
+  edition: string | null; // e.g. "2025" — optional in the stored token
 }
 
 export interface StandardClausePair {
@@ -50,7 +50,7 @@ const TOKEN_TO_STANDARD: Record<string, string> = {
 };
 
 /**
- * Parse the bracketed stored form "[S500:2021 §10.3.2]".
+ * Parse the bracketed stored form "[S500:2025 §10.3.2]".
  * Returns null when the shape is malformed or the token is unrecognised.
  */
 export function parseClauseRef(raw: string): ParsedClauseRef | null {
@@ -63,9 +63,9 @@ export function parseClauseRef(raw: string): ParsedClauseRef | null {
   const sectionIdx = inner.indexOf("§");
   if (sectionIdx === -1) return null;
 
-  // Tolerate the natural "[IICRC S500:2021 §10.5]" phrasing the extractor now
+  // Tolerate the natural "[IICRC S500:2025 §10.5]" phrasing the extractor now
   // keeps: strip an optional leading "IICRC " so it parses identically to the
-  // un-prefixed "[S500:2021 §10.5]".
+  // un-prefixed "[S500:2025 §10.5]".
   const left = inner
     .slice(0, sectionIdx)
     .trim()
@@ -112,17 +112,18 @@ export function buildCorpusIndex(
   return { clauseKeys, editionKeys, standards };
 }
 
-// StandardsChunk.standard value for S500, and the single edition the in-repo
-// S500_SECTIONS map transcribes (ANSI/IICRC S500-2021, 5th ed.).
+// StandardsChunk.standard value for S500, and the single edition the product
+// cites: AS-IICRC S500:2025 (founder ruling, AGENTS.md, 14/12/2026). A ref that
+// names any other S500 edition is an edition_mismatch.
 const S500_STANDARD = "IICRC_S500";
-const S500_EDITION = "2021";
+const S500_EDITION = "2025";
 
 /**
  * Validate an S500 ref at SECTION (chapter) granularity against the in-repo
  * `S500_SECTIONS` map. The map is always present (facts-only, no corpus needed),
  * so S500 citations are genuinely validatable even when StandardsChunk is empty.
  * Extracts the top-level chapter (`§10.3.2` → "10", `§7` → "7") and checks it
- * exists. A real chapter cited under a non-2021 edition is a SOFT
+ * exists. A real chapter cited under a non-2025 edition is a SOFT
  * `edition_mismatch` (the map is single-edition), not a fabrication.
  */
 function classifyS500Ref(parsed: ParsedClauseRef): CitationVerdict {

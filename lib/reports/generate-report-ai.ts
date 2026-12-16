@@ -60,7 +60,7 @@ function stateComplianceLines(stateInfo: StateInfo | null | undefined): string {
   if (stateInfo?.code === "NZ") {
     lines.push(`- ${NZ_LAW_GUARD}`);
   }
-  lines.push("- Standards Applied", "- ANSI/IICRC S500:2021");
+  lines.push("- Standards Applied", "- AS-IICRC S500:2025");
   return lines.join("\n");
 }
 
@@ -918,7 +918,7 @@ ${standardsContext ? standardsContext + "\n\n" : ""}
 ${
   standardsContext
     ? '**IMPORTANT: The standards documents above have been retrieved from the Google Drive "IICRC Standards" folder. You MUST reference and cite specific sections from these documents throughout the report. Use exact standard numbers, section references, and terminology from the retrieved documents.**\n\n'
-    : '**STANDARDS NOT GROUNDED FOR THIS REPORT.** The IICRC standards documents could not be retrieved, so no standard text appears anywhere in this prompt. Cite standards by designation and edition ONLY — for example "ANSI/IICRC S500:2021" — which are verified independently of the documents. Do NOT cite section, clause or paragraph numbers (§10.4, 12.3.2 and the like) for ANY standard: there is no source here to take them from, so a plausible-looking number would be fabricated. Do not state or imply that any work has been verified as compliant with a standard.\n\n'
+    : '**STANDARDS NOT GROUNDED FOR THIS REPORT.** The IICRC standards documents could not be retrieved, so no standard text appears anywhere in this prompt. Cite standards by designation and edition ONLY — for example "AS-IICRC S500:2025" — which are verified independently of the documents. Do NOT cite section, clause or paragraph numbers (§10.4, 12.3.2 and the like) for ANY standard: there is no source here to take them from, so a plausible-looking number would be fabricated. Do not state or imply that any work has been verified as compliant with a standard.\n\n'
 }
 
 Generate a comprehensive Professional Inspection Report with ALL of the following sections. **CRITICAL: You MUST use proper Markdown heading syntax (# for H1, ## for H2, ### for H3) for all section headers. Do NOT use plain text for section titles.**
@@ -1138,7 +1138,7 @@ CRITICAL: Do NOT use HTML tags like <p>, <br>, or style attributes. Use plain te
    - Do NOT use plain text for section titles - they must have markdown heading syntax
    - **CRITICAL: NEVER use HTML tags like <p>, <br>, <div>, or style attributes anywhere in the report. Use plain text and markdown only.**
 2. Use only the regulatory information provided (${stateInfo ? stateInfo.name : "jurisdiction not recorded"}). If none is provided, do not invent an Act, building code, or Australian authority.
-3. Reference IICRC S500:2021 and S520 standards explicitly
+3. Reference IICRC S500:2025 and S520 standards explicitly
 4. ${stateInfo?.buildingCode ? `Reference ${stateInfo.buildingCode} explicitly` : "Do not name a building code — none was recorded for this jurisdiction"}
 5. ${stateInfo?.whsAct ? `Reference ${stateInfo.whsAct} explicitly` : "Do not name a Work Health and Safety Act — none was recorded for this jurisdiction"}
 6. Use ONLY the actual data provided in the REPORT DATA section - do not make up information

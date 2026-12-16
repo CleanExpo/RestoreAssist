@@ -27,7 +27,7 @@ export const S500_FIELD_MAP = {
    * >0.5% in concrete substrates
    */
   moistureContent: {
-    clauseRef: "S500:2021 §10",
+    clauseRef: "S500:2025 §10",
     thresholds: {
       wood: { normal: 12, elevated: 16, critical: 25 },
       drywall: { normal: 0.5, elevated: 1.0, critical: 2.0 },
@@ -46,7 +46,7 @@ export const S500_FIELD_MAP = {
    * conditions for the region
    */
   relativeHumidity: {
-    clauseRef: "S500:2021 §5",
+    clauseRef: "S500:2025 §5",
     drinkTarget: "Match or below ambient outdoor RH at time of inspection",
     engineLogic:
       "Compute drying target from recorded outdoor RH. Target is calculated, not estimated.",
@@ -61,7 +61,7 @@ export const S500_FIELD_MAP = {
    * Cat 1: Clean/potable water  Cat 2: Grey water  Cat 3: Black/contaminated water
    */
   waterCategory: {
-    clauseRef: "S500:2021 §10.4.1",
+    clauseRef: "S500:2025 §10.4.1",
     definitions: {
       category1: {
         label: "Clean Water",
@@ -84,7 +84,7 @@ export const S500_FIELD_MAP = {
       },
     },
     timeEscalation:
-      "Cat 1 degrades to Cat 2 after 48 hrs standing (S500:2021 §10.4.1 note)",
+      "Cat 1 degrades to Cat 2 after 48 hrs standing (S500:2025 §10.4.1 note)",
     engineLogic:
       "Map observed water source to category. Cat 3 triggers mandatory containment protocol and PPE requirement in scope items.",
     adjusterValue:
@@ -96,7 +96,7 @@ export const S500_FIELD_MAP = {
    * Source: IICRC S500 §10.4.3 (Class of Water Intrusion — defined in §10)
    */
   waterClass: {
-    clauseRef: "S500:2021 §10.4.3",
+    clauseRef: "S500:2025 §10.4.3",
     definitions: {
       class1: {
         label: "Slow Evaporation",
@@ -130,7 +130,7 @@ export const S500_FIELD_MAP = {
    * Source: IICRC S500 §6 — Equipment, Instruments, and Tools (selection and sizing)
    */
   dryingEquipment: {
-    clauseRef: "S500:2021 §6",
+    clauseRef: "S500:2025 §6",
     engineLogic:
       "Validate equipment selection and quantity against S500 §6 guidance for affected area and class. Flag if proposed equipment is undersized.",
     adjusterValue: "Equipment adequacy is verifiable — audit trail available.",
@@ -142,7 +142,7 @@ export const S500_FIELD_MAP = {
    * and Risk Management (documentation requirements for insurance claims)
    */
   photoDocumentation: {
-    clauseRef: "S500:2021 §9.2.5",
+    clauseRef: "S500:2025 §9.2.5",
     requirements: [
       "Auto-timestamp on every photo",
       "GPS geotag on every photo",
@@ -812,9 +812,12 @@ export const S540_FIELD_MAP = {
  *
  * Values verified 2026-06-30 against the owner's LICENSED source documents
  * (IICRC standards library), not web research:
- *   - S500: ANSI/IICRC S500-2021, 5th ed. (overview: "5th Edition ... released
- *     May 2021"). The product's prior "S500:2025" citations were fabricated — standards-cite-ignore
- *     there is no 2025 S500.
+ *   - S500: AS-IICRC S500:2025, Standards Australia's modified adoption of the
+ *     ANSI/IICRC S500 5th edition. Founder ruling (AGENTS.md, Phill McGurk,
+ *     14/12/2026): "Where the water damage standard is cited, it is AS-IICRC
+ *     S500:2025." It is the only S500 edition the product cites, for every
+ *     jurisdiction. lib/__tests__/s500-edition.guard.test.ts keeps the older
+ *     edition out.
  *   - S520: ANSI/IICRC S520-2024, 4th ed. (foreword: "This 4th Edition of the
  *     ANSI/IICRC S520 Standard").
  *   - S700: ANSI/IICRC S700-2025, 1st ed. (header: "ANSI/IICRC S700-2025 ...
@@ -852,7 +855,7 @@ export const S540_FIELD_MAP = {
  * guards against literals drifting out of sync.
  */
 export const STANDARDS_VERSIONS = {
-  S500: { edition: "5th", year: 2021, designation: "ANSI/IICRC S500-2021" },
+  S500: { edition: "5th", year: 2025, designation: "AS-IICRC S500:2025" },
   S520: { edition: "4th", year: 2024, designation: "ANSI/IICRC S520-2024" },
   S540: { edition: "2nd", year: 2023, designation: "ANSI/IICRC S540-2023" },
   S700: { edition: "1st", year: 2025, designation: "ANSI/IICRC S700-2025" },
@@ -900,7 +903,7 @@ export const AS_IICRC_ADOPTIONS = {
   S500: {
     year: 2025,
     designation: "AS-IICRC S500:2025",
-    adopts: "ANSI/IICRC S500:2021",
+    adopts: "ANSI/IICRC S500 (5th edition)",
     published: "2025-03-28",
   },
   S520: {
@@ -947,8 +950,8 @@ export function applicableStandard(
 }
 
 /**
- * Canonical in-product short citation, e.g. `standardCite("S500")` → "S500:2021",
- * `standardCite("S500", "10.5")` → "S500:2021 §10.5". Use this instead of hard-coding
+ * Canonical in-product short citation, e.g. `standardCite("S500")` → "S500:2025",
+ * `standardCite("S500", "10.5")` → "S500:2025 §10.5". Use this instead of hard-coding
  * `S###:YYYY` literals so the year always tracks the registry.
  */
 export function standardCite(std: StandardKey, section?: string): string {
@@ -969,7 +972,7 @@ export function standardCite(std: StandardKey, section?: string): string {
  * reports stored ("Water", "Mould", "FIRE_SMOKE").
  *
  * The house form of words around the result is a reference, never a claim:
- * "aligned to IICRC S500:2021" or "references ANSI/IICRC S500-2021", never a
+ * "aligned to IICRC S500:2025" or "references AS-IICRC S500:2025", never a
  * compliance or certification claim. lib/__tests__/iicrc-overclaim-wording.ra7665.test.ts
  * fails the build if that wording comes back.
  */
@@ -1011,7 +1014,7 @@ export function reportAlignedStandard(
   return alignedStandardForClaimType(recorded);
 }
 
-/** Formal designation for report/legal text, e.g. "ANSI/IICRC S500-2021". */
+/** Formal designation for report/legal text, e.g. "AS-IICRC S500:2025". */
 export function standardDesignation(std: StandardKey): string {
   return STANDARDS_VERSIONS[std].designation;
 }
@@ -1116,7 +1119,7 @@ export interface ClaimTypePickerOption {
 export const CLAIM_TYPE_PICKER_OPTIONS: readonly ClaimTypePickerOption[] = [
   {
     value: "WATER",
-    label: "Water Damage (IICRC S500:2021)",
+    label: "Water Damage (IICRC S500:2025)",
     description:
       "Burst pipe, flood, roof leak. Category 1/2/3 + Class 1–4 classification, moisture monitoring, drying scope.",
   },

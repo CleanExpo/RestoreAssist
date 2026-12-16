@@ -34,7 +34,7 @@ import {
 } from "@/lib/compliance/regulatory-registry";
 import {
   applicableStandard,
-  STANDARDS_VERSIONS,
+  hasAsAdoption,
   type StandardKey,
   type StandardsJurisdiction,
 } from "@/lib/nir-standards-mapping";
@@ -120,7 +120,7 @@ export function familyRules(family: RegulationFamily): string[] {
  *   - New Zealand has no adoption, so the ANSI publication governs there.
  *
  * The two also carry DIFFERENT YEARS: `AS-IICRC S500:2025` adopts
- * `ANSI/IICRC S500:2021`. A designation typed into a template would be wrong for
+ * `AS-IICRC S500:2025`. A designation typed into a template would be wrong for
  * one country and carry the wrong year for the other. `applicableStandard()`
  * resolves both from the job, which is why this stores a KEY and never a string.
  */
@@ -539,7 +539,7 @@ export const AUTHORITY_TEMPLATES: AuthorityTemplateSpec[] = [
     //
     // The designation is resolved per job, never typed. On an Australian job the
     // governing document is AS-IICRC S500:2025; on a New Zealand job it is
-    // ANSI/IICRC S500-2021, which the Australian one adopts. Four years apart,
+    // AS-IICRC S500:2025, which the Australian one adopts. Four years apart,
     // and a certificate is exactly the document someone later reads to decide
     // whether the works met the standard in force.
     //
@@ -912,8 +912,7 @@ export function citedStandards(
     return {
       standard: c.standard,
       designation,
-      isAustralianAdoption:
-        designation !== STANDARDS_VERSIONS[c.standard].designation,
+      isAustralianAdoption: hasAsAdoption(c.standard, jurisdiction),
     };
   });
 }

@@ -146,7 +146,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
           <h2 className="text-sm font-semibold text-slate-700 mb-3">
             Water Damage Classification
             <span className="ml-2 text-xs font-normal text-slate-400">
-              IICRC S500:2021 §3, §7.1
+              IICRC S500:2025 §3, §7.1
             </span>
           </h2>
           <div className="grid grid-cols-2 gap-3">
@@ -231,12 +231,12 @@ export default async function InsurerPortalPage({ params }: PageProps) {
             <h2 className="text-sm font-semibold text-slate-700 mb-1">
               Moisture Readings
               <span className="ml-2 text-xs font-normal text-slate-400">
-                IICRC S500:2021 §8
+                IICRC S500:2025 §8
               </span>
             </h2>
             <p className="text-xs text-slate-400 mb-3">
               Drying goal: all affected materials must reach equilibrium MC per
-              S500:2021 §12.
+              S500:2025 §12.
             </p>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
@@ -302,7 +302,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
             <h2 className="text-sm font-semibold text-slate-700 mb-3">
               Equipment Deployment Log
               <span className="ml-2 text-xs font-normal text-slate-400">
-                IICRC S500:2021 §9.2.3
+                IICRC S500:2025 §9.2.3
               </span>
             </h2>
             <div className="overflow-x-auto">
@@ -424,9 +424,8 @@ export default async function InsurerPortalPage({ params }: PageProps) {
 
       <footer className="max-w-3xl mx-auto px-4 py-6 text-center mt-4">
         <p className="text-xs text-slate-400">
-          This report has been prepared in accordance with{" "}
-          <span className="font-semibold">IICRC S500:2021</span> — Standard and
-          Reference Guide for Professional Water Damage Restoration.
+          Reference standard:{" "}
+          <span className="font-semibold">AS-IICRC S500:2025</span>
         </p>
         <p className="text-xs text-slate-300 mt-1">
           Powered by{" "}

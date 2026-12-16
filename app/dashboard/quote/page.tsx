@@ -87,7 +87,7 @@ const JOB_TYPES = [
     id: "water",
     label: "Water Damage",
     icon: Droplets,
-    standard: "ANSI/IICRC S500:2021",
+    standard: "AS-IICRC S500:2025",
     color: "text-blue-500",
   },
   {
@@ -108,7 +108,7 @@ const JOB_TYPES = [
     id: "storm",
     label: "Storm Damage",
     icon: Wind,
-    standard: "ANSI/IICRC S500:2021",
+    standard: "AS-IICRC S500:2025",
     color: "text-brand-harbour-500",
   },
   {

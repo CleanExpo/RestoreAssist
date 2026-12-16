@@ -55,7 +55,7 @@ than merely unverified.
 
 | Australian Standard | Adopts | Published |
 |---|---|---|
-| AS-IICRC S500:2025 | ANSI/IICRC S500:2021 **MOD** | 28 March 2025 |
+| AS-IICRC S500:2025 | ANSI/IICRC S500:2021 **MOD** | 28 March 2025 | <!-- standards-cite-ignore: provenance record of what AS-IICRC S500:2025 adopts -->
 | AS-IICRC S520:2025 | ANSI/IICRC S520:2024 (Ed 4.0) **MOD** | 28 November 2025 |
 
 Prepared by Standards Australia committee **ME-094 (Mould and Water
@@ -82,7 +82,7 @@ Now codified in `AS_IICRC_ADOPTIONS` with `applicableStandard(std, jurisdiction)
 `scripts/check-standards-citations.ts` gained a check for AS designations and, on
 its first run, found **29 instances of "AS-IICRC S500:2021"** across nine files. <!-- standards-cite-ignore: quoting the fabrication, not committing it -->
 No such document has ever existed: the Australian adoption is S500:**2025**, and
-what it adopts is ANSI/IICRC S500:2021. The two had been merged into one
+what it adopts is ANSI/IICRC S500:2021. The two had been merged into one <!-- standards-cite-ignore: provenance record of what AS-IICRC S500:2025 adopts -->
 designation. It was the title of a published YouTube video, its curriculum row,
 its index entry, two lines of a FINAL campaign asset, and archived analysis. All
 corrected; the gate now fails on any AS designation for a standard Standards

@@ -86,7 +86,7 @@ describe("citations on the rendered canary page", () => {
     blocked.value = false;
     const { container } = render(await Page({ searchParams: Promise.resolve({ audience: "owner" }) }));
     const text = container.textContent ?? "";
-    expect(text).toContain("S500:2021");
+    expect(text).toContain("S500:2025");
     for (const theme of REPORT_THEMES) {
       fireEvent.click(screen.getByRole("button", { name: new RegExp(theme.label, "i") }));
       expect(findUncitedStandards(container.textContent ?? ""), theme.id).toEqual([]);
