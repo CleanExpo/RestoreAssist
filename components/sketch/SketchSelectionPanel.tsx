@@ -127,6 +127,7 @@ export interface SelectedObject {
   wallThicknessM?: number;
   /** Room ceiling height in metres. */
   ceilingHeightM?: number;
+  measuredPolyline?: boolean;
   /**
    * Voice-note ACM latch (raise-only). Set when an accepted voice material
    * has isPotentialAcm. A later non-ACM accept must not clear it.
@@ -195,7 +196,7 @@ export interface SketchSelectionPanelProps {
   /** Wall thickness (metres) for room/wall stroke + rematerialize bands. */
   onWallThicknessChange?: (id: string, metres: number) => void;
   /** Room ceiling height (metres). */
-  onCeilingHeightChange?: (id: string, metres: number) => void;
+  onCeilingHeightChange?: (id: string, metres: number | null) => void;
   /** Enter room-scoped moisture map (crop guides + pins). */
   onMapRoomMoisture?: (id: string) => void;
   /** Inspection this room belongs to — tags a queued voice note. */
@@ -923,7 +924,7 @@ export function SketchSelectionPanel({
         </div>
       )}
 
-      {isRoom && (
+      {(isRoom || selected.measuredPolyline) && (
         <div>
           <label className="block text-xs text-white/50 mb-1">
             Ceiling height (m, {MIN_CEILING_HEIGHT_M}–{MAX_CEILING_HEIGHT_M})
@@ -932,16 +933,17 @@ export function SketchSelectionPanel({
             key={`ceil-${selected.id}-${selected.ceilingHeightM ?? ""}`}
             type="text"
             inputMode="decimal"
-            defaultValue={
-              selected.ceilingHeightM != null
-                ? String(selected.ceilingHeightM)
-                : ""
-            }
+            defaultValue={selected.ceilingHeightM ?? ""}
             onBlur={(e) => {
               const raw = e.target.value.trim();
-              if (!raw) return;
+              if (raw === e.target.defaultValue) return;
+              if (!raw) {
+                onCeilingHeightChange?.(selected.id, null);
+                return;
+              }
               const parsed = parseMetresInput(raw);
               if (!isSaneCeilingHeightM(parsed)) {
+                e.target.value = e.target.defaultValue;
                 toast.error(`Ceiling height must be ${CEILING_HEIGHT_RANGE_TEXT} (e.g. 2.7)`);
                 return;
               }
@@ -949,14 +951,8 @@ export function SketchSelectionPanel({
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
-                const raw = (e.target as HTMLInputElement).value.trim();
-                if (!raw) return;
-                const parsed = parseMetresInput(raw);
-                if (!isSaneCeilingHeightM(parsed)) {
-                  toast.error(`Ceiling height must be ${CEILING_HEIGHT_RANGE_TEXT} (e.g. 2.7)`);
-                  return;
-                }
-                onCeilingHeightChange?.(selected.id, parsed);
+                e.preventDefault();
+                e.currentTarget.blur();
               }
             }}
             className="w-full px-2 py-1.5 rounded-lg bg-white/10 border border-white/10 text-white text-sm tabular-nums focus:outline-none focus:ring-1 focus:ring-brand-harbour-400"

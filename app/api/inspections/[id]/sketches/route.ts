@@ -217,17 +217,6 @@ export async function POST(
       });
     }
 
-    // A ceiling height outside 1.8-8 m would be dropped from the estimate, so
-    // refuse the save rather than report success for a height that is ignored.
-    const implausibleCeilings = findImplausibleCeilingRooms(sketchData);
-    if (implausibleCeilings.length > 0) {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: `Ceiling height must be ${CEILING_HEIGHT_RANGE_TEXT}. Check: ${implausibleCeilings.join(", ")}.`,
-        status: 400,
-      });
-    }
-
     const confirmedFabricObjectIds = parseConfirmedFabricObjectIds(
       confirmedFabricObjectIdsRaw,
     );
@@ -273,6 +262,19 @@ export async function POST(
     const existing = await (prisma as any).claimSketch.findFirst({
       where: { inspectionId: id, floorNumber },
     });
+
+    // Allow unrelated edits to sketches with legacy heights that bill no walls.
+    const implausibleCeilings = findImplausibleCeilingRooms(
+      sketchData,
+      existing?.sketchData,
+    );
+    if (implausibleCeilings.length > 0) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: `Ceiling height must be ${CEILING_HEIGHT_RANGE_TEXT}. Check: ${implausibleCeilings.join(", ")}.`,
+        status: 400,
+      });
+    }
 
     // RA-8056: the editor sends the floor revision it loaded. A save based on
     // any other revision is refused before storage, verification or database

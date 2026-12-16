@@ -1,7 +1,7 @@
 /**
- * Ceiling height — POST /sketches persists SketchRoom.heightM from canvas
- * `data.ceilingHeightM` on create and update, validates 1.8-8 m, and never
- * nulls a stored height just because a later save lacks one.
+ * POST /sketches keeps SketchRoom.heightM in sync with the canvas, clearing
+ * it when absent or implausible. Only new or changed out-of-range heights
+ * block a save.
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { prisma as scopePrisma } from "@/lib/prisma";
@@ -127,12 +127,16 @@ function existingRoomRow() {
   };
 }
 
-function mockExistingSketch() {
+function mockStoredCanvas(objects: unknown[]) {
   p.claimSketch.findFirst.mockResolvedValueOnce({
     id: "s_1",
-    sketchData: { objects: [] },
+    sketchData: { objects },
     updatedAt: new Date("2026-09-20T00:00:00.000Z"),
   });
+}
+
+function mockExistingSketch(objects: unknown[] = []) {
+  mockStoredCanvas(objects);
   p.claimSketch.update.mockResolvedValueOnce({ id: "s_1" });
   p.sketchRoom.findMany
     .mockResolvedValueOnce([existingRoomRow()])
@@ -171,10 +175,40 @@ describe("sketch POST - ceiling height persistence", () => {
     expect(p.sketchRoom.update.mock.calls[0][0].data.heightM).toBe(3);
   });
 
+  it("allows a room rename with an unchanged legacy ceiling", async () => {
+    mockExistingSketch([room({ ceilingHeightM: 9 })]);
+    const res = await post([room({ label: "Study", ceilingHeightM: 9 })]);
+
+    expect(res.status).toBe(201);
+    expect(p.sketchRoom.update.mock.calls[0][0].data.heightM).toBeNull();
+  });
+
+  it("refuses a legacy ceiling changed to another out-of-range height", async () => {
+    mockStoredCanvas([room({ heightM: 9 })]);
+    const res = await post([room({ ceilingHeightM: 10 })]);
+
+    expect(res.status).toBe(400);
+    expect(p.claimSketch.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses a new room even when its height matches a legacy ceiling", async () => {
+    mockStoredCanvas([room({ heightM: 9 })]);
+    const res = await post([
+      room({ id: "room-2", label: "Study", ceilingHeightM: 9 }),
+      room({ heightM: 9 }),
+    ]);
+
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).toContain(
+      "Ceiling height must be between 1.8 m and 8 m. Check: Study.",
+    );
+    expect(p.claimSketch.update).not.toHaveBeenCalled();
+  });
+
   it.each([1.5, 1.79, 8.01, 9, 250])(
     "refuses the save (400) for an out-of-range %s m ceiling, writing nothing",
     async (bad) => {
-      // The check runs before any read, so nothing is queued on the mocks.
+      p.claimSketch.findFirst.mockResolvedValueOnce(null);
       const res = await post([room({ ceilingHeightM: bad })]);
       expect(res.status).toBe(400);
       const body = await res.json();
@@ -202,6 +236,7 @@ describe("sketch POST - ceiling height persistence", () => {
   });
 
   it("refuses an out-of-range height on a measured polygon that is not typed as a room", async () => {
+    p.claimSketch.findFirst.mockResolvedValueOnce(null);
     const res = await post([
       {
         type: "polygon",

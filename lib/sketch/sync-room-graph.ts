@@ -86,15 +86,25 @@ export function resolveSaneCeilingHeightM(obj: RoomGeometryObject): number | nul
   return isSaneCeilingHeightM(h) ? h : null;
 }
 
-/**
- * Names of rooms on a canvas whose ceiling height is a positive number outside
- * 1.8-8 m. The save refuses these, so it never reports success for a height
- * the estimate would ignore. A missing or non-positive height is "unknown",
- * not wrong, and is left alone, as before.
- */
-export function findImplausibleCeilingRooms(sketchData: unknown): string[] {
-  const objects = (sketchData as { objects?: unknown } | null)?.objects;
+/** Only new or changed out-of-range heights block a save. */
+export function findImplausibleCeilingRooms(
+  sketchData: unknown,
+  storedSketchData?: unknown,
+): string[] {
+  const objects = (sketchData as SketchData | null)?.objects;
   if (!Array.isArray(objects)) return [];
+
+  const storedObjects = (storedSketchData as SketchData | null)?.objects;
+  const storedHeights = new Map<string, number>();
+  if (Array.isArray(storedObjects)) {
+    for (const obj of storedObjects) {
+      const id = obj?.data?.id;
+      if (typeof id !== "string" || !id) continue;
+      const height = resolveCeilingHeightM(obj);
+      if (height != null) storedHeights.set(id, height);
+    }
+  }
+
   const names: string[] = [];
   let roomIndex = 0;
   for (const raw of objects) {
@@ -106,6 +116,7 @@ export function findImplausibleCeilingRooms(sketchData: unknown): string[] {
     roomIndex++;
     const h = resolveCeilingHeightM(obj as RoomGeometryObject);
     if (h == null || isSaneCeilingHeightM(h)) continue;
+    if (obj.data.id && storedHeights.get(obj.data.id) === h) continue;
     const name =
       (typeof obj.data.label === "string" && obj.data.label.trim()) ||
       (typeof obj.data.name === "string" && obj.data.name.trim()) ||
