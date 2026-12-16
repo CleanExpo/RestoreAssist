@@ -210,11 +210,13 @@ RULES:
 export async function generateContentsManifest(
   inspectionId: string,
   photos: VisionInput[],
-  context?: {
-    jobType?: string;
-    rooms?: string[];
-    knownDamageType?: string;
-  },
+  context:
+    | {
+        jobType?: string;
+        rooms?: string[];
+        knownDamageType?: string;
+      }
+    | undefined,
   dispatch: (req: RoutedAiRequest) => Promise<RoutedAiResponse>,
 ): Promise<ContentsManifest> {
   if (!photos.length) {
