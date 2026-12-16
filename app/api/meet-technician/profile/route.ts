@@ -1,0 +1,72 @@
+import {NextRequest,NextResponse} from "next/server";
+import {z} from "zod";
+import {prisma} from "@/lib/prisma";
+import {withStaff,invalid} from "@/lib/meet-technician/staff";
+import {firstNameOf} from "@/lib/meet-technician/first-name";
+import {containsBannedStandardNames} from "@/lib/meet-technician/banned-names";
+import {draftTechnicianBio} from "@/lib/meet-technician/draft-bio";
+import {resolveWorkspaceAiKey,NoWorkspaceKeyError} from "@/lib/ai/resolve-workspace-ai-key";
+import {applyRateLimit} from "@/lib/rate-limiter";
+
+const fields=z.object({
+ yearsInTrade:z.number().int().min(0).max(70).nullish(),
+ certificationsText:z.string().max(500).nullish(),
+ specialitiesText:z.string().max(500).nullish(),
+ bioDraft:z.string().max(600).nullish()
+}).strict();
+
+async function firstName(userId:string){
+ const user=await prisma.user.findUnique({where:{id:userId},select:{name:true}});
+ return firstNameOf(user?.name);
+}
+
+export function GET(request:NextRequest){
+ return withStaff(request,async userId=>{
+ const profile=await prisma.technicianPublicProfile.findUnique({where:{userId}});
+ return NextResponse.json({data:{...profile,firstName:await firstName(userId)}});
+ });
+}
+
+export function PUT(request:NextRequest){
+ return withStaff(request,async userId=>{
+ const input=fields.safeParse(await request.json().catch(()=>null));
+ if(!input.success) return invalid(request,"Use 0 to 70 years, up to 500 letters per field and up to 600 for your bio.");
+ const data=await prisma.technicianPublicProfile.upsert({where:{userId},create:{userId,...input.data},update:input.data});
+ return NextResponse.json({data});
+ });
+}
+
+export function POST(request:NextRequest){
+ return withStaff(request,async userId=>{
+ const body=await request.json().catch(()=>null);
+ const profiles=prisma.technicianPublicProfile;
+ const profile=await profiles.findUnique({where:{userId}});
+ if(body?.action==="withdrawBio"){
+ await profiles.updateMany({where:{userId},data:{bioApproved:null,bioApprovedAt:null}});
+ return NextResponse.json({data:{bioApproved:null}});
+ }
+ if(body?.action==="approveBio"){
+ const bio=profile?.bioDraft;
+ if(!bio?.trim() || bio.length>600) return invalid(request,"Write a bio of up to 600 characters first.");
+ if(containsBannedStandardNames(bio)) return invalid(request,"Remove IICRC, ANSI and S500 or S520 names before you publish.");
+ if(body.bioDraft!==undefined && body.bioDraft!==bio) return invalid(request,"Your draft has changed. Save it again first.");
+ const data=await profiles.update({where:{userId,bioDraft:bio},data:{bioApproved:bio,bioApprovedAt:new Date()}});
+ return NextResponse.json({data});
+ }
+ if(body?.action!=="draft") return invalid(request,"Choose a bio action.");
+ if(!profile || (profile.yearsInTrade==null && !profile.certificationsText?.trim() && !profile.specialitiesText?.trim())) return invalid(request,"Add at least one fact about your work first.");
+ const limited=await applyRateLimit(request,{maxRequests:10,prefix:"meet-technician",key:userId,failClosedOnUpstashError:true});
+ if(limited) return limited;
+ let apiKey:string;
+ try{apiKey=(await resolveWorkspaceAiKey(userId,"ANTHROPIC")).apiKey;}
+ catch(error){
+ if(error instanceof NoWorkspaceKeyError) return NextResponse.json({code:"AI_KEY_REQUIRED",error:"Add an AI key in Settings → AI providers, or write your bio yourself."},{status:402});
+ throw error;
+ }
+ const {yearsInTrade,certificationsText,specialitiesText}=profile;
+ const bioDraft=await draftTechnicianBio({apiKey,facts:{firstName:await firstName(userId),yearsInTrade,certificationsText,specialitiesText}});
+ if(!bioDraft) return invalid(request,"We could not write a bio. Please write it yourself.");
+ const data=await profiles.update({where:{userId,updatedAt:profile.updatedAt},data:{bioDraft}});
+ return NextResponse.json({data});
+ });
+}

@@ -43,6 +43,11 @@ model Session {
 }
 
 model User {
+  technicianPublicProfile TechnicianPublicProfile?  @relation("TechnicianPublicProfileUser")
+  approvedTechnicianPhotos TechnicianPublicProfile[] @relation("TechnicianPublicProfilePhotoApprover")
+  technicianLinks          MeetTechnicianLink[]      @relation("MeetTechnicianLinkTechnician")
+  createdTechnicianLinks   MeetTechnicianLink[]      @relation("MeetTechnicianLinkCreator")
+
   id                           String         @id @default(cuid())
   name                         String?
   email                        String         @unique
@@ -2277,6 +2282,8 @@ model AssessmentGeneration {
 }
 
 model Inspection {
+  meetTechnicianLinks MeetTechnicianLink[]
+
   id       String  @id @default(cuid())
   reportId String? @unique // Link to existing Report if applicable
   report   Report? @relation(fields: [reportId], references: [id], onDelete: SetNull)
@@ -9534,4 +9541,43 @@ model InboundJobMessage {
 
   @@index([organizationId, userId, status, createdAt])
   @@index([inspectionId])
+}
+
+model TechnicianPublicProfile {
+  id                 String    @id @default(cuid())
+  userId             String    @unique
+  user               User      @relation("TechnicianPublicProfileUser", fields: [userId], references: [id], onDelete: Cascade)
+  yearsInTrade       Int?
+  certificationsText String?   @db.Text
+  specialitiesText   String?   @db.Text
+  bioDraft           String?   @db.Text
+  bioApproved        String?   @db.Text
+  bioApprovedAt      DateTime?
+  photoPendingUrl    String?
+  photoApprovedUrl   String?
+  photoApprovedAt    DateTime?
+  photoApprovedById  String?
+  photoApprovedBy    User?     @relation("TechnicianPublicProfilePhotoApprover", fields: [photoApprovedById], references: [id], onDelete: SetNull)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([photoApprovedById])
+}
+
+model MeetTechnicianLink {
+  id               String     @id @default(cuid())
+  inspectionId     String
+  inspection       Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  technicianUserId String?
+  technicianUser   User?      @relation("MeetTechnicianLinkTechnician", fields: [technicianUserId], references: [id], onDelete: SetNull)
+  tokenHash        String     @unique
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdByUserId  String?
+  createdBy        User?      @relation("MeetTechnicianLinkCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  createdAt        DateTime   @default(now())
+
+  @@index([inspectionId])
+  @@index([technicianUserId])
+  @@index([createdByUserId])
 }

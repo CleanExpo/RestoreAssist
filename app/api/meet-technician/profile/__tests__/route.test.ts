@@ -1,0 +1,29 @@
+import {beforeEach,it,expect,vi} from "vitest";
+import {NextRequest} from "next/server";
+vi.mock("next-auth",()=>({getServerSession:async()=>({user:{id:"caller"}})}));
+vi.mock("@/lib/auth",()=>({authOptions:{}}));
+const req=(body:unknown)=>new NextRequest("http://localhost/api/test",{method:"POST",body:JSON.stringify(body)});
+import {POST,PUT} from "../route";
+const profile=vi.hoisted(()=>({findUnique:vi.fn(),update:vi.fn(),upsert:vi.fn()}));
+vi.mock("@/lib/prisma",()=>({prisma:{technicianPublicProfile:profile}}));
+vi.mock("@/lib/ai/resolve-workspace-ai-key",()=>({}));
+vi.mock("@/lib/rate-limiter",()=>({}));
+vi.mock("@/lib/meet-technician/draft-bio",()=>({}));
+beforeEach(()=>{vi.clearAllMocks()});
+function approve(bioDraft:string){
+ profile.findUnique.mockResolvedValue({bioDraft});
+ return POST(req({action:"approveBio"}));
+}
+it("blocks banned names",async()=>{expect((await approve("Has IICRC training")).status).toBe(400);expect(profile.update).not.toHaveBeenCalled()});
+it("publishes only my current draft",async()=>{
+ expect((await approve("Live")).status).toBe(200);
+ expect(profile.update).toHaveBeenCalledWith({where:{userId:"caller",bioDraft:"Live"},data:{bioApproved:"Live",bioApprovedAt:expect.any(Date)}});
+});
+it("saves a draft without changing the live bio",async()=>{
+ expect((await PUT(req({bioDraft:"New"}))).status).toBe(200);
+ expect(profile.upsert.mock.calls[0][0].update).toEqual({bioDraft:"New"});
+});
+it("refuses direct writes to published fields",async()=>{
+ expect((await PUT(req({bioApproved:"New"}))).status).toBe(400);
+ expect(profile.upsert).not.toHaveBeenCalled();
+});
