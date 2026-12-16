@@ -261,7 +261,8 @@ export async function workspaceByokDispatch(
   let dispatchError: unknown;
 
   try {
-    response = await byokDispatch({ ...byokFields, apiKey });
+    // Ask for exactly the output limit the budget check priced.
+    response = await byokDispatch({ ...byokFields, apiKey, maxTokens: preCall.outputTokens });
   } catch (err) {
     dispatchError = err;
   }
@@ -410,7 +411,8 @@ export async function workspaceRouteAiRequest(
   let routeError: unknown;
 
   try {
-    response = await routeAiRequest(req, config);
+    // Ask for exactly the output limit the budget check priced.
+    response = await routeAiRequest({ ...req, maxTokens: preCall.outputTokens }, config);
   } catch (err) {
     routeError = err;
   }
