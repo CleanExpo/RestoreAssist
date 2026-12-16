@@ -21,9 +21,13 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireActiveSubscription } from "@/lib/billing/subscription-gate";
 import { applyRateLimit } from "@/lib/rate-limiter";
-import { checkWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { reserveWorkspaceBudget } from "@/lib/ai/budget-guard";
 import { getResourceTenant } from "@/lib/organization-credits";
-import { logAiUsage, estimateCostUsd } from "@/lib/usage/log-usage";
+import {
+  settleAiUsage,
+  estimateCostUsd,
+  type AiUsageLogInput,
+} from "@/lib/usage/log-usage";
 import {
   resolveAgentAiKey,
   PlatformKeyRefusedError,
@@ -235,9 +239,15 @@ export async function POST(
     const workspaceId = resolved.workspaceId;
     const apiKey = resolved.apiKey;
 
-    const budget = await checkWorkspaceBudget({
+    // Check and reserve the estimate in one locked step, so simultaneous
+    // reads can't both pass the daily cap; settled with real usage below.
+    const budget = await reserveWorkspaceBudget({
       workspaceId,
       estimatedCostUsd: READ_COST_ESTIMATE_USD,
+      provider: "ANTHROPIC",
+      model: LAB_EXTRACT_MODEL,
+      taskType: "third_party_report_extract",
+      metadata: { inspectionId },
     });
     if (!budget.ok) {
       return NextResponse.json(
@@ -249,6 +259,10 @@ export async function POST(
         { status: 429 },
       );
     }
+
+    const reservationId = budget.reservationId;
+    const recordUsage = (usage: AiUsageLogInput) =>
+      settleAiUsage(reservationId, usage);
 
     const callStart = Date.now();
     const result = await extractLabReport({ apiKey, pdf, pageCount });
@@ -266,7 +280,7 @@ export async function POST(
       // Allow-list of reasons that prove the provider did no billable work;
       // every other reason, including any added later, is charged.
       const provedNoSpend = NO_SPEND_REASONS.includes(result.reason);
-      logAiUsage({
+      recordUsage({
         workspaceId,
         provider: "ANTHROPIC",
         model: LAB_EXTRACT_MODEL,
@@ -299,7 +313,7 @@ export async function POST(
     }
 
     const { inputTokens, outputTokens } = result.data.usage;
-    logAiUsage({
+    recordUsage({
       workspaceId,
       provider: "ANTHROPIC",
       model: LAB_EXTRACT_MODEL,

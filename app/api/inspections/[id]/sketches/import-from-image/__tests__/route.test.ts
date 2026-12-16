@@ -63,11 +63,19 @@ vi.mock("@/lib/workspace/provider-connections", () => ({
 
 vi.mock("@/lib/ai/budget-guard", () => ({
   checkWorkspaceBudget: (...a: unknown[]) => checkWorkspaceBudget(...a),
+  // The read reserves (check + hold) right before calling the model; the
+  // same spy decides, and a pass carries a reservation id.
+  reserveWorkspaceBudget: async (...a: unknown[]) => {
+    const r = await checkWorkspaceBudget(...a);
+    return r?.ok ? { ...r, reservationId: "res_1" } : r;
+  },
 }));
 
 vi.mock("@/lib/usage/log-usage", () => ({
   estimateCostUsd: () => 0.01,
   logAiUsage: (...a: unknown[]) => logAiUsage(...a),
+  // Settling records the same usage on the reserved row.
+  settleAiUsage: (_id: string, usage: unknown) => logAiUsage(usage),
 }));
 
 vi.mock("@/lib/services/ai/import-sketch-from-image", () => ({

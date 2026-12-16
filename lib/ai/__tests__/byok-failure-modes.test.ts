@@ -24,7 +24,11 @@ vi.mock("@anthropic-ai/sdk", () => ({
 const logAiUsage = vi.fn();
 vi.mock("../../usage/log-usage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../usage/log-usage")>();
-  return { ...actual, logAiUsage: (...a: unknown[]) => logAiUsage(...a) };
+  return {
+    ...actual,
+    logAiUsage: (...a: unknown[]) => logAiUsage(...a),
+    settleAiUsage: (_id: string, usage: unknown) => logAiUsage(usage),
+  };
 });
 
 vi.mock("../budget-guard", async (importOriginal) => {
@@ -32,6 +36,7 @@ vi.mock("../budget-guard", async (importOriginal) => {
   return {
     ...actual,
     checkWorkspaceBudget: vi.fn().mockResolvedValue({ ok: true, budgetUsd: 50, spentTodayUsd: 0, remainingUsd: 50 }),
+    reserveWorkspaceBudget: vi.fn().mockResolvedValue({ ok: true, budgetUsd: 50, spentTodayUsd: 0, remainingUsd: 50, reservationId: "res_1" }),
   };
 });
 

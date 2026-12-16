@@ -50,7 +50,11 @@ vi.mock("@/lib/billing/subscription-gate", () => ({
 }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: m.applyRateLimit }));
 vi.mock("@/lib/ai/budget-guard", () => ({
-  checkWorkspaceBudget: m.checkWorkspaceBudget,
+  // The route reserves (check + hold); the same spy decides the outcome.
+  reserveWorkspaceBudget: async (...a: unknown[]) => {
+    const r = await m.checkWorkspaceBudget(...a);
+    return r?.ok ? { ...r, reservationId: "res_1" } : r;
+  },
 }));
 vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
   resolveWorkspaceAiKey: m.resolveKey,
@@ -58,6 +62,8 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
 }));
 vi.mock("@/lib/usage/log-usage", () => ({
   logAiUsage: m.logAiUsage,
+  // Settling records the same usage on the reserved row.
+  settleAiUsage: (_id: string, usage: unknown) => m.logAiUsage(usage),
   estimateCostUsd: () => 0.01,
 }));
 vi.mock("@/lib/third-party-report/extract", async (orig) => ({

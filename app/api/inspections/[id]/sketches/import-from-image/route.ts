@@ -35,9 +35,17 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
-import { checkWorkspaceBudget } from "@/lib/ai/budget-guard";
+import {
+  checkWorkspaceBudget,
+  reserveWorkspaceBudget,
+} from "@/lib/ai/budget-guard";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
-import { logAiUsage, estimateCostUsd } from "@/lib/usage/log-usage";
+import {
+  logAiUsage,
+  settleAiUsage,
+  estimateCostUsd,
+  type AiUsageLogInput,
+} from "@/lib/usage/log-usage";
 import {
   importSketchFromImage,
   SKETCH_READER_PROMPT_VERSION,
@@ -330,6 +338,43 @@ export async function POST(
       const callStart = Date.now();
       const visionModel = "claude-sonnet-4-6";
 
+      // Reserve the estimated cost right before the AI read (check + hold in
+      // one locked step), so simultaneous imports can't both pass the cap.
+      let reservationId: string | null = null;
+      if (workspace) {
+        const reserved = await reserveWorkspaceBudget({
+          workspaceId: workspace.id,
+          estimatedCostUsd: VISION_COST_ESTIMATE_USD,
+          provider: "ANTHROPIC",
+          model: visionModel,
+          taskType: "vision_sketch_import",
+          metadata: { inspectionId },
+        });
+        if (!reserved.ok) {
+          return NextResponse.json(
+            {
+              error: reserved.error,
+              remainingUsd: reserved.remainingUsd,
+              budgetUsd: reserved.budgetUsd,
+            },
+            { status: 429 },
+          );
+        }
+        reservationId = reserved.reservationId;
+      }
+      // Refusals the provider doesn't bill count nothing; any other failure
+      // may have been billed, so it keeps the reserved estimate.
+      const failureCostUsd = (reason: string | undefined) =>
+        reason === "KEY_MISSING" ||
+        reason === "RATE_LIMITED" ||
+        reason === "MODEL_OVERLOADED"
+          ? 0
+          : VISION_COST_ESTIMATE_USD;
+      const recordUsage = (usage: AiUsageLogInput) => {
+        if (reservationId) settleAiUsage(reservationId, usage);
+        else logAiUsage(usage);
+      };
+
       const result = await importSketchFromImage({
         apiKey,
         base64Image: base64,
@@ -350,14 +395,14 @@ export async function POST(
         });
         // RA-1707 / P0-2 — log failure for workspace daily budget visibility.
         if (workspace) {
-          logAiUsage({
+          recordUsage({
             workspaceId: workspace.id,
             provider: "ANTHROPIC",
             model: visionModel,
             taskType: "vision_sketch_import",
             inputTokens: 0,
             outputTokens: 0,
-            estimatedCostUsd: 0,
+            estimatedCostUsd: failureCostUsd(result.reason),
             latencyMs: Date.now() - callStart,
             success: false,
             errorType: result.reason,
@@ -410,14 +455,14 @@ export async function POST(
           ),
         });
         if (workspace) {
-          logAiUsage({
+          recordUsage({
             workspaceId: workspace.id,
             provider: "ANTHROPIC",
             model: visionModel,
             taskType: "vision_sketch_import",
             inputTokens: 0,
             outputTokens: 0,
-            estimatedCostUsd: 0,
+            estimatedCostUsd: failureCostUsd(primaryFailure.reason),
             latencyMs: Date.now() - callStart,
             success: false,
             errorType: primaryFailure.reason,
@@ -428,7 +473,7 @@ export async function POST(
         // RA-1707 / P0-2 — log post-call cost so the workspace daily budget
         // accumulates. Fire-and-forget; never blocks the response.
         const { inputTokens, outputTokens } = result.data.usage;
-        logAiUsage({
+        recordUsage({
           workspaceId: workspace.id,
           provider: "ANTHROPIC",
           model: visionModel,

@@ -22,7 +22,8 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { resolveWorkspaceAiKey } from "@/lib/ai/resolve-workspace-ai-key";
-import { checkWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { reserveWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { settleAiUsage } from "@/lib/usage/log-usage";
 import type { ReportSection, AssessmentDomain } from "./types";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
@@ -122,11 +123,32 @@ export async function enhanceReportProse(
 ): Promise<EnhanceProseResult> {
   const original = args.sections;
 
-  // 1. Budget check (skipped for legacy null workspace).
+  // 1. Budget check and reservation (skipped for legacy null workspace).
+  // The estimate is held until the real cost is known (settle() below).
+  const startedAt = Date.now();
+  let reservationId: string | null = null;
+  const settle = (costUsd: number, success: boolean, inputTokens = 0, outputTokens = 0, errorType?: string) => {
+    if (!reservationId || !args.workspaceId) return;
+    settleAiUsage(reservationId, {
+      workspaceId: args.workspaceId,
+      provider: "ANTHROPIC",
+      model: PROSE_MODEL,
+      taskType: "assessment_prose",
+      inputTokens,
+      outputTokens,
+      estimatedCostUsd: costUsd,
+      latencyMs: Date.now() - startedAt,
+      success,
+      errorType,
+    });
+  };
   if (args.workspaceId && !args.pilotAccounting) {
-    const budget = await checkWorkspaceBudget({
+    const budget = await reserveWorkspaceBudget({
       workspaceId: args.workspaceId,
       estimatedCostUsd: PROSE_COST_ESTIMATE_USD,
+      provider: "ANTHROPIC",
+      model: PROSE_MODEL,
+      taskType: "assessment_prose",
     });
     if (!budget.ok) {
       return {
@@ -138,6 +160,7 @@ export async function enhanceReportProse(
         modelUsed: null,
       };
     }
+    reservationId = budget.reservationId;
   }
 
   // 2. Resolve the workspace's own BYOK Anthropic key (RA-6963, P1). Never the
@@ -147,6 +170,7 @@ export async function enhanceReportProse(
   try {
     apiKey = (await resolveWorkspaceAiKey(args.userId, "ANTHROPIC")).apiKey;
   } catch {
+    settle(0, false, 0, 0, "NO_API_KEY"); // no call made: release the hold
     return {
       sections: original,
       enhanced: false,
@@ -204,6 +228,15 @@ export async function enhanceReportProse(
   // Haiku 4.5 pricing: $1/MTok input, $5/MTok output (Apr 2026 reference).
   const costUsd =
     (totalInputTokens / 1_000_000) * 1 + (totalOutputTokens / 1_000_000) * 5;
+  // Real usage replaces the reserved estimate. When every section failed
+  // with no usage reported, keep the estimate: those calls may have billed.
+  settle(
+    totalInputTokens + totalOutputTokens > 0 ? costUsd : PROSE_COST_ESTIMATE_USD,
+    allOk,
+    totalInputTokens,
+    totalOutputTokens,
+    allOk ? undefined : "PARTIAL_PARSE_FAIL",
+  );
 
   return {
     sections: enhanced,

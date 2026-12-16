@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/ai/budget-guard", () => ({
-  checkWorkspaceBudget: vi.fn(),
+  reserveWorkspaceBudget: vi.fn(),
+}));
+
+vi.mock("@/lib/usage/log-usage", () => ({
+  settleAiUsage: vi.fn(),
 }));
 
 vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
@@ -17,12 +21,14 @@ vi.mock("@anthropic-ai/sdk", () => ({
   }),
 }));
 
-import { checkWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { reserveWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { settleAiUsage } from "@/lib/usage/log-usage";
 import { resolveWorkspaceAiKey } from "@/lib/ai/resolve-workspace-ai-key";
 import { enhanceReportProse } from "../ai-prose";
 import type { ReportSection } from "../types";
 
-const mockedBudget = checkWorkspaceBudget as unknown as ReturnType<
+const mockedSettle = settleAiUsage as unknown as ReturnType<typeof vi.fn>;
+const mockedBudget = reserveWorkspaceBudget as unknown as ReturnType<
   typeof vi.fn
 >;
 // RA-6963 (BYOK) — enhanceReportProse now reads `.apiKey` off the resolver
@@ -128,6 +134,65 @@ describe("enhanceReportProse", () => {
     expect(result.sections[0].citations).toEqual(sampleSections[0].citations);
     expect(result.modelUsed).toMatch(/claude-haiku/);
     expect(result.costUsd).toBeGreaterThan(0);
+  });
+
+  it("settles the reservation with the real token cost after the call", async () => {
+    mockedSettle.mockClear();
+    mockedBudget.mockResolvedValueOnce({
+      ok: true,
+      budgetUsd: 50,
+      spentTodayUsd: 0,
+      remainingUsd: 50,
+      reservationId: "res_9",
+    });
+    mockedKey.mockResolvedValueOnce({ workspaceId: "ws_1", apiKey: "sk-ant-test" });
+    messagesCreate.mockResolvedValue({
+      content: [{ type: "text", text: '{"body":"x"}' }],
+      usage: { input_tokens: 1000, output_tokens: 200 },
+    });
+
+    await enhanceReportProse({
+      domain: "WATER",
+      sections: sampleSections,
+      workspaceId: "ws_1",
+      userId: "u_1",
+    });
+
+    // 2 sections x (1000 in @ $1/M + 200 out @ $5/M) = $0.004
+    expect(mockedSettle).toHaveBeenCalledWith(
+      "res_9",
+      expect.objectContaining({
+        estimatedCostUsd: expect.closeTo(0.004, 6),
+        inputTokens: 2000,
+        outputTokens: 400,
+        success: true,
+      }),
+    );
+    messagesCreate.mockReset();
+  });
+
+  it("releases the reservation at $0 when no API key is available", async () => {
+    mockedSettle.mockClear();
+    mockedBudget.mockResolvedValueOnce({
+      ok: true,
+      budgetUsd: 50,
+      spentTodayUsd: 0,
+      remainingUsd: 50,
+      reservationId: "res_10",
+    });
+    mockedKey.mockRejectedValueOnce(new Error("no key"));
+
+    await enhanceReportProse({
+      domain: "MOULD",
+      sections: sampleSections,
+      workspaceId: "ws_1",
+      userId: "u_1",
+    });
+
+    expect(mockedSettle).toHaveBeenCalledWith(
+      "res_10",
+      expect.objectContaining({ estimatedCostUsd: 0, success: false }),
+    );
   });
 
   it("falls back per-section when one parse fails but keeps the rest", async () => {
