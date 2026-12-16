@@ -291,7 +291,7 @@ export function renderReviewAskEmail(
 
   const phone = orgPhone?.trim();
   const contact = phone
-    ? `If something wasn't right, please call ${orgName} on ${phone} first.`
+    ? `Questions about your job? Call ${orgName} on ${phone}.`
     : `Questions? Contact ${orgName} directly.`;
 
   const html = `<!DOCTYPE html>

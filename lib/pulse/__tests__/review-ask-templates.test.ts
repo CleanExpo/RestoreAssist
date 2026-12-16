@@ -32,7 +32,7 @@ describe("renderReviewAskEmail", () => {
       "Acme", "1", "https://example.com", undefined, "07 5555 1234",
     );
     for (const body of [withPhone.html, withPhone.text]) {
-      expect(body).toContain("please call Acme on 07 5555 1234 first.");
+      expect(body).toContain("Call Acme on 07 5555 1234.");
       expect(body).not.toMatch(/do not reply/i);
     }
     for (const body of [rendered.html, rendered.text]) {

@@ -16,7 +16,7 @@ export function PortalLinkExpired({ business }: { business?: BusinessContact | n
         <div className="mx-auto max-w-md space-y-4 py-8">
           <div className={`${clientPortalPanelPadding} text-center`}>
             <h1 className="mb-2 text-xl font-semibold text-white">
-              This link has timed out
+              This job link has expired
             </h1>
             <p className="mb-6 text-sm text-slate-400">
               Tap below to ask for a new invite, or contact{" "}
