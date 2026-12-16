@@ -1,7 +1,8 @@
 /**
  * GET/POST/PATCH /api/inspections/[id]/scope-variations
  *
- * RA-1136b: Scope Variation Tracking — ICA Code of Practice §5 + Insurance Contracts Act 1984.
+ * RA-1136b: Scope Variation Tracking — insurer approval practice (approve the
+ * variation before the extra work). Not a General Insurance Code clause.
  * Prevents silent scope/cost changes after insurer notification.
  *
  * DISTINCT from /api/invoices/[id]/variations/ which handles invoice line-item changes.
