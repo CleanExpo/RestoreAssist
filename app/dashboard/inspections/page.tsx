@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useFetch } from "@/lib/hooks/useFetch";
 import { useMobilePullRefreshHandler } from "@/components/mobile/MobilePullToRefresh";
@@ -8,6 +8,7 @@ import { DashboardListErrorBanner } from "@/components/dashboard/DashboardListEr
 import type { ParsedApiError } from "@/lib/client/parse-api-error";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { useRouter, useSearchParams } from "next/navigation";
+import { MAX_SEARCH_LENGTH } from "@/lib/search-utils";
 import { isActiveInspectionStatus } from "@/lib/inspections/active-status";
 import { useSession } from "next-auth/react";
 import toast from "react-hot-toast";
@@ -45,6 +46,9 @@ import {
 interface Inspection {
   id: string;
   inspectionNumber: string;
+  jobNumber?: string | null;
+  claimNumber?: string | null;
+  insuredName?: string | null;
   propertyAddress: string;
   propertyPostcode: string;
   technicianName: string | null;
@@ -160,35 +164,121 @@ export default function InspectionsPage() {
   // D-028: a technician (role USER) works their own jobs, so ask for those
   // (assigned to them, plus unassigned). Wait for the session: fetching the
   // unscoped list first would flash every job in the workspace.
+  const [searchTerm, setSearchTerm] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  // The initial list only holds one page, so a typed search also goes to the server;
+  // otherwise an older job is never found. Debounced to spare the API.
+  const [serverSearch, setServerSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setServerSearch(searchTerm.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+  const listParams = new URLSearchParams();
+  // Sent to the server, with or without a search, so the filter covers every
+  // job and not just the newest page.
+  if (statusFilter) listParams.set("status", statusFilter);
+  if (serverSearch) listParams.set("search", serverSearch);
+  const dateFiltered = Boolean(dateFrom || dateTo);
+  const serverFiltered = Boolean(serverSearch || (statusFilter && !activeOnly));
+  if (serverFiltered || dateFiltered) listParams.set("limit", "100");
   const inspectionsUrl =
     sessionStatus === "loading"
       ? null
       : session?.user?.role === "USER"
-        ? `/api/inspections?assignee=me${activeOnly ? "&status=active" : ""}`
-        : `/api/inspections${activeOnly ? "?status=active" : ""}`;
+        ? `/api/inspections?assignee=me${listParams.size ? `&${listParams}` : ""}`
+        : `/api/inspections${listParams.size ? `?${listParams}` : ""}`;
+  type JobsPage = { inspections: Inspection[]; nextCursor?: string | null };
   const {
     data: inspectionsData,
     loading: fetchLoading,
     error: fetchError,
     refetch: refetchInspections,
     refresh: refreshInspections,
-  } = useFetch<{ inspections: Inspection[] }>(inspectionsUrl);
-  const loading = fetchLoading || sessionStatus === "loading";
-  useMobilePullRefreshHandler(async () =>
-    (await refreshInspections())
-      ? { kind: "updated", message: "Inspections updated" }
-      : { kind: "error", message: "Could not refresh inspections. Try again." },
-  );
+  } = useFetch<JobsPage>(inspectionsUrl);
+  // A delete can finish after the filters changed. Refetch what is on screen
+  // now, never the list it started from.
+  const refetchLatest = useRef(refetchInspections);
+  refetchLatest.current = refetchInspections;
+  // Until the request for a new URL starts, useFetch still holds the old rows.
+  const [requestedUrl, setRequestedUrl] = useState(inspectionsUrl);
+  const loading =
+    fetchLoading || sessionStatus === "loading" || requestedUrl !== inspectionsUrl;
   const listError: ParsedApiError | null = fetchError
     ? { code: "UNKNOWN", message: fetchError, status: 0 }
     : null;
-  const inspections = useMemo(
-    () => inspectionsData?.inspections ?? [],
-    [inspectionsData],
-  );
-  const [searchTerm, setSearchTerm] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  const [extraInspections, setExtraInspections] = useState<Inspection[]>([]);
+  const [moreCursor, setMoreCursor] = useState<string | null | undefined>();
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false);
+  const moreRequest = useRef<AbortController | null>(null);
+  useMobilePullRefreshHandler(async () => {
+    moreRequest.current?.abort();
+    setLoadingMore(false);
+    setLoadMoreFailed(false);
+    setExtraInspections([]);
+    setMoreCursor(undefined);
+    return (await refreshInspections())
+      ? { kind: "updated", message: "Inspections updated" }
+      : { kind: "error", message: "Could not refresh inspections. Try again." };
+  });
+  // The data on screen when the URL last changed. Until useFetch replaces it,
+  // its cursor belongs to the previous query and must not be followed.
+  const staleData = useRef<JobsPage | null>(null);
+  useEffect(() => {
+    setRequestedUrl(inspectionsUrl);
+    staleData.current = inspectionsData;
+    setExtraInspections([]);
+    setMoreCursor(undefined);
+    setLoadingMore(false);
+    setLoadMoreFailed(false);
+    // A selection made on the previous results must never reach a delete.
+    setSelectedIds(new Set());
+    return () => moreRequest.current?.abort();
+  }, [inspectionsUrl]);
+
+  const cursor =
+    moreCursor !== undefined ? moreCursor : inspectionsData?.nextCursor ?? null;
+  // Rows on screen cannot supply pill counts while a filter or another page
+  // hides some jobs, so every status is offered without a number.
+  const countsIncomplete = serverFiltered || Boolean(cursor);
+  const inspections = useMemo(() => {
+    const seen = new Set<string>();
+    return [...(inspectionsData?.inspections ?? []), ...extraInspections].filter(
+      ({ id }) => {
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      },
+    );
+  }, [inspectionsData, extraInspections]);
+
+  const loadMore = async () => {
+    if (!inspectionsUrl || !cursor || loadingMore) return;
+    setLoadMoreFailed(false);
+    const controller = new AbortController();
+    moreRequest.current = controller;
+    setLoadingMore(true);
+    try {
+      const response = await fetch(
+        `${inspectionsUrl}${inspectionsUrl.includes("?") ? "&" : "?"}cursor=${encodeURIComponent(cursor)}`,
+        { credentials: "include", signal: controller.signal },
+      );
+      if (!response.ok) throw new Error("Failed to load jobs");
+      const page: JobsPage = await response.json();
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(page.inspections)) throw new Error("Invalid jobs page");
+      setExtraInspections((previous) => [...previous, ...page.inspections]);
+      setMoreCursor(page.nextCursor ?? null);
+    } catch {
+      if (!controller.signal.aborted) {
+        setLoadMoreFailed(true);
+        toast.error("Could not load more jobs. Try again.");
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoadingMore(false);
+    }
+  };
   const [exporting, setExporting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deleting, setDeleting] = useState(false);
@@ -196,24 +286,33 @@ export default function InspectionsPage() {
   const [deleteTarget, setDeleteTarget] = useState<{
     type: "single" | "bulk";
     id?: string;
+    /** The jobs the dialog counted. A search settling must not change them. */
+    ids?: string[];
   } | null>(null);
 
   // Data fetching handled by useFetch above — auto-fetches on mount + abort on unmount
 
   const filtered = useMemo(() => {
+    // Rows kept from the previous request are not this request's answer, and
+    // must not be selectable for a bulk delete while they are hidden.
+    if (loading || fetchError) return [];
+    const search = searchTerm.trim().toLowerCase();
     const fromDate = dateFrom ? new Date(dateFrom) : null;
     const toDate = dateTo ? new Date(dateTo + "T23:59:59.999") : null;
     return inspections.filter((insp) => {
+      // The server also matches client names, which it does not send back, so
+      // its answer stands once it has searched for exactly this text.
       const matchesSearch =
-        !searchTerm ||
-        insp.inspectionNumber
-          .toLowerCase()
-          .includes(searchTerm.toLowerCase()) ||
-        insp.propertyAddress.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (insp.technicianName
-          ?.toLowerCase()
-          .includes(searchTerm.toLowerCase()) ??
-          false);
+        !search ||
+        search === serverSearch.toLowerCase() ||
+        [
+          insp.inspectionNumber,
+          insp.jobNumber,
+          insp.claimNumber,
+          insp.insuredName,
+          insp.propertyAddress,
+          insp.technicianName,
+        ].some((value) => value?.toLowerCase().includes(search));
       const matchesStatus =
         !statusFilter ||
         (activeOnly
@@ -227,7 +326,28 @@ export default function InspectionsPage() {
       const matchesTo = !toDate || (inspDate !== null && inspDate <= toDate);
       return matchesSearch && matchesStatus && matchesFrom && matchesTo;
     });
-  }, [inspections, searchTerm, statusFilter, activeOnly, dateFrom, dateTo]);
+  }, [loading, fetchError, inspections, searchTerm, serverSearch, statusFilter, activeOnly, dateFrom, dateTo]);
+
+  // The API cannot filter by inspection date, so while a date filter is set, keep fetching pages (up to 500 rows) before filtering.
+  const MAX_DATE_SCAN_ROWS = 500;
+  const dateScanCapped =
+    Boolean(dateFiltered && cursor) &&
+    inspections.length >= MAX_DATE_SCAN_ROWS;
+  useEffect(() => {
+    if (
+      dateFiltered &&
+      cursor &&
+      !loading &&
+      inspectionsData !== staleData.current &&
+      !loadingMore &&
+      !loadMoreFailed &&
+      inspections.length < MAX_DATE_SCAN_ROWS
+    ) {
+      void loadMore();
+    }
+    // loadMore is recreated each render; the guards above stop any loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dateFiltered, cursor, loading, inspectionsData, loadingMore, loadMoreFailed, inspections.length]);
 
   // Bulk actions reach only what is on screen: a selection a filter has since
   // hidden must not be deleted unseen.
@@ -269,7 +389,7 @@ export default function InspectionsPage() {
 
   const handleDeleteSelected = () => {
     if (visibleSelectedIds.length === 0) return;
-    setDeleteTarget({ type: "bulk" });
+    setDeleteTarget({ type: "bulk", ids: visibleSelectedIds });
     setDeleteDialogOpen(true);
   };
 
@@ -288,25 +408,33 @@ export default function InspectionsPage() {
             next.delete(deleteTarget.id!);
             return next;
           });
+          moreRequest.current?.abort();
+          setLoadingMore(false);
+          setExtraInspections([]);
+          setMoreCursor(undefined);
           toast.success("Inspection deleted");
-          refetchInspections();
+          refetchLatest.current();
         } else {
           const data = await res.json().catch(() => ({}));
           toast.error(apiErrorMessage(data) || "Failed to delete inspection");
         }
-      } else if (deleteTarget.type === "bulk") {
+      } else if (deleteTarget.type === "bulk" && deleteTarget.ids) {
         const res = await fetch("/api/inspections/bulk-delete", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ids: visibleSelectedIds }),
+          body: JSON.stringify({ ids: deleteTarget.ids }),
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
+          moreRequest.current?.abort();
+          setLoadingMore(false);
+          setExtraInspections([]);
+          setMoreCursor(undefined);
           setSelectedIds(new Set());
           toast.success(
-            `${data.deletedCount ?? visibleSelectedIds.length} inspection(s) deleted`,
+            `${data.deletedCount ?? deleteTarget.ids.length} inspection(s) deleted`,
           );
-          refetchInspections();
+          refetchLatest.current();
         } else {
           toast.error(apiErrorMessage(data) || "Failed to delete inspections");
         }
@@ -385,7 +513,7 @@ export default function InspectionsPage() {
               : "bg-neutral-100 dark:bg-slate-800 text-neutral-600 dark:text-slate-400 hover:bg-neutral-200 dark:hover:bg-slate-700",
           )}
         >
-          All{activeOnly ? "" : ` (${inspections.length})`}
+          All{activeOnly || countsIncomplete ? "" : ` (${inspections.length})`}
         </button>
         {activeOnly && (
           <button
@@ -397,7 +525,7 @@ export default function InspectionsPage() {
           </button>
         )}
         {Object.entries(STATUS_CONFIG).map(([key, cfg]) =>
-          statusCounts[key] ? (
+          countsIncomplete || statusCounts[key] ? (
             <button
               key={key}
               onClick={() => setStatusFilter(statusFilter === key ? "" : key)}
@@ -408,7 +536,7 @@ export default function InspectionsPage() {
                   : cn(cfg.bg, cfg.color, "hover:opacity-80"),
               )}
             >
-              {cfg.label} ({statusCounts[key]})
+              {countsIncomplete ? cfg.label : `${cfg.label} (${statusCounts[key]})`}
             </button>
           ) : null,
         )}
@@ -424,11 +552,20 @@ export default function InspectionsPage() {
           <input
             type="text"
             aria-label="Search inspections"
-            placeholder="Search by inspection number, address, or technician..."
+            placeholder="Search by inspection number, job number, claim number, client, address or technician..."
             value={searchTerm}
+            maxLength={MAX_SEARCH_LENGTH}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-neutral-900 dark:text-white placeholder:text-neutral-600 dark:placeholder:text-neutral-400 focus:ring-2 focus:ring-brand-harbour-500/50 focus:border-brand-harbour-500 outline-none transition-all"
           />
+          {searchTerm.length >= MAX_SEARCH_LENGTH && (
+            <p
+              role="status"
+              className="absolute left-0 top-full mt-1 text-xs text-neutral-600 dark:text-slate-400"
+            >
+              Search is limited to {MAX_SEARCH_LENGTH} characters.
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
@@ -528,7 +665,7 @@ export default function InspectionsPage() {
       )}
 
       {/* Results */}
-      {listError && !loading ? null : loading ? (
+      {listError && !loading ? null : loading || (filtered.length === 0 && dateFiltered && loadingMore) ? (
         <div className="flex items-center justify-center py-20">
           <Loader2 className="animate-spin text-brand-harbour-500" size={32} />
         </div>
@@ -536,17 +673,21 @@ export default function InspectionsPage() {
         <EmptyState
           icon={<ClipboardCheck size={40} aria-hidden />}
           title={
-            inspections.length === 0
+            (inspections.length === 0 && !searchTerm.trim() && !statusFilter)
               ? "No inspections yet"
-              : "No matching inspections"
+              : cursor
+                ? "No matches in the jobs checked so far"
+                : "No matching inspections"
           }
           description={
-            inspections.length === 0
+            (inspections.length === 0 && !searchTerm.trim() && !statusFilter)
               ? "Create your first National Inspection Report"
-              : "Try adjusting your search or filters"
+              : cursor
+                ? "Load more to check older jobs, or adjust your filters"
+                : "Try adjusting your search or filters"
           }
           primaryAction={
-            inspections.length === 0
+            (inspections.length === 0 && !searchTerm.trim() && !statusFilter)
               ? {
                   label: "New Inspection",
                   onClick: () => router.push("/dashboard/inspections/new"),
@@ -584,7 +725,12 @@ export default function InspectionsPage() {
                       onClick={(e) => e.stopPropagation()}
                       className="font-mono text-sm font-semibold text-brand-harbour-700 dark:text-brand-harbour-400 rounded focus-visible:ring-2 focus-visible:ring-brand-harbour-500 focus-visible:outline-none hover:underline"
                     >
-                      {insp.inspectionNumber}
+                      {insp.jobNumber ?? insp.inspectionNumber}
+                      {insp.jobNumber && (
+                        <span className="block text-xs font-normal text-neutral-500 dark:text-slate-400">
+                          {insp.inspectionNumber}
+                        </span>
+                      )}
                     </Link>
                     <span
                       className={cn(
@@ -708,6 +854,32 @@ export default function InspectionsPage() {
         </div>
       )}
 
+      {(serverFiltered || dateFiltered || cursor) && !loading && !listError && (
+        <div className="flex items-center justify-center gap-4">
+          {(serverFiltered || dateFiltered) && (
+            <span role="status" className="text-sm text-neutral-600 dark:text-neutral-400">
+              Showing {filtered.length} matching {filtered.length === 1 ? "job" : "jobs"}
+            </span>
+          )}
+          {dateScanCapped && (
+            <span className="text-sm text-neutral-600 dark:text-neutral-400">
+              Checked the newest {inspections.length} jobs. Load more to check
+              older ones.
+            </span>
+          )}
+          {cursor && (
+            <button
+              type="button"
+              onClick={loadMore}
+              disabled={loadingMore}
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium bg-neutral-100 dark:bg-slate-800 text-neutral-700 dark:text-slate-300 hover:bg-neutral-200 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+            >
+              {loadingMore ? "Loading..." : "Load more"}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Delete Confirmation Dialog */}
       <DeleteConfirmationDialog
         open={deleteDialogOpen}
@@ -724,7 +896,7 @@ export default function InspectionsPage() {
             : "Are you sure you want to delete this inspection? This will permanently remove the inspection and all its associated data."
         }
         itemCount={
-          deleteTarget?.type === "bulk" ? visibleSelectedIds.length : undefined
+          deleteTarget?.type === "bulk" ? deleteTarget.ids?.length : undefined
         }
         isLoading={deleting}
       />
