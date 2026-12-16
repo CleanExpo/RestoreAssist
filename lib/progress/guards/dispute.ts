@@ -20,10 +20,9 @@
  *      belong to the claim is owned by ./claim-invoices)
  *    - When an inspection is linked (directly, or through the report):
  *      no open WHSIncident HIGH/CRITICAL, no PENDING ScopeVariation, and
- *      drying finished (goal met, valid baseline and monitoring readings,
- *      still dry now; sign-off belongs to DRYING_CERTIFIED) once drying
- *      started (shared with the Close Job route via
- *      ./close-readiness)
+ *      once a drying goal exists, the latest goal must be met with valid
+ *      baseline and monitoring readings. Sign-off belongs to DRYING_CERTIFIED.
+ *      These checks are shared with the Close Job route via ./close-readiness.
  *    - With no linked inspection those checks have nothing to read (all
  *      inspection-keyed), so the claim closes on settlement alone
  *

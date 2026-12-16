@@ -9,7 +9,6 @@
 
 import { describe, it, expect } from "vitest";
 import { issueInvoiceGuard, recordPaymentGuard } from "../invoice";
-import { closeReadinessChecks } from "../close-readiness";
 import { closeClaimGuard } from "../dispute";
 import type { GuardContext } from "../types";
 import { fakeDb, invoice } from "./claim-invoice-fake-db";
@@ -323,14 +322,6 @@ describe("close_claim — no linked inspection and drying", () => {
     expect(res.snapshot.note).toBe("no_inspection_linked");
   });
 
-  it("blocks active drying without a goal even when readings exist", async () => {
-    const res = await closeReadinessChecks(fakeDb({ readings: liveSet }), "i_1", {
-      claimState: "DRYING_ACTIVE",
-    });
-    expect(res.passed).toBe(false);
-    expect(res.reason).toBe("Drying was started on this claim but there's no drying goal. Set up and finish drying on the Drying page before closing the job.");
-  });
-
   it("passes when the job has no drying requirement", async () => {
     const res = await close({});
     expect(res.passed).toBe(true);
@@ -341,15 +332,6 @@ describe("close_claim — no linked inspection and drying", () => {
     const res = await close({ goalRecords: [goal()], readings: liveSet });
     expect(res.passed).toBe(true);
     expect(res.snapshot.dryingStarted).toBe(true);
-  });
-
-  it("blocks a certified, signed goal when a newer reading is above the goal", async () => {
-    const res = await close({
-      goalRecords: [goal()],
-      readings: [...liveSet, reading({ isMonitoringPoint: true, moistureLevel: 60 })],
-    });
-    expect(res.passed).toBe(false);
-    expect(res.reason).toContain("above the drying goal");
   });
 
   it("allows stray readings when drying was never started", async () => {
@@ -376,7 +358,7 @@ describe("close_claim — no linked inspection and drying", () => {
     expect(res.reason).toContain("Drying isn't finished");
   });
 
-  it("allows closing without sign-off when the goal is met and readings are dry", async () => {
+  it("allows closing without sign-off when the goal is met and readings are valid", async () => {
     const res = await close({
       goalRecords: [goal({ signedOffBy: null, signedOffAt: null })],
       readings: liveSet,

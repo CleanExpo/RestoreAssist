@@ -6,22 +6,20 @@
  * the Close Job route (inspection-keyed), so both enforce the same rules:
  *   - No PENDING ScopeVariation
  *   - No unresolved (not CLOSED) WHSIncident of HIGH/CRITICAL severity
- *   - An active drying claim needs a goal. Where a goal exists, the latest
- *     goal must be met and supported by valid baseline and monitoring
- *     readings that still show the job is dry.
+ *   - If a drying goal exists, the latest goal must be met and the job
+ *     must have at least one valid baseline reading and at least one
+ *     valid monitoring reading.
  *
  * Reasons are plain English for the office: they are shown in the UI.
  */
-import { ClaimState, type PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@prisma/client";
 import type { GuardResult } from "./types";
-import { currentDryness, DRYNESS_READING_SELECT } from "@/lib/drying/current-dryness";
 
 type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident" | "dryingGoalRecord" | "moistureReading">;
 
 export async function closeReadinessChecks(
   db: unknown,
   inspectionId: string,
-  { claimState }: { claimState?: ClaimState | null } = {},
 ): Promise<GuardResult> {
   const prisma = db as Db;
 
@@ -40,7 +38,7 @@ export async function closeReadinessChecks(
     prisma.dryingGoalRecord.findFirst({
       where: { inspectionId },
       orderBy: { createdAt: "desc" },
-      select: { id: true, goalAchieved: true, materialTargets: true },
+      select: { id: true, goalAchieved: true },
     }),
   ]);
 
@@ -61,14 +59,6 @@ export async function closeReadinessChecks(
     };
   }
 
-  if (!goal && claimState === ClaimState.DRYING_ACTIVE) {
-    return {
-      passed: false,
-      reason: "Drying was started on this claim but there's no drying goal. Set up and finish drying on the Drying page before closing the job.",
-      snapshot: { claimState, dryingStarted: true },
-    };
-  }
-
   if (goal) {
     // Sign-off belongs to the DRYING_CERTIFIED transition only.
     if (!goal.goalAchieved) {
@@ -78,29 +68,22 @@ export async function closeReadinessChecks(
         snapshot: { goalRecordId: goal.id, goalAchieved: false },
       };
     }
-    const readings = await prisma.moistureReading.findMany({
-      where: { inspectionId, invalidatedAt: null },
-      select: DRYNESS_READING_SELECT,
-    });
-    const hasBaseline = readings.some((r) => r.isBaseline);
-    const hasMonitoring = readings.some((r) => r.isMonitoringPoint);
+    const [baselineCount, monitoringCount] = await Promise.all([
+      prisma.moistureReading.count({
+        where: { inspectionId, isBaseline: true, invalidatedAt: null },
+      }),
+      prisma.moistureReading.count({
+        where: { inspectionId, isMonitoringPoint: true, invalidatedAt: null },
+      }),
+    ]);
+    const hasBaseline = baselineCount > 0;
+    const hasMonitoring = monitoringCount > 0;
     if (!hasBaseline || !hasMonitoring) {
       const missing = !hasBaseline ? "baseline" : "monitoring";
       return {
         passed: false,
         reason: `Drying isn't finished: there is no valid ${missing} reading. Record one on the Drying page before closing the job.`,
         snapshot: { goalRecordId: goal.id, hasBaseline, hasMonitoring },
-      };
-    }
-    const now = currentDryness(readings, goal.materialTargets);
-    if (!now.dry) {
-      return {
-        passed: false,
-        reason:
-          now.readingsChecked === 0
-            ? "Drying isn't finished: there are no current moisture readings. Record a reading before closing the job."
-            : `Drying isn't finished: ${now.failing.length} current reading${now.failing.length === 1 ? " is" : "s are"} above the drying goal. Take new readings once it's dry before closing the job.`,
-        snapshot: { failing: now.failing.length, readingsChecked: now.readingsChecked },
       };
     }
   }

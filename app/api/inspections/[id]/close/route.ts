@@ -144,12 +144,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       // Resolved before the transaction: it reads through the shared client.
       const invoiceOwnerIds = await loadJobInvoiceOwnerIds(inspectionId);
       const result = await prisma.$transaction(async (tx) => {
-        // FOR UPDATE conflicts with the foreign key's FOR KEY SHARE on
-        // new moisture readings, scope variations and WHS incidents.
-        await tx.$executeRaw`SELECT "id" FROM "Inspection" WHERE "id" = ${inspectionId} FOR UPDATE`;
-        // Keep valid readings from being edited or invalidated during close.
-        await tx.$executeRaw`SELECT "id" FROM "MoistureReading" WHERE "inspectionId" = ${inspectionId} AND "invalidatedAt" IS NULL FOR SHARE`;
-
         const ctx = await loadTransitionContext(
           tx,
           inspectionId,
@@ -200,10 +194,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           });
         }
 
-        // Drying can start on the claim before a goal is recorded.
-        const readiness = await closeReadinessChecks(tx, inspectionId, {
-          claimState: progress?.currentState,
-        });
+        const readiness = await closeReadinessChecks(tx, inspectionId);
         if (!readiness.passed) {
           return {
             code: 409 as const,
