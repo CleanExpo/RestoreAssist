@@ -164,9 +164,8 @@ export async function PUT(
     const body = await request.json();
     const name = sanitizeString(body.name, 200);
     // Kept as typed: an encoded apostrophe is an address mail cannot reach.
-    const email = sanitizeForPostgresText(typeof body.email === "string" ? body.email : "")
-      .trim()
-      .toLowerCase();
+    const typedEmail = typeof body.email === "string" ? body.email.trim() : "";
+    const email = typedEmail.toLowerCase();
     const phone = sanitizeString(body.phone, 50);
     const address = sanitizeString(body.address, 500);
     const company = sanitizeString(body.company, 200);
@@ -183,12 +182,13 @@ export async function PUT(
       });
     }
     const notes = notesResult.value;
-    if (email.length > 320) {
+    // Refused, not cleaned: cleaning could turn it into someone else's address.
+    if (email.length > 320 || sanitizeForPostgresText(typedEmail) !== typedEmail) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "Enter a shorter email address",
+        message: "Enter a valid email address",
         status: 400,
-        fields: { email: "Enter a shorter email address" },
+        fields: { email: "Enter a valid email address" },
       });
     }
 

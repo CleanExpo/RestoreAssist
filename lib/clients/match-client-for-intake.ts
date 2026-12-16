@@ -53,7 +53,7 @@ export function clientsByEmail(
     SELECT "id" FROM "Client"
     WHERE "userId" = ${userId}
       AND "isSample" = false
-      AND lower(btrim("email")) = ANY(${spellings})
+      AND lower(btrim("email", ' \t\n\r')) = ANY(${spellings})
     ORDER BY "createdAt" ASC
     LIMIT ${limit}`;
 }
@@ -101,7 +101,7 @@ export async function matchClientForIntake(
       SELECT "id", "email" FROM "Client"
       WHERE "id" = ${id} AND "userId" = ${userId}
         AND "isSample" = false
-        AND lower(btrim("email")) = ANY(${spellings})
+        AND lower(btrim("email", ' \t\n\r')) = ANY(${spellings})
       FOR UPDATE`;
     if (!client) return none(`The client record changed while saving. ${PICK}`);
     // Another client with this email may have been saved while waiting for the lock.

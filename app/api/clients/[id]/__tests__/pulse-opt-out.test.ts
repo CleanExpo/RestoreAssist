@@ -197,6 +197,11 @@ describe("contractor control of the client's opt-out", () => {
     expect(written().email).toBe("o'brien@example.test");
   });
 
+  it.each(["pat\uD800@example.test", "a".repeat(320) + "@example.test"])("refuses an email it would have to alter", async (email) => {
+    expect((await put({ email })).status).toBe(400);
+    expect(h.update).not.toHaveBeenCalled();
+  });
+
   it("does not write back an email that was not changed", async () => {
     await put({});
 

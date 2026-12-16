@@ -618,7 +618,7 @@ export async function POST(request: NextRequest) {
             });
             if (linkedClientId && job && !job.clientId && job.clientType && job.clientType !== "CLIENT") {
               clientLinkWarning =
-                "This job is not billed to the person on this report, but has no client of its own. Check who the invoice is made out to before sending it.";
+                "This job has no client of its own, so an invoice would be made out to the person on this report. Check who should be billed before invoicing.";
             } else if (job?.clientId && linkedClientId && job.clientId !== linkedClientId) {
               clientLinkWarning =
                 "This job has a different client from this report. Invoices go to the job's client, so check it before invoicing.";

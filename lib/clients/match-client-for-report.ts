@@ -46,10 +46,16 @@ export async function matchClientForReport(
   if (!existing && input.email) {
     // Intake also finds an address saved with spaces around it. Find the same
     // client here, or the job and its report end up with different ones.
-    const [padded] = await clientsByEmail(tx, userId, [input.email.toLowerCase()], 1);
+    const [padded, another] = await clientsByEmail(tx, userId, [input.email.toLowerCase()], 2);
+    if (another) {
+      return {
+        clientId: null,
+        warning: "Report saved without a client link, because more than one client has this email. Check the customer's record in Clients.",
+      };
+    }
     if (padded) {
       existing = await tx.client.findFirst({
-        where: { id: padded.id, userId },
+        where: { id: padded.id, userId, isSample: false, email: { contains: input.email, mode: "insensitive" } },
         select: { id: true, phone: true },
       });
     }

@@ -236,7 +236,13 @@ describe("truthful initial-entry metadata", () => {
     mocks.jobFind.mockResolvedValue({ clientId: null, clientType: "INSURANCE_COMPANY" });
     mocks.clientFind.mockResolvedValue({ id: "known-client", phone: "0400 111 222" });
     const response = await POST(request({ ...base, clientContactDetails: "known@example.test", inspectionId: "synthetic-inspection" }));
-    expect((await response.json()).clientLinkWarning).toMatch(/not billed to the person/);
+    expect((await response.json()).clientLinkWarning).toMatch(/would be made out to the person on this report/);
+  });
+  it("links no client when two hold the same email apart from spaces", async () => {
+    mocks.clientRaw.mockResolvedValue([{ id: "one" }, { id: "two" }]);
+    const data = await saved({ clientContactDetails: "known@example.test" });
+    expect(data.clientId).toBeNull();
+    expect(mocks.clientCreate).not.toHaveBeenCalled();
   });
   it("finds a client whose email was saved with spaces around it", async () => {
     mocks.clientRaw.mockResolvedValue([{ id: "padded-client" }]);

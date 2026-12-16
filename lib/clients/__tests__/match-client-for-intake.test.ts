@@ -23,7 +23,7 @@ function fakeTx(beforeLock?: (row: Row) => void) {
     $queryRaw: vi.fn(async (strings: TemplateStringsArray, first: string, second: string | string[], third: number | string[]) => {
       const sql = strings.join("?");
       expect(sql).toContain('"isSample" = false');
-      expect(sql).toContain('AND lower(btrim("email")) = ANY(?)');
+      expect(sql).toContain(`AND lower(btrim("email", ' \t\n\r')) = ANY(?)`);
       const matches = (row: Row, spellings: unknown) =>
         (spellings as string[]).includes(row.email.trim().toLowerCase());
       if (sql.includes("FOR UPDATE")) {
@@ -96,7 +96,7 @@ describe("matchClientForIntake", () => {
   });
 
   it("links an address stored with spaces around it", async () => {
-    rows[0].email = " aroha@example.com ";
+    rows[0].email = " aroha@example.com\t";
     expect(await match(fakeTx(), { email: "aroha@example.com" })).toMatchObject({ status: "linked", clientId: "a" });
   });
 
