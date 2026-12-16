@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   urls: [] as (string | null)[],
   query: "",
   rows: [] as Array<Record<string, unknown>>,
+  cursor: null as string | null,
   replace: vi.fn(),
 }));
 
@@ -16,7 +17,7 @@ vi.mock("@/lib/hooks/useFetch", () => ({
   useFetch: (url: string | null) => {
     h.urls.push(url);
     return {
-      data: { inspections: h.rows, nextCursor: "JOB-1" },
+      data: { inspections: h.rows, nextCursor: h.cursor },
       loading: false,
       error: null,
       refetch: () => {},
@@ -80,12 +81,14 @@ beforeEach(() => {
   h.urls = [];
   h.query = "";
   h.rows = [];
+  h.cursor = null;
   h.replace.mockReset();
 });
 afterEach(cleanup);
 
 it("loads unique search matches for the selected status until the last page", async () => {
   h.query = "status=DRAFT";
+  h.cursor = "JOB-1";
   h.rows = [row("JOB-1", "DRAFT")];
   const fetchMore = vi.fn().mockResolvedValue({
     ok: true,
@@ -190,6 +193,7 @@ describe("the status pill lives in the URL (RA-8146)", () => {
     // The newest page holds only drafts; the closed job is older.
     h.query = "status=CLOSED";
     h.rows = [row("JOB-DRAFT", "DRAFT")];
+    h.cursor = "JOB-DRAFT";
     render(<InspectionsPage />);
     const box = screen.getByLabelText("Search inspections");
     fireEvent.change(box, { target: { value: "JOB" } });
@@ -198,6 +202,14 @@ describe("the status pill lives in the URL (RA-8146)", () => {
     await waitFor(() => expect(h.urls.at(-1)).not.toContain("search="));
     expect(h.urls.at(-1)).toBe("/api/inspections?status=CLOSED&limit=100");
     expect(screen.getByRole("button", { name: "Closed" })).toBeInTheDocument();
+    expect(screen.getByText("Load more")).toBeInTheDocument();
+  });
+
+  it("offers every status, uncounted, while more jobs remain to load", () => {
+    h.cursor = "JOB-CLOSED";
+    render(<InspectionsPage />);
+    expect(screen.getByRole("button", { name: "Archived" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "All" })).toBeInTheDocument();
     expect(screen.getByText("Load more")).toBeInTheDocument();
   });
 

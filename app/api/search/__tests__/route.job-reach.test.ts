@@ -13,6 +13,8 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   resolveInspectionReach: resolveReach,
+  resolveClientReach: async () => ({ ok: true, data: { userId: "client-reach" } }),
+  resolveReportReach: async () => ({ ok: true, data: { userId: "report-reach" } }),
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: { inspection: { findMany }, $queryRaw: queryRaw },
@@ -52,7 +54,12 @@ describe("GET /api/search inspection results", () => {
     );
     const partial = findMany.mock.calls[1][0].where.AND[1].OR[1].AND[0].OR;
     expect(partial).toEqual(
-      expect.arrayContaining([{ jobNumber: match }, { claimNumber: match }]),
+      expect.arrayContaining([
+        { jobNumber: match },
+        { claimNumber: match },
+        { client: { is: { AND: [{ userId: "client-reach" }, { name: match }] } } },
+        { report: { is: { AND: [{ userId: "report-reach" }, { clientName: match }] } } },
+      ]),
     );
   });
 

@@ -19,6 +19,8 @@ import {
   assertReportLinkable,
   reportLinkableInTx,
   resolveInspectionReach,
+  resolveClientReach,
+  resolveReportReach,
 } from "@/lib/auth/assert-tenancy";
 import { MAX_SEARCH_LENGTH, escapeLike } from "@/lib/search-utils";
 import { parseInspectionDate } from "@/lib/parse-date";
@@ -320,6 +322,12 @@ export async function GET(request: NextRequest) {
     // Search job references, property, technician and client names.
     if (search && search.trim()) {
       const match = { contains: escapeLike(search.trim()), mode: "insensitive" } as const;
+      // Reaching a job does not mean reaching the client or report linked to
+      // it: a bad link must not let a search confirm another company's client.
+      const [clientReach, reportReach] = await Promise.all([
+        resolveClientReach(session),
+        resolveReportReach(session),
+      ]);
       where.OR = [
         { inspectionNumber: match },
         { jobNumber: match },
@@ -327,8 +335,12 @@ export async function GET(request: NextRequest) {
         { insuredName: match },
         { propertyAddress: match },
         { technicianName: match },
-        { client: { is: { name: match } } },
-        { report: { is: { clientName: match } } },
+        ...(clientReach.ok
+          ? [{ client: { is: { AND: [clientReach.data, { name: match }] } } }]
+          : []),
+        ...(reportReach.ok
+          ? [{ report: { is: { AND: [reportReach.data, { clientName: match }] } } }]
+          : []),
       ];
     }
 
@@ -424,8 +436,6 @@ export async function GET(request: NextRequest) {
     const inspections = await prisma.inspection.findMany({
       where,
       include: {
-        client: { select: { name: true } },
-        report: { select: { clientName: true } },
         // RA-7744: a stable order, so the latest reading is well defined.
         environmentalData: {
           orderBy: [{ recordedAt: "asc" }, { createdAt: "asc" }],

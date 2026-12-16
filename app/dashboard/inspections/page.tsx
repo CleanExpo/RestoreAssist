@@ -49,8 +49,6 @@ interface Inspection {
   jobNumber?: string | null;
   claimNumber?: string | null;
   insuredName?: string | null;
-  client?: { name: string } | null;
-  report?: { clientName: string } | null;
   propertyAddress: string;
   propertyPostcode: string;
   technicianName: string | null;
@@ -179,7 +177,6 @@ export default function InspectionsPage() {
   // job and not just the newest page.
   if (statusFilter) listParams.set("status", statusFilter);
   if (serverSearch) listParams.set("search", serverSearch);
-  // Rows on screen are then a filtered subset, so they cannot supply pill counts.
   const serverFiltered = Boolean(serverSearch || (statusFilter && !activeOnly));
   if (serverFiltered) listParams.set("limit", "100");
   const inspectionsUrl =
@@ -230,6 +227,9 @@ export default function InspectionsPage() {
 
   const cursor =
     moreCursor !== undefined ? moreCursor : inspectionsData?.nextCursor ?? null;
+  // Rows on screen cannot supply pill counts while a filter or another page
+  // hides some jobs, so every status is offered without a number.
+  const countsIncomplete = serverFiltered || Boolean(cursor);
   const inspections = useMemo(() => {
     const seen = new Set<string>();
     return [...(inspectionsData?.inspections ?? []), ...extraInspections].filter(
@@ -285,15 +285,16 @@ export default function InspectionsPage() {
     const fromDate = dateFrom ? new Date(dateFrom) : null;
     const toDate = dateTo ? new Date(dateTo + "T23:59:59.999") : null;
     return inspections.filter((insp) => {
+      // The server also matches client names, which it does not send back, so
+      // its answer stands once it has searched for exactly this text.
       const matchesSearch =
         !search ||
+        search === serverSearch.toLowerCase() ||
         [
           insp.inspectionNumber,
           insp.jobNumber,
           insp.claimNumber,
           insp.insuredName,
-          insp.client?.name,
-          insp.report?.clientName,
           insp.propertyAddress,
           insp.technicianName,
         ].some((value) => value?.toLowerCase().includes(search));
@@ -310,7 +311,7 @@ export default function InspectionsPage() {
       const matchesTo = !toDate || (inspDate !== null && inspDate <= toDate);
       return matchesSearch && matchesStatus && matchesFrom && matchesTo;
     });
-  }, [inspections, searchTerm, statusFilter, activeOnly, dateFrom, dateTo]);
+  }, [inspections, searchTerm, serverSearch, statusFilter, activeOnly, dateFrom, dateTo]);
 
   // The API cannot filter by inspection date, so while a date filter is set
   // with a search or status, keep fetching pages (up to 500 rows) before filtering.
@@ -499,7 +500,7 @@ export default function InspectionsPage() {
               : "bg-neutral-100 dark:bg-slate-800 text-neutral-600 dark:text-slate-400 hover:bg-neutral-200 dark:hover:bg-slate-700",
           )}
         >
-          All{activeOnly || serverFiltered ? "" : ` (${inspections.length})`}
+          All{activeOnly || countsIncomplete ? "" : ` (${inspections.length})`}
         </button>
         {activeOnly && (
           <button
@@ -511,7 +512,7 @@ export default function InspectionsPage() {
           </button>
         )}
         {Object.entries(STATUS_CONFIG).map(([key, cfg]) =>
-          serverFiltered || statusCounts[key] ? (
+          countsIncomplete || statusCounts[key] ? (
             <button
               key={key}
               onClick={() => setStatusFilter(statusFilter === key ? "" : key)}
@@ -522,7 +523,7 @@ export default function InspectionsPage() {
                   : cn(cfg.bg, cfg.color, "hover:opacity-80"),
               )}
             >
-              {serverFiltered ? cfg.label : `${cfg.label} (${statusCounts[key]})`}
+              {countsIncomplete ? cfg.label : `${cfg.label} (${statusCounts[key]})`}
             </button>
           ) : null,
         )}
@@ -845,11 +846,11 @@ export default function InspectionsPage() {
           )}
           {dateScanCapped && (
             <span className="text-sm text-neutral-600 dark:text-neutral-400">
-              Showing matches from the newest 500 jobs. Narrow your search to
-              see older ones.
+              Checked the newest {inspections.length} jobs. Load more to check
+              older ones.
             </span>
           )}
-          {cursor && !dateScanCapped && (
+          {cursor && (
             <button
               type="button"
               onClick={loadMore}

@@ -102,6 +102,9 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
           .slice(0, 12);
         setResults(sorted);
         setSelectedIndex(0);
+      } else {
+        // Never leave the last search's results selectable under a new query.
+        setResults([]);
       }
     } catch (error) {
       console.error("Search error:", error);
@@ -181,6 +184,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
               ref={inputRef}
               type="text"
               value={query}
+              maxLength={100}
               onChange={handleQueryChange}
               onKeyDown={handleKeyDown}
               placeholder="Search reports, clients, inspections... (2+ characters)"

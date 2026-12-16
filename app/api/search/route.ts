@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { resolveInspectionReach } from "@/lib/auth/assert-tenancy";
+import {
+  resolveClientReach,
+  resolveInspectionReach,
+  resolveReportReach,
+} from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
 import {
   MAX_SEARCH_LENGTH,
@@ -104,6 +108,12 @@ export async function GET(request: NextRequest) {
         status: reach.status,
       });
     }
+    // A job may carry a bad link to another company's client or report, so
+    // those names are matched only inside the caller's own reach.
+    const [clientReach, reportReach] = await Promise.all([
+      resolveClientReach(session),
+      resolveReportReach(session),
+    ]);
     const inspectionLimit = Math.ceil(limit / 3);
     // Every word must match somewhere on the job, so "queen st sam" still
     // finds a job by street plus technician. The raw text is kept for the exact
@@ -120,8 +130,12 @@ export async function GET(request: NextRequest) {
           { insuredName: match },
           { propertyAddress: match },
           { technicianName: match },
-          { client: { is: { name: match } } },
-          { report: { is: { clientName: match } } },
+          ...(clientReach.ok
+            ? [{ client: { is: { AND: [clientReach.data, { name: match }] } } }]
+            : []),
+          ...(reportReach.ok
+            ? [{ report: { is: { AND: [reportReach.data, { clientName: match }] } } }]
+            : []),
         ],
       };
     };

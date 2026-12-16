@@ -2,9 +2,11 @@ import { NextRequest } from "next/server";
 import { expect, it, vi } from "vitest";
 import { GET } from "../route";
 
-const { findMany, scope } = vi.hoisted(() => ({
+const { findMany, scope, clientScope, reportScope } = vi.hoisted(() => ({
   findMany: vi.fn().mockResolvedValue([]),
   scope: { AND: [{ OR: [{ userId: "owner" }, { userId: "technician" }] }] },
+  clientScope: { AND: [{ OR: [{ userId: "client-reach" }] }] },
+  reportScope: { AND: [{ OR: [{ userId: "report-reach" }] }] },
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/get-api-session", () => ({
@@ -12,6 +14,8 @@ vi.mock("@/lib/auth/get-api-session", () => ({
 }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   resolveInspectionReach: async () => ({ ok: true, data: scope }),
+  resolveClientReach: async () => ({ ok: true, data: clientScope }),
+  resolveReportReach: async () => ({ ok: true, data: reportScope }),
 }));
 vi.mock("@/lib/auth/redact-money", () => ({
   moneySafe: async (_session: unknown, body: unknown) => body,
@@ -29,13 +33,12 @@ it("preserves tenancy when searching job, claim and client details", async () =>
   expect(where.OR).toEqual(expect.arrayContaining([
     { jobNumber: match },
     { claimNumber: match },
-    { client: { is: { name: match } } },
-    { report: { is: { clientName: match } } },
+    { client: { is: { AND: [clientScope, { name: match }] } } },
+    { report: { is: { AND: [reportScope, { clientName: match }] } } },
   ]));
-  expect(include).toMatchObject({
-    client: { select: { name: true } },
-    report: { select: { clientName: true } },
-  });
+  // Linked names are never returned: the job's reach does not cover them.
+  expect(include).not.toHaveProperty("client");
+  expect(include).not.toHaveProperty("report");
 });
 
 it("returns job and claim numbers in the mobile selection", async () => {
