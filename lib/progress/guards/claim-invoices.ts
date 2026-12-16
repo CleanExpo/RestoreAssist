@@ -22,6 +22,7 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
+import { formatCurrencyCents } from "@/lib/formatters";
 import { isCancelled, isDraft, isIssued, isPaid } from "@/lib/invoice-status";
 
 /**
@@ -203,7 +204,7 @@ export function settlementOf(
       return {
         settled: false,
         invoice,
-        reason: `Invoice ${invoiceLabel(invoice)} not settled (status=${invoice.status}, amountDue=${invoice.amountDue})${who}`,
+        reason: `Invoice ${invoiceLabel(invoice)} not settled. Amount due ${formatCurrencyCents(invoice.amountDue)}${who}`,
       };
     }
   }

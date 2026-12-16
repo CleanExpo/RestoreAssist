@@ -7,6 +7,10 @@
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 
+const canSeeMoney = vi.fn();
+vi.mock("@/lib/auth/redact-money", () => ({
+  canSeeMoney: (...args: unknown[]) => canSeeMoney(...args),
+}));
 const getServerSession = vi.fn();
 const assertInspectionTenancy = vi.fn();
 const resolveInspectionWrite = vi.fn();
@@ -76,6 +80,7 @@ vi.mock("@/lib/prisma", () => ({
 import { POST } from "../route";
 
 beforeEach(() => {
+  canSeeMoney.mockReset().mockResolvedValue(true);
   getServerSession.mockReset();
   assertInspectionTenancy.mockReset();
   resolveInspectionWrite.mockReset();
@@ -453,6 +458,51 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     id: "inv_1", invoiceNumber: "RA-1", status: "PAID",
     subtotalExGST: 1000, gstAmount: 100, totalIncGST: 1100, amountDue: 0,
   };
+
+  it.each(["job", "variation"])("hides the %s payment blocker without financial access", async (source) => {
+    getServerSession.mockResolvedValueOnce(session);
+    canSeeMoney.mockResolvedValueOnce(false);
+    if (source === "job") {
+      loadTransitionContext.mockResolvedValueOnce({ invoiceStatus: "SENT", reportDeliveredAt: new Date(), reportStatus: "COMPLETED" });
+    } else {
+      invoiceFindMany.mockResolvedValue([{ ...PAID, status: "SENT", amountDue: 12345 }]);
+    }
+
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.reasons).toEqual([expect.stringMatching(/office/i)]);
+    expect(JSON.stringify(body)).not.toMatch(/invoice|paid|payment|SENT|12345|123.45|RA-1/i);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("shows the balance in Australian dollars to financial viewers", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    invoiceFindMany.mockResolvedValue([{ ...PAID, status: "SENT", amountDue: 123456 }]);
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    expect((await res.json()).reasons[0]).toContain("$1,234.56");
+    expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
+  });
+
+  it("requires clearance even after all WHS incidents are closed", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    claimProgressFindFirst.mockResolvedValue({ currentState: "WHS_HOLD" });
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    expect((await res.json()).reasons[0]).toMatch(/clear the WHS hold/i);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("rolls back if a claim appears after both lookups", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    claimProgressFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+      .mockResolvedValue({ id: "late", version: 1, currentState: "DISPUTED" });
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    expect(claimProgressUpdateMany).not.toHaveBeenCalled();
+    expect(exportClosedJobToBYOKStorage).not.toHaveBeenCalled();
+  });
 
   it("links a claim keyed only by the job's report to the job, then closes it", async () => {
     getServerSession.mockResolvedValueOnce(session);

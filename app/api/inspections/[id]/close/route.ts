@@ -21,6 +21,7 @@ import { getServerSession } from "next-auth";
 import { ClaimState, InspectionStatus, Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { canSeeMoney } from "@/lib/auth/redact-money";
 import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
 import { withIdempotency } from "@/lib/idempotency";
 import { canTransition } from "@/lib/lifecycle/inspection-state-machine";
@@ -45,10 +46,12 @@ import {
 } from "@/lib/progress/permissions";
 
 const UNCLOSABLE_CLAIM_STATES = new Set<ClaimState>([
+  ClaimState.WHS_HOLD,
   ClaimState.DISPUTED,
   ClaimState.WITHDRAWN,
 ]);
 const UNCLOSABLE_REASON: Partial<Record<ClaimState, string>> = {
+  [ClaimState.WHS_HOLD]: "Clear the WHS hold in Claim Progress before closing the job.",
   [ClaimState.DISPUTED]: "The claim is in dispute. Resolve the dispute before closing the job.",
   [ClaimState.WITHDRAWN]: "The claim was withdrawn, so the job can't be closed as completed.",
 };
@@ -159,6 +162,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             code: 409 as const,
             error: "Preconditions not met",
             missing: gate.missing,
+            financial: gate.missing.includes("invoice_paid"),
           };
         }
 
@@ -228,6 +232,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
               code: 409 as const,
               error: "Job can't be closed yet",
               missing: [] as string[],
+              financial: true,
               reasons: [`Every invoice on this claim must be paid first: ${settlement.reason}`],
             };
           }
@@ -301,14 +306,28 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           prismaTx: tx,
         });
 
-        if (!alreadyClosed) {
+        if (!progress) {
+          // A late claim has never passed the state checks. Roll back the
+          // inspection and audit together, and never mirror an unchecked row.
+          const appeared = await tx.claimProgress.findFirst({
+            where: {
+              OR: [
+                { inspectionId },
+                ...(job?.reportId ? [{ reportId: job.reportId, inspectionId: null }] : []),
+              ],
+            },
+            select: { id: true },
+          });
+          if (appeared) throw new ClaimProgressMirrorConflict();
+        } else if (!alreadyClosed) {
           await mirrorClaimProgressLifecycleState(tx, {
             inspectionId,
             childInspectionFilter: tenancy.data.childInspectionFilter,
             previousState: fromState,
             currentState: ClaimState.CLOSED,
             closedAt: completedAt,
-            ...(progress ? { expectedVersion: progress.version } : {}),
+            expectedVersion: progress.version,
+            expectedId: progress.id,
           });
         }
 
@@ -320,13 +339,21 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       });
 
       if (result.code !== 200) {
+        const financial = "financial" in result && result.financial;
+        const hideMoney = financial && !(await canSeeMoney(freshRoleSession));
         return NextResponse.json(
           {
             error: result.error,
-            missing: result.missing,
-            reasons: "reasons" in result ? result.reasons : [],
+            missing: hideMoney ? result.missing.filter((key) => key !== "invoice_paid") : result.missing,
+            reasons: hideMoney
+              ? ["Ask the office to check the job before closing it."]
+              : "reasons" in result ? result.reasons : [],
           },
-          { status: result.code },
+          {
+            status: result.code,
+            // A retry must recheck the caller's current financial access.
+            headers: financial ? { "X-RestoreAssist-Idempotency-No-Cache": "true" } : undefined,
+          },
         );
       }
 

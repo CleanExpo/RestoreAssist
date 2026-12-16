@@ -33,6 +33,7 @@ export async function mirrorClaimProgressLifecycleState(
      * trail's fromState can't go stale under a concurrent transition.
      */
     expectedVersion?: number;
+    expectedId?: string;
   },
 ): Promise<{ version: number | null }> {
   const row = await tx.claimProgress.findFirst({
@@ -44,6 +45,9 @@ export async function mirrorClaimProgressLifecycleState(
     },
     select: { id: true, version: true },
   });
+  if (args.expectedId !== undefined && row?.id !== args.expectedId) {
+    throw new ClaimProgressMirrorConflict();
+  }
   if (!row) {
     // Nothing to mirror: progress tracking was never started for this job.
     return { version: null };

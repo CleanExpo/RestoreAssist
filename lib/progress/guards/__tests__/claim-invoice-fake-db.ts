@@ -149,10 +149,9 @@ export function fakeDb(options: FakeDbOptions = {}) {
       findFirst: async () => (options.goalRecords ?? [])[0] ?? null,
     },
     moistureReading: {
-      // Valid readings, with dry defaults for the fields a fixture leaves out.
+      // Include invalidated history so a missing point remains visible.
       findMany: async () =>
         (options.readings ?? [])
-          .filter((r) => !r.invalidatedAt)
           .map((r, n) => ({
             id: `mr_${n}`,
             location: "Hall",

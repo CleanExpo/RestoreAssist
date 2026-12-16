@@ -48,22 +48,36 @@ describe("certifyDryingGuard", () => {
             : opts.goalRecord,
       },
       moistureReading: {
-        count: async (q: {
-          where: {
-            inspectionId: string;
-            isBaseline?: boolean;
-            isMonitoringPoint?: boolean;
-            invalidatedAt?: null;
+        findMany: async () => {
+          const row = {
+            location: "Hall", surfaceType: "Timber", moistureLevel: 9,
+            invalidatedAt: opts.invalidatedOnly ? new Date() : null,
           };
-        }) => {
-          if (opts.invalidatedOnly && q.where.invalidatedAt === null) return 0;
-          if (q.where.isBaseline) return opts.baselineCount ?? 1;
-          if (q.where.isMonitoringPoint) return opts.monitoringCount ?? 1;
-          return 0;
+          return [
+            ...(opts.baselineCount === 0 ? [] : [{ ...row, isBaseline: true }]),
+            ...(opts.monitoringCount === 0 ? [] : [{ ...row, isMonitoringPoint: true }]),
+          ];
         },
       },
     };
   }
+
+  it("rejects a signed goal when the latest reading exceeds the reference", async () => {
+    const reading = { location: "Hall", surfaceType: "Timber", invalidatedAt: null };
+    const testDb = db({});
+    const res = await certifyDryingGuard({
+      ...testDb,
+      moistureReading: {
+        ...testDb.moistureReading,
+        findMany: async () => [
+          { ...reading, isBaseline: true, moistureLevel: 9 },
+          { ...reading, isMonitoringPoint: true, moistureLevel: 11 },
+        ],
+      },
+    }, ctx());
+    expect(res.passed).toBe(false);
+    expect(res.reason).toContain("target");
+  });
 
   it("passes with goal achieved, signed off, and baseline + monitoring readings", async () => {
     const res = await certifyDryingGuard(db({}), ctx());

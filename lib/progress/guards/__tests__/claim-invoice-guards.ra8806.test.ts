@@ -328,6 +328,27 @@ describe("close_claim — no linked inspection and drying", () => {
     expect(res.snapshot.dryingStarted).toBe(false);
   });
 
+  it.each(["new wet reading", "invalidated passing reading", "only reading invalidated"])(
+    "rechecks each point - %s", async (change) => {
+      const point = { isMonitoringPoint: true, location: "Kitchen", surfaceType: "Timber" };
+      const readings = [...liveSet];
+      if (change === "invalidated passing reading") {
+        readings.push(reading({ ...point, moistureLevel: 14 }));
+      }
+      readings.push(reading({
+        ...point, moistureLevel: 9,
+        invalidatedAt: change === "new wet reading" ? null : new Date(),
+      }));
+      if (change === "new wet reading") readings.push(reading({ ...point, moistureLevel: 15 }));
+      // No stored target or matching reference for Timber yet.
+      expect((await close({ goalRecords: [goal()], readings })).passed).toBe(true);
+      const goalRecords = [goal({ materialTargets: { timber: 10 } })];
+      expect((await close({ goalRecords, readings })).passed).toBe(false);
+      readings.push(reading({ ...point, moistureLevel: 10 }));
+      expect((await close({ goalRecords, readings })).passed).toBe(true);
+    },
+  );
+
   it("passes with achieved, signed drying on live readings", async () => {
     const res = await close({ goalRecords: [goal()], readings: liveSet });
     expect(res.passed).toBe(true);

@@ -13,6 +13,7 @@
  * Reasons are plain English for the office: they are shown in the UI.
  */
 import type { PrismaClient } from "@prisma/client";
+import { dryingEvidence } from "./drying";
 import type { GuardResult } from "./types";
 
 type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident" | "dryingGoalRecord" | "moistureReading">;
@@ -38,7 +39,7 @@ export async function closeReadinessChecks(
     prisma.dryingGoalRecord.findFirst({
       where: { inspectionId },
       orderBy: { createdAt: "desc" },
-      select: { id: true, goalAchieved: true },
+      select: { id: true, goalAchieved: true, materialTargets: true },
     }),
   ]);
 
@@ -68,15 +69,9 @@ export async function closeReadinessChecks(
         snapshot: { goalRecordId: goal.id, goalAchieved: false },
       };
     }
-    const [baselineCount, monitoringCount] = await Promise.all([
-      prisma.moistureReading.count({
-        where: { inspectionId, isBaseline: true, invalidatedAt: null },
-      }),
-      prisma.moistureReading.count({
-        // A baseline is reference only, even if also flagged as monitoring.
-        where: { inspectionId, isMonitoringPoint: true, isBaseline: false, invalidatedAt: null },
-      }),
-    ]);
+    const { baselineCount, monitoringCount, reason } = await dryingEvidence(
+      prisma, inspectionId, goal.materialTargets,
+    );
     const hasBaseline = baselineCount > 0;
     const hasMonitoring = monitoringCount > 0;
     if (!hasBaseline || !hasMonitoring) {
@@ -86,6 +81,9 @@ export async function closeReadinessChecks(
         reason: `Drying isn't finished: there is no valid ${missing} reading. Record one on the Drying page before closing the job.`,
         snapshot: { goalRecordId: goal.id, hasBaseline, hasMonitoring },
       };
+    }
+    if (reason) {
+      return { passed: false, reason, snapshot: { goalRecordId: goal.id } };
     }
   }
 

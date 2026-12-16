@@ -28,7 +28,7 @@ function readingTimestamp(r: MoistureReadingRow): number {
   return Number.isFinite(t) ? t : 0;
 }
 
-function pointKey(r: MoistureReadingRow): string {
+export function pointKey(r: MoistureReadingRow): string {
   return `${r.location.trim().toLowerCase()}|${r.surfaceType.trim().toLowerCase()}`;
 }
 
