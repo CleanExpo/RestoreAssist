@@ -259,7 +259,7 @@ export function buildNirReportOutput(
       lineItemId: si.id,
       category: mapItemTypeToCategory(si.itemType ?? ""),
       description: si.description,
-      standardsJustification: si.justification ?? "",
+      standardsJustification: currentS500Citations(si.justification) ?? "",
       quantity: si.quantity ?? 1,
       unit: si.unit ?? "item",
       unitRate: costMatch?.rate ?? undefined,

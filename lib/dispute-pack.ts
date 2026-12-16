@@ -853,7 +853,9 @@ function drawCoverPage(w: PDFWriter, data: DisputePackData): void {
     w.subHeading("Primary Classification");
     w.kvPair(
       "Category",
-      `${primary.category} (${currentS500Citations(primary.standardReference)})`,
+      primary.standardReference
+        ? `${primary.category} (${currentS500Citations(primary.standardReference)})`
+        : primary.category,
     );
     w.kvPair("Class", primary.class);
     if (primary.confidence != null) {
@@ -976,6 +978,8 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
     { label: "Timestamp", x: MARGIN, width: 80 },
     { label: "Evidence Class", x: MARGIN + 82, width: 70 },
     { label: "Description", x: MARGIN + 154, width: 130 },
+    // The intro line names AS-IICRC S500:2025; the column carries the clause
+    // only, so a 75pt cell never truncates the section number away.
     { label: "S500 Section", x: MARGIN + 286, width: 75 },
     { label: "GPS", x: MARGIN + 363, width: 80 },
     { label: "Custody Hash", x: MARGIN + 445, width: 50 },
@@ -1004,7 +1008,11 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
       },
       { text: item.title, x: cols[2].x, width: cols[2].width },
       {
-        text: s500SectionForEvidenceClass(item.evidenceClass),
+        text:
+          s500SectionForEvidenceClass(item.evidenceClass).replace(
+            /^AS-IICRC S500:2025\s+/,
+            "",
+          ),
         x: cols[3].x,
         width: cols[3].width,
       },
