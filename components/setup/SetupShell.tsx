@@ -20,6 +20,7 @@ import {
   SETUP_AI_KEY_OPTIONAL_HINT,
   SETUP_AI_KEY_OPTIONAL_TITLE,
   SETUP_AI_KEY_REQUIRED_TITLE,
+  TRIAL_AI_KEY_TITLE,
 } from '@/lib/signup-pricing-honesty';
 
 type SectionKey = 'businessDetails' | 'branding' | 'pricing' | 'storage' | 'integrations';
@@ -48,7 +49,7 @@ export const CHECKOUT_CANCELLED_NOTICE =
 export const CHECKOUT_DONE_NOTICE =
   'Thanks. Your pack shows as switched on below once payment is confirmed. Carry on with setup.';
 
-const ADD_ONS_STEP_INDEX = WIZARD_STEPS.findIndex((s) => s.key === 'add_ons');
+const stepIndex = (key: string) => WIZARD_STEPS.findIndex((s) => s.key === key);
 
 export function SetupShell({
   initial,
@@ -73,15 +74,15 @@ export function SetupShell({
     const id = initial.country === 'NZ' ? initial.nzbn : initial.abn;
     const started = !!(initial.legalName || id || initial.logoUrl || initial.primaryColor || initial.pricingConfig);
     if (!started) return 0;
-    if (!(initial.legalName && id && initial.state && initial.timezone)) return 2; // Business details
+    if (!(initial.legalName && id && initial.state && initial.timezone)) return stepIndex('business');
     // RA-8466: back from a checkout started on the Field Add-Ons step, so
     // reopen that step rather than an earlier optional one.
-    if (checkoutReturn) return ADD_ONS_STEP_INDEX;
-    if (!(initial.logoUrl || initial.primaryColor)) return 3; // Branding
-    if (!initial.pricingConfig) return 4; // Pricing
+    if (checkoutReturn) return stepIndex('add_ons');
+    if (!(initial.logoUrl || initial.primaryColor)) return stepIndex('branding');
+    if (!initial.pricingConfig) return stepIndex('pricing');
     // RA-8271: Field Add-Ons follows Pricing, so a returning business sees the
     // packs before it reaches Integrations and the finish.
-    return 5; // Field Add-Ons
+    return stepIndex('add_ons');
   });
 
   // AI-key completion is the one gate the store doesn't already carry, so read
@@ -106,7 +107,8 @@ export function SetupShell({
           // RA-6801 / RA-7569: lock only when BYOK is actually required.
           // A missing `required` field must not re-lock a funded trial.
           setAiKeyRequired(step.required === true);
-          if (typeof step.title === 'string' && step.title.trim()) {
+          // Keep specific status warnings, but use the wizard title for a normal trial.
+          if (typeof step.title === 'string' && step.title.trim() && step.title !== TRIAL_AI_KEY_TITLE) {
             setAiKeyTitleFromApi(step.title);
           }
           if (typeof step.description === 'string' && step.description.trim()) {
@@ -242,25 +244,6 @@ export function SetupShell({
       ),
     },
     {
-      key: 'ai_key',
-      title: aiKeyTitle,
-      required: aiKeyRequired,
-      complete: hasApiKey,
-      description: aiKeyDescription,
-      content: (
-        <AiKeyCard
-          onSaved={() => setHasApiKey(true)}
-          hint={aiKeyDescription}
-          title={
-            aiKeyRequired
-              ? SETUP_AI_KEY_REQUIRED_TITLE
-              : SETUP_AI_KEY_OPTIONAL_TITLE
-          }
-          showKeyHelp={aiKeyRequired}
-        />
-      ),
-    },
-    {
       key: 'business',
       title: 'Business details',
       required: true,
@@ -323,6 +306,25 @@ export function SetupShell({
           <IntegrationsCard />
           <FeatureHealthCard />
         </div>
+      ),
+    },
+    {
+      key: 'ai_key',
+      title: aiKeyTitle,
+      required: aiKeyRequired,
+      complete: hasApiKey,
+      description: aiKeyDescription,
+      content: (
+        <AiKeyCard
+          onSaved={() => setHasApiKey(true)}
+          hint={aiKeyDescription}
+          title={
+            aiKeyRequired
+              ? SETUP_AI_KEY_REQUIRED_TITLE
+              : SETUP_AI_KEY_OPTIONAL_TITLE
+          }
+          showKeyHelp={aiKeyRequired}
+        />
       ),
     },
     {

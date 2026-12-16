@@ -61,6 +61,17 @@ function stubFetch(
   return calls;
 }
 
+async function reachAiKey() {
+  storeState.org = { legalName: "Drying Pty Ltd", abn: "51824753556", state: "QLD", timezone: "Australia/Brisbane" };
+  render(<SetupShell initial={initial} />);
+  await screen.findByText(/Step 1 of 8: Welcome/);
+  fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+  expect(screen.getByText(/Step 2 of 8: Business details/)).toBeInTheDocument();
+  for (let i = 2; i < 7; i++) {
+    fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+  }
+}
+
 beforeEach(() => {
   storeState.org = null;
   updateSession.mockReset();
@@ -83,11 +94,9 @@ describe("SetupShell — Skip setup for now (RA-7427)", () => {
     updateSession.mockImplementation(async () => { order.push("refresh"); return null; });
     assign.mockImplementation(() => order.push("navigate"));
 
-    render(<SetupShell initial={initial} />);
-    await screen.findByText(/Step 1 of 8/);
-    fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    await reachAiKey();
     expect(
-      await screen.findByText(/Step 2 of 8: Add your own AI key for AI reports/),
+      await screen.findByText(/Step 7 of 8: Your own AI key \(optional, skip any time\)/),
     ).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /^next$/i })).not.toBeDisabled();
@@ -114,13 +123,11 @@ describe("SetupShell — Skip setup for now (RA-7427)", () => {
       PAID_BYOK_REQUIRED_STEP,
     );
 
-    render(<SetupShell initial={initial} />);
-    await screen.findByText(/Step 1 of 8/);
-    fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    await reachAiKey();
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /^next$/i })).toBeDisabled();
     });
-    expect(screen.getByText(/Step 2 of 8: Add your AI key/)).toBeInTheDocument();
+    expect(screen.getByText(/Step 7 of 8: Add your AI key/)).toBeInTheDocument();
     expect(screen.getByText(/complete this step to continue/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /skip setup for now/i }));

@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { simpleWorkspaceHubLinks } from "@/lib/dashboard/workspace-secondary-links";
 import {
   buildAdvancedNavGroups,
   buildSimpleNavItems,
@@ -94,6 +95,18 @@ describe("dashboard nav — create-report gate href", () => {
 });
 
 describe("buildSimpleNavItems — manager landing", () => {
+  it("shows Team and Settings only for owners and managers", () => {
+    for (const links of [buildSimpleNavItems, simpleWorkspaceHubLinks]) {
+      const managed = links({ isManager: true }).map((item) => item.href);
+      const other = links().map((item) => item.href);
+      expect(new Set(managed).size).toBe(managed.length);
+      for (const href of ["/dashboard/team", "/dashboard/settings"]) {
+        expect(managed).toContain(href);
+        expect(other).not.toContain(href);
+      }
+    }
+  });
+
   it("puts completeness inbox first and summary with stay=1", () => {
     const items = buildSimpleNavItems({ isManager: true });
     expect(items[0]?.href).toBe("/dashboard/operations/completeness-inbox");

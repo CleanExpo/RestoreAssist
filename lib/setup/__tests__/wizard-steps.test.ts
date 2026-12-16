@@ -84,12 +84,12 @@ describe("WIZARD_STEPS canonical list", () => {
     const keys = WIZARD_STEPS.map((s) => s.key);
     expect(keys).toEqual([
       "welcome",
-      "ai_key",
       "business",
       "branding",
       "pricing",
       "add_ons",
       "integrations",
+      "ai_key",
       "first_report",
     ]);
     const addOns = WIZARD_STEPS.find((s) => s.key === "add_ons");

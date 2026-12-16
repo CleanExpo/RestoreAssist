@@ -1,3 +1,5 @@
+import { SETUP_AI_KEY_OPTIONAL_TITLE } from "../signup-pricing-honesty";
+
 /**
  * Setup-wizard step controller — the pure navigation logic behind the
  * "locked one-step-at-a-time" onboarding wizard (Phase 4).
@@ -23,12 +25,12 @@ export interface WizardStepDef {
  */
 export const WIZARD_STEPS: WizardStepDef[] = [
   { key: "welcome", title: "Welcome", required: false },
-  { key: "ai_key", title: "Your own AI key (optional)", required: false },
   { key: "business", title: "Business details", required: true },
   { key: "branding", title: "Branding", required: false },
   { key: "pricing", title: "Pricing", required: false },
   { key: "add_ons", title: "Field Add-Ons", required: false },
   { key: "integrations", title: "Integrations", required: false },
+  { key: "ai_key", title: SETUP_AI_KEY_OPTIONAL_TITLE, required: false },
   { key: "first_report", title: "Your first report", required: false },
 ];
 

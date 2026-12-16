@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState, useEffect, useCallback } from "react";
 import {
   User,
@@ -389,8 +390,7 @@ export default function SettingsPage() {
           <div className="min-w-0">
             <p className="font-medium text-slate-900 dark:text-white">Connections</p>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-              AI providers, Mailtrap email, and cloud mirror — live status in one
-              place.
+              AI providers, email and cloud backup
             </p>
           </div>
         </div>
@@ -573,15 +573,15 @@ export default function SettingsPage() {
             </h2>
 
             <div className="space-y-4">
-              <button type="button" className="w-full flex items-center gap-3 px-4 py-3 border border-slate-600 rounded-lg hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors touch-manipulation">
+              <Link href="/dashboard/notifications#preferences" className="w-full flex items-center gap-3 px-4 py-3 border border-slate-600 rounded-lg hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors touch-manipulation">
                 <Bell className="w-4 h-4" />
                 <span>Notification Preferences</span>
-              </button>
+              </Link>
 
-              <button type="button" className="w-full flex items-center gap-3 px-4 py-3 border border-slate-600 rounded-lg hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors touch-manipulation">
+              <a href="/api/user/export" download className="w-full flex items-center gap-3 px-4 py-3 border border-slate-600 rounded-lg hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors touch-manipulation">
                 <Download className="w-4 h-4" />
                 <span>Export Data</span>
-              </button>
+              </a>
 
               <button
                 type="button"

@@ -3,7 +3,7 @@
 /**
  * Workstream C — unified Connections settings hub.
  *
- * Surfaces AI BYOK, Mailtrap email, and cloud mirror (OneDrive/Drive) as
+ * Surfaces AI providers, email and cloud backup as
  * professional connection cards with live status. Detail pages remain the
  * place to configure each connection.
  */
@@ -156,21 +156,11 @@ export default function ConnectionsSettingsPage() {
     if (emailRes.status === "fulfilled" && emailRes.value.ok) {
       anyOk = true;
       const data = await emailRes.value.json();
-      if (data.hasPlatformFallback) {
-        setEmailState({
-          state: "connected",
-          detail: data.connected
-            ? "Mailtrap Sending API (unused Resend key still stored)"
-            : "Mailtrap Sending API",
-        });
-      } else {
-        setEmailState({
-          state: "missing",
-          detail: data.connected
-            ? "Mailtrap is not configured — leftover Resend key is unused"
-            : "Mailtrap is not configured",
-        });
-      }
+      setEmailState(
+        data.hasPlatformFallback
+          ? { state: "connected", detail: "Email is set up and working" }
+          : { state: "missing", detail: "Email is not set up yet" },
+      );
     } else if (
       emailRes.status === "fulfilled" &&
       emailRes.value.status === 403
@@ -253,9 +243,8 @@ export default function ConnectionsSettingsPage() {
     },
     {
       id: "email",
-      title: "Email (Mailtrap)",
-      description:
-        "Platform Mailtrap Sending API for invitations, pulse, and client notifications.",
+      title: "Email",
+      description: "Sends invitations, reminders and client notifications.",
       href: "/dashboard/settings/email",
       icon: ChromeMail,
       state: emailState.state,
