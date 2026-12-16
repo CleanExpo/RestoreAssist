@@ -6,6 +6,7 @@ const m = vi.hoisted(() => ({
   job: null as unknown,
   rows: [] as Row[],
   send: vi.fn(),
+  onUpdate: vi.fn(),
   bills: vi.fn(),
   twilio: vi.fn(),
   onLock: vi.fn(),
@@ -31,8 +32,10 @@ vi.mock("@/lib/prisma", () => {
       m.rows.push(row);
       return { id: row.id };
     },
-    update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) =>
-      Object.assign(m.rows.find((r) => r.id === where.id)!, data),
+    update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      m.onUpdate();
+      return Object.assign(m.rows.find((r) => r.id === where.id)!, data);
+    },
     findFirst: async ({ where }: { where: Record<string, unknown> }) =>
       [...m.rows].reverse().find((r) => matches(r, where)) ?? null,
   };
@@ -243,6 +246,13 @@ describe("on my way", () => {
     m.twilio.mockResolvedValue({ ok: false, reason: "ADDON_INACTIVE", message: "x" });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "ADDON_INACTIVE" });
     expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it("returns UNCONFIRMED if logging fails after dispatch", async () => {
+    m.onUpdate.mockImplementationOnce(() => { throw new Error("log unavailable"); });
+    expect(await onTheWay()).toEqual({ status: "UNCONFIRMED" });
+    expect(m.send).toHaveBeenCalledTimes(1);
+    expect(m.onUpdate).toHaveBeenCalledTimes(1);
   });
 
   it("a definite refusal frees the claim; a retry can send", async () => {

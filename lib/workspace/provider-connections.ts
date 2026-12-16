@@ -614,7 +614,7 @@ async function testElevenLabsKey(apiKey: string, signal: AbortSignal): Promise<v
     const body = await res.json().catch(() => null);
     const detail = body?.detail;
     if (detail?.status === "missing_permissions" || detail?.code === "missing_permissions" || detail === "missing_permissions") return;
-    if (res.status === 403) return;
+    if (res.status === 403) throw new Error("ElevenLabs refused this key. Check it in your ElevenLabs account.");
   }
   if (!res.ok) throw new Error(`ElevenLabs key check failed (${res.status})`);
 }
@@ -653,7 +653,12 @@ async function testTwilioCredentials(
   const res = await reachProvider("Twilio", () => fetch(`${base}.json`, { method: "GET", headers: auth, signal }));
   if (!res.ok) throw new Error(`Twilio account check failed (${res.status})`);
   const account = await res.json().catch(() => null);
-  const status = account?.status ?? "unknown";
+  const status = account?.status;
+  if (typeof status !== "string" || !status.trim()) {
+    throw new InconclusiveCheckError(
+      "Couldn't reach Twilio to check. Your saved details haven't changed; try again in a few minutes.",
+    );
+  }
   if (status !== "active") {
     throw new Error(`Your Twilio account isn't active (status: ${status}). Reactivate it in Twilio, then check again.`);
   }

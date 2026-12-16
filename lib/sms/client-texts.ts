@@ -111,6 +111,7 @@ export async function sendClientText(input: {
 }): Promise<ClientTextResult> {
   const now = input.now ?? new Date();
   const eventType = `SMS_${input.kind}`;
+  let dispatched = false;
   try {
     const job = await prisma.inspection.findUnique({
       where: { id: input.inspectionId },
@@ -213,16 +214,13 @@ export async function sendClientText(input: {
     if (claimed.held !== undefined) return claimed.held;
 
     const business = org.name.trim() || "Your restoration company";
+    let sent;
     try {
-      const sent = await sendResolvedSms(twilio.twilio, {
+      dispatched = true;
+      sent = await sendResolvedSms(twilio.twilio, {
         to: claimed.mobile,
         body: `${business}: your technician is on the way to your property now.`,
       });
-      await prisma.clientCommsLog.update({
-        where: { id: claimed.id },
-        data: { status: "SUBMITTED", providerMessageId: sent.sid },
-      });
-      return { status: "SUBMITTED" };
     } catch (err) {
       const code =
         err instanceof TwilioSendError ? `twilio_${err.code ?? err.status ?? "refused"}` : "no_reply";
@@ -241,8 +239,13 @@ export async function sendClientText(input: {
       });
       return { status: "UNCONFIRMED" };
     }
+    await prisma.clientCommsLog.update({
+      where: { id: claimed.id },
+      data: { status: "SUBMITTED", providerMessageId: sent.sid },
+    });
+    return { status: "SUBMITTED" };
   } catch (err) {
     console.error("[client-text] failed:", err instanceof Error ? err.name : "error");
-    return { status: "FAILED" };
+    return { status: dispatched ? "UNCONFIRMED" : "FAILED" };
   }
 }

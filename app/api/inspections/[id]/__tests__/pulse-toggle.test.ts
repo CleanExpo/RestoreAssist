@@ -98,9 +98,18 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
     expect(inspectionUpdate).not.toHaveBeenCalled();
   });
 
-  it.each([null, "09 123 4567"])("refuses texts without a valid mobile (%s)", async (phone) => {
+  it.each([undefined, "021 999 9999", ""])("rejects missing or stale consent (%s)", async (smsMobile) => {
+    const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile }), ctx);
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toBe("The client's mobile changed. Refresh the page and check the number before turning texts on.");
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+    expect(inspectionUpdate).not.toHaveBeenCalled();
+  });
+
+  it("refuses texts to a landline", async () => {
+    const phone = "09 123 4567";
     inspectionFindUnique.mockResolvedValue({ userId: "user_1", client: { phone } });
-    const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1" }), ctx);
+    const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile: phone }), ctx);
     expect(res.status).toBe(400);
     expect((await res.json()).error.message).toBe("This client has no mobile number to text.");
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
@@ -108,7 +117,7 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
 
   it("rejects a stale client without a second write", async () => {
     inspectionUpdateMany.mockResolvedValue({ count: 0 });
-    const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "old" }), ctx);
+    const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "old", smsMobile: "021 234 5678" }), ctx);
     expect(res.status).toBe(409);
     expect((await res.json()).error.message).toBe("The client on this job changed. Refresh the page and check before turning texts on.");
     expect(inspectionUpdate).not.toHaveBeenCalled();
@@ -125,7 +134,7 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
   ])("allows a %s with owner actions", async (role, userId) => {
     getServerSession.mockResolvedValue({ user: { id: "user_1", role } });
     inspectionFindUnique.mockResolvedValue({ userId, client: { phone: "021 234 5678" } });
-    const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1" }), ctx);
+    const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile: "+64212345678" }), ctx);
     expect(res.status).toBe(200);
     expect(inspectionUpdateMany).toHaveBeenCalledWith({
       where: { id: "insp_1", clientId: "client_1", client: { phone: "021 234 5678" } },

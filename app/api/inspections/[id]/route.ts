@@ -310,6 +310,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const inspection = await prisma.inspection.findUnique({
       where: { id },
       include: {
+        client: { select: { phone: true } },
         // Inspection is returned wholesale to the client — enumerate every
         // scalar to preserve response shape per CLAUDE.md rule 4.
         environmentalData: {
@@ -509,11 +510,16 @@ export async function GET(request: NextRequest, context: RouteContext) {
     // RA-8683: `moneyWithheld` tells the job page that values were withheld,
     // so the Job Closed card can say the close summary is hidden instead of
     // looking like a job that never had one.
+    const visibleInspection = canUseOwnerJobActions({
+      role: session.user.role,
+      callerId: session.user.id,
+      ownerId: inspection.userId,
+    }) ? inspection : { ...inspection, client: undefined };
     if (seesMoney) {
-      return NextResponse.json({ inspection });
+      return NextResponse.json({ inspection: visibleInspection });
     }
     return NextResponse.json({
-      inspection: redactMoney(withoutPackageKeys(inspection)),
+      inspection: redactMoney(withoutPackageKeys(visibleInspection)),
       moneyWithheld: true,
     });
   } catch (error) {
@@ -643,7 +649,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         });
       }
       if (body.smsUpdatesEnabled) {
-        const { smsClientId } = body;
+        const { smsClientId, smsMobile } = body;
         if (typeof smsClientId !== "string" || !smsClientId.trim()) {
           return apiError(request, {
             code: "VALIDATION",
@@ -653,7 +659,15 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         }
         const org = await jobOrganisation(inspection.userId, inspection.createdAt);
         const phone = inspection.client?.phone;
-        const smsConsentMobile = toMobileE164(phone, org?.country === "NZ" ? "NZ" : "AU");
+        const country = org?.country === "NZ" ? "NZ" : "AU";
+        const smsConsentMobile = toMobileE164(phone, country);
+        if (typeof smsMobile !== "string" || !smsMobile.trim() || toMobileE164(smsMobile, country) !== smsConsentMobile) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message: "The client's mobile changed. Refresh the page and check the number before turning texts on.",
+            status: 409,
+          });
+        }
         if (!smsConsentMobile) {
           return apiError(request, {
             code: "VALIDATION",

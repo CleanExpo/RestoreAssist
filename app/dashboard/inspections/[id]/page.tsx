@@ -259,6 +259,7 @@ interface Inspection {
   smsUpdatesEnabled?: boolean;
   reportId?: string | null;
   clientId?: string | null;
+  client?: { phone: string | null } | null;
   // RA-7713: the API returns an array (time series since RA-1383); the demo
   // inspection returns a single object. Read it via latestEnvironmentalReading.
   environmentalData: EnvironmentalReading | EnvironmentalReading[] | null;
@@ -1042,7 +1043,11 @@ export default function InspectionDetailPage({
       const res = await fetch(`/api/inspections/${inspection.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ smsUpdatesEnabled: next, smsClientId: next ? inspection.clientId : undefined }),
+        body: JSON.stringify({
+          smsUpdatesEnabled: next,
+          smsClientId: next ? inspection.clientId : undefined,
+          smsMobile: next ? inspection.client?.phone : undefined,
+        }),
       });
       if (res.status === 409) {
         toast.error((await res.json()).error.message);
@@ -1750,6 +1755,9 @@ export default function InspectionDetailPage({
               <span className="font-medium text-neutral-800 dark:text-slate-200">
                 {SMS_JOB_TOGGLE_LABEL}
               </span>
+              {inspection.client?.phone && (
+                <span className="block">Texts go to {inspection.client.phone}</span>
+              )}
               <span className="block text-xs text-neutral-600 dark:text-slate-400">
                 {inspection.clientId ? SMS_JOB_TOGGLE_HINT : "Link a client to this job before turning on texts."}
               </span>
