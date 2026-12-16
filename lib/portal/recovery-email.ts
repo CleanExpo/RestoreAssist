@@ -4,6 +4,7 @@
  * is not stored and no API returns it.
  */
 
+import { PORTAL_PATHS } from "./recovery-paths";
 import { getAppUrl } from "@/lib/app-url";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
 import { escapeHtml } from "@/lib/email";
@@ -19,6 +20,7 @@ export function buildRecoveryEmailHtml(input: {
 }): string {
   const clientName = escapeHtml(input.clientName);
   const url = escapeHtml(input.recoveryUrl);
+  const requestUrl = escapeHtml(`${getAppUrl()}${PORTAL_PATHS.recovery}`);
   const minutes = Math.round(RECOVERY_LIFETIME_SECONDS / 60);
   return `
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -37,6 +39,7 @@ export function buildRecoveryEmailHtml(input: {
               Link not working? Copy and paste this address:<br/>
               ${url}
             </p>
+            <p>If this link has expired you can request another at <a href="${requestUrl}">${requestUrl}</a>.</p>
           </div>
         `;
 }

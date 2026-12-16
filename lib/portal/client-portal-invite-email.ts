@@ -2,12 +2,14 @@ import { escapeHtml } from "@/lib/email";
 
 export function clientPortalInviteSubject(contractorName: string): string {
   const trimmed = contractorName.trim() || "Your restoration team";
-  return `${trimmed} — your secure claim portal`;
+  return `${trimmed} — your secure job page`;
 }
 
 export function buildClientPortalInviteEmailHtml(input: {
   url: string;
   contractorName: string;
+  businessPhone?: string | null;
+  validForDays?: number;
   clientName?: string | null;
   inspectionNumber?: string | null;
   propertyAddress?: string | null;
@@ -25,11 +27,16 @@ export function buildClientPortalInviteEmailHtml(input: {
       ? `<p><strong>${escapeHtml(input.inspectionNumber ?? "Your job")}</strong> — ${escapeHtml(input.propertyAddress)}</p>`
       : "";
 
+  const phone = input.businessPhone?.trim();
+  const days = input.validForDays;
+
   return `${greeting}
-<p>${safeContractor} has shared your restoration claim with you.</p>
+<p><strong>${safeContractor}</strong> has set up a secure page where you can follow your job.</p>
 ${jobLine}
-<p>Use this secure link to view progress, add photos for your assessor, and complete any approvals required:</p>
-<p><a href="${safeUrl}">Open your claim portal</a></p>
+<p>You can add photos for our team and complete any approvals. You do not need to create an account.</p>
+<p><a href="${safeUrl}">Open your job page</a></p>
+${days ? `<p>This link works for ${days} days.</p>` : ""}
+${phone ? `<p>Questions? Call ${safeContractor} on ${escapeHtml(phone)}.</p>` : ""}
 <p style="word-break:break-all;color:#64748b;font-size:12px">${safeUrl}</p>
 <p>If you didn’t expect this email, you can ignore it.</p>
 <p style="color:#94a3b8;font-size:11px">Sent via RestoreAssist on behalf of ${safeContractor}.</p>`;
