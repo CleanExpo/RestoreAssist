@@ -8,6 +8,7 @@ import { DashboardListErrorBanner } from "@/components/dashboard/DashboardListEr
 import type { ParsedApiError } from "@/lib/client/parse-api-error";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { useRouter, useSearchParams } from "next/navigation";
+import { MAX_SEARCH_LENGTH } from "@/lib/search-utils";
 import { isActiveInspectionStatus } from "@/lib/inspections/active-status";
 import { useSession } from "next-auth/react";
 import toast from "react-hot-toast";
@@ -178,6 +179,8 @@ export default function InspectionsPage() {
   if (serverSearch) {
     listParams.set("search", serverSearch);
     listParams.set("limit", "100");
+    // Sent to the server so the filter covers every match, not just page one.
+    if (statusFilter && !activeOnly) listParams.set("status", statusFilter);
   }
   const inspectionsUrl =
     sessionStatus === "loading"
@@ -200,6 +203,7 @@ export default function InspectionsPage() {
   const [extraInspections, setExtraInspections] = useState<Inspection[]>([]);
   const [moreCursor, setMoreCursor] = useState<string | null | undefined>();
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false);
   const moreRequest = useRef<AbortController | null>(null);
   useMobilePullRefreshHandler(async () => {
     moreRequest.current?.abort();
@@ -214,6 +218,7 @@ export default function InspectionsPage() {
     setExtraInspections([]);
     setMoreCursor(undefined);
     setLoadingMore(false);
+    setLoadMoreFailed(false);
     // A selection made on the previous results must never reach a delete.
     setSelectedIds(new Set());
     return () => moreRequest.current?.abort();
@@ -234,6 +239,7 @@ export default function InspectionsPage() {
 
   const loadMore = async () => {
     if (!inspectionsUrl || !cursor || loadingMore) return;
+    setLoadMoreFailed(false);
     const controller = new AbortController();
     moreRequest.current = controller;
     setLoadingMore(true);
@@ -249,8 +255,10 @@ export default function InspectionsPage() {
       setExtraInspections((previous) => [...previous, ...page.inspections]);
       setMoreCursor(page.nextCursor ?? null);
     } catch {
-      if (!controller.signal.aborted)
+      if (!controller.signal.aborted) {
+        setLoadMoreFailed(true);
         toast.error("Could not load more jobs. Try again.");
+      }
     } finally {
       if (!controller.signal.aborted) setLoadingMore(false);
     }
@@ -299,6 +307,28 @@ export default function InspectionsPage() {
       return matchesSearch && matchesStatus && matchesFrom && matchesTo;
     });
   }, [inspections, searchTerm, statusFilter, activeOnly, dateFrom, dateTo]);
+
+  // The API cannot filter by inspection date, so while a date filter and a
+  // search are both set, keep fetching pages (up to 500 rows) before filtering.
+  const MAX_DATE_SCAN_ROWS = 500;
+  const dateScanCapped =
+    Boolean(serverSearch && (dateFrom || dateTo) && cursor) &&
+    inspections.length >= MAX_DATE_SCAN_ROWS;
+  useEffect(() => {
+    if (
+      serverSearch &&
+      (dateFrom || dateTo) &&
+      cursor &&
+      !loading &&
+      !loadingMore &&
+      !loadMoreFailed &&
+      inspections.length < MAX_DATE_SCAN_ROWS
+    ) {
+      void loadMore();
+    }
+    // loadMore is recreated each render; the guards above stop any loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverSearch, dateFrom, dateTo, cursor, loading, loadingMore, loadMoreFailed, inspections.length]);
 
   // Bulk actions reach only what is on screen: a selection a filter has since
   // hidden must not be deleted unseen.
@@ -476,7 +506,7 @@ export default function InspectionsPage() {
           </button>
         )}
         {Object.entries(STATUS_CONFIG).map(([key, cfg]) =>
-          statusCounts[key] ? (
+          serverSearch || statusCounts[key] ? (
             <button
               key={key}
               onClick={() => setStatusFilter(statusFilter === key ? "" : key)}
@@ -487,7 +517,7 @@ export default function InspectionsPage() {
                   : cn(cfg.bg, cfg.color, "hover:opacity-80"),
               )}
             >
-              {cfg.label} ({statusCounts[key]})
+              {serverSearch ? cfg.label : `${cfg.label} (${statusCounts[key]})`}
             </button>
           ) : null,
         )}
@@ -505,9 +535,18 @@ export default function InspectionsPage() {
             aria-label="Search inspections"
             placeholder="Search by inspection number, job number, claim number, client, address or technician..."
             value={searchTerm}
+            maxLength={MAX_SEARCH_LENGTH}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-neutral-900 dark:text-white placeholder:text-neutral-600 dark:placeholder:text-neutral-400 focus:ring-2 focus:ring-brand-harbour-500/50 focus:border-brand-harbour-500 outline-none transition-all"
           />
+          {searchTerm.length >= MAX_SEARCH_LENGTH && (
+            <p
+              role="status"
+              className="absolute left-0 top-full mt-1 text-xs text-neutral-600 dark:text-slate-400"
+            >
+              Search is limited to {MAX_SEARCH_LENGTH} characters.
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
@@ -797,7 +836,13 @@ export default function InspectionsPage() {
           <span role="status" className="text-sm text-neutral-600 dark:text-neutral-400">
             Showing {filtered.length} matching {filtered.length === 1 ? "job" : "jobs"}
           </span>
-          {cursor && (
+          {dateScanCapped && (
+            <span className="text-sm text-neutral-600 dark:text-neutral-400">
+              Showing matches from the newest 500 jobs. Narrow your search to
+              see older ones.
+            </span>
+          )}
+          {cursor && !dateScanCapped && (
             <button
               type="button"
               onClick={loadMore}

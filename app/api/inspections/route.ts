@@ -20,6 +20,7 @@ import {
   reportLinkableInTx,
   resolveInspectionReach,
 } from "@/lib/auth/assert-tenancy";
+import { escapeLike } from "@/lib/search-utils";
 import { parseInspectionDate } from "@/lib/parse-date";
 import {
   enumEqualityOrIn,
@@ -311,7 +312,7 @@ export async function GET(request: NextRequest) {
 
     // Search job references, property, technician and client names.
     if (search && search.trim()) {
-      const match = { contains: search, mode: "insensitive" } as const;
+      const match = { contains: escapeLike(search.trim()), mode: "insensitive" } as const;
       where.OR = [
         { inspectionNumber: match },
         { jobNumber: match },

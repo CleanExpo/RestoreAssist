@@ -3,7 +3,12 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { resolveInspectionReach } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
-import { parseSearchQuery, toPostgresTsquery } from "@/lib/search-utils";
+import {
+  MAX_SEARCH_LENGTH,
+  escapeLike,
+  parseSearchQuery,
+  toPostgresTsquery,
+} from "@/lib/search-utils";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 
@@ -30,6 +35,14 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const q = searchParams.get("q");
     const limit = Math.min(parseInt(searchParams.get("limit") || "20"), 100);
+
+    if ((q || "").trim().length > MAX_SEARCH_LENGTH) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: `Search is limited to ${MAX_SEARCH_LENGTH} characters.`,
+        status: 400,
+      });
+    }
 
     // Parse and validate query
     const query = parseSearchQuery(q || "");
@@ -95,10 +108,10 @@ export async function GET(request: NextRequest) {
     // Every word must match somewhere on the job, so "queen st sam" still
     // finds a job by street plus technician. The raw text is kept for the exact
     // lookup because claim numbers such as CLM/123 carry punctuation.
-    const rawQuery = (q || "").trim().slice(0, 100);
+    const rawQuery = (q || "").trim();
     const words = rawQuery.split(/\s+/).filter(Boolean);
     const fieldsMatching = (text: string) => {
-      const match = { contains: text, mode: "insensitive" } as const;
+      const match = { contains: escapeLike(text), mode: "insensitive" } as const;
       return {
         OR: [
           { inspectionNumber: match },

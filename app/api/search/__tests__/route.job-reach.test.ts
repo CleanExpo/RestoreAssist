@@ -87,4 +87,25 @@ describe("GET /api/search inspection results", () => {
       { title: "INS-2", description: "42 Job St" },
     ]);
   });
+
+  it("matches typed % and _ literally", async () => {
+    await GET(new NextRequest("http://localhost/api/search?q=50%25_off"));
+    const partial = findMany.mock.calls[1][0].where.AND[1].OR[0].OR;
+    expect(partial).toEqual(
+      expect.arrayContaining([
+        { jobNumber: { contains: "50\\%\\_off", mode: "insensitive" } },
+      ]),
+    );
+  });
+
+  it("refuses a search over 100 characters instead of truncating it", async () => {
+    const response = await GET(
+      new NextRequest(`http://localhost/api/search?q=${"a".repeat(101)}`),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      message: "Search is limited to 100 characters.",
+    });
+    expect(findMany).not.toHaveBeenCalled();
+  });
 });

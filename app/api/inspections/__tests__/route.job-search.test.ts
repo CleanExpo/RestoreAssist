@@ -46,3 +46,13 @@ it("returns job and claim numbers in the mobile selection", async () => {
     claimNumber: true,
   });
 });
+
+it("matches typed % and _ literally in the jobs list search", async () => {
+  findMany.mockClear();
+  await GET(new NextRequest("http://localhost/api/inspections?search=50%25_off"));
+  expect(findMany.mock.calls[0][0].where.OR).toEqual(
+    expect.arrayContaining([
+      { jobNumber: { contains: "50\\%\\_off", mode: "insensitive" } },
+    ]),
+  );
+});
