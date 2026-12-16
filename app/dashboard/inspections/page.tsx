@@ -214,6 +214,8 @@ export default function InspectionsPage() {
     setExtraInspections([]);
     setMoreCursor(undefined);
     setLoadingMore(false);
+    // A selection made on the previous results must never reach a delete.
+    setSelectedIds(new Set());
     return () => moreRequest.current?.abort();
   }, [inspectionsUrl]);
 
@@ -357,6 +359,8 @@ export default function InspectionsPage() {
             next.delete(deleteTarget.id!);
             return next;
           });
+          moreRequest.current?.abort();
+          setLoadingMore(false);
           setExtraInspections([]);
           setMoreCursor(undefined);
           toast.success("Inspection deleted");
@@ -373,6 +377,8 @@ export default function InspectionsPage() {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
+          moreRequest.current?.abort();
+          setLoadingMore(false);
           setExtraInspections([]);
           setMoreCursor(undefined);
           setSelectedIds(new Set());
