@@ -200,8 +200,11 @@ export async function POST(
         // behind a 5xx; the retry with the same key then saved a second one.
         const keyResult = getIdempotencyKey(request);
         const key = keyResult.ok ? keyResult.key : null;
-        const moistureReading = await prisma.$transaction((tx) =>
-          createMoistureReadingInTransaction(tx, {
+        const moistureReading = await prisma.$transaction(async (tx) => {
+          // The job lock (the job row, as visit writes and drying-goal
+          // certification claim it): a reading and a certificate never cross.
+          await tx.inspection.updateMany({ where: { id }, data: { updatedAt: new Date() } });
+          return createMoistureReadingInTransaction(tx, {
             inspectionId: id,
             userId,
             data: createData,
@@ -214,8 +217,8 @@ export async function POST(
                   rawBody,
                 }
               : null,
-          }),
-        );
+          });
+        });
 
         void notifyClientDryingChange(id);
 

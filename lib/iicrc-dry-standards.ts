@@ -247,6 +247,17 @@ export function resolveDryingGoal(
   return { target: getDryStandard(material).dryThreshold, basis: "guide" };
 }
 
+/**
+ * A permanent point's own dry target is the job's reference for that spot:
+ * it applies when it is stricter than the material's goal, never when looser.
+ * The one rule for certification and every reader that counts wet readings.
+ */
+export function withPointTarget(goal: DryingGoal, pointTarget?: number | null): DryingGoal {
+  return typeof pointTarget === "number" && Number.isFinite(pointTarget) && pointTarget < goal.target
+    ? { target: pointTarget, basis: "reference" }
+    : goal;
+}
+
 export interface MonitoredReading {
   id?: string;
   location: string;
@@ -293,18 +304,10 @@ export function evaluateDryingGoal(
   const stored: Record<string, number> = {};
   for (const [k, v] of Object.entries(storedTargets)) stored[materialKey(k)] = v;
   for (const r of readings) {
-    const resolved = resolveDryingGoal(
-      r.surfaceType,
-      references,
-      stored[materialKey(r.surfaceType)],
-      r.unit,
+    const goal = withPointTarget(
+      resolveDryingGoal(r.surfaceType, references, stored[materialKey(r.surfaceType)], r.unit),
+      r.pointTarget,
     );
-    // A point's own target is the job's reference for that spot: it applies
-    // when it is stricter than the material's goal.
-    const goal: DryingGoal =
-      typeof r.pointTarget === "number" && Number.isFinite(r.pointTarget) && r.pointTarget < resolved.target
-        ? { target: r.pointTarget, basis: "reference" }
-        : resolved;
     used.add(goal.basis);
     snapshot.push({
       id: r.id,
@@ -352,8 +355,13 @@ export function readingGoalStatus(
   reading: { surfaceType: string; moistureLevel: number; unit: string | null | undefined },
   references: Record<string, number>,
   storedTarget?: number | null,
+  /** The permanent point's own dry target, when the reading is on one. */
+  pointTarget?: number | null,
 ): { goal: DryingGoal; status: MoistureStatus } {
-  const goal = resolveDryingGoal(reading.surfaceType, references, storedTarget, reading.unit);
+  const goal = withPointTarget(
+    resolveDryingGoal(reading.surfaceType, references, storedTarget, reading.unit),
+    pointTarget,
+  );
   const status = getMoistureStatus(
     reading.moistureLevel,
     reading.surfaceType,

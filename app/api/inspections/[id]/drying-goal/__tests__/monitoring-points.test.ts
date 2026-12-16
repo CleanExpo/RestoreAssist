@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   gate: vi.fn(),
   inspectionFindFirst: vi.fn(),
   recordFindUnique: vi.fn(),
+  activePoints: [] as Array<{ id: string; room: string; position: string | null; material: string }>,
 }));
 
 vi.mock("next-auth", () => ({ getServerSession: m.session }));
@@ -26,6 +27,10 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findFirst: m.inspectionFindFirst },
     dryingGoalRecord: { findUnique: m.recordFindUnique },
+    moistureReading: {
+      findMany: async () => (await m.inspectionFindFirst())?.moistureReadings ?? [],
+    },
+    moisturePoint: { findMany: async () => m.activePoints },
   },
 }));
 
@@ -63,6 +68,7 @@ const evaluate = async () => {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  m.activePoints = [];
   m.session.mockResolvedValue({ user: { id: "tech_1" } });
   m.gate.mockResolvedValue({
     ok: true,
@@ -124,5 +130,25 @@ describe("drying goal with monitoring points", () => {
     const r = await evaluate();
     expect(r.body.status).toBe("IN_PROGRESS");
     expect(r.body.failingReadings[0]).toMatchObject({ target: 20 });
+  });
+
+  it("an ACTIVE point with no valid reading keeps the goal open, named plainly", async () => {
+    m.activePoints = [
+      { id: "p_ok", room: "Bedroom", position: null, material: "Drywall" },
+      { id: "p_new", room: "Hallway", position: "north wall", material: "Drywall" },
+    ];
+    m.inspectionFindFirst.mockResolvedValue({
+      id: "insp_1",
+      moistureReadings: [
+        reading({ id: "r1", location: "Bedroom", moistureLevel: 8, pointId: "p_ok", point: { status: "ACTIVE", dryTarget: null } }),
+        // Its only reading was invalidated: not a valid reading.
+        reading({ id: "r2", moistureLevel: 8, pointId: "p_new", point: { status: "ACTIVE", dryTarget: null }, invalidatedAt: at }),
+      ],
+    });
+    const r = await evaluate();
+    expect(r.status).toBe(200);
+    expect(r.body.status).toBe("IN_PROGRESS");
+    expect(r.body.message).toContain("Hallway (north wall)");
+    expect(r.body.unreadPoints).toEqual([{ id: "p_new", room: "Hallway", position: "north wall" }]);
   });
 });

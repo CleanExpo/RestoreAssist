@@ -17,6 +17,9 @@ const m = vi.hoisted(() => ({
   recordFindUnique: vi.fn(),
   txUpdateMany: vi.fn(),
   txFindUnique: vi.fn(),
+  // The job's readings, read through inspectionFindFirst's fixture: once to
+  // answer, and again under the lock before certifying.
+  readings: async () => ((await m.inspectionFindFirst())?.moistureReadings ?? []) as unknown[],
 }));
 
 vi.mock("next-auth", () => ({ getServerSession: m.session }));
@@ -33,6 +36,8 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
     (await m.claim(scope, data))
       ? work({
           dryingGoalRecord: { updateMany: m.txUpdateMany, findUnique: m.txFindUnique },
+          moistureReading: { findMany: () => m.readings() },
+          moisturePoint: { findMany: async () => [] },
         })
       : null,
 }));
@@ -40,6 +45,8 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findFirst: m.inspectionFindFirst },
     dryingGoalRecord: { findUnique: m.recordFindUnique },
+    moistureReading: { findMany: () => m.readings() },
+    moisturePoint: { findMany: async () => [] },
   },
 }));
 
@@ -163,6 +170,25 @@ describe("drying-goal PUT certification (D-028)", () => {
     m.claim.mockResolvedValue(false);
     const res = await put({ signedOffBy: true });
     expect(res.status).toBe(404);
+    expect(m.txUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("a wet reading that lands between the check and the lock certifies nothing", async () => {
+    m.session.mockResolvedValue({ user: { id: "owner_1" } });
+    grant(false);
+    // Dry when first read; wet when read again under the lock.
+    m.claim.mockImplementation(async () => {
+      m.inspectionFindFirst.mockResolvedValue({
+        id: "insp_1",
+        moistureReadings: [
+          { id: "r2", location: "Hall", surfaceType: "Drywall", moistureLevel: 45, recordedAt: new Date(), createdAt: new Date() },
+        ],
+      });
+      return true;
+    });
+    const res = await put({ signedOffBy: true });
+    expect(res.status).toBe(200);
+    expect((await res.json()).status).toBe("IN_PROGRESS");
     expect(m.txUpdateMany).not.toHaveBeenCalled();
   });
 });

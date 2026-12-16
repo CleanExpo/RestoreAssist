@@ -53,59 +53,65 @@ export async function loadClaimContext(
     recordedAt: true,
     createdAt: true,
     pointId: true,
+    point: { select: { dryTarget: true } },
   } as const;
-  // Return-visit round: points are counted from the points themselves, and
-  // each point contributes exactly its newest reading (newest first, id as the
-  // tie-break), however many visits it has been read on. A point whose
-  // material was cut out (REMOVED) is history, not a current point.
-  const [pointRows, legacyRows, pointCount] = await Promise.all([
+  const job = { inspectionId: args.inspectionId, invalidatedAt: null };
+  // No sampling anywhere: each query returns exactly the rows it needs, in a
+  // fixed order (newest first, id as the tie-break), however long the job.
+  const [pointRows, legacyRows, baselines, legacySpots, pointCount] = await Promise.all([
+    // Each permanent point's newest reading. A point whose material was cut
+    // out (REMOVED) is history, not a current point.
     prisma.moistureReading.findMany({
-      where: {
-        inspectionId: args.inspectionId,
-        invalidatedAt: null,
-        pointId: { not: null },
-        point: { status: { not: "REMOVED" } },
-      },
+      where: { ...job, isBaseline: false, pointId: { not: null }, point: { status: { not: "REMOVED" } } },
       select,
       distinct: ["pointId"],
       orderBy: [{ pointId: "asc" }, { recordedAt: "desc" }, { id: "desc" }],
     }),
-    // Older readings without a point: the newest 200, in a fixed order.
+    // Older readings without a point: the newest per location and material.
     prisma.moistureReading.findMany({
-      where: { inspectionId: args.inspectionId, invalidatedAt: null, pointId: null },
+      where: { ...job, isBaseline: false, pointId: null },
+      select,
+      distinct: ["location", "surfaceType"],
+      orderBy: [{ location: "asc" }, { surfaceType: "asc" }, { recordedAt: "desc" }, { id: "desc" }],
+    }),
+    // Every reference (baseline) reading, however old.
+    prisma.moistureReading.findMany({
+      where: { ...job, isBaseline: true },
       select,
       orderBy: [{ recordedAt: "desc" }, { id: "desc" }],
-      take: 200,
+    }),
+    // Older point-less monitoring spots, for the point count.
+    prisma.moistureReading.findMany({
+      where: { ...job, isMonitoringPoint: true, pointId: null },
+      select: { location: true, surfaceType: true },
+      distinct: ["location", "surfaceType"],
     }),
     prisma.moisturePoint.count({
       where: { inspectionId: args.inspectionId, status: { not: "REMOVED" } },
     }),
   ]);
-  const readings = [
-    ...pointRows.filter((r) => r.pointId),
-    ...legacyRows.filter((r) => !r.pointId),
-  ];
 
-  const latest = latestMonitoringReadingsForDryingGoal(readings);
+  const latest = latestMonitoringReadingsForDryingGoal([...pointRows, ...legacyRows]);
   // RA-8517: no fixed number here. The drying goal owner decides, using the
-  // job's reference readings first and the guide only without one.
-  const references = pickReferenceReadings(readings);
+  // job's reference readings first and the guide only without one, and (as
+  // certification does) a point's own stricter dry target.
+  const references = pickReferenceReadings(baselines);
   const wetReadingCount = latest.filter(
     (r) =>
       readingGoalStatus(
         { surfaceType: r.surfaceType, moistureLevel: r.moistureLevel, unit: r.unit },
         references,
+        undefined,
+        r.point?.dryTarget ?? null,
       ).status !== "dry",
   ).length;
-  const baselineCaptured = readings.some((r) => r.isBaseline);
+  const baselineCaptured = baselines.length > 0;
   // Permanent points from the point table, plus older point-less monitoring
   // spots grouped by location and material as before.
   const monitoringPointCount =
     pointCount +
     new Set(
-      legacyRows
-        .filter((r) => !r.pointId && r.isMonitoringPoint)
-        .map((r) => `${r.location.trim().toLowerCase()}|${r.surfaceType.trim().toLowerCase()}`),
+      legacySpots.map((r) => `${r.location.trim().toLowerCase()}|${r.surfaceType.trim().toLowerCase()}`),
     ).size;
 
   const wdc = await prisma.waterDamageClassification.findUnique({
