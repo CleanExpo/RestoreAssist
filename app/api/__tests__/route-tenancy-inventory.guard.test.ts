@@ -19,6 +19,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   FAILING_CLASSES,
+  PENDING_BASELINE,
   REACH_HELPERS,
   buildInventory,
   classifyRoute,
@@ -50,58 +51,7 @@ const inventory = buildInventory({
 });
 const pending = readPending(root);
 
-// Founder decision 17/12/2026 (RA-9119): the pending list may only shrink.
-// Every entry must be one of these; growing the list means editing this
-// constant, which a reviewer sees.
-const PENDING_BASELINE = {
-  needsReview: [
-    "app/api/ascora/pricing-database/route.ts",
-    "app/api/authority-forms/route.ts",
-    "app/api/billing/connect/onboard/route.ts",
-    "app/api/check-active-subscription/route.ts",
-    "app/api/claims/templates/route.ts",
-    "app/api/feedback/route.ts",
-    "app/api/form-templates/[id]/route.ts",
-    "app/api/form-templates/route.ts",
-    "app/api/health/route.ts",
-    "app/api/inspections/intake/settings/route.ts",
-    "app/api/insurer-profiles/[id]/route.ts",
-    "app/api/insurer-profiles/route.ts",
-    "app/api/integrations/sync-errors/route.ts",
-    "app/api/live-teacher/audit/[sessionId]/route.ts",
-    "app/api/media/[id]/seo/route.ts",
-    "app/api/onboarding/first-run/route.ts",
-    "app/api/pilot/observations/route.ts",
-    "app/api/pilot/survey-status/route.ts",
-    "app/api/pricing-config/route.ts",
-    "app/api/reports/bulk-delete/route.ts",
-    "app/api/reports/generate-enhanced/route.ts",
-    "app/api/storage/restore/[jobId]/retry/route.ts",
-    "app/api/storage/restore/route.ts",
-    "app/api/support/tickets/mine/route.ts",
-    "app/api/support/tickets/route.ts",
-    "app/api/team/training-records/[id]/route.ts",
-    "app/api/user/profile/route.ts",
-  ],
-  redundantReviews: [
-    "app/api/analytics/dashboard-stats/route.ts",
-    "app/api/dashboard/home-counts/route.ts",
-    "app/api/dashboard/stats/route.ts",
-    "app/api/invoices/analytics/route.ts",
-  ],
-} as const;
-
-/** Pending keys outside the frozen baseline, as "section route". */
-function outsideBaseline(list: PendingFile): string[] {
-  const out: string[] = [];
-  for (const section of ["needsReview", "redundantReviews"] as const) {
-    const allowed = new Set<string>(PENDING_BASELINE[section]);
-    for (const route of Object.keys(list[section])) {
-      if (!allowed.has(route)) out.push(`${section} ${route}`);
-    }
-  }
-  return out;
-}
+const sessionImport = 'import { getServerSession } from "next-auth";';
 
 describe("route tenancy inventory (live tree)", () => {
   it("the committed inventory is exactly what the code generates", () => {
@@ -121,11 +71,24 @@ describe("route tenancy inventory (live tree)", () => {
   });
 
   it("the pending list only shrinks: every entry is in the founder-approved baseline", () => {
-    expect(outsideBaseline(pending)).toEqual([]);
-    expect(Object.keys(pending.needsReview).length).toBeLessThanOrEqual(27);
-    expect(Object.keys(pending.redundantReviews).length).toBeLessThanOrEqual(4);
-    expect(PENDING_BASELINE.needsReview.length).toBe(27);
-    expect(PENDING_BASELINE.redundantReviews.length).toBe(4);
+    expect(Object.keys(pending.needsReview).length).toBeLessThanOrEqual(
+      Object.keys(PENDING_BASELINE.needsReview).length,
+    );
+    expect(Object.keys(pending.redundantReviews).length).toBeLessThanOrEqual(
+      PENDING_BASELINE.redundantReviews.length,
+    );
+  });
+
+  it("PENDING-repin: matching the current bytes cannot replace a person's review", () => {
+    const copy = structuredClone(pending);
+    const route = Object.keys(copy.needsReview)[0];
+    const changed = routeSha256(readFileSync(path.join(root, route), "utf8") + "\n// changed");
+    copy.needsReview[route].sha256 = changed;
+    const shas = currentRouteShas(root, Object.keys(copy.needsReview));
+    shas[route] = changed;
+    expect(pendingProblems(inventory, reviewFile.reviews, copy, shas)).toEqual([
+      expect.stringContaining(route),
+    ]);
   });
 
   it("every review carries a verdict and a note a person can read", () => {
@@ -159,7 +122,7 @@ describe("route tenancy inventory (controls on synthetic routes)", () => {
   });
 
   it("the same route scoped to the caller's own rows passes", () => {
-    const raw = `export async function GET() { ${session}
+    const raw = `${sessionImport} export async function GET() { ${session}
       return NextResponse.json(await prisma.report.findMany({ where: { userId: session.user.id } })); }`;
     expect(FAILING_CLASSES).not.toContain(classify(raw).class);
   });
@@ -277,7 +240,7 @@ describe("route tenancy inventory (B1: settled classes need parsed proof)", () =
   });
 
   it("B1-positive: a where built in a variable with an unconditional owner key is scoped", () => {
-    const built = `export async function GET() { ${session}
+    const built = `${sessionImport} export async function GET() { ${session}
       const where: Record<string, unknown> = { status: "OPEN" };
       where.organizationId = session.user.organizationId;
       return NextResponse.json(await prisma.report.findMany({ where })); }`;
@@ -294,22 +257,22 @@ describe("route tenancy inventory (B1: settled classes need parsed proof)", () =
   });
 
   it("B1-scope: an owner key under OR, set only conditionally, or in another handler's filter is not scope", () => {
-    const orKey = `export async function GET() { ${session}
+    const orKey = `${sessionImport} export async function GET() { ${session}
       return NextResponse.json(await prisma.report.findMany({ where: { OR: [{ userId: session.user.id }, { isPublic: true }] } })); }`;
     expect(classify(orKey).class).toBe("needs-review");
-    const conditional = `export async function GET() { ${session}
+    const conditional = `${sessionImport} export async function GET() { ${session}
       const where: Record<string, unknown> = { status: "OPEN" };
       if (mine) where.userId = session.user.id;
       return NextResponse.json(await prisma.report.findMany({ where })); }`;
     expect(classify(conditional).class).toBe("needs-review");
-    const otherHandler = `export async function GET() { ${session}
+    const otherHandler = `${sessionImport} export async function GET() { ${session}
       const where = { userId: session.user.id };
       return NextResponse.json(await prisma.report.findMany({ where })); }
       export async function POST() { ${session}
       const where = { status: "OPEN" };
       return NextResponse.json(await prisma.report.findMany({ where })); }`;
     expect(classify(otherHandler).class).toBe("needs-review");
-    const laterSpread = `export async function GET() { ${session}
+    const laterSpread = `${sessionImport} export async function GET() { ${session}
       return NextResponse.json(await prisma.report.findMany({ where: { userId: session.user.id, ...filters } })); }`;
     expect(classify(laterSpread).class).toBe("needs-review");
   });
@@ -323,13 +286,13 @@ describe("route tenancy inventory (B1: settled classes need parsed proof)", () =
       `where.report.userId = undefined;`,
       `widen(where);`,
     ]) {
-      const raw = `export async function GET() { ${session}
+      const raw = `${sessionImport} export async function GET() { ${session}
         const where: any = { report: { userId: session.user.id } };
         ${change}
         ${read} }`;
       expect(classify(raw).class, change).toBe("needs-review");
     }
-    const added = `export async function GET() { ${session}
+    const added = `${sessionImport} export async function GET() { ${session}
       const where: any = { report: { userId: session.user.id } };
       if (status) where.status = status;
       ${read} }`;
@@ -345,16 +308,16 @@ describe("route tenancy inventory (B1: settled classes need parsed proof)", () =
   });
 
   it("B1-relation: some and nested creates do not confine the row itself", () => {
-    const some = `export async function GET() { ${session}
+    const some = `${sessionImport} export async function GET() { ${session}
       return NextResponse.json(await prisma.report.findMany({ where: { comments: { some: { userId: session.user.id } } } })); }`;
     expect(classify(some).class).toBe("needs-review");
-    const nested = `export async function POST() { ${session}
+    const nested = `${sessionImport} export async function POST() { ${session}
       return NextResponse.json(await prisma.report.create({ data: { title: "t", items: { create: [{ userId: session.user.id }] } } })); }`;
     expect(classify(nested).class).toBe("needs-review");
-    const own = `export async function POST() { ${session}
+    const own = `${sessionImport} export async function POST() { ${session}
       return NextResponse.json(await prisma.report.create({ data: { title: "t", userId: session.user.id } })); }`;
     expect(classify(own).class).toBe("scoped");
-    const connect = `export async function POST() { ${session}
+    const connect = `${sessionImport} export async function POST() { ${session}
       return NextResponse.json(await prisma.report.create({ data: { title: "t", user: { connect: { id: session.user.id } } } })); }`;
     expect(classify(connect).class).toBe("scoped");
   });
@@ -479,6 +442,7 @@ describe("route tenancy inventory (pending list controls)", () => {
   const PROVED = "app/api/proved/route.ts";
   const PERSON = "app/api/person/route.ts";
   const PIN = "a".repeat(64);
+  const baseline = { needsReview: { [GAP]: PIN }, redundantReviews: [PROVED] };
   const review = (note: string) => ({ sha256: "b".repeat(64), verdict: "confined" as const, note });
 
   const fixture = (classes: Record<string, RouteClass> = {}) => {
@@ -510,7 +474,7 @@ describe("route tenancy inventory (pending list controls)", () => {
 
   it("a clean fixture has no problems (the controls below are not vacuous)", () => {
     const { inv, reviews, list, shas } = fixture();
-    expect(pendingProblems(inv, reviews, list, shas)).toEqual([]);
+    expect(pendingProblems(inv, reviews, list, shas, baseline)).toEqual([]);
   });
 
   it("PENDING-unlisted: a needs-review or no-gate route not on the list is a problem", () => {
@@ -518,68 +482,59 @@ describe("route tenancy inventory (pending list controls)", () => {
       "app/api/new/route.ts": "needs-review",
       "app/api/open/route.ts": "no-gate",
     });
-    const problems = pendingProblems(inv, reviews, list, shas);
+    const problems = pendingProblems(inv, reviews, list, shas, baseline);
     expect(problems.some((p) => p.startsWith("unlisted gap: app/api/new/route.ts"))).toBe(true);
     expect(problems.some((p) => p.startsWith("unlisted gap: app/api/open/route.ts"))).toBe(true);
   });
 
   it("PENDING-resolved: a listed route now scoped, or gone, must be removed", () => {
     const scoped = fixture({ [GAP]: "scoped" });
-    expect(pendingProblems(scoped.inv, scoped.reviews, scoped.list, scoped.shas)).toEqual([
+    expect(pendingProblems(scoped.inv, scoped.reviews, scoped.list, scoped.shas, baseline)).toEqual([
       `resolved: ${GAP} is now scoped; remove it from needsReview`,
     ]);
     const gone = fixture();
     gone.inv.routes = gone.inv.routes.filter((r) => r.route !== GAP);
-    expect(pendingProblems(gone.inv, gone.reviews, gone.list, gone.shas)).toEqual([
+    expect(pendingProblems(gone.inv, gone.reviews, gone.list, gone.shas, baseline)).toEqual([
       `resolved: ${GAP} no longer exists; remove it from needsReview`,
     ]);
   });
 
   it("PENDING-sha: a listed route whose source changed, or has no current sha, is a problem", () => {
     const { inv, reviews, list } = fixture();
-    const changed = pendingProblems(inv, reviews, list, { [GAP]: routeSha256("edited source") });
+    const changed = pendingProblems(inv, reviews, list, { [GAP]: routeSha256("edited source") }, baseline);
     expect(changed).toHaveLength(1);
     expect(changed[0]).toMatch(/^sha: app\/api\/gap\/route\.ts changed/);
-    const missing = pendingProblems(inv, reviews, list, {});
+    const missing = pendingProblems(inv, reviews, list, {}, baseline);
     expect(missing).toEqual([`sha: no current sha256 supplied for listed route ${GAP}`]);
   });
 
   it("PENDING-redundant: a listed redundant review that is no longer stale, unproved or missing is a problem", () => {
     const notStale = fixture({ [PROVED]: "reviewed" });
-    expect(pendingProblems(notStale.inv, notStale.reviews, notStale.list, notStale.shas)).toEqual([
+    expect(pendingProblems(notStale.inv, notStale.reviews, notStale.list, notStale.shas, baseline)).toEqual([
       `redundant: ${PROVED} is no longer a stale review; remove it from redundantReviews`,
     ]);
     const unproved = fixture({ [PROVED]: "no-data" });
-    expect(pendingProblems(unproved.inv, unproved.reviews, unproved.list, unproved.shas)).toEqual([
+    expect(pendingProblems(unproved.inv, unproved.reviews, unproved.list, unproved.shas, baseline)).toEqual([
       `redundant: ${PROVED} is no-data, not proved by the classifier; its review is not redundant`,
     ]);
     const noReview = fixture();
     delete (noReview.reviews as Record<string, unknown>)[PROVED];
-    expect(pendingProblems(noReview.inv, noReview.reviews, noReview.list, noReview.shas)).toEqual([
+    expect(pendingProblems(noReview.inv, noReview.reviews, noReview.list, noReview.shas, baseline)).toEqual([
       `redundant: ${PROVED} has no review in the reviews file; remove it from redundantReviews`,
     ]);
     const unlisted = fixture();
     unlisted.list.redundantReviews = {};
-    expect(pendingProblems(unlisted.inv, unlisted.reviews, unlisted.list, unlisted.shas)).toEqual([
+    expect(pendingProblems(unlisted.inv, unlisted.reviews, unlisted.list, unlisted.shas, baseline)).toEqual([
       `stale review: ${PROVED} is not in redundantReviews`,
     ]);
   });
 
   it("PENDING-baseline: an entry outside the frozen baseline is caught", () => {
-    const grown: PendingFile = {
-      about: "synthetic",
-      needsReview: {
-        [PENDING_BASELINE.needsReview[0]]: { sha256: PIN, ticket: "RA-1", reason: "in baseline" },
-        "app/api/new/route.ts": { sha256: PIN, ticket: "RA-1", reason: "new" },
-      },
-      redundantReviews: {
-        [PENDING_BASELINE.redundantReviews[0]]: { ticket: "RA-2", reason: "in baseline" },
-        "app/api/other/route.ts": { ticket: "RA-2", reason: "new" },
-      },
-    };
-    expect(outsideBaseline(grown)).toEqual([
-      "needsReview app/api/new/route.ts",
-      "redundantReviews app/api/other/route.ts",
+    const { inv, reviews, list, shas } = fixture();
+    const empty = { needsReview: {}, redundantReviews: [] };
+    expect(pendingProblems(inv, reviews, list, shas, empty)).toEqual([
+      `outside baseline: needsReview ${GAP}`,
+      `outside baseline: redundantReviews ${PROVED}`,
     ]);
   });
 

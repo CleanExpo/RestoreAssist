@@ -24,34 +24,33 @@
  *   admin           every handler returns early on verifyAdminFromDb (imported from
  *                   lib/admin-auth) before any data: platform administrators.
  *   reach-helper    calls an owner of D-023 reach, imported from lib/auth/assert-tenancy.
- *   scoped          every Prisma call on a tenant model has an owner KEY in its
- *                   parsed where (or create data).
+ *   scoped          every Prisma call on a tenant model has a caller-derived owner
+ *                   value in its parsed where (or create data).
  *   no-data         authenticated, no Prisma use at all (delegates to lib/).
  *   reviewed        a person read the route and recorded the verdict, pinned to
  *                   the exact bytes read (docs/security/route-tenancy-reviews.json).
- *   needs-review    authenticated, touches tenant data, no scope evidence. THE GAP
+ *   needs-review    a required proof is missing. THE GAP
  *                   CLASS: the guard fails on any route here that is not on the
  *                   shrink-only pending list (pendingProblems, below).
  *   no-gate         not exempt and not authenticated. Also a failure.
  *
  * A settled class (admin, reach-helper, scoped, no-data) needs parsed proof:
- * names resolve to their real imports, scope comes from the keys of the parsed
- * filter, and a client use the scan cannot tie to a filter (an alias, a dynamic
- * index, a delegate handed to a helper) is recorded as `unresolved` and lands
- * in needs-review. Anything ambiguous fails closed.
+ * admin and reach helpers must resolve to real imports. Owner scope requires
+ * both a filter key and a caller-derived value. After the admin check, raw
+ * SQL and unresolved client use take precedence over a reach helper.
  *
  * NAMED LIMITS (the record is a floor, not proof):
- *   1. `scoped` means each Prisma call's filter has an owner or organisation
- *      KEY; it does not prove the key's value is the caller's. A row's own `id`
- *      never counts. `reach-helper` means a helper is called, not that it runs
- *      before every write.
+ *   1. RA-9176: a reach helper call settles the route without proving its
+ *      result flows into each operation. Scope recognises a limited set of
+ *      caller-derived values, including a lookup of the caller's user row.
  *   2. Data access inside lib/ is not followed. A route that only calls lib/,
  *      or hands the bare client to it, is `no-data`: the lib function owns the
  *      scope, and is reviewed with its owner. An admin gate inside a local
  *      helper is not followed either; such a route needs a person.
- *   3. Raw SQL is reported as `raw-sql` and always needs a person.
- *   4. Authentication itself is audited by scripts/audit-api-routes.ts; this
- *      record reuses its gate decision rather than making a second one.
+ *   3. After the gate check, only strict admin proof settles raw SQL.
+ *   4. The live gate check follows names to an early exit and honours the
+ *      separate API audit's reviewed route pins. It does not prove that
+ *      every handler checks a session or that a signature check succeeds.
  */
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -63,6 +62,7 @@ import {
   isGated,
   isPrefixMatch,
   isPublicTokenRoute,
+  REVIEWED_ROUTE_GATES,
 } from "./audit-api-routes";
 import { stripComments } from "./strip-comments";
 
@@ -135,6 +135,24 @@ export interface Inventory {
   routes: RouteRecord[];
 }
 
+// RA-9119 K1: excluded from the non-tenant list for these reasons.
+// interviewStandardsMapping: belongs to InterviewSession (userId)
+// exceptionReason: belongs to EvidenceItem -> Inspection, approvedById
+// rolePermission: belongs to WorkspaceRole (workspaceId)
+// idempotencyRecord: responseBody stores tenant API responses
+// verificationToken: identifier is a user email
+// passwordResetToken: email column
+// formTemplateVersion: belongs to FormTemplate (userId), changedBy
+// webhookEvent: integrationId -> Integration (tenant), payload
+// drNrpgWebhookLog: jobSync -> tenant job, payload
+// drNrpgWebhookEvent: integrationId -> DrNrpgIntegration (tenant)
+// contentPost: jobId -> ContentJob (userId)
+// contentAnalytics: postId -> ContentPost -> ContentJob (userId)
+// teacherUtterance: session -> LiveTeacherSession (userId, inspectionId), content
+// teacherToolCall: session -> LiveTeacherSession (userId), args/result
+// adminImpersonation: adminUserId, targetUserId, ipAddress
+// outboundEmailDelivery: recipient email
+
 /** Models that hold no tenant's data: reference data, platform logs, auth plumbing. */
 export const NON_TENANT_MODELS: ReadonlySet<string> = new Set([
   "buildingCode",
@@ -144,39 +162,23 @@ export const NON_TENANT_MODELS: ReadonlySet<string> = new Set([
   "insurancePolicyRequirement",
   "subscriptionTier",
   "interviewQuestion",
-  "interviewStandardsMapping",
   "iicrcChunk",
   "standardsChunk",
   "appRelease",
-  "exceptionReason",
   "permission",
-  "rolePermission",
   "abnLookupCache",
   "promptVariant",
   "evaluationRun",
   "rateLimitHit",
-  "idempotencyRecord",
   "cronJobRun",
   "databaseInstanceSentinel",
   "mediaCleanupTask",
   "nativeAuthNonce",
-  "verificationToken",
-  "passwordResetToken",
   "regulatoryDocument",
   "authorityFormTemplate",
-  "formTemplateVersion",
   "agentDefinition",
   "gateCheck",
-  "webhookEvent",
-  "drNrpgWebhookLog",
-  "drNrpgWebhookEvent",
   "brandAmbassadorPost",
-  "contentPost",
-  "contentAnalytics",
-  "teacherUtterance",
-  "teacherToolCall",
-  "adminImpersonation",
-  "outboundEmailDelivery",
   "overrideGovernanceReport",
 ]);
 
@@ -246,7 +248,7 @@ export const REACH_HELPERS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Keys that name whose record a row is. Only a KEY of the parsed filter counts:
+ * Owner keys must occur in the parsed filter with a caller-derived value.
  * a value, a comment or a variable name proves nothing.
  */
 const OWNER_KEYS: ReadonlySet<string> = new Set([
@@ -346,6 +348,8 @@ interface RouteFacts {
   helpers: string[];
   /** Every exported handler returns early on a failed verifyAdminFromDb from ADMIN_MODULE. */
   adminGated: boolean;
+  /** Admin check awaited and no data access in its catch or finally. */
+  adminStrict: boolean;
 }
 
 function methodsOf(sf: ts.SourceFile): string[] {
@@ -488,8 +492,13 @@ function isValueReference(id: ts.Identifier): boolean {
   return true;
 }
 
-/** A step statement that adds to a filter variable: a key name, or an object of keys. */
-type Step = ts.ObjectLiteralExpression | string;
+/** A step statement that adds to a filter variable: a key and value, or an object of keys. */
+interface KeyStep {
+  key: string;
+  value: ts.Expression;
+}
+type Step = ts.ObjectLiteralExpression | KeyStep;
+const isKeyStep = (s: Step): s is KeyStep => !("kind" in s);
 
 /** One value an expression can hold: an object literal with its step-added keys, or nothing. */
 type Candidate = { literal: ts.ObjectLiteralExpression; steps: Step[] } | "empty";
@@ -590,12 +599,12 @@ function resolveBinding(
     }
     const steps: Step[] = [];
     let unknown = false;
-    const addKey = (key: string, at: ts.Node, lit?: ts.ObjectLiteralExpression): void => {
+    const addKey = (key: string, at: ts.BinaryExpression | ts.CallExpression): void => {
       if (reassigned.length > 0 || keys.has(key)) {
         unknown = true;
       } else if (isUnconditional(at)) {
         keys.add(key);
-        if (!lit) steps.push(key);
+        if (ts.isBinaryExpression(at)) steps.push({ key, value: at.right });
       }
     };
     const scanWrites = (node: ts.Node): void => {
@@ -641,7 +650,7 @@ function resolveBinding(
             for (const p of lit.properties) {
               const k = ts.isSpreadAssignment(p) ? null : propertyName(p.name);
               if (k === null) unknown = true;
-              else addKey(k, node, lit);
+              else addKey(k, node);
             }
             if (!unknown && isUnconditional(node) && steps.length === before) steps.push(lit);
           }
@@ -724,26 +733,26 @@ function spreadIsKnown(expr: ts.Expression, depth = 0): boolean {
 }
 
 /**
- * THE ONE OWNER of "this filter names whose record it is". It reads only the
- * KEYS of the parsed object: an owner key at the top level, under AND, under a
- * relation filter or inside a compound unique key; or `id` under an owner
- * relation (the same claim as the owner key itself). Keys under OR, NOT,
+ * A caller-derived owner value can appear at the top level, under AND,
+ * under a relation filter or inside a compound unique key. An owner
+ * relation also accepts a caller-derived `id`. Keys under OR, NOT,
  * none, every or isNot do not confine. A spread the scan cannot see into,
  * placed after the owner key, could overwrite it, so it cancels the proof.
  * When the filter can hold several values, every one of them must prove.
  */
-function provesOwner(expr: ts.Expression, idIsOwner: boolean, depth = 0): boolean {
+function provesOwner(ctx: OwnerContext, expr: ts.Expression, idIsOwner: boolean, depth = 0): boolean {
   if (depth > 8) return false;
   const e = unwrap(expr);
   if (ts.isArrayLiteralExpression(e)) {
-    return e.elements.length > 0 && e.elements.every((el) => provesOwner(el, idIsOwner, depth + 1));
+    return e.elements.length > 0 && e.elements.every((el) => provesOwner(ctx, el, idIsOwner, depth + 1));
   }
   const cands = candidatesOf(e);
   if (!cands || cands.length === 0) return false;
-  return cands.every((c) => c !== "empty" && literalProvesOwner(c, idIsOwner, depth));
+  return cands.every((c) => c !== "empty" && literalProvesOwner(ctx, c, idIsOwner, depth));
 }
 
 function literalProvesOwner(
+  ctx: OwnerContext,
   obj: { literal: ts.ObjectLiteralExpression; steps: Step[] },
   idIsOwner: boolean,
   depth: number,
@@ -753,42 +762,185 @@ function literalProvesOwner(
   for (const prop of obj.literal.properties) {
     if (ts.isSpreadAssignment(prop)) {
       if (!spreadIsKnown(prop.expression)) proven = false;
-      else if (provesOwner(prop.expression, idIsOwner, depth + 1)) proven = true;
+      else if (provesOwner(ctx, prop.expression, idIsOwner, depth + 1)) proven = true;
       continue;
     }
     if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue;
     const key = propertyName(prop.name);
     if (key === null || NON_CONFINING_KEYS.has(key)) continue;
     if (ownsKey(key)) {
-      proven = true;
+      if (isCallerValue(ctx, ts.isPropertyAssignment(prop) ? prop.initializer : prop.name)) proven = true;
     } else if (ts.isPropertyAssignment(prop)) {
       if (key === "AND") {
         const v = unwrap(prop.initializer);
         const parts = ts.isArrayLiteralExpression(v) ? [...v.elements] : [v];
-        if (parts.some((part) => provesOwner(part, false, depth + 1))) proven = true;
+        if (parts.some((part) => provesOwner(ctx, part, false, depth + 1))) proven = true;
       } else {
         const childIdIsOwner =
           OWNER_RELATIONS.has(key) || (idIsOwner && RELATION_PASS_THROUGH.has(key));
-        if (provesOwner(prop.initializer, childIdIsOwner, depth + 1)) proven = true;
+        if (provesOwner(ctx, prop.initializer, childIdIsOwner, depth + 1)) proven = true;
       }
     }
   }
   for (const step of obj.steps) {
-    if (typeof step === "string" ? ownsKey(step) : provesOwner(step, idIsOwner, depth + 1)) {
-      proven = true;
-    }
+    const scoped = isKeyStep(step)
+      ? ownsKey(step.key) && isCallerValue(ctx, step.value)
+      : provesOwner(ctx, step, idIsOwner, depth + 1);
+    if (scoped) proven = true;
   }
   return proven;
 }
 
+interface OwnerContext {
+  sessionFns: ReadonlySet<string>;
+  helpers: ReadonlyMap<string, string>;
+}
+
+/** The initialiser of the const declaration (plain name or destructured) that binds `use`. */
+function boundInit(use: ts.Identifier): ts.Expression | null {
+  const name = use.text;
+  const binds = (n: ts.BindingName): boolean =>
+    ts.isIdentifier(n)
+      ? n.text === name
+      : n.elements.some((el) => !ts.isOmittedExpression(el) && binds(el.name));
+  for (let cur: ts.Node = use; cur.parent; cur = cur.parent) {
+    const scope = cur.parent;
+    if (ts.isFunctionLike(scope)) {
+      for (const p of scope.parameters) if (binds(p.name)) return null;
+    }
+    if (!ts.isBlock(scope) && !ts.isSourceFile(scope)) continue;
+    let found: ts.VariableDeclaration | null = null;
+    for (const stmt of scope.statements) {
+      if (!ts.isVariableStatement(stmt) || stmt.end > use.pos) continue;
+      for (const d of stmt.declarationList.declarations) if (binds(d.name)) found = d;
+    }
+    if (found) {
+      const list = found.parent;
+      const isConst = ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const) !== 0;
+      return isConst && found.initializer ? found.initializer : null;
+    }
+  }
+  return null;
+}
+
+/** True when the expression is (a part of) what an imported reach helper returned. */
+function helperDerived(ctx: OwnerContext, expr: ts.Expression, depth = 0): boolean {
+  if (depth > 8 || ctx.helpers.size === 0) return false;
+  const e = unwrap(expr);
+  if (ts.isAwaitExpression(e)) return helperDerived(ctx, e.expression, depth + 1);
+  if (ts.isCallExpression(e)) {
+    const c = unwrap(e.expression);
+    return ts.isIdentifier(c) && ctx.helpers.has(c.text);
+  }
+  if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+    return helperDerived(ctx, e.expression, depth + 1);
+  }
+  if (ts.isIdentifier(e)) {
+    const init = boundInit(e);
+    return init !== null && helperDerived(ctx, init, depth + 1);
+  }
+  return false;
+}
+
+const hasOptionalChain = (e: ts.Expression): boolean => {
+  let cur: ts.Expression = e;
+  for (;;) {
+    const u = unwrap(cur);
+    if (ts.isPropertyAccessExpression(u) || ts.isElementAccessExpression(u)) {
+      if (u.questionDotToken) return true;
+      cur = u.expression;
+    } else return false;
+  }
+};
+
+/** `S` is a const bound to `await <sessionFn>(...)`. */
+function isSessionConst(ctx: OwnerContext, id: ts.Identifier): boolean {
+  const v = constValue(id);
+  if (v === null) return false;
+  let init = unwrap(v);
+  if (!ts.isAwaitExpression(init)) return false;
+  init = unwrap(init.expression);
+  return ts.isCallExpression(init) && ts.isIdentifier(init.expression) && ctx.sessionFns.has(init.expression.text);
+}
+
+/** `S.user.<field>` with S a session const, no optional chaining. */
+function isSessionUserField(ctx: OwnerContext, expr: ts.Expression, fields: readonly string[]): boolean {
+  const e = unwrap(expr);
+  if (hasOptionalChain(e)) return false;
+  if (!ts.isPropertyAccessExpression(e) || !fields.includes(e.name.text)) return false;
+  const user = unwrap(e.expression);
+  if (!ts.isPropertyAccessExpression(user) || user.name.text !== "user") return false;
+  const sess = unwrap(user.expression);
+  return ts.isIdentifier(sess) && isSessionConst(ctx, sess);
+}
+
+const USER_FINDS = new Set(["findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow"]);
+
+/** `U` is a const bound to `await <client>.user.find*({ where: { id: <caller id> | email: S.user.email } })`. */
+function isCallerUserRow(ctx: OwnerContext, id: ts.Identifier, depth: number): boolean {
+  const v = constValue(id);
+  if (v === null) return false;
+  let init = unwrap(v);
+  if (!ts.isAwaitExpression(init)) return false;
+  init = unwrap(init.expression);
+  if (!ts.isCallExpression(init)) return false;
+  const callee = unwrap(init.expression);
+  if (!ts.isPropertyAccessExpression(callee) || !USER_FINDS.has(callee.name.text)) return false;
+  const model = unwrap(callee.expression);
+  if (!ts.isPropertyAccessExpression(model) || model.name.text !== "user") return false;
+  const arg = init.arguments[0] ? unwrap(init.arguments[0]) : null;
+  if (!arg || !ts.isObjectLiteralExpression(arg)) return false;
+  for (const p of arg.properties) {
+    if (!ts.isPropertyAssignment(p) || propertyName(p.name) !== "where") continue;
+    const w = unwrap(p.initializer);
+    if (!ts.isObjectLiteralExpression(w)) return false;
+    return w.properties.some((q) => {
+      const k = ts.isPropertyAssignment(q) || ts.isShorthandPropertyAssignment(q) ? propertyName(q.name) : null;
+      const val = ts.isPropertyAssignment(q) ? q.initializer : ts.isShorthandPropertyAssignment(q) ? q.name : null;
+      if (!val) return false;
+      if (k === "id") return isSessionUserField(ctx, val, ["id"]) || isCallerValueId(ctx, val, depth + 1);
+      if (k === "email") return isSessionUserField(ctx, val, ["email"]);
+      return false;
+    });
+  }
+  return false;
+}
+
+/** A const that is exactly S.user.id. */
+function isCallerValueId(ctx: OwnerContext, expr: ts.Expression, depth: number): boolean {
+  if (depth > 6) return false;
+  const e = unwrap(expr);
+  if (ts.isIdentifier(e)) {
+    const v = constValue(e);
+    return v !== null && isCallerValueId(ctx, v, depth + 1);
+  }
+  return isSessionUserField(ctx, e, ["id"]);
+}
+
 /**
- * Whether a model call names its owner: the `where` of a read, update, delete
- * or upsert; the `data` of a create (every row of a createMany). The call's
- * argument object must be visible; a later spread the scan cannot see into
- * may replace the filter.
+ * r1: the value of an owner key is a positive proof of the caller: S.user.id,
+ * S.user.organizationId, the caller's user row's id/organizationId,
+ * a const assigned exactly from one of those, or what a reach helper
+ * returned. Everything else (literal, request value, operator object, null,
+ * undefined, optional chain, param) is not proof.
  */
+function isCallerValue(ctx: OwnerContext, expr: ts.Expression, depth = 0): boolean {
+  if (depth > 6) return false;
+  const e = unwrap(expr);
+  if (helperDerived(ctx, e)) return true;
+  if (ts.isIdentifier(e)) {
+    const v = constValue(e);
+    return v !== null && isCallerValue(ctx, v, depth + 1);
+  }
+  if (isSessionUserField(ctx, e, ["id", "organizationId"])) return true;
+  if (!ts.isPropertyAccessExpression(e) || hasOptionalChain(e)) return false;
+  if (e.name.text !== "id" && e.name.text !== "organizationId") return false;
+  const obj = unwrap(e.expression);
+  return ts.isIdentifier(obj) && isCallerUserRow(ctx, obj, depth);
+}
+
 /**
- * THE ONE OWNER of "this value is the caller's own user id": `S.user.id` where
+ * Direct user-row lookups retain the B1 proof of `S.user.id` where
  * S is a const bound to `await getServerSession(...)` or `await
  * getApiSession(...)`, imported unshadowed from its own module; or a const
  * bound directly to that expression. Anything else - a param, the body, a
@@ -836,11 +988,17 @@ function isOwnUserRow(model: string, value: ts.Expression, sessionFns: ReadonlyS
   return false;
 }
 
+/**
+ * Whether a model call names its owner: the `where` of a read, update, delete
+ * or upsert; the `data` of a create (every row of a createMany). The call's
+ * argument object must be visible; a later spread the scan cannot see into
+ * may replace the filter.
+ */
 function callIsScoped(
   call: ts.CallExpression,
   model: string,
   op: string,
-  sessionFns: ReadonlySet<string>,
+  ctx: OwnerContext,
 ): boolean {
   const first = call.arguments[0];
   const cands = first ? candidatesOf(first) : null;
@@ -868,10 +1026,10 @@ function callIsScoped(
     }
   }
   if (!value) return false;
-  if (CREATE_OPS.has(op)) return dataProvesOwner(value);
+  if (CREATE_OPS.has(op)) return dataProvesOwner(ctx, value);
   // A row's own `id` never counts (`id: params.id` is how one tenant reads
   // another's row), except the caller's own user row, proven by parse.
-  return provesOwner(value, false) || isOwnUserRow(model, value, sessionFns);
+  return provesOwner(ctx, value, false) || isOwnUserRow(model, value, ctx.sessionFns);
 }
 
 /**
@@ -880,11 +1038,11 @@ function callIsScoped(
  * A nested write (`items: { create: [{ userId }] }`) settles the child rows,
  * not this one, so it never counts. Every row of a createMany must prove.
  */
-function dataProvesOwner(expr: ts.Expression, depth = 0): boolean {
+function dataProvesOwner(ctx: OwnerContext, expr: ts.Expression, depth = 0): boolean {
   if (depth > 8) return false;
   const e = unwrap(expr);
   if (ts.isArrayLiteralExpression(e)) {
-    return e.elements.length > 0 && e.elements.every((el) => dataProvesOwner(el, depth + 1));
+    return e.elements.length > 0 && e.elements.every((el) => dataProvesOwner(ctx, el, depth + 1));
   }
   const cands = candidatesOf(e);
   if (!cands || cands.length === 0) return false;
@@ -894,15 +1052,14 @@ function dataProvesOwner(expr: ts.Expression, depth = 0): boolean {
     for (const prop of c.literal.properties) {
       if (ts.isSpreadAssignment(prop)) {
         if (!spreadIsKnown(prop.expression)) proven = false;
-        else if (dataProvesOwner(prop.expression, depth + 1)) proven = true;
+        else if (dataProvesOwner(ctx, prop.expression, depth + 1)) proven = true;
         continue;
       }
-      const key = ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)
-        ? propertyName(prop.name)
-        : null;
+      if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) continue;
+      const key = propertyName(prop.name);
       if (key === null) continue;
       if (OWNER_KEYS.has(key)) {
-        proven = true;
+        if (isCallerValue(ctx, ts.isPropertyAssignment(prop) ? prop.initializer : prop.name)) proven = true;
       } else if (OWNER_RELATIONS.has(key) && ts.isPropertyAssignment(prop)) {
         const rel = candidatesOf(prop.initializer);
         const connects =
@@ -915,16 +1072,17 @@ function dataProvesOwner(expr: ts.Expression, depth = 0): boolean {
                 (q) =>
                   ts.isPropertyAssignment(q) &&
                   propertyName(q.name) === "connect" &&
-                  provesOwner(q.initializer, true, depth + 1),
+                  provesOwner(ctx, q.initializer, true, depth + 1),
               ),
           );
         if (connects) proven = true;
       }
     }
     for (const step of c.steps) {
-      if (typeof step === "string" ? OWNER_KEYS.has(step) : dataProvesOwner(step, depth + 1)) {
-        proven = true;
-      }
+      const scoped = isKeyStep(step)
+        ? OWNER_KEYS.has(step.key) && isCallerValue(ctx, step.value)
+        : dataProvesOwner(ctx, step, depth + 1);
+      if (scoped) proven = true;
     }
     return proven;
   });
@@ -946,6 +1104,7 @@ function modelFacts(
   sf: ts.SourceFile,
   delegates: ReadonlySet<string>,
   counts: ReadonlyMap<string, number>,
+  helpers: ReadonlyMap<string, string>,
 ): { calls: CallFact[]; rawSql: boolean } {
   const calls: CallFact[] = [];
   const sessionFns = new Set<string>();
@@ -956,6 +1115,7 @@ function modelFacts(
       }
     }
   }
+  const ctx: OwnerContext = { sessionFns, helpers };
   let rawSql = false;
   // The client: `prisma` by name wherever it comes from (a wider net fails
   // closed), anything imported from PRISMA_MODULE, and $transaction clients.
@@ -1157,12 +1317,45 @@ function modelFacts(
     unresolved(UNKNOWN_MODEL, self);
   };
 
+  // Follow array literals and .map calls, either inline or bound to a const.
+  const knownOps = (expr: ts.Expression): boolean => {
+    const init = ts.isIdentifier(expr) ? boundInit(expr) : expr;
+    if (!init) return false;
+    const value = unwrap(init);
+    if (ts.isArrayLiteralExpression(value)) return true;
+    if (!ts.isCallExpression(value)) return false;
+    const callee = unwrap(value.expression);
+    return ts.isPropertyAccessExpression(callee) && callee.name.text === "map";
+  };
+
+  const checkTransaction = (first: ts.Expression): void => {
+    const arg = unwrap(first);
+    const params = ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)
+      ? arg.parameters
+      : ts.isIdentifier(arg) ? localFns.get(arg.text) : undefined;
+    if (params) {
+      if (params[0] && !ts.isIdentifier(params[0].name)) unresolved(UNKNOWN_MODEL, arg);
+    } else if (!knownOps(arg)) {
+      unresolved(UNKNOWN_MODEL, arg);
+    }
+  };
+
+  const RAW_NAME = /^\$(query|execute)Raw(Unsafe)?$/;
   const visit = (node: ts.Node): void => {
+    // r3: any mention of a raw-SQL member (bound, destructured, aliased, indexed) is raw SQL.
+    if (
+      (ts.isIdentifier(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
+      RAW_NAME.test(node.text)
+    ) {
+      rawSql = true;
+    }
     const callee = ts.isCallExpression(node) ? unwrap(node.expression) : null;
     if (ts.isCallExpression(node) && callee && ts.isPropertyAccessExpression(callee)) {
       const op = callee.name.text;
       const target = unwrap(callee.expression);
-      if (/^\$(query|execute)Raw(Unsafe)?$/.test(op)) rawSql = true;
+      if (op === "$transaction" && isRoot(target) && node.arguments[0]) {
+        checkTransaction(node.arguments[0]);
+      }
       if (
         PRISMA_OPS.has(op) &&
         ts.isPropertyAccessExpression(target) &&
@@ -1175,15 +1368,9 @@ function modelFacts(
           line: lineOf(sf, node),
           start: node.getStart(sf),
           end: node.getEnd(),
-          scoped: callIsScoped(node, model, op, sessionFns),
+          scoped: callIsScoped(node, model, op, ctx),
         });
       }
-    } else if (
-      ts.isTaggedTemplateExpression(node) &&
-      ts.isPropertyAccessExpression(node.tag) &&
-      /^\$(query|execute)Raw$/.test(node.tag.name.text)
-    ) {
-      rawSql = true;
     } else if (ts.isIdentifier(node) && roots.has(node.text) && isValueReference(node)) {
       rootUse(node);
     }
@@ -1194,8 +1381,7 @@ function modelFacts(
 }
 
 /** The reach helpers this route calls, as imported, unshadowed, from TENANCY_MODULE. */
-function reachHelpersCalled(sf: ts.SourceFile, counts: ReadonlyMap<string, number>): string[] {
-  const imported = importedNames(sf, counts, TENANCY_MODULE, REACH_HELPERS);
+function reachHelpersCalled(sf: ts.SourceFile, imported: ReadonlyMap<string, string>): string[] {
   const called = new Set<string>();
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
@@ -1221,6 +1407,7 @@ function everyHandlerAdminGated(
   counts: ReadonlyMap<string, number>,
   methods: readonly string[],
   touchesData: (node: ts.Node) => boolean,
+  strict = false,
 ): boolean {
   const admin = importedNames(sf, counts, ADMIN_MODULE, new Set(["verifyAdminFromDb"]));
   if (admin.size === 0 || methods.length === 0) return false;
@@ -1236,12 +1423,14 @@ function everyHandlerAdminGated(
     // verifyPlatformSupportOperator, or `a.response ? a : wrap(a)` over one.
     const gateVars = new Set<string>();
     const adminResult = (expr: ts.Expression): boolean => {
-      let e = unwrap(expr);
-      if (ts.isAwaitExpression(e)) e = unwrap(e.expression);
+      const value = unwrap(expr);
+      const awaited = ts.isAwaitExpression(value);
+      const e = awaited ? unwrap(value.expression) : value;
       if (ts.isIdentifier(e)) return gateVars.has(e.text);
       if (ts.isConditionalExpression(e)) return adminResult(e.whenTrue) && adminResult(e.whenFalse);
       if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression)) return false;
-      if (admin.has(e.expression.text)) return true;
+      // r5: the admin check itself must be awaited (an un-awaited promise has no .response).
+      if (admin.has(e.expression.text)) return awaited || !strict;
       return (
         wrappers.has(e.expression.text) && e.arguments.length > 0 && adminResult(e.arguments[0])
       );
@@ -1265,8 +1454,13 @@ function everyHandlerAdminGated(
       (ts.isBlock(stmt) &&
         stmt.statements.length > 0 &&
         returnsEarly(stmt.statements[stmt.statements.length - 1]));
-    const flatten = (stmts: readonly ts.Statement[]): ts.Statement[] =>
-      stmts.flatMap((s) => (ts.isTryStatement(s) ? flatten(s.tryBlock.statements) : [s]));
+    const tries = new Map<ts.Statement, ts.TryStatement[]>();
+    const flatten = (stmts: readonly ts.Statement[], outer: ts.TryStatement[] = []): ts.Statement[] =>
+      stmts.flatMap((s) => {
+        if (ts.isTryStatement(s)) return flatten(s.tryBlock.statements, [...outer, s]);
+        tries.set(s, outer);
+        return [s];
+      });
 
     for (const stmt of flatten(body.statements)) {
       if (
@@ -1275,6 +1469,13 @@ function everyHandlerAdminGated(
         checksResponse(stmt.expression) &&
         returnsEarly(stmt.thenStatement)
       ) {
+        // r5: a catch or finally around the gate runs when the check throws: it must not reach data.
+        if (strict) {
+          for (const t of tries.get(stmt) ?? []) {
+            if (t.catchClause && touchesData(t.catchClause.block)) return false;
+            if (t.finallyBlock && touchesData(t.finallyBlock)) return false;
+          }
+        }
         return true;
       }
       if (touchesData(stmt)) return false;
@@ -1320,8 +1521,13 @@ function everyHandlerAdminGated(
 
 export function scanRoute(source: string, delegates: ReadonlySet<string>): RouteFacts {
   const sf = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  return scanSourceFile(sf, delegates);
+}
+
+function scanSourceFile(sf: ts.SourceFile, delegates: ReadonlySet<string>): RouteFacts {
   const counts = declarationCounts(sf);
-  const { calls, rawSql } = modelFacts(sf, delegates, counts);
+  const helpers = importedNames(sf, counts, TENANCY_MODULE, REACH_HELPERS);
+  const { calls, rawSql } = modelFacts(sf, delegates, counts, helpers);
   const methods = methodsOf(sf);
 
   const isRaw = (node: ts.Node): boolean =>
@@ -1341,9 +1547,223 @@ export function scanRoute(source: string, delegates: ReadonlySet<string>): Route
     methods,
     calls,
     rawSql,
-    helpers: reachHelpersCalled(sf, counts),
+    helpers: reachHelpersCalled(sf, helpers),
     adminGated: everyHandlerAdminGated(sf, counts, methods, touchesData),
+    adminStrict: everyHandlerAdminGated(sf, counts, methods, touchesData, true),
   };
+}
+
+const GATE_NAMES: ReadonlySet<string> = new Set([
+  "getServerSession",
+  "verifyAdminFromDb",
+  "requireOwner",
+  "requireClientAuth",
+  "getApiSession",
+]);
+
+const calleeName = (call: ts.CallExpression): string | null => {
+  const c = unwrap(call.expression);
+  if (ts.isIdentifier(c)) return c.text;
+  if (ts.isPropertyAccessExpression(c)) return c.name.text;
+  return null;
+};
+
+/** Nearest enclosing function-like node, or null at module level. */
+const enclosingFn = (node: ts.Node): ts.FunctionLikeDeclaration | null => {
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (ts.isFunctionLike(cur) && (cur as ts.FunctionLikeDeclaration).body) return cur as ts.FunctionLikeDeclaration;
+  }
+  return null;
+};
+
+/** The name a function is known by: its declaration name or the const it initialises. */
+const fnName = (fn: ts.FunctionLikeDeclaration): string | null => {
+  if ((ts.isFunctionDeclaration(fn) || ts.isFunctionExpression(fn)) && fn.name) return fn.name.text;
+  const p = climbUp(fn).parent;
+  if (p && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) return p.name.text;
+  return null;
+};
+
+const climbUp = (node: ts.Node): ts.Node => {
+  let cur = node;
+  while (
+    cur.parent &&
+    (ts.isParenthesizedExpression(cur.parent) ||
+      ts.isAsExpression(cur.parent) ||
+      ts.isNonNullExpression(cur.parent) ||
+      ts.isSatisfiesExpression(cur.parent) ||
+      ts.isAwaitExpression(cur.parent))
+  ) {
+    cur = cur.parent;
+  }
+  return cur;
+};
+
+/** Exported HTTP handler names and the local names they export. */
+function entryInfo(sf: ts.SourceFile): { entryNames: Set<string>; entryInits: ts.Node[] } {
+  const entryNames = new Set<string>();
+  const entryInits: ts.Node[] = [];
+  for (const stmt of sf.statements) {
+    const exported =
+      ts.canHaveModifiers(stmt) && ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    if (ts.isFunctionDeclaration(stmt) && exported && stmt.name && HTTP_METHODS.includes(stmt.name.text)) {
+      entryNames.add(stmt.name.text);
+    } else if (ts.isVariableStatement(stmt) && exported) {
+      for (const d of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(d.name) && HTTP_METHODS.includes(d.name.text) && d.initializer) {
+          entryInits.push(d.initializer);
+          const u = unwrap(d.initializer);
+          if (ts.isIdentifier(u)) entryNames.add(u.text);
+        }
+      }
+    } else if (ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      for (const el of stmt.exportClause.elements) {
+        if (HTTP_METHODS.includes(el.name.text)) entryNames.add((el.propertyName ?? el.name).text);
+      }
+    }
+  }
+  return { entryNames, entryInits };
+}
+
+/** Value references to `name` outside the subtree `inside`. */
+function referencedOutside(sf: ts.SourceFile, name: string, inside: ts.Node): ts.Identifier[] {
+  const out: ts.Identifier[] = [];
+  const visit = (n: ts.Node): void => {
+    if (n === inside) return;
+    if (ts.isIdentifier(n) && n.text === name && isValueReference(n)) out.push(n);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** Does a function run on a request: an exported handler, or a local function referenced elsewhere. */
+function fnIsLive(sf: ts.SourceFile, fn: ts.FunctionLikeDeclaration, info: ReturnType<typeof entryInfo>, depth = 0): boolean {
+  if (depth > 6) return false;
+  if (info.entryInits.some((init) => fn.pos >= init.pos && fn.end <= init.end)) return true;
+  const name = fnName(fn);
+  if (name && info.entryNames.has(name)) return true;
+  if (name) {
+    return referencedOutside(sf, name, fn).some((ref) => {
+      const caller = enclosingFn(ref);
+      return caller !== null && fnIsLive(sf, caller, info, depth + 1);
+    });
+  }
+  // An anonymous callback: assume it runs when its enclosing function runs.
+  const outer = enclosingFn(fn);
+  return outer !== null && fnIsLive(sf, outer, info, depth + 1);
+}
+
+/** True when the statement (not counting nested functions) can return or throw. */
+function exits(node: ts.Node): boolean {
+  if (ts.isReturnStatement(node) || ts.isThrowStatement(node)) return true;
+  if (ts.isFunctionLike(node)) return false;
+  return ts.forEachChild(node, (c) => (exits(c) ? true : undefined)) ?? false;
+}
+
+function refsAny(node: ts.Node, names: ReadonlySet<string>): boolean {
+  if (ts.isIdentifier(node) && names.has(node.text) && isValueReference(node)) return true;
+  if (ts.isFunctionLike(node)) return false;
+  return ts.forEachChild(node, (c) => (refsAny(c, names) ? true : undefined)) ?? false;
+}
+
+const bindingNames = (n: ts.BindingName, out: Set<string>): void => {
+  if (ts.isIdentifier(n)) out.add(n.text);
+  else for (const el of n.elements) if (!ts.isOmittedExpression(el)) bindingNames(el.name, out);
+};
+
+/** Does the result of `call` decide an early return (transitively through derived names and local functions)? */
+function controlsEarlyReturn(sf: ts.SourceFile, call: ts.Expression, depth = 0): boolean {
+  if (depth > 4) return false;
+  const fn = enclosingFn(call);
+  const body: ts.Node = fn?.body ?? sf;
+  const top = climbUp(call);
+  // Directly inside an if condition.
+  for (let cur: ts.Node = top; cur.parent && cur !== body; cur = cur.parent) {
+    if (ts.isFunctionLike(cur)) break;
+    if (ts.isIfStatement(cur.parent) && cur.parent.expression === cur && exits(cur.parent.thenStatement)) return true;
+  }
+  const names = new Set<string>();
+  const p = top.parent;
+  if (p && ts.isVariableDeclaration(p) && p.initializer === top) bindingNames(p.name, names);
+  else if (p && ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === top && ts.isIdentifier(unwrap(p.left))) {
+    names.add((unwrap(p.left) as ts.Identifier).text);
+  }
+  const returned: boolean = !!p && (ts.isReturnStatement(p) || (ts.isArrowFunction(p) && p.body === top));
+  // Grow to names derived from the result inside the same function.
+  let grew = names.size > 0;
+  while (grew) {
+    grew = false;
+    const visit = (n: ts.Node): void => {
+      if (n !== body && ts.isFunctionLike(n)) return;
+      if (ts.isVariableDeclaration(n) && n.initializer && refsAny(n.initializer, names)) {
+        const before = names.size;
+        bindingNames(n.name, names);
+        if (names.size > before) grew = true;
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(body);
+  }
+  let returnsResult = returned;
+  let controls = false;
+  const scan = (n: ts.Node): void => {
+    if (controls) return;
+    if (n !== body && ts.isFunctionLike(n)) return;
+    if (ts.isIfStatement(n) && n.pos >= top.pos && names.size > 0 && refsAny(n.expression, names) && exits(n.thenStatement)) controls = true;
+    if (ts.isReturnStatement(n) && n.expression && names.size > 0 && refsAny(n.expression, names)) returnsResult = true;
+    ts.forEachChild(n, scan);
+  };
+  scan(body);
+  if (controls) return true;
+  // The gate's result is handed back by a local function: follow its callers.
+  if (returnsResult && fn) {
+    const name = fnName(fn);
+    if (name) {
+      for (const r of referencedOutside(sf, name, fn)) {
+        const c = r.parent;
+        if (ts.isCallExpression(c) && unwrap(c.expression) === r && controlsEarlyReturn(sf, c, depth + 1)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** r6: a real, live gate call whose result controls an early return, read from stripped source. */
+function liveGate(file: string, raw: string, sf: ts.SourceFile): boolean {
+  if (REVIEWED_ROUTE_GATES.has(file)) return isGated(file, raw);
+  const info = entryInfo(sf);
+  let ok = false;
+  const visit = (n: ts.Node): void => {
+    if (ok) return;
+    if (ts.isCallExpression(n)) {
+      const name = calleeName(n);
+      if (name && GATE_NAMES.has(name)) {
+        const fn = enclosingFn(n);
+        if (fn && fnIsLive(sf, fn, info) && controlsEarlyReturn(sf, n)) ok = true;
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return ok;
+}
+
+const SIG_CALL = /^(timingSafeEqual|constructEvent(Async)?|verifyCronAuth|verify\w*Signature\w*|verify\w*Webhook\w*|verify)$/;
+
+/** r7: a path-only class needs a real signature/secret check call (comment-free source). */
+function hasSignatureCall(sf: ts.SourceFile): boolean {
+  let ok = false;
+  const visit = (n: ts.Node): void => {
+    if (ok) return;
+    if (ts.isCallExpression(n)) {
+      const name = calleeName(n);
+      if (name && SIG_CALL.test(name)) ok = true;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return ok;
 }
 
 export interface ClassifyInput {
@@ -1357,7 +1777,8 @@ export interface ClassifyInput {
 export function classifyRoute(input: ClassifyInput): RouteRecord {
   const { file, raw, delegates, reviews } = input;
   const source = stripComments(raw);
-  const facts = scanRoute(source, delegates);
+  const sf = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const facts = scanSourceFile(sf, delegates);
   const tenantCalls = facts.calls.filter((c) => !NON_TENANT_MODELS.has(c.model));
   const base = {
     route: file,
@@ -1367,17 +1788,6 @@ export function classifyRoute(input: ClassifyInput): RouteRecord {
   };
   const done = (cls: RouteClass): RouteRecord => ({ ...base, class: cls });
 
-  // Deliberately public or secret-gated routes first: they have no session.
-  if (file.startsWith("app/api/auth/")) return done("auth-framework");
-  if (file.startsWith("app/api/cron/")) return done("cron-secret");
-  if (file.startsWith("app/api/webhooks/")) return done("webhook");
-  if (file.startsWith("app/api/internal/")) return done("internal-bearer");
-  if (isPrefixMatch(file, EXEMPT_ROUTE_PREFIXES)) return done("internal-bearer");
-  if (file.startsWith("app/api/test/") && hasTestHelperEnvGuard(source)) {
-    return done("test-helper");
-  }
-
-  const gated = isGated(file, raw);
   const toUnscoped = (calls: CallFact[]): UnscopedCall[] => {
     const list = calls.map((c) => ({ call: `${c.model}.${c.op}`, line: c.line }));
     if (facts.rawSql) list.push({ call: "raw-sql", line: 0 });
@@ -1402,6 +1812,21 @@ export function classifyRoute(input: ClassifyInput): RouteRecord {
     };
   };
 
+  const unscoped = toUnscoped(tenantCalls.filter((c) => !c.scoped));
+  const pathClass = (cls: "cron-secret" | "webhook" | "internal-bearer"): RouteRecord =>
+    hasSignatureCall(sf) ? done(cls) : reviewOrOpen(unscoped);
+
+  // Only the auth framework is exempt by path alone.
+  if (file.startsWith("app/api/auth/")) return done("auth-framework");
+  if (file.startsWith("app/api/cron/")) return pathClass("cron-secret");
+  if (file.startsWith("app/api/webhooks/")) return pathClass("webhook");
+  if (file.startsWith("app/api/internal/")) return pathClass("internal-bearer");
+  if (isPrefixMatch(file, EXEMPT_ROUTE_PREFIXES)) return pathClass("internal-bearer");
+  if (file.startsWith("app/api/test/") && hasTestHelperEnvGuard(source)) {
+    return done("test-helper");
+  }
+
+  const gated = liveGate(file, raw, sf);
   // A public or capability-token route with no session: its only proof of who
   // is calling is the token it was given, so any tenant data it touches needs a
   // person to confirm the token confines it. A route under a public prefix that
@@ -1412,15 +1837,14 @@ export function classifyRoute(input: ClassifyInput): RouteRecord {
   }
 
   if (!gated) return done("no-gate");
-  if (facts.adminGated) return done("admin");
-
-  // A client use the scan cannot tie to a filter outranks a reach helper: the
-  // helper says nothing about that use.
-  const untied = tenantCalls.filter((c) => c.op === UNRESOLVED_OP);
-  if (untied.length > 0) return reviewOrOpen(toUnscoped(tenantCalls.filter((c) => !c.scoped)));
+  // A strict admin gate covers raw SQL. A weaker admin gate needs a person
+  // even when the route would otherwise qualify for a settled class.
+  if (facts.adminStrict) return done("admin");
+  if (facts.adminGated) return reviewOrOpen(unscoped);
+  if (facts.rawSql) return reviewOrOpen(unscoped);
+  if (tenantCalls.some((c) => c.op === UNRESOLVED_OP)) return reviewOrOpen(unscoped);
   if (facts.helpers.length > 0) return done("reach-helper");
-  if (facts.calls.length === 0 && !facts.rawSql) return done("no-data");
-  const unscoped = toUnscoped(tenantCalls.filter((c) => !c.scoped));
+  if (facts.calls.length === 0) return done("no-data");
   if (unscoped.length === 0) return done("scoped");
   return reviewOrOpen(unscoped);
 }
@@ -1616,6 +2040,69 @@ export function currentRouteShas(
   return out;
 }
 
+// Founder ruling of 17/12/2026 (RA-9119). Keep the approved pins independent
+// of the mutable pending file so moving a pin cannot authorise new bytes.
+export const PENDING_BASELINE: {
+  needsReview: Readonly<Record<string, string>>;
+  redundantReviews: readonly string[];
+} = {
+  needsReview: {
+    "app/api/addons/catalog/route.ts": "ab6357b11d924568c24a3ee2f1e1767acdf92404868e72f789294cd34435f101",
+    "app/api/addons/checkout/route.ts": "887edb19aafeb8c582ecd7427b91f84d3acd309732d275e0d9a78a9ecec71e3f",
+    "app/api/admin/seed-demo/route.ts": "dbd0395a2d22376f9dfd02c8d382f336a496b9dcaf7272ccca406099deeaf5c5",
+    "app/api/agents/workflows/[id]/route.ts": "9129126245d730479e3a36b662643cc3a4267c59ca0cbba986074214891ef352",
+    "app/api/agents/workflows/route.ts": "6d579f5bc54eac2deae361cb4245cd71622d734914819e9a3679aa13d3193ff2",
+    "app/api/ascora/pricing-database/route.ts": "f56d3d1fe2642a75ed183e95eb6befec90505019ce16abcf81f989b603c9367c",
+    "app/api/authority-forms/route.ts": "9372c699de384a1fcd3257e8dc891e2f6a85483666bc58284ba848d3afe95a29",
+    "app/api/billing/connect/onboard/route.ts": "470c9f6dbd3aa234aec41604ee4906ee5ece60e6d91707ec2c4245751e665643",
+    "app/api/check-active-subscription/route.ts": "1fa3626fbc3b8c546ca6028354adfe612da045266e88ec0ac2f69686ec6f3585",
+    "app/api/claims/templates/route.ts": "75ad3e95834920f6a9e779fe733c8e0bae288e801d1cc2c6f2caa478f97c6844",
+    "app/api/create-checkout-session/route.ts": "b4e4eadbb39641d4f4fee59620668c6bb07bf2f0540e2291e99cb92c10fe0b60",
+    "app/api/feedback/route.ts": "e6e4274d4a30ee661d06f279b4711897ade18cb2471f01dacfccdeb549317ba0",
+    "app/api/form-templates/[id]/route.ts": "cbf7404d531910612aef739ff537ddf380cbf6727ceeb2c285ae1bee470c491a",
+    "app/api/form-templates/route.ts": "0d8722d39d8ab25775e531c2548cdcf90224941f9f7387b0588be73c2ec4e6e3",
+    "app/api/health/route.ts": "4fbd1f2634b4deda921b48ae96e41fe2a55db9e03e877181e0d16636df6b568c",
+    "app/api/inspections/[id]/evidence/promote-client/route.ts": "ea1bc512621515aa791ee8a2009bff83a6b4fcd0422a8bb9142f5d197ad39b0a",
+    "app/api/inspections/[id]/photos/[photoId]/classification-review/route.ts": "1b9b53092bc09939f4a67dbdf3113ba419d515e39853ee46f55f358ade55b9e0",
+    "app/api/inspections/[id]/room-observations/route.ts": "6f7d685c26405245aca1def797e508a5b371cc82581f7b3cd27cc78c33d2e805",
+    "app/api/inspections/intake/settings/route.ts": "25e31498264db7f3af0dc2dd3bfb6f875dec3abc428f72308dbde2ae71083df4",
+    "app/api/insurer-profiles/[id]/route.ts": "c6b93bbbc2ae491174d2b5bb3f57bead444bbf5550bb5be73646c08c91671a0c",
+    "app/api/insurer-profiles/route.ts": "fc76ba24814b1694fdef37d72fca048f8ea3083aebb4eeb23b675e62bb43b53d",
+    "app/api/integrations/route.ts": "64673040f9f94fc5293a5af6e272470a08ec7b95c3f418b0d9db4780488536c8",
+    "app/api/integrations/sync-errors/route.ts": "abac01a5d8beeb32f727fb66392724d086730a6b508bdcc1ad1db4904ae7ea39",
+    "app/api/live-teacher/audit/[sessionId]/route.ts": "3c39667bd3f14109988aec19bc8aae32bbb6c08bd8b3ccc47975d2e8c9070873",
+    "app/api/live-teacher/hazard/confirm/route.ts": "c0d5ca9ecb78bac773ea8a7be60c0b9d06bd35c4557e377fc640c157af663024",
+    "app/api/live-teacher/turn/route.ts": "feb16c13b77c6a7bb0a308411fed899295e3563d04fdd30a76a380b79d22c383",
+    "app/api/live-teacher/utterance/override/route.ts": "e9a5412378141b2b30bec4765644bc86375ee06daecea75c9ce7891726d46229",
+    "app/api/media/[id]/seo/route.ts": "5c6714e48d131d93f9da1149fdf09a59f89dbbe2edd4821b517488d7592d0905",
+    "app/api/media/route.ts": "ed44747f9f5c9b96f39c93c293e0544a08826900368d7597a0d815b91d890ee9",
+    "app/api/media/stats/route.ts": "ad5f0cade37e2553186097283869f1d76c2aca7b636ff87600b99062f9cf2f22",
+    "app/api/onboarding/first-run/route.ts": "7182bb3c80834333085cb25734e86eb22359d6b554106b65d587af149982a8c2",
+    "app/api/pilot/observations/route.ts": "f03929ed7be09b719de43a61a7350e8087903a161301ebe3d0b00e12e6eb835c",
+    "app/api/pilot/survey-status/route.ts": "4018d4ed46ccadf1ecb2e8f3ebd0f8a8def0e0f7f7db24eeaa19a57436105f32",
+    "app/api/pricing-config/route.ts": "33fb65dfa8ca7ac969515b296296c9843b94fca5caa3598b403e0a2a642ec8f2",
+    "app/api/reports/bulk-delete/route.ts": "0464e33ebcaa3dcc7123a02b624900b724eca3d07807554316b72bf8f4acdc0c",
+    "app/api/reports/generate-enhanced/route.ts": "cc70a639510e8d49bd262bc91a36fff4bce4d89955a65f5594f1a22c4fb342b1",
+    "app/api/setup/hydrate/stream/route.ts": "d70c6a757c1678c6e288dc7d00a177b4cdbbdee4e2bac4f7fa08d3cdc31961fc",
+    "app/api/setup/pricing/route.ts": "a82ee811c30430d247274739e34e1a9991c30351290b383a987750d03774b58d",
+    "app/api/storage/restore/[jobId]/retry/route.ts": "24a7aa3c4c1cc846560215e23213f2f3a501b78bc29b69abf48317ca8df9c83c",
+    "app/api/storage/restore/route.ts": "0d422d9bd1c9f2d74376c742850a0f7d7a2fce26bbe510a4f190e6246d070ac6",
+    "app/api/support/tickets/mine/route.ts": "b48984836e732df45202078e18059327e15925de32e18271f984d27e58f3f4ba",
+    "app/api/support/tickets/route.ts": "1ad9003f1899e025d259eb573fb27c66e86ac47ca54c4fb4ba14f767834093dd",
+    "app/api/team/activity/route.ts": "e2b25e1200b4688910ff52d85eb8ada733a4cd2b7ce53fd1379a284a5ae33c8e",
+    "app/api/team/training-records/[id]/route.ts": "8fe1ea20b27905e5285795afcfbeac665d678ba9663187bb31fd19d43dbc3d97",
+    "app/api/user/profile/route.ts": "03781d05685ed50af175f2cfb8a9a024b13331b922b14f8cc91c26a1bb3cf405",
+    "app/api/webhooks/logs/[id]/retry/route.ts": "b8cdf4a06b3e983158275b7146ab9c4abf3b8c522cba3605b5673ae1ed55db26",
+    "app/api/webhooks/logs/route.ts": "2900cc6567a1abc3124bc2099919a993bbc36d6d79d734104372c14b244d77b9",
+  },
+  redundantReviews: [
+    "app/api/analytics/dashboard-stats/route.ts",
+    "app/api/dashboard/home-counts/route.ts",
+    "app/api/dashboard/stats/route.ts",
+    "app/api/invoices/analytics/route.ts",
+  ],
+};
+
 /**
  * Everything wrong with the inventory against the pending list; empty when clean.
  * `shas` holds each listed route's current routeSha256 (see currentRouteShas);
@@ -1626,6 +2113,7 @@ export function pendingProblems(
   reviews: Record<string, RouteReview>,
   pending: PendingFile,
   shas: Record<string, string | undefined>,
+  baseline = PENDING_BASELINE,
 ): string[] {
   const problems: string[] = [];
   const byRoute = new Map(inventory.routes.map((r) => [r.route, r]));
@@ -1678,6 +2166,21 @@ export function pendingProblems(
       problems.push(
         `redundant: ${route} is ${record ? record.class : "gone"}, not proved by the classifier; its review is not redundant`,
       );
+    }
+  }
+
+  // f. Neither section can grow beyond its approved keys.
+  // g. Check the approved pin even if the current bytes match the pending file.
+  for (const [route, entry] of Object.entries(pending.needsReview)) {
+    if (!listed(baseline.needsReview, route)) {
+      problems.push(`outside baseline: needsReview ${route}`);
+    } else if (entry.sha256 !== baseline.needsReview[route]) {
+      problems.push(`sha: ${route} was re-pinned without a person's review`);
+    }
+  }
+  for (const route of Object.keys(pending.redundantReviews)) {
+    if (!baseline.redundantReviews.includes(route)) {
+      problems.push(`outside baseline: redundantReviews ${route}`);
     }
   }
   return problems;

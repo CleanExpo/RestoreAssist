@@ -1,18 +1,18 @@
 {
   "schema": 1,
   "summary": {
-    "admin": 57,
+    "admin": 56,
     "auth-framework": 18,
     "cron-secret": 32,
     "internal-bearer": 1,
-    "needs-review": 27,
+    "needs-review": 47,
     "no-data": 52,
     "public-token": 9,
-    "reach-helper": 157,
+    "reach-helper": 153,
     "reviewed": 121,
-    "scoped": 110,
+    "scoped": 97,
     "test-helper": 10,
-    "webhook": 13
+    "webhook": 11
   },
   "routes": [
     {
@@ -37,6 +37,10 @@
       "helpers": [],
       "class": "reviewed",
       "unscoped": [
+        {
+          "call": "user.updateMany",
+          "line": 175
+        },
         {
           "call": "report.updateMany",
           "line": 181
@@ -90,7 +94,13 @@
         "user"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "featureEntitlement.findMany",
+          "line": 82
+        }
+      ]
     },
     {
       "route": "app/api/addons/check-pending/route.ts",
@@ -114,7 +124,25 @@
         "user"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "featureEntitlement.findUnique",
+          "line": 280
+        },
+        {
+          "call": "featureEntitlement.findUnique",
+          "line": 328
+        },
+        {
+          "call": "featureEntitlement.update",
+          "line": 397
+        },
+        {
+          "call": "featureEntitlement.findUnique",
+          "line": 519
+        }
+      ]
     },
     {
       "route": "app/api/addons/purchases/route.ts",
@@ -441,7 +469,41 @@
         "scopeItem"
       ],
       "helpers": [],
-      "class": "admin"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "inspection.findFirst",
+          "line": 62
+        },
+        {
+          "call": "client.create",
+          "line": 90
+        },
+        {
+          "call": "report.create",
+          "line": 101
+        },
+        {
+          "call": "inspection.create",
+          "line": 135
+        },
+        {
+          "call": "moistureReading.create",
+          "line": 194
+        },
+        {
+          "call": "scopeItem.create",
+          "line": 277
+        },
+        {
+          "call": "clientCommsLog.create",
+          "line": 295
+        },
+        {
+          "call": "inspection.findFirst",
+          "line": 332
+        }
+      ]
     },
     {
       "route": "app/api/admin/stats/route.ts",
@@ -599,7 +661,13 @@
         "agentWorkflow"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "agentWorkflow.findFirst",
+          "line": 9
+        }
+      ]
     },
     {
       "route": "app/api/agents/workflows/[id]/tasks/[taskId]/approve/route.ts",
@@ -624,7 +692,13 @@
         "assertInspectionTenancy",
         "assertReportTenancy"
       ],
-      "class": "reach-helper"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "raw-sql",
+          "line": 0
+        }
+      ]
     },
     {
       "route": "app/api/ai/auto-classify-photo/[photoId]/route.ts",
@@ -737,6 +811,10 @@
         {
           "call": "user.findUnique",
           "line": 56
+        },
+        {
+          "call": "report.findMany",
+          "line": 123
         }
       ],
       "review": {
@@ -785,6 +863,14 @@
         {
           "call": "user.findUnique",
           "line": 71
+        },
+        {
+          "call": "report.findMany",
+          "line": 130
+        },
+        {
+          "call": "report.findMany",
+          "line": 138
         }
       ],
       "review": {
@@ -807,6 +893,10 @@
         {
           "call": "user.findUnique",
           "line": 66
+        },
+        {
+          "call": "report.findMany",
+          "line": 102
         }
       ],
       "review": {
@@ -854,6 +944,10 @@
         {
           "call": "user.findUnique",
           "line": 66
+        },
+        {
+          "call": "report.findMany",
+          "line": 118
         }
       ],
       "review": {
@@ -880,6 +974,10 @@
         {
           "call": "report.findMany",
           "line": 209
+        },
+        {
+          "call": "report.findMany",
+          "line": 508
         }
       ],
       "review": {
@@ -969,6 +1067,22 @@
         {
           "call": "user.findUnique",
           "line": 618
+        },
+        {
+          "call": "ascoraIntegration.findUnique",
+          "line": 637
+        },
+        {
+          "call": "ascoraIntegration.create",
+          "line": 640
+        },
+        {
+          "call": "ascoraIntegration.findUnique",
+          "line": 670
+        },
+        {
+          "call": "ascoraIntegration.create",
+          "line": 692
         },
         {
           "call": "ascoraJob.findMany",
@@ -2116,6 +2230,10 @@
       "class": "reviewed",
       "unscoped": [
         {
+          "call": "clientUser.findUnique",
+          "line": 51
+        },
+        {
           "call": "contractorProfile.findUnique",
           "line": 71
         },
@@ -2363,7 +2481,13 @@
         "user"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "featureEntitlement.findFirst",
+          "line": 376
+        }
+      ]
     },
     {
       "route": "app/api/credits/use/route.ts",
@@ -2761,6 +2885,10 @@
       "class": "reviewed",
       "unscoped": [
         {
+          "call": "drNrpgIntegration.findMany",
+          "line": 34
+        },
+        {
           "call": "raw-sql",
           "line": 0
         }
@@ -2906,6 +3034,10 @@
         {
           "call": "formTemplate.findMany",
           "line": 99
+        },
+        {
+          "call": "formTemplate.create",
+          "line": 172
         }
       ]
     },
@@ -2932,6 +3064,10 @@
       "helpers": [],
       "class": "reviewed",
       "unscoped": [
+        {
+          "call": "user.findMany",
+          "line": 24
+        },
         {
           "call": "formTemplate.findUnique",
           "line": 127
@@ -3716,7 +3852,25 @@
       "helpers": [
         "resolveInspectionWrite"
       ],
-      "class": "reach-helper"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "clientEvidenceSubmission.findMany",
+          "line": 39
+        },
+        {
+          "call": "evidenceItem.create",
+          "line": 74
+        },
+        {
+          "call": "clientEvidenceSubmission.update",
+          "line": 91
+        },
+        {
+          "call": "?.unresolved",
+          "line": 103
+        }
+      ]
     },
     {
       "route": "app/api/inspections/[id]/evidence/qa-scores/route.ts",
@@ -4107,7 +4261,29 @@
       "helpers": [
         "assertInspectionAssignedWrite"
       ],
-      "class": "reach-helper"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "inspection.findFirst",
+          "line": 67
+        },
+        {
+          "call": "inspectionPhoto.findFirst",
+          "line": 79
+        },
+        {
+          "call": "inspectionPhoto.findUnique",
+          "line": 130
+        },
+        {
+          "call": "inspectionPhoto.update",
+          "line": 203
+        },
+        {
+          "call": "raw-sql",
+          "line": 0
+        }
+      ]
     },
     {
       "route": "app/api/inspections/[id]/photos/[photoId]/labels/route.ts",
@@ -4233,7 +4409,29 @@
         "resolveInspectionReach",
         "writeWithinInspectionScope"
       ],
-      "class": "reach-helper"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "roomObservation.findMany",
+          "line": 63
+        },
+        {
+          "call": "roomObservation.count",
+          "line": 69
+        },
+        {
+          "call": "inspection.findFirst",
+          "line": 73
+        },
+        {
+          "call": "roomObservation.create",
+          "line": 169
+        },
+        {
+          "call": "raw-sql",
+          "line": 0
+        }
+      ]
     },
     {
       "route": "app/api/inspections/[id]/roomplan-custody/route.ts",
@@ -5293,7 +5491,13 @@
         "integration"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "integration.findMany",
+          "line": 25
+        }
+      ]
     },
     {
       "route": "app/api/integrations/sync-errors/route.ts",
@@ -5451,12 +5655,32 @@
       "class": "reviewed",
       "unscoped": [
         {
+          "call": "user.findFirst",
+          "line": 110
+        },
+        {
           "call": "userInvite.findUnique",
           "line": 241
         },
         {
           "call": "userInvite.findUnique",
           "line": 417
+        },
+        {
+          "call": "user.findFirst",
+          "line": 488
+        },
+        {
+          "call": "user.findFirst",
+          "line": 572
+        },
+        {
+          "call": "userInvite.updateMany",
+          "line": 582
+        },
+        {
+          "call": "user.updateMany",
+          "line": 601
         },
         {
           "call": "userInvite.update",
@@ -5469,6 +5693,22 @@
         {
           "call": "user.findFirst",
           "line": 688
+        },
+        {
+          "call": "user.findFirst",
+          "line": 747
+        },
+        {
+          "call": "userInvite.updateMany",
+          "line": 757
+        },
+        {
+          "call": "user.update",
+          "line": 793
+        },
+        {
+          "call": "user.create",
+          "line": 797
         },
         {
           "call": "userInvite.update",
@@ -5885,6 +6125,14 @@
         {
           "call": "user.findFirst",
           "line": 101
+        },
+        {
+          "call": "teacherUtterance.findMany",
+          "line": 117
+        },
+        {
+          "call": "teacherToolCall.findMany",
+          "line": 132
         }
       ]
     },
@@ -5897,7 +6145,25 @@
         "teacherToolCall"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "teacherToolCall.findUnique",
+          "line": 60
+        },
+        {
+          "call": "teacherToolCall.updateMany",
+          "line": 95
+        },
+        {
+          "call": "teacherToolCall.update",
+          "line": 123
+        },
+        {
+          "call": "teacherToolCall.update",
+          "line": 132
+        }
+      ]
     },
     {
       "route": "app/api/live-teacher/session/route.ts",
@@ -5923,7 +6189,33 @@
         "teacherUtterance"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "teacherUtterance.create",
+          "line": 58
+        },
+        {
+          "call": "teacherUtterance.aggregate",
+          "line": 69
+        },
+        {
+          "call": "teacherUtterance.count",
+          "line": 203
+        },
+        {
+          "call": "teacherUtterance.findMany",
+          "line": 211
+        },
+        {
+          "call": "teacherToolCall.create",
+          "line": 289
+        },
+        {
+          "call": "teacherToolCall.create",
+          "line": 312
+        }
+      ]
     },
     {
       "route": "app/api/live-teacher/utterance/override/route.ts",
@@ -5934,7 +6226,17 @@
         "teacherUtterance"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "teacherUtterance.findUnique",
+          "line": 61
+        },
+        {
+          "call": "teacherUtterance.update",
+          "line": 80
+        }
+      ]
     },
     {
       "route": "app/api/margot/access/route.ts",
@@ -6078,12 +6380,20 @@
           "line": 44
         },
         {
+          "call": "mediaAsset.count",
+          "line": 147
+        },
+        {
           "call": "mediaAsset.findFirst",
           "line": 218
         },
         {
           "call": "mediaAsset.update",
           "line": 237
+        },
+        {
+          "call": "inspection.findMany",
+          "line": 269
         }
       ]
     },
@@ -6097,7 +6407,13 @@
         "workspaceMember"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "mediaAsset.findMany",
+          "line": 105
+        }
+      ]
     },
     {
       "route": "app/api/media/stats/route.ts",
@@ -6110,7 +6426,29 @@
         "workspaceMember"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "mediaAsset.count",
+          "line": 48
+        },
+        {
+          "call": "mediaAsset.aggregate",
+          "line": 51
+        },
+        {
+          "call": "mediaAssetTag.groupBy",
+          "line": 57
+        },
+        {
+          "call": "mediaAssetTag.groupBy",
+          "line": 66
+        },
+        {
+          "call": "mediaAssetTag.groupBy",
+          "line": 75
+        }
+      ]
     },
     {
       "route": "app/api/messaging/link-code/route.ts",
@@ -7090,6 +7428,14 @@
         {
           "call": "user.findUnique",
           "line": 88
+        },
+        {
+          "call": "companyPricingConfig.upsert",
+          "line": 264
+        },
+        {
+          "call": "organizationPricingConfig.upsert",
+          "line": 275
         }
       ]
     },
@@ -8387,6 +8733,10 @@
         {
           "call": "organization.update",
           "line": 69
+        },
+        {
+          "call": "hydrationJob.upsert",
+          "line": 93
         }
       ],
       "review": {
@@ -8404,7 +8754,13 @@
         "organization"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "hydrationJob.findMany",
+          "line": 34
+        }
+      ]
     },
     {
       "route": "app/api/setup/pricing/route.ts",
@@ -8416,7 +8772,17 @@
         "organizationPricingConfig"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "organization.findFirst",
+          "line": 101
+        },
+        {
+          "call": "organizationPricingConfig.upsert",
+          "line": 143
+        }
+      ]
     },
     {
       "route": "app/api/setup/state/route.ts",
@@ -8526,6 +8892,10 @@
         {
           "call": "organization.findUnique",
           "line": 40
+        },
+        {
+          "call": "storageRestoreJob.findMany",
+          "line": 78
         }
       ]
     },
@@ -8698,7 +9068,21 @@
         "userInvite"
       ],
       "helpers": [],
-      "class": "scoped"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "report.findMany",
+          "line": 109
+        },
+        {
+          "call": "inspection.findMany",
+          "line": 164
+        },
+        {
+          "call": "interviewSession.findMany",
+          "line": 183
+        }
+      ]
     },
     {
       "route": "app/api/team/assignees/route.ts",
@@ -8724,8 +9108,16 @@
       "class": "reviewed",
       "unscoped": [
         {
+          "call": "userInvite.findUnique",
+          "line": 83
+        },
+        {
           "call": "user.findFirst",
           "line": 132
+        },
+        {
+          "call": "userInvite.update",
+          "line": 151
         }
       ],
       "review": {
@@ -8747,8 +9139,16 @@
       "class": "reviewed",
       "unscoped": [
         {
+          "call": "userInvite.findMany",
+          "line": 83
+        },
+        {
           "call": "user.findFirst",
           "line": 182
+        },
+        {
+          "call": "user.update",
+          "line": 232
         },
         {
           "call": "user.findFirst",
@@ -8855,6 +9255,10 @@
         {
           "call": "user.findFirst",
           "line": 130
+        },
+        {
+          "call": "staffTrainingRecord.create",
+          "line": 143
         }
       ],
       "review": {
@@ -9269,7 +9673,13 @@
         "webhookEvent"
       ],
       "helpers": [],
-      "class": "webhook"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "webhookEvent.update",
+          "line": 50
+        }
+      ]
     },
     {
       "route": "app/api/webhooks/logs/route.ts",
@@ -9280,7 +9690,8 @@
         "webhookEvent"
       ],
       "helpers": [],
-      "class": "webhook"
+      "class": "needs-review",
+      "unscoped": []
     },
     {
       "route": "app/api/webhooks/messaging/[channel]/route.ts",
