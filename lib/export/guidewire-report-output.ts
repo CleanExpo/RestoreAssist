@@ -310,7 +310,7 @@ export function buildNirReportOutput(
       longitude: p.gpsLongitude ?? null,
       sequenceNumber: idx + 1,
       category: mapPhotoCategory(p.damageCategory),
-      standardRef: "IICRC S500:2025 §12.2",
+      standardRef: "AS-IICRC S500:2025 §12.2",
     })),
   };
 

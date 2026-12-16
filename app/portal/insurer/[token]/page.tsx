@@ -146,7 +146,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
           <h2 className="text-sm font-semibold text-slate-700 mb-3">
             Water Damage Classification
             <span className="ml-2 text-xs font-normal text-slate-400">
-              IICRC S500:2025 §3, §7.1
+              AS-IICRC S500:2025 §3, §7.1
             </span>
           </h2>
           <div className="grid grid-cols-2 gap-3">
@@ -231,7 +231,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
             <h2 className="text-sm font-semibold text-slate-700 mb-1">
               Moisture Readings
               <span className="ml-2 text-xs font-normal text-slate-400">
-                IICRC S500:2025 §8
+                AS-IICRC S500:2025 §8
               </span>
             </h2>
             <p className="text-xs text-slate-400 mb-3">
@@ -302,7 +302,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
             <h2 className="text-sm font-semibold text-slate-700 mb-3">
               Equipment Deployment Log
               <span className="ml-2 text-xs font-normal text-slate-400">
-                IICRC S500:2025 §9.2.3
+                AS-IICRC S500:2025 §9.2.3
               </span>
             </h2>
             <div className="overflow-x-auto">

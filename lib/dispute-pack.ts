@@ -1118,7 +1118,11 @@ function drawScopeOfWorks(w: PDFWriter, data: DisputePackData): void {
         { text: fmtCurrency(item.rate), x: cols[3].x, width: cols[3].width },
         { text: fmtCurrency(item.total), x: cols[4].x, width: cols[4].width },
         {
-          text: scopeMatch?.justification ?? "IICRC S500:2025",
+          // Justifications saved before the edition switch can carry an older
+          // S500 year; print them under the current edition.
+          text:
+            scopeMatch?.justification?.replace(/\bS500:\d{4}\b/g, "S500:2025") ??
+            "AS-IICRC S500:2025",
           x: cols[5].x,
           width: cols[5].width,
         },
@@ -1216,7 +1220,7 @@ function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
     `I, ${sanitize(data.inspection.technicianName) || "[Technician Name]"}, declare that the information ` +
       "contained in this Dispute Defence Pack is true and correct to the best of my knowledge. " +
       "All measurements were taken using calibrated instruments in accordance with manufacturer " +
-      "specifications and IICRC S500:2025 \u00A77 guidelines.",
+      "specifications. Reference standard: AS-IICRC S500:2025 \u00A77.",
     { size: 9 },
   );
 

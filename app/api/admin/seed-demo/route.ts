@@ -171,7 +171,7 @@ export async function POST(_req: NextRequest) {
             affectedArea: 150,
             totalCost: 8750.0,
             dryingPlan:
-              "Structural drying per IICRC S500:2025 §5. 2× LGR dehumidifiers positioned centrally in the living room and kitchen; 3× air movers directed at the affected timber flooring and hallway slab. Daily moisture monitoring until every material meets its S500 dry standard.",
+              "Structural drying per IICRC S500:2025 §5. 2× LGR dehumidifiers positioned centrally in the living room and kitchen; 3× air movers directed at the affected timber flooring and hallway slab. Daily moisture monitoring until every material reaches its dry standard.",
             airmoversCount: 3,
             dehumidificationCapacity: 160,
             estimatedDryingTime: 72,

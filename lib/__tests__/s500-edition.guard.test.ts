@@ -73,12 +73,13 @@ const CLAIM_PHRASES = [
   ["comply", "with"],
   ["performed", "to"],
   ["performed", "in", "accordance"],
+  ["meets"],
+  ["meet", "the"],
   ["dried", "to", "the"],
 ].map((words) => words.join("\\s+"));
-const ACCORDANCE_CLAIM = new RegExp(
-  `\\b(?:${CLAIM_PHRASES.join("|")})\\b[^.\\n]{0,60}\\b${STD}\\b`,
-  "i",
-);
+const ACCORDANCE_CLAIM_SOURCE = `\\b(?:${CLAIM_PHRASES.join("|")})\\b[^.\\n]{0,60}\\b${STD}\\b`;
+const ACCORDANCE_CLAIM = new RegExp(ACCORDANCE_CLAIM_SOURCE, "i");
+const ACCORDANCE_CLAIM_G = new RegExp(ACCORDANCE_CLAIM_SOURCE, "gi");
 
 /** Product surfaces customers and insurers can see (tests excluded). */
 const CLAIM_ROOTS = [
@@ -132,17 +133,37 @@ function findAccordanceClaims(): string[] {
   for (const file of files) {
     if (resolve(file) === SELF) continue;
     if (/[\\/]__tests__[\\/]|\.(test|spec)\.[cm]?[jt]sx?$/.test(file)) continue;
-    const text = readFileSync(file, "utf8");
-    if (!ACCORDANCE_CLAIM.test(text)) continue;
-    text.split(/\r?\n/).forEach((line, i) => {
-      if (ACCORDANCE_CLAIM.test(line)) {
-        hits.push(
-          `${relative(REPO_ROOT, file)}:${i + 1}  ${line.trim().slice(0, 140)}`,
-        );
-      }
-    });
+    if (relative(REPO_ROOT, file).replace(/\\/g, "/") in CLAIM_ALLOWED) continue;
+    // Join string concatenations ("..." +\n "...") and wrapped JSX text so
+    // a claim split across source lines is still read as one sentence.
+    const joined = collapseSourceText(readFileSync(file, "utf8"));
+    const m = ACCORDANCE_CLAIM_G.exec(joined);
+    ACCORDANCE_CLAIM_G.lastIndex = 0;
+    if (m) {
+      hits.push(
+        `${relative(REPO_ROOT, file)}  ${joined.slice(m.index, m.index + 140)}`,
+      );
+    }
   }
   return hits;
+}
+
+/**
+ * Files whose "comply with ... S500" wording is not a claim about RestoreAssist
+ * output. Keep this list short and give the reason.
+ */
+const CLAIM_ALLOWED: Record<string, string> = {
+  // The user's own obligation in the terms of service, not a product claim.
+  "app/terms/page.tsx": "user responsibility clause",
+  // Instructions to the model inside a prompt (internal, owner ruling 17/12/2026).
+  "lib/services/ai/generate-enhanced-report.ts": "AI prompt instruction",
+};
+
+function collapseSourceText(text: string): string {
+  return text
+    .replace(/["'`]\s*\+\s*\r?\n\s*["'`]/g, "")
+    .replace(/\{\s*["']\s["']\s*\}/g, " ")
+    .replace(/\s*\r?\n\s*/g, " ");
 }
 
 describe("S500 edition guard (founder ruling 14/12/2026)", () => {
@@ -182,6 +203,14 @@ describe("S500 edition guard (founder ruling 14/12/2026)", () => {
     expect(
       ACCORDANCE_CLAIM.test(`Prepared per AS-IICRC ${STD}:2025 (5th ed.)`),
     ).toBe(true);
+    expect(
+      ACCORDANCE_CLAIM.test(
+        collapseSourceText(
+          `"measured in accordance with manufacturer specifications and " +\n      "IICRC ${STD}:2025 guidelines."`,
+        ),
+      ),
+    ).toBe(true);
+    expect(ACCORDANCE_CLAIM.test(`This report meets ${STD}:2025`)).toBe(true);
     expect(ACCORDANCE_CLAIM.test("Reference standard: AS-IICRC S500:2025")).toBe(
       false,
     );

@@ -7902,7 +7902,7 @@ model DryingGoalRecord {
   goalAchievedAt        DateTime?
   totalDryingDays       Int?
   finalReadingsSnapshot Json?
-  iicrcReference        String     @default("IICRC S500:2025 §12.5.7")
+  iicrcReference        String     @default("AS-IICRC S500:2025 §12.5.7")
   signedOffBy           String?
   signedOffAt           DateTime?
   createdAt             DateTime   @default(now())
