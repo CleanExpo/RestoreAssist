@@ -19,6 +19,7 @@ import {
   type RoomGeometryObject,
 } from "@/lib/sketch/room-area-from-geometry";
 import { isOperatorMeasuredProvenance } from "@/lib/sketch/measured-provenance";
+import { resolveSaneCeilingHeightM } from "@/lib/sketch/sync-room-graph";
 
 // Pixel-to-metre conversion uses each floor's own scaleConfig (RA-8237).
 const MIN_BILLED_AREA_M2 = 0.1;
@@ -152,7 +153,12 @@ function extractRoomsFromFabricJson(
       provenance: obj.data?.provenance ?? null,
     });
 
-    const wallM2 = resolveWallAreaM2(obj, pxPerMetre);
+    // Same ceiling range as the room record (sync-room-graph): an implausible
+    // height on the canvas bills no wall area rather than a wrong one.
+    const wallM2 =
+      resolveSaneCeilingHeightM(obj) != null
+        ? resolveWallAreaM2(obj, pxPerMetre)
+        : null;
     if (wallM2 != null && wallM2 >= MIN_BILLED_AREA_M2) {
       rooms.push({
         id: `room-${floorLabel}-${roomIdx}-walls`,
