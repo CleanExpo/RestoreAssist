@@ -61,12 +61,12 @@ export async function GET(request: NextRequest) {
     const reports = await prisma.$queryRaw<any[]>`
       SELECT
         id,
-        reportNumber,
-        clientName,
-        propertyAddress,
-        hazardType,
+        "reportNumber",
+        "clientName",
+        "propertyAddress",
+        "hazardType",
         status,
-        createdAt,
+        "createdAt",
         ts_rank(search_vector, to_tsquery('english', ${tsquery})) as rank
       FROM "Report"
       WHERE
@@ -85,7 +85,7 @@ export async function GET(request: NextRequest) {
         email,
         phone,
         company,
-        createdAt,
+        "createdAt",
         ts_rank(search_vector, to_tsquery('english', ${tsquery})) as rank
       FROM "Client"
       WHERE

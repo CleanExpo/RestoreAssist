@@ -56,6 +56,17 @@ describe("GET /api/search inspection results", () => {
     );
   });
 
+  it("quotes camelCase columns so Postgres does not fold them to lowercase", async () => {
+    await search();
+    const sql = queryRaw.mock.calls.map(([parts]) => parts.join("?"));
+    expect(sql).toHaveLength(2);
+    for (const text of sql) {
+      expect(text.replace(/"[^"]*"/g, "")).not.toMatch(/\b[a-z]+[A-Z]\w*/);
+    }
+    expect(sql[0]).toContain('"reportNumber"');
+    expect(sql[1]).toContain('"createdAt"');
+  });
+
   it("returns the reach failure without querying inspections", async () => {
     resolveReach.mockResolvedValueOnce({ ok: false, status: 403, reason: "Denied" });
     const response = await search();
