@@ -9233,7 +9233,9 @@ model MoisturePoint {
 
 /// Return-visit round: the reason a point has no reading on one visit. One per
 /// point per visit. Submit visit is refused until every point measured on that
-/// visit has a reading or one of these.
+/// visit has a reading or one of these. Never deleted (D-028): "Undo" and a
+/// reading taken after "No access today" set clearedAt; the audit log keeps
+/// each change.
 model SiteVisitPointOutcome {
   id           String            @id @default(cuid())
   siteVisitId  String
@@ -9243,6 +9245,8 @@ model SiteVisitPointOutcome {
   outcome      VisitPointOutcome
   /// Who recorded it. Plain id, no foreign key (as createdById above).
   recordedById String?
+  /// Set when the reason was withdrawn on the same visit. Null = in force.
+  clearedAt    DateTime?
   createdAt    DateTime          @default(now())
 
   @@unique([siteVisitId, pointId])

@@ -54,6 +54,7 @@ export async function loadClaimContext(
       invalidatedAt: true,
       recordedAt: true,
       createdAt: true,
+      pointId: true,
     },
     take: 200,
   });
@@ -70,7 +71,12 @@ export async function loadClaimContext(
       ).status !== "dry",
   ).length;
   const baselineCaptured = readings.some((r) => r.isBaseline);
-  const monitoringPointCount = readings.filter((r) => r.isMonitoringPoint).length;
+  // Distinct points, not readings: a point read on four visits is one point.
+  const monitoringPointCount = new Set(
+    readings
+      .filter((r) => r.isMonitoringPoint)
+      .map((r) => r.pointId ?? `${r.location.trim().toLowerCase()}|${r.surfaceType.trim().toLowerCase()}`),
+  ).size;
 
   const wdc = await prisma.waterDamageClassification.findUnique({
     where: { inspectionId: args.inspectionId },

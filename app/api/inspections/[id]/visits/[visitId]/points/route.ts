@@ -10,7 +10,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
-import { withIdempotency } from "@/lib/idempotency";
+import { getIdempotencyKey, withIdempotency } from "@/lib/idempotency";
+import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { visitRefusalResponse } from "@/lib/site-visits/visit-writes";
 import { addPoint } from "@/lib/site-visits/visit-round-writes";
 import { parseNewPoint } from "@/lib/site-visits/visit-round";
@@ -29,6 +30,8 @@ export async function POST(
         : apiError(request, { code: "NOT_FOUND", message: "Inspection not found", status: 404 });
     }
     const userId = session!.user!.id;
+    const keyResult = getIdempotencyKey(request);
+    const key = keyResult.ok ? keyResult.key : null;
     return await withIdempotency(request, userId, async (rawBody) => {
       let body: unknown;
       try {
@@ -44,8 +47,11 @@ export async function POST(
         userId,
         data: parsed.data,
         now: new Date(),
+        idempotency: key ? { key, method: request.method, path: request.nextUrl.pathname, rawBody } : null,
       });
       if (!result.ok) return visitRefusalResponse(request, result.refusal);
+      // As the reading route does; Pulse notifications are off unless the job opts in.
+      if (result.value.readingId) void notifyClientDryingChange(id);
       return NextResponse.json({ data: result.value }, { status: 201 });
     });
   } catch (error) {

@@ -12,18 +12,28 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createMoistureReadingInTransaction } from "@/lib/capture/moisture-reading-writer";
+import { completeIdempotentSuccessInTransaction } from "@/lib/idempotency";
 import { underJobLock, openVisitInTx, VisitRefusal } from "./visit-writes";
 import {
   POINT_OUTCOME_LABEL,
   STATUS_AFTER_OUTCOME,
   pointLabel,
   pointsDueOnVisit,
+  pointsOnVisitNumber,
   type NewPoint,
   type PointOutcome,
 } from "./visit-round";
 
 const SUBMITTED = "This visit has been submitted and can no longer be changed.";
-const POINT_SELECT = { id: true, room: true, position: true, material: true, status: true, closedInVisitId: true } as const;
+const POINT_SELECT = {
+  id: true,
+  room: true,
+  position: true,
+  material: true,
+  status: true,
+  closedInVisitId: true,
+  sketchRoomId: true,
+} as const;
 
 type Scope = Prisma.InspectionWhereInput;
 
@@ -47,10 +57,29 @@ const audit = (
   changes: Record<string, unknown>,
 ) => tx.auditLog.create({ data: { inspectionId, action, entityType, entityId, userId, changes: JSON.stringify(changes) } });
 
-/** Add a monitoring point on an open visit, with an optional first reading. */
+/** The Idempotency-Key request this write answers, completed in its transaction. */
+export interface IdempotentRequest {
+  key: string;
+  method: string;
+  path: string;
+  rawBody: string;
+}
+
+/**
+ * Add a monitoring point on an open visit, with an optional first reading.
+ * With an Idempotency-Key, the cached answer is completed in the same
+ * transaction, so a resend can never add a second point.
+ */
 export function addPoint(
   scope: Scope,
-  args: { inspectionId: string; visitId: string; userId: string; data: NewPoint; now: Date },
+  args: {
+    inspectionId: string;
+    visitId: string;
+    userId: string;
+    data: NewPoint;
+    now: Date;
+    idempotency?: IdempotentRequest | null;
+  },
 ) {
   const { inspectionId, visitId, userId, data } = args;
   return underJobLock(scope, args.now, inspectionId, async (tx) => {
@@ -73,7 +102,7 @@ export function addPoint(
         createdInVisitId: visit.id,
         createdById: userId,
       },
-      select: { id: true, room: true, position: true, material: true, dryTarget: true, status: true },
+      select: { id: true, room: true, position: true, material: true, dryTarget: true, status: true, sketchRoomId: true },
     });
     await audit(tx, inspectionId, userId, "Monitoring point added", "MoisturePoint", point.id, {
       visitNumber: visit.visitNumber,
@@ -88,13 +117,30 @@ export function addPoint(
       });
       readingId = reading.id;
     }
-    return { point, readingId };
+    const value = { point, readingId };
+    if (args.idempotency) {
+      const completed = await completeIdempotentSuccessInTransaction({
+        tx,
+        scope: userId,
+        key: args.idempotency.key,
+        method: args.idempotency.method,
+        path: args.idempotency.path,
+        rawBody: args.idempotency.rawBody,
+        responseBody: JSON.stringify({ data: value }),
+        responseStatus: 201,
+      });
+      // The key was taken over or expired: undo the point rather than risk two.
+      if (!completed) {
+        throw new VisitRefusal(409, "CONFLICT", "This request was already handled. Reload the round.");
+      }
+    }
+    return value;
   });
 }
 
 function readingData(
   inspectionId: string,
-  point: { id: string; room: string; position: string | null; material: string },
+  point: { id: string; room: string; position: string | null; material: string; sketchRoomId: string | null },
   siteVisitId: string,
   moistureLevel: number,
 ): Record<string, unknown> {
@@ -108,6 +154,8 @@ function readingData(
     isMonitoringPoint: true,
     pointId: point.id,
     siteVisitId,
+    // The drawn room travels with the reading, as a sketch pin's does.
+    sketchRoomId: point.sketchRoomId,
   };
 }
 
@@ -124,7 +172,17 @@ export function saveReading(
     const visit = await openVisitInTx(tx, inspectionId, visitId, SUBMITTED);
     const point = await duePointInTx(tx, inspectionId, visit.id, pointId);
 
-    await tx.siteVisitPointOutcome.deleteMany({ where: { siteVisitId: visit.id, pointId, outcome: "NO_ACCESS" } });
+    // D-028: never delete a recorded reason. A reading supersedes "No access
+    // today": the reason is marked cleared and stays on record.
+    const superseded = await tx.siteVisitPointOutcome.updateMany({
+      where: { siteVisitId: visit.id, pointId, outcome: "NO_ACCESS", clearedAt: null },
+      data: { clearedAt: args.now },
+    });
+    if (superseded.count > 0) {
+      await audit(tx, inspectionId, userId, "No access today replaced by a reading", "MoisturePoint", pointId, {
+        visitNumber: visit.visitNumber,
+      });
+    }
 
     const existing = await tx.moistureReading.findFirst({
       where: { inspectionId, pointId, siteVisitId: visit.id, invalidatedAt: null },
@@ -132,7 +190,15 @@ export function saveReading(
     });
     if (existing) {
       if (existing.moistureLevel !== moistureLevel) {
-        await tx.moistureReading.update({ where: { id: existing.id }, data: { moistureLevel } });
+        // Only while still valid: an invalidation that commits first wins,
+        // and the technician is asked to take the reading again.
+        const edited = await tx.moistureReading.updateMany({
+          where: { id: existing.id, invalidatedAt: null },
+          data: { moistureLevel },
+        });
+        if (edited.count !== 1) {
+          throw new VisitRefusal(409, "CONFLICT", "That reading was just marked invalid. Take the reading again.");
+        }
         await audit(tx, inspectionId, userId, "Moisture reading changed", "MoistureReading", existing.id, {
           from: existing.moistureLevel,
           to: moistureLevel,
@@ -171,7 +237,7 @@ export function setPointOutcome(
     await tx.siteVisitPointOutcome.upsert({
       where: { siteVisitId_pointId: { siteVisitId: visit.id, pointId } },
       create: { siteVisitId: visit.id, pointId, outcome, recordedById: userId },
-      update: { outcome, recordedById: userId },
+      update: { outcome, recordedById: userId, clearedAt: null },
     });
     const status = STATUS_AFTER_OUTCOME[outcome];
     await tx.moisturePoint.update({
@@ -195,7 +261,11 @@ export function clearPointOutcome(
   return underJobLock(scope, args.now, inspectionId, async (tx) => {
     const visit = await openVisitInTx(tx, inspectionId, visitId, SUBMITTED);
     await duePointInTx(tx, inspectionId, visit.id, pointId);
-    const removed = await tx.siteVisitPointOutcome.deleteMany({ where: { siteVisitId: visit.id, pointId } });
+    // D-028: marked cleared, never deleted; the audit log keeps what it was.
+    const removed = await tx.siteVisitPointOutcome.updateMany({
+      where: { siteVisitId: visit.id, pointId, clearedAt: null },
+      data: { clearedAt: args.now },
+    });
     // Only a close made by this visit is undone; an earlier visit's stands.
     await tx.moisturePoint.updateMany({
       where: { id: pointId, inspectionId, closedInVisitId: visit.id },
@@ -233,13 +303,21 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
   });
   if (!visit) return null;
 
-  const points = pointsDueOnVisit(
+  // By visit number, so an earlier visit's round shows the points as they
+  // stood then: not ones added later, and still the ones closed since.
+  const points = pointsOnVisitNumber(
     await prisma.moisturePoint.findMany({
-      where: { inspectionId, OR: [{ status: "ACTIVE" }, { closedInVisitId: visit.id }] },
-      select: { ...POINT_SELECT, dryTarget: true, createdAt: true },
+      where: { inspectionId },
+      select: {
+        ...POINT_SELECT,
+        dryTarget: true,
+        createdAt: true,
+        createdInVisit: { select: { visitNumber: true } },
+        closedInVisit: { select: { visitNumber: true } },
+      },
       orderBy: [{ room: "asc" }, { createdAt: "asc" }],
     }),
-    visit.id,
+    visit.visitNumber,
   );
   const ids = points.map((p) => p.id);
   const [readings, outcomes] = ids.length
@@ -257,7 +335,7 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
           orderBy: { recordedAt: "desc" },
         }),
         prisma.siteVisitPointOutcome.findMany({
-          where: { siteVisitId: visit.id, pointId: { in: ids } },
+          where: { siteVisitId: visit.id, pointId: { in: ids }, clearedAt: null },
           select: { pointId: true, outcome: true },
         }),
       ])
@@ -267,8 +345,8 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
   const rows: RoundRow[] = points.map((p) => {
     const mine = readings.filter((r) => r.pointId === p.id);
     const today = mine.find((r) => r.siteVisitId === visit.id) ?? null;
-    // The most recent reading not taken on this visit.
-    const last = mine.find((r) => r.siteVisitId !== visit.id) ?? null;
+    // The most recent reading from a strictly earlier visit.
+    const last = mine.find((r) => r.siteVisit !== null && r.siteVisit.visitNumber < visit.visitNumber) ?? null;
     return {
       id: p.id,
       room: p.room,

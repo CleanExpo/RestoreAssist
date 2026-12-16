@@ -326,6 +326,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             invalidatedAt: true,
             recordedAt: true,
             createdAt: true,
+            pointId: true,
           },
         },
       },

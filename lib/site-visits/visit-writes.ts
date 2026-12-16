@@ -195,7 +195,10 @@ export function submitVisit(
           where: { inspectionId, siteVisitId: visit.id, invalidatedAt: null, pointId: { not: null } },
           select: { pointId: true },
         }),
-        tx.siteVisitPointOutcome.findMany({ where: { siteVisitId: visit.id }, select: { pointId: true } }),
+        tx.siteVisitPointOutcome.findMany({
+          where: { siteVisitId: visit.id, clearedAt: null },
+          select: { pointId: true },
+        }),
       ]);
       missing.push(
         ...evaluateVisitRound(

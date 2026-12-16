@@ -350,6 +350,9 @@ export async function PUT(
             surfaceType: true,
             moistureLevel: true,
             depth: true,
+            // Return-visit round: a reading on a permanent monitoring point
+            // belongs to that visit's round and is never edited here.
+            pointId: true,
           },
           take: readingIds.length,
         })
@@ -414,6 +417,28 @@ export async function PUT(
           }),
           refusalContext,
         );
+      }
+    }
+    // Return-visit round: this form never changes or deletes a reading taken
+    // on a permanent monitoring point; the visit's round owns it. Sent back
+    // unchanged, it is left exactly as stored.
+    const pointReadingIds = new Set<string>();
+    for (const stored of existingReadings) {
+      if (!stored.pointId) continue;
+      pointReadingIds.add(stored.id);
+      const submitted = data.moistureReadings.find((r) => r.id === stored.id);
+      if (!submitted) continue;
+      if (
+        sanitizeString(submitted.location, 200) !== stored.location ||
+        sanitizeString(submitted.surfaceType, 100) !== stored.surfaceType ||
+        submitted.moistureLevel !== stored.moistureLevel ||
+        sanitizeString(submitted.depth, 50) !== stored.depth
+      ) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message: `The reading at ${stored.location} was taken on a return visit. Change it in that visit's round.`,
+          status: 409,
+        });
       }
     }
     const signedEnvironmental =
@@ -504,6 +529,20 @@ export async function PUT(
         }),
         refusalContext,
       );
+    }
+    const pointDroppedReading =
+      droppedReadingIds.length > 0
+        ? await prisma.moistureReading.findFirst({
+          where: { inspectionId: id, id: { in: droppedReadingIds }, pointId: { not: null } },
+          select: { location: true },
+        })
+        : null;
+    if (pointDroppedReading) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: `The reading at ${pointDroppedReading.location} was taken on a return visit and can't be removed here.`,
+        status: 409,
+      });
     }
     // An ID this job does not hold must be a fresh client UUID: never let a
     // save claim, probe or overwrite a row by guessing its stored ID.
@@ -693,6 +732,8 @@ export async function PUT(
           inspectionId: id,
           id: { in: droppedReadingIds },
           evidenceItemId: null,
+          // Return-visit round: never a point's reading (refused above too).
+          pointId: null,
         },
       });
       // Kept areas are updated in place below, which retains roomId, photos,
@@ -750,10 +791,13 @@ export async function PUT(
       // change, so its pin, room, flags, device, notes and recorded time stay.
       for (const reading of data.moistureReadings) {
         if (!reading.id || !retainedReadingIds.has(reading.id)) continue;
+        // Proved unchanged above; the round owns it, so nothing is written.
+        if (pointReadingIds.has(reading.id)) continue;
         const updated = await tx.moistureReading.updateMany({
           where: {
             id: reading.id,
             inspectionId: id,
+            pointId: null,
             // RA-8388: as for the ambient row above. Unsigned at the check
             // must still be unsigned at the write.
             ...(!signedReadingIds.has(reading.id) && { evidenceItemId: null }),

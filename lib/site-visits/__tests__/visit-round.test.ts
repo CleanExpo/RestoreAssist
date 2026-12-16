@@ -4,13 +4,14 @@ import {
   parseNewPoint,
   pointLabel,
   pointsDueOnVisit,
+  pointsOnVisitNumber,
   type PointForRound,
 } from "../visit-round";
 
 // ─── In-memory job for the write helpers ─────────────────────────────────────
 type Point = PointForRound & { inspectionId: string; material: string };
 type Reading = { id: string; inspectionId: string; pointId: string; siteVisitId: string; moistureLevel: number; invalidatedAt: Date | null };
-type Outcome = { siteVisitId: string; pointId: string; outcome: string };
+type Outcome = { siteVisitId: string; pointId: string; outcome: string; clearedAt?: Date | null };
 
 const db = vi.hoisted(() => ({
   visit: { id: "v2", visitNumber: 2, submittedAt: null as Date | null },
@@ -18,11 +19,14 @@ const db = vi.hoisted(() => ({
   readings: [] as Reading[],
   outcomes: [] as Outcome[],
   audits: [] as string[],
+  idempotencyCompleted: [] as Array<{ key: string; responseBody: string; responseStatus?: number }>,
+  idempotencyLost: false,
 }));
 
 const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =>
   Object.entries(where).every(([k, v]) => {
     if (v && typeof v === "object" && "not" in (v as object)) return row[k] !== (v as { not: unknown }).not;
+    if (v === null) return row[k] == null;
     return row[k] === v;
   });
 
@@ -30,6 +34,11 @@ const tx = {
   inspection: { findUnique: async () => ({ status: "IN_PROGRESS" }) },
   siteVisit: { findFirst: async () => ({ ...db.visit }) },
   moisturePoint: {
+    create: async ({ data }: { data: Omit<Point, "id" | "status" | "closedInVisitId"> }) => {
+      const p = { ...data, id: `p${db.points.length + 1}`, status: "ACTIVE" as const, closedInVisitId: null };
+      db.points.push(p as Point);
+      return { ...p, dryTarget: null };
+    },
     findFirst: async ({ where }: { where: Record<string, unknown> }) => db.points.find((p) => matches(p, where)) ?? null,
     update: async ({ where, data }: { where: { id: string }; data: Partial<Point> }) =>
       Object.assign(db.points.find((p) => p.id === where.id)!, data),
@@ -44,12 +53,18 @@ const tx = {
     count: async ({ where }: { where: Record<string, unknown> }) => db.readings.filter((r) => matches(r, where)).length,
     update: async ({ where, data }: { where: { id: string }; data: Partial<Reading> }) =>
       Object.assign(db.readings.find((r) => r.id === where.id)!, data),
+    updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Partial<Reading> }) => {
+      const hit = db.readings.filter((r) => matches(r, where));
+      hit.forEach((r) => Object.assign(r, data));
+      return { count: hit.length };
+    },
   },
   siteVisitPointOutcome: {
-    deleteMany: async ({ where }: { where: Record<string, unknown> }) => {
-      const before = db.outcomes.length;
-      db.outcomes = db.outcomes.filter((o) => !matches(o, where));
-      return { count: before - db.outcomes.length };
+    // D-028: reasons are never deleted, so the fake has no deleteMany.
+    updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Partial<Outcome> }) => {
+      const hit = db.outcomes.filter((o) => matches(o, where));
+      hit.forEach((o) => Object.assign(o, data));
+      return { count: hit.length };
     },
     upsert: async ({ create, update }: { create: Outcome; update: Partial<Outcome> }) => {
       const o = db.outcomes.find((x) => x.siteVisitId === create.siteVisitId && x.pointId === create.pointId);
@@ -61,6 +76,13 @@ const tx = {
 };
 
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+vi.mock("@/lib/idempotency", () => ({
+  completeIdempotentSuccessInTransaction: async (a: { key: string; responseBody: string; responseStatus?: number }) => {
+    if (db.idempotencyLost) return false;
+    db.idempotencyCompleted.push({ key: a.key, responseBody: a.responseBody, responseStatus: a.responseStatus });
+    return true;
+  },
+}));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   writeWithinInspectionScope: (_s: unknown, _d: unknown, work: (t: unknown) => Promise<unknown>) => work(tx),
 }));
@@ -72,7 +94,7 @@ vi.mock("@/lib/capture/moisture-reading-writer", () => ({
   },
 }));
 
-import { clearPointOutcome, saveReading, setPointOutcome } from "../visit-round-writes";
+import { addPoint, clearPointOutcome, saveReading, setPointOutcome } from "../visit-round-writes";
 
 const base = { inspectionId: "insp_1", visitId: "v2", userId: "tech_1", now: new Date() };
 const SCOPE = { id: "insp_1" };
@@ -86,6 +108,8 @@ beforeEach(() => {
   db.readings = [];
   db.outcomes = [];
   db.audits = [];
+  db.idempotencyCompleted = [];
+  db.idempotencyLost = false;
 });
 
 // ─── Pure rules ──────────────────────────────────────────────────────────────
@@ -98,6 +122,19 @@ describe("the round rule", () => {
 
   it("asks for points still measured and points closed on this visit, not earlier ones", () => {
     expect(pointsDueOnVisit(pts, "v2").map((p) => p.id)).toEqual(["a", "b"]);
+  });
+
+  it("shows an earlier visit's round as it stood then", () => {
+    const v = (n: number) => ({ visitNumber: n });
+    const history = [
+      { id: "kept", room: "Hall", position: null, status: "ACTIVE" as const, closedInVisitId: null, createdInVisit: v(1), closedInVisit: null },
+      { id: "added-later", room: "Hall", position: null, status: "ACTIVE" as const, closedInVisitId: null, createdInVisit: v(3), closedInVisit: null },
+      { id: "removed-on-2", room: "Hall", position: null, status: "REMOVED" as const, closedInVisitId: "v2", createdInVisit: v(1), closedInVisit: v(2) },
+      { id: "stopped-on-1", room: "Hall", position: null, status: "STOPPED" as const, closedInVisitId: "v1", createdInVisit: v(1), closedInVisit: v(1) },
+    ];
+    expect(pointsOnVisitNumber(history, 2).map((p) => p.id)).toEqual(["kept", "removed-on-2"]);
+    expect(pointsOnVisitNumber(history, 1).map((p) => p.id)).toEqual(["kept", "removed-on-2", "stopped-on-1"]);
+    expect(pointsOnVisitNumber(history, 3).map((p) => p.id)).toEqual(["kept", "added-later"]);
   });
 
   it("names each point missing both a reading and a reason", () => {
@@ -149,10 +186,30 @@ describe("saving a reading", () => {
     expect(db.audits).toContain("Moisture reading changed");
   });
 
+  it("refuses to edit a reading invalidated between the look-up and the write", async () => {
+    await saveReading(SCOPE, { ...base, pointId: "p1", moistureLevel: 19 });
+    // The office invalidates it just after this save reads it as valid.
+    const realFindFirst = tx.moistureReading.findFirst;
+    tx.moistureReading.findFirst = async (args) => {
+      const found = await realFindFirst(args);
+      db.readings[0].invalidatedAt = new Date();
+      return found;
+    };
+    try {
+      const res = await saveReading(SCOPE, { ...base, pointId: "p1", moistureLevel: 30 });
+      expect(res).toMatchObject({ ok: false, refusal: { status: 409 } });
+      expect(db.readings[0].moistureLevel).toBe(19);
+    } finally {
+      tx.moistureReading.findFirst = realFindFirst;
+    }
+  });
+
   it("replaces 'No access today' for this visit", async () => {
     db.outcomes.push({ siteVisitId: "v2", pointId: "p1", outcome: "NO_ACCESS" });
     await saveReading(SCOPE, { ...base, pointId: "p1", moistureLevel: 19 });
-    expect(db.outcomes).toEqual([]);
+    // Kept on record, marked cleared.
+    expect(db.outcomes).toEqual([{ siteVisitId: "v2", pointId: "p1", outcome: "NO_ACCESS", clearedAt: base.now }]);
+    expect(db.audits).toContain("No access today replaced by a reading");
   });
 
   it("refuses a point removed on an earlier visit", async () => {
@@ -182,7 +239,14 @@ describe("reasons", () => {
 
     await clearPointOutcome(SCOPE, { ...base, pointId: "p1" });
     expect(db.points[0]).toMatchObject({ status: "ACTIVE", closedInVisitId: null });
-    expect(db.outcomes).toEqual([]);
+    expect(db.outcomes).toEqual([
+      { siteVisitId: "v2", pointId: "p1", outcome: "MATERIAL_REMOVED", clearedAt: base.now },
+    ]);
+
+    // Recording it again puts the same row back in force.
+    await setPointOutcome(SCOPE, { ...base, pointId: "p1", outcome: "MATERIAL_REMOVED" });
+    expect(db.outcomes).toHaveLength(1);
+    expect(db.outcomes[0]).toMatchObject({ pointId: "p1", outcome: "MATERIAL_REMOVED", clearedAt: null });
   });
 
   it("'No access today' is refused once the point has a reading today", async () => {
@@ -202,5 +266,34 @@ describe("reasons", () => {
     const res = await clearPointOutcome(SCOPE, { ...base, pointId: "p2" });
     expect(res).toMatchObject({ ok: false, refusal: { status: 409 } });
     expect(db.points[1]).toMatchObject({ status: "REMOVED", closedInVisitId: "v1" });
+  });
+});
+
+describe("adding a point", () => {
+  const data = { room: "Kitchen", position: null, material: "plasterboard", dryTarget: null, sketchRoomId: null, moistureLevel: 24 };
+  const idem = { key: "key-12345678", method: "POST", path: "/api/inspections/insp_1/visits/v2/points", rawBody: "{}" };
+
+  it("completes the retry record in the same save, with the answer the route sends", async () => {
+    const res = await addPoint(SCOPE, { ...base, data, idempotency: idem });
+    expect(res.ok).toBe(true);
+    expect(db.idempotencyCompleted).toHaveLength(1);
+    expect(db.idempotencyCompleted[0]).toMatchObject({ key: "key-12345678", responseStatus: 201 });
+    expect(JSON.parse(db.idempotencyCompleted[0].responseBody)).toEqual(
+      JSON.parse(JSON.stringify({ data: (res as { value: unknown }).value })),
+    );
+    expect(db.readings).toHaveLength(1);
+  });
+
+  it("refuses, so the save rolls back, when the retry record was lost", async () => {
+    db.idempotencyLost = true;
+    const res = await addPoint(SCOPE, { ...base, data, idempotency: idem });
+    expect(res).toMatchObject({ ok: false, refusal: { status: 409 } });
+  });
+
+  it("needs no retry record without a key", async () => {
+    const res = await addPoint(SCOPE, { ...base, data: { ...data, moistureLevel: null } });
+    expect(res.ok).toBe(true);
+    expect(db.idempotencyCompleted).toEqual([]);
+    expect(db.readings).toEqual([]);
   });
 });

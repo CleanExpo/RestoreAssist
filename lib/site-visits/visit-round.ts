@@ -51,6 +51,24 @@ export function pointsDueOnVisit<P extends PointForRound>(points: P[], visitId: 
   return points.filter((p) => p.status === "ACTIVE" || p.closedInVisitId === visitId);
 }
 
+/**
+ * The points measured on visit number `visitNumber`, for any visit, past or
+ * current: added on or before it, and not closed on an earlier one. A point a
+ * later visit added is not shown on an earlier visit's round.
+ */
+export function pointsOnVisitNumber<
+  P extends PointForRound & {
+    createdInVisit: { visitNumber: number } | null;
+    closedInVisit: { visitNumber: number } | null;
+  },
+>(points: P[], visitNumber: number): P[] {
+  return points.filter((p) => {
+    if (p.createdInVisit && p.createdInVisit.visitNumber > visitNumber) return false;
+    if (p.status === "ACTIVE") return true;
+    return p.closedInVisit !== null && p.closedInVisit.visitNumber >= visitNumber;
+  });
+}
+
 export type RoundMissingItem = { field: `point:${string}`; label: string };
 
 /**

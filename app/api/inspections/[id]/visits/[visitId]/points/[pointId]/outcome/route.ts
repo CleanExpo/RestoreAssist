@@ -1,8 +1,10 @@
 /**
  * Return-visit round — why a monitoring point has no reading today.
  *
- * PUT    { outcome: "NO_ACCESS" | "MATERIAL_REMOVED" | "DRY_STOPPED" }
- * DELETE undoes it ("Undo removed"): only a close made on this visit is undone.
+ * PUT { outcome: "NO_ACCESS" | "MATERIAL_REMOVED" | "DRY_STOPPED" } records it.
+ * PUT { outcome: null } undoes it ("Undo removed"): only a close made on this
+ * visit is undone. There is no DELETE (D-028): the assigned technician creates
+ * and updates field data, and an undone reason stays on record as cleared.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -35,10 +37,21 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
     const a = await authorise(request, ctx);
     if ("refusal" in a) return a.refusal;
     const body = (await request.json().catch(() => null)) as { outcome?: unknown } | null;
+    if (body && body.outcome === null) {
+      const cleared = await clearPointOutcome(a.scope, {
+        inspectionId: a.id,
+        visitId: a.visitId,
+        pointId: a.pointId,
+        userId: a.userId,
+        now: new Date(),
+      });
+      if (!cleared.ok) return visitRefusalResponse(request, cleared.refusal);
+      return NextResponse.json({ data: cleared.value });
+    }
     if (!isPointOutcome(body?.outcome)) {
       return apiError(request, {
         code: "VALIDATION",
-        message: `outcome must be one of ${POINT_OUTCOME_VALUES.join(", ")}`,
+        message: `outcome must be one of ${POINT_OUTCOME_VALUES.join(", ")}, or null to undo`,
         status: 400,
       });
     }
@@ -54,23 +67,5 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
     return NextResponse.json({ data: result.value });
   } catch (error) {
     return fromException(request, error, { stage: "visit-point-outcome" });
-  }
-}
-
-export async function DELETE(request: NextRequest, ctx: Ctx) {
-  try {
-    const a = await authorise(request, ctx);
-    if ("refusal" in a) return a.refusal;
-    const result = await clearPointOutcome(a.scope, {
-      inspectionId: a.id,
-      visitId: a.visitId,
-      pointId: a.pointId,
-      userId: a.userId,
-      now: new Date(),
-    });
-    if (!result.ok) return visitRefusalResponse(request, result.refusal);
-    return NextResponse.json({ data: result.value });
-  } catch (error) {
-    return fromException(request, error, { stage: "visit-point-outcome-undo" });
   }
 }

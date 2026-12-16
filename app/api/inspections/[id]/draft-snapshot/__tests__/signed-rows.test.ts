@@ -609,6 +609,7 @@ describe("a row that becomes signed between the check and the write", () => {
     expect(db.tx.moistureReading.updateMany.mock.calls[0][0].where).toEqual({
       id: "mr_plain",
       inspectionId: "insp_1",
+      pointId: null,
       evidenceItemId: null,
     });
   });
@@ -644,6 +645,7 @@ describe("a row that becomes signed between the check and the write", () => {
     expect(db.tx.moistureReading.updateMany.mock.calls[0][0].where).toEqual({
       id: "mr_signed",
       inspectionId: "insp_1",
+      pointId: null,
     });
     expect(db.tx.environmentalData.updateMany.mock.calls[0][0].where).toEqual({
       id: "env_signed",

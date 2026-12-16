@@ -105,8 +105,12 @@ export async function POST(
     const now = new Date();
     const userId = session!.user!.id;
 
-    await prisma.moistureReading.updateMany({
-      where: { id: readingId, inspectionId: id },
+    // Conditional on still being valid: a second invalidation, or one racing
+    // a return-visit edit of the same reading, changes nothing instead of
+    // overwriting who invalidated it and why. Postgres re-checks the condition
+    // after a concurrent write to the row commits.
+    const invalidated = await prisma.moistureReading.updateMany({
+      where: { id: readingId, inspectionId: id, invalidatedAt: null },
       data: {
         invalidatedAt: now,
         invalidatedByUserId: userId,
@@ -114,6 +118,13 @@ export async function POST(
         replacementReadingId,
       },
     });
+    if (invalidated.count === 0) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "Reading is already invalidated",
+        status: 409,
+      });
+    }
 
     await prisma.auditLog.create({
       data: {

@@ -52,6 +52,8 @@ describe("partitionStaleRooms", () => {
     ["a scope item", { scopeItems: 1 }],
     // RA-8501: ContentsPackOutItem.sketchRoomId is SetNull too.
     ["a contents item", { contentsPackOutItems: 1 }],
+    // Return-visit round: MoisturePoint.sketchRoomId is SetNull too.
+    ["a monitoring point", { moisturePoints: 1 }],
     // RA-8576: RoomObservation.sketchRoomId is SetNull too, and was never
     // counted; any count under any key now keeps the room.
     ["a room observation", { roomObservations: 1 }],

@@ -53,6 +53,7 @@ CREATE TABLE "SiteVisitPointOutcome" (
     "pointId" TEXT NOT NULL,
     "outcome" "VisitPointOutcome" NOT NULL,
     "recordedById" TEXT,
+    "clearedAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "SiteVisitPointOutcome_pkey" PRIMARY KEY ("id")
@@ -69,7 +70,11 @@ CREATE INDEX "MoisturePoint_createdInVisitId_idx" ON "MoisturePoint"("createdInV
 CREATE INDEX "MoisturePoint_closedInVisitId_idx" ON "MoisturePoint"("closedInVisitId");
 CREATE UNIQUE INDEX "SiteVisitPointOutcome_siteVisitId_pointId_key" ON "SiteVisitPointOutcome"("siteVisitId", "pointId");
 CREATE INDEX "SiteVisitPointOutcome_pointId_idx" ON "SiteVisitPointOutcome"("pointId");
--- New columns are all NULL, so these build without scanning live values.
+-- New columns are all NULL. A plain build still reads the table once and
+-- holds writes on "MoistureReading" while it does; check the row count first
+-- (a few hundred thousand rows build in about a second). For a much larger
+-- table, use the repo's concurrent companion pattern instead
+-- (20260828213100_job_file_audit_intake_replay_guard_index).
 CREATE INDEX "MoistureReading_pointId_recordedAt_idx" ON "MoistureReading"("pointId", "recordedAt");
 CREATE INDEX "MoistureReading_siteVisitId_idx" ON "MoistureReading"("siteVisitId");
 
@@ -80,8 +85,12 @@ ALTER TABLE "MoisturePoint" ADD CONSTRAINT "MoisturePoint_createdInVisitId_fkey"
 ALTER TABLE "MoisturePoint" ADD CONSTRAINT "MoisturePoint_closedInVisitId_fkey" FOREIGN KEY ("closedInVisitId") REFERENCES "SiteVisit"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE "SiteVisitPointOutcome" ADD CONSTRAINT "SiteVisitPointOutcome_siteVisitId_fkey" FOREIGN KEY ("siteVisitId") REFERENCES "SiteVisit"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE "SiteVisitPointOutcome" ADD CONSTRAINT "SiteVisitPointOutcome_pointId_fkey" FOREIGN KEY ("pointId") REFERENCES "MoisturePoint"("id") ON DELETE CASCADE ON UPDATE CASCADE;
-ALTER TABLE "MoistureReading" ADD CONSTRAINT "MoistureReading_pointId_fkey" FOREIGN KEY ("pointId") REFERENCES "MoisturePoint"("id") ON DELETE NO ACTION ON UPDATE CASCADE;
-ALTER TABLE "MoistureReading" ADD CONSTRAINT "MoistureReading_siteVisitId_fkey" FOREIGN KEY ("siteVisitId") REFERENCES "SiteVisit"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+-- On the live "MoistureReading" table: added NOT VALID (no scan, brief lock),
+-- then validated, which reads the table without blocking writes.
+ALTER TABLE "MoistureReading" ADD CONSTRAINT "MoistureReading_pointId_fkey" FOREIGN KEY ("pointId") REFERENCES "MoisturePoint"("id") ON DELETE NO ACTION ON UPDATE CASCADE NOT VALID;
+ALTER TABLE "MoistureReading" ADD CONSTRAINT "MoistureReading_siteVisitId_fkey" FOREIGN KEY ("siteVisitId") REFERENCES "SiteVisit"("id") ON DELETE SET NULL ON UPDATE CASCADE NOT VALID;
+ALTER TABLE "MoistureReading" VALIDATE CONSTRAINT "MoistureReading_pointId_fkey";
+ALTER TABLE "MoistureReading" VALIDATE CONSTRAINT "MoistureReading_siteVisitId_fkey";
 
 -- Default-deny for the Supabase API roles, as every tenant table has; the app
 -- reaches these through Prisma as the table owner, so tenancy rests on reading
