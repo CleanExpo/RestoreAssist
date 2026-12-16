@@ -269,9 +269,12 @@ export async function POST(
       .map((s) => ({
         label: s.description.split(" — ")[0],
         quantity: s.quantity ?? 1,
-        iicrcReference:
-          s.justification?.match(/IICRC S500:2025 §[\d.]+/)?.[0] ??
-          "IICRC S500:2025",
+        // Older justifications carry an earlier S500 year: keep the clause,
+        // cite it under the current edition (founder ruling, 14/12/2026).
+        iicrcReference: (() => {
+          const clause = s.justification?.match(/S500:\d{4} (§[\d.]+)/)?.[1];
+          return clause ? `IICRC S500:2025 ${clause}` : "IICRC S500:2025";
+        })(),
         justification: s.justification ?? s.description,
         estimatedAmpsTotal: parseFloat(
           s.specification?.match(/(\d+\.?\d*)A total/)?.[1] ?? "0",

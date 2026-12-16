@@ -292,7 +292,7 @@ export function generateFaqJsonLd(params: {
     name: "What certifications should a water damage restoration company have in Australia?",
     acceptedAnswer: {
       "@type": "Answer",
-      text: "Australian water damage restoration companies should hold IICRC WRT (Water Restoration Technician) and CDS (Commercial Drying Specialist) certifications. Work must comply with IICRC S500:2025 Standard and Reference Guide for Professional Water Damage Restoration, AS/NZS 4858, and applicable state building codes. All contractors should carry public liability insurance and hold a current ABN.",
+      text: "Australian water damage restoration companies should hold IICRC WRT (Water Restoration Technician) and CDS (Commercial Drying Specialist) certifications. Reference standards: AS-IICRC S500:2025, AS/NZS 4858 and the applicable state building codes. All contractors should carry public liability insurance and hold a current ABN.",
     },
   });
 
@@ -319,7 +319,7 @@ export function generateGeoSnippet(params: {
   return [
     `${params.workspaceName} is a licensed restoration contractor servicing ${params.suburb} (${params.postcode}).`,
     `This portfolio documents ${params.assetCount} inspection photo${params.assetCount !== 1 ? "s" : ""} of ${types} in the area.`,
-    "All work is performed to IICRC S500:2025 standards with full photographic evidence for insurance purposes.",
+    "Reference standard: AS-IICRC S500:2025. Each job is documented with full photographic evidence for insurance purposes.",
   ].join(" ");
 }
 

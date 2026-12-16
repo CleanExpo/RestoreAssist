@@ -862,7 +862,7 @@ export default function RestorationInvoiceForm({
           </h4>
           <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
             {[
-              { label: "Standard Applied", key: "standardApplied" as const },
+              { label: "Reference Standard", key: "standardApplied" as const },
               { label: "Technician Cert #", key: "technicianCert" as const },
               { label: "Pre-Loss Moisture", key: "preLossMoisture" as const },
               { label: "Post-Dry Moisture", key: "postDryMoisture" as const },
@@ -971,8 +971,7 @@ export default function RestorationInvoiceForm({
             </li>
             <li>
               I am satisfied that the works have been completed to a
-              professional standard in accordance with the applicable
-              IICRC/Australian Standard.
+              professional standard.
             </li>
           </ol>
           <div className="mt-4 grid grid-cols-2 gap-6">

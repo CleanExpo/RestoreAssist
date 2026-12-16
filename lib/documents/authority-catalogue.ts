@@ -119,10 +119,11 @@ export function familyRules(family: RegulationFamily): string[] {
  *     lose precision -- it omits requirements.
  *   - New Zealand has no adoption, so the ANSI publication governs there.
  *
- * The two also carry DIFFERENT YEARS: `AS-IICRC S500:2025` adopts
- * `AS-IICRC S500:2025`. A designation typed into a template would be wrong for
- * one country and carry the wrong year for the other. `applicableStandard()`
- * resolves both from the job, which is why this stores a KEY and never a string.
+ * S500 is the exception: founder ruling (AGENTS.md, 14/12/2026) cites
+ * `AS-IICRC S500:2025` for every job. S520 still differs by country
+ * (`AS-IICRC S520:2025` in Australia, the ANSI S520 in New Zealand).
+ * `applicableStandard()` resolves the designation from the job, which is why
+ * this stores a KEY and never a string.
  */
 export interface StandardCitation {
   standard: StandardKey;
@@ -538,10 +539,9 @@ export const AUTHORITY_TEMPLATES: AuthorityTemplateSpec[] = [
     // Spec 9.3, "S500/S520 via standardCite()".
     //
     // The designation is resolved per job, never typed. On an Australian job the
-    // governing document is AS-IICRC S500:2025; on a New Zealand job it is
-    // AS-IICRC S500:2025, which the Australian one adopts. Four years apart,
-    // and a certificate is exactly the document someone later reads to decide
-    // whether the works met the standard in force.
+    // S500 resolves to AS-IICRC S500:2025 for every job (founder ruling,
+    // 14/12/2026); S520 still resolves per country. A certificate is exactly the
+    // document someone later reads to decide which standard was referenced.
     //
     // No clause is cited. `standardCite()` numbers against the ANSI edition, and
     // an Australian job is not governed by that document -- a clause reference
@@ -899,8 +899,8 @@ export interface ResolvedStandard {
  * `null` jurisdiction returns an EMPTY list rather than defaulting to Australia.
  * Defaulting would pick `AS-IICRC S500:2025` for every job whose country nobody
  * recorded, and on a New Zealand job that names a document which does not govern
- * it -- the same failure the registry side refuses to make, in the SSOT where the
- * two designations differ by four years.
+ * it -- the same failure the registry side refuses to make (S520 differs by
+ * country; S500 is AS-IICRC S500:2025 everywhere).
  */
 export function citedStandards(
   spec: AuthorityTemplateSpec,

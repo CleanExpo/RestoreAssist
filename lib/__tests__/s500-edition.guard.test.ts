@@ -70,6 +70,9 @@ const CLAIM_PHRASES = [
   ["compliant", "with"],
   ["complies", "with"],
   ["conforms", "to"],
+  ["comply", "with"],
+  ["performed", "to"],
+  ["performed", "in", "accordance"],
   ["dried", "to", "the"],
 ].map((words) => words.join("\\s+"));
 const ACCORDANCE_CLAIM = new RegExp(

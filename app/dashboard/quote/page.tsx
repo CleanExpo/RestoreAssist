@@ -969,9 +969,7 @@ export default function QuotePage() {
                 This quote is valid for 30 days from the date of issue.
               </p>
               <p>
-                All work performed in accordance with{" "}
-                {quoteResult.standardApplied} and applicable Australian
-                Standards.
+                Reference standard: {quoteResult.standardApplied}.
               </p>
               <p>
                 Prices are in Australian Dollars (AUD) and include GST where
