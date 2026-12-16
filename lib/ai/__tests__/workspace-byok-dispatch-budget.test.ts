@@ -167,6 +167,28 @@ describe("workspaceByokDispatch — central budget enforcement", () => {
     expect(byokDispatch).toHaveBeenCalledTimes(1);
     expect(logAiUsage).toHaveBeenCalledTimes(1);
   });
+
+  it("asks the provider for exactly the output limit the budget check priced", async () => {
+    getProviderApiKey.mockResolvedValue("sk-live");
+    checkWorkspaceBudget.mockResolvedValue({ ok: true, budgetUsd: 50, spentTodayUsd: 1, remainingUsd: 49 });
+    byokDispatch.mockResolvedValue({
+      text: "ok",
+      model: "claude-sonnet-4-6",
+      provider: "anthropic",
+      usage: { inputTokens: 10, outputTokens: 5 },
+    });
+    await workspaceByokDispatch({ ...BASE_REQ, taskType: "fast_classification" });
+    const sent = byokDispatch.mock.calls[0][0] as { maxTokens?: number };
+    const { estimatePreCallTokens } = await import("../workspace-byok-dispatch");
+    const { getAiTaskPolicy } = await import("../task-policy");
+    const priced = estimatePreCallTokens(
+      BASE_REQ,
+      BASE_REQ.model,
+      getAiTaskPolicy("fast_classification" as never)?.maxOutputTokens,
+    ).outputTokens;
+    expect(sent.maxTokens).toBe(priced);
+    expect(sent.maxTokens).not.toBe(4096);
+  });
 });
 
 describe("estimatePreCallTokens", () => {

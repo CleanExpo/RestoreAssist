@@ -16,6 +16,7 @@ import type {
   RoutedAiResponse,
 } from "./model-router";
 import { toCsv } from "@/lib/csv/csv-cell";
+import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
 
 // ━━━ Types ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -644,27 +645,8 @@ export function estimateManifestCost(
   const inputTokens = photoCount * 1500 + 800; // photos + system prompt
   const outputTokens = photoCount * 5 * 200 + 500; // items + summary
 
-  // Pricing per million tokens (approximate)
-  const rates: Record<string, { input: number; output: number }> = {
-    "claude-opus-4-6": { input: 15.0, output: 75.0 },
-    "claude-sonnet-4-6": { input: 3.0, output: 15.0 },
-    "claude-sonnet-5": { input: 2.0, output: 10.0 },
-    "claude-opus-4-8": { input: 5.0, output: 25.0 },
-    "claude-fable-5-2": { input: 8.0, output: 40.0 },
-    "claude-opus-5-5": { input: 4.0, output: 20.0 },
-    "claude-sonnet-5-5": { input: 2.0, output: 10.0 },
-    "claude-haiku-5-5": { input: 0.1, output: 0.5 },
-    "gemini-3.1-pro": { input: 1.25, output: 5.0 },
-    "gemini-3.1-flash": { input: 0.15, output: 0.6 },
-    "gpt-5.4": { input: 5.0, output: 15.0 },
-    "gpt-5.4-mini": { input: 0.5, output: 1.5 },
-  };
-
-  const rate = rates[model] ?? rates["claude-sonnet-4-6"];
-
-  const costUsd =
-    (inputTokens * rate.input) / 1_000_000 +
-    (outputTokens * rate.output) / 1_000_000;
+  // The same rates usage logs and budget checks use (one table).
+  const costUsd = estimateModelCostUsd(model, inputTokens, outputTokens);
 
   // Duration estimate: ~2-4 sec per photo
   const durationSec = Math.max(5, photoCount * 3);

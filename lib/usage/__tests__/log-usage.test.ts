@@ -29,7 +29,8 @@ describe("estimateCostUsd — Anthropic model pricing", () => {
       1_000_000,
       1_000_000,
     );
-    expect(defaulted).toBe(18.0); // 3.0 + 15.0 default baseline
+    // An unknown model pays the provider's highest configured rates ($15/$75).
+    expect(defaulted).toBe(90.0);
     expect(opus47).not.toBe(defaulted);
   });
 
