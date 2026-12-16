@@ -6,7 +6,7 @@
 //
 // 1. Absent evidence is a failure. Success needs a Codex exit code that is
 //    exactly the text "0", a schema-valid verdict and zero P0/P1 findings
-//    introduced by the diff. A BLOCK without any P0/P1 findings still fails.
+//    introduced by the diff. A BLOCK verdict always fails.
 //    Nothing on that path has a default: a missing, empty or malformed exit
 //    code, a missing file and an unreadable verdict all fail. Do not add
 //    `= '0'` or `?? '0'` anywhere here; "nobody recorded it" is not "it passed".
@@ -165,7 +165,7 @@ function assess(raw, codexExit) {
       counts,
     };
   }
-  if (v.verdict === 'BLOCK' && counts.P0 + counts.P1 === 0) {
+  if (v.verdict !== 'PASS') {
     return { state: 'failure', description: 'Codex verdict was BLOCK', counts };
   }
   return {

@@ -65,16 +65,19 @@ test('an introduced P0 or P1 fails even when the verdict says PASS', () => {
   }
 });
 
-test('pre-existing P0 and P1 findings are counted but do not block either verdict', () => {
-  for (const v of ['PASS', 'BLOCK']) {
-    const raw = verdict(v, ['P0', 'P1'].map((s) => ({ ...finding(s), introducedByDiff: false })));
-    assert.deepEqual(decide(raw, RAN), { state: 'success', description: 'PASS reviewer=codex ci findings=2' });
-    const body = renderComment(raw, SHA, RUN_URL, RAN);
-    assert.ok(body.includes('| P0 | 1 |\n| P1 | 1 |'));
-    assert.ok(body.split('\n').includes(
-      'P0/P1 findings about code this PR does not change are reported in the counts but do not block.'
-    ));
-  }
+test('pre-existing P0 and P1 findings are counted but do not block a PASS', () => {
+  const raw = verdict('PASS', ['P0', 'P1'].map((s) => ({ ...finding(s), introducedByDiff: false })));
+  assert.deepEqual(decide(raw, RAN), { state: 'success', description: 'PASS reviewer=codex ci findings=2' });
+  const body = renderComment(raw, SHA, RUN_URL, RAN);
+  assert.ok(body.includes('| P0 | 1 |\n| P1 | 1 |'));
+  assert.ok(body.split('\n').includes(
+    'P0/P1 findings about code this PR does not change are reported in the counts but do not block.'
+  ));
+});
+
+test('a BLOCK verdict fails even when every P0/P1 is marked pre-existing', () => {
+  const raw = verdict('BLOCK', [{ ...finding('P1'), introducedByDiff: false }]);
+  assert.deepEqual(decide(raw, RAN), { state: 'failure', description: 'Codex verdict was BLOCK' });
 });
 
 test('only the introduced P1 blocks alongside a pre-existing P0', () => {
