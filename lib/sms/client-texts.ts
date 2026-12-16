@@ -6,10 +6,11 @@
  *
  * A text goes only when ALL of these hold, else nothing is sent and a
  * SUPPRESSED row records why:
- *   - the job's client updates are on (Inspection.pulseEnabled, default off)
- *     and NO client linked to the job (job or report) has opted out;
- *   - there is a mobile on the job, read by the business's country (AU 04…,
- *     NZ 02…), so a Sydney landline is never taken for an NZ mobile;
+ *   - texts are turned on for the job (Inspection.smsUpdatesEnabled, default
+ *     off; a separate consent from email updates) and NO client linked to
+ *     the job (job or report) has opted out;
+ *   - there is a mobile on the job, read by the country of the business the
+ *     job belongs to (AU 04…, NZ 02…), never the creator's current one;
  *   - the job bills to the caller's business, and that business has the
  *     add-on and its own Twilio connected (resolveJobTwilio: the JOB's
  *     business, never whoever is signed in).
@@ -27,7 +28,7 @@
  */
 import { prisma } from "@/lib/prisma";
 import { formatVisitWindow, resolveTimeZone } from "@/lib/calendar/zoned-time";
-import { resourceBillsToCaller } from "@/lib/organization-credits";
+import { getResourceTenant, resourceBillsToCaller } from "@/lib/organization-credits";
 import {
   isDefinitiveSmsFailure,
   resolveJobTwilio,
@@ -56,7 +57,7 @@ export type ClientTextResult =
 
 /** Plain words for the person who pressed the button. */
 export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
-  UPDATES_OFF: "Client updates are off for this job. Turn them on to text the client.",
+  UPDATES_OFF: "Texts are off for this job. Turn on \"Text the client too\" in the job's Share menu.",
   CLIENT_OPTED_OUT: "This client asked not to receive updates.",
   NO_MOBILE: "There's no mobile number for the client on this job.",
   NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
@@ -100,6 +101,27 @@ function statusOfHolder(status: string): ClientTextResult {
   return { status: "UNCONFIRMED" };
 }
 
+type JobOrg = { name: string; timezone: string | null; country: string | null } | null;
+
+/**
+ * The organisation the job belongs to (RA-7893: from its creator and creation
+ * date), for the business name, country and time zone in a text. Never the
+ * creator's current organisation, which may be a later employer.
+ */
+async function jobOrganisation(creatorId: string, createdAt: Date): Promise<JobOrg> {
+  const tenant = await getResourceTenant(creatorId, createdAt);
+  if (!tenant) return null;
+  const select = { name: true, timezone: true, country: true } as const;
+  if (tenant.organizationId) {
+    return prisma.organization.findUnique({ where: { id: tenant.organizationId }, select });
+  }
+  const owner = await prisma.user.findUnique({
+    where: { id: tenant.ownerId },
+    select: { organization: { select } },
+  });
+  return owner?.organization ?? null;
+}
+
 export async function sendClientText(input: {
   inspectionId: string;
   /** The signed-in user who triggered it. The job must bill to their business. */
@@ -118,15 +140,14 @@ export async function sendClientText(input: {
       select: {
         userId: true,
         createdAt: true,
-        pulseEnabled: true,
+        smsUpdatesEnabled: true,
         insuredPhone: true,
         client: { select: { phone: true, pulseOptOut: true } },
         report: { select: { client: { select: { phone: true, pulseOptOut: true } } } },
-        user: { select: { organization: { select: { name: true, timezone: true, country: true } } } },
       },
     });
     if (!job) return { status: "FAILED" };
-    const org = job.user?.organization;
+    const org = await jobOrganisation(job.userId, job.createdAt);
     const country: "AU" | "NZ" = org?.country === "NZ" ? "NZ" : "AU";
     const linked = [job.client, job.report?.client].filter(
       (c): c is { phone: string | null; pulseOptOut: boolean } => Boolean(c),
@@ -153,7 +174,7 @@ export async function sendClientText(input: {
       return { status: "SUPPRESSED", reason };
     };
 
-    if (!job.pulseEnabled) return suppress("UPDATES_OFF");
+    if (!job.smsUpdatesEnabled) return suppress("UPDATES_OFF");
     if (linked.some((c) => c.pulseOptOut)) return suppress("CLIENT_OPTED_OUT");
     if (!mobile) return suppress("NO_MOBILE");
     if (!(await resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt }))) {
@@ -182,7 +203,8 @@ export async function sendClientText(input: {
 
     // Claim under a per-job lock: a second request waits, then sees the claim.
     const claimed = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-sms:${input.inspectionId}:${input.kind}`}))`;
+      // $executeRaw: pg_advisory_xact_lock returns void, which $queryRaw cannot read.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-sms:${input.inspectionId}:${input.kind}`}))`;
       const holder = await tx.clientCommsLog.findFirst({
         where:
           input.kind === "ON_THE_WAY"

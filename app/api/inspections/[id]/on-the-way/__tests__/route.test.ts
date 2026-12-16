@@ -37,7 +37,7 @@ describe("POST on-the-way", () => {
     m.send.mockResolvedValue({ status: "SUPPRESSED", reason: "UPDATES_OFF" });
     const body = await (await call()).json();
     expect(body.data).toMatchObject({ status: "SUPPRESSED", reason: "UPDATES_OFF" });
-    expect(body.data.message).toMatch(/Client updates are off/);
+    expect(body.data.message).toMatch(/Texts are off for this job/);
   });
 
   it("a stranger to the job gets 404 and nothing is sent", async () => {

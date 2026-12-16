@@ -121,7 +121,9 @@ export async function sendResolvedSms(
  * have gone, so it must not be retried automatically.
  */
 export function isDefinitiveSmsFailure(err: unknown): boolean {
-  return err instanceof TwilioSendError && (err.status === null || err.status >= 400);
+  // A 4xx is Twilio refusing; a 5xx may come from a gateway after Twilio
+  // took the message, so it is uncertain.
+  return err instanceof TwilioSendError && (err.status === null || (err.status >= 400 && err.status < 500));
 }
 
 /** The transport. Not exported: callers go through the gated functions above. */

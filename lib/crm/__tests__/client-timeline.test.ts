@@ -33,3 +33,20 @@ describe("buildClientTimeline", () => {
     expect(buildClientTimeline([{ ...job("a", "2026-01-01"), claimType: null }], [])[0].title).toMatch(/^Restoration job/);
   });
 });
+
+describe("texts on the client timeline", () => {
+  it("shows a sent text as texted, never as emailed", () => {
+    const events = buildClientTimeline(
+      [job("a", "2026-12-01T00:00:00Z")],
+      [
+        { inspectionId: "a", createdAt: new Date("2026-12-02T00:00:00Z"), status: "SENT", eventType: "SMS_ON_THE_WAY", channel: "SMS" },
+        { inspectionId: "a", createdAt: new Date("2026-12-03T00:00:00Z"), status: "SENT", eventType: "SMS_VISIT_BOOKED", channel: "SMS" },
+      ],
+    );
+    expect(events.filter((e) => e.kind === "sms_sent").map((e) => e.title)).toEqual([
+      "Texted: site visit booked (NIR-a)",
+      "Texted: technician on the way (NIR-a)",
+    ]);
+    expect(events.some((e) => /emailed/.test(e.title))).toBe(false);
+  });
+});

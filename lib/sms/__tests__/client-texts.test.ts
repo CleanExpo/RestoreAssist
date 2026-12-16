@@ -10,6 +10,8 @@ const m = vi.hoisted(() => ({
   bills: vi.fn(),
   twilio: vi.fn(),
   locks: [] as string[],
+  org: null as unknown,
+  tenant: vi.fn(),
 }));
 
 function matches(r: Row, where: Record<string, unknown>) {
@@ -35,21 +37,27 @@ vi.mock("@/lib/prisma", () => {
   };
   const tx = {
     clientCommsLog,
-    $queryRaw: async (_s: TemplateStringsArray, key: string) => {
+    // The real lock returns void, which $queryRaw cannot read: it must not be used.
+    $queryRaw: async () => {
+      throw new Error("Failed to deserialize column of type 'void'");
+    },
+    $executeRaw: async (_s: TemplateStringsArray, key: string) => {
       m.locks.push(key);
-      return [];
+      return 1;
     },
   };
   return {
     prisma: {
       inspection: { findUnique: async () => m.job },
       jobAppointment: { findUnique: async () => m.appt },
+      organization: { findUnique: async () => m.org },
+      user: { findUnique: async () => ({ organization: m.org }) },
       clientCommsLog,
       $transaction: async (work: (t: typeof tx) => unknown) => work(tx),
     },
   };
 });
-vi.mock("@/lib/organization-credits", () => ({ resourceBillsToCaller: m.bills }));
+vi.mock("@/lib/organization-credits", () => ({ resourceBillsToCaller: m.bills, getResourceTenant: m.tenant }));
 vi.mock("../twilio-client", async (orig) => {
   const real = await orig<typeof import("../twilio-client")>();
   return {
@@ -83,12 +91,13 @@ beforeEach(() => {
   m.job = {
     userId: "owner_1",
     createdAt: new Date("2026-12-01T00:00:00Z"),
-    pulseEnabled: true,
+    smsUpdatesEnabled: true,
     insuredPhone: null,
     client: { phone: "0412 345 678", pulseOptOut: false },
     report: null,
-    user: { organization: { name: "Brisbane Water Rescue", timezone: "Australia/Brisbane", country: "AU" } },
   };
+  m.org = { name: "Brisbane Water Rescue", timezone: "Australia/Brisbane", country: "AU" };
+  m.tenant.mockResolvedValue({ ownerId: "owner_1", organizationId: "org_1" });
   m.appt = {
     status: "SCHEDULED",
     inspectionId: "insp_1",
@@ -149,10 +158,10 @@ describe("on my way", () => {
     expect(m.send).not.toHaveBeenCalled();
   });
 
-  it("nothing while client updates are off; sends once they're on", async () => {
-    (m.job as { pulseEnabled: boolean }).pulseEnabled = false;
+  it("a job with only email updates on is never texted; sends once texts are on", async () => {
+    Object.assign(m.job as object, { pulseEnabled: true, smsUpdatesEnabled: false });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "UPDATES_OFF" });
-    (m.job as { pulseEnabled: boolean }).pulseEnabled = true;
+    (m.job as { smsUpdatesEnabled: boolean }).smsUpdatesEnabled = true;
     expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "SENT" });
   });
 
@@ -167,6 +176,24 @@ describe("on my way", () => {
     expect(await onTheWay()).toEqual({ status: "FAILED" });
     expect(m.rows[0]).toMatchObject({ status: "FAILED", suppressionReason: "twilio_21211" });
     expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "SENT" });
+  });
+
+  it("a Twilio 5xx is uncertain (a gateway may fail after Twilio took it): never resent", async () => {
+    m.send.mockRejectedValueOnce(new TwilioSendError("Twilio error (502)", 502, null));
+    expect(await onTheWay()).toEqual({ status: "UNCONFIRMED" });
+    expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "UNCONFIRMED" });
+    expect(m.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the number by the JOB's business country and names that business", async () => {
+    m.org = { name: "Auckland Dry", timezone: "Pacific/Auckland", country: "NZ" };
+    (m.job as { client: { phone: string } }).client.phone = "021 234 5678";
+    expect(await onTheWay()).toEqual({ status: "SENT" });
+    expect(m.tenant).toHaveBeenCalledWith("owner_1", expect.any(Date));
+    expect(m.send.mock.calls[0][1]).toEqual({
+      to: "+64212345678",
+      body: "Auckland Dry: your technician is on the way to your property now.",
+    });
   });
 
   it("an uncertain outcome keeps the claim, so it is never sent twice", async () => {

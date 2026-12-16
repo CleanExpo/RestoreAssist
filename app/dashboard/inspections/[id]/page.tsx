@@ -59,6 +59,8 @@ import { SketchMeasurementChecklistLoader } from "@/components/inspection/Sketch
 import {
   PULSE_JOB_TOGGLE_HINT,
   PULSE_JOB_TOGGLE_LABEL,
+  SMS_JOB_TOGGLE_HINT,
+  SMS_JOB_TOGGLE_LABEL,
 } from "@/lib/pulse/pulse-inspection-ui-copy";
 import { FloorPlanFieldGuide } from "@/components/inspection/FloorPlanFieldGuide";
 import EnvironmentalSummary from "@/components/inspection/EnvironmentalSummary";
@@ -254,6 +256,7 @@ interface Inspection {
   handoverPackageStorageKey: string | null;
   // RA-6949 — per-job Restoration Pulse notification toggle.
   pulseEnabled: boolean;
+  smsUpdatesEnabled?: boolean;
   reportId?: string | null;
   clientId?: string | null;
   // RA-7713: the API returns an array (time series since RA-1383); the demo
@@ -1031,6 +1034,26 @@ export default function InspectionDetailPage({
     });
   };
 
+  // Per-job switch for texts to the client, same PATCH idiom as Pulse.
+  const handleToggleSms = async (next: boolean) => {
+    if (!inspection) return;
+    setPulseSaving(true);
+    try {
+      const res = await fetch(`/api/inspections/${inspection.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ smsUpdatesEnabled: next }),
+      });
+      if (!res.ok) throw new Error("patch failed");
+      setInspection({ ...inspection, smsUpdatesEnabled: next });
+      toast.success(next ? "Texts to the client turned on" : "Texts to the client turned off");
+    } catch {
+      toast.error("Couldn't change texts for this job. Try again.");
+    } finally {
+      setPulseSaving(false);
+    }
+  };
+
   // RA-6949 — flip the per-job Pulse kill switch via the inspection PATCH idiom.
   const handleTogglePulse = async (next: boolean) => {
     if (!inspection) return;
@@ -1699,6 +1722,24 @@ export default function InspectionDetailPage({
                       </span>
                       <span className="block text-xs text-neutral-600 dark:text-slate-400">
                         {PULSE_JOB_TOGGLE_HINT}
+                      </span>
+                    </span>
+                  </label>
+                  <label className="mt-3 flex items-start gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={inspection.smsUpdatesEnabled === true}
+                      disabled={pulseSaving}
+                      onChange={(e) => handleToggleSms(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-harbour-600 focus-visible:ring-2 focus-visible:ring-brand-harbour-500"
+                      aria-label={SMS_JOB_TOGGLE_LABEL}
+                    />
+                    <span className="text-sm">
+                      <span className="font-medium text-neutral-800 dark:text-slate-200">
+                        {SMS_JOB_TOGGLE_LABEL}
+                      </span>
+                      <span className="block text-xs text-neutral-600 dark:text-slate-400">
+                        {SMS_JOB_TOGGLE_HINT}
                       </span>
                     </span>
                   </label>

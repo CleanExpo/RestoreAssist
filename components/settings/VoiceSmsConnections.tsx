@@ -58,6 +58,31 @@ export function VoiceSmsConnections() {
   }, []);
 
   const conn = (p: Provider) => conns.find((c) => c.provider === p);
+  const connected = (p: Provider) => {
+    const c = conn(p);
+    return Boolean(c && c.status !== "DISABLED");
+  };
+
+  // Stops all use of the account at once: no voiceovers, or no texts.
+  async function disconnect(provider: Provider) {
+    const name = provider === "TWILIO" ? "Twilio" : "ElevenLabs";
+    if (!window.confirm(`Disconnect ${name}? ${provider === "TWILIO" ? "No more texts will be sent to clients." : "Voiceovers will stop working."}`)) return;
+    setBusy(`off-${provider}`);
+    try {
+      const res = await fetch("/api/workspace/provider-connections", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider }),
+      });
+      if (!res.ok) toast.error(`${name} is still connected. Try again.`);
+      else toast.success(`${name} disconnected`);
+    } catch {
+      toast.error(`No connection. ${name} is still connected.`);
+    } finally {
+      setBusy(null);
+      await refresh();
+    }
+  }
 
   async function save(provider: Provider, body: Record<string, string>) {
     setBusy(`save-${provider}`);
@@ -145,6 +170,16 @@ export function VoiceSmsConnections() {
               <RefreshCw size={12} /> Check account
             </button>
           )}
+          {connected("ELEVENLABS") && (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => disconnect("ELEVENLABS")}
+              className="rounded-lg border px-3 py-1.5 text-xs text-destructive disabled:opacity-40"
+            >
+              {busy === "off-ELEVENLABS" ? <Loader2 size={12} className="animate-spin" /> : "Disconnect"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -153,7 +188,7 @@ export function VoiceSmsConnections() {
         <StatusLine conn={conn("TWILIO")} />
         <p className="text-xs text-muted-foreground">
           Find these in the Twilio Console. Once connected, your technicians can text clients "on my way", and clients
-          get a text when a visit is booked, on jobs with client updates turned on.
+          get a text when a visit is booked, on jobs where "Text the client too" is turned on.
         </p>
         <label className="block text-xs">
           Account SID
@@ -184,6 +219,16 @@ export function VoiceSmsConnections() {
               className="flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40"
             >
               <RefreshCw size={12} /> Check account
+            </button>
+          )}
+          {connected("TWILIO") && (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => disconnect("TWILIO")}
+              className="rounded-lg border px-3 py-1.5 text-xs text-destructive disabled:opacity-40"
+            >
+              {busy === "off-TWILIO" ? <Loader2 size={12} className="animate-spin" /> : "Disconnect"}
             </button>
           )}
         </div>

@@ -44,6 +44,21 @@ describe("Voice and text messages settings", () => {
     expect(save?.body).toEqual({ provider: "TWILIO", apiKey: "f".repeat(32), accountSid: SID, fromNumber: "0412 345 678" });
   });
 
+  it("disconnects Twilio after a confirmation, which stops texts", async () => {
+    const calls = stubFetch([{ provider: "TWILIO", status: "ACTIVE" }]);
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    render(<VoiceSmsConnections />);
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(calls.some((c) => (c.body as { provider?: string } | null)?.provider === "TWILIO" && c.url.endsWith("provider-connections"))).toBe(true));
+  });
+
+  it("offers no disconnect for an account that isn't connected", async () => {
+    stubFetch([{ provider: "TWILIO", status: "DISABLED" }]);
+    render(<VoiceSmsConnections />);
+    await screen.findAllByText(/./);
+    expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
+  });
+
   it("shows a connected account", async () => {
     stubFetch([{ provider: "TWILIO", status: "ACTIVE" }]);
     render(<VoiceSmsConnections />);

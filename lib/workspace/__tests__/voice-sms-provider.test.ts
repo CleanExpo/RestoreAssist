@@ -66,6 +66,19 @@ describe("Voice & SMS connections", () => {
     expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "FAILED" }) }));
   });
 
+  it.each([
+    ["an outage", () => vi.fn().mockRejectedValue(new Error("fetch failed"))],
+    ["a 503", () => vi.fn().mockResolvedValue({ ok: false, status: 503 })],
+    ["a rate limit", () => vi.fn().mockResolvedValue({ ok: false, status: 429 })],
+  ])("leaves the saved status alone after %s (inconclusive, not a verdict)", async (_n, f) => {
+    stored({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61412345678" });
+    vi.stubGlobal("fetch", f());
+    const result = await validateProviderKey("ws_1", "TWILIO");
+    expect(result.valid).toBe(false);
+    expect(result.errorMessage).toMatch(/Couldn't reach Twilio/);
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
   it("checks an ElevenLabs key by listing voices (no characters spent)", async () => {
     stored({ apiKey: "sk_" + "a".repeat(48) });
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });

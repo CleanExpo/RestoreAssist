@@ -508,6 +508,11 @@ export async function validateProviderKey(
     await testProviderKey(provider, apiKey, { accountSid: snapshot?.accountSid });
     valid = true;
   } catch (err) {
+    // The provider could not be reached or was busy: that says nothing about
+    // the details, so the saved status stays as it was.
+    if (err instanceof InconclusiveCheckError) {
+      return { provider, valid: false, errorMessage: err.message, latencyMs: Date.now() - start };
+    }
     const raw =
       err instanceof Error ? err.message : "Validation failed — unknown error";
     errorMessage = redactSecret(raw, apiKey);
@@ -587,12 +592,32 @@ async function testProviderKey(
  * scoped key may still be refused when used.
  */
 async function testElevenLabsKey(apiKey: string, signal: AbortSignal): Promise<void> {
-  const res = await fetch("https://api.elevenlabs.io/v2/voices?page_size=1", {
-    method: "GET",
-    headers: { "xi-api-key": apiKey },
-    signal,
-  });
+  const res = await reachProvider("ElevenLabs", () =>
+    fetch("https://api.elevenlabs.io/v2/voices?page_size=1", {
+      method: "GET",
+      headers: { "xi-api-key": apiKey },
+      signal,
+    }),
+  );
   if (!res.ok) throw new Error(`ElevenLabs key check failed (${res.status})`);
+}
+
+/**
+ * A key check that could not decide: the provider was unreachable, timed out,
+ * rate-limited us or had a server error. Not a verdict on the details.
+ */
+export class InconclusiveCheckError extends Error {}
+
+async function reachProvider(name: string, call: () => Promise<Response>): Promise<Response> {
+  const unsure = `Couldn't reach ${name} to check. Your saved details haven't changed; try again in a few minutes.`;
+  let res: Response;
+  try {
+    res = await call();
+  } catch {
+    throw new InconclusiveCheckError(unsure);
+  }
+  if (res.status === 429 || res.status >= 500) throw new InconclusiveCheckError(unsure);
+  return res;
 }
 
 /**
@@ -605,13 +630,12 @@ async function testTwilioCredentials(
   signal: AbortSignal,
 ): Promise<void> {
   if (!accountSid) throw new Error("Twilio Account SID is missing. Save it with the Auth Token.");
-  const res = await fetch(
-    `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}.json`,
-    {
+  const res = await reachProvider("Twilio", () =>
+    fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}.json`, {
       method: "GET",
       headers: { Authorization: `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString("base64")}` },
       signal,
-    },
+    }),
   );
   if (!res.ok) throw new Error(`Twilio account check failed (${res.status})`);
 }

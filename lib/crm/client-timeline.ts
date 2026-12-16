@@ -3,7 +3,7 @@
  * and completed, and the update emails the client was sent.
  */
 
-export type TimelineEventKind = "job_opened" | "job_completed" | "email_sent";
+export type TimelineEventKind = "job_opened" | "job_completed" | "email_sent" | "sms_sent";
 
 export interface TimelineEvent {
   kind: TimelineEventKind;
@@ -26,6 +26,8 @@ export interface TimelineComms {
   createdAt: Date;
   status: string;
   eventType: string;
+  /** "EMAIL" (default) or "SMS". */
+  channel?: string | null;
 }
 
 const CLAIM_LABEL: Record<string, string> = {
@@ -46,6 +48,11 @@ const EMAIL_LABEL: Record<string, string> = {
   DRYING_GOAL_CHANGE: "Drying update emailed",
   DAILY_DIGEST: "Daily summary emailed",
   REVIEW_ASK: "Review request emailed",
+};
+
+const SMS_LABEL: Record<string, string> = {
+  SMS_ON_THE_WAY: "Texted: technician on the way",
+  SMS_VISIT_BOOKED: "Texted: site visit booked",
 };
 
 export const MAX_TIMELINE_EVENTS = 100;
@@ -73,10 +80,13 @@ export function buildClientTimeline(inspections: TimelineInspection[], comms: Ti
   for (const c of comms) {
     const job = byId.get(c.inspectionId);
     if (!job || c.status !== "SENT") continue; // suppressed emails never reached the client
+    const sms = c.channel === "SMS";
     events.push({
-      kind: "email_sent",
+      kind: sms ? "sms_sent" : "email_sent",
       at: c.createdAt.toISOString(),
-      title: `${EMAIL_LABEL[c.eventType] ?? "Update emailed"} (${job.inspectionNumber})`,
+      title: sms
+        ? `${SMS_LABEL[c.eventType] ?? "Update texted"} (${job.inspectionNumber})`
+        : `${EMAIL_LABEL[c.eventType] ?? "Update emailed"} (${job.inspectionNumber})`,
       inspectionId: c.inspectionId,
     });
   }

@@ -623,6 +623,10 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     if (typeof body.pulseEnabled === "boolean") {
       data.pulseEnabled = body.pulseEnabled;
     }
+    // Per-job switch for texts to the client (Voice + Phone + SMS add-on).
+    if (typeof body.smsUpdatesEnabled === "boolean") {
+      data.smsUpdatesEnabled = body.smsUpdatesEnabled;
+    }
 
     if (Object.keys(data).length === 0) {
       return apiError(request, {
