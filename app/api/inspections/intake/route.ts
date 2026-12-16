@@ -237,10 +237,8 @@ export async function POST(request: NextRequest) {
           }
         }
         scheduleZohoInspectionPush(created.responseInspection.id);
-        // A client created here, or given a phone, reaches the CRM the same
-        // way as one saved on the Clients screen. Never holds up the reply.
         const link = created.clientLink;
-        if (link.status === "created" || (link.status === "linked" && link.phoneFilled)) {
+        if (link.status === "created") {
           void pushIntakeClient(userId, link.clientId);
         }
 

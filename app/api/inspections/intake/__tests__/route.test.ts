@@ -219,10 +219,11 @@ describe("POST /api/inspections/intake", () => {
     );
   });
 
-  it("does not push an existing client that intake left unchanged", async () => {
+  it("does not fetch or push a linked client for the CRM", async () => {
     m.customerPush.mockClear();
+    prismaMock.client.findFirst.mockClear();
     expect((await POST(post(validBody))).status).toBe(201);
-    await new Promise((r) => setTimeout(r, 0));
+    expect(prismaMock.client.findFirst).not.toHaveBeenCalled();
     expect(m.customerPush).not.toHaveBeenCalled();
   });
 

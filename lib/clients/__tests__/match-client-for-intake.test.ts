@@ -14,34 +14,32 @@ type Row = {
 let rows: Row[];
 const tail8 = (p: string) => p.replace(/[^0-9]/g, "").slice(-8);
 
-// The hook simulates an edit from another screen just before a conditional fill.
-function fakeTx(beforeFill?: (row: Row) => void) {
+// Simulate a Clients-screen edit committed just before the locking read.
+function fakeTx(beforeLock?: (row: Row) => void) {
   return {
-    $executeRaw: vi.fn(
-      async (strings: TemplateStringsArray, phone: string, id: string, userId: string, email: string, condition: Prisma.Sql) => {
-        const sql = strings.join("?");
-        if (sql.includes("pg_advisory_xact_lock")) return 0;
-        expect(sql).toContain('UPDATE "Client"');
-        expect(sql).toContain('AND "isSample" = false');
-        expect(sql).toContain('lower("email") = lower(?)');
-        const row = rows.find((r) => r.id === id && r.userId === userId);
-        if (!row) return 0;
-        beforeFill?.(row);
-        const readPhone = condition.sql === '"phone" IS NULL' ? null : condition.values[0];
-        if (row.isSample || row.email.toLowerCase() !== email.toLowerCase() || row.phone !== readPhone) return 0;
-        row.phone = phone;
-        return 1;
-      },
-    ),
-    $queryRaw: vi.fn(async (strings: TemplateStringsArray, userId: string, key: string, limit: number) => {
+    $executeRaw: vi.fn(async (strings: TemplateStringsArray) => {
+      expect(strings.join("?")).toContain("pg_advisory_xact_lock");
+      return 0;
+    }),
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray, first: string, second: string, limit?: number) => {
+      const sql = strings.join("?");
+      if (sql.includes("FOR UPDATE")) {
+        expect(sql).toContain('WHERE "id" = ? AND "userId" = ?');
+        const row = rows.find((r) => r.id === first);
+        if (!row) return [];
+        beforeLock?.(row);
+        return row.userId === second ? [{ ...row }] : [];
+      }
+      const userId = first;
+      const key = second;
       const candidates = rows.filter((r) => r.userId === userId && !r.isSample);
-      if (strings.join("?").includes('lower("email") = lower(?)')) {
+      if (sql.includes('lower("email") = lower(?)')) {
         return candidates
           .filter((r) => r.email.toLowerCase() === key.toLowerCase())
           .slice(0, limit)
           .map(({ id, phone }) => ({ id, phone }));
       }
-      expect(strings.join("?")).toContain("regexp_replace");
+      expect(sql).toContain("regexp_replace");
       return candidates
         .filter((r) => r.phone && tail8(r.phone) === key)
         .slice(0, limit)
@@ -116,11 +114,11 @@ describe("matchClientForIntake", () => {
     expect(tx.client.createMany).not.toHaveBeenCalled();
   });
 
-  it("links on email and fills in a blank phone, nothing else", async () => {
+  it("links on email and leaves a blank phone unchanged", async () => {
     const tx = fakeTx();
     const res = await match(tx, { name: "Benjamin", email: "ben@example.com", phone: "0400 111 222" });
-    expect(res).toMatchObject({ status: "linked", clientId: "b", matchedBy: "email", phoneFilled: true });
-    expect(rows.find((r) => r.id === "b")).toMatchObject({ phone: "0400 111 222", name: "Ben Lee" });
+    expect(res).toEqual({ status: "linked", clientId: "b", matchedBy: "email" });
+    expect(rows.find((r) => r.id === "b")).toMatchObject({ phone: null, name: "Ben Lee" });
   });
 
   it("never overwrites a phone on file, even one too short to compare", async () => {
@@ -137,51 +135,50 @@ describe("matchClientForIntake", () => {
     expect(rows[1].email).toBe("axb@example.com");
   });
 
-  it("leaves the phone blank and skips linking when the email changes mid-save", async () => {
-    const tx = fakeTx((row) => {
-      row.email = "other@example.com";
+  it("does not link when another client shares the email client's phone", async () => {
+    rows[1].phone = "+61 412 345 678";
+    const res = await match(fakeTx(), { email: "aroha@example.com", phone: "0412345678" });
+    expect(res).toMatchObject({
+      status: "none",
+      clientId: null,
+      warning: expect.stringContaining("The email and phone belong to two different clients."),
     });
-    const res = await match(tx, { email: "ben@example.com", phone: "0400 111 222" });
-    expect(res).toMatchObject({ status: "none", clientId: null });
-    expect(rows[1].phone).toBeNull();
-    expect(tx.client.findFirst).toHaveBeenCalledOnce();
   });
 
-  it("does not fill or link a client marked as a sample mid-save", async () => {
-    const tx = fakeTx((row) => {
-      row.isSample = true;
-    });
-    const res = await match(tx, { email: "ben@example.com", phone: "0400 111 222" });
-    expect(res).toMatchObject({ status: "none", clientId: null });
-    expect(rows[1].phone).toBeNull();
-    expect(tx.client.findFirst).toHaveBeenCalledOnce();
+  const changed = {
+    status: "none",
+    clientId: null,
+    warning: expect.stringContaining("The client record changed while saving. Job saved without a client."),
+  };
+
+  it.each([
+    ["email", { email: "other@example.com" }],
+    ["phone", { phone: "0411 000 000" }],
+    ["sample flag", { isSample: true }],
+  ] as const)("rejects an email match if the %s changes before the lock", async (_, edit) => {
+    const tx = fakeTx((row) => Object.assign(row, edit));
+    expect(await match(tx, { email: "aroha@example.com", phone: "0412345678" })).toMatchObject(changed);
   });
 
-  it("skips linking if the email changes during the retry", async () => {
+  it("rejects a phone-only match if the name changes before the lock", async () => {
     const tx = fakeTx((row) => {
-      if (row.phone === null) row.phone = " ";
-      else row.email = "other@example.com";
+      row.name = "Someone Else";
     });
-    const res = await match(tx, { email: "ben@example.com", phone: "0400 111 222" });
-    expect(res).toMatchObject({ status: "none", clientId: null });
-    expect(rows[1]).toMatchObject({ email: "other@example.com", phone: " " });
+    expect(await match(tx, { name: "Aroha Ngata", phone: "0412345678" })).toMatchObject(changed);
   });
 
-  it("fills an unchanged whitespace-only phone when the email differs only in case", async () => {
+  it("leaves a whitespace-only phone unchanged when the email differs only in case", async () => {
     rows[1].phone = "  ";
     const res = await match(fakeTx(), { email: "BEN@example.com", phone: "0400 111 222" });
-    expect(res).toMatchObject({ status: "linked", clientId: "b", phoneFilled: true });
-    expect(rows[1].phone).toBe("0400 111 222");
+    expect(res).toEqual({ status: "linked", clientId: "b", matchedBy: "email" });
+    expect(rows[1].phone).toBe("  ");
   });
 
-  it("does not fill a phone that was saved between the read and the write", async () => {
+  it("rejects a phone that cannot be compared if a number is saved before the lock", async () => {
     const tx = fakeTx((row) => {
       row.phone = "0411 000 000";
     });
-    const res = await match(tx, { name: "Ben", email: "ben@example.com", phone: "0400 111 222" });
-    // The client now has a different number: not certain, so nothing is linked.
-    expect(res.status).toBe("none");
-    expect(rows.find((r) => r.id === "b")!.phone).toBe("0411 000 000");
+    expect(await match(tx, { email: "ben@example.com", phone: "9876 5432" })).toMatchObject(changed);
   });
 
   it("links after a mid-save phone change only when the new phone is the one given", async () => {
@@ -248,6 +245,17 @@ describe("matchClientForIntake", () => {
     rows.push({ id: "s", userId: "u1", name: "Sample", email: "demo@example.com", phone: null, isSample: true });
     const res = await match(fakeTx(), { name: "Demo Person", email: "demo@example.com", phone: "0400 222 333" });
     expect(res.status).toBe("none");
+  });
+
+  it("locks an existing client after an insert conflict and rejects a changed email", async () => {
+    const tx = fakeTx((row) => {
+      row.email = "other@example.com";
+    });
+    tx.client.createMany.mockImplementationOnce(async ({ data }) => {
+      rows.push({ ...data[0], id: "other", isSample: false });
+      return { count: 0 };
+    });
+    expect(await match(tx, { name: "Mia", email: "mia@example.com" })).toMatchObject(changed);
   });
 
   it("re-checks a client saved elsewhere during intake before linking it", async () => {

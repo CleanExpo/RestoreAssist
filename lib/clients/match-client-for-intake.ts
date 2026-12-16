@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 
 export interface IntakeClientInput {
   name: string | null;
@@ -14,8 +14,6 @@ export type IntakeClientLink =
       status: "linked";
       clientId: string;
       matchedBy: "email" | "phone" | "email_and_phone";
-      /** The client's blank phone was filled in, so its CRM record needs a push. */
-      phoneFilled?: true;
     }
   | { status: "created"; clientId: string }
   | { status: "none"; clientId: null; warning: string };
@@ -80,7 +78,7 @@ function clientsByEmail(tx: Prisma.TransactionClient, userId: string, email: str
  * address) to another, so the office picks.
  *
  * - Email matches one client, and the phone matches it or isn't on file:
- *   linked (a blank client phone is filled in; nothing else changes).
+ *   linked without changing the client.
  * - Email matches but the client has a different phone, the email matches
  *   two clients (case variants), or the phone belongs to someone else: none.
  * - No email given: linked on phone only when exactly one client has that
@@ -129,12 +127,50 @@ export async function matchClientForIntake(
   }
   const byPhone = byPhoneRaw.filter((r) => keyOf(r.phone) === key).slice(0, 3);
 
+  const phoneAgrees = (stored: string | null) =>
+    isBlank(input.phone) || isBlank(stored) || (key !== null && keyOf(stored) === key);
+
+  async function linkExisting(candidate: { id: string; phone: string | null }): Promise<IntakeClientLink> {
+    if (email) {
+      if (byPhone.some((client) => client.id !== candidate.id)) {
+        return none(`The email and phone belong to two different clients. ${PICK}`);
+      }
+      if (!phoneAgrees(candidate.phone)) {
+        return none(`This email is on file with a different phone number. ${PICK}`);
+      }
+    }
+
+    // The Clients screen can edit a candidate without taking the intake advisory lock.
+    // Recheck the chosen row and hold its lock until the job is saved.
+    const [client] = await tx.$queryRaw<
+      Array<{ id: string; email: string; phone: string | null; name: string; isSample: boolean }>
+    >`
+      SELECT "id", "email", "phone", "name", "isSample" FROM "Client"
+      WHERE "id" = ${candidate.id} AND "userId" = ${userId}
+      FOR UPDATE`;
+    const changed = `The client record changed while saving. ${PICK}`;
+    if (!client || client.isSample) return none(changed);
+
+    if (email) {
+      if (client.email.toLowerCase() !== email.toLowerCase() || !phoneAgrees(client.phone)) {
+        return none(changed);
+      }
+      return {
+        status: "linked",
+        clientId: client.id,
+        matchedBy: key && !isBlank(client.phone) ? "email_and_phone" : "email",
+      };
+    }
+    if (!key || keyOf(client.phone) !== key || !sameName(client.name, name)) return none(changed);
+    return { status: "linked", clientId: client.id, matchedBy: "phone" };
+  }
+
   if (byEmail.length > 1) {
     return none(`More than one client has this email. ${PICK}`);
   }
 
   if (email && byEmail.length === 1) {
-    return linkOnEmail(tx, userId, byEmail[0], { email, key, keyOf, phone: input.phone, byPhone });
+    return linkExisting(byEmail[0]);
   }
 
   if (byPhone.length > 0) {
@@ -147,7 +183,7 @@ export async function matchClientForIntake(
     if (!sameName(byPhone[0].name, name)) {
       return none(`This phone number is on file under a different name. ${PICK}`);
     }
-    return { status: "linked", clientId: byPhone[0].id, matchedBy: "phone" };
+    return linkExisting(byPhone[0]);
   }
 
   if (email && name) {
@@ -178,13 +214,13 @@ export async function matchClientForIntake(
       if (others.length === 0) return { status: "created", clientId: row.id };
       await tx.client.delete({ where: { id: row.id } });
       if (others.length > 1) return none(`More than one client has this email. ${PICK}`);
-      return linkOnEmail(tx, userId, others[0], { email, key, keyOf, phone: input.phone, byPhone });
+      return linkExisting(others[0]);
     }
     // Nothing was inserted: a client with this email already exists (saved
     // from another screen just now, or a sample record). Link it only if it
     // passes the same checks as any email match; never a sample client.
     if (!row || row.isSample) return none(`A client with this email can't be used. ${PICK}`);
-    return linkOnEmail(tx, userId, row, { email, key, keyOf, phone: input.phone, byPhone });
+    return linkExisting(row);
   }
 
   return none(
@@ -192,65 +228,4 @@ export async function matchClientForIntake(
       ? "Job saved without a client: a name is needed to create one. Add the customer in Clients; " + NOTE_SUPPORT
       : "Job saved without a client: an email is needed to create one. Add the customer in Clients; " + NOTE_SUPPORT,
   );
-}
-
-/**
- * Link to the one client whose email matched, when the phone agrees or the
- * client has none on file. A blank phone is filled in only while it is
- * still blank, so a number saved meanwhile is never overwritten.
- */
-async function linkOnEmail(
-  tx: Prisma.TransactionClient,
-  userId: string,
-  client: { id: string; phone: string | null },
-  ctx: {
-    email: string;
-    key: string | null;
-    keyOf: (p: string | null | undefined) => string | null;
-    phone: string | null;
-    byPhone: Array<{ id: string }>;
-  },
-  retried = false,
-): Promise<IntakeClientLink> {
-  const { key, keyOf, byPhone } = ctx;
-  const storedBlank = isBlank(client.phone);
-  const given = !isBlank(ctx.phone);
-  // A phone was given and one is on file: they must be the same number. If
-  // either can't be read well enough to compare, that is not certain either.
-  if (given && !storedBlank && (!key || keyOf(client.phone) !== key)) {
-    return none(`This email is on file with a different phone number. ${PICK}`);
-  }
-  if (key && storedBlank && byPhone.some((r) => r.id !== client.id)) {
-    return none(`The email and phone belong to two different clients. ${PICK}`);
-  }
-  let phoneFilled = false;
-  if (storedBlank && key && ctx.phone) {
-    const samePhone = client.phone === null ? Prisma.sql`"phone" IS NULL` : Prisma.sql`"phone" = ${client.phone}`;
-    const count = await tx.$executeRaw`
-      UPDATE "Client" SET "phone" = ${ctx.phone}, "updatedAt" = now()
-      WHERE "id" = ${client.id}
-        AND "userId" = ${userId}
-        AND "isSample" = false
-        AND lower("email") = lower(${ctx.email})
-        AND ${samePhone}`;
-    phoneFilled = count === 1;
-    if (!phoneFilled) {
-      const changed = `The client record changed while saving. ${PICK}`;
-      if (retried) return none(changed);
-      const now = await tx.client.findFirst({
-        where: { id: client.id, userId },
-        select: { id: true, phone: true, email: true, isSample: true },
-      });
-      if (!now || now.isSample || now.email.toLowerCase() !== ctx.email.toLowerCase()) {
-        return none(changed);
-      }
-      return linkOnEmail(tx, userId, now, ctx, true);
-    }
-  }
-  return {
-    status: "linked",
-    clientId: client.id,
-    matchedBy: key && !storedBlank ? "email_and_phone" : "email",
-    ...(phoneFilled ? { phoneFilled: true as const } : {}),
-  };
 }
