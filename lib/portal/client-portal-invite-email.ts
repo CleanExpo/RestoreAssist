@@ -9,7 +9,7 @@ export function buildClientPortalInviteEmailHtml(input: {
   url: string;
   contractorName: string;
   businessPhone?: string | null;
-  expiresAt?: Date;
+  validForDays?: number;
   clientName?: string | null;
   inspectionNumber?: string | null;
   propertyAddress?: string | null;
@@ -28,19 +28,14 @@ export function buildClientPortalInviteEmailHtml(input: {
       : "";
 
   const phone = input.businessPhone?.trim();
-  const expiry = input.expiresAt?.toLocaleDateString("en-AU", {
-    timeZone: "Australia/Sydney",
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
+  const days = input.validForDays;
 
   return `${greeting}
 <p><strong>${safeContractor}</strong> has set up a secure page where you can follow your job.</p>
 ${jobLine}
 <p>You can add photos for our team and complete any approvals. You do not need to create an account.</p>
 <p><a href="${safeUrl}">Open your job page</a></p>
-${expiry ? `<p>This link works until ${expiry}.</p>` : ""}
+${days ? `<p>This link works for ${days} days.</p>` : ""}
 ${phone ? `<p>Questions? Call ${safeContractor} on ${escapeHtml(phone)}.</p>` : ""}
 <p style="word-break:break-all;color:#64748b;font-size:12px">${safeUrl}</p>
 <p>If you didn’t expect this email, you can ignore it.</p>

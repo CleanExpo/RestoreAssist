@@ -56,10 +56,10 @@ describe("ClientLearnKioskPage — token honesty (RA-7606)", () => {
 
     expect(screen.getByTestId("portal-not-ready")).toBeInTheDocument();
     expect(
-      screen.getByText(/your job page isn't ready yet/i),
+      screen.getByText(/your report is not ready yet/i),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("portal-link-expired")).not.toBeInTheDocument();
-    expect(screen.queryByText(/this job link has expired/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/job link has expired/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/expired or invalid/i)).not.toBeInTheDocument();
   });
 
@@ -68,7 +68,7 @@ describe("ClientLearnKioskPage — token honesty (RA-7606)", () => {
     render(jsx);
 
     expect(screen.getByTestId("portal-link-expired")).toBeInTheDocument();
-    expect(screen.getByText(/this job link has expired/i)).toBeInTheDocument();
+    expect(screen.getByText(/job link has expired/i)).toBeInTheDocument();
     expect(screen.queryByTestId("portal-not-ready")).not.toBeInTheDocument();
   });
 });

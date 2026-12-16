@@ -16,7 +16,7 @@ export function PortalTokenAccessFallback({
   business?: BusinessContact | null;
 }) {
   if (resolved.kind === "unready") {
-    return <PortalNotReady business={business} />;
+    return <PortalNotReady />;
   }
   return <PortalLinkExpired business={business} />;
 }

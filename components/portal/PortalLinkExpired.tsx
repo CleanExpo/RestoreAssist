@@ -19,18 +19,12 @@ export function PortalLinkExpired({ business }: { business?: BusinessContact | n
               This job link has expired
             </h1>
             <p className="mb-6 text-sm text-slate-400">
-              Ask{" "}
-              {business?.name || "your restoration team"} directly for a fresh job link, or tap below to request a new invite.
+              Contact {business?.name || "your restoration team"} for a fresh
+              job link.
             </p>
             <PortalBusinessContact business={business} />
             <div className="flex flex-col gap-3">
-              <Link href={PORTAL_PATHS.recovery} className={clientPortalPrimaryLink}>
-                Request a new invite
-              </Link>
-              <Link
-                href={PORTAL_PATHS.login}
-                className="inline-block min-h-11 px-6 py-3 text-sm text-brand-harbour-400/90 hover:underline"
-              >
+              <Link href={PORTAL_PATHS.login} className={clientPortalPrimaryLink}>
                 Sign in with a portal account
               </Link>
               <Link

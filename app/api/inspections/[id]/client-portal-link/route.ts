@@ -85,7 +85,8 @@ export async function POST(
       });
     }
 
-    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const validForDays = 30;
+    const expiresAt = new Date(Date.now() + validForDays * 24 * 60 * 60 * 1000);
     const existing = await prisma.clientPortalAccount.findFirst({
       where: { clientId: client.id, inspectionId: id, revokedAt: null },
       select: { id: true, token: true },
@@ -123,7 +124,7 @@ export async function POST(
         url,
         contractorName,
         businessPhone: business?.phone,
-        expiresAt,
+        validForDays,
         clientName: client.name,
         inspectionNumber: inspection.inspectionNumber,
         propertyAddress: inspection.propertyAddress,

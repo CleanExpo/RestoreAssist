@@ -13,13 +13,13 @@ describe("client-portal-invite-email", () => {
       url: "https://app.test/portal/abc<script>",
       contractorName: "Acme & Co",
       businessPhone: "07 5555 1234",
-      expiresAt: new Date("2026-01-01T14:00:00Z"),
+      validForDays: 30,
       clientName: "Sam <test>",
       inspectionNumber: "RA-1",
       propertyAddress: "1 Main St",
     });
     expect(html).toContain("Questions? Call Acme &amp; Co on 07 5555 1234.");
-    expect(html).toContain("This link works until 02/01/2026.");
+    expect(html).toContain("This link works for 30 days.");
     expect(html).toContain("Open your job page");
     expect(html).toContain("You do not need to create an account.");
     expect(html).not.toContain("<script>");
