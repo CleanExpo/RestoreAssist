@@ -103,6 +103,7 @@ export async function dispatchReviewAskNotification(
             select: {
               organization: {
                 select: {
+                  id: true,
                   name: true,
                   tradingName: true,
                   googleReviewUrl: true,
@@ -209,7 +210,10 @@ export async function dispatchReviewAskNotification(
     job.inspectionNumber,
     reviewUrl,
     unsubscribeUrl,
-    (await loadBusinessContactByOrganizationId(jobOrganizationId))?.phone,
+    // Only when the job's proven business is the one named in this email.
+    org?.id && org.id === jobOrganizationId
+      ? (await loadBusinessContactByOrganizationId(jobOrganizationId))?.phone
+      : null,
   );
 
   // Reserve the logical event atomically — mirrors dispatcher.ts. The unique
