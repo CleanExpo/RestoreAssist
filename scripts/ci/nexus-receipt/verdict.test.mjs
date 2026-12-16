@@ -17,7 +17,8 @@ import {
 const SCRIPT = fileURLToPath(new URL('./verdict.mjs', import.meta.url));
 const verdict = (v, findings = [], summary = '') =>
   JSON.stringify({ verdict: v, summary, findings });
-const finding = (severity, title = 't', file = 'a.ts') => ({ severity, title, file });
+const finding = (severity, title = 't', file = 'a.ts', introducedByDiff = true, evidence = 'a.ts:1 x -> y') =>
+  ({ severity, title, file, introducedByDiff, evidence });
 
 // What the workflow passes in. Codex exited 0, a 40-hex head commit, this
 // repository's run link. None of them shares four characters in a row with FAKE.
@@ -53,7 +54,7 @@ test('schema-valid PASS with only P2/P3 findings is success', () => {
   assert.equal(r.description, 'PASS reviewer=codex ci findings=2');
 });
 
-test('any P0 or P1 fails even when the verdict says PASS', () => {
+test('an introduced P0 or P1 fails even when the verdict says PASS', () => {
   for (const severity of ['P0', 'P1']) {
     const r = decide(verdict('PASS', [finding(severity, 'auth bypass')]), RAN);
     assert.equal(r.state, 'failure', severity);
@@ -62,6 +63,53 @@ test('any P0 or P1 fails even when the verdict says PASS', () => {
       'BLOCK reviewer=codex 1 P0/P1 finding(s); finding text withheld'
     );
   }
+});
+
+test('pre-existing P0 and P1 findings are counted but do not block either verdict', () => {
+  for (const v of ['PASS', 'BLOCK']) {
+    const raw = verdict(v, ['P0', 'P1'].map((s) => ({ ...finding(s), introducedByDiff: false })));
+    assert.deepEqual(decide(raw, RAN), { state: 'success', description: 'PASS reviewer=codex ci findings=2' });
+    const body = renderComment(raw, SHA, RUN_URL, RAN);
+    assert.ok(body.includes('| P0 | 1 |\n| P1 | 1 |'));
+    assert.ok(body.split('\n').includes(
+      'P0/P1 findings about code this PR does not change are reported in the counts but do not block.'
+    ));
+  }
+});
+
+test('only the introduced P1 blocks alongside a pre-existing P0', () => {
+  const raw = verdict('BLOCK', [finding('P1'), { ...finding('P0'), introducedByDiff: false }]);
+  assert.deepEqual(decide(raw, RAN), {
+    state: 'failure',
+    description: 'BLOCK reviewer=codex 1 P0/P1 finding(s); finding text withheld',
+  });
+});
+
+test('the schema requires all five finding fields', () => {
+  const schema = JSON.parse(readFileSync(new URL('./schema.json', import.meta.url), 'utf8'));
+  assert.deepEqual(schema.properties.findings.items.required, [
+    'severity', 'title', 'file', 'introducedByDiff', 'evidence',
+  ]);
+});
+
+test('missing or malformed finding fields fail closed', () => {
+  for (const [fields, reason] of [
+    [{ introducedByDiff: undefined }, 'a finding has bad fields'],
+    [{ introducedByDiff: 'true' }, 'a finding is malformed'],
+    [{ evidence: null }, 'a finding is malformed'],
+  ]) {
+    const raw = verdict('PASS', [{ ...finding('P1'), ...fields }]);
+    assert.deepEqual(decide(raw, RAN), {
+      state: 'failure',
+      description: `Codex verdict invalid: ${reason}`,
+    });
+  }
+});
+
+test('BLOCK with only P2/P3 findings still fails', () => {
+  const r = decide(verdict('BLOCK', [finding('P2'), finding('P3')]), RAN);
+  assert.equal(r.state, 'failure');
+  assert.equal(r.description, 'Codex verdict was BLOCK');
 });
 
 test('BLOCK with no findings still fails', () => {
@@ -155,7 +203,7 @@ test('no text from the verdict reaches the status or the PR comment', () => {
   ];
   for (const [name, text] of Object.entries(DISGUISES)) {
     for (const [v, severities] of shapes) {
-      const leaky = verdict(v, severities.map((s) => finding(s, text, text)), text);
+      const leaky = verdict(v, severities.map((s) => finding(s, text, text, true, text)), text);
       const dull = verdict(v, severities.map((s) => finding(s)), '');
       const label = `${name}, ${v} ${severities.join('+') || 'no findings'}`;
       assert.equal(decide(leaky, RAN).description, decide(dull, RAN).description, label);
@@ -212,7 +260,7 @@ test('the status text and the comment are fixed wording plus counts', () => {
       '| P2 | 2 |',
       '| P3 | 0 |',
       '',
-      'Finding text is not posted: it is model output written next to a credential, so only counts leave the runner. Run the release-gate review on this commit locally to read the findings, fix every P0 and P1, and push; the review re-runs on the new commit.',
+      'Finding text is not posted: it is model output written next to a credential, so only counts leave the runner. Run the release-gate review on this commit locally to read the findings, fix every P0 and P1 this change introduces, and push; the review re-runs on the new commit.',
       '',
       `[Review run](${RUN_URL})`,
     ].join('\n')

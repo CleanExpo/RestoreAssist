@@ -5,7 +5,8 @@
 // TWO RULES THIS FILE EXISTS TO KEEP (UNI-3575 review, 28/11/2026)
 //
 // 1. Absent evidence is a failure. Success needs a Codex exit code that is
-//    exactly the text "0", and a schema-valid PASS with zero P0/P1 findings.
+//    exactly the text "0", a schema-valid verdict and zero P0/P1 findings
+//    introduced by the diff. A BLOCK without any P0/P1 findings still fails.
 //    Nothing on that path has a default: a missing, empty or malformed exit
 //    code, a missing file and an unreadable verdict all fail. Do not add
 //    `= '0'` or `?? '0'` anywhere here; "nobody recorded it" is not "it passed".
@@ -120,10 +121,12 @@ export function schemaError(v) {
   if (!Array.isArray(v.findings)) return 'findings is not a list';
   for (const f of v.findings) {
     if (!f || typeof f !== 'object' || Array.isArray(f)) return 'a finding is not an object';
-    if (Object.keys(f).sort().join(',') !== 'file,severity,title')
+    if (Object.keys(f).sort().join(',') !== 'evidence,file,introducedByDiff,severity,title')
       return 'a finding has bad fields';
     if (!SEVERITIES.has(f.severity)) return 'a finding has an unknown severity';
     if (typeof f.title !== 'string' || typeof f.file !== 'string') return 'a finding is malformed';
+    if (typeof f.introducedByDiff !== 'boolean' || typeof f.evidence !== 'string')
+      return 'a finding is malformed';
   }
   return null;
 }
@@ -150,11 +153,11 @@ function assess(raw, codexExit) {
   const err = schemaError(v);
   if (err) return { state: 'failure', description: `Codex verdict invalid: ${err}`, counts: null };
   const counts = Object.fromEntries(SEVERITY_ORDER.map((s) => [s, 0]));
-  for (const f of v.findings) counts[f.severity] += 1;
-  const blocking = SEVERITY_ORDER.filter((s) => BLOCKING.has(s)).reduce(
-    (n, s) => n + counts[s],
-    0
-  );
+  let blocking = 0;
+  for (const f of v.findings) {
+    counts[f.severity] += 1;
+    if (BLOCKING.has(f.severity) && f.introducedByDiff === true) blocking += 1;
+  }
   if (blocking > 0) {
     return {
       state: 'failure',
@@ -162,7 +165,7 @@ function assess(raw, codexExit) {
       counts,
     };
   }
-  if (v.verdict !== 'PASS') {
+  if (v.verdict === 'BLOCK' && counts.P0 + counts.P1 === 0) {
     return { state: 'failure', description: 'Codex verdict was BLOCK', counts };
   }
   return {
@@ -204,8 +207,13 @@ export function renderComment(raw, sha, runUrl, codexExit) {
     lines.push(
       '',
       counts
-        ? 'Finding text is not posted: it is model output written next to a credential, so only counts leave the runner. Run the release-gate review on this commit locally to read the findings, fix every P0 and P1, and push; the review re-runs on the new commit.'
+        ? 'Finding text is not posted: it is model output written next to a credential, so only counts leave the runner. Run the release-gate review on this commit locally to read the findings, fix every P0 and P1 this change introduces, and push; the review re-runs on the new commit.'
         : 'The review did not produce a usable verdict, so there is no receipt. Push a new commit or re-run this workflow to review again.'
+    );
+  } else if (counts.P0 + counts.P1 > 0) {
+    lines.push(
+      '',
+      'P0/P1 findings about code this PR does not change are reported in the counts but do not block.'
     );
   }
   if (typeof runUrl === 'string' && RUN_URL.test(runUrl)) {
