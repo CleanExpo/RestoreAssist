@@ -17,8 +17,6 @@ import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { GoogleGenerativeAI, Part } from "@google/generative-ai";
 import { getLatestAIIntegration } from "@/lib/ai-provider";
-import { NoWorkspaceKeyError, resolveWorkspaceAiKey } from "./resolve-workspace-ai-key";
-import { modelToConnectionProvider } from "./workspace-byok-dispatch";
 import {
   META_API_BASE_URL,
   META_DEFAULT_CHAT_MODEL,
@@ -26,17 +24,13 @@ import {
 import {
   type AllowedModel,
 } from "@/mobile/constants/byok";
-import { firstText } from "@/lib/ai/first-text-block";
-import { BYOK_ALLOWED_MODELS } from "@/lib/ai/byok-client";
-import { modelRejectsSamplingParams } from "@/lib/anthropic-models";
 
 /** Connected provider cannot analyse photos (OpenRouter, unknown). */
 export class VisionProviderUnsupportedError extends Error {
   readonly provider: string;
-  constructor(provider: string, message?: string) {
+  constructor(provider: string) {
     super(
-      message ??
-        `Photo analysis is not available for ${provider}. Add an Anthropic, OpenAI, Gemini, or Meta key in Settings → AI Providers.`,
+      `Photo analysis is not available for ${provider}. Add an Anthropic, OpenAI, Gemini, or Meta key in Settings → AI Providers.`,
     );
     this.name = "VisionProviderUnsupportedError";
     this.provider = provider;
@@ -158,28 +152,6 @@ Rules:
 
 // ─── Provider dispatch ────────────────────────────────────────────────────────
 
-async function resolveVisionOverride(userId: string, override: AllowedModel) {
-  const model = BYOK_ALLOWED_MODELS.find((candidate) => candidate === override);
-  if (!model) throw new VisionProviderUnsupportedError(override);
-
-  const connection = modelToConnectionProvider(model);
-  const { provider, name } = ({
-    ANTHROPIC: { provider: "anthropic", name: "Anthropic" },
-    GOOGLE: { provider: "gemini", name: "Google Gemini" },
-    OPENAI: { provider: "openai", name: "OpenAI" },
-  } as const)[connection];
-  try {
-    const { apiKey } = await resolveWorkspaceAiKey(userId, connection);
-    return { provider, apiKey };
-  } catch (err) {
-    if (!(err instanceof NoWorkspaceKeyError)) throw err;
-    throw new VisionProviderUnsupportedError(
-      provider,
-      `Add a ${name} key in Settings → AI Providers to analyse photos with ${model}.`,
-    );
-  }
-}
-
 /**
  * Analyse an image using the user's connected BYOK provider.
  * Vision-capable: Anthropic, OpenAI, Gemini, and Meta (Muse Spark).
@@ -189,9 +161,7 @@ async function resolveVisionOverride(userId: string, override: AllowedModel) {
 export async function analyseImageWithBYOK(
   request: VisionAnalysisRequest,
 ): Promise<S500VisionResult> {
-  const integration = request.modelOverride
-    ? await resolveVisionOverride(request.userId, request.modelOverride)
-    : await getLatestAIIntegration(request.userId);
+  const integration = await getLatestAIIntegration(request.userId);
   if (!integration) {
     throw new Error(
       "No AI provider connected. Add an API key in Settings → Integrations.",
@@ -267,19 +237,14 @@ async function callAnthropicVision(
 ): Promise<{ rawJson: string; model: string }> {
   const anthropic = new Anthropic({ apiKey });
 
-  // Honour an allowlisted Claude selection; default to Sonnet 4.6.
   const claudeModel =
-    modelOverride &&
-    modelOverride.startsWith("claude-") &&
-    (BYOK_ALLOWED_MODELS as readonly string[]).includes(modelOverride)
-      ? modelOverride
+    modelOverride === "claude-opus-4-6"
+      ? "claude-opus-4-6"
       : "claude-sonnet-4-6";
 
   const response = await anthropic.messages.create({
     model: claudeModel,
-    // Thinking counts toward max_tokens, and Claude 5.x models think by
-    // default; leave room so the JSON answer isn't cut off.
-    max_tokens: modelRejectsSamplingParams(claudeModel) ? 4096 : 1024,
+    max_tokens: 1024,
     system: S500_SYSTEM_PROMPT,
     messages: [
       {
@@ -303,7 +268,7 @@ async function callAnthropicVision(
   });
 
   const text =
-    firstText(response);
+    response.content[0]?.type === "text" ? response.content[0].text : "";
   return { rawJson: text, model: claudeModel };
 }
 

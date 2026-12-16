@@ -14,7 +14,11 @@ describe("firstTextBlock", () => {
 
   it("returns the first block when there is no text, so type checks still fail closed", () => {
     const res = { content: [{ type: "tool_use", id: "t1" }] };
-    expect(firstTextBlock(res).type).toBe("tool_use");
+    expect(firstTextBlock(res)?.type).toBe("tool_use");
+  });
+
+  it("returns undefined for empty content", () => {
+    expect(firstTextBlock({ content: [] })).toBeUndefined();
   });
 
   it("matches content[0] when the text comes first", () => {

@@ -319,12 +319,15 @@ async function callGoogle(req: ByokRequest): Promise<ByokResponse> {
         .join("") ?? "";
 
     const usageMeta = json.usageMetadata;
+    const hasUsage =
+      typeof usageMeta?.promptTokenCount === "number" ||
+      typeof usageMeta?.candidatesTokenCount === "number";
 
     return {
       text,
       model: req.model,
       provider: "google",
-      usage: usageMeta
+      usage: hasUsage
         ? {
             inputTokens: usageMeta.promptTokenCount ?? 0,
             // Thinking tokens are reported apart from the answer but billed

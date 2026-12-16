@@ -6,15 +6,14 @@
  * content block then returns the thinking block, and callers that check
  * `.type === "text"` silently get an empty answer.
  *
- * Returns the first `text` block; if there is none, the first block, so
- * existing `.type` checks and error paths behave exactly as before.
+ * Returns the first text block, falling back to the first block or
+ * undefined when content is empty.
  * https://platform.claude.com/docs/en/build-with-claude/thinking
  */
 export function firstTextBlock<B extends { type: string }>(response: {
   content: B[];
-}): B {
-  return (response.content.find((b) => b.type === "text") ??
-    response.content[0]) as B;
+}): B | undefined {
+  return response.content.find((b) => b.type === "text") ?? response.content[0];
 }
 
 /** The answer text of a Claude response, or `fallback` when there is none. */

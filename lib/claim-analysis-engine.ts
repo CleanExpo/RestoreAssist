@@ -297,7 +297,7 @@ Return the analysis as a JSON object matching this structure:
     }
 
     const content = firstTextBlock(response);
-    if (content.type !== "text") {
+    if (content?.type !== "text") {
       throw new Error("Unexpected response format from Claude");
     }
 
@@ -421,7 +421,7 @@ Return as JSON with structure, checklist, and line items.`;
     }
 
     const content = firstTextBlock(response);
-    if (content.type !== "text") {
+    if (content?.type !== "text") {
       throw new Error("Unexpected response format from Claude");
     }
 

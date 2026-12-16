@@ -529,7 +529,7 @@ Return JSON with this EXACT structure:
     }
 
     const content = firstTextBlock(response);
-    if (content.type !== "text") {
+    if (content?.type !== "text") {
       throw new Error("Unexpected response format from Claude");
     }
 
