@@ -178,7 +178,6 @@ export default function InspectionsPage() {
   if (serverSearch) {
     listParams.set("search", serverSearch);
     listParams.set("limit", "100");
-    if (statusFilter && !activeOnly) listParams.set("status", statusFilter);
   }
   const inspectionsUrl =
     sessionStatus === "loading"
@@ -354,7 +353,8 @@ export default function InspectionsPage() {
             next.delete(deleteTarget.id!);
             return next;
           });
-          setExtraInspections((rows) => rows.filter((i) => i.id !== deleteTarget.id));
+          setExtraInspections([]);
+          setMoreCursor(undefined);
           toast.success("Inspection deleted");
           refetchInspections();
         } else {
@@ -369,9 +369,8 @@ export default function InspectionsPage() {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
-          setExtraInspections((rows) =>
-            rows.filter((i) => !visibleSelectedIds.includes(i.id)),
-          );
+          setExtraInspections([]);
+          setMoreCursor(undefined);
           setSelectedIds(new Set());
           toast.success(
             `${data.deletedCount ?? visibleSelectedIds.length} inspection(s) deleted`,

@@ -84,7 +84,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("loads unique search matches for the selected status until the last page", async () => {
+it("loads unique search matches until the last page", async () => {
   h.query = "status=DRAFT";
   h.rows = [row("JOB-1", "DRAFT")];
   const fetchMore = vi.fn().mockResolvedValue({
@@ -105,7 +105,7 @@ it("loads unique search matches for the selected status until the last page", as
     fireEvent.click(screen.getByText("Load more"));
     await screen.findByText("Showing 2 matching jobs");
     const params = new URL(fetchMore.mock.calls[0][0], "http://localhost").searchParams;
-    expect(params.get("status")).toBe("DRAFT");
+    expect(params.get("status")).toBeNull();
     expect(params.get("search")).toBe("JOB");
     expect(params.get("cursor")).toBe("JOB-1");
     expect(screen.queryByText("Load more")).toBeNull();
