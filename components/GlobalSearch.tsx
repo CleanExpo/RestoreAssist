@@ -35,6 +35,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -64,6 +65,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
   const handleClose = useCallback(() => {
     latestSearch.current += 1;
     setLoading(false);
+    setFailed(false);
     setIsOpen(false);
     setQuery("");
     setResults([]);
@@ -85,8 +87,11 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
 
   const performSearch = useCallback(async (searchQuery: string) => {
     const id = ++latestSearch.current;
+    // Enter must never open a result from the previous query.
+    setResults([]);
+    setSelectedIndex(0);
+    setFailed(false);
     if (searchQuery.trim().length < 2) {
-      setResults([]);
       setLoading(false);
       return;
     }
@@ -110,12 +115,11 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
         setResults(sorted);
         setSelectedIndex(0);
       } else {
-        // Never leave the last search's results selectable under a new query.
-        setResults([]);
+        setFailed(true);
       }
     } catch (error) {
       console.error("Search error:", error);
-      if (id === latestSearch.current) setResults([]);
+      if (id === latestSearch.current) setFailed(true);
     } finally {
       if (id === latestSearch.current) setLoading(false);
     }
@@ -253,6 +257,13 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
                     </div>
                   </button>
                 ))
+              ) : failed ? (
+                <div
+                  role="alert"
+                  className="px-4 py-8 text-center text-slate-500 text-sm"
+                >
+                  Search didn't work. Wait a moment, then try again.
+                </div>
               ) : (
                 <div className="px-4 py-8 text-center text-slate-500 text-sm">
                   No results found for "{query}"

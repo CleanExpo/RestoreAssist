@@ -71,8 +71,23 @@ describe("GET /api/search inspection results", () => {
 
   it("looks reports and clients up inside the shared reach, not by userId", async () => {
     await search();
-    expect(findReports.mock.calls[0][0].where.AND[0]).toEqual({ userId: "report-reach" });
-    expect(findClients.mock.calls[0][0].where.AND[0]).toEqual({ userId: "client-reach" });
+    expect(findReports).toHaveBeenCalledTimes(2);
+    expect(findClients).toHaveBeenCalledTimes(2);
+    for (const [{ where }] of findReports.mock.calls)
+      expect(where.AND[0]).toEqual({ userId: "report-reach" });
+    for (const [{ where }] of findClients.mock.calls)
+      expect(where.AND[0]).toEqual({ userId: "client-reach" });
+  });
+
+  it("puts an exact client ahead of newer partial matches, once", async () => {
+    const client = (id: string, name: string) => ({
+      id, name, email: "a@b.test", phone: null, company: null,
+    });
+    findClients
+      .mockResolvedValueOnce([client("old", "JOB-42!")])
+      .mockResolvedValueOnce([client("new", "JOB-42! Pty"), client("old", "JOB-42!")]);
+    const { results } = await (await search()).json();
+    expect(results.clients.map((c: { id: string }) => c.id)).toEqual(["old", "new"]);
   });
 
   it("accepts names outside the English alphabet", async () => {
@@ -80,7 +95,7 @@ describe("GET /api/search inspection results", () => {
       new NextRequest(`http://localhost/api/search?q=${encodeURIComponent("李明")}`),
     );
     expect(response.status).toBe(200);
-    expect(findClients.mock.calls[0][0].where.AND[1].OR).toContainEqual({
+    expect(findClients.mock.calls[1][0].where.AND[1].OR).toContainEqual({
       name: { contains: "李明", mode: "insensitive" },
     });
   });

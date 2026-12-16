@@ -7,6 +7,7 @@ import {
   resolveReportReach,
 } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
 import {
   MAX_SEARCH_LENGTH,
   escapeLike,
@@ -69,10 +70,54 @@ export async function GET(request: NextRequest) {
       resolveReportReach(session),
     ]);
     const perType = Math.ceil(limit / 3);
+    // ILIKE with every wildcard escaped is a case-insensitive exact match.
+    // Exact matches are fetched first so newer partial ones cannot push them
+    // out of the limited result list.
+    const exact = { equals: escapeLike(rawQuery), mode: "insensitive" } as const;
+    const exactFirst = async <T extends { id: string }, W>(
+      find: (where: W) => Promise<T[]>,
+      exactWhere: W,
+      partialWhere: W,
+    ) => {
+      const [first, rest] = await Promise.all([find(exactWhere), find(partialWhere)]);
+      const ids = new Set(first.map((row) => row.id));
+      return [
+        ...first.map((row) => ({ ...row, rank: 1 })),
+        ...rest.filter((row) => !ids.has(row.id)).map((row) => ({ ...row, rank: 0.1 })),
+      ].slice(0, perType);
+    };
+    const findReports = (where: Prisma.ReportWhereInput) =>
+      prisma.report.findMany({
+        where,
+        select: {
+          id: true,
+          reportNumber: true,
+          clientName: true,
+          propertyAddress: true,
+          hazardType: true,
+          status: true,
+        },
+        orderBy: { updatedAt: "desc" },
+        take: perType,
+      });
+    const findClients = (where: Prisma.ClientWhereInput) =>
+      prisma.client.findMany({
+        where,
+        select: { id: true, name: true, email: true, phone: true, company: true },
+        orderBy: { updatedAt: "desc" },
+        take: perType,
+      });
     const [reports, clients] = await Promise.all([
       reportReach.ok
-        ? prisma.report.findMany({
-            where: {
+        ? exactFirst(
+            findReports,
+            {
+              AND: [
+                reportReach.data,
+                { OR: [{ reportNumber: exact }, { clientName: exact }] },
+              ],
+            },
+            {
               AND: [
                 reportReach.data,
                 ...words.map((word) => ({
@@ -87,21 +132,18 @@ export async function GET(request: NextRequest) {
                 })),
               ],
             },
-            select: {
-              id: true,
-              reportNumber: true,
-              clientName: true,
-              propertyAddress: true,
-              hazardType: true,
-              status: true,
-            },
-            orderBy: { updatedAt: "desc" },
-            take: perType,
-          })
+          )
         : [],
       clientReach.ok
-        ? prisma.client.findMany({
-            where: {
+        ? exactFirst(
+            findClients,
+            {
+              AND: [
+                clientReach.data,
+                { OR: [{ name: exact }, { email: exact }, { phone: exact }] },
+              ],
+            },
+            {
               AND: [
                 clientReach.data,
                 ...words.map((word) => ({
@@ -114,16 +156,7 @@ export async function GET(request: NextRequest) {
                 })),
               ],
             },
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              phone: true,
-              company: true,
-            },
-            orderBy: { updatedAt: "desc" },
-            take: perType,
-          })
+          )
         : [],
     ]);
 
@@ -155,8 +188,6 @@ export async function GET(request: NextRequest) {
         ],
       };
     };
-    // ILIKE with every wildcard escaped is a case-insensitive exact match.
-    const exact = { equals: escapeLike(rawQuery), mode: "insensitive" } as const;
     const inspectionSelect = {
       id: true,
       inspectionNumber: true,
@@ -218,7 +249,7 @@ export async function GET(request: NextRequest) {
           title: r.reportNumber || r.clientName,
           description: `${r.propertyAddress} - ${r.hazardType}`,
           url: `/dashboard/reports/${r.id}`,
-          rank: 0.1,
+          rank: r.rank,
           metadata: {
             status: r.status,
             propertyAddress: r.propertyAddress,
@@ -231,7 +262,7 @@ export async function GET(request: NextRequest) {
           title: c.name,
           description: `${c.email}${c.phone ? ` - ${c.phone}` : ""}${c.company ? ` - ${c.company}` : ""}`,
           url: `/dashboard/clients/${c.id}`,
-          rank: 0.1,
+          rank: c.rank,
           metadata: {
             email: c.email,
             phone: c.phone,

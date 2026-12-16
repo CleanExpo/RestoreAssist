@@ -654,7 +654,7 @@ export default function InspectionsPage() {
       )}
 
       {/* Results */}
-      {listError && !loading ? null : loading ? (
+      {listError && !loading ? null : loading || (filtered.length === 0 && dateFiltered && loadingMore) ? (
         <div className="flex items-center justify-center py-20">
           <Loader2 className="animate-spin text-brand-harbour-500" size={32} />
         </div>
