@@ -616,7 +616,9 @@ export async function POST(request: NextRequest) {
               where: { reportId: created.id },
               select: { clientId: true, clientType: true },
             });
-            if (!linkedClientId && job?.clientId) {
+            // An email that matched nobody keeps its own warning, and
+            // resolveClientRecipient will not send it to the job's client.
+            if (!linkedClientId && job?.clientId && !data.clientContactDetails?.includes("@")) {
               clientLinkWarning =
                 "This report has no client of its own, so it would be sent to the job's client. Check that is the right person before sending it.";
             } else if (linkedClientId && job && !job.clientId && job.clientType && job.clientType !== "CLIENT") {

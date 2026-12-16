@@ -53,7 +53,7 @@ export async function POST(
         propertyAddress: true,
         inspectionNumber: true,
         client: { select: { id: true, email: true, name: true } },
-        report: { select: { client: { select: { id: true, email: true, name: true } } } },
+        report: { select: { clientContactDetails: true, client: { select: { id: true, email: true, name: true } } } },
       },
     });
     if (!inspection) {
@@ -67,6 +67,7 @@ export async function POST(
       resolveClientRecipient({
         reportClient: inspection.report?.client,
         inspectionClient: inspection.client,
+        reportContactDetails: inspection.report?.clientContactDetails,
       })?.client ?? null;
     if (!client?.id || !client.email) {
       return apiError(request, {

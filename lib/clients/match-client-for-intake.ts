@@ -58,7 +58,7 @@ function clientsByEmail(
     SELECT "id" FROM "Client"
     WHERE "userId" = ${userId}
       AND "isSample" = false
-      AND lower(btrim("email", ' \t\n\v\f\r\u00a0\ufeff')) = ANY(${spellings})
+      AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
     ORDER BY "createdAt" ASC
     LIMIT ${limit}`;
 }
@@ -77,7 +77,7 @@ export async function clientsHoldingEmail(
     SELECT "id", "email", "phone" FROM "Client"
     WHERE "userId" = ${userId}
       AND "isSample" = false
-      AND lower(btrim("email", ' \t\n\v\f\r\u00a0\ufeff')) = ANY(${spellings})
+      AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
     ORDER BY "createdAt" ASC
     LIMIT 2
     FOR UPDATE`;
@@ -131,7 +131,7 @@ export async function matchClientForIntake(
       SELECT "id", "email" FROM "Client"
       WHERE "id" = ${id} AND "userId" = ${userId}
         AND "isSample" = false
-        AND lower(btrim("email", ' \t\n\v\f\r\u00a0\ufeff')) = ANY(${spellings})
+        AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
       FOR UPDATE`;
     if (!client) return none(`The client record changed while saving. ${PICK}`);
     // Another client with this email may have been saved while waiting for the lock.

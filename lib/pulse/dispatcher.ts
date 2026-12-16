@@ -230,7 +230,7 @@ export async function dispatchPulseNotification(
       userId: true,
       createdAt: true,
       pulseEnabled: true,
-      report: { select: { client: { select: clientSelect } } },
+      report: { select: { clientContactDetails: true, client: { select: clientSelect } } },
       client: { select: clientSelect },
     },
   });
@@ -245,6 +245,7 @@ export async function dispatchPulseNotification(
   const resolved = resolveClientRecipient({
     reportClient: job.report?.client,
     inspectionClient: job.client,
+    reportContactDetails: job.report?.clientContactDetails,
   });
   const client = resolved?.client ?? null;
   const recipient = resolved?.email ?? "";

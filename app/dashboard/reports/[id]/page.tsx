@@ -220,6 +220,7 @@ export default function ReportDetailPage({
     resolveClientRecipient<{ email?: string | null }>({
       reportClient: report.client,
       inspectionClient: report.inspection?.client,
+      reportContactDetails: report.clientContactDetails,
     })?.email ?? "";
   const canEmailClient =
     report.status === "COMPLETED" && clientEmail.length > 0;

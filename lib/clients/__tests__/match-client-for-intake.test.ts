@@ -23,7 +23,7 @@ function fakeTx(beforeLock?: (row: Row) => void) {
     $queryRaw: vi.fn(async (strings: TemplateStringsArray, first: string, second: string | string[], third: number | string[]) => {
       const sql = strings.join("?");
       expect(sql).toContain('"isSample" = false');
-      expect(sql).toContain(`AND lower(btrim("email", ' \t\n\v\f\r\u00a0\ufeff')) = ANY(?)`);
+      expect(sql).toContain(`AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(?)`);
       const matches = (row: Row, spellings: unknown) =>
         (spellings as string[]).includes(row.email.trim().toLowerCase());
       if (sql.includes("FOR UPDATE")) {
