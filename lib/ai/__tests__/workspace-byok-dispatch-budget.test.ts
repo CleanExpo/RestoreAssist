@@ -41,7 +41,7 @@ vi.mock("../../usage/log-usage", async (importOriginal) => {
   };
 });
 
-import { workspaceByokDispatch } from "../workspace-byok-dispatch";
+import { workspaceByokDispatch, workspaceRouteAiRequest } from "../workspace-byok-dispatch";
 
 beforeEach(() => {
   getProviderApiKey.mockReset();
@@ -188,6 +188,26 @@ describe("workspaceByokDispatch — central budget enforcement", () => {
     ).outputTokens;
     expect(sent.maxTokens).toBe(priced);
     expect(sent.maxTokens).not.toBe(4096);
+  });
+});
+
+describe("workspaceRouteAiRequest", () => {
+  it("returns the cost it logged against the budget, so the manifest can show it", async () => {
+    getProviderApiKey.mockResolvedValue("sk-live");
+    checkWorkspaceBudget.mockResolvedValue({ ok: true, budgetUsd: 50, spentTodayUsd: 1, remainingUsd: 49 });
+    byokDispatch.mockResolvedValue({
+      text: "ok",
+      model: "claude-sonnet-4-6",
+      provider: "anthropic",
+      usage: { inputTokens: 1_000_000, outputTokens: 0 },
+    });
+    const res = await workspaceRouteAiRequest(
+      "ws_1",
+      { taskType: "contents_manifest", systemPrompt: "s", userPrompt: "u" } as never,
+      { preferredModel: "claude-sonnet-4-6" },
+    );
+    expect(res.estimatedCostUsd).toBeCloseTo(3, 6);
+    expect(logAiUsage.mock.calls[0][0]).toMatchObject({ estimatedCostUsd: res.estimatedCostUsd });
   });
 });
 

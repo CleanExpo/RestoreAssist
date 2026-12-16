@@ -544,5 +544,6 @@ export async function workspaceRouteAiRequest(
     throw routeError;
   }
 
-  return response!;
+  // The cost that was logged against the budget, so callers can show it.
+  return { ...response!, estimatedCostUsd };
 }

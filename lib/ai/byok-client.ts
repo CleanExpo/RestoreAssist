@@ -327,7 +327,9 @@ async function callGoogle(req: ByokRequest): Promise<ByokResponse> {
       usage: usageMeta
         ? {
             inputTokens: usageMeta.promptTokenCount ?? 0,
-            outputTokens: usageMeta.candidatesTokenCount ?? 0,
+            // Thinking tokens are reported apart from the answer but billed
+            // as output, so both count.
+            outputTokens: (usageMeta.candidatesTokenCount ?? 0) + (usageMeta.thoughtsTokenCount ?? 0),
           }
         : undefined,
       durationMs: Date.now() - start,
