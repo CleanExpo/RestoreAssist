@@ -86,6 +86,7 @@ beforeEach(() => {
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
     report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate, findFirst: async () => ({ clientId: "synthetic-job-client" }) },
     client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+    $queryRaw: async () => [],
     idempotencyRecord: { updateMany: mocks.idemComplete },
   }));
   mocks.idemComplete.mockResolvedValue({ count: 1 });

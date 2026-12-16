@@ -316,10 +316,11 @@ export async function PUT(
               where: { id, userId: session.user.id },
               select: { email: true, pulseOptOut: true },
             });
-            if (!current) return null;
-            const replacing = emailChanged && email !== current.email;
+            // A withdrawal belongs to the address it was given for, so never
+            // carry one over to an address another edit has just put in.
+            if (!current || current.email !== existingClient.email) return "stale" as const;
             const optingOut = body.pulseOptOut === true && !current.pulseOptOut;
-            if (replacing && (await findEmailConflict(tx))) return null;
+            if (emailChanged && (await findEmailConflict(tx))) return null;
             if (optingOut) {
               console.info("[pulse:opt-out]", {
                 clientId: id,
@@ -334,7 +335,7 @@ export async function PUT(
                 db: tx,
               });
             }
-            if (replacing && current.pulseOptOut) {
+            if (emailChanged && current.pulseOptOut) {
               await recordPulseAddressLock({
                 ownerUserId: session.user.id,
                 email: current.email,
@@ -346,6 +347,13 @@ export async function PUT(
             return writeClient(tx, emailChanged);
           })
         : await writeClient(prisma, false);
+    if (client === "stale") {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "Someone else just changed this client. Reload the page and try again.",
+        status: 409,
+      });
+    }
     if (!client) return emailConflictResponse();
 
     scheduleZohoCustomerPush(session.user.id, {

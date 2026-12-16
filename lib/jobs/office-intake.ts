@@ -99,7 +99,11 @@ export function parseOfficeIntake(body: unknown): ParseResult {
       clientType: clientType as JobClientType,
       insuredName,
       insuredPhone,
-      insuredEmail: insuredEmail ? insuredEmail.toLowerCase() : null,
+      insuredEmail: insuredEmail
+        ? // Plain letters only: some foreign letters lowercase into plain ones,
+          // which would turn this into somebody else's address.
+          insuredEmail.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+        : null,
       claimType: claimType as ClaimType,
       officeNotes: text(b.officeNotes, 5000),
     },

@@ -614,9 +614,12 @@ export async function POST(request: NextRequest) {
             // may be the insurer or builder on purpose. Say so instead.
             const job = await tx.inspection.findFirst({
               where: { reportId: created.id },
-              select: { clientId: true },
+              select: { clientId: true, clientType: true },
             });
-            if (job?.clientId && linkedClientId && job.clientId !== linkedClientId) {
+            if (linkedClientId && job && !job.clientId && job.clientType && job.clientType !== "CLIENT") {
+              clientLinkWarning =
+                "This job is not billed to the person on this report, but has no client of its own. Check who the invoice is made out to before sending it.";
+            } else if (job?.clientId && linkedClientId && job.clientId !== linkedClientId) {
               clientLinkWarning =
                 "This job has a different client from this report. Invoices go to the job's client, so check it before invoicing.";
             }

@@ -30,6 +30,7 @@ vi.mock("@/lib/prisma", () => ({
         create: (...a: unknown[]) => clientCreate(...a),
         update: (...a: unknown[]) => clientUpdate(...a),
       },
+      $queryRaw: async () => [],
       idempotencyRecord: { updateMany: (...a: unknown[]) => idemComplete(...a) },
     }),
     user: { findUnique: (...a: unknown[]) => userFindUnique(...a) },

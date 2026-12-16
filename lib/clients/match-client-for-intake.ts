@@ -43,7 +43,7 @@ function storedSpellings(email: string): string[] {
 
 // Compare literally so underscores and percent signs in email addresses
 // never act as wildcards.
-function clientsByEmail(
+export function clientsByEmail(
   tx: Prisma.TransactionClient,
   userId: string,
   spellings: string[],

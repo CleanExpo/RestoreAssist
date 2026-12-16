@@ -60,6 +60,11 @@ describe("parseOfficeIntake email length", () => {
     },
   );
 
+  it("does not turn a look-alike letter into a plain one", () => {
+    const parsed = parseOfficeIntake({ ...base, insuredEmail: "\u212Aate@Example.com" });
+    expect(parsed.ok && parsed.data.insuredEmail).toBe("\u212Aate@example.com");
+  });
+
   it.each(["a&b@example.com", "a%b@example.com", "o'brien@example.com"])("saves the job with %s", (insuredEmail) => {
     const parsed = parseOfficeIntake({ ...base, insuredEmail });
     expect(parsed.ok && parsed.data.insuredEmail).toBe(insuredEmail);

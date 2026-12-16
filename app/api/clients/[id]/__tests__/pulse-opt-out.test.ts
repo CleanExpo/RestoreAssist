@@ -170,16 +170,21 @@ describe("contractor control of the client's opt-out", () => {
     expect(h.update).not.toHaveBeenCalled();
   });
 
-  it("protects the address another edit put in place first", async () => {
+  it.each([
+    { email: "third@example.test" },
+    { email: "first@example.test", pulseOptOut: true },
+  ])("records nothing when another edit replaced the email first: %j", async (body) => {
     let reads = 0;
     h.findFirst.mockImplementation(async ({ where }: { where: { id?: string | { not: string } } }) => {
       if (where.id && typeof where.id === "object") return null;
       reads += 1;
-      return { id: "client_a", email: reads > 1 ? "second@example.test" : "first@example.test", pulseOptOut: true };
+      return { id: "client_a", email: reads > 1 ? "second@example.test" : "first@example.test", pulseOptOut: false };
     });
 
-    expect((await put({ email: "third@example.test" })).status).toBe(200);
-    expect(h.recordPulseAddressLock).toHaveBeenCalledWith(expect.objectContaining({ email: "second@example.test" }));
+    expect((await put(body)).status).toBe(409);
+    expect(h.recordPulseOptOut).not.toHaveBeenCalled();
+    expect(h.recordPulseAddressLock).not.toHaveBeenCalled();
+    expect(h.update).not.toHaveBeenCalled();
   });
 
   it("keeps an apostrophe in an email as typed", async () => {

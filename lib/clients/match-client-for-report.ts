@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
+import { clientsByEmail } from "@/lib/clients/match-client-for-intake";
 
 export interface ReportClientInput {
   name: string;
@@ -32,7 +33,7 @@ export async function matchClientForReport(
 ): Promise<ReportClientMatch> {
   const name = input.name.trim();
   if (input.email) await lockClientWrites(tx, userId);
-  const existing = input.email
+  let existing = input.email
     ? await tx.client.findFirst({
         where: {
           userId,
@@ -42,6 +43,17 @@ export async function matchClientForReport(
         select: { id: true, phone: true },
       })
     : null;
+  if (!existing && input.email) {
+    // Intake also finds an address saved with spaces around it. Find the same
+    // client here, or the job and its report end up with different ones.
+    const [padded] = await clientsByEmail(tx, userId, [input.email.toLowerCase()], 1);
+    if (padded) {
+      existing = await tx.client.findFirst({
+        where: { id: padded.id, userId },
+        select: { id: true, phone: true },
+      });
+    }
+  }
   if (existing) {
     if (!existing.phone && input.phone) {
       await tx.client.update({

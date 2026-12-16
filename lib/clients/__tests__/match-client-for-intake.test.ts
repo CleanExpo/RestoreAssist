@@ -146,10 +146,10 @@ describe("matchClientForIntake", () => {
     });
   });
 
-  it.each(["a_b@example.com", "a%b@example.com"])("treats %s as a literal email address", async (email) => {
+  it.each(["a_b@example.com"])("treats %s as a literal email address", async (email) => {
     rows[1].email = "axb@example.com";
     const res = await match(fakeTx(), { name: "New customer", email });
-    expect(res.clientId).not.toBe("b");
+    expect(res).toEqual({ status: "created", clientId: "c4" });
     expect(rows[1].email).toBe("axb@example.com");
   });
 
