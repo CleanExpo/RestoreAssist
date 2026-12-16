@@ -90,6 +90,27 @@ describe("jobs list bulk delete", () => {
     expect(JSON.parse(init.body).ids).toEqual(["keep"]);
   });
 
+  it("deletes the jobs it counted when a typed search settles behind the dialog", async () => {
+    fetched.inspections = [job("a", "NIR-AAA"), job("b", "NIR-BBB")];
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, deletedCount: 1 }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<InspectionsPage />);
+    fireEvent.click(screen.getByRole("checkbox", { name: /Select all/ }));
+    fireEvent.change(screen.getByPlaceholderText(/Search by inspection/), {
+      target: { value: "NIR-AAA" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Delete selected \(1\)/ }));
+    const dialog = await screen.findByRole("alertdialog");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 350)));
+    fireEvent.click(within(dialog).getByRole("button", { name: /delete/i }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).ids).toEqual(["a"]);
+  });
+
   it("refetches the list on screen when the filter changed during the delete", async () => {
     refetched.mockReset();
     fetched.inspections = [job("a", "NIR-AAA"), job("b", "NIR-BBB")];
@@ -101,6 +122,7 @@ describe("jobs list bulk delete", () => {
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: /delete/i }));
 
+    // The filter settles while the delete is still running.
     fireEvent.change(screen.getByPlaceholderText(/Search by inspection/), {
       target: { value: "NIR-AAA" },
     });

@@ -200,7 +200,10 @@ export default function InspectionsPage() {
   // now, never the list it started from.
   const refetchLatest = useRef(refetchInspections);
   refetchLatest.current = refetchInspections;
-  const loading = fetchLoading || sessionStatus === "loading";
+  // Until the request for a new URL starts, useFetch still holds the old rows.
+  const [requestedUrl, setRequestedUrl] = useState(inspectionsUrl);
+  const loading =
+    fetchLoading || sessionStatus === "loading" || requestedUrl !== inspectionsUrl;
   const listError: ParsedApiError | null = fetchError
     ? { code: "UNKNOWN", message: fetchError, status: 0 }
     : null;
@@ -223,6 +226,7 @@ export default function InspectionsPage() {
   // its cursor belongs to the previous query and must not be followed.
   const staleData = useRef<JobsPage | null>(null);
   useEffect(() => {
+    setRequestedUrl(inspectionsUrl);
     staleData.current = inspectionsData;
     setExtraInspections([]);
     setMoreCursor(undefined);
@@ -282,6 +286,8 @@ export default function InspectionsPage() {
   const [deleteTarget, setDeleteTarget] = useState<{
     type: "single" | "bulk";
     id?: string;
+    /** The jobs the dialog counted. A search settling must not change them. */
+    ids?: string[];
   } | null>(null);
 
   // Data fetching handled by useFetch above — auto-fetches on mount + abort on unmount
@@ -383,7 +389,7 @@ export default function InspectionsPage() {
 
   const handleDeleteSelected = () => {
     if (visibleSelectedIds.length === 0) return;
-    setDeleteTarget({ type: "bulk" });
+    setDeleteTarget({ type: "bulk", ids: visibleSelectedIds });
     setDeleteDialogOpen(true);
   };
 
@@ -412,11 +418,11 @@ export default function InspectionsPage() {
           const data = await res.json().catch(() => ({}));
           toast.error(apiErrorMessage(data) || "Failed to delete inspection");
         }
-      } else if (deleteTarget.type === "bulk") {
+      } else if (deleteTarget.type === "bulk" && deleteTarget.ids) {
         const res = await fetch("/api/inspections/bulk-delete", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ids: visibleSelectedIds }),
+          body: JSON.stringify({ ids: deleteTarget.ids }),
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.success) {
@@ -426,7 +432,7 @@ export default function InspectionsPage() {
           setMoreCursor(undefined);
           setSelectedIds(new Set());
           toast.success(
-            `${data.deletedCount ?? visibleSelectedIds.length} inspection(s) deleted`,
+            `${data.deletedCount ?? deleteTarget.ids.length} inspection(s) deleted`,
           );
           refetchLatest.current();
         } else {
@@ -890,7 +896,7 @@ export default function InspectionsPage() {
             : "Are you sure you want to delete this inspection? This will permanently remove the inspection and all its associated data."
         }
         itemCount={
-          deleteTarget?.type === "bulk" ? visibleSelectedIds.length : undefined
+          deleteTarget?.type === "bulk" ? deleteTarget.ids?.length : undefined
         }
         isLoading={deleting}
       />

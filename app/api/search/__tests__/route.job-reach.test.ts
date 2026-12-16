@@ -12,6 +12,9 @@ const { session, resolveReach, findMany, findReports, findClients } = vi.hoisted
 vi.mock("next-auth", () => ({ getServerSession: async () => session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: async () => null }));
+vi.mock("@/lib/auth/redact-money", () => ({
+  moneySafe: async (_session: unknown, body: unknown) => body,
+}));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   resolveInspectionReach: resolveReach,
   resolveClientReach: async () => ({ ok: true, data: { userId: "client-reach" } }),

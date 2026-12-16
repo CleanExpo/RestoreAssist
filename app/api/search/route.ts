@@ -7,6 +7,7 @@ import {
   resolveReportFinancialReach,
   resolveReportReach,
 } from "@/lib/auth/assert-tenancy";
+import { moneySafe } from "@/lib/auth/redact-money";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import {
@@ -59,6 +60,9 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    // This replaces raw full-text SQL that named camelCase columns unquoted, so
+    // PostgreSQL rejected it and the whole search failed. Typed text is matched
+    // as written, because references and names must not be stemmed or dropped.
     // Every word must match somewhere on the record, so "queen st sam" still
     // finds a job by street plus technician.
     const words = rawQuery.split(/\s+/).filter(Boolean);
@@ -300,7 +304,8 @@ export async function GET(request: NextRequest) {
       totalCount: reports.length + clients.length + inspections.length,
     };
 
-    return NextResponse.json(results);
+    // RA-8494: nothing selected here is money; this keeps it so.
+    return NextResponse.json(await moneySafe(session, results));
   } catch (error) {
     return fromException(request, error, { stage: "search" });
   }
