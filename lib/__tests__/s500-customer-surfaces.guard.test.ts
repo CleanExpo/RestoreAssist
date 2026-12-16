@@ -25,6 +25,7 @@ import {
   reportPdfFooterLine,
   reportPdfHeaderStrap,
 } from "@/lib/generate-iicrc-report-pdf";
+import { distinctClauseRefs } from "@/lib/generate-forensic-report-pdf";
 
 const REPO_ROOT = resolve(__dirname, "../..");
 
@@ -101,6 +102,22 @@ describe("customer and insurer surfaces (owner rulings 14/12 and 17/12/2026)", (
       "AS-IICRC S500:2025 §10.4.1",
     );
     expect(currentS500Citations(null)).toBeUndefined();
+  });
+
+  it("lists a clause saved under the old edition once in the forensic PDF", () => {
+    expect(
+      distinctClauseRefs([
+        { clauseRef: `${STD}:${OLD_YEAR} §7.1` },
+        { clauseRef: ` IICRC ${STD}:${OLD_YEAR} §12.2 ` },
+        { clauseRef: "S520:2024 §5.1" },
+        {},
+      ]),
+    ).toEqual([
+      "AS-IICRC S500:2025 §10.1",
+      "AS-IICRC S500:2025 §12.2",
+      "AS-IICRC S500:2025 §7.1",
+      "S520:2024 §5.1",
+    ]);
   });
 
   it("the patterns catch what they are meant to catch", () => {

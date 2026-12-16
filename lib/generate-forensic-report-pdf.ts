@@ -19,7 +19,10 @@ import {
   asbestosEraBasis,
   presumeAsbestosFromEra,
 } from "@/lib/compliance/asbestos-era";
-import { customerStandardDesignation } from "./nir-standards-mapping";
+import {
+  currentS500Citations,
+  customerStandardDesignation,
+} from "./nir-standards-mapping";
 import { loadAndEmbedLogo } from "@/lib/documents/kit/logo";
 import { extractWaterCategory } from "@/lib/reports/extract-report-data";
 import {
@@ -893,7 +896,7 @@ async function renderPage2(
 
     // Clause reference — small grey annotation below standard reference
     if (item.clauseRef) {
-      const clauseLabel = `[${item.clauseRef}]`;
+      const clauseLabel = `[${currentS500Citations(item.clauseRef)}]`;
       const clauseLines = wrapText(
         clauseLabel,
         colWidths.standard - 10,
@@ -1696,6 +1699,25 @@ async function renderPage3(
 }
 
 /**
+ * Distinct clause references for the appendix, sorted. Clauses saved under an
+ * older S500 edition are rewritten first so one clause is never listed twice.
+ */
+export function distinctClauseRefs(
+  scopeItems: ReadonlyArray<{ clauseRef?: string }>,
+): string[] {
+  // Always include core AS-IICRC S500:2025 references
+  const clauses = new Set([
+    "AS-IICRC S500:2025 §7.1",
+    "AS-IICRC S500:2025 §10.1",
+  ]);
+  scopeItems.forEach((item) => {
+    const clause = currentS500Citations(item.clauseRef?.trim());
+    if (clause) clauses.add(clause);
+  });
+  return Array.from(clauses).sort();
+}
+
+/**
  * Render Standards Compliance Index page.
  * Lists every distinct clauseRef cited across scope items, sorted alphabetically,
  * with a brief description from the clause-descriptions lookup.
@@ -1757,14 +1779,7 @@ async function renderComplianceIndexPage(
   yPosition -= 16;
 
   // ── Collect distinct clause refs from scope items ─────────────────────────
-  const clauseSet = new Set<string>();
-  // Always include core AS-IICRC S500:2025 references
-  clauseSet.add("AS-IICRC S500:2025 §7.1");
-  clauseSet.add("AS-IICRC S500:2025 §10.1");
-  scopeItems.forEach((item) => {
-    if (item.clauseRef) clauseSet.add(item.clauseRef.trim());
-  });
-  const clauses = Array.from(clauseSet).sort();
+  const clauses = distinctClauseRefs(scopeItems);
 
   // ── Bullet list ───────────────────────────────────────────────────────────
   clauses.forEach((clauseRef) => {
