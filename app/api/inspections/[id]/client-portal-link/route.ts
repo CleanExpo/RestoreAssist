@@ -77,6 +77,15 @@ export async function POST(
         status: 422,
       });
     }
+    // The portal opens on the report's client (portalInspectionWhere), so a
+    // link sent before the report has one would never show anything.
+    if (!inspection.report?.client) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "The portal shows this client's report. Create the report with the client's email first, then send the link.",
+        status: 422,
+      });
+    }
     if (isDemoOrReservedRecipient(client.email)) {
       return apiError(request, {
         code: "VALIDATION",

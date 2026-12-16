@@ -229,7 +229,9 @@ export default function ReportDetailPage({
       ? "Complete the report before emailing it to the client"
       : clientEmail
         ? `Email this report to ${clientEmail}`
-        : "Add an email address to this report's client first";
+        : !report.client && report.inspection?.client?.email
+          ? "The email on this report doesn't match the job's client. Download the PDF to send it yourself, or ask RestoreAssist support to link the right client."
+          : "Add an email address to this report's client first";
 
   const handleEmailClient = async () => {
     if (!reportId) return;

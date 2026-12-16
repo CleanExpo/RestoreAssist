@@ -119,7 +119,7 @@ export async function POST(
         return apiError(request, {
           code: "CONFLICT",
           message:
-            "This report was written for a different email from the job's client, so it was not sent. Download the PDF to send it yourself, or ask RestoreAssist support to link the right client.",
+            "The email on this report doesn't match the job's client, so it was not sent. Download the PDF to send it yourself, or ask RestoreAssist support to link the right client.",
           status: 409,
         });
       }
