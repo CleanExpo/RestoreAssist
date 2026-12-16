@@ -87,7 +87,7 @@ export function estimateCostUsd(
   if (
     provider === "ANTHROPIC" &&
     model === "claude-haiku-5-5" &&
-    inputTokens > HAIKU_5_5_LONG_PROMPT_THRESHOLD
+    isLongHaikuPrompt(inputTokens)
   ) {
     pricing = HAIKU_5_5_LONG_PROMPT_PRICING;
   }
@@ -111,7 +111,10 @@ const DEFAULT_PRICING: Partial<Record<AiProvider, ModelPricing>> = {
   GEMMA: { inputPerMillion: 0.01, outputPerMillion: 0.02 }, // self-hosted Gemma estimate
 };
 
-const HAIKU_5_5_LONG_PROMPT_THRESHOLD = 100_000;
+/** Haiku 5.5 charges its higher rates once a prompt exceeds 100K tokens. */
+function isLongHaikuPrompt(promptLength: number): boolean {
+  return promptLength > 100_000;
+}
 const HAIKU_5_5_LONG_PROMPT_PRICING: ModelPricing = {
   inputPerMillion: 0.5,
   outputPerMillion: 2.5,
