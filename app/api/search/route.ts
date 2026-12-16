@@ -10,8 +10,6 @@ import { prisma } from "@/lib/prisma";
 import {
   MAX_SEARCH_LENGTH,
   escapeLike,
-  parseSearchQuery,
-  toPostgresTsquery,
 } from "@/lib/search-utils";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -48,9 +46,8 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Parse and validate query
-    const query = parseSearchQuery(q || "");
-    if (!query) {
+    const rawQuery = (q || "").trim();
+    if (rawQuery.length < 2) {
       return apiError(request, {
         code: "VALIDATION",
         message: "Search query must be at least 2 characters",
@@ -58,46 +55,77 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const tsquery = toPostgresTsquery(query);
+    // Every word must match somewhere on the record, so "queen st sam" still
+    // finds a job by street plus technician.
+    const words = rawQuery.split(/\s+/).filter(Boolean);
+    const like = (text: string) =>
+      ({ contains: escapeLike(text), mode: "insensitive" }) as const;
 
-    // Search reports
-    const reportLimit = Math.ceil(limit / 3);
-    const reports = await prisma.$queryRaw<any[]>`
-      SELECT
-        id,
-        "reportNumber",
-        "clientName",
-        "propertyAddress",
-        "hazardType",
-        status,
-        "createdAt",
-        ts_rank(search_vector, to_tsquery('english', ${tsquery})) as rank
-      FROM "Report"
-      WHERE
-        "userId" = ${session.user.id}
-        AND search_vector @@ to_tsquery('english', ${tsquery})
-      ORDER BY rank DESC, "updatedAt" DESC
-      LIMIT ${reportLimit}
-    `;
-
-    // Search clients
-    const clientLimit = Math.ceil(limit / 3);
-    const clients = await prisma.$queryRaw<any[]>`
-      SELECT
-        id,
-        name,
-        email,
-        phone,
-        company,
-        "createdAt",
-        ts_rank(search_vector, to_tsquery('english', ${tsquery})) as rank
-      FROM "Client"
-      WHERE
-        "userId" = ${session.user.id}
-        AND search_vector @@ to_tsquery('english', ${tsquery})
-      ORDER BY rank DESC
-      LIMIT ${clientLimit}
-    `;
+    // The shared reach, not a bare userId: it also drops records made for a
+    // former employer. Linked names on jobs go through it too, because a job
+    // may carry a bad link to another company's client or report.
+    const [clientReach, reportReach] = await Promise.all([
+      resolveClientReach(session),
+      resolveReportReach(session),
+    ]);
+    const perType = Math.ceil(limit / 3);
+    const [reports, clients] = await Promise.all([
+      reportReach.ok
+        ? prisma.report.findMany({
+            where: {
+              AND: [
+                reportReach.data,
+                ...words.map((word) => ({
+                  OR: [
+                    { reportNumber: like(word) },
+                    { clientName: like(word) },
+                    { propertyAddress: like(word) },
+                    { hazardType: like(word) },
+                    { waterCategory: like(word) },
+                    { description: like(word) },
+                  ],
+                })),
+              ],
+            },
+            select: {
+              id: true,
+              reportNumber: true,
+              clientName: true,
+              propertyAddress: true,
+              hazardType: true,
+              status: true,
+            },
+            orderBy: { updatedAt: "desc" },
+            take: perType,
+          })
+        : [],
+      clientReach.ok
+        ? prisma.client.findMany({
+            where: {
+              AND: [
+                clientReach.data,
+                ...words.map((word) => ({
+                  OR: [
+                    { name: like(word) },
+                    { email: like(word) },
+                    { phone: like(word) },
+                    { company: like(word) },
+                  ],
+                })),
+              ],
+            },
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              phone: true,
+              company: true,
+            },
+            orderBy: { updatedAt: "desc" },
+            take: perType,
+          })
+        : [],
+    ]);
 
     // Search inspections
     const reach = await resolveInspectionReach(session);
@@ -108,20 +136,8 @@ export async function GET(request: NextRequest) {
         status: reach.status,
       });
     }
-    // A job may carry a bad link to another company's client or report, so
-    // those names are matched only inside the caller's own reach.
-    const [clientReach, reportReach] = await Promise.all([
-      resolveClientReach(session),
-      resolveReportReach(session),
-    ]);
-    const inspectionLimit = Math.ceil(limit / 3);
-    // Every word must match somewhere on the job, so "queen st sam" still
-    // finds a job by street plus technician. The raw text is kept for the exact
-    // lookup because claim numbers such as CLM/123 carry punctuation.
-    const rawQuery = (q || "").trim();
-    const words = rawQuery.split(/\s+/).filter(Boolean);
     const fieldsMatching = (text: string) => {
-      const match = { contains: escapeLike(text), mode: "insensitive" } as const;
+      const match = like(text);
       return {
         OR: [
           { inspectionNumber: match },
@@ -168,7 +184,7 @@ export async function GET(request: NextRequest) {
           ],
         },
         select: inspectionSelect,
-        take: inspectionLimit,
+        take: perType,
       }),
       prisma.inspection.findMany({
         where: {
@@ -184,17 +200,17 @@ export async function GET(request: NextRequest) {
         },
         select: inspectionSelect,
         orderBy: { updatedAt: "desc" },
-        take: inspectionLimit,
+        take: perType,
       }),
     ]);
     const exactIds = new Set(exactMatches.map((i) => i.id));
     const inspections = [
       ...exactMatches,
       ...partialMatches.filter((i) => !exactIds.has(i.id)),
-    ].slice(0, inspectionLimit);
+    ].slice(0, perType);
 
     const results = {
-      query,
+      query: rawQuery,
       results: {
         reports: reports.map((r) => ({
           id: r.id,
@@ -202,7 +218,7 @@ export async function GET(request: NextRequest) {
           title: r.reportNumber || r.clientName,
           description: `${r.propertyAddress} - ${r.hazardType}`,
           url: `/dashboard/reports/${r.id}`,
-          rank: r.rank,
+          rank: 0.1,
           metadata: {
             status: r.status,
             propertyAddress: r.propertyAddress,
@@ -215,7 +231,7 @@ export async function GET(request: NextRequest) {
           title: c.name,
           description: `${c.email}${c.phone ? ` - ${c.phone}` : ""}${c.company ? ` - ${c.company}` : ""}`,
           url: `/dashboard/clients/${c.id}`,
-          rank: c.rank,
+          rank: 0.1,
           metadata: {
             email: c.email,
             phone: c.phone,

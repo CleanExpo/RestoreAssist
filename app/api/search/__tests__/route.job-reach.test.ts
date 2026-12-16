@@ -2,11 +2,12 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GET } from "../route";
 
-const { session, resolveReach, findMany, queryRaw } = vi.hoisted(() => ({
+const { session, resolveReach, findMany, findReports, findClients } = vi.hoisted(() => ({
   session: { user: { id: "owner" } },
   resolveReach: vi.fn(),
   findMany: vi.fn(),
-  queryRaw: vi.fn(),
+  findReports: vi.fn(),
+  findClients: vi.fn(),
 }));
 vi.mock("next-auth", () => ({ getServerSession: async () => session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
@@ -17,7 +18,11 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
   resolveReportReach: async () => ({ ok: true, data: { userId: "report-reach" } }),
 }));
 vi.mock("@/lib/prisma", () => ({
-  prisma: { inspection: { findMany }, $queryRaw: queryRaw },
+  prisma: {
+    inspection: { findMany },
+    report: { findMany: findReports },
+    client: { findMany: findClients },
+  },
 }));
 vi.mock("@/lib/api-errors", () => ({
   apiError: (_request: unknown, options: { status: number }) =>
@@ -32,7 +37,8 @@ describe("GET /api/search inspection results", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resolveReach.mockResolvedValue({ ok: true, data: scope });
-    queryRaw.mockResolvedValue([]);
+    findReports.mockResolvedValue([]);
+    findClients.mockResolvedValue([]);
     findMany.mockResolvedValue([]);
   });
 
@@ -63,15 +69,20 @@ describe("GET /api/search inspection results", () => {
     );
   });
 
-  it("quotes camelCase columns so Postgres does not fold them to lowercase", async () => {
+  it("looks reports and clients up inside the shared reach, not by userId", async () => {
     await search();
-    const sql = queryRaw.mock.calls.map(([parts]) => parts.join("?"));
-    expect(sql).toHaveLength(2);
-    for (const text of sql) {
-      expect(text.replace(/"[^"]*"/g, "")).not.toMatch(/\b[a-z]+[A-Z]\w*/);
-    }
-    expect(sql[0]).toContain('"reportNumber"');
-    expect(sql[1]).toContain('"createdAt"');
+    expect(findReports.mock.calls[0][0].where.AND[0]).toEqual({ userId: "report-reach" });
+    expect(findClients.mock.calls[0][0].where.AND[0]).toEqual({ userId: "client-reach" });
+  });
+
+  it("accepts names outside the English alphabet", async () => {
+    const response = await GET(
+      new NextRequest(`http://localhost/api/search?q=${encodeURIComponent("李明")}`),
+    );
+    expect(response.status).toBe(200);
+    expect(findClients.mock.calls[0][0].where.AND[1].OR).toContainEqual({
+      name: { contains: "李明", mode: "insensitive" },
+    });
   });
 
   it("returns the reach failure without querying inspections", async () => {
@@ -80,7 +91,6 @@ describe("GET /api/search inspection results", () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ code: "UNAUTHORIZED", message: "Denied" });
     expect(findMany).not.toHaveBeenCalled();
-    expect(queryRaw).toHaveBeenCalledTimes(2); // Reports and clients only.
   });
 
   it("leads with the job number and falls back to the inspection number", async () => {

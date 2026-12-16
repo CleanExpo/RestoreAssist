@@ -38,6 +38,8 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
+  // Only the newest search may change what is shown.
+  const latestSearch = useRef(0);
 
   // Listen for Cmd+K or Ctrl+K
   useEffect(() => {
@@ -60,6 +62,8 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
   }, [isOpen]);
 
   const handleClose = useCallback(() => {
+    latestSearch.current += 1;
+    setLoading(false);
     setIsOpen(false);
     setQuery("");
     setResults([]);
@@ -80,8 +84,10 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
   }, [isOpen, handleClose]);
 
   const performSearch = useCallback(async (searchQuery: string) => {
-    if (!searchQuery.trim() || searchQuery.length < 2) {
+    const id = ++latestSearch.current;
+    if (searchQuery.trim().length < 2) {
       setResults([]);
+      setLoading(false);
       return;
     }
 
@@ -90,8 +96,9 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
       const response = await fetch(
         `/api/search?q=${encodeURIComponent(searchQuery)}&limit=12`,
       );
-      if (response.ok) {
-        const data = await response.json();
+      const data = response.ok ? await response.json() : null;
+      if (id !== latestSearch.current) return;
+      if (data) {
         // Sort by rank and take top 12
         const sorted = [
           ...data.results.reports,
@@ -108,8 +115,9 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
       }
     } catch (error) {
       console.error("Search error:", error);
+      if (id === latestSearch.current) setResults([]);
     } finally {
-      setLoading(false);
+      if (id === latestSearch.current) setLoading(false);
     }
   }, []);
 

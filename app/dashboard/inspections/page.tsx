@@ -165,6 +165,8 @@ export default function InspectionsPage() {
   // (assigned to them, plus unassigned). Wait for the session: fetching the
   // unscoped list first would flash every job in the workspace.
   const [searchTerm, setSearchTerm] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   // The initial list only holds one page, so a typed search also goes to the server;
   // otherwise an older job is never found. Debounced to spare the API.
   const [serverSearch, setServerSearch] = useState("");
@@ -177,8 +179,9 @@ export default function InspectionsPage() {
   // job and not just the newest page.
   if (statusFilter) listParams.set("status", statusFilter);
   if (serverSearch) listParams.set("search", serverSearch);
+  const dateFiltered = Boolean(dateFrom || dateTo);
   const serverFiltered = Boolean(serverSearch || (statusFilter && !activeOnly));
-  if (serverFiltered) listParams.set("limit", "100");
+  if (serverFiltered || dateFiltered) listParams.set("limit", "100");
   const inspectionsUrl =
     sessionStatus === "loading"
       ? null
@@ -267,8 +270,6 @@ export default function InspectionsPage() {
       if (!controller.signal.aborted) setLoadingMore(false);
     }
   };
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
   const [exporting, setExporting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deleting, setDeleting] = useState(false);
@@ -281,6 +282,9 @@ export default function InspectionsPage() {
   // Data fetching handled by useFetch above — auto-fetches on mount + abort on unmount
 
   const filtered = useMemo(() => {
+    // Rows kept from the previous request are not this request's answer, and
+    // must not be selectable for a bulk delete while they are hidden.
+    if (loading || fetchError) return [];
     const search = searchTerm.trim().toLowerCase();
     const fromDate = dateFrom ? new Date(dateFrom) : null;
     const toDate = dateTo ? new Date(dateTo + "T23:59:59.999") : null;
@@ -311,18 +315,16 @@ export default function InspectionsPage() {
       const matchesTo = !toDate || (inspDate !== null && inspDate <= toDate);
       return matchesSearch && matchesStatus && matchesFrom && matchesTo;
     });
-  }, [inspections, searchTerm, serverSearch, statusFilter, activeOnly, dateFrom, dateTo]);
+  }, [loading, fetchError, inspections, searchTerm, serverSearch, statusFilter, activeOnly, dateFrom, dateTo]);
 
-  // The API cannot filter by inspection date, so while a date filter is set
-  // with a search or status, keep fetching pages (up to 500 rows) before filtering.
+  // The API cannot filter by inspection date, so while a date filter is set, keep fetching pages (up to 500 rows) before filtering.
   const MAX_DATE_SCAN_ROWS = 500;
   const dateScanCapped =
-    Boolean(serverFiltered && (dateFrom || dateTo) && cursor) &&
+    Boolean(dateFiltered && cursor) &&
     inspections.length >= MAX_DATE_SCAN_ROWS;
   useEffect(() => {
     if (
-      serverFiltered &&
-      (dateFrom || dateTo) &&
+      dateFiltered &&
       cursor &&
       !loading &&
       inspectionsData !== staleData.current &&
@@ -334,7 +336,7 @@ export default function InspectionsPage() {
     }
     // loadMore is recreated each render; the guards above stop any loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverFiltered, dateFrom, dateTo, cursor, loading, inspectionsData, loadingMore, loadMoreFailed, inspections.length]);
+  }, [dateFiltered, cursor, loading, inspectionsData, loadingMore, loadMoreFailed, inspections.length]);
 
   // Bulk actions reach only what is on screen: a selection a filter has since
   // hidden must not be deleted unseen.
@@ -837,9 +839,9 @@ export default function InspectionsPage() {
         </div>
       )}
 
-      {(serverFiltered || cursor) && !loading && !listError && (
+      {(serverFiltered || dateFiltered || cursor) && !loading && !listError && (
         <div className="flex items-center justify-center gap-4">
-          {serverFiltered && (
+          {(serverFiltered || dateFiltered) && (
             <span role="status" className="text-sm text-neutral-600 dark:text-neutral-400">
               Showing {filtered.length} matching {filtered.length === 1 ? "job" : "jobs"}
             </span>

@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   query: "",
   rows: [] as Array<Record<string, unknown>>,
   cursor: null as string | null,
+  loading: false,
   replace: vi.fn(),
 }));
 
@@ -18,7 +19,7 @@ vi.mock("@/lib/hooks/useFetch", () => ({
     h.urls.push(url);
     return {
       data: { inspections: h.rows, nextCursor: h.cursor },
-      loading: false,
+      loading: h.loading,
       error: null,
       refetch: () => {},
     };
@@ -82,6 +83,7 @@ beforeEach(() => {
   h.query = "";
   h.rows = [];
   h.cursor = null;
+  h.loading = false;
   h.replace.mockReset();
 });
 afterEach(cleanup);
@@ -211,6 +213,16 @@ describe("the status pill lives in the URL (RA-8146)", () => {
     expect(screen.getByRole("button", { name: "Archived" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "All" })).toBeInTheDocument();
     expect(screen.getByText("Load more")).toBeInTheDocument();
+  });
+
+  it("offers no bulk selection of old rows while a new answer loads", () => {
+    h.loading = true;
+    render(<InspectionsPage />);
+    expect(screen.queryByText(/Select all/)).toBeNull();
+    cleanup();
+    h.loading = false;
+    render(<InspectionsPage />);
+    expect(screen.getByText("Select all (2)")).toBeInTheDocument();
   });
 
   it("ignores a status it does not know", () => {
