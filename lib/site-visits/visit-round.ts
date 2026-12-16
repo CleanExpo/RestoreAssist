@@ -69,6 +69,21 @@ export function pointsOnVisitNumber<
   });
 }
 
+/**
+ * A point's status as it stood on a given visit: a point removed or stopped
+ * on visit 3 was still ACTIVE on visits 1 and 2. On the closing visit itself,
+ * and after, it shows its closed status.
+ */
+export function statusOnVisitNumber(
+  p: { status: string; closedInVisit: { visitNumber: number } | null },
+  visitNumber: number,
+): string {
+  if (p.status !== "ACTIVE" && p.closedInVisit && p.closedInVisit.visitNumber > visitNumber) {
+    return "ACTIVE";
+  }
+  return p.status;
+}
+
 export type RoundMissingItem = { field: `point:${string}`; label: string };
 
 /**

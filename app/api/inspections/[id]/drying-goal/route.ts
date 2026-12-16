@@ -327,6 +327,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
             recordedAt: true,
             createdAt: true,
             pointId: true,
+            point: { select: { status: true, dryTarget: true } },
           },
         },
       },
@@ -360,9 +361,12 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
 
     const materialTargets = record.materialTargets as Record<string, number>;
+    // A point whose material was cut out (REMOVED) no longer holds water on
+    // site: its readings stay in history but leave the current evaluation.
+    // Each remaining reading carries its point's own dry target.
     const readings = latestMonitoringReadingsForDryingGoal(
-      inspection.moistureReadings,
-    );
+      inspection.moistureReadings.filter((r) => r.point?.status !== "REMOVED"),
+    ).map((r) => ({ ...r, pointTarget: r.point?.dryTarget ?? null }));
 
     if (readings.length === 0) {
       return NextResponse.json({

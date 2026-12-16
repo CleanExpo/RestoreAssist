@@ -4,7 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
-import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
+import { resolveInspectionWrite, writeWithinInspectionScope } from "@/lib/auth/assert-tenancy";
 import { sanitizeString } from "@/lib/sanitize";
 
 /**
@@ -109,37 +109,56 @@ export async function POST(
     // a return-visit edit of the same reading, changes nothing instead of
     // overwriting who invalidated it and why. Postgres re-checks the condition
     // after a concurrent write to the row commits.
-    const invalidated = await prisma.moistureReading.updateMany({
-      where: { id: readingId, inspectionId: id, invalidatedAt: null },
-      data: {
-        invalidatedAt: now,
-        invalidatedByUserId: userId,
-        invalidationReason: reason,
-        replacementReadingId,
+    //
+    // Under the job lock a visit submission takes (the job row, as
+    // underJobLock claims it): a submission's "every point has a reading"
+    // check and this invalidation can no longer interleave, so a visit is
+    // never submitted on a reading invalidated mid-check.
+    const outcome = await writeWithinInspectionScope(
+      tenancy.data.inspectionManyWhere,
+      { updatedAt: now },
+      async (tx) => {
+        const invalidated = await tx.moistureReading.updateMany({
+          where: { id: readingId, inspectionId: id, invalidatedAt: null },
+          data: {
+            invalidatedAt: now,
+            invalidatedByUserId: userId,
+            invalidationReason: reason,
+            replacementReadingId,
+          },
+        });
+        if (invalidated.count === 0) return "ALREADY" as const;
+        await tx.auditLog.create({
+          data: {
+            inspectionId: id,
+            action: "Moisture reading invalidated",
+            entityType: "MoistureReading",
+            entityId: readingId,
+            userId,
+            changes: JSON.stringify({
+              reason,
+              replacementReadingId,
+              invalidatedAt: now.toISOString(),
+            }),
+          },
+        });
+        return "DONE" as const;
       },
-    });
-    if (invalidated.count === 0) {
+    );
+    if (outcome === null) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Reading not found",
+        status: 404,
+      });
+    }
+    if (outcome === "ALREADY") {
       return apiError(request, {
         code: "CONFLICT",
         message: "Reading is already invalidated",
         status: 409,
       });
     }
-
-    await prisma.auditLog.create({
-      data: {
-        inspectionId: id,
-        action: "Moisture reading invalidated",
-        entityType: "MoistureReading",
-        entityId: readingId,
-        userId,
-        changes: JSON.stringify({
-          reason,
-          replacementReadingId,
-          invalidatedAt: now.toISOString(),
-        }),
-      },
-    });
 
     void notifyClientDryingChange(id);
 

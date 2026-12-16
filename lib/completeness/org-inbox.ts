@@ -26,6 +26,7 @@ export async function listCompletenessInboxForOwner(
     PrismaClient,
     | "inspection"
     | "moistureReading"
+    | "moisturePoint"
     | "waterDamageClassification"
     | "report"
     | "inspectionPhoto"

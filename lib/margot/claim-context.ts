@@ -24,7 +24,7 @@ export type ClaimContext = {
 export async function loadClaimContext(
   prisma: Pick<
     PrismaClient,
-    "inspection" | "moistureReading" | "waterDamageClassification" | "report"
+    "inspection" | "moistureReading" | "moisturePoint" | "waterDamageClassification" | "report"
   >,
   args: { inspectionId: string },
 ): Promise<ClaimContext | null> {
@@ -41,23 +41,50 @@ export async function loadClaimContext(
   });
   if (!inspection) return null;
 
-  const readings = await prisma.moistureReading.findMany({
-    where: { inspectionId: args.inspectionId, invalidatedAt: null },
-    select: {
-      id: true,
-      location: true,
-      surfaceType: true,
-      moistureLevel: true,
-      unit: true,
-      isBaseline: true,
-      isMonitoringPoint: true,
-      invalidatedAt: true,
-      recordedAt: true,
-      createdAt: true,
-      pointId: true,
-    },
-    take: 200,
-  });
+  const select = {
+    id: true,
+    location: true,
+    surfaceType: true,
+    moistureLevel: true,
+    unit: true,
+    isBaseline: true,
+    isMonitoringPoint: true,
+    invalidatedAt: true,
+    recordedAt: true,
+    createdAt: true,
+    pointId: true,
+  } as const;
+  // Return-visit round: points are counted from the points themselves, and
+  // each point contributes exactly its newest reading (newest first, id as the
+  // tie-break), however many visits it has been read on. A point whose
+  // material was cut out (REMOVED) is history, not a current point.
+  const [pointRows, legacyRows, pointCount] = await Promise.all([
+    prisma.moistureReading.findMany({
+      where: {
+        inspectionId: args.inspectionId,
+        invalidatedAt: null,
+        pointId: { not: null },
+        point: { status: { not: "REMOVED" } },
+      },
+      select,
+      distinct: ["pointId"],
+      orderBy: [{ pointId: "asc" }, { recordedAt: "desc" }, { id: "desc" }],
+    }),
+    // Older readings without a point: the newest 200, in a fixed order.
+    prisma.moistureReading.findMany({
+      where: { inspectionId: args.inspectionId, invalidatedAt: null, pointId: null },
+      select,
+      orderBy: [{ recordedAt: "desc" }, { id: "desc" }],
+      take: 200,
+    }),
+    prisma.moisturePoint.count({
+      where: { inspectionId: args.inspectionId, status: { not: "REMOVED" } },
+    }),
+  ]);
+  const readings = [
+    ...pointRows.filter((r) => r.pointId),
+    ...legacyRows.filter((r) => !r.pointId),
+  ];
 
   const latest = latestMonitoringReadingsForDryingGoal(readings);
   // RA-8517: no fixed number here. The drying goal owner decides, using the
@@ -71,12 +98,15 @@ export async function loadClaimContext(
       ).status !== "dry",
   ).length;
   const baselineCaptured = readings.some((r) => r.isBaseline);
-  // Distinct points, not readings: a point read on four visits is one point.
-  const monitoringPointCount = new Set(
-    readings
-      .filter((r) => r.isMonitoringPoint)
-      .map((r) => r.pointId ?? `${r.location.trim().toLowerCase()}|${r.surfaceType.trim().toLowerCase()}`),
-  ).size;
+  // Permanent points from the point table, plus older point-less monitoring
+  // spots grouped by location and material as before.
+  const monitoringPointCount =
+    pointCount +
+    new Set(
+      legacyRows
+        .filter((r) => !r.pointId && r.isMonitoringPoint)
+        .map((r) => `${r.location.trim().toLowerCase()}|${r.surfaceType.trim().toLowerCase()}`),
+    ).size;
 
   const wdc = await prisma.waterDamageClassification.findUnique({
     where: { inspectionId: args.inspectionId },

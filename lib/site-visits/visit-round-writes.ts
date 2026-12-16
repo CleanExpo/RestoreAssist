@@ -20,6 +20,7 @@ import {
   pointLabel,
   pointsDueOnVisit,
   pointsOnVisitNumber,
+  statusOnVisitNumber,
   type NewPoint,
   type PointOutcome,
 } from "./visit-round";
@@ -353,7 +354,8 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
       position: p.position,
       material: p.material,
       dryTarget: p.dryTarget,
-      status: p.status,
+      // As it stood on this visit, not as it stands today.
+      status: statusOnVisitNumber(p, visit.visitNumber) as typeof p.status,
       last: last
         ? { moistureLevel: last.moistureLevel, recordedAt: last.recordedAt, visitNumber: last.siteVisit?.visitNumber ?? null }
         : null,

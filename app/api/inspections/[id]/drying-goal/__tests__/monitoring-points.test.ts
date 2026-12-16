@@ -1,0 +1,128 @@
+/**
+ * Return-visit round — drying-goal evaluation with permanent monitoring points
+ * (release-gate findings on PR 2872):
+ *  - a point whose material was cut out (REMOVED) leaves the current
+ *    evaluation, so its last wet reading cannot block certification forever;
+ *  - a point's own dry target is honoured when it is stricter than the
+ *    material's goal.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+
+const m = vi.hoisted(() => ({
+  session: vi.fn(),
+  gate: vi.fn(),
+  inspectionFindFirst: vi.fn(),
+  recordFindUnique: vi.fn(),
+}));
+
+vi.mock("next-auth", () => ({ getServerSession: m.session }));
+vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({
+  assertInspectionAssignedWrite: m.gate,
+  writeWithinInspectionScope: vi.fn(async () => null),
+}));
+vi.mock("@/lib/prisma", () => ({
+  prisma: {
+    inspection: { findFirst: m.inspectionFindFirst },
+    dryingGoalRecord: { findUnique: m.recordFindUnique },
+  },
+}));
+
+import { PUT } from "../route";
+
+const SCOPE = { id: "insp_1" };
+const at = new Date("2026-12-10T00:00:00Z");
+const reading = (p: Record<string, unknown>) => ({
+  location: "Hall",
+  surfaceType: "Drywall",
+  isBaseline: false,
+  isMonitoringPoint: true,
+  unit: null,
+  invalidatedAt: null,
+  recordedAt: at,
+  createdAt: at,
+  pointId: null,
+  point: null,
+  ...p,
+});
+
+// Evaluate as the assigned technician: a met goal answers 403 ("the owner
+// certifies"), an unmet one 200 IN_PROGRESS. Nothing is written either way.
+const evaluate = async () => {
+  const res = await PUT(
+    new NextRequest("http://localhost/api/inspections/insp_1/drying-goal", {
+      method: "PUT",
+      body: "{}",
+      headers: { "content-type": "application/json" },
+    }),
+    { params: Promise.resolve({ id: "insp_1" }) },
+  );
+  return { status: res.status, body: await res.json() };
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  m.session.mockResolvedValue({ user: { id: "tech_1" } });
+  m.gate.mockResolvedValue({
+    ok: true,
+    data: { inspectionWhere: SCOPE, inspectionManyWhere: SCOPE, childInspectionFilter: undefined, viaAssignment: true },
+  });
+  m.recordFindUnique.mockResolvedValue({
+    inspectionId: "insp_1",
+    goalAchieved: false,
+    materialTargets: { Drywall: 20 },
+    startedAt: new Date("2026-12-01T00:00:00Z"),
+  });
+});
+
+describe("drying goal with monitoring points", () => {
+  it("a REMOVED point's last wet reading no longer blocks the goal", async () => {
+    m.inspectionFindFirst.mockResolvedValue({
+      id: "insp_1",
+      moistureReadings: [
+        reading({ id: "r1", moistureLevel: 45, pointId: "p_cut", point: { status: "REMOVED", dryTarget: null } }),
+        reading({ id: "r2", location: "Bedroom", moistureLevel: 8, pointId: "p_ok", point: { status: "ACTIVE", dryTarget: null } }),
+      ],
+    });
+    const r = await evaluate();
+    expect(r.status).toBe(403); // all current points at target: only the owner certifies
+  });
+
+  it("while the same point is ACTIVE its wet reading keeps the goal in progress", async () => {
+    m.inspectionFindFirst.mockResolvedValue({
+      id: "insp_1",
+      moistureReadings: [
+        reading({ id: "r1", moistureLevel: 45, pointId: "p_cut", point: { status: "ACTIVE", dryTarget: null } }),
+      ],
+    });
+    const r = await evaluate();
+    expect(r.status).toBe(200);
+    expect(r.body.status).toBe("IN_PROGRESS");
+  });
+
+  it("a point's own stricter dry target is honoured", async () => {
+    // 15 is under the material goal of 20, but above the point's target of 12.
+    m.inspectionFindFirst.mockResolvedValue({
+      id: "insp_1",
+      moistureReadings: [
+        reading({ id: "r1", moistureLevel: 15, pointId: "p1", point: { status: "ACTIVE", dryTarget: 12 } }),
+      ],
+    });
+    const r = await evaluate();
+    expect(r.body.status).toBe("IN_PROGRESS");
+    expect(r.body.failingReadings[0]).toMatchObject({ moistureLevel: 15, target: 12, basis: "reference" });
+  });
+
+  it("a looser point target never relaxes the material goal", async () => {
+    m.inspectionFindFirst.mockResolvedValue({
+      id: "insp_1",
+      moistureReadings: [
+        reading({ id: "r1", moistureLevel: 25, pointId: "p1", point: { status: "ACTIVE", dryTarget: 30 } }),
+      ],
+    });
+    const r = await evaluate();
+    expect(r.body.status).toBe("IN_PROGRESS");
+    expect(r.body.failingReadings[0]).toMatchObject({ target: 20 });
+  });
+});

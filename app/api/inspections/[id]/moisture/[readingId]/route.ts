@@ -7,6 +7,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import {
   assertInspectionAssignedWrite,
   resolveInspectionWrite,
+  writeWithinInspectionScope,
 } from "@/lib/auth/assert-tenancy";
 
 export async function DELETE(
@@ -34,38 +35,48 @@ export async function DELETE(
     const userId = session!.user!.id;
     const reason =
       "Removed via delete action (legacy API — reading retained for audit)";
-    const updated = await prisma.moistureReading.updateMany({
-      where: {
-        id: readingId,
-        inspectionId: id,
-        invalidatedAt: null,
-        ...(tenancy.data.childInspectionFilter && {
-          inspection: tenancy.data.childInspectionFilter,
-        }),
+    // Under the same job lock a visit submission takes, so the two never
+    // interleave (see the invalidate route).
+    const done = await writeWithinInspectionScope(
+      tenancy.data.inspectionManyWhere,
+      { updatedAt: now },
+      async (tx) => {
+        const updated = await tx.moistureReading.updateMany({
+          where: {
+            id: readingId,
+            inspectionId: id,
+            invalidatedAt: null,
+            ...(tenancy.data.childInspectionFilter && {
+              inspection: tenancy.data.childInspectionFilter,
+            }),
+          },
+          data: {
+            invalidatedAt: now,
+            invalidatedByUserId: userId,
+            invalidationReason: reason,
+          },
+        });
+        if (updated.count === 0) return false;
+        await tx.auditLog.create({
+          data: {
+            inspectionId: id,
+            action: "Moisture reading invalidated",
+            entityType: "MoistureReading",
+            entityId: readingId,
+            userId,
+            changes: JSON.stringify({ reason, invalidatedAt: now.toISOString() }),
+          },
+        });
+        return true;
       },
-      data: {
-        invalidatedAt: now,
-        invalidatedByUserId: userId,
-        invalidationReason: reason,
-      },
-    });
-    if (updated.count === 0) {
+    );
+    if (!done) {
       return apiError(request, {
         code: "NOT_FOUND",
         message: "Reading not found",
         status: 404,
       });
     }
-    await prisma.auditLog.create({
-      data: {
-        inspectionId: id,
-        action: "Moisture reading invalidated",
-        entityType: "MoistureReading",
-        entityId: readingId,
-        userId,
-        changes: JSON.stringify({ reason, invalidatedAt: now.toISOString() }),
-      },
-    });
     void notifyClientDryingChange(id);
     return NextResponse.json({ success: true, invalidated: true });
   } catch (error) {
@@ -172,6 +183,29 @@ export async function PATCH(
     }
 
     if (hasFlags) {
+      // A reading on a permanent monitoring point is that point's measurement:
+      // its role is fixed. Turning it into a reference (baseline) or taking it
+      // out of monitoring would change drying sign-off from outside the round,
+      // even on a submitted visit.
+      const onPoint = await prisma.moistureReading.findFirst({
+        where: { ...where, inspection: tenancy.data.childInspectionFilter },
+        select: { pointId: true },
+      });
+      if (!onPoint) {
+        return apiError(request, {
+          code: "NOT_FOUND",
+          message: "Reading not found",
+          status: 404,
+        });
+      }
+      if (onPoint.pointId) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "This reading belongs to a monitoring point, so it can't be made a reference or taken out of monitoring. Invalidate it instead if it's wrong.",
+          status: 409,
+        });
+      }
       const data: { isBaseline?: boolean; isMonitoringPoint?: boolean } = {};
       if (raw.isBaseline !== undefined) {
         data.isBaseline = parseMoistureFlag(raw.isBaseline);
@@ -179,8 +213,10 @@ export async function PATCH(
       if (raw.isMonitoringPoint !== undefined) {
         data.isMonitoringPoint = parseMoistureFlag(raw.isMonitoringPoint);
       }
+      // pointId: null re-checks at write time: a reading tied to a point in
+      // between is left alone.
       const updated = await prisma.moistureReading.updateMany({
-        where: { ...where, inspection: tenancy.data.childInspectionFilter },
+        where: { ...where, pointId: null, inspection: tenancy.data.childInspectionFilter },
         data,
       });
       if (updated.count === 0) {

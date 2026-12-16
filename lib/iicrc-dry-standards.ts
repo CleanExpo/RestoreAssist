@@ -256,6 +256,11 @@ export interface MonitoredReading {
   unit: string | null | undefined;
   recordedAt?: Date | string | null;
   createdAt?: Date | string | null;
+  /**
+   * Return-visit round: the permanent point's own dry target, when the
+   * technician set one. It only ever makes the goal stricter, never looser.
+   */
+  pointTarget?: number | null;
 }
 
 export interface DryingGoalGap {
@@ -288,12 +293,18 @@ export function evaluateDryingGoal(
   const stored: Record<string, number> = {};
   for (const [k, v] of Object.entries(storedTargets)) stored[materialKey(k)] = v;
   for (const r of readings) {
-    const goal = resolveDryingGoal(
+    const resolved = resolveDryingGoal(
       r.surfaceType,
       references,
       stored[materialKey(r.surfaceType)],
       r.unit,
     );
+    // A point's own target is the job's reference for that spot: it applies
+    // when it is stricter than the material's goal.
+    const goal: DryingGoal =
+      typeof r.pointTarget === "number" && Number.isFinite(r.pointTarget) && r.pointTarget < resolved.target
+        ? { target: r.pointTarget, basis: "reference" }
+        : resolved;
     used.add(goal.basis);
     snapshot.push({
       id: r.id,

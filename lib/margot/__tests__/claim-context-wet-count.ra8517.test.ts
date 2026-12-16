@@ -44,7 +44,11 @@ function prismaWith(readings: Row[]) {
         report: { incidentDate: at("15"), waterCategory: "1" },
       }),
     },
-    moistureReading: { findMany: async () => readings },
+    moistureReading: {
+      findMany: async (q: { where: { pointId: unknown } }) =>
+        q.where.pointId === null ? readings : [],
+    },
+    moisturePoint: { count: async () => 0 },
     waterDamageClassification: {
       findUnique: async () => ({ waterCategory: "1", damageClass: "2" }),
     },
@@ -91,5 +95,45 @@ describe("loadClaimContext wetReadingCount (RA-8517 item 6)", () => {
       { inspectionId: "insp-1" },
     );
     expect(ctx?.wetReadingCount).toBe(0);
+  });
+});
+
+describe("loadClaimContext with permanent monitoring points (PR 2872 release gate)", () => {
+  it("counts points from the point table and asks for exactly one newest reading per point, in a fixed order", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const prisma = {
+      inspection: {
+        findFirst: async () => ({ id: "insp-1", status: "IN_PROGRESS", claimType: "WATER", claimNumber: "C-1", clientId: "c", report: { incidentDate: at("15") } }),
+      },
+      moistureReading: {
+        findMany: async (q: Record<string, unknown>) => {
+          calls.push(q);
+          const where = q.where as { pointId: unknown };
+          if (where.pointId === null) {
+            return [row({ id: "b1", location: "Spare", surfaceType: "timber", moistureLevel: 10, isBaseline: true, isMonitoringPoint: false })];
+          }
+          // Newest reading of each of 2 points (whatever the visit count).
+          return [
+            { ...row({ id: "p1r9", location: "Hall", surfaceType: "timber", moistureLevel: 30 }), pointId: "p1" },
+            { ...row({ id: "p2r9", location: "Hall", surfaceType: "timber", moistureLevel: 9 }), pointId: "p2" },
+          ];
+        },
+      },
+      moisturePoint: { count: async () => 3 },
+      waterDamageClassification: { findUnique: async () => ({ waterCategory: "1", damageClass: "2" }) },
+      report: {},
+    } as never;
+    const ctx = await loadClaimContext(prisma, { inspectionId: "insp-1" });
+    // 3 permanent points (one not yet read) and no point-less monitoring spots.
+    expect(ctx?.monitoringPointCount).toBe(3);
+    // Two points in one room on one material stay separate: p1 wet, p2 dry.
+    expect(ctx?.wetReadingCount).toBe(1);
+    const pointQuery = calls.find((c) => (c.where as { pointId: unknown }).pointId !== null)!;
+    expect(pointQuery).toMatchObject({
+      distinct: ["pointId"],
+      orderBy: [{ pointId: "asc" }, { recordedAt: "desc" }, { id: "desc" }],
+      where: { point: { status: { not: "REMOVED" } } },
+    });
+    expect(pointQuery.take).toBeUndefined(); // no sample cap that can drop points
   });
 });

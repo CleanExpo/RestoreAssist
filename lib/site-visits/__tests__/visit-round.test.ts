@@ -5,6 +5,7 @@ import {
   pointLabel,
   pointsDueOnVisit,
   pointsOnVisitNumber,
+  statusOnVisitNumber,
   type PointForRound,
 } from "../visit-round";
 
@@ -295,5 +296,21 @@ describe("adding a point", () => {
     expect(res.ok).toBe(true);
     expect(db.idempotencyCompleted).toEqual([]);
     expect(db.readings).toEqual([]);
+  });
+});
+
+describe("statusOnVisitNumber: a past visit shows the point as it stood then", () => {
+  const removedOn3 = { status: "REMOVED", closedInVisit: { visitNumber: 3 } };
+  it("removed on visit 3 is ACTIVE on visits 1 and 2", () => {
+    expect(statusOnVisitNumber(removedOn3, 1)).toBe("ACTIVE");
+    expect(statusOnVisitNumber(removedOn3, 2)).toBe("ACTIVE");
+  });
+  it("shows REMOVED on the closing visit and after", () => {
+    expect(statusOnVisitNumber(removedOn3, 3)).toBe("REMOVED");
+    expect(statusOnVisitNumber(removedOn3, 4)).toBe("REMOVED");
+  });
+  it("an active point is active; a closed point with no closing visit keeps its status", () => {
+    expect(statusOnVisitNumber({ status: "ACTIVE", closedInVisit: null }, 1)).toBe("ACTIVE");
+    expect(statusOnVisitNumber({ status: "STOPPED", closedInVisit: null }, 1)).toBe("STOPPED");
   });
 });
