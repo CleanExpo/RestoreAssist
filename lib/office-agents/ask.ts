@@ -15,6 +15,12 @@ import {
   resolveWorkspaceRouterConfig,
   workspaceByokDispatch,
 } from "@/lib/ai/workspace-byok-dispatch";
+import {
+  NoWorkspaceKeyError,
+  resolveWorkspaceAiKey,
+} from "@/lib/ai/resolve-workspace-ai-key";
+import { createMargotModelWithKey, resolveMargotModelId } from "@/lib/ai/openrouter";
+import { generateText } from "ai";
 import { listConfiguredAiConnections } from "@/lib/services/integrations/ai-connections";
 import { getOrganizationOwner } from "@/lib/organization-credits";
 import { gatherOfficeFacts } from "./dispatch";
@@ -83,7 +89,27 @@ export async function answerOfficeQuestion(
     ? await resolveWorkspaceRouterConfig(workspaceId)
     : null;
   if (!workspaceId || !config) {
-    return { answered: false, reason: "no_ai_key", facts: results, unavailable: failed };
+    // OpenRouter-only businesses: the router path above covers Anthropic,
+    // OpenAI and Gemini only. Same fallback order as Margot.
+    const openRouterKey = await resolveOwnOpenRouterKey(ctx.userId);
+    if (!openRouterKey) {
+      return { answered: false, reason: "no_ai_key", facts: results, unavailable: failed };
+    }
+    const modelId = resolveMargotModelId();
+    const { text } = await generateText({
+      model: createMargotModelWithKey(openRouterKey, modelId),
+      system: buildOfficeSystemPrompt(agent),
+      prompt: buildOfficeUserPrompt(question, results, failed),
+      temperature: 0.2,
+      maxOutputTokens: 800,
+    });
+    return {
+      answered: true,
+      answer: text,
+      model: `openrouter/${modelId}`,
+      facts: results,
+      unavailable: failed,
+    };
   }
 
   const response = await workspaceByokDispatch({
@@ -102,4 +128,15 @@ export async function answerOfficeQuestion(
     facts: results,
     unavailable: failed,
   };
+}
+
+/** The business's own OpenRouter key, or null when it has none. */
+async function resolveOwnOpenRouterKey(userId: string): Promise<string | null> {
+  try {
+    const { apiKey, source } = await resolveWorkspaceAiKey(userId, "OPENROUTER");
+    return source === "byok" ? apiKey : null;
+  } catch (err) {
+    if (err instanceof NoWorkspaceKeyError) return null;
+    throw err;
+  }
 }

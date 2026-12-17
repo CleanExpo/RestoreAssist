@@ -8,6 +8,13 @@ vi.mock("@/lib/ai/workspace-byok-dispatch", () => ({ resolveWorkspaceRouterConfi
 const listConfiguredAiConnections = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/services/integrations/ai-connections", () => ({ listConfiguredAiConnections }));
 vi.mock("@/lib/organization-credits", () => ({ getOrganizationOwner: vi.fn(async () => "owner-A") }));
+const resolveWorkspaceAiKey = vi.hoisted(() => vi.fn());
+const NoWorkspaceKeyError = vi.hoisted(() => class NoWorkspaceKeyError extends Error {});
+vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({ resolveWorkspaceAiKey, NoWorkspaceKeyError }));
+const createMargotModelWithKey = vi.hoisted(() => vi.fn(() => ({ id: "model" })));
+vi.mock("@/lib/ai/openrouter", () => ({ createMargotModelWithKey, resolveMargotModelId: () => "free/model:free" }));
+const generateText = vi.hoisted(() => vi.fn());
+vi.mock("ai", () => ({ generateText }));
 
 import { answerOfficeQuestion, buildOfficeSystemPrompt, buildOfficeUserPrompt } from "../ask";
 
@@ -23,9 +30,32 @@ beforeEach(() => {
 describe("answerOfficeQuestion", () => {
   it("returns the facts without an AI call when the business has no AI key", async () => {
     resolveWorkspaceRouterConfig.mockResolvedValue(null);
+    resolveWorkspaceAiKey.mockRejectedValue(new NoWorkspaceKeyError("OPENROUTER"));
     const r = await answerOfficeQuestion("owner", "What is overdue?", ctx);
     expect(r).toEqual({ answered: false, reason: "no_ai_key", facts, unavailable: ["get_week_revenue"] });
     expect(workspaceByokDispatch).not.toHaveBeenCalled();
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it("answers on the business's own OpenRouter key when that is its only key", async () => {
+    resolveWorkspaceRouterConfig.mockResolvedValue(null);
+    resolveWorkspaceAiKey.mockResolvedValue({ workspaceId: "ws-A", apiKey: "sk-or-own", source: "byok" });
+    generateText.mockResolvedValue({ text: "Two invoices are overdue." });
+    const r = await answerOfficeQuestion("owner", "What is overdue?", ctx);
+    expect(resolveWorkspaceAiKey).toHaveBeenCalledWith("u1", "OPENROUTER");
+    expect(createMargotModelWithKey).toHaveBeenCalledWith("sk-or-own", "free/model:free");
+    const req = generateText.mock.calls[0][0];
+    expect(req.prompt).toContain('"amountDue":550');
+    expect(req.system).toMatch(/only from the FACTS/);
+    expect(r).toMatchObject({ answered: true, answer: "Two invoices are overdue.", model: "openrouter/free/model:free" });
+  });
+
+  it("never spends a key that is not the business's own", async () => {
+    resolveWorkspaceRouterConfig.mockResolvedValue(null);
+    resolveWorkspaceAiKey.mockResolvedValue({ workspaceId: "ws-A", apiKey: "sk-or-platform", source: "platform" });
+    const r = await answerOfficeQuestion("owner", "What is overdue?", ctx);
+    expect(r).toMatchObject({ answered: false, reason: "no_ai_key" });
+    expect(generateText).not.toHaveBeenCalled();
   });
 
   it("answers on the business's own key, from the gathered facts only", async () => {

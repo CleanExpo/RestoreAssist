@@ -733,6 +733,8 @@ describe("who can reach a key that RestoreAssist pays for", () => {
       "app/api/margot/public-chat/route.ts": ["openrouter"],
       // Passes the business's own key to the client it imports.
       "app/api/assistant/chat/route.ts": ["openrouter"],
+      // Passes the business's own OpenRouter key to the client it imports.
+      "lib/office-agents/ask.ts": ["openrouter"],
       // Scheduled jobs and the pilot harness.
       "app/api/cron/board-meeting/route.ts": ["cron/board-meeting"],
       "app/api/cron/brand-ambassador/route.ts": ["cron/brand-ambassador"],
