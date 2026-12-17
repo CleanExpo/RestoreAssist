@@ -25,7 +25,7 @@ export type RowSource =
   | { kind: "pdf"; page: number | null; quote: string };
 
 export interface ProposedRateRow {
-  /** The source's own line code (e.g. "WD-101"), if it has one. */
+  /** The source's own line code (e.g. "DRY-101"), if it has one. */
   code: string | null;
   description: string;
   unit: string;

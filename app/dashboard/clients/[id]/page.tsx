@@ -62,6 +62,8 @@ interface Client {
   contactPerson?: string;
   notes?: string;
   status: string;
+  // Who the client is; INSURER shows the insurer-issued invoices panel.
+  clientKind?: "PRIVATE" | "COMMERCIAL" | "INSURER" | "OTHER" | null;
   createdAt: string;
   updatedAt: string;
   // Dollars invoiced (not drafts or cancelled), across `invoicedCount` invoices.
