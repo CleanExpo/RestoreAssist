@@ -766,14 +766,17 @@ export async function resolveInvoiceReach(
 /**
  * Invoices whose payments a caller may list and reconcile. Narrower than
  * reading, like every write: their own, and their organisation's only for an
- * ADMIN. The list feeds totals, so it never spans tenants.
+ * ADMIN. Belonging to a job's workspace is not enough to change its money. The
+ * list feeds totals, so it never spans tenants.
  */
 export async function resolveInvoiceWriteReach(
   session: SessionLike | null,
 ): Promise<TenancyResult<Prisma.InvoiceWhereInput>> {
-  return resolveReach(session, "write", { singleTenant: true }) as Promise<
-    TenancyResult<Prisma.InvoiceWhereInput>
-  >;
+  const userId = session?.user?.id;
+  if (!userId) return { ok: false, status: 401, reason: "Unauthorized" };
+  const scope = await resolveTenantScope(session, "write", { singleTenant: true });
+  const clauses = ownershipClauses(userId, scope).filter((clause) => !("workspace" in clause));
+  return { ok: true, data: { AND: [{ OR: clauses as Prisma.InvoiceWhereInput[] }] } };
 }
 
 export async function resolveReportReach(

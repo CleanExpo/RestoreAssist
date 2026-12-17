@@ -6,6 +6,8 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { resolveInvoiceWriteReach } from "@/lib/auth/assert-tenancy";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
+const MAX_PAYMENTS = 200;
+
 export async function GET(request: NextRequest) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id)
@@ -62,9 +64,12 @@ export async function GET(request: NextRequest) {
         },
       },
       orderBy: { paymentDate: "desc" },
-      take: 200,
+      take: MAX_PAYMENTS + 1,
     });
-    return NextResponse.json({ payments });
+    return NextResponse.json({
+      payments: payments.slice(0, MAX_PAYMENTS),
+      truncated: payments.length > MAX_PAYMENTS,
+    });
   } catch (error) {
     return fromException(request, error, { stage: "list-payments" });
   }
