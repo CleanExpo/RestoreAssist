@@ -248,16 +248,30 @@ async function ownLeftWindow(
   return { from: from ?? new Date(0), until: user.organizationLeftAt };
 }
 
-/**
- * The time this person worked for a business they have since left, if any.
- * Records they made inside it stay with that business.
- */
-export async function resolveLeftWindow(userId: string): Promise<MembershipWindow | undefined> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { email: true, organizationLeftAt: true, organizationLeftId: true },
-  });
-  return user ? ownLeftWindow(userId, user) : undefined;
+/** Which of a person's own clients may be matched to a new job or report. */
+export interface ClientMatchScope {
+  /** Clients made in this time stay with a business they have since left. */
+  leftWindow?: MembershipWindow;
+  /** Their only workspace. With several, a job can't say which one it is for. */
+  workspaceId: string | null;
+}
+
+export async function resolveClientMatchScope(userId: string): Promise<ClientMatchScope> {
+  const [user, memberships] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { email: true, organizationLeftAt: true, organizationLeftId: true },
+    }),
+    prisma.workspaceMember.findMany({
+      where: { userId, status: "ACTIVE" },
+      select: { workspaceId: true },
+      take: 2,
+    }),
+  ]);
+  return {
+    leftWindow: user ? await ownLeftWindow(userId, user) : undefined,
+    workspaceId: memberships.length === 1 ? memberships[0].workspaceId : null,
+  };
 }
 
 const REMOVED_MEMBERS_TTL_MS = 30_000;

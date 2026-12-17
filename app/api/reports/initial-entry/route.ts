@@ -21,7 +21,7 @@ import {
 import { isRecentlyIssuedCreationKey } from "@/lib/creation-attempt-key";
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
-import { resolveInspectionWrite, resolveLeftWindow } from "@/lib/auth/assert-tenancy";
+import { resolveInspectionWrite, resolveClientMatchScope } from "@/lib/auth/assert-tenancy";
 import type { Prisma } from "@prisma/client";
 import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import { getEffectiveSubscription } from "@/lib/organization-credits";
@@ -591,7 +591,7 @@ export async function POST(request: NextRequest) {
       // in one transaction. A refusal or failed insert leaves none of them.
       let report;
       let successPayload;
-      const leftWindow = clientEmail ? await resolveLeftWindow(user.id) : undefined;
+      const clientScope = await resolveClientMatchScope(user.id);
       try {
         const result = await prisma.$transaction(async (tx) => {
           await deductCreditsAndTrackUsage(user.id, tx);
@@ -600,7 +600,7 @@ export async function POST(request: NextRequest) {
             email: clientEmail || null,
             phone: clientPhone || null,
             address: data.propertyAddress,
-          }, leftWindow);
+          }, clientScope);
           const linkedClientId = match.clientId;
           if (match.warning) clientLinkWarning = match.warning;
           const created = await tx.report.create({

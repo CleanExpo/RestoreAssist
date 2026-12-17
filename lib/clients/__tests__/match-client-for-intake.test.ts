@@ -73,7 +73,7 @@ const match = (tx: ReturnType<typeof fakeTx>, input: { name?: string | null; ema
     email: input.email ?? null,
     phone: input.phone ?? null,
     address: ADDR,
-  });
+  }, { workspaceId: null });
 
 beforeEach(() => {
   rows = [
@@ -298,7 +298,10 @@ describe("matchClientForIntake", () => {
 });
 
 describe("a client made for a business the person has left", () => {
-  const left = { from: new Date("2026-01-01"), until: new Date("2026-06-01") };
+  const scope = {
+    workspaceId: null,
+    leftWindow: { from: new Date("2026-01-01"), until: new Date("2026-06-01") },
+  };
   const client = (id: string, email: string, createdAt: string): Row => ({
     id, userId: "u1", name: "Jo", email, phone: null, isSample: false, createdAt: new Date(createdAt),
   });
@@ -307,7 +310,7 @@ describe("a client made for a business the person has left", () => {
       fakeTx() as unknown as Prisma.TransactionClient,
       "u1",
       { clientType: "CLIENT", name: "Jo", email: "jo@example.test", phone: null, address: ADDR },
-      left,
+      scope,
     );
 
   it("is never linked to a new job", async () => {

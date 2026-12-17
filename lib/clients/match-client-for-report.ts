@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
-import type { MembershipWindow } from "@/lib/auth/assert-tenancy";
-import { belongsToFormerBusiness, clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
+import type { ClientMatchScope } from "@/lib/auth/assert-tenancy";
+import { clientsHoldingEmail, usableClient } from "@/lib/clients/match-client-for-intake";
 
 export interface ReportClientInput {
   name: string;
@@ -31,7 +31,7 @@ export async function matchClientForReport(
   tx: Prisma.TransactionClient,
   userId: string,
   input: ReportClientInput,
-  left?: MembershipWindow,
+  scope: ClientMatchScope,
 ): Promise<ReportClientMatch> {
   const name = input.name.trim();
   if (input.email) await lockClientWrites(tx, userId);
@@ -40,7 +40,7 @@ export async function matchClientForReport(
   let all = input.email ? await clientsHoldingEmail(tx, userId, input.email) : [];
   // An import may have added a second one while this waited for the first.
   if (all.length === 1 && input.email) all = await clientsHoldingEmail(tx, userId, input.email);
-  const held = all.filter((client) => !belongsToFormerBusiness(client, left));
+  const held = all.filter((client) => usableClient(client, scope));
   if (all.length > 0 && held.length === 0) {
     return {
       clientId: null,
@@ -83,6 +83,15 @@ export async function matchClientForReport(
       },
       select: { id: true },
     });
+    // An import may have saved the same address, in other capitals, meanwhile.
+    if ((await clientsHoldingEmail(tx, userId, input.email)).some((client) => client.id !== created.id)) {
+      await tx.client.delete({ where: { id: created.id, userId } });
+      return {
+        clientId: null,
+        warning:
+          "Report saved without a client link, because this client was being added somewhere else. Check the customer's record in Clients.",
+      };
+    }
     return { clientId: created.id };
   }
   return {

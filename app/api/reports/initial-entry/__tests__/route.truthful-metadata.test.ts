@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const mocks = vi.hoisted(() => ({ leftWindow: vi.fn(),
+const mocks = vi.hoisted(() => ({ clientScope: vi.fn(async (): Promise<unknown> => ({ workspaceId: null })),
   jobFind: vi.fn(), clientRaw: vi.fn(),
   session: vi.fn(), user: vi.fn(), clientFind: vi.fn(), clientCreate: vi.fn(),
   clientUpdate: vi.fn(), create: vi.fn(), reportFind: vi.fn(), reportUpdate: vi.fn(),
@@ -32,7 +32,7 @@ vi.mock("@/lib/report-limits", () => ({
   refundCreditsAndTrackUsage: mocks.refund,
 }));
 vi.mock("@/lib/analytics/first-report-saved", () => ({ recordFirstReportSaved: mocks.firstSaved }));
-vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveReportFinancialReach: vi.fn(), resolveInspectionWrite: mocks.inspectionWrite, resolveLeftWindow: mocks.leftWindow }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveReportFinancialReach: vi.fn(), resolveInspectionWrite: mocks.inspectionWrite, resolveClientMatchScope: mocks.clientScope }));
 vi.mock("@/lib/services/ai/generate-enhanced-report", () => ({
   enhancedReportJurisdiction: vi.fn(), resolveEnhancedReportStateInfo: vi.fn(),
 }));
@@ -166,7 +166,9 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.clientCreate).not.toHaveBeenCalled();
   });
   it("never links a client made for a business the person has left", async () => {
-    mocks.leftWindow.mockResolvedValueOnce({ from: new Date("2026-01-01"), until: new Date("2026-06-01") });
+    mocks.clientScope.mockResolvedValueOnce({
+      workspaceId: null, leftWindow: { from: new Date("2026-01-01"), until: new Date("2026-06-01") },
+    });
     mocks.clientRaw.mockResolvedValue([
       { id: "old-employer", email: "known@example.test", phone: null, createdAt: new Date("2026-03-01") },
     ]);
@@ -175,6 +177,18 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.clientUpdate).not.toHaveBeenCalled();
     expect(mocks.clientCreate).not.toHaveBeenCalled();
   });
+  it.each([["ws-other", null], ["ws-mine", "imported"]])(
+    "links a client imported into %s only when that is the person's workspace",
+    async (workspaceId, linked) => {
+      mocks.clientScope.mockResolvedValueOnce({ workspaceId: "ws-mine" });
+      mocks.clientRaw.mockResolvedValue([
+        { id: "imported", email: "known@example.test", phone: "1", workspaceId, createdAt: new Date() },
+      ]);
+      const data = await saved({ clientContactDetails: "known@example.test" });
+      expect(data.clientId ?? null).toBe(linked);
+      expect(mocks.clientCreate).not.toHaveBeenCalled();
+    },
+  );
   it("rolls back the whole report transaction if client creation fails", async () => {
     mocks.clientCreate.mockRejectedValue({ code: "P2002" });
     const response = await POST(request({ ...base, clientContactDetails: "known@example.test" }));

@@ -67,6 +67,7 @@ const m = vi.hoisted(() => {
   };
   const db = {
     idempotencyRecord,
+    workspaceMember: { findMany: async () => [] },
     user: { findUnique: vi.fn() },
     inspection: { create: vi.fn() },
     auditLog: { create: vi.fn(async () => ({})) },

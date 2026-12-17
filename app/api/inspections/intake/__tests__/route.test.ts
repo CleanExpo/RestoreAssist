@@ -16,6 +16,7 @@ const m = vi.hoisted(() => {
     getServerSession: vi.fn(),
     tx,
     prismaMock: {
+      workspaceMember: { findMany: async () => [] },
       user: { findUnique: vi.fn() },
       client: { findFirst: vi.fn() },
       organization: { update: vi.fn(), findUnique: vi.fn() },

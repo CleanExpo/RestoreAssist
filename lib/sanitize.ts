@@ -67,7 +67,7 @@ export function decodeAllSanitizedEntities(input: string): string | null {
     if (decoded === text) return text;
     text = decoded;
   }
-  return null;
+  return decodeSanitizedEntities(text) === text ? text : null;
 }
 
 /**

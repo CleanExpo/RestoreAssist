@@ -66,7 +66,7 @@ vi.mock("@/lib/report-limits", () => ({
   deductCreditsAndTrackUsage: mocks.deduct,
 }));
 vi.mock("@/lib/analytics/first-report-saved", () => ({ recordFirstReportSaved: mocks.firstSaved }));
-vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveInspectionWrite: mocks.inspectionWrite, resolveLeftWindow: async () => undefined }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveInspectionWrite: mocks.inspectionWrite, resolveClientMatchScope: async () => ({ workspaceId: null }) }));
 vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({ resolveWorkspaceAiKey: mocks.aiKey }));
 vi.mock("@/lib/standards-retrieval", () => ({ retrieveRelevantStandards: mocks.standards }));
 vi.mock("@/lib/services/integrations/ai-readiness", () => ({ hasConfiguredAi: mocks.hasAi }));

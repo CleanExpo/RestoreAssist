@@ -37,6 +37,7 @@ vi.mock("@/lib/prisma", () => ({
           : [{ id: "c-sample", email: "john.smith@abcco.com.au", phone: null }],
       idempotencyRecord: { updateMany: (...a: unknown[]) => idemComplete(...a) },
     }),
+    workspaceMember: { findMany: async () => [] },
     user: { findUnique: (...a: unknown[]) => userFindUnique(...a) },
     client: {
       findFirst: (...a: unknown[]) => clientFindFirst(...a),
