@@ -1,4 +1,5 @@
 import { reopenPointAfterInvalidation } from "@/lib/site-visits/reopen-point";
+import { VisitRefusal, visitRefusalResponse } from "@/lib/site-visits/visit-writes";
 import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { getServerSession } from "next-auth";
@@ -128,7 +129,7 @@ export async function POST(
             select: { id: true },
           }))
         ) {
-          return "NO_REPLACEMENT" as const;
+          throw new VisitRefusal(422, "VALIDATION", "Replacement reading not found on this job");
         }
         const invalidated = await tx.moistureReading.updateMany({
           where: { id: readingId, inspectionId: id, invalidatedAt: null },
@@ -139,7 +140,10 @@ export async function POST(
             replacementReadingId,
           },
         });
-        if (invalidated.count === 0) return "ALREADY" as const;
+        // Thrown, so the claim on the job row rolls back with it.
+        if (invalidated.count === 0) {
+          throw new VisitRefusal(409, "CONFLICT", "Reading is already invalidated");
+        }
         await reopenPointAfterInvalidation(tx, id, readingId, userId, now);
         await tx.auditLog.create({
           data: {
@@ -165,20 +169,6 @@ export async function POST(
         status: 404,
       });
     }
-    if (outcome === "NO_REPLACEMENT") {
-      return apiError(request, {
-        code: "VALIDATION",
-        message: "Replacement reading not found on this job",
-        status: 422,
-      });
-    }
-    if (outcome === "ALREADY") {
-      return apiError(request, {
-        code: "CONFLICT",
-        message: "Reading is already invalidated",
-        status: 409,
-      });
-    }
 
     void notifyClientDryingChange(id);
 
@@ -191,6 +181,7 @@ export async function POST(
       },
     });
   } catch (error) {
+    if (error instanceof VisitRefusal) return visitRefusalResponse(request, error);
     return fromException(request, error, { stage: "invalidate-moisture-reading" });
   }
 }

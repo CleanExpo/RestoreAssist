@@ -30,6 +30,17 @@ const DRYING_EVENT = "DRYING_GOAL_CHANGE";
 
 // More readings than any real job holds; a bound, not a business rule.
 const MAX_READINGS = 5000;
+const DRYING_READING_SELECT = {
+  location: true,
+  surfaceType: true,
+  moistureLevel: true,
+  recordedAt: true,
+  isBaseline: true,
+  unit: true,
+  invalidatedAt: true,
+  pointId: true,
+  point: { select: { room: true, status: true } },
+} as const;
 
 /**
  * Keep the request alive until the email work ends, so a host that stops work
@@ -208,17 +219,7 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
       moistureReadings: {
         // A voided reading must never be what the client is told about.
         where: { invalidatedAt: null },
-        select: {
-          location: true,
-          surfaceType: true,
-          moistureLevel: true,
-          recordedAt: true,
-          isBaseline: true,
-          unit: true,
-          invalidatedAt: true,
-          pointId: true,
-          point: { select: { room: true, status: true } },
-        },
+        select: DRYING_READING_SELECT,
         // Newest first, so the bound can only ever drop the oldest readings.
         orderBy: { recordedAt: "desc" },
         take: MAX_READINGS,
@@ -230,13 +231,32 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     return;
   }
 
+  // Past the bound, a point last read long ago would look unread. Fetch the
+  // newest valid reading of each point the bound left out.
+  const readings = [...job.moistureReadings];
+  if (readings.length === MAX_READINGS) {
+    const seen = new Set(readings.map((r) => r.pointId));
+    const leftOut = job.moisturePoints.filter((p) => p.status !== "REMOVED" && !seen.has(p.id));
+    if (leftOut.length > 0) {
+      readings.push(
+        ...(await prisma.moistureReading.findMany({
+          where: { inspectionId, invalidatedAt: null, pointId: { in: leftOut.map((p) => p.id) } },
+          select: DRYING_READING_SELECT,
+          orderBy: { recordedAt: "desc" },
+          distinct: ["pointId"],
+          take: leftOut.length,
+        })),
+      );
+    }
+  }
+
   const goal = await prisma.dryingGoalRecord.findUnique({
     where: { inspectionId },
     select: { targetCategory: true, targetClass: true },
   });
   const areas = buildDryingTimeline({
     areas: job.affectedAreas,
-    readings: [...job.moistureReadings].reverse(),
+    readings: readings.reverse(),
     points: job.moisturePoints,
     targetCategory: goal?.targetCategory,
     targetClass: goal?.targetClass,

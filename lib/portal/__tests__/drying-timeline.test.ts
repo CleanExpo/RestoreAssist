@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { sanitizeString } from "@/lib/sanitize";
 import {
   buildDryingTimeline,
   DRY_COMPLETE_ESTIMATE_LABEL,
@@ -431,6 +432,26 @@ describe("buildDryingTimeline — permanent monitoring points", () => {
     const [state] = build([wet, reading("dry", 1, 3)]);
     expect(isAreaAtDryingGoal(state)).toBe(false);
   });
+
+  it.each(["Kitchen & Dining", "Kid's Room", 'Bed "2"'])(
+    "matches a point typed as %s to its area, which is stored encoded",
+    (room) => {
+      const area = sanitizeString(room, 200);
+      expect(area).not.toBe(room);
+      const build = (readings: Parameters<typeof buildDryingTimeline>[0]["readings"]) =>
+        buildDryingTimeline({
+          areas: [{ id: "a1", roomZoneId: area }],
+          readings,
+          points: [{ id: "wet", room, status: "ACTIVE" }],
+          now: new Date(Date.UTC(2026, 11, 5)),
+        })[0];
+      const areaDry = { ...reading("x", 1, 3), location: area, pointId: null, point: null };
+      const wet = { ...reading("wet", 24, 2), point: { room, status: "ACTIVE" } };
+      expect(isAreaAtDryingGoal(build([areaDry, wet]))).toBe(false);
+      expect(isAreaAtDryingGoal(build([areaDry]))).toBe(false); // unread
+      expect(isAreaAtDryingGoal(build([areaDry, { ...wet, moistureLevel: 1 }]))).toBe(true);
+    },
+  );
 
   it("leaves out a point whose material was removed", () => {
     const [state] = build([reading("removed", 24, 2, "REMOVED"), reading("dry", 1, 3)]);

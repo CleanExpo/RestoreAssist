@@ -12,6 +12,7 @@
  */
 
 import { computeTargetCurve } from "@/lib/drying/target-curve";
+import { decodeSanitizedEntities, sanitizeString } from "@/lib/sanitize";
 import {
   isProgressReading,
   pickReferenceReadings,
@@ -256,7 +257,14 @@ function buildProjectedEstimate(
     : `Estimate: needs attention — revised estimate dry by ${formattedDate}.`;
 }
 
-const sameRoom = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+/**
+ * One spelling for a room name. The draft save stores an area's name through
+ * sanitizeString ("Kitchen &amp; Dining"); a point's room is stored as typed.
+ * Decoding first makes the second pass give the same text for both.
+ */
+const roomKey = (name: string) =>
+  sanitizeString(decodeSanitizedEntities(name), 200).toLowerCase();
+const sameRoom = (a: string, b: string) => roomKey(a) === roomKey(b);
 
 /** Split readings by permanent point, else by surfaceType, keeping each group's order. */
 function groupByPointOrSurface<T extends { surfaceType: string; pointId?: string | null }>(

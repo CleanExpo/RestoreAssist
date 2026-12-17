@@ -11,6 +11,7 @@ import { NextRequest } from "next/server";
 const m = vi.hoisted(() => ({
   claim: vi.fn(),
   lockedWrites: [] as string[],
+  rolledBack: false,
   findFirst: vi.fn(),
   updateMany: vi.fn(),
   txUpdateMany: vi.fn(),
@@ -36,7 +37,8 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
   // underJobLock makes for a visit submission), then runs the work.
   writeWithinInspectionScope: async (scope: unknown, data: unknown, work: (tx: unknown) => unknown) => {
     if (!(await m.claim(scope, data))) return null;
-    return work({
+    // As Prisma does: only a throw undoes the claim on the job row.
+    const run = async () => work({
       moisturePoint: { updateMany: m.reopen },
       siteVisitPointOutcome: { updateMany: m.clearOutcome },
       moistureReading: {
@@ -55,6 +57,10 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
           return m.txAudit(a);
         },
       },
+    });
+    return run().catch((error: unknown) => {
+      m.rolledBack = true;
+      throw error;
     });
   },
 }));
@@ -78,6 +84,7 @@ const req = (method: string, body?: unknown) =>
 beforeEach(() => {
   vi.clearAllMocks();
   m.lockedWrites = [];
+  m.rolledBack = false;
   m.newest = null;
   m.claim.mockResolvedValue(true);
   m.txFindReading.mockResolvedValue({ pointId: null });
@@ -99,7 +106,9 @@ describe("invalidation takes the job lock", () => {
     m.txUpdateMany.mockResolvedValue({ count: 0 });
     const res = await INVALIDATE(req("POST", { reason: "x" }), { params });
     expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toBe("Reading is already invalidated");
     expect(m.txAudit).not.toHaveBeenCalled();
+    expect(m.rolledBack).toBe(true); // the job's updatedAt too
   });
 
   it("POST invalidate: a replacement invalidated since the check is refused under the lock", async () => {
@@ -107,7 +116,20 @@ describe("invalidation takes the job lock", () => {
     m.txFindReading.mockResolvedValue(null);
     const res = await INVALIDATE(req("POST", { reason: "x", replacementReadingId: "r2" }), { params });
     expect(res.status).toBe(422);
+    expect((await res.json()).error.message).toBe("Replacement reading not found on this job");
     expect(m.lockedWrites).toEqual([]);
+    expect(m.rolledBack).toBe(true);
+  });
+
+  it.each([
+    ["DELETE", () => DELETE(req("DELETE"), { params })],
+    ["PATCH role", () => PATCH(req("PATCH", { isBaseline: true }), { params })],
+  ] as const)("%s that changes nothing: 404, and the job is left untouched", async (_name, call) => {
+    m.txUpdateMany.mockResolvedValue({ count: 0 });
+    const res = await call();
+    expect(res.status).toBe(404);
+    expect((await res.json()).error.message).toBe("Reading not found");
+    expect(m.rolledBack).toBe(true);
   });
 
   it("legacy DELETE: also under the lock", async () => {

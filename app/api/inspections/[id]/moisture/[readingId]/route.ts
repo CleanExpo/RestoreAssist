@@ -1,4 +1,5 @@
 import { reopenPointAfterInvalidation } from "@/lib/site-visits/reopen-point";
+import { VisitRefusal, visitRefusalResponse } from "@/lib/site-visits/visit-writes";
 import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { getServerSession } from "next-auth";
@@ -57,7 +58,8 @@ export async function DELETE(
             invalidationReason: reason,
           },
         });
-        if (updated.count === 0) return false;
+        // Thrown, so the claim on the job row rolls back with it.
+        if (updated.count === 0) throw new VisitRefusal(404, "NOT_FOUND", "Reading not found");
         await reopenPointAfterInvalidation(tx, id, readingId, userId, now);
         await tx.auditLog.create({
           data: {
@@ -82,6 +84,7 @@ export async function DELETE(
     void notifyClientDryingChange(id);
     return NextResponse.json({ success: true, invalidated: true });
   } catch (error) {
+    if (error instanceof VisitRefusal) return visitRefusalResponse(request, error);
     return fromException(request, error, { stage: "delete-moisture-reading" });
   }
 }
@@ -220,12 +223,16 @@ export async function PATCH(
       const updated = await writeWithinInspectionScope(
         tenancy.data.inspectionManyWhere,
         { updatedAt: new Date() },
-        (tx) => tx.moistureReading.updateMany({
-          where: { ...where, pointId: null, inspection: tenancy.data.childInspectionFilter },
-          data,
-        }),
+        async (tx) => {
+          const changed = await tx.moistureReading.updateMany({
+            where: { ...where, pointId: null, inspection: tenancy.data.childInspectionFilter },
+            data,
+          });
+          if (changed.count === 0) throw new VisitRefusal(404, "NOT_FOUND", "Reading not found");
+          return true;
+        },
       );
-      if (!updated?.count) {
+      if (!updated) {
         return apiError(request, {
           code: "NOT_FOUND",
           message: "Reading not found",
@@ -242,6 +249,7 @@ export async function PATCH(
       status: 400,
     });
   } catch (error) {
+    if (error instanceof VisitRefusal) return visitRefusalResponse(request, error);
     return fromException(request, error, { stage: "place-moisture-reading" });
   }
 }

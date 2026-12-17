@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   inspectionFindUnique: vi.fn(),
   approvalFindMany: vi.fn(),
   goalFindUnique: vi.fn(),
+  readingFindMany: vi.fn(),
   clientFindFirst: vi.fn(),
   send: vi.fn(),
   reportError: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock("@/lib/prisma", () => ({
     inspection: { findUnique: h.inspectionFindUnique },
     reportApproval: { findMany: h.approvalFindMany },
     dryingGoalRecord: { findUnique: h.goalFindUnique },
+    moistureReading: { findMany: h.readingFindMany },
     client: {
       findFirst: h.clientFindFirst,
       findMany: async (args: unknown) => {
@@ -129,6 +131,7 @@ function job(over: Record<string, unknown> = {}) {
     report: { id: "rep_1", status: "DRAFT", client: CLIENT },
     client: null,
     affectedAreas: [{ id: "a1", roomZoneId: "Kitchen" }],
+    moisturePoints: [],
     moistureReadings: [
       {
         location: "Kitchen",
@@ -484,6 +487,30 @@ describe("notifyClientDryingChange", () => {
     vi.setSystemTime(new Date(after));
     await notifyClientDryingChange("insp_1");
     expect(sends()).toBe(2);
+  });
+
+  it("a point last read before the 5,000-reading window is not called unread", async () => {
+    const dry = { ...job().moistureReadings[0], moistureLevel: 1, pointId: null, point: null };
+    h.inspectionFindUnique.mockResolvedValue(
+      job({
+        moisturePoints: [{ id: "old", room: "Kitchen", status: "STOPPED" }],
+        moistureReadings: Array.from({ length: 5000 }, () => dry),
+      }),
+    );
+    h.readingFindMany.mockResolvedValue([
+      { ...dry, recordedAt: new Date("2026-06-01T01:00:00Z"), pointId: "old", point: { room: "Kitchen", status: "STOPPED" } },
+    ]);
+
+    await notifyClientDryingChange("insp_1");
+
+    expect(h.readingFindMany.mock.calls[0][0]).toMatchObject({
+      where: { inspectionId: "insp_1", invalidatedAt: null, pointId: { in: ["old"] } },
+      distinct: ["pointId"],
+    });
+    expect(sends()).toBe(1);
+    const email = JSON.stringify(h.send.mock.calls[0][0]);
+    expect(email).toContain("drying complete for this area");
+    expect(email).not.toContain("waiting on a moisture reading");
   });
 
   it("sends nothing when no area has a reading", async () => {
