@@ -7,7 +7,7 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: vi.fn(async () => null) }));
 
 const mockAdmin = vi.fn();
-vi.mock("@/lib/admin-auth", () => ({ verifyAdminFromDb: (...a: unknown[]) => mockAdmin(...a) }));
+vi.mock("@/lib/admin-auth", () => ({ verifyTenantAdmin: (...a: unknown[]) => mockAdmin(...a) }));
 const mockSub = vi.fn();
 vi.mock("@/lib/billing/subscription-gate", () => ({
   requireActiveSubscription: (...a: unknown[]) => mockSub(...a),

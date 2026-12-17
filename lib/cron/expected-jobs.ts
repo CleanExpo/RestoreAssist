@@ -147,6 +147,11 @@ export const DELIBERATELY_UNSCHEDULED: readonly DeliberatelyUnscheduledCron[] =
       path: "ingest-standards",
       reason: "operator-invoked, not scheduled (dedicated STANDARDS_INGEST_TOKEN)",
     },
+    {
+      path: "owner-evening-summary",
+      reason:
+        "emails opted-in business owners; held out of every schedule until its migration is applied and the owner reviews the wording (PRODUCTION_EXCLUDED)",
+    },
   ];
 
 export type CronProblemKind = "never_succeeded" | "stale" | "failing";

@@ -7,7 +7,7 @@
  *                          key and Voice ID (BYOK). Never a platform key.
  *                          402 { voiceUnavailable } with no key; 422 with no Voice ID.
  *
- * Owner only: the firm owner is the DB-validated ADMIN (verifyAdminFromDb).
+ * Owner only: the DB-validated ADMIN who owns their own organisation (verifyTenantAdmin, RA-7647).
  * The text summary is built from records with no AI call. Audio is a paid voice
  * call, so it sits behind the subscription gate (rule 8) and the VOICE add-on,
  * in that order, before the key is resolved.
@@ -17,7 +17,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { verifyAdminFromDb } from "@/lib/admin-auth";
+import { verifyTenantAdmin } from "@/lib/admin-auth";
 import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { requireActiveSubscription } from "@/lib/billing/subscription-gate";
@@ -38,7 +38,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
-    const auth = await verifyAdminFromDb(session);
+    const auth = await verifyTenantAdmin(session);
     if (auth.response) return auth.response;
     const userId = auth.user!.id;
 
