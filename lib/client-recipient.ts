@@ -1,5 +1,4 @@
 import { extractEmailFromText } from "@/lib/contact-email";
-import { decodeSanitizedEntities } from "@/lib/sanitize";
 import { lowerPlainEmail } from "@/lib/validation/email";
 
 /**
@@ -33,10 +32,7 @@ export function resolveClientRecipient<C extends { email?: string | null }>(
   const email = client?.email?.trim();
   if (!client || !email) return null;
   if (!sources.reportClient && sources.reportContactDetails?.includes("@")) {
-    // Read "o&#x27;brien@" as o'brien@, never as brien@. Text still encoded
-    // after that names nobody we can be sure of.
-    const details = decodeSanitizedEntities(sources.reportContactDetails);
-    const writtenFor = decodeSanitizedEntities(details) === details ? extractEmailFromText(details) : null;
+    const writtenFor = extractEmailFromText(sources.reportContactDetails);
     if (!writtenFor || lowerPlainEmail(writtenFor) !== lowerPlainEmail(email)) return null;
   }
   return { client, email };

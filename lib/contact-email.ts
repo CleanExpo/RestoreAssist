@@ -18,6 +18,8 @@
  * can backtrack, so a long line costs linear time.
  */
 
+import { decodeSanitizedEntities } from "@/lib/sanitize";
+
 // RFC 5322 atext: every character a dot-atom local part may hold besides ".".
 const ATEXT = "A-Za-z0-9!#$%&'*+/=?^_`{|}~-";
 // A token: a maximal run of characters that are not separators. A single
@@ -87,7 +89,11 @@ export function extractEmailFromText(
   text: string | null | undefined,
 ): string | null {
   if (!text) return null;
-  for (const match of text.matchAll(TOKEN)) {
+  // Read "o&#x27;brien@" as o'brien@, never as brien@. Text still encoded
+  // after that names nobody we can be sure of.
+  const plain = decodeSanitizedEntities(text);
+  if (decodeSanitizedEntities(plain) !== plain) return null;
+  for (const match of plain.matchAll(TOKEN)) {
     const token = match[0];
     if (!token.includes("@")) continue;
     if (token[0] === "'" || token[0] === "`") continue;
