@@ -54,7 +54,7 @@ vi.mock("@/lib/stripe", () => {
               success_url: params.success_url,
               customer_email: params.customer_email,
               metadata: params.metadata,
-              expires_at: Math.floor(Date.now() / 1000) + 86_400,
+              expires_at: params.expires_at ?? Math.floor(Date.now() / 1000) + 86_400,
               payment_intent: null,
             };
             world.sessions.set(id, s);
@@ -269,6 +269,30 @@ describe("a payment already under way is never charged twice", () => {
     if (recorded) world.payments.add("pi_1");
     expect((await homeowner()).status).toBe(200);
     expect(open().map((s) => s.id)).toEqual(["cs_2"]);
+  });
+});
+
+describe("a session is short-lived and never outlasts its balance", () => {
+  it("can be paid for about half an hour, the shortest Stripe allows", async () => {
+    for (const start of [homeowner, staff]) {
+      world.sessions.clear();
+      world.rows.length = 0;
+      expect((await start()).status).toBe(200);
+      const left = (open()[0].expires_at as number) - Date.now() / 1000;
+      expect(left).toBeGreaterThan(30 * 60);
+      expect(left).toBeLessThanOrEqual(32 * 60);
+    }
+  });
+
+  it("is closed when the invoice changed while it was being created", async () => {
+    // The change was committed before the audit row existed, so whoever made it
+    // could not have found this session to close it.
+    world.beforeCreate = async () => {
+      world.invoice = { ...world.invoice, status: "CANCELLED" };
+    };
+    expect((await homeowner()).status).toBe(409);
+    expect(all()).toHaveLength(1);
+    expect(open()).toEqual([]);
   });
 });
 

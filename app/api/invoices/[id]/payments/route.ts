@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { prisma } from "@/lib/prisma";
 import { PaymentMethod } from "@prisma/client";
 import { isDraft, isCancelled } from "@/lib/invoice-status";
@@ -320,6 +321,9 @@ export async function POST(
           status: 400,
         });
       }
+
+      // The balance has changed, so a payment page for the old one must go.
+      await closeStaleCheckouts(id);
 
       return NextResponse.json(
         {

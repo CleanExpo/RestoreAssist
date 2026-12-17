@@ -22,7 +22,16 @@ vi.mock("@/lib/prisma", () => ({
       create: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
-    invoice: { findUnique: vi.fn() },
+    invoice: {
+      findUnique: vi.fn(async () => ({
+        id: "inv_1",
+        userId: "u_1",
+        invoiceNumber: "INV-0001",
+        workspace: { ownerId: "u_1", stripeConnectAccountId: "acct_firm" },
+      })),
+    },
+    invoiceAuditLog: { create: vi.fn(async () => ({})), findMany: vi.fn(async () => []) },
+    notification: { create: vi.fn(async () => ({})) },
     $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
   },
 }));
@@ -46,6 +55,9 @@ vi.mock("next/headers", () => ({
 vi.mock("@/lib/lifecycle/subscribers/invoice-paid", () => ({
   onInvoicePaid: vi.fn().mockResolvedValue({ ok: true }),
 }));
+
+// Who may see prices is proven in stale-checkouts.test.ts.
+vi.mock("@/lib/auth/redact-money");
 
 process.env.STRIPE_WEBHOOK_SECRET = "whsec_platform_fixture";
 
@@ -133,5 +145,11 @@ describe("platform webhook with Connect invoice payments on", () => {
       }),
     );
     expect(console.error).toHaveBeenCalled();
+    // The business cannot see RestoreAssist's Stripe account, so it is told.
+    expect(prisma.notification.create).toHaveBeenCalledTimes(1);
+    const notice = vi.mocked(prisma.notification.create).mock.calls[0][0].data;
+    expect(notice).toMatchObject({ userId: "u_1", type: "ERROR" });
+    expect(notice.message).toContain("INV-0001");
+    expect(notice.message).toContain("RestoreAssist's Stripe account");
   });
 });

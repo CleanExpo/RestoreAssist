@@ -15,10 +15,16 @@
  * The caller maps the result to HTTP. Exceptions (metadata, currency or amount
  * mismatches, conflicting evidence) are thrown, exactly as before, so the
  * webhook records the event FAILED and Stripe retries.
+ *
+ * Money that arrives and is not recorded on its invoice is also raised with the
+ * business, once (raiseUnrecordedPayment). Stripe stops retrying after a few
+ * days, and by itself a FAILED row is seen by nobody in the business.
  */
 import type Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
 import { isChargeable } from "@/lib/invoices/chargeable";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
+import { raiseUnrecordedPayment } from "@/lib/invoices/payment-alerts";
 import { onInvoicePaid } from "@/lib/lifecycle/subscribers/invoice-paid";
 
 export type InvoicePaymentIntentResult =
@@ -53,6 +59,9 @@ const RESTOREASSIST_PAYMENT_INTENT_KEYS = [
   "addonKey",
   "addonReports",
 ] as const;
+
+/** The payment is real and new, but its invoice cannot take it. */
+class UnrecordablePaymentError extends Error {}
 
 export interface ReconcileOptions {
   /**
@@ -189,13 +198,13 @@ export async function reconcileInvoicePaymentIntent(
             paymentIntent.metadata?.userId !== invoice.userId ||
             paymentIntent.metadata?.invoiceNumber !== invoice.invoiceNumber
           ) {
-            throw new Error(
+            throw new UnrecordablePaymentError(
               `PaymentIntent ${paymentIntent.id} metadata does not match invoice ${invoiceId}`,
             );
           }
 
           if (currency !== invoice.currency.toUpperCase()) {
-            throw new Error(
+            throw new UnrecordablePaymentError(
               `PaymentIntent ${paymentIntent.id} currency does not match invoice ${invoiceId}`,
             );
           }
@@ -269,7 +278,7 @@ export async function reconcileInvoicePaymentIntent(
           // The checkouts ask the same question before they charge, so a
           // payment they take can always be recorded here.
           if (!isChargeable(invoice) || amountReceived !== invoice.amountDue) {
-            throw new Error(
+            throw new UnrecordablePaymentError(
               `PaymentIntent ${paymentIntent.id} amount or invoice state does not match invoice ${invoiceId}`,
             );
           }
@@ -354,6 +363,9 @@ export async function reconcileInvoicePaymentIntent(
     } catch (error) {
       const code = (error as { code?: string })?.code;
       if (code === "P2034" && attempt < 3) continue;
+      if (error instanceof UnrecordablePaymentError) {
+        await raiseUnrecordedPayment(paymentIntent, options.connectedAccountId);
+      }
       throw error;
     }
   }
@@ -372,6 +384,7 @@ export async function reconcileInvoicePaymentIntent(
         errorMessage: `Invoice ${invoiceId} was not found`,
       },
     });
+    await raiseUnrecordedPayment(paymentIntent, options.connectedAccountId);
     return { kind: "orphan", invoiceId };
   }
 
@@ -385,6 +398,7 @@ export async function reconcileInvoicePaymentIntent(
         eventAccount: options.connectedAccountId ?? null,
       },
     );
+    await raiseUnrecordedPayment(paymentIntent, options.connectedAccountId);
     return { kind: "account-mismatch", invoiceId };
   }
 
@@ -402,6 +416,7 @@ export async function reconcileInvoicePaymentIntent(
   // the webhook's 200 to Stripe. The subscriber catches internally
   // and returns a result; .catch here is a defense-in-depth net.
   if (paymentResult.kind === "recorded") {
+    await closeStaleCheckouts(invoiceId);
     void onInvoicePaid(invoiceId).catch((err) => {
       console.error(
         "[stripe-webhook] onInvoicePaid subscriber threw (non-fatal):",

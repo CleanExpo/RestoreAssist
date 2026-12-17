@@ -18,6 +18,7 @@ import type { Integration } from "@prisma/client";
 import { isReadyOAuthCandidate, OAUTH_CREDENTIAL_PRESENT_WHERE } from "@/lib/services/integrations/select-oauth";
 import { MAX_WEBHOOK_CANDIDATES, resolveReadyWebhookIntegration, type NotReadyReason } from "@/lib/integrations/webhook-binding";
 import { reclaimStaleWebhookEvents } from "@/lib/jobs/webhook-reclaim";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { prisma } from "@/lib/prisma";
 import {
   OWNER_NO_INTEGRATION_ACCESS_MESSAGE,
@@ -325,6 +326,8 @@ async function handleInvoicePaid(
     },
   });
 
+  await closeStaleCheckouts(invoice.id);
+
   console.log(
     `[Xero Webhook] invoice.paid → marked invoice ${invoice.id} as PAID`,
   );
@@ -430,6 +433,8 @@ async function handlePaymentCreated(
         : {}),
     },
   });
+
+  await closeStaleCheckouts(invoice.id);
 
   console.log(
     `[Xero Webhook] payment.created → updated invoice ${invoice.id}: amountPaid=${newAmountPaid} amountDue=${amountDueCents}${isPaid ? " (PAID)" : ""}`,

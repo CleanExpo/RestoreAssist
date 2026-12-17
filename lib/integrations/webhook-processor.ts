@@ -1,3 +1,4 @@
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { prisma } from "@/lib/prisma";
 import {
   IntegrationProvider,
@@ -588,6 +589,8 @@ async function recordInvoiceAllocation(
     );
     return;
   }
+
+  await closeStaleCheckouts(invoice.id);
 
   console.log(
     `[Webhook Processor] Created payment ${payment.id} for invoice ${invoice.id} from ${event.provider}`,

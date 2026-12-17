@@ -29,10 +29,34 @@ vi.mock("@/lib/idempotency", () => ({
     handler: (body: string) => Promise<Response>,
   ) => handler(await request.text()),
 }));
+const checkout = vi.hoisted(() => ({
+  expire: vi.fn(),
+  retrieve: vi.fn(),
+  notice: vi.fn(async (_args: { data: { message: string } }) => ({})),
+  saved: null as Record<string, unknown> | null,
+}));
+vi.mock("@/lib/stripe", () => ({
+  stripe: { checkout: { sessions: { expire: checkout.expire, retrieve: checkout.retrieve } } },
+}));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    // RA-7893 pre-check outside the transaction; not what this file tests.
-    invoice: { findUnique: async () => null },
+    // RA-7893 pre-check (selects createdAt) is not what this file tests. The
+    // other read is the payment-page check, after the payment is saved.
+    invoice: {
+      findUnique: async ({ select }: { select: Record<string, unknown> }) =>
+        select.createdAt ? null : checkout.saved,
+    },
+    invoiceAuditLog: {
+      create: async () => ({}),
+      findMany: async () => [
+        {
+          id: "al_1",
+          createdAt: new Date(),
+          metadata: { sessionId: "cs_1", amount: 10_000, connectedAccountId: "acct_firm" },
+        },
+      ],
+    },
+    notification: { create: checkout.notice },
     $transaction: (...args: unknown[]) => transaction(...args),
   },
 }));
@@ -130,6 +154,46 @@ describe("POST /api/invoices/[id]/payments — accounting integrity", () => {
         allocatedAmount: 4_000,
       },
     });
+  });
+
+  it.each([
+    ["closes the open payment page for the old balance", true],
+    ["still records the payment when Stripe cannot be reached, and says so", false],
+  ])("%s", async (_name, stripeUp) => {
+    tx.invoice.findUnique
+      .mockResolvedValueOnce(invoice(0, 10_000))
+      .mockResolvedValueOnce(invoice(4_000, 6_000));
+    checkout.saved = {
+      ...invoice(4_000, 6_000),
+      invoiceNumber: "INV-0001",
+      workspace: { ownerId: "user_1" },
+    };
+    const down = async () => {
+      throw new Error("connect ETIMEDOUT");
+    };
+    // The page is closed only once the payment has been committed.
+    let committed = false;
+    transaction.mockImplementation(async (handler: (c: typeof tx) => Promise<unknown>) => {
+      const result = await handler(tx);
+      committed = true;
+      return result;
+    });
+    checkout.expire.mockImplementation(async () => {
+      expect(committed).toBe(true);
+      return stripeUp ? {} : down();
+    });
+    checkout.retrieve.mockImplementation(down);
+
+    const response = await POST(request(4_000), params);
+
+    expect(response.status).toBe(201);
+    expect(checkout.expire).toHaveBeenCalledWith(
+      "cs_1",
+      {},
+      expect.objectContaining({ stripeAccount: "acct_firm" }),
+    );
+    expect(checkout.notice).toHaveBeenCalledTimes(stripeUp ? 0 : 1);
+    checkout.saved = null;
   });
 
   it("refuses an unknown payment method as the caller's input, before any ledger write", async () => {

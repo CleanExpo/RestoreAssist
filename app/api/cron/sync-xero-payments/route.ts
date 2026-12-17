@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { prisma } from "@/lib/prisma";
 import { isReadyOAuthCandidate, OAUTH_CANDIDATE_WHERE, OAUTH_READY_PREFILTER_WHERE } from "@/lib/services/integrations/select-oauth";
 import { verifyCronAuth } from "@/lib/cron/auth";
@@ -203,6 +204,7 @@ async function syncXeroPaymentsOnce() {
                 amountDue: xeroDollarsToCents(xeroInvoice.AmountDue) ?? 0,
               },
             });
+            await closeStaleCheckouts(invoice.id);
             stats.invoicesMarkedPaid++;
             console.log(
               `[Xero Payment Sync] Polled PAID → invoice ${invoice.id} (Xero ${invoice.externalInvoiceId})`,

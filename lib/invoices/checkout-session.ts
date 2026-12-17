@@ -13,18 +13,34 @@
  * writes its audit row and then looks again, so at least the later one sees
  * both, and every request picks the same one to keep. Anything that cannot be
  * checked or closed means no link is handed out.
+ *
+ * A session also must not outlive the balance it was opened for, because the
+ * webhook cannot record a payment the invoice no longer expects. Everything
+ * that changes an invoice's status or amounts calls closeStaleCheckouts after
+ * saving (lib/invoices/__tests__/invoice-writers.guard.test.ts finds any that
+ * does not), and a session lives about half an hour, so a missed close is short.
  */
 import type { Prisma } from "@prisma/client";
 import type Stripe from "stripe";
 import { isChargeable } from "@/lib/invoices/chargeable";
+import { raiseCheckoutNotClosed } from "@/lib/invoices/payment-alerts";
+import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
+import { stripe as platformStripe } from "@/lib/stripe";
 
 const ACTION = "checkout_created";
-/** Stripe closes an unpaid session after 24 hours; the hour is for clock drift. */
+/** Stripe allows 30 minutes at least; the extra one is for clocks and the request. */
+const SESSION_LIFE_S = 31 * 60;
+/**
+ * Sessions opened before SESSION_LIFE_S existed last 24 hours; the hour on top
+ * is for clock drift.
+ */
 const CAN_STILL_BE_OPEN_MS = 25 * 60 * 60 * 1000;
 /** Do not hand out a session about to close while the customer is typing. */
 const MIN_TIME_LEFT_S = 10 * 60;
 const MAX_EARLIER_SESSIONS = 50;
+/** Staff are waiting on the change they made, not on Stripe. */
+const QUICK = { timeout: 4_000, maxNetworkRetries: 0 } as const;
 
 const BUSY =
   "Another payment page was opened for this invoice at the same time. Please try again.";
@@ -54,21 +70,31 @@ interface EarlierSession {
   createdAt: Date;
   sessionId: string;
   stripeAccountId: string;
+  /** What the session charges, when its row says. */
+  amount?: number;
 }
 
-async function earlierSessions(invoiceId: string): Promise<EarlierSession[]> {
+async function earlierSessions(invoiceId: string, since?: Date): Promise<EarlierSession[]> {
   const rows = await prisma.invoiceAuditLog.findMany({
-    where: { invoiceId, action: ACTION },
+    where: { invoiceId, action: ACTION, ...(since ? { createdAt: { gt: since } } : {}) },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: MAX_EARLIER_SESSIONS,
     select: { id: true, createdAt: true, metadata: true },
   });
   return rows.flatMap((row) => {
-    const metadata = row.metadata as { sessionId?: unknown; connectedAccountId?: unknown } | null;
-    const { sessionId, connectedAccountId } = metadata ?? {};
+    const metadata = row.metadata as Record<string, unknown> | null;
+    const { sessionId, connectedAccountId, amount } = metadata ?? {};
     // Rows from before payments went to the business's own account name none.
     if (typeof sessionId !== "string" || typeof connectedAccountId !== "string") return [];
-    return [{ rowId: row.id, createdAt: row.createdAt, sessionId, stripeAccountId: connectedAccountId }];
+    return [
+      {
+        rowId: row.id,
+        createdAt: row.createdAt,
+        sessionId,
+        stripeAccountId: connectedAccountId,
+        ...(typeof amount === "number" ? { amount } : {}),
+      },
+    ];
   });
 }
 
@@ -77,13 +103,17 @@ type SessionState =
   | { kind: "open"; session: Stripe.Checkout.Session }
   | { kind: "under-way" };
 
-async function stateOf(stripe: CheckoutClient, earlier: EarlierSession): Promise<SessionState> {
+async function stateOf(
+  stripe: CheckoutClient,
+  earlier: EarlierSession,
+  options: Stripe.RequestOptions = {},
+): Promise<SessionState> {
   let session: Stripe.Checkout.Session;
   try {
     session = await stripe.checkout.sessions.retrieve(
       earlier.sessionId,
       { expand: ["payment_intent.latest_charge"] },
-      { stripeAccount: earlier.stripeAccountId },
+      { ...options, stripeAccount: earlier.stripeAccountId },
     );
   } catch (error) {
     // Too old to be open, and no longer readable (for example the business
@@ -138,6 +168,15 @@ function isSameCheckout(
   );
 }
 
+/** Whether the invoice can still be charged exactly the amount given. */
+async function stillOwes(invoice: { id: string; amountDue: number }): Promise<boolean> {
+  const now = await prisma.invoice.findUnique({
+    where: { id: invoice.id },
+    select: { status: true, totalIncGST: true, amountPaid: true, amountDue: true },
+  });
+  return now !== null && isChargeable(now) && now.amountDue === invoice.amountDue;
+}
+
 export async function openInvoiceCheckout(
   input: OpenInvoiceCheckoutInput,
 ): Promise<OpenInvoiceCheckoutResult> {
@@ -159,18 +198,16 @@ export async function openInvoiceCheckout(
 
   // A payment may have been recorded since the route read the invoice: the
   // checks above would then call its session finished.
-  const now = await prisma.invoice.findUnique({
-    where: { id: invoice.id },
-    select: { status: true, totalIncGST: true, amountPaid: true, amountDue: true },
-  });
-  if (!now || !isChargeable(now) || now.amountDue !== invoice.amountDue) {
-    return { ok: false, message: CHANGED };
-  }
+  if (!(await stillOwes(invoice))) return { ok: false, message: CHANGED };
 
-  const created = await stripe.checkout.sessions.create(params, { stripeAccount: stripeAccountId });
+  const created = await stripe.checkout.sessions.create(
+    { ...params, expires_at: Math.floor(Date.now() / 1000) + SESSION_LIFE_S },
+    { stripeAccount: stripeAccountId },
+  );
   const mine = { sessionId: created.id, stripeAccountId, createdAt: new Date(), rowId: "" };
 
   let after: EarlierSession[];
+  let unchanged: boolean;
   try {
     await prisma.invoiceAuditLog.create({
       data: {
@@ -187,10 +224,18 @@ export async function openInvoiceCheckout(
       },
     });
     after = await earlierSessions(invoice.id);
+    // Whoever changed the invoice before that row existed could not find this
+    // session to close it. Anyone changing it from here on can.
+    unchanged = await stillOwes(invoice);
   } catch (error) {
     // Without its row, a later request could not find this session to close it.
     await close(stripe, mine);
     throw error;
+  }
+
+  if (!unchanged) {
+    await close(stripe, mine);
+    return { ok: false, message: CHANGED };
   }
 
   const handled = new Set(before.map((e) => e.sessionId));
@@ -207,4 +252,64 @@ export async function openInvoiceCheckout(
   }
   if (keep !== created.id) return { ok: false, message: BUSY };
   return { ok: true, sessionId: created.id, url: created.url };
+}
+
+/**
+ * Close every open session that no longer matches what the invoice owes. Call
+ * it after saving any change to an invoice's status or amounts, outside the
+ * transaction, and before deleting an invoice (the delete takes the rows that
+ * say which sessions exist). It decides for itself: a session still right for
+ * the balance is left alone.
+ *
+ * Never throws and waits only briefly. What staff did is already saved and must
+ * stand, so a session that cannot be closed is raised with the business.
+ */
+export async function closeStaleCheckouts(invoiceId: string): Promise<void> {
+  try {
+    const sessions = await earlierSessions(
+      invoiceId,
+      new Date(Date.now() - CAN_STILL_BE_OPEN_MS),
+    );
+    const invoice = await prisma.invoice.findUnique({
+      where: { id: invoiceId },
+      select: {
+        id: true,
+        userId: true,
+        invoiceNumber: true,
+        status: true,
+        totalIncGST: true,
+        amountPaid: true,
+        amountDue: true,
+        workspace: { select: { ownerId: true } },
+      },
+    });
+    if (!invoice) return;
+    const chargeable = isChargeable(invoice);
+
+    await Promise.all(
+      sessions
+        .filter((s) => !chargeable || s.amount !== invoice.amountDue)
+        .map(async (s) => {
+          try {
+            await platformStripe.checkout.sessions.expire(
+              s.sessionId,
+              {},
+              { ...QUICK, stripeAccount: s.stripeAccountId },
+            );
+            return;
+          } catch {
+            // Stripe refuses to expire a session that has ended: ask which.
+          }
+          const state = await stateOf(platformStripe, s, QUICK).catch(() => null);
+          if (state?.kind === "closed") return;
+          await raiseCheckoutNotClosed(
+            invoice,
+            s.sessionId,
+            state?.kind === "under-way" ? "under-way" : "unreachable",
+          );
+        }),
+    );
+  } catch (error) {
+    reportError(error, { stage: "invoice-checkout:close-stale", invoiceId });
+  }
 }

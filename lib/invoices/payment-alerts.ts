@@ -1,0 +1,183 @@
+/**
+ * Tells a business when online payment and its invoices disagree: a payment
+ * page that could not be closed, or money that arrived for an invoice that
+ * cannot take it. Each is raised once, as an in-app notification and, when the
+ * invoice still exists, a row in its history. Nothing is ever refunded here;
+ * that is the business's decision.
+ *
+ * Nothing in this file throws. It runs after staff work has been saved and
+ * inside webhook error handling, and must not undo either.
+ */
+import type { Prisma } from "@prisma/client";
+import type Stripe from "stripe";
+import { canSeeMoney } from "@/lib/auth/redact-money";
+import { createNotification } from "@/lib/notifications";
+import { reportError } from "@/lib/observability";
+import { prisma } from "@/lib/prisma";
+
+interface AlertedInvoice {
+  id: string;
+  userId: string;
+  invoiceNumber: string;
+  workspace: { ownerId: string } | null;
+}
+
+/** Writes a history row under a fixed id, so a repeat adds nothing. */
+async function recordOnce(
+  id: string,
+  data: Omit<Prisma.InvoiceAuditLogUncheckedCreateInput, "id">,
+): Promise<void> {
+  try {
+    await prisma.invoiceAuditLog.create({ data: { id, ...data } });
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === "P2002") return;
+    reportError(error, { stage: "invoice-payment-alert:history" });
+  }
+}
+
+/** Notifies those of `userIds` who may see prices. `key` makes it once each. */
+async function notify(
+  userIds: (string | null | undefined)[],
+  key: string,
+  notice: { title: string; message: string; type: "WARNING" | "ERROR"; link: string },
+): Promise<void> {
+  let told = 0;
+  for (const userId of new Set(userIds)) {
+    if (!userId || !(await canSeeMoney({ user: { id: userId } }))) continue;
+    await createNotification({ userId, ...notice, onceId: `${key}:${userId}` });
+    told++;
+  }
+  if (told === 0) {
+    reportError(new Error(`No one in the business could be told: ${notice.title}`), {
+      stage: "invoice-payment-alert:no-recipient",
+      key,
+    });
+  }
+}
+
+const peopleOf = (invoice: AlertedInvoice) => [invoice.userId, invoice.workspace?.ownerId];
+
+/** A payment page for this invoice is out of date and could not be closed. */
+export async function raiseCheckoutNotClosed(
+  invoice: AlertedInvoice,
+  sessionId: string,
+  why: "unreachable" | "under-way",
+): Promise<void> {
+  try {
+    const message =
+      why === "under-way"
+        ? `Invoice ${invoice.invoiceNumber} changed while an online payment for it was already being processed. If that payment goes through for the old amount you will be told, so you can refund it or record it.`
+        : `Invoice ${invoice.invoiceNumber} changed, but Stripe could not be reached to close its online payment page. The customer may still be able to pay the old amount until the page expires. Check your Stripe account.`;
+    const key = `checkout-not-closed:${sessionId}`;
+    await recordOnce(key, {
+      invoiceId: invoice.id,
+      userId: null,
+      action: "checkout_close_failed",
+      description: message,
+      metadata: { sessionId, why },
+    });
+    await notify(peopleOf(invoice), key, {
+      title: "Online payment page still open",
+      message,
+      type: "WARNING",
+      link: `/dashboard/invoices/${invoice.id}`,
+    });
+  } catch (error) {
+    reportError(error, { stage: "invoice-payment-alert:not-closed" });
+  }
+}
+
+/** Did this app open a checkout for this invoice on this account? */
+async function openedOn(invoiceId: string, stripeAccountId: string): Promise<boolean> {
+  const rows = await prisma.invoiceAuditLog.findMany({
+    where: { invoiceId, action: "checkout_created" },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: { metadata: true },
+  });
+  return rows.some(
+    (r) =>
+      (r.metadata as { connectedAccountId?: unknown } | null)?.connectedAccountId === stripeAccountId,
+  );
+}
+
+/**
+ * Money arrived that could not be recorded on its invoice.
+ *
+ * `connectedAccountId` is the Stripe account that took it, or undefined for
+ * RestoreAssist's own. The payment's metadata names the invoice, and whoever
+ * holds a connected account can write any metadata, so the invoice's business
+ * is told only when the account is its own or one this app opened a checkout
+ * on. Otherwise the account's own business is told, without the invoice.
+ */
+export async function raiseUnrecordedPayment(
+  payment: Stripe.PaymentIntent,
+  connectedAccountId: string | null | undefined,
+): Promise<void> {
+  try {
+    const { type, invoiceId, userId: payeeId } = payment.metadata ?? {};
+    if (type !== "invoice" || !invoiceId) return;
+
+    const invoice = await prisma.invoice.findUnique({
+      where: { id: invoiceId },
+      select: {
+        id: true,
+        userId: true,
+        invoiceNumber: true,
+        workspace: { select: { ownerId: true, stripeConnectAccountId: true } },
+      },
+    });
+    const onOwnAccount = connectedAccountId !== undefined;
+    const trusted =
+      invoice !== null &&
+      (!onOwnAccount ||
+        (connectedAccountId !== null &&
+          (invoice.workspace?.stripeConnectAccountId === connectedAccountId ||
+            (await openedOn(invoice.id, connectedAccountId)))));
+
+    const money = `$${(payment.amount_received / 100).toFixed(2)} ${payment.currency.toUpperCase()}`;
+    const where = onOwnAccount
+      ? "The money is in your Stripe account. Check it there, then refund the customer or record the payment."
+      : "The money is in RestoreAssist's Stripe account, not yours. Contact support to have it sorted out.";
+    const key = `payment-not-recorded:${payment.id}`;
+    const title = "Payment received but not recorded";
+
+    if (invoice && trusted) {
+      const message = `A customer paid ${money} online for invoice ${invoice.invoiceNumber}, but the invoice could not take it (it was changed, closed or already paid). ${where} Stripe payment ${payment.id}.`;
+      await recordOnce(key, {
+        invoiceId: invoice.id,
+        userId: null,
+        action: "payment_not_recorded",
+        description: message,
+        metadata: {
+          paymentIntentId: payment.id,
+          amount: payment.amount_received,
+          currency: payment.currency.toUpperCase(),
+          connectedAccountId: connectedAccountId ?? null,
+        },
+      });
+      await notify(peopleOf(invoice), key, {
+        title,
+        message,
+        type: "ERROR",
+        link: `/dashboard/invoices/${invoice.id}`,
+      });
+      return;
+    }
+
+    const holder = connectedAccountId
+      ? await prisma.workspace.findUnique({
+          where: { stripeConnectAccountId: connectedAccountId },
+          select: { ownerId: true },
+        })
+      : null;
+    await notify([onOwnAccount ? holder?.ownerId : payeeId], key, {
+      title,
+      message: `A customer paid ${money} online, but no invoice of yours could take it. The invoice may have been deleted. ${where} Stripe payment ${payment.id}.`,
+      type: "ERROR",
+      link: "/dashboard/invoices",
+    });
+  } catch (error) {
+    reportError(error, { stage: "invoice-payment-alert:unrecorded" });
+  }
+}
