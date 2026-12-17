@@ -22,8 +22,8 @@ vi.mock("@/lib/invoices/online-payment-availability", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    invoice: { findFirst: vi.fn() },
-    invoiceAuditLog: { create: vi.fn() },
+    invoice: { findFirst: vi.fn(), findUnique: vi.fn() },
+    invoiceAuditLog: { create: vi.fn(), findMany: vi.fn(async () => []) },
   },
 }));
 
@@ -32,7 +32,7 @@ import { POST } from "../route";
 
 const TOKEN = "t".repeat(43);
 const p = prisma as unknown as {
-  invoice: { findFirst: ReturnType<typeof vi.fn> };
+  invoice: { findFirst: ReturnType<typeof vi.fn>; findUnique: ReturnType<typeof vi.fn> };
   invoiceAuditLog: { create: ReturnType<typeof vi.fn> };
 };
 
@@ -41,6 +41,8 @@ const invoice = (over: Record<string, unknown> = {}) => ({
   userId: "u_owner",
   workspaceId: "ws_A",
   status: "SENT",
+  totalIncGST: 330_000,
+  amountPaid: 0,
   amountDue: 330_000,
   currency: "AUD",
   invoiceNumber: "INV-0001",
@@ -61,6 +63,7 @@ beforeEach(() => {
   sessionsCreate.mockResolvedValue({ id: "cs_test_1", url: "https://checkout.stripe.test/cs_test_1" });
   onlinePayment.mockResolvedValue({ available: true, workspaceId: "ws_A", stripeAccountId: "acct_firm" });
   p.invoice.findFirst.mockResolvedValue(invoice());
+  p.invoice.findUnique.mockResolvedValue(invoice());
 });
 
 describe("POST /api/invoices/public/[token]/checkout", () => {
@@ -93,8 +96,15 @@ describe("POST /api/invoices/public/[token]/checkout", () => {
     expect(sessionsCreate).not.toHaveBeenCalled();
   });
 
-  it("refuses a paid, draft or cancelled invoice", async () => {
-    for (const over of [{ status: "PAID" }, { amountDue: 0 }, { status: "DRAFT" }, { status: "CANCELLED" }]) {
+  it("refuses a paid, draft, cancelled, written-off or refunded invoice", async () => {
+    for (const over of [
+      { status: "PAID" },
+      { amountDue: 0 },
+      { status: "DRAFT" },
+      { status: "CANCELLED" },
+      { status: "WRITTEN_OFF" },
+      { status: "REFUNDED" },
+    ]) {
       p.invoice.findFirst.mockResolvedValueOnce(invoice(over));
       expect((await call()).status).toBe(400);
     }

@@ -10,19 +10,24 @@
  *     (flag on, PAYMENTS add-on, connected Stripe account, charges enabled);
  *   - direct charge on the restorer's connected account, no application fee;
  *   - metadata.userId is the invoice owner, so the existing Stripe webhook
- *     reconciles the payment exactly as for a staff-started checkout.
+ *     reconciles the payment exactly as for a staff-started checkout;
+ *   - only an invoice the webhook can record is charged (isChargeable);
+ *   - one payable session per invoice, shared with the signed-in checkout
+ *     (openInvoiceCheckout). That is what stops a double payment. The
+ *     Idempotency-Key header is optional and only replays the answer to a
+ *     repeated request.
  * Public-route rules: token + expiry checked by isPublicTokenValid, rate
- * limited, Idempotency-Key required, and nothing about the invoice beyond the
- * checkout URL is returned.
+ * limited, and nothing about the invoice beyond the checkout URL is returned.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
-import { isDraft, isCancelled } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
+import { isChargeable } from "@/lib/invoices/chargeable";
+import { openInvoiceCheckout } from "@/lib/invoices/checkout-session";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
 import { readEnv } from "@/lib/env";
@@ -55,6 +60,8 @@ export async function POST(
         userId: true,
         workspaceId: true,
         status: true,
+        totalIncGST: true,
+        amountPaid: true,
         amountDue: true,
         currency: true,
         invoiceNumber: true,
@@ -77,11 +84,11 @@ export async function POST(
       });
     }
 
-    if (isDraft(invoice.status) || isCancelled(invoice.status)) {
-      return apiError(request, { code: "VALIDATION", message: NOT_AVAILABLE, status: 400 });
-    }
-    if (invoice.status === "PAID" || invoice.amountDue <= 0) {
+    if (invoice.status === "PAID") {
       return apiError(request, { code: "VALIDATION", message: "This invoice has already been paid.", status: 400 });
+    }
+    if (!isChargeable(invoice)) {
+      return apiError(request, { code: "VALIDATION", message: NOT_AVAILABLE, status: 400 });
     }
 
     const onlinePayment = await getInvoiceOnlinePayment(invoice);
@@ -89,7 +96,8 @@ export async function POST(
       return apiError(request, { code: "FEATURE_UNAVAILABLE", message: NOT_AVAILABLE, status: 409 });
     }
 
-    return withIdempotency(request, `invoice-public:${invoice.id}`, async () => {
+    // Awaited, so a Stripe or database failure is answered by the catch below.
+    return await withIdempotency(request, `invoice-public:${invoice.id}`, async () => {
       const returnBase = `${APP_URL}/invoices/public/${encodeURIComponent(token)}`;
       const metadata = {
         type: "invoice",
@@ -99,8 +107,11 @@ export async function POST(
         workspaceId: onlinePayment.workspaceId,
         initiatedBy: "public_link",
       };
-      const checkoutSession = await stripe.checkout.sessions.create(
-        {
+      const checkout = await openInvoiceCheckout({
+        stripe,
+        stripeAccountId: onlinePayment.stripeAccountId,
+        invoice,
+        params: {
           mode: "payment",
           customer_email: invoice.customerEmail,
           line_items: [
@@ -122,25 +133,20 @@ export async function POST(
           cancel_url: `${returnBase}?payment=cancelled`,
           payment_intent_data: { metadata },
         },
-        { stripeAccount: onlinePayment.stripeAccountId },
-      );
-
-      await prisma.invoiceAuditLog.create({
-        data: {
-          invoiceId: invoice.id,
+        audit: {
           userId: null,
-          action: "checkout_created",
           description: "Stripe checkout session created from the public invoice link",
-          metadata: {
-            sessionId: checkoutSession.id,
-            amount: invoice.amountDue,
-            connectedAccountId: onlinePayment.stripeAccountId,
-            initiatedBy: "public_link",
-          },
+          metadata: { initiatedBy: "public_link" },
         },
       });
+      if (!checkout.ok) {
+        const conflict = apiError(request, { code: "CONFLICT", message: checkout.message, status: 409 });
+        // It may be different in a minute: do not replay this answer.
+        conflict.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+        return conflict;
+      }
 
-      return NextResponse.json({ url: checkoutSession.url });
+      return NextResponse.json({ url: checkout.url });
     });
   } catch (error) {
     return fromException(request, error, { stage: "invoice-public-checkout" });

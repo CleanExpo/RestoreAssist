@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
+import { isChargeable } from "@/lib/invoices/chargeable";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
 import { getFinancePartnerUrl } from "@/lib/invoices/finance-link";
@@ -142,8 +143,8 @@ export async function GET(
     // optional finance partner link. Kept beside the DTO, not in it, so the
     // allowlisted invoice shape is unchanged.
     const dto = toPublicInvoiceDto(invoice!);
-    const payable =
-      !["DRAFT", "CANCELLED", "PAID"].includes(String(dto.status)) && dto.amountDue > 0;
+    // The checkout's own rule, so Pay now never shows on an invoice it refuses.
+    const payable = isChargeable(dto);
     // Best-effort: a failed payment lookup hides Pay now; it never stops the
     // homeowner seeing the invoice.
     let online = false;

@@ -18,6 +18,7 @@
  */
 import type Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
+import { isChargeable } from "@/lib/invoices/chargeable";
 import { onInvoicePaid } from "@/lib/lifecycle/subscribers/invoice-paid";
 
 export type InvoicePaymentIntentResult =
@@ -265,14 +266,9 @@ export async function reconcileInvoicePaymentIntent(
             return { kind: "already-recorded" as const };
           }
 
-          if (
-            invoice.status === "DRAFT" ||
-            invoice.status === "CANCELLED" ||
-            invoice.status === "WRITTEN_OFF" ||
-            invoice.status === "REFUNDED" ||
-            amountReceived !== invoice.amountDue ||
-            invoice.amountPaid + amountReceived !== invoice.totalIncGST
-          ) {
+          // The checkouts ask the same question before they charge, so a
+          // payment they take can always be recorded here.
+          if (!isChargeable(invoice) || amountReceived !== invoice.amountDue) {
             throw new Error(
               `PaymentIntent ${paymentIntent.id} amount or invoice state does not match invoice ${invoiceId}`,
             );

@@ -22,10 +22,10 @@ import { resolvePortalAccess } from "@/lib/portal/resolve-portal-inspection";
 import { prisma } from "@/lib/prisma";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
+import { OUTSTANDING_STATUSES } from "@/lib/invoice-status";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
 
 const MAX_PORTAL_INVOICES = 10;
-const OWING_STATUSES = ["SENT", "VIEWED", "PARTIALLY_PAID", "OVERDUE"] as const;
 
 export interface PortalInvoiceItem {
   invoiceNumber: string;
@@ -71,7 +71,7 @@ export async function GET(
     const rows = await prisma.invoice.findMany({
       where: {
         reportId,
-        status: { in: [...OWING_STATUSES] },
+        status: { in: [...OUTSTANDING_STATUSES] },
         amountDue: { gt: 0 },
         publicToken: { not: null },
       },
