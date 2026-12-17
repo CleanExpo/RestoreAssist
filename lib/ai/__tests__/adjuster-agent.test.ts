@@ -581,7 +581,7 @@ describe("runAdjusterAgent", () => {
           },
         ],
         anomalies: [
-          "1 incomplete stabilisation action(s): mould_containment (ICA Code of Practice §6)",
+          "1 incomplete stabilisation action(s): mould_containment",
         ],
         clauseCompliance: [
           {

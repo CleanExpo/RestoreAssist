@@ -35,9 +35,12 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
+  // Only the newest search may change what is shown.
+  const latestSearch = useRef(0);
 
   // Listen for Cmd+K or Ctrl+K
   useEffect(() => {
@@ -56,10 +59,20 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
   useEffect(() => {
     if (isOpen) {
       setTimeout(() => inputRef.current?.focus(), 100);
+    } else {
+      // However it was closed, reopening starts from a blank search.
+      latestSearch.current += 1;
+      setQuery("");
+      setResults([]);
+      setLoading(false);
+      setFailed(false);
     }
   }, [isOpen]);
 
   const handleClose = useCallback(() => {
+    latestSearch.current += 1;
+    setLoading(false);
+    setFailed(false);
     setIsOpen(false);
     setQuery("");
     setResults([]);
@@ -80,18 +93,27 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
   }, [isOpen, handleClose]);
 
   const performSearch = useCallback(async (searchQuery: string) => {
-    if (!searchQuery.trim() || searchQuery.length < 2) {
-      setResults([]);
+    const id = ++latestSearch.current;
+    // Enter must never open a result from the previous query.
+    setResults([]);
+    setSelectedIndex(0);
+    setFailed(false);
+    if (searchQuery.trim().length < 2) {
+      setLoading(false);
       return;
     }
 
     setLoading(true);
     try {
+      // Wait for a pause in typing: searches are rate limited per person.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (id !== latestSearch.current) return;
       const response = await fetch(
         `/api/search?q=${encodeURIComponent(searchQuery)}&limit=12`,
       );
-      if (response.ok) {
-        const data = await response.json();
+      const data = response.ok ? await response.json() : null;
+      if (id !== latestSearch.current) return;
+      if (data) {
         // Sort by rank and take top 12
         const sorted = [
           ...data.results.reports,
@@ -102,11 +124,14 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
           .slice(0, 12);
         setResults(sorted);
         setSelectedIndex(0);
+      } else {
+        setFailed(true);
       }
     } catch (error) {
       console.error("Search error:", error);
+      if (id === latestSearch.current) setFailed(true);
     } finally {
-      setLoading(false);
+      if (id === latestSearch.current) setLoading(false);
     }
   }, []);
 
@@ -181,6 +206,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
               ref={inputRef}
               type="text"
               value={query}
+              maxLength={100}
               onChange={handleQueryChange}
               onKeyDown={handleKeyDown}
               placeholder="Search reports, clients, inspections... (2+ characters)"
@@ -195,7 +221,7 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
           </div>
 
           {/* Results */}
-          {query.length >= 2 && (
+          {query.trim().length >= 2 && (
             <div
               ref={resultsRef}
               className="max-h-96 overflow-y-auto divide-y divide-slate-200"
@@ -241,6 +267,13 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
                     </div>
                   </button>
                 ))
+              ) : failed ? (
+                <div
+                  role="alert"
+                  className="px-4 py-8 text-center text-slate-500 text-sm"
+                >
+                  Search didn't work. Wait a moment, then try again.
+                </div>
               ) : (
                 <div className="px-4 py-8 text-center text-slate-500 text-sm">
                   No results found for "{query}"

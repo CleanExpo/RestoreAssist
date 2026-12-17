@@ -26,6 +26,10 @@ import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
 import { PrismaClient } from "@prisma/client";
+import {
+  STANDARDS_TEXT_BLOCKED_MESSAGE,
+  STANDARDS_TEXT_TO_AI_PERMITTED,
+} from "../../lib/standards/ai-use-policy";
 
 export const CHUNK_SIZE = 500;
 export const CHUNK_OVERLAP = 100;
@@ -226,6 +230,10 @@ export interface IngestSummary {
 }
 
 async function run(): Promise<number> {
+  if (!STANDARDS_TEXT_TO_AI_PERMITTED) {
+    console.error(STANDARDS_TEXT_BLOCKED_MESSAGE);
+    return 1;
+  }
   validateIngestEnv();
 
   const { dir, standard, edition, provenance, jurisdiction } = parseArgs();

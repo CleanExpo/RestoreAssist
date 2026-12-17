@@ -7,6 +7,7 @@ import { resolveClientRecipient } from "@/lib/client-recipient";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isDemoOrReservedRecipient } from "@/lib/email/reserved-recipient";
+import { loadBusinessContactForJob } from "@/lib/portal/business-contact";
 import { sendEmail } from "@/lib/email-send";
 import { getAppUrl } from "@/lib/app-url";
 import {
@@ -46,17 +47,13 @@ export async function POST(
     const inspection = await prisma.inspection.findUnique({
       where: { id },
       select: {
+        userId: true,
+        createdAt: true,
         clientId: true,
         propertyAddress: true,
         inspectionNumber: true,
         client: { select: { id: true, email: true, name: true } },
         report: { select: { client: { select: { id: true, email: true, name: true } } } },
-        user: {
-          select: {
-            businessName: true,
-            organization: { select: { name: true } },
-          },
-        },
       },
     });
     if (!inspection) {
@@ -88,7 +85,8 @@ export async function POST(
       });
     }
 
-    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const validForDays = 30;
+    const expiresAt = new Date(Date.now() + validForDays * 24 * 60 * 60 * 1000);
     const existing = await prisma.clientPortalAccount.findFirst({
       where: { clientId: client.id, inspectionId: id, revokedAt: null },
       select: { id: true, token: true },
@@ -116,10 +114,8 @@ export async function POST(
 
     const url = `${getAppUrl()}/portal/${token}`;
 
-    const contractorName =
-      inspection.user?.organization?.name?.trim() ||
-      inspection.user?.businessName?.trim() ||
-      "Your restoration team";
+    const business = await loadBusinessContactForJob(inspection.userId, inspection.createdAt);
+    const contractorName = business?.name || "Your restoration team";
 
     const messageId = await sendEmail({
       to: client.email,
@@ -127,6 +123,8 @@ export async function POST(
       html: buildClientPortalInviteEmailHtml({
         url,
         contractorName,
+        businessPhone: business?.phone,
+        validForDays,
         clientName: client.name,
         inspectionNumber: inspection.inspectionNumber,
         propertyAddress: inspection.propertyAddress,
