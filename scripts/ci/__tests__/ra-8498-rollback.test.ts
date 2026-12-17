@@ -11,6 +11,8 @@
  *      it): the front-photo key is NO ACTION and the job key cascades, then,
  *      inside one transaction that is rolled back, every object is present
  *      (the positive control), down.sql runs, and every object is gone.
+ *      Migrations roll back newest first, so the down.sql of each later
+ *      migration that references "SiteVisit" runs before this one.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
@@ -22,6 +24,12 @@ const repoRoot = resolve(__dirname, "..", "..", "..");
 const dir = join(repoRoot, "prisma", "migrations", "20261121150000_ra_8498_site_visit");
 const forward = readFileSync(join(dir, "migration.sql"), "utf8");
 const down = readFileSync(join(dir, "down.sql"), "utf8");
+
+/** Later migrations with a foreign key to "SiteVisit", newest first. */
+const LATER_DEPENDANTS = ["20261217120000_return_visit_round"];
+/** Their down.sql without its own BEGIN/COMMIT: it runs in this test's transaction. */
+const laterDown = (name: string) =>
+  readFileSync(join(repoRoot, "prisma", "migrations", name, "down.sql"), "utf8").replace(/^(BEGIN|COMMIT);$/gm, "");
 
 type Obj = { kind: "column" | "index" | "constraint" | "table" | "type"; table: string; name: string };
 const key = (o: Obj) => `${o.kind}\t${o.table}\t${o.name}`;
@@ -169,6 +177,9 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8498 migration on Postgres", () =
     await db.query("BEGIN");
     try {
       for (const o of added) expect(await present(o), `before down.sql: ${key(o)}`).toBe(true);
+      for (const name of LATER_DEPENDANTS) await db.query(laterDown(name));
+      // The later rollbacks must not do this one's work for it.
+      for (const o of added) expect(await present(o), `before this down.sql: ${key(o)}`).toBe(true);
       await db.query(down);
       for (const o of added) expect(await present(o), `after down.sql: ${key(o)}`).toBe(false);
     } finally {

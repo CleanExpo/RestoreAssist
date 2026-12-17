@@ -13,16 +13,14 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createMoistureReadingInTransaction } from "@/lib/capture/moisture-reading-writer";
 import { completeIdempotentSuccessInTransaction } from "@/lib/idempotency";
-import { CURRENT_DRYING_READING_SELECT } from "@/lib/moisture/current-drying";
-import { evaluateDryingGoal, pickReferenceReadings, type MonitoredReading } from "@/lib/iicrc-dry-standards";
+import { loadDryingJudge, newestValidReading } from "./reopen-point";
 import { underJobLock, openVisitInTx, VisitRefusal } from "./visit-writes";
 import {
   POINT_OUTCOME_LABEL,
   STATUS_AFTER_OUTCOME,
   pointLabel,
   pointsDueOnVisit,
-  pointsOnVisitNumber,
-  statusOnVisitNumber,
+  roundOnSubmittedVisit,
   type NewPoint,
   type PointOutcome,
 } from "./visit-round";
@@ -66,6 +64,32 @@ export interface IdempotentRequest {
   method: string;
   path: string;
   rawBody: string;
+}
+
+/**
+ * Complete the cached answer for a keyed request in the write's own
+ * transaction. A resend then gets that answer and never runs the write again,
+ * so a late retry cannot put back a value that was corrected after it.
+ */
+async function completeKeyed(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  request: IdempotentRequest | null | undefined,
+  value: unknown,
+  responseStatus: number,
+) {
+  if (!request) return;
+  const completed = await completeIdempotentSuccessInTransaction({
+    tx,
+    scope: userId,
+    ...request,
+    responseBody: JSON.stringify({ data: value }),
+    responseStatus,
+  });
+  // The key was taken over or expired: undo the write rather than risk two.
+  if (!completed) {
+    throw new VisitRefusal(409, "CONFLICT", "This request was already handled. Reload the round.");
+  }
 }
 
 /**
@@ -120,22 +144,7 @@ export function addPoint(
       readingId = reading.id;
     }
     const value = { point, readingId };
-    if (args.idempotency) {
-      const completed = await completeIdempotentSuccessInTransaction({
-        tx,
-        scope: userId,
-        key: args.idempotency.key,
-        method: args.idempotency.method,
-        path: args.idempotency.path,
-        rawBody: args.idempotency.rawBody,
-        responseBody: JSON.stringify({ data: value }),
-        responseStatus: 201,
-      });
-      // The key was taken over or expired: undo the point rather than risk two.
-      if (!completed) {
-        throw new VisitRefusal(409, "CONFLICT", "This request was already handled. Reload the round.");
-      }
-    }
+    await completeKeyed(tx, userId, args.idempotency, value, 201);
     return value;
   });
 }
@@ -167,7 +176,7 @@ function readingData(
  */
 export function saveReading(
   scope: Scope,
-  args: { inspectionId: string; visitId: string; pointId: string; userId: string; moistureLevel: number; now: Date },
+  args: { inspectionId: string; visitId: string; pointId: string; userId: string; moistureLevel: number; now: Date; idempotency?: IdempotentRequest | null },
 ) {
   const { inspectionId, visitId, pointId, userId, moistureLevel } = args;
   return underJobLock(scope, args.now, inspectionId, async (tx) => {
@@ -216,7 +225,8 @@ export function saveReading(
       idempotency: null,
     });
     if (point.status === "STOPPED" && point.closedInVisitId === visit.id) {
-      const gap = await pointDryingGap(tx, inspectionId, {
+      const judge = await loadDryingJudge(tx, inspectionId);
+      const gap = judge({
         location: reading.location,
         surfaceType: reading.surfaceType,
         unit: reading.unit,
@@ -236,14 +246,16 @@ export function saveReading(
         });
       }
     }
-    return { readingId: reading.id as string, moistureLevel, changed };
+    const value = { readingId: reading.id as string, moistureLevel, changed };
+    await completeKeyed(tx, userId, args.idempotency, value, 200);
+    return value;
   });
 }
 
 /** Record why a point has no reading today. Material removed and dry close it. */
 export function setPointOutcome(
   scope: Scope,
-  args: { inspectionId: string; visitId: string; pointId: string; userId: string; outcome: PointOutcome; now: Date },
+  args: { inspectionId: string; visitId: string; pointId: string; userId: string; outcome: PointOutcome; now: Date; idempotency?: IdempotentRequest | null },
 ) {
   const { inspectionId, visitId, pointId, userId, outcome } = args;
   return underJobLock(scope, args.now, inspectionId, async (tx) => {
@@ -272,7 +284,9 @@ export function setPointOutcome(
       outcome,
       visitNumber: visit.visitNumber,
     });
-    return { pointId, outcome, status };
+    const value = { pointId, outcome, status };
+    await completeKeyed(tx, userId, args.idempotency, value, 200);
+    return value;
   });
 }
 
@@ -289,15 +303,11 @@ async function assertPointIsDry(
   pointId: string,
   label: string,
 ): Promise<void> {
-  const last = await tx.moistureReading.findFirst({
-    where: { inspectionId, pointId, invalidatedAt: null },
-    orderBy: [{ recordedAt: "desc" }, { id: "desc" }],
-    select: { location: true, surfaceType: true, moistureLevel: true, unit: true },
-  });
+  const last = await newestValidReading(tx, inspectionId, pointId);
   if (!last) {
     throw new VisitRefusal(409, "CONFLICT", `${label} has no reading yet. Take a reading before marking it dry.`);
   }
-  const gap = await pointDryingGap(tx, inspectionId, last);
+  const gap = (await loadDryingJudge(tx, inspectionId))(last);
   if (gap) {
     throw new VisitRefusal(
       409,
@@ -307,30 +317,10 @@ async function assertPointIsDry(
   }
 }
 
-async function pointDryingGap(
-  tx: Prisma.TransactionClient,
-  inspectionId: string,
-  reading: MonitoredReading,
-) {
-  const [baselines, record] = await Promise.all([
-    tx.moistureReading.findMany({
-      where: { inspectionId, isBaseline: true, invalidatedAt: null },
-      select: CURRENT_DRYING_READING_SELECT,
-    }),
-    tx.dryingGoalRecord.findUnique({ where: { inspectionId }, select: { materialTargets: true } }),
-  ]);
-  const { failing } = evaluateDryingGoal(
-    [reading],
-    (record?.materialTargets as Record<string, number> | null) ?? {},
-    pickReferenceReadings(baselines),
-  );
-  return failing[0];
-}
-
 /** Undo a reason recorded on this visit ("Undo removed"). */
 export function clearPointOutcome(
   scope: Scope,
-  args: { inspectionId: string; visitId: string; pointId: string; userId: string; now: Date },
+  args: { inspectionId: string; visitId: string; pointId: string; userId: string; now: Date; idempotency?: IdempotentRequest | null },
 ) {
   const { inspectionId, visitId, pointId, userId } = args;
   return underJobLock(scope, args.now, inspectionId, async (tx) => {
@@ -351,7 +341,9 @@ export function clearPointOutcome(
         visitNumber: visit.visitNumber,
       });
     }
-    return { pointId, status: "ACTIVE" as const };
+    const value = { pointId, status: "ACTIVE" as const };
+    await completeKeyed(tx, userId, args.idempotency, value, 200);
+    return value;
   });
 }
 
@@ -377,44 +369,45 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
   });
   if (!visit) return null;
 
-  // By visit number, so an earlier visit's round shows the points as they
-  // stood then: not ones added later, and still the ones closed since.
-  const points = pointsOnVisitNumber(
-    await prisma.moisturePoint.findMany({
+  const [allPoints, visitReadings, outcomes] = await Promise.all([
+    prisma.moisturePoint.findMany({
       where: { inspectionId },
-      select: {
-        ...POINT_SELECT,
-        createdAt: true,
-        createdInVisit: { select: { visitNumber: true } },
-        closedInVisit: { select: { visitNumber: true } },
-      },
+      select: POINT_SELECT,
       orderBy: [{ room: "asc" }, { createdAt: "asc" }],
     }),
-    visit.visitNumber,
-  );
-  const ids = points.map((p) => p.id);
-  const [readings, outcomes] = ids.length
-    ? await Promise.all([
-        prisma.moistureReading.findMany({
-          where: { inspectionId, pointId: { in: ids }, invalidatedAt: null },
-          select: {
-            id: true,
-            pointId: true,
-            moistureLevel: true,
-            recordedAt: true,
-            siteVisitId: true,
-            siteVisit: { select: { visitNumber: true } },
-          },
-          orderBy: { recordedAt: "desc" },
-        }),
-        prisma.siteVisitPointOutcome.findMany({
-          where: { siteVisitId: visit.id, pointId: { in: ids }, clearedAt: null },
-          select: { pointId: true, outcome: true },
-        }),
-      ])
-    : [[], []];
-
+    // Invalidated ones too: the point was still measured on that visit.
+    prisma.moistureReading.findMany({
+      where: { inspectionId, siteVisitId: visit.id, pointId: { not: null } },
+      select: { pointId: true },
+    }),
+    prisma.siteVisitPointOutcome.findMany({
+      where: { siteVisitId: visit.id, clearedAt: null },
+      select: { pointId: true, outcome: true },
+    }),
+  ]);
   const outcomeBy = new Map(outcomes.map((o) => [o.pointId, o.outcome as PointOutcome]));
+  // An open visit's round is what the submit check asks for. A submitted
+  // visit's round is what it recorded, so a point closed or reopened since
+  // never changes it.
+  const points = visit.submittedAt
+    ? roundOnSubmittedVisit(allPoints, new Set(visitReadings.map((r) => r.pointId as string)), outcomeBy)
+    : pointsDueOnVisit(allPoints, visit.id);
+  const ids = points.map((p) => p.id);
+  const readings = ids.length
+    ? await prisma.moistureReading.findMany({
+        where: { inspectionId, pointId: { in: ids }, invalidatedAt: null },
+        select: {
+          id: true,
+          pointId: true,
+          moistureLevel: true,
+          recordedAt: true,
+          siteVisitId: true,
+          siteVisit: { select: { visitNumber: true } },
+        },
+        orderBy: [{ recordedAt: "desc" }, { id: "desc" }],
+      })
+    : [];
+
   const rows: RoundRow[] = points.map((p) => {
     const mine = readings.filter((r) => r.pointId === p.id);
     const today = mine.find((r) => r.siteVisitId === visit.id) ?? null;
@@ -425,8 +418,7 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
       room: p.room,
       position: p.position,
       material: p.material,
-      // As it stood on this visit, not as it stands today.
-      status: statusOnVisitNumber(p, visit.visitNumber) as typeof p.status,
+      status: p.status,
       last: last
         ? { moistureLevel: last.moistureLevel, recordedAt: last.recordedAt, visitNumber: last.siteVisit?.visitNumber ?? null }
         : null,

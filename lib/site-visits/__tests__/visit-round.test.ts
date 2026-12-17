@@ -4,8 +4,7 @@ import {
   parseNewPoint,
   pointLabel,
   pointsDueOnVisit,
-  pointsOnVisitNumber,
-  statusOnVisitNumber,
+  roundOnSubmittedVisit,
   type PointForRound,
 } from "../visit-round";
 
@@ -33,7 +32,10 @@ const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =
 
 const tx = {
   inspection: { findUnique: async () => ({ status: "IN_PROGRESS" }) },
-  siteVisit: { findFirst: async () => ({ ...db.visit }) },
+  siteVisit: {
+    findFirst: async () => ({ ...db.visit }),
+    create: async ({ data }: { data: Record<string, unknown> }) => ({ id: "v_new", ...data }),
+  },
   moisturePoint: {
     create: async ({ data }: { data: Omit<Point, "id" | "status" | "closedInVisitId"> }) => {
       const p = { ...data, id: `p${db.points.length + 1}`, status: "ACTIVE" as const, closedInVisitId: null };
@@ -41,6 +43,7 @@ const tx = {
       return p;
     },
     findFirst: async ({ where }: { where: Record<string, unknown> }) => db.points.find((p) => matches(p, where)) ?? null,
+    findMany: async ({ where }: { where: Record<string, unknown> }) => db.points.filter((p) => matches(p, where)),
     update: async ({ where, data }: { where: { id: string }; data: Partial<Point> }) =>
       Object.assign(db.points.find((p) => p.id === where.id)!, data),
     updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Partial<Point> }) => {
@@ -100,6 +103,7 @@ vi.mock("@/lib/capture/moisture-reading-writer", () => ({
 }));
 
 import { addPoint, clearPointOutcome, saveReading, setPointOutcome } from "../visit-round-writes";
+import { startVisit } from "../visit-writes";
 
 const base = { inspectionId: "insp_1", visitId: "v2", userId: "tech_1", now: new Date() };
 const SCOPE = { id: "insp_1" };
@@ -129,17 +133,17 @@ describe("the round rule", () => {
     expect(pointsDueOnVisit(pts, "v2").map((p) => p.id)).toEqual(["a", "b"]);
   });
 
-  it("shows an earlier visit's round as it stood then", () => {
-    const v = (n: number) => ({ visitNumber: n });
-    const history = [
-      { id: "kept", room: "Hall", position: null, status: "ACTIVE" as const, closedInVisitId: null, createdInVisit: v(1), closedInVisit: null },
-      { id: "added-later", room: "Hall", position: null, status: "ACTIVE" as const, closedInVisitId: null, createdInVisit: v(3), closedInVisit: null },
-      { id: "removed-on-2", room: "Hall", position: null, status: "REMOVED" as const, closedInVisitId: "v2", createdInVisit: v(1), closedInVisit: v(2) },
-      { id: "stopped-on-1", room: "Hall", position: null, status: "STOPPED" as const, closedInVisitId: "v1", createdInVisit: v(1), closedInVisit: v(1) },
+  it("shows a submitted visit's round from what it recorded, whatever the point is now", () => {
+    const now = [
+      { id: "read", room: "Hall", position: null, status: "REMOVED" as const, closedInVisitId: "v3" },
+      { id: "stopped-then-reopened", room: "Hall", position: null, status: "ACTIVE" as const, closedInVisitId: null },
+      { id: "not-on-this-visit", room: "Hall", position: null, status: "ACTIVE" as const, closedInVisitId: null },
     ];
-    expect(pointsOnVisitNumber(history, 2).map((p) => p.id)).toEqual(["kept", "removed-on-2"]);
-    expect(pointsOnVisitNumber(history, 1).map((p) => p.id)).toEqual(["kept", "removed-on-2", "stopped-on-1"]);
-    expect(pointsOnVisitNumber(history, 3).map((p) => p.id)).toEqual(["kept", "added-later"]);
+    const round = roundOnSubmittedVisit(now, new Set(["read"]), new Map([["stopped-then-reopened", "DRY_STOPPED"]]));
+    expect(round.map((p) => [p.id, p.status])).toEqual([
+      ["read", "ACTIVE"],
+      ["stopped-then-reopened", "STOPPED"],
+    ]);
   });
 
   it("names each point missing both a reading and a reason", () => {
@@ -360,18 +364,57 @@ describe("adding a point", () => {
   });
 });
 
-describe("statusOnVisitNumber: a past visit shows the point as it stood then", () => {
-  const removedOn3 = { status: "REMOVED", closedInVisit: { visitNumber: 3 } };
-  it("removed on visit 3 is ACTIVE on visits 1 and 2", () => {
-    expect(statusOnVisitNumber(removedOn3, 1)).toBe("ACTIVE");
-    expect(statusOnVisitNumber(removedOn3, 2)).toBe("ACTIVE");
+describe("a keyed reading, reason or undo", () => {
+  const keyed = { ...base, pointId: "p1", idempotency: { key: "key-12345678", method: "PUT", path: "/p", rawBody: "{}" } };
+  const writes = [
+    ["a reading", () => saveReading(SCOPE, { ...keyed, moistureLevel: 12 })],
+    ["a reason", () => setPointOutcome(SCOPE, { ...keyed, outcome: "MATERIAL_REMOVED" })],
+    ["an undo", () => clearPointOutcome(SCOPE, keyed)],
+  ] as const;
+
+  it.each(writes)("%s completes its retry record in the same save", async (_name, write) => {
+    const res = await write();
+    expect(db.idempotencyCompleted).toEqual([
+      { key: "key-12345678", responseStatus: 200, responseBody: JSON.stringify({ data: (res as { value: unknown }).value }) },
+    ]);
   });
-  it("shows REMOVED on the closing visit and after", () => {
-    expect(statusOnVisitNumber(removedOn3, 3)).toBe("REMOVED");
-    expect(statusOnVisitNumber(removedOn3, 4)).toBe("REMOVED");
+
+  it.each(writes)("%s is refused, so it rolls back, when the retry record was lost", async (_name, write) => {
+    db.idempotencyLost = true;
+    expect(await write()).toMatchObject({ ok: false, refusal: { status: 409 } });
   });
-  it("an active point is active; a closed point with no closing visit keeps its status", () => {
-    expect(statusOnVisitNumber({ status: "ACTIVE", closedInVisit: null }, 1)).toBe("ACTIVE");
-    expect(statusOnVisitNumber({ status: "STOPPED", closedInVisit: null }, 1)).toBe("STOPPED");
+});
+
+describe("a stopped point whose goal moved", () => {
+  const dryReading = { id: "r_dry", inspectionId: "insp_1", pointId: "p1", siteVisitId: "v1", moistureLevel: 1, invalidatedAt: null, surfaceType: "plasterboard", location: "Hallway", unit: "PERCENT_MC" };
+  const reference = (moistureLevel: number) => ({ ...dryReading, id: "ref", pointId: "other", isBaseline: true, moistureLevel, recordedAt: new Date("2026-12-01"), createdAt: new Date("2026-12-01") });
+  const start = async () => {
+    // No visit is open; startVisit then creates the next one.
+    const find = vi.spyOn(tx.siteVisit, "findFirst").mockResolvedValueOnce(null as never);
+    try {
+      return await startVisit(SCOPE, { inspectionId: "insp_1", userId: "tech_1", arrivedAt: base.now, now: base.now });
+    } finally {
+      find.mockRestore();
+    }
+  };
+  beforeEach(() => {
+    Object.assign(db.points[0], { status: "STOPPED", closedInVisitId: "v1" });
+    db.readings = [dryReading as never];
+    db.outcomes = [{ siteVisitId: "v1", pointId: "p1", outcome: "DRY_STOPPED", clearedAt: null }];
+  });
+
+  it("returns to the next visit's round, and the earlier visit keeps its reason", async () => {
+    db.readings.push(reference(0.5) as never);
+    expect((await start()).ok).toBe(true);
+    expect(db.points[0]).toMatchObject({ status: "ACTIVE", closedInVisitId: null });
+    expect(db.outcomes[0].clearedAt).toBeNull();
+    expect(db.audits).toContain("Monitoring point reopened: above its drying goal");
+  });
+
+  it("stays stopped while its newest reading still meets the goal; a REMOVED point is never touched", async () => {
+    expect((await start()).ok).toBe(true);
+    expect(db.points[0]).toMatchObject({ status: "STOPPED", closedInVisitId: "v1" });
+    expect(db.points[1]).toMatchObject({ status: "REMOVED", closedInVisitId: "v1" });
+    expect(db.audits).toEqual([]);
   });
 });

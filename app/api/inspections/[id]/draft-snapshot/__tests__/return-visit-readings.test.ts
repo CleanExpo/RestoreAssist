@@ -1,10 +1,12 @@
 /**
  * Return-visit round: the NIR form never changes or removes a reading taken
  * on a permanent monitoring point. The visit's round owns it (Astra review of
- * #2872). An unchanged resubmission still saves, and nothing is written to it.
+ * #2872). An unchanged resubmission still saves; only a new place on the plan
+ * is written to it, never its measurement or role.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { expectRefused } from "@/tests/helpers/expect-refused";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/pulse/notify-client-change", () => ({
@@ -72,6 +74,8 @@ const POINT_READING = {
   surfaceType: "Plasterboard",
   moistureLevel: 21,
   depth: "Surface",
+  isBaseline: false,
+  isMonitoringPoint: true,
 };
 /** A reading written from a signed capture: it carries the evidence link. */
 const SIGNED_READING = {
@@ -172,8 +176,7 @@ describe("the NIR form and a return-visit reading", () => {
       moistureReadings: [{ ...sentPoint, moistureLevel: 14 }],
       baseIds: { moistureReadings: ["mr_point"] },
     });
-    expect(response.status).toBe(409);
-    expect(JSON.stringify(await response.json())).toContain("return visit");
+    await expectRefused(response, 409, /was taken on a return visit\. Change it in that visit's round/);
     nothingWritten();
   });
 
@@ -183,15 +186,36 @@ describe("the NIR form and a return-visit reading", () => {
       "pointId" in where ? { location: POINT_READING.location } : null,
     );
     const response = await save({ moistureReadings: [], baseIds: { moistureReadings: ["mr_point"] } });
-    expect(response.status).toBe(409);
-    expect(JSON.stringify(await response.json())).toContain("can't be removed here");
+    await expectRefused(response, 409, /was taken on a return visit and can't be removed here/);
     nothingWritten();
+  });
+
+  it("refuses a save that changes the reading's role, and writes nothing", async () => {
+    db.readingFindMany.mockResolvedValue([POINT_READING]);
+    const response = await save({
+      moistureReadings: [{ ...sentPoint, isBaseline: true }],
+      baseIds: { moistureReadings: ["mr_point"] },
+    });
+    await expectRefused(response, 409, /was taken on a return visit\. Change it in that visit's round/);
+    nothingWritten();
+  });
+
+  it("saves a moved pin on the reading, and nothing else about it", async () => {
+    db.readingFindMany.mockResolvedValue([POINT_READING]);
+    const response = await save({
+      moistureReadings: [{ ...sentPoint, isBaseline: false, isMonitoringPoint: true, mapX: 0.5, mapY: 0.25 }],
+      baseIds: { moistureReadings: ["mr_point"] },
+    });
+    expect(response.status).toBe(200);
+    expect(db.tx.moistureReading.updateMany.mock.calls).toEqual([
+      [{ where: { id: "mr_point", inspectionId: "insp_1", pointId: { not: null } }, data: { mapX: 0.5, mapY: 0.25 } }],
+    ]);
   });
 
   it("saves an unchanged resubmission without writing to the reading", async () => {
     db.readingFindMany.mockResolvedValue([POINT_READING, UNSIGNED_READING]);
     const response = await save({
-      moistureReadings: [{ ...sentPoint, mapX: 0.5 }, asSent(UNSIGNED_READING)],
+      moistureReadings: [sentPoint, asSent(UNSIGNED_READING)],
       baseIds: { moistureReadings: ["mr_point", "mr_plain"] },
     });
     expect(response.status).toBe(200);

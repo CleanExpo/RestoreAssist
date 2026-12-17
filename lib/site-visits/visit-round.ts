@@ -52,36 +52,23 @@ export function pointsDueOnVisit<P extends PointForRound>(points: P[], visitId: 
 }
 
 /**
- * The points measured on visit number `visitNumber`, for any visit, past or
- * current: added on or before it, and not closed on an earlier one. A point a
- * later visit added is not shown on an earlier visit's round.
+ * A submitted visit's round, from what that visit recorded. Submit was refused
+ * until every due point had a reading or a reason, so those points are exactly
+ * the ones it measured. Each shows the status that visit left it in. A point's
+ * current status is not used: it says nothing about an earlier visit once the
+ * point has been closed or reopened since.
  */
-export function pointsOnVisitNumber<
-  P extends PointForRound & {
-    createdInVisit: { visitNumber: number } | null;
-    closedInVisit: { visitNumber: number } | null;
-  },
->(points: P[], visitNumber: number): P[] {
-  return points.filter((p) => {
-    if (p.createdInVisit && p.createdInVisit.visitNumber > visitNumber) return false;
-    if (p.status === "ACTIVE") return true;
-    return p.closedInVisit !== null && p.closedInVisit.visitNumber >= visitNumber;
-  });
-}
-
-/**
- * A point's status as it stood on a given visit: a point removed or stopped
- * on visit 3 was still ACTIVE on visits 1 and 2. On the closing visit itself,
- * and after, it shows its closed status.
- */
-export function statusOnVisitNumber(
-  p: { status: string; closedInVisit: { visitNumber: number } | null },
-  visitNumber: number,
-): string {
-  if (p.status !== "ACTIVE" && p.closedInVisit && p.closedInVisit.visitNumber > visitNumber) {
-    return "ACTIVE";
-  }
-  return p.status;
+export function roundOnSubmittedVisit<P extends PointForRound>(
+  points: P[],
+  readPointIds: ReadonlySet<string>,
+  outcomes: ReadonlyMap<string, PointOutcome>,
+): P[] {
+  return points
+    .filter((p) => readPointIds.has(p.id) || outcomes.has(p.id))
+    .map((p) => {
+      const outcome = outcomes.get(p.id);
+      return { ...p, status: outcome ? STATUS_AFTER_OUTCOME[outcome] : "ACTIVE" };
+    });
 }
 
 export type RoundMissingItem = { field: `point:${string}`; label: string };

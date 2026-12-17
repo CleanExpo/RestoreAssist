@@ -25,7 +25,7 @@ import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { assertInspectionAssignedWrite, writeWithinInspectionScope } from "@/lib/auth/assert-tenancy";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { groupReadings } from "@/lib/services/ai/group-readings";
 import {
@@ -288,11 +288,9 @@ export async function PATCH(
     }
 
     // updateMany with inspectionId guard prevents cross-inspection IDOR.
-    const result = await prisma.$transaction(async (tx) => {
-      await tx.inspection.updateMany({
-        where: { id: inspectionId },
-        data: { updatedAt: new Date() },
-      });
+    // The job lock is claimed with the caller's scope, so reach lost since the
+    // check above writes nothing.
+    const result = await writeWithinInspectionScope(tenancy.data.inspectionManyWhere, { updatedAt: new Date() }, async (tx) => {
       let updated = 0;
       for (const op of ops) {
         const r = await (tx.moistureReading.updateMany as any)({
@@ -324,6 +322,13 @@ export async function PATCH(
       }
       return { updated, cleared };
     });
+    if (!result) {
+      return apiError(request, {
+        code: "NOT_FOUND",
+        message: "Inspection not found",
+        status: 404,
+      });
+    }
 
     await prisma.auditLog
       .create({

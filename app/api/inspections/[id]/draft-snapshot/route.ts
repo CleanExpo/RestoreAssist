@@ -353,6 +353,8 @@ export async function PUT(
             // Return-visit round: a reading on a permanent monitoring point
             // belongs to that visit's round and is never edited here.
             pointId: true,
+            isBaseline: true,
+            isMonitoringPoint: true,
           },
           take: readingIds.length,
         })
@@ -420,8 +422,8 @@ export async function PUT(
       }
     }
     // Return-visit round: this form never changes or deletes a reading taken
-    // on a permanent monitoring point; the visit's round owns it. Sent back
-    // unchanged, it is left exactly as stored.
+    // on a permanent monitoring point; the visit's round owns its value and
+    // its role. Where it sits on the plan is this form's to change.
     const pointReadingIds = new Set<string>();
     for (const stored of existingReadings) {
       if (!stored.pointId) continue;
@@ -437,7 +439,9 @@ export async function PUT(
         !same(submitted.location, stored.location, 200) ||
         !same(submitted.surfaceType, stored.surfaceType, 100) ||
         submitted.moistureLevel !== stored.moistureLevel ||
-        !same(submitted.depth, stored.depth, 50)
+        !same(submitted.depth, stored.depth, 50) ||
+        (submitted.isBaseline !== undefined && submitted.isBaseline !== stored.isBaseline) ||
+        (submitted.isMonitoringPoint !== undefined && submitted.isMonitoringPoint !== stored.isMonitoringPoint)
       ) {
         return apiError(request, {
           code: "CONFLICT",
@@ -796,8 +800,21 @@ export async function PUT(
       // change, so its pin, room, flags, device, notes and recorded time stay.
       for (const reading of data.moistureReadings) {
         if (!reading.id || !retainedReadingIds.has(reading.id)) continue;
-        // Proved unchanged above; the round owns it, so nothing is written.
-        if (pointReadingIds.has(reading.id)) continue;
+        const placement = {
+          ...(reading.mapX !== undefined && { mapX: reading.mapX }),
+          ...(reading.mapY !== undefined && { mapY: reading.mapY }),
+          ...(reading.sketchRoomId !== undefined && { sketchRoomId: reading.sketchRoomId }),
+        };
+        if (pointReadingIds.has(reading.id)) {
+          // The measurement was proved unchanged above; the round owns it.
+          if (Object.keys(placement).length === 0) continue;
+          const placed = await tx.moistureReading.updateMany({
+            where: { id: reading.id, inspectionId: id, pointId: { not: null } },
+            data: placement,
+          });
+          if (placed.count !== 1) throw new ReadingChangedError();
+          continue;
+        }
         const updated = await tx.moistureReading.updateMany({
           where: {
             id: reading.id,
@@ -818,11 +835,7 @@ export async function PUT(
               moistureLevel: reading.moistureLevel,
               depth: sanitizeString(reading.depth, 50),
             }),
-            ...(reading.mapX !== undefined && { mapX: reading.mapX }),
-            ...(reading.mapY !== undefined && { mapY: reading.mapY }),
-            ...(reading.sketchRoomId !== undefined && {
-              sketchRoomId: reading.sketchRoomId,
-            }),
+            ...placement,
             ...(reading.isBaseline !== undefined && {
               isBaseline: reading.isBaseline,
             }),

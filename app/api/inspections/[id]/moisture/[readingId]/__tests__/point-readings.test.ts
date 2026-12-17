@@ -15,6 +15,7 @@ const m = vi.hoisted(() => ({
   updateMany: vi.fn(),
   txUpdateMany: vi.fn(),
   txFindReading: vi.fn(),
+  newest: null as null | { location: string; surfaceType: string; moistureLevel: number; unit: string },
   reopen: vi.fn(),
   clearOutcome: vi.fn(),
   txAudit: vi.fn(),
@@ -39,12 +40,15 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
       moisturePoint: { updateMany: m.reopen },
       siteVisitPointOutcome: { updateMany: m.clearOutcome },
       moistureReading: {
-        findFirst: m.txFindReading,
+        // The newest-valid-reading query is the only one that sorts.
+        findFirst: async (q: { orderBy?: unknown }) => (q.orderBy ? m.newest : m.txFindReading(q)),
+        findMany: async () => [],
         updateMany: async (a: unknown) => {
           m.lockedWrites.push("moistureReading.updateMany");
           return m.txUpdateMany(a);
         },
       },
+      dryingGoalRecord: { findUnique: async () => null },
       auditLog: {
         create: async (a: unknown) => {
           m.lockedWrites.push("auditLog.create");
@@ -74,6 +78,7 @@ const req = (method: string, body?: unknown) =>
 beforeEach(() => {
   vi.clearAllMocks();
   m.lockedWrites = [];
+  m.newest = null;
   m.claim.mockResolvedValue(true);
   m.txFindReading.mockResolvedValue({ pointId: null });
   m.txUpdateMany.mockResolvedValue({ count: 1 });
@@ -145,6 +150,22 @@ describe.each([
         userId: "u1",
       }),
     });
+  });
+
+  it("keeps the point stopped while its newest remaining reading is dry", async () => {
+    m.newest = { location: "Hall", surfaceType: "plasterboard", moistureLevel: 1, unit: "PERCENT_MC" };
+    const res = await invalidate(req(method, { reason: "Meter fault" }), { params });
+    expect(res.status).toBe(200);
+    expect(m.reopen).not.toHaveBeenCalled();
+    expect(m.clearOutcome).not.toHaveBeenCalled();
+  });
+
+  it("reopens the point when its newest remaining reading is wet", async () => {
+    m.newest = { location: "Hall", surfaceType: "plasterboard", moistureLevel: 24, unit: "PERCENT_MC" };
+    m.reopen.mockResolvedValue({ count: 1 });
+    const res = await invalidate(req(method, { reason: "Meter fault" }), { params });
+    expect(res.status).toBe(200);
+    expect(m.reopen).toHaveBeenCalledTimes(1);
   });
 
   it("leaves REMOVED and ACTIVE points and their outcomes untouched", async () => {
