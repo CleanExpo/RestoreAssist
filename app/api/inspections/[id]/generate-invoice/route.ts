@@ -17,6 +17,12 @@ import { mirrorClaimProgressLifecycleState } from "@/lib/claim-progress/mirror-l
 import { resolveCanonicalClientForInspection } from "@/lib/canonical/resolve-job-client";
 import { loadActorProgressRole } from "@/lib/progress/actor-role";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { dueDateFor, termsSentence } from "@/lib/invoices/payment-terms";
+import {
+  loadDeductibleDeposit,
+  loadJobTerms,
+} from "@/lib/invoices/job-billing-terms";
+import { depositDeductionLine } from "@/lib/invoices/deposit-invoice";
 import {
   ROUNDING_LINE_CATEGORY,
   roundingLines,
@@ -557,6 +563,10 @@ export async function POST(
           contingency: true,
           escalation: true,
           totalIncGST: true,
+          termsType: true,
+          depositPercent: true,
+          netDays: true,
+          termsNote: true,
           lineItems: {
             orderBy: { displayOrder: "asc" },
             take: 500,
@@ -621,9 +631,16 @@ export async function POST(
         });
       }
 
-      // Due date: 14 days from now
-      const dueDate = new Date();
-      dueDate.setDate(dueDate.getDate() + 14);
+      // Founder ruling 17/12/2026: the due date follows the payment terms
+      // for this job: the job's override, else the client's own terms, else
+      // the business default, else 30 days from the invoice date.
+      const terms = await loadJobTerms({
+        jobOwnerId,
+        clientId: client.id,
+        job: estimate,
+      });
+      const invoiceDate = new Date();
+      const dueDate = dueDateFor(terms, invoiceDate, "final");
 
       // Build line items
       let subtotalExGST = 0;
@@ -734,6 +751,21 @@ export async function POST(
           xeroAccountCode: null,
         });
       }
+      // A deposit already invoiced on this quote is deducted, so the client is
+      // never billed twice for it. A cancelled, written-off or refunded deposit
+      // is not deducted.
+      const deposit = await loadDeductibleDeposit(estimate.id);
+      if (deposit) {
+        subtotalExGST -= deposit.subtotalExGST;
+        gstAmount -= deposit.gstAmount;
+        lineItemsData.push({
+          ...depositDeductionLine(deposit, gstTreatment.xeroTaxType),
+          sortOrder: lineItemsData.length,
+          estimateLineItemId: null,
+          code: null,
+          xeroAccountCode: null,
+        });
+      }
       const totalIncGST = subtotalExGST + gstAmount;
       const notes = `Generated from approved estimate ${estimate.id} (version ${estimate.version}) for inspection ${inspection.inspectionNumber}`;
 
@@ -823,8 +855,9 @@ export async function POST(
               reportAddressSnapshot: report.propertyAddress,
               estimateRefSnapshot: `Estimate-${estimate.id.slice(0, 8)}-v${estimate.version}`,
               clientNameSnapshot: client.name,
-              invoiceDate: new Date(),
+              invoiceDate,
               dueDate,
+              terms: termsSentence(terms),
               subtotalExGST,
               gstAmount,
               totalIncGST,

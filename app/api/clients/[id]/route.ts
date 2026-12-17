@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { CLIENT_TYPES, validateTerms } from "@/lib/invoices/payment-terms";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -223,6 +224,35 @@ export async function PUT(
       brandPrimaryColor = parsed.data;
     }
 
+    // Founder ruling 17/12/2026: each client carries its own type and payment
+    // terms. Only touched when the form sends them; blank terms inherit the
+    // business default (lib/invoices/payment-terms.ts).
+    let clientTerms: Record<string, unknown> = {};
+    if (body.clientType !== undefined) {
+      if (
+        body.clientType !== null &&
+        !(CLIENT_TYPES as readonly unknown[]).includes(body.clientType)
+      ) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: `Client type must be one of: ${CLIENT_TYPES.join(", ")}`,
+          status: 400,
+        });
+      }
+      clientTerms.clientType = body.clientType;
+    }
+    if (body.termsType !== undefined) {
+      const terms = validateTerms(body, true);
+      if (!terms.ok) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: terms.error,
+          status: 400,
+        });
+      }
+      clientTerms = { ...clientTerms, ...terms.value };
+    }
+
     // Check if client exists and belongs to user
     const existingClient = await prisma.client.findFirst({
       where: {
@@ -277,6 +307,7 @@ export async function PUT(
       // null clears it (back to RA defaults at render time).
       ...(brandLogoUrl !== undefined ? { brandLogoUrl } : {}),
       ...(brandPrimaryColor !== undefined ? { brandPrimaryColor } : {}),
+      ...clientTerms,
     };
     const writeClient = (db: Pick<typeof prisma, "client">) =>
       db.client.update({

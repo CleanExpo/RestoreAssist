@@ -8,6 +8,14 @@ import toast from "react-hot-toast";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { CLIENT_NOTES_MAX_LENGTH } from "@/lib/clients/notes";
 import { PULSE_OPT_OUT_STAFF_NOTE } from "@/lib/pulse/pulse-inspection-ui-copy";
+import { CLIENT_TYPES, CLIENT_TYPE_LABELS } from "@/lib/invoices/payment-terms";
+import {
+  EMPTY_TERMS,
+  PaymentTermsFields,
+  termsFromApi,
+  termsToApi,
+  type TermsValue,
+} from "@/components/invoices/PaymentTermsFields";
 
 interface ClientFormData {
   name: string;
@@ -19,6 +27,8 @@ interface ClientFormData {
   notes: string;
   pulseOptOut: boolean;
   status: string;
+  clientType: string;
+  terms: TermsValue;
 }
 
 const STATUS_OPTIONS = ["ACTIVE", "INACTIVE", "PROSPECT", "ARCHIVED"];
@@ -45,6 +55,8 @@ export default function ClientEditPage() {
     notes: "",
     pulseOptOut: false,
     status: "ACTIVE",
+    clientType: "",
+    terms: EMPTY_TERMS,
   });
 
   useEffect(() => {
@@ -74,6 +86,8 @@ export default function ClientEditPage() {
         notes: data.notes ?? "",
         pulseOptOut: data.pulseOptOut === true,
         status: data.status ?? "ACTIVE",
+        clientType: data.clientType ?? "",
+        terms: termsFromApi(data),
       });
     } catch (err) {
       console.error("Error fetching client:", err);
@@ -114,7 +128,12 @@ export default function ClientEditPage() {
       const response = await fetch(`/api/clients/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({
+          ...form,
+          terms: undefined,
+          clientType: form.clientType || null,
+          ...termsToApi(form.terms),
+        }),
       });
 
       if (!response.ok) {
@@ -317,6 +336,38 @@ export default function ClientEditPage() {
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* Client type and payment terms (founder ruling 17/12/2026) */}
+          <div className="space-y-3 rounded-lg border border-slate-600 p-4">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="clientType"
+                className="block text-sm font-medium text-brand-slate dark:text-slate-300"
+              >
+                Client type
+              </label>
+              <select
+                id="clientType"
+                name="clientType"
+                value={form.clientType}
+                onChange={handleChange}
+                className="w-full px-3 py-2 bg-brand-cream dark:bg-slate-700/50 border border-slate-600 rounded-lg text-brand-navy dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-harbour-500"
+              >
+                <option value="">Not set</option>
+                {CLIENT_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {CLIENT_TYPE_LABELS[t]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <PaymentTermsFields
+              id="client-terms"
+              value={form.terms}
+              onChange={(terms) => setForm((f) => ({ ...f, terms }))}
+              inheritLabel="Use my business default"
+            />
           </div>
 
           {/* Notes */}
