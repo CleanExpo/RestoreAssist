@@ -17,12 +17,7 @@ import {
   buildClientStatusFeed,
   clientStepRank,
 } from "@/lib/portal/client-status-feed";
-import { CURRENT_DRYING_JOB_SELECT } from "@/lib/moisture/current-drying";
-import {
-  buildDryingTimeline,
-  DRYING_TIMELINE_GOAL_SELECT,
-  dryingTimelineInput,
-} from "@/lib/portal/drying-timeline";
+import { buildDryingTimeline } from "@/lib/portal/drying-timeline";
 import { auDateKey } from "./au-date";
 import {
   dispatchPulseNotification,
@@ -32,6 +27,9 @@ import {
 } from "./dispatcher";
 
 const DRYING_EVENT = "DRYING_GOAL_CHANGE";
+
+// More readings than any real job holds; a bound, not a business rule.
+const MAX_READINGS = 5000;
 
 /**
  * Keep the request alive until the email work ends, so a host that stops work
@@ -206,7 +204,23 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     where: { id: inspectionId },
     select: {
       affectedAreas: { select: { id: true, roomZoneId: true } },
-      ...CURRENT_DRYING_JOB_SELECT,
+      moisturePoints: { select: { id: true }, take: 1 },
+      moistureReadings: {
+        // A voided reading must never be what the client is told about.
+        where: { invalidatedAt: null },
+        select: {
+          location: true,
+          surfaceType: true,
+          moistureLevel: true,
+          recordedAt: true,
+          isBaseline: true,
+          unit: true,
+          invalidatedAt: true,
+        },
+        // Newest first, so the bound can only ever drop the oldest readings.
+        orderBy: { recordedAt: "desc" },
+        take: MAX_READINGS,
+      },
     },
   });
   if (!job) {
@@ -216,9 +230,16 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
 
   const goal = await prisma.dryingGoalRecord.findUnique({
     where: { inspectionId },
-    select: DRYING_TIMELINE_GOAL_SELECT,
+    select: { targetCategory: true, targetClass: true },
   });
-  const areas = buildDryingTimeline({ ...dryingTimelineInput(job, goal), now });
+  const areas = buildDryingTimeline({
+    areas: job.affectedAreas,
+    readings: [...job.moistureReadings].reverse(),
+    targetCategory: goal?.targetCategory,
+    targetClass: goal?.targetClass,
+    points: job.moisturePoints,
+    now,
+  });
   if (areas.length === 0) {
     logOutcome(inspectionId, "drying", "skipped:no_areas");
     return;

@@ -17,7 +17,6 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
-import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { submitVisit, visitRefusalResponse } from "@/lib/site-visits/visit-writes";
 
 
@@ -43,8 +42,6 @@ export async function POST(
     // audit row commits with the submit (lib/site-visits/visit-writes.ts).
     const result = await submitVisit(tenancy.data.inspectionManyWhere, { inspectionId: id, visitId, userId, now: new Date() });
     if (!result.ok) return visitRefusalResponse(request, result.refusal);
-    // No area is confirmed dry while a visit is open, so closing one can change that.
-    void notifyClientDryingChange(id);
     return NextResponse.json({ data: result.value });
   } catch (error) {
     return fromException(request, error, { stage: "site-visit-submit" });

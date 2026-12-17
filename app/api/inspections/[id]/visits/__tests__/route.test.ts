@@ -60,7 +60,6 @@ vi.mock("@/lib/storage/sign-stored-url", () => ({
 vi.mock("@/lib/storage/media-owner", () => ({
   loadMediaOwner: async (inspectionId: string) => ({ inspectionId }),
 }));
-vi.mock("@/lib/pulse/notify-client-change", () => ({ notifyClientDryingChange: vi.fn() }));
 vi.mock("@/lib/prisma", () => {
   const tx = {
     inspection: { findUnique: m.inspectionFindUnique },

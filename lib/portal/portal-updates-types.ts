@@ -1,7 +1,7 @@
 export interface PortalAreaDryingState {
   areaId: string;
   areaLabel: string;
-  status: "on-track" | "needs-attention" | "awaiting-reading" | "not-confirmed";
+  status: "on-track" | "needs-attention" | "not-confirmed";
   estimateLabel: string;
 }
 

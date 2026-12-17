@@ -30,10 +30,7 @@ function readingTimestamp(r: MoistureReadingRow): number {
   return Number.isFinite(t) ? t : 0;
 }
 
-/** The spot a reading measures: its permanent point, else location and material. */
-export function spotKey(
-  r: Pick<MoistureReadingRow, "pointId" | "location" | "surfaceType">,
-): string {
+function pointKey(r: MoistureReadingRow): string {
   // A permanent point is its own identity: two points in one room on the same
   // material never collapse into one reading. Older readings without a point
   // keep grouping by location and material.
@@ -53,7 +50,7 @@ export function latestMonitoringReadingsForDryingGoal<T extends MoistureReadingR
   const byKey = new Map<string, T>();
 
   for (const reading of candidates) {
-    const key = spotKey(reading);
+    const key = pointKey(reading);
     const existing = byKey.get(key);
     if (!existing || readingTimestamp(reading) >= readingTimestamp(existing)) {
       byKey.set(key, reading);

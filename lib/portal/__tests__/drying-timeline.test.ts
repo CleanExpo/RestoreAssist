@@ -1,6 +1,4 @@
 import { describe, it, expect } from "vitest";
-import { assessCurrentDrying } from "@/lib/moisture/current-drying";
-import { sanitizeString } from "@/lib/sanitize";
 import {
   buildDryingTimeline,
   DRY_COMPLETE_ESTIMATE_LABEL,
@@ -378,132 +376,23 @@ describe("buildDryingTimeline — per-material reference goals (RA-8508 + RA-853
   });
 });
 
-// The client view words certification's own result (lib/moisture/current-drying.ts).
-describe("buildDryingTimeline — the same answer as the drying certificate", () => {
-  type Place = { sketchRoomId?: string; sketchRoom?: { name: string } };
-  type P = { id: string; room: string; status: string } & Place;
-  const DRY = 1;
-  const WET = 24;
-  const point = (id: string, room: string, over: Partial<P> = {}): P => ({ id, room, status: "ACTIVE", ...over });
-  const reading = (at: P | string, moistureLevel: number, day = 2) => {
-    const p = typeof at === "string" ? null : at;
-    return {
-      location: p ? `${p.room} · north wall` : (at as string),
-      surfaceType: "plasterboard",
-      moistureLevel,
-      recordedAt: new Date(Date.UTC(2026, 11, day)),
-      createdAt: new Date(Date.UTC(2026, 11, day)),
-      isBaseline: false,
-      isMonitoringPoint: true,
-      unit: "PERCENT_MC",
-      invalidatedAt: null,
-      pointId: p?.id ?? null,
-      point: p && { status: p.status, room: p.room },
-      sketchRoomId: p?.sketchRoomId ?? null,
-      sketchRoom: p?.sketchRoom ?? null,
-    };
-  };
-  type R = ReturnType<typeof reading>;
-  const run = (rooms: string[], points: P[], readings: R[], openVisit: { visitNumber: number } | null = null) => {
-    const required = points.filter((p) => p.status !== "REMOVED");
-    const states = buildDryingTimeline({
-      areas: rooms.map((roomZoneId, i) => ({ id: `a${i}`, roomZoneId })),
-      readings: readings as never,
-      points: required as never,
-      openVisit,
-      now: new Date(Date.UTC(2026, 11, 5)),
-    });
-    const certificate = assessCurrentDrying(readings as never, required as never, {}, openVisit);
-    return { states, dry: states.map(isAreaAtDryingGoal), status: states.map((s) => s.status), met: certificate.met };
-  };
+describe("buildDryingTimeline — a job with permanent monitoring points", () => {
+  const row = (location: string, moistureLevel: number) => ({
+    location, surfaceType: "plasterboard", moistureLevel, recordedAt: NOW, isBaseline: false, unit: "PERCENT_MC", invalidatedAt: null,
+  });
+  const areas = ["Kitchen", "Hallway", "Not measured"].map((roomZoneId, i) => ({ id: `a${i}`, roomZoneId }));
+  const readings = [row("Kitchen", 1), row("Hallway", 24)];
 
-  it("a wet point linked to a drawn room with a different name: no area looks dry", () => {
-    const wet = point("wet", "Rear", { sketchRoomId: "room_1", sketchRoom: { name: "Sunroom" } });
-    const { dry, status, met } = run(["Kitchen", "Hallway"], [wet], [reading(wet, WET), reading("Kitchen", DRY), reading("Hallway", DRY)]);
-    expect(met).toBe(false);
-    expect(dry).toEqual([false, false]);
-    expect(status).toEqual(["not-confirmed", "not-confirmed"]);
+  it("shows every area as not confirmed, whatever its readings say", () => {
+    const states = buildDryingTimeline({ areas, readings, points: [{ id: "p1" }], now: NOW });
+    expect(states).toEqual(areas.map((a) => ({
+      areaId: a.id, areaLabel: a.roomZoneId, status: "not-confirmed", estimateLabel: "Estimate: drying not confirmed for this area yet.",
+    })));
+    expect(states.some(isAreaAtDryingGoal)).toBe(false);
   });
 
-  it.each([
-    ["by ID", "room_1", { sketchRoomId: "room_1", sketchRoom: { name: "Sunroom" } }],
-    ["by name", "Sunroom", { sketchRoomId: "room_1", sketchRoom: { name: "Sunroom" } }],
-  ])("a wet point in a drawn room that names the area %s shows there", (_how, area, drawn) => {
-    const wet = point("wet", "Rear", drawn);
-    expect(run([area], [wet], [reading(wet, WET), reading(area, DRY, 3)]).status).toEqual(["needs-attention"]);
-  });
-
-  describe('"Kitchen & Dining", however it was stored', () => {
-    const plain = "Kitchen & Dining";
-    const once = sanitizeString(plain, 200);
-    const twice = sanitizeString(once, 200); // the form saves back the name it loaded
-    const stored = [plain, once, twice];
-    it.each(stored.flatMap((area) => stored.map((room) => [area, room] as const)))("area %s, point in %s", (area, room) => {
-      const p = point("p", room);
-      const wet = run([area], [p], [reading(p, WET), reading(area, DRY, 3)]);
-      expect(wet).toMatchObject({ dry: [false], status: ["needs-attention"], met: false });
-      expect(run([area], [p], [reading(p, DRY), reading(area, DRY, 3)])).toMatchObject({ dry: [true], met: true });
-    });
-    it("two spellings of one room stay two spots, as in the certificate", () => {
-      const { dry, met } = run([once], [], [reading(plain, WET, 2), reading(once, DRY, 3)]);
-      expect({ dry, met }).toEqual({ dry: [false], met: false });
-    });
-  });
-
-  it("a dry reading speaks only for its own room; a wet one holds back every room it names", () => {
-    const drawnKitchen = point("p", "Dining Room", { sketchRoomId: "room_1", sketchRoom: { name: "Kitchen" } });
-    const rooms = ["Kitchen", "Dining Room"];
-    const labels = (readings: R[], points: P[] = []) => run(rooms, points, readings).states.map((s) => s.areaLabel);
-    expect(labels([reading(drawnKitchen, DRY)], [drawnKitchen])).toEqual(["Kitchen"]);
-    expect(labels([reading("Shed adjoining Kitchen", DRY)])).toEqual([]);
-    expect(labels([reading("Kitchen wall adjoining Dining Room", DRY)])).toEqual(["Kitchen"]);
-    const wet = run(rooms, [drawnKitchen], [reading(drawnKitchen, WET), reading("Kitchen", DRY), reading("Dining Room", DRY)]);
-    expect(wet).toMatchObject({ dry: [false, false], met: false });
-  });
-
-  it("an unread point: waiting in its own area, not confirmed everywhere when its area is unknown", () => {
-    expect(run(["Kitchen", "Hallway"], [point("u", "kitchen")], [reading("Hallway", DRY)]).status).toEqual(["awaiting-reading", "on-track"]);
-    expect(run(["Kitchen", "Hallway"], [point("u", "Shed")], [reading("Kitchen", DRY), reading("Hallway", DRY)]).status).toEqual(["not-confirmed", "not-confirmed"]);
-  });
-
-  it("an open visit: nothing is confirmed until it is submitted", () => {
-    expect(run(["Kitchen"], [], [reading("Kitchen", DRY)], { visitNumber: 2 })).toMatchObject({ status: ["not-confirmed"], met: false });
-  });
-
-  it("removed material counts for neither", () => {
-    const gone = point("gone", "Shed", { status: "REMOVED" });
-    expect(run(["Kitchen"], [gone], [reading(gone, WET), reading("Kitchen", DRY)])).toMatchObject({ dry: [true], met: true });
-  });
-
-  it("agrees with the certificate on 2,000 generated jobs", () => {
-    let seed = 2872;
-    const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
-    const pick = <T,>(list: T[]) => list[next(list.length)];
-    const names = ["Kitchen", " kitchen", "Kitchen & Dining", "Kitchen &amp; Dining", "Kitchen &amp;amp; Dining", "Bedroom", "Bedroom 2", "Hallway", "Shed"];
-    let metJobs = 0;
-    let shownDry = 0;
-    for (let i = 0; i < 2000; i += 1) {
-      const rooms = [...new Set(Array.from({ length: 1 + next(3) }, () => pick(names)))];
-      const points = Array.from({ length: next(4) }, (_, n) =>
-        point(`p${n}`, pick(names), {
-          status: pick(["ACTIVE", "ACTIVE", "STOPPED", "REMOVED"]),
-          ...(next(3) === 0 && { sketchRoomId: `room_${n}`, sketchRoom: { name: pick(names) } }),
-        }),
-      );
-      const level = () => (next(4) === 0 ? WET : DRY);
-      const readings = [
-        ...points.filter(() => next(6) > 0).map((p) => reading(p, level(), 1 + next(4))),
-        ...Array.from({ length: next(4) }, () => reading(pick(names), level(), 1 + next(4))),
-      ];
-      const job = { rooms, points, readings, openVisit: next(8) === 0 ? { visitNumber: 2 } : null };
-      const { dry, met } = run(rooms, points, readings, job.openVisit);
-      if (met) expect(dry, JSON.stringify(job)).toEqual(dry.map(() => true));
-      else if (dry.length > 0) expect(dry.every(Boolean), JSON.stringify(job)).toBe(false);
-      metJobs += Number(met);
-      shownDry += Number(dry.some(Boolean));
-    }
-    // Both outcomes were really exercised.
-    expect(metJobs).toBeGreaterThan(100);
-    expect(shownDry).toBeGreaterThan(metJobs / 2);
+  it("without points, keeps the per-area view", () => {
+    const states = buildDryingTimeline({ areas, readings, points: [], now: NOW });
+    expect(states.map((s) => [s.areaLabel, s.status, isAreaAtDryingGoal(s)])).toEqual([["Kitchen", "on-track", true], ["Hallway", "on-track", false]]);
   });
 });

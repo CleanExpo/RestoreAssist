@@ -129,8 +129,6 @@ function job(over: Record<string, unknown> = {}) {
     report: { id: "rep_1", status: "DRAFT", client: CLIENT },
     client: null,
     affectedAreas: [{ id: "a1", roomZoneId: "Kitchen" }],
-    moisturePoints: [],
-    siteVisits: [],
     moistureReadings: [
       {
         location: "Kitchen",
@@ -488,13 +486,16 @@ describe("notifyClientDryingChange", () => {
     expect(sends()).toBe(2);
   });
 
-  it("loads every reading the certificate would use, however many there are", async () => {
+  it("tells the client nothing is confirmed on a job with monitoring points", async () => {
+    const dry = { ...job().moistureReadings[0], moistureLevel: 1 };
+    h.inspectionFindUnique.mockResolvedValue(job({ moisturePoints: [{ id: "p1" }], moistureReadings: [dry] }));
+
     await notifyClientDryingChange("insp_1");
-    const select = h.inspectionFindUnique.mock.calls.map((call) => call[0].select).find((s) => s?.moistureReadings);
-    expect(select.moistureReadings.where).toEqual({ invalidatedAt: null });
-    expect(select.moistureReadings.take).toBeUndefined();
-    expect(select.moisturePoints.where).toEqual({ status: { in: ["ACTIVE", "STOPPED"] } });
-    expect(select.siteVisits.where).toEqual({ submittedAt: null });
+
+    expect(sends()).toBe(1);
+    const email = JSON.stringify(h.send.mock.calls[0][0]);
+    expect(email).toContain("Not confirmed");
+    expect(email).not.toContain("drying complete");
   });
 
   it("sends nothing when no area has a reading", async () => {

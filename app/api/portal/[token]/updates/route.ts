@@ -4,12 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { lookupPortalAccount } from "@/lib/portal/lookup-portal-account";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { buildClientStatusFeed } from "@/lib/portal/client-status-feed";
-import { CURRENT_DRYING_JOB_SELECT } from "@/lib/moisture/current-drying";
-import {
-  buildDryingTimeline,
-  DRYING_TIMELINE_GOAL_SELECT,
-  dryingTimelineInput,
-} from "@/lib/portal/drying-timeline";
+import { buildDryingTimeline } from "@/lib/portal/drying-timeline";
 import { plainStatusSentence } from "@/lib/portal/consumer-plain-language";
 import { apiError, fromException } from "@/lib/api-errors";
 
@@ -57,9 +52,23 @@ export async function GET(
         status: true,
         report: { select: { id: true, status: true } },
         affectedAreas: { select: { id: true, roomZoneId: true } },
+        moisturePoints: { select: { id: true }, take: 1 },
         // RA-8476: a voided reading stays on the job for audit, but the
         // client must not see it.
-        ...CURRENT_DRYING_JOB_SELECT,
+        moistureReadings: {
+          // RA-8476: a voided reading never reaches the portal.
+          // RA-8508: baselines set the drying goal.
+          where: { invalidatedAt: null },
+          select: {
+            location: true,
+            surfaceType: true,
+            moistureLevel: true,
+            recordedAt: true,
+            isBaseline: true,
+            unit: true,
+            invalidatedAt: true,
+          },
+        },
       },
     });
     if (!inspection) {
@@ -84,7 +93,7 @@ export async function GET(
         : Promise.resolve([]),
       prisma.dryingGoalRecord.findUnique({
         where: { inspectionId: inspection.id },
-        select: DRYING_TIMELINE_GOAL_SELECT,
+        select: { targetCategory: true, targetClass: true },
       }),
     ]);
 
@@ -95,7 +104,13 @@ export async function GET(
       pendingApprovals,
     });
 
-    const dryingTimeline = buildDryingTimeline(dryingTimelineInput(inspection, dryingGoal));
+    const dryingTimeline = buildDryingTimeline({
+      areas: inspection.affectedAreas,
+      readings: inspection.moistureReadings,
+      targetCategory: dryingGoal?.targetCategory,
+      targetClass: dryingGoal?.targetClass,
+      points: inspection.moisturePoints,
+    });
 
     return NextResponse.json({
       data: {

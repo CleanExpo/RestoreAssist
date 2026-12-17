@@ -4,8 +4,7 @@
  * Projects each affected area's drying trajectory using the same IICRC S500
  * exponential-decay model as the technician-facing drying goal
  * (lib/drying/target-curve.ts), then collapses the projection into a curated
- * on-track / needs-attention / awaiting-reading / not-confirmed state with a
- * plain-English "estimate" label.
+ * on-track / needs-attention state with a plain-English "estimate" label.
  *
  * Moisture-content readings are legal exhibits (drying logs) — this module
  * NEVER returns a raw reading or MC% value, only the derived state and a
@@ -13,16 +12,11 @@
  */
 
 import { computeTargetCurve } from "@/lib/drying/target-curve";
-import type { Prisma } from "@prisma/client";
-import { isProgressReading } from "@/lib/iicrc-dry-standards";
 import {
-  assessAreaDrying,
-  assessCurrentDrying,
-  type ActivePoint,
-  type CURRENT_DRYING_JOB_SELECT,
-  type CurrentDryingRow,
-} from "@/lib/moisture/current-drying";
-import { spotKey } from "@/lib/moisture/latest-monitoring-readings";
+  isProgressReading,
+  pickReferenceReadings,
+  resolveDryingGoal,
+} from "@/lib/iicrc-dry-standards";
 
 const DEFAULT_CATEGORY = "Category 2";
 const DEFAULT_CLASS = "Class 2";
@@ -47,7 +41,7 @@ const ESTIMATE_DATE_FORMAT: Intl.DateTimeFormatOptions = {
   year: "numeric",
 };
 
-export type AreaDryingStatus = "on-track" | "needs-attention" | "awaiting-reading" | "not-confirmed";
+export type AreaDryingStatus = "on-track" | "needs-attention" | "not-confirmed";
 
 export interface AreaDryingState {
   areaId: string;
@@ -63,11 +57,6 @@ export interface AreaDryingState {
 export const DRY_COMPLETE_ESTIMATE_LABEL =
   "Estimate: drying complete for this area.";
 
-/** Every measured spot is dry, but one monitoring point has no valid reading. */
-export const DRY_UNREAD_ESTIMATE_LABEL =
-  "Estimate: waiting on a moisture reading in this area.";
-
-/** This area reads dry, but the drying check on the job is not finished. */
 export const DRY_NOT_CONFIRMED_ESTIMATE_LABEL =
   "Estimate: drying not confirmed for this area yet.";
 
@@ -77,6 +66,18 @@ export function isAreaAtDryingGoal(
   return state.estimateLabel === DRY_COMPLETE_ESTIMATE_LABEL;
 }
 
+export interface DryingTimelineReadingInput {
+  location: string;
+  surfaceType: string;
+  moistureLevel: number;
+  recordedAt: Date | string;
+  /** RA-8508: a reference reading from unaffected like material (sets the goal). */
+  // Required keys (RA-8508 review): null means not recorded / not invalidated.
+  isBaseline: boolean;
+  unit: string | null;
+  invalidatedAt: Date | string | null;
+}
+
 export interface DryingTimelineAreaInput {
   id: string;
   roomZoneId: string;
@@ -84,12 +85,13 @@ export interface DryingTimelineAreaInput {
 
 export interface BuildDryingTimelineInput {
   areas: DryingTimelineAreaInput[];
-  readings: CurrentDryingRow[];
-  /** The points that need a reading (not removed). */
-  points?: ActivePoint[];
-  openVisit?: { visitNumber: number } | null;
-  /** From DryingGoalRecord.materialTargets, as certification uses them. */
-  materialTargets?: Record<string, number> | null;
+  readings: DryingTimelineReadingInput[];
+  /**
+   * The job has permanent monitoring points (return-visit rounds). A point does
+   * not yet record which area it is in, so nothing here can say an area is dry
+   * or on track: every area is "not confirmed". Pass one point or more.
+   */
+  points: { id: string }[];
   /** From DryingGoalRecord.targetCategory — defaults to "Category 2" when not yet set. */
   targetCategory?: string | null;
   /** From DryingGoalRecord.targetClass — defaults to "Class 2" when not yet set. */
@@ -98,104 +100,130 @@ export interface BuildDryingTimelineInput {
   now?: Date;
 }
 
-/** The DryingGoalRecord columns the timeline uses. */
-export const DRYING_TIMELINE_GOAL_SELECT = {
-  targetCategory: true,
-  targetClass: true,
-  materialTargets: true,
-} as const;
-
-/** Timeline input from a job selected with CURRENT_DRYING_JOB_SELECT. */
-export function dryingTimelineInput(
-  job: Prisma.InspectionGetPayload<{ select: typeof CURRENT_DRYING_JOB_SELECT }> & {
-    affectedAreas: DryingTimelineAreaInput[];
-  },
-  goal:
-    | Prisma.DryingGoalRecordGetPayload<{ select: typeof DRYING_TIMELINE_GOAL_SELECT }>
-    | null
-    | undefined,
-): BuildDryingTimelineInput {
-  return {
-    areas: job.affectedAreas,
-    readings: job.moistureReadings,
-    points: job.moisturePoints,
-    openVisit: job.siteVisits[0] ?? null,
-    materialTargets: goal?.materialTargets as Record<string, number> | null | undefined,
-    targetCategory: goal?.targetCategory,
-    targetClass: goal?.targetClass,
-  };
-}
-
 /**
  * Build the curated per-area drying timeline for the client portal.
  *
- * Whether an area is dry is certification's answer (assessAreaDrying). This
- * only words it, and projects when a wet area should be dry.
+ * Areas with no moisture readings yet are omitted (nothing to project), except
+ * on a job with monitoring points, where every area is listed as not confirmed.
  */
 export function buildDryingTimeline(
   input: BuildDryingTimelineInput,
 ): AreaDryingState[] {
+  if (input.points?.length) {
+    return input.areas.map((area) => ({
+      areaId: area.id,
+      areaLabel: area.roomZoneId,
+      status: "not-confirmed",
+      estimateLabel: DRY_NOT_CONFIRMED_ESTIMATE_LABEL,
+    }));
+  }
+
   const now = input.now ?? new Date();
   const category = input.targetCategory ?? DEFAULT_CATEGORY;
   const waterClass = input.targetClass ?? DEFAULT_CLASS;
-  const current = assessCurrentDrying(
-    input.readings,
-    input.points ?? [],
-    input.materialTargets ?? {},
-    input.openVisit ?? null,
-  );
-  const labels = new Map(input.areas.map((a) => [a.id, a.roomZoneId]));
 
-  return assessAreaDrying(current, input.areas).map((area): AreaDryingState => {
-    const base = { areaId: area.areaId, areaLabel: labels.get(area.areaId) ?? "" };
-    switch (area.state) {
-      case "dry":
-        return { ...base, status: "on-track", estimateLabel: DRY_COMPLETE_ESTIMATE_LABEL };
-      case "awaiting-reading":
-        return { ...base, status: "awaiting-reading", estimateLabel: DRY_UNREAD_ESTIMATE_LABEL };
-      case "not-confirmed":
-        return { ...base, status: "not-confirmed", estimateLabel: DRY_NOT_CONFIRMED_ESTIMATE_LABEL };
-      case "wet": {
-        const spots = area.failing.map((latest) =>
-          projectSpot(latest, input.readings, now, category, waterClass),
+  const states: AreaDryingState[] = [];
+  // Reference readings set the goal; they are not themselves drying progress.
+  const references = pickReferenceReadings(input.readings);
+
+  for (const area of input.areas) {
+    const areaReadings = input.readings
+      .filter((r) => r.location === area.roomZoneId && isProgressReading(r))
+      .map((r) => ({ ...r, recordedAt: new Date(r.recordedAt) }))
+      .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
+
+    if (areaReadings.length === 0) continue;
+
+    // RA-8536: an area can hold readings on several materials (timber floor,
+    // plasterboard wall). Each material is judged on its own latest reading
+    // against its own drying goal — never against another material's goal.
+    const materials = groupBySurfaceType(areaReadings).map((readings) =>
+      assessMaterial(readings, references, now, category, waterClass),
+    );
+
+    // Complete only when every monitored material is at its own goal.
+    const allDry = materials.every((m) => m.isDry);
+    const wetMaterials = materials.filter((m) => !m.isDry);
+    const status: AreaDryingStatus = wetMaterials.some(
+      (m) => m.gap > ON_TRACK_GAP_TOLERANCE,
+    )
+      ? "needs-attention"
+      : "on-track";
+
+    const estimateLabel = allDry
+      ? DRY_COMPLETE_ESTIMATE_LABEL
+      : buildProjectedEstimate(
+          // The area is dry when its slowest material is.
+          Math.max(...wetMaterials.map((m) => m.daysRemaining)),
+          now,
+          status,
         );
-        const status: AreaDryingStatus = spots.some((s) => s.gap > ON_TRACK_GAP_TOLERANCE)
-          ? "needs-attention"
-          : "on-track";
-        // The area is dry when its slowest spot is.
-        const days = Math.max(...spots.map((s) => s.daysRemaining));
-        return { ...base, status, estimateLabel: buildProjectedEstimate(days, now, status) };
-      }
-    }
-  });
+
+    states.push({
+      areaId: area.id,
+      areaLabel: area.roomZoneId,
+      status,
+      estimateLabel,
+    });
+  }
+
+  return states;
 }
 
-/** Where a wet spot sits against the curve from its own first reading. */
-function projectSpot(
-  latest: CurrentDryingRow,
-  readings: CurrentDryingRow[],
+interface MaterialAssessment {
+  isDry: boolean;
+  /** MC percentage points above the expected target curve today. */
+  gap: number;
+  daysRemaining: number;
+}
+
+/**
+ * Assess one material's readings (sorted oldest first, all the same
+ * surfaceType) against that material's own drying goal. RA-8508: the goal is
+ * the property's reference reading for that material where one was recorded,
+ * otherwise the guide value (resolveDryingGoal, the single goal owner).
+ */
+function assessMaterial(
+  readings: {
+    surfaceType: string;
+    moistureLevel: number;
+    recordedAt: Date;
+    unit: string | null;
+  }[],
+  references: Record<string, number>,
   now: Date,
   category: string,
   waterClass: string,
-): { gap: number; daysRemaining: number } {
-  const key = spotKey(latest);
-  const at = (r: CurrentDryingRow) => new Date(r.recordedAt).getTime();
-  const earliest = readings
-    .filter((r) => isProgressReading(r) && spotKey(r) === key)
-    .reduce((first, r) => (at(r) < at(first) ? r : first), latest);
+): MaterialAssessment {
+  const earliest = readings[0];
+  const latest = readings[readings.length - 1];
+  const materialType = earliest.surfaceType;
 
   const curve = computeTargetCurve({
     initialMC: earliest.moistureLevel,
-    materialType: earliest.surfaceType,
+    materialType,
     category,
     waterClass,
     roomVolumeM3: DEFAULT_ROOM_VOLUME_M3,
     dehumidifierCapacityLpd: DEFAULT_DEHU_CAPACITY_LPD,
   });
-  const daysElapsed = Math.max(0, Math.floor((now.getTime() - at(earliest)) / MS_PER_DAY));
+
+  const daysElapsed = Math.max(
+    0,
+    Math.floor((now.getTime() - earliest.recordedAt.getTime()) / MS_PER_DAY),
+  );
   const dayIndex = Math.min(daysElapsed, curve.daily.length - 1);
+  const expectedTargetMC = curve.daily[dayIndex].targetMC;
+  const dryThreshold = resolveDryingGoal(
+    materialType,
+    references,
+    undefined,
+    latest.unit,
+  ).target;
+
   return {
-    gap: latest.moistureLevel - curve.daily[dayIndex].targetMC,
+    isDry: latest.moistureLevel <= dryThreshold,
+    gap: latest.moistureLevel - expectedTargetMC,
     daysRemaining: Math.max(curve.projectedCompletionDay - daysElapsed, 0),
   };
 }
@@ -214,4 +242,17 @@ function buildProjectedEstimate(
   return status === "on-track"
     ? `Estimate: on track — expected dry by ${formattedDate}.`
     : `Estimate: needs attention — revised estimate dry by ${formattedDate}.`;
+}
+
+/** Split readings by surfaceType, preserving each group's chronological order. */
+function groupBySurfaceType<T extends { surfaceType: string }>(
+  readings: T[],
+): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const r of readings) {
+    const group = groups.get(r.surfaceType);
+    if (group) group.push(r);
+    else groups.set(r.surfaceType, [r]);
+  }
+  return [...groups.values()];
 }

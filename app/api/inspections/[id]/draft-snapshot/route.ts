@@ -353,8 +353,6 @@ export async function PUT(
             // Return-visit round: a reading on a permanent monitoring point
             // belongs to that visit's round and is never edited here.
             pointId: true,
-            isBaseline: true,
-            isMonitoringPoint: true,
           },
           take: readingIds.length,
         })
@@ -421,35 +419,13 @@ export async function PUT(
         );
       }
     }
-    // Return-visit round: this form never changes or deletes a reading taken
-    // on a permanent monitoring point; the visit's round owns its value and
-    // its role. Where it sits on the plan is this form's to change.
-    const pointReadingIds = new Set<string>();
-    for (const stored of existingReadings) {
-      if (!stored.pointId) continue;
-      pointReadingIds.add(stored.id);
-      const submitted = data.moistureReadings.find((r) => r.id === stored.id);
-      if (!submitted) continue;
-      // The round stores text as typed, while this form sanitises (encodes
-      // "&" and quotes), so a value counts as unchanged when it matches the
-      // stored text either as sent or as this form would store it.
-      const same = (sent: string, kept: string, max: number) =>
-        sent.trim() === kept.trim() || sanitizeString(sent, max) === kept;
-      if (
-        !same(submitted.location, stored.location, 200) ||
-        !same(submitted.surfaceType, stored.surfaceType, 100) ||
-        submitted.moistureLevel !== stored.moistureLevel ||
-        !same(submitted.depth, stored.depth, 50) ||
-        (submitted.isBaseline !== undefined && submitted.isBaseline !== stored.isBaseline) ||
-        (submitted.isMonitoringPoint !== undefined && submitted.isMonitoringPoint !== stored.isMonitoringPoint)
-      ) {
-        return apiError(request, {
-          code: "CONFLICT",
-          message: `The reading at ${stored.location} was taken on a return visit. Change it in that visit's round.`,
-          status: 409,
-        });
-      }
-    }
+    // Return-visit round: a reading taken at a permanent monitoring point
+    // belongs to that visit's round, which has its own save. Whatever this save
+    // sends about one (value, role, pin or drawn room) is ignored: the form
+    // cannot edit a reading, so a difference is only an out-of-date copy.
+    const pointReadingIds = new Set(
+      existingReadings.filter((row) => row.pointId).map((row) => row.id),
+    );
     const signedEnvironmental =
       environmentalRetained && isSignedRow(existingEnvironmental[0]);
     if (signedEnvironmental && data.environmentalData) {
@@ -800,21 +776,7 @@ export async function PUT(
       // change, so its pin, room, flags, device, notes and recorded time stay.
       for (const reading of data.moistureReadings) {
         if (!reading.id || !retainedReadingIds.has(reading.id)) continue;
-        const placement = {
-          ...(reading.mapX !== undefined && { mapX: reading.mapX }),
-          ...(reading.mapY !== undefined && { mapY: reading.mapY }),
-          ...(reading.sketchRoomId !== undefined && { sketchRoomId: reading.sketchRoomId }),
-        };
-        if (pointReadingIds.has(reading.id)) {
-          // The measurement was proved unchanged above; the round owns it.
-          if (Object.keys(placement).length === 0) continue;
-          const placed = await tx.moistureReading.updateMany({
-            where: { id: reading.id, inspectionId: id, pointId: { not: null } },
-            data: placement,
-          });
-          if (placed.count !== 1) throw new ReadingChangedError();
-          continue;
-        }
+        if (pointReadingIds.has(reading.id)) continue;
         const updated = await tx.moistureReading.updateMany({
           where: {
             id: reading.id,
@@ -835,7 +797,11 @@ export async function PUT(
               moistureLevel: reading.moistureLevel,
               depth: sanitizeString(reading.depth, 50),
             }),
-            ...placement,
+            ...(reading.mapX !== undefined && { mapX: reading.mapX }),
+            ...(reading.mapY !== undefined && { mapY: reading.mapY }),
+            ...(reading.sketchRoomId !== undefined && {
+              sketchRoomId: reading.sketchRoomId,
+            }),
             ...(reading.isBaseline !== undefined && {
               isBaseline: reading.isBaseline,
             }),

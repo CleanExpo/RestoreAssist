@@ -175,11 +175,9 @@ function ClaimStatusView({
                   >
                     {area.status === "on-track"
                       ? "On track"
-                      : area.status === "awaiting-reading"
-                        ? "Waiting on a reading"
-                        : area.status === "not-confirmed"
-                          ? "Not confirmed"
-                          : "Needs attention"}
+                      : area.status === "not-confirmed"
+                        ? "Not confirmed"
+                        : "Needs attention"}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500">{area.estimateLabel}</p>

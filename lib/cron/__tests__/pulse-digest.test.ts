@@ -44,8 +44,6 @@ function trackedJob(overrides: Partial<{ readings: unknown[] }> = {}) {
     createdAt: JOB_CREATED_AT,
     report: { id: "report_1", status: null },
     affectedAreas: [{ id: "a1", roomZoneId: "Master Bedroom" }],
-    moisturePoints: [],
-    siteVisits: [],
     moistureReadings:
       overrides.readings ??
       [

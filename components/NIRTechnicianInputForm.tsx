@@ -310,6 +310,10 @@ const WATER_CLASSES = [
 /** A reading taken on a return visit, at a permanent monitoring point. */
 const isRoundReading = (reading: { pointId?: string | null }) => Boolean(reading.pointId);
 
+/** An invalidated one is history: it is not shown on the map or moved there. */
+const isOnMap = (reading: { pointId?: string | null; invalidatedAt?: string | null }) =>
+  !(isRoundReading(reading) && reading.invalidatedAt);
+
 /** One comparable form of a saved pin. Pins are placed to the nearest 0.1%. */
 const pinKey = (pin: { mapX?: number | null; mapY?: number | null } | null) =>
   pin?.mapX == null || pin?.mapY == null ? "none" : `${pin.mapX.toFixed(3)},${pin.mapY.toFixed(3)}`;
@@ -1061,7 +1065,7 @@ export default function NIRTechnicianInputForm({
 
             // Load moisture map points if coordinates exist
             const pointsWithCoords = data.inspection.moistureReadings
-              .filter((r: any) => r.mapX !== null && r.mapY !== null)
+              .filter((r: any) => r.mapX !== null && r.mapY !== null && isOnMap(r))
               .map((r: any) => {
                 const point = fromNormalizedMoistureMapPoint({
                   mapX: r.mapX,
@@ -2032,7 +2036,7 @@ export default function NIRTechnicianInputForm({
       });
     }
     // Last, so a pin that fails leaves everything above recorded as saved.
-    for (const reading of moistureReadings.filter(isRoundReading)) {
+    for (const reading of moistureReadings.filter((row) => isRoundReading(row) && isOnMap(row))) {
       const pin = pinOf(reading.id);
       if (savedRoundPins.current[reading.id] === pinKey(pin)) continue;
       const moved = await fetch(`/api/inspections/${currentInspectionId}/moisture/${reading.id}`, {
@@ -2898,7 +2902,7 @@ export default function NIRTechnicianInputForm({
               Visual Moisture Mapping
             </h3>
             <MoistureMappingCanvas
-              readings={moistureReadings.map((r) => ({
+              readings={moistureReadings.filter(isOnMap).map((r) => ({
                 id: r.id,
                 location: r.location,
                 surfaceType: r.surfaceType,
@@ -3728,7 +3732,7 @@ export default function NIRTechnicianInputForm({
           </p>
 
           <MoistureMappingCanvas
-            readings={moistureReadings.map((r) => ({
+            readings={moistureReadings.filter(isOnMap).map((r) => ({
               id: r.id,
               location: r.location,
               surfaceType: r.surfaceType,

@@ -12,10 +12,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 
 vi.mock("next-auth/react", () => ({ useSession: () => ({ data: { user: { id: "synthetic-owner" } } }) }));
 vi.mock("react-hot-toast", () => ({ default: { error: vi.fn(), success: vi.fn() } }));
-const canvas = vi.hoisted(() => ({ move: undefined as undefined | ((points: unknown[]) => void) }));
+const canvas = vi.hoisted(() => ({
+  move: undefined as undefined | ((points: unknown[]) => void),
+  readings: [] as Array<{ id: string }>,
+  pins: [] as Array<{ id: string }>,
+}));
 vi.mock("@/components/inspection/MoistureMappingCanvas", () => ({
-  default: (props: { onPointsChange?: (points: unknown[]) => void }) => {
+  default: (props: { onPointsChange?: (points: unknown[]) => void; readings: Array<{ id: string }>; initialPoints: Array<{ id: string }> }) => {
     if (props.onPointsChange) canvas.move = props.onPointsChange;
+    canvas.readings = props.readings;
+    canvas.pins = props.initialPoints;
     return null;
   },
 }));
@@ -123,6 +129,15 @@ describe("NIRTechnicianInputForm draft save names the rows it loaded (B23)", () 
     expect(pin.mapY).toBeGreaterThan(0);
     await saveDraft(calls, 2);
     expect(calls.filter((call) => call.init?.method === "PATCH")).toHaveLength(1); // once per move
+  });
+
+  it("keeps an invalidated return-visit reading off the map, so its pin can't fail the save", async () => {
+    const voided = { ...reading("voided", "Hallway", 20), pointId: "point-1", invalidatedAt: "2026-12-01T00:00:00.000Z", mapX: 0.5, mapY: 0.5 };
+    const calls = await renderLoaded(undefined, [voided, { ...voided, id: "valid", invalidatedAt: null }]);
+    expect(canvas.readings.map((r) => r.id)).toEqual(["reading-loaded-a", "reading-loaded-b", "valid"]);
+    expect(canvas.pins.map((p) => p.id)).toEqual(["valid"]);
+    await saveDraft(calls, 1);
+    expect(calls.filter((call) => call.init?.method === "PATCH")).toEqual([]);
   });
 
   it("stops naming a removed reading once a save has confirmed it gone", async () => {

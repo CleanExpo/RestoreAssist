@@ -37,8 +37,6 @@ beforeEach(() => {
     status: "SCOPED",
     report: { id: "r_1", status: "DRAFT" },
     affectedAreas: [{ id: "area_1", roomZoneId: "Master Bedroom" }],
-    moisturePoints: [],
-    siteVisits: [],
     moistureReadings: [
       {
         location: "Master Bedroom",
@@ -98,5 +96,16 @@ describe("GET /api/portal/[token]/updates", () => {
     ]);
     const serialized = JSON.stringify(feed.dryingTimeline);
     expect(serialized).not.toContain("1.2"); // the raw moistureLevel reading
+  });
+
+  it("shows every area as not confirmed on a job with monitoring points", async () => {
+    const job = await p.inspection.findFirst();
+    p.inspection.findFirst.mockClear();
+    p.inspection.findFirst.mockResolvedValueOnce({ ...job, moisturePoints: [{ id: "p1" }] });
+    const feed = (await (await GET(req(), params)).json()).data;
+    expect(feed.dryingTimeline).toEqual([
+      { areaId: "area_1", areaLabel: "Master Bedroom", status: "not-confirmed", estimateLabel: "Estimate: drying not confirmed for this area yet." },
+    ]);
+    expect(p.inspection.findFirst.mock.calls[0][0].select.moisturePoints).toEqual({ select: { id: true }, take: 1 });
   });
 });

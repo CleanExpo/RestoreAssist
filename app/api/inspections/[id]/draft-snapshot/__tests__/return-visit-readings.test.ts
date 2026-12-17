@@ -35,6 +35,7 @@ const db = vi.hoisted(() => {
     resolveInspectionWrite: vi.fn(),
     inspectionFindUnique: vi.fn(),
     readingFindMany: vi.fn(),
+    sketchRoomFindMany: vi.fn(),
     readingFindFirst: vi.fn(),
     environmentalFindMany: vi.fn(),
     environmentalFindFirst: vi.fn(),
@@ -49,7 +50,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findUnique: db.inspectionFindUnique },
     affectedArea: { findMany: vi.fn().mockResolvedValue([]) },
-    sketchRoom: { findMany: vi.fn().mockResolvedValue([]) },
+    sketchRoom: { findMany: db.sketchRoomFindMany },
     moistureReading: {
       findMany: db.readingFindMany,
       findFirst: db.readingFindFirst,
@@ -150,6 +151,7 @@ beforeEach(() => {
   });
   db.inspectionFindUnique.mockResolvedValue({ id: "insp_1", status: "DRAFT" });
   db.readingFindMany.mockResolvedValue([]);
+  db.sketchRoomFindMany.mockResolvedValue([]);
   db.readingFindFirst.mockResolvedValue(null);
   db.environmentalFindMany.mockResolvedValue([]);
   db.environmentalFindFirst.mockResolvedValue(null);
@@ -170,14 +172,26 @@ const sentPoint = {
 };
 
 describe("the NIR form and a return-visit reading", () => {
-  it("refuses a save that changes the reading, and writes nothing", async () => {
-    db.readingFindMany.mockResolvedValue([POINT_READING]);
+  // Direct requests: the form itself never sends these readings.
+  it.each([
+    ["value", { moistureLevel: 14 }],
+    ["location", { location: "Bathroom" }],
+    ["material and depth", { surfaceType: "Timber", depth: "Subsurface" }],
+    ["role", { isBaseline: true, isMonitoringPoint: false }],
+    ["drawn room", { sketchRoomId: "room_bathroom" }],
+    ["pin", { mapX: 0.5, mapY: 0.25 }],
+  ])("a request that changes the reading's %s writes nothing to it, and still saves the rest", async (_what, change) => {
+    db.readingFindMany.mockResolvedValue([POINT_READING, UNSIGNED_READING]);
+    db.sketchRoomFindMany.mockResolvedValue([{ id: "room_bathroom" }]);
     const response = await save({
-      moistureReadings: [{ ...sentPoint, moistureLevel: 14 }],
-      baseIds: { moistureReadings: ["mr_point"] },
+      moistureReadings: [{ ...sentPoint, ...change }, asSent(UNSIGNED_READING)],
+      baseIds: { moistureReadings: ["mr_point", "mr_plain"] },
     });
-    await expectRefused(response, 409, /was taken on a return visit\. Change it in that visit's round/);
-    nothingWritten();
+    expect(response.status).toBe(200);
+    expect(db.tx.moistureReading.updateMany.mock.calls.map((c) => c[0].where.id)).toEqual(["mr_plain"]);
+    expect(db.tx.moistureReading.createMany).not.toHaveBeenCalled();
+    // No write that could reach it by another route.
+    expect(db.tx.moistureReading.updateMany.mock.calls[0][0].where).toMatchObject({ pointId: null });
   });
 
   it("refuses a save that would remove it, and writes nothing", async () => {
@@ -188,53 +202,6 @@ describe("the NIR form and a return-visit reading", () => {
     const response = await save({ moistureReadings: [], baseIds: { moistureReadings: ["mr_point"] } });
     await expectRefused(response, 409, /was taken on a return visit and can't be removed here/);
     nothingWritten();
-  });
-
-  it("refuses a save that changes the reading's role, and writes nothing", async () => {
-    db.readingFindMany.mockResolvedValue([POINT_READING]);
-    const response = await save({
-      moistureReadings: [{ ...sentPoint, isBaseline: true }],
-      baseIds: { moistureReadings: ["mr_point"] },
-    });
-    await expectRefused(response, 409, /was taken on a return visit\. Change it in that visit's round/);
-    nothingWritten();
-  });
-
-  it("saves a moved pin on the reading, and nothing else about it", async () => {
-    db.readingFindMany.mockResolvedValue([POINT_READING]);
-    const response = await save({
-      moistureReadings: [{ ...sentPoint, isBaseline: false, isMonitoringPoint: true, mapX: 0.5, mapY: 0.25 }],
-      baseIds: { moistureReadings: ["mr_point"] },
-    });
-    expect(response.status).toBe(200);
-    expect(db.tx.moistureReading.updateMany.mock.calls).toEqual([
-      [{ where: { id: "mr_point", inspectionId: "insp_1", pointId: { not: null } }, data: { mapX: 0.5, mapY: 0.25 } }],
-    ]);
-  });
-
-  it("saves an unchanged resubmission without writing to the reading", async () => {
-    db.readingFindMany.mockResolvedValue([POINT_READING, UNSIGNED_READING]);
-    const response = await save({
-      moistureReadings: [sentPoint, asSent(UNSIGNED_READING)],
-      baseIds: { moistureReadings: ["mr_point", "mr_plain"] },
-    });
-    expect(response.status).toBe(200);
-    const updated = db.tx.moistureReading.updateMany.mock.calls.map((c) => c[0].where.id);
-    expect(updated).toEqual(["mr_plain"]);
-    // The plain reading's update is conditional on it still having no point.
-    expect(db.tx.moistureReading.updateMany.mock.calls[0][0].where).toMatchObject({ pointId: null });
-  });
-
-  it("an unchanged reading with '&' in its location still saves (no false refusal)", async () => {
-    // The round stores text as typed; this form would encode "&" as "&amp;".
-    const amp = { ...POINT_READING, location: "Kitchen & Dining · O'Brien wall" };
-    db.readingFindMany.mockResolvedValue([amp]);
-    const response = await save({
-      moistureReadings: [{ ...sentPoint, location: amp.location }],
-      baseIds: { moistureReadings: ["mr_point"] },
-    });
-    expect(response.status).toBe(200);
-    expect(db.tx.moistureReading.updateMany).not.toHaveBeenCalled();
   });
 
   it("the delete can never reach a point's reading", async () => {
