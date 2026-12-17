@@ -139,12 +139,19 @@ export default function PaymentRegisterPage() {
 
       // Normalise API shape → our Payment interface
       const normalised: Payment[] = (data.payments ?? []).map(
-        (p: any) => ({
+        (p: any) => {
+          // A split payment has no invoice of its own: name every one it covers.
+          const invoices: any[] = p.invoice
+            ? [p.invoice]
+            : (p.allocations ?? []).map((share: any) => share.invoice);
+          const list = (values: (string | undefined)[]) =>
+            [...new Set(values.filter(Boolean))].join(", ");
+          return {
           id: p.id,
           paymentDate: p.paymentDate ? p.paymentDate.substring(0, 10) : "",
-          invoiceId: p.invoice?.id ?? p.invoiceId ?? "",
-          invoiceNumber: p.invoice?.invoiceNumber ?? "",
-          clientName: p.invoice?.client?.name ?? "",
+          invoiceId: invoices[0]?.id ?? p.invoiceId ?? "",
+          invoiceNumber: list(invoices.map((invoice) => invoice.invoiceNumber)),
+          clientName: list(invoices.map((invoice) => invoice.client?.name)),
           paymentMethod: p.paymentMethod,
           reference: p.reference ?? null,
           amount: paymentAmountToDollars(p.amount),
@@ -153,7 +160,8 @@ export default function PaymentRegisterPage() {
             ? p.reconciledAt.substring(0, 10)
             : null,
           externalProvider: p.externalProvider ?? null,
-        }),
+          };
+        },
       );
 
       setAllPayments(normalised);

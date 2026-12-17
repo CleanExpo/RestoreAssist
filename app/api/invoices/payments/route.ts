@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { ownPayments } from "@/lib/invoices/own-payments";
 import { apiError, fromException } from "@/lib/api-errors";
+import { resolveInvoiceReach, resolveInvoiceWriteReach } from "@/lib/auth/assert-tenancy";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 export async function GET(request: NextRequest) {
@@ -31,8 +32,16 @@ export async function GET(request: NextRequest) {
   const reconciled = searchParams.get("reconciled");
 
   try {
+    const reach = await resolveInvoiceReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: "UNAUTHORIZED",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
     const where: any = {
-      ...ownPayments(session.user.id),
+      ...ownPayments(reach.data),
     };
     if (from)
       where.paymentDate = { ...(where.paymentDate || {}), gte: new Date(from) };
@@ -54,19 +63,13 @@ export async function GET(request: NextRequest) {
         allocations: {
           select: { invoice: { select: invoiceSummary } },
           orderBy: { createdAt: "asc" },
-          take: 1,
+          take: 50,
         },
       },
       orderBy: { paymentDate: "desc" },
       take: 200,
     });
-    return NextResponse.json({
-      // A split payment has no invoice of its own: show the first it was split to.
-      payments: payments.map(({ allocations, ...payment }) => ({
-        ...payment,
-        invoice: payment.invoice ?? allocations[0]?.invoice ?? null,
-      })),
-    });
+    return NextResponse.json({ payments });
   } catch (error) {
     return fromException(request, error, { stage: "list-payments" });
   }
@@ -101,11 +104,19 @@ export async function PATCH(request: NextRequest) {
         status: 400,
       });
 
-    // Verify ownership via invoice relation
+    const reach = await resolveInvoiceWriteReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: "UNAUTHORIZED",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
+    // Verify the payment is within reach via its invoice
     const existing = await prisma.invoicePayment.findFirst({
       where: {
         id,
-        ...ownPayments(session.user.id),
+        ...ownPayments(reach.data),
       },
     });
 
@@ -117,7 +128,7 @@ export async function PATCH(request: NextRequest) {
       });
 
     const updated = await prisma.invoicePayment.update({
-      where: { id, ...ownPayments(session.user.id) },
+      where: { id, ...ownPayments(reach.data) },
       data: {
         reconciled: reconciled ?? true,
         reconciledAt: reconciled !== false ? new Date() : null,

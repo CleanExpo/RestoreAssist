@@ -103,7 +103,7 @@ export async function POST(
           message: authority.reason,
           status: authority.status,
         });
-        if (closing) refusal.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+        if (retryable) refusal.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
         return refusal;
       }
 

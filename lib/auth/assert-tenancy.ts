@@ -763,6 +763,18 @@ export async function resolveInvoiceReach(
   >;
 }
 
+/**
+ * Invoices whose payments a caller may reconcile. Narrower than reading, like
+ * every write: their own, and their organisation's only for an ADMIN.
+ */
+export async function resolveInvoiceWriteReach(
+  session: SessionLike | null,
+): Promise<TenancyResult<Prisma.InvoiceWhereInput>> {
+  return resolveReach(session, "write") as Promise<
+    TenancyResult<Prisma.InvoiceWhereInput>
+  >;
+}
+
 export async function resolveReportReach(
   session: SessionLike | null,
 ): Promise<TenancyResult<Prisma.ReportWhereInput>> {
