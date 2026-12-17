@@ -763,11 +763,40 @@ export async function resolveInvoiceReach(
   >;
 }
 
+const MAX_CURRENT_MEMBERS = 200;
+
+/** What each current member made since joining. An unproven start is left out. */
+async function currentMemberClauses(organizationId: string) {
+  const [organization, members] = await Promise.all([
+    prisma.organization.findUnique({ where: { id: organizationId }, select: { ownerId: true } }),
+    prisma.user.findMany({
+      where: { organizationId },
+      select: { id: true, email: true },
+      orderBy: { id: "asc" },
+      take: MAX_CURRENT_MEMBERS,
+    }),
+  ]);
+  if (members.length === MAX_CURRENT_MEMBERS) {
+    console.warn("[tenancy.current_members_truncated]", { organizationId });
+  }
+  const clauses = await Promise.all(
+    members.map(async (member) => {
+      // The owner never joined by invite: all their work is the organisation's.
+      if (member.id === organization?.ownerId) return { userId: member.id };
+      const from = await getMembershipStart(member.id, member.email, organizationId);
+      return from ? { userId: member.id, createdAt: { gte: from } } : null;
+    }),
+  );
+  return clauses.filter((clause) => clause !== null);
+}
+
 /**
  * Invoices whose payments a caller may list and reconcile. Narrower than
  * reading, like every write: their own, and their organisation's only for an
  * ADMIN. Belonging to a job's workspace is not enough to change its money. The
- * list feeds totals, so it never spans tenants.
+ * list feeds totals, so it never spans tenants. A member's invoices from before
+ * they joined are theirs, not the organisation's (same rule as
+ * `getResourceTenant`).
  */
 export async function resolveInvoiceWriteReach(
   session: SessionLike | null,
@@ -775,7 +804,10 @@ export async function resolveInvoiceWriteReach(
   const userId = session?.user?.id;
   if (!userId) return { ok: false, status: 401, reason: "Unauthorized" };
   const scope = await resolveTenantScope(session, "write", { singleTenant: true });
-  const clauses = ownershipClauses(userId, scope).filter((clause) => !("workspace" in clause));
+  const clauses = ownershipClauses(userId, scope).filter(
+    (clause) => !("workspace" in clause) && !("user" in clause),
+  );
+  if (scope.kind === "org") clauses.push(...(await currentMemberClauses(scope.organizationId)));
   return { ok: true, data: { AND: [{ OR: clauses as Prisma.InvoiceWhereInput[] }] } };
 }
 

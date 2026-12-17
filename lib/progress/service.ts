@@ -359,6 +359,7 @@ export async function transition(
   try {
     const result = await prisma.$transaction(async (tx) => {
       let guardSnapshot = initial;
+      let linkInspectionId: string | null = null;
       if (readsJob) {
         const locked = await lockCloseEvidence(tx, context);
         if (!locked) throw new StaleVersionError();
@@ -373,6 +374,24 @@ export async function transition(
         }
         guardSnapshot = await runGuard(tx, { ...context, inspectionId: locked.inspectionId });
         if (!guardSnapshot.passed) return { failed: guardSnapshot };
+        // The steps after a cleared hold read the claim's own job link, so an
+        // older claim that names only its report is linked to its job here.
+        if (args.key === "whs_cleared" && !cp.inspectionId && locked.inspectionId) {
+          const other = await tx.claimProgress.findFirst({
+            where: { inspectionId: locked.inspectionId, id: { not: cp.id } },
+            select: { id: true },
+          });
+          if (other) {
+            return {
+              failed: {
+                passed: false,
+                reason: "This job is already linked to a different claim. Check the report link first.",
+                snapshot: { gate: "report_link" },
+              } satisfies GuardResult,
+            };
+          }
+          linkInspectionId = locked.inspectionId;
+        }
       }
       const updated = await tx.claimProgress.updateMany({
         where: {
@@ -383,6 +402,7 @@ export async function transition(
           currentState: toState,
           previousState: cp.currentState,
           version: { increment: 1 },
+          ...(linkInspectionId && { inspectionId: linkInspectionId }),
           ...(toState === "CLOSED" || toState === "WITHDRAWN"
             ? { closedAt: new Date() }
             : {}),
