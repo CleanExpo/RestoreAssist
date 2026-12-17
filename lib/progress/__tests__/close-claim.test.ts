@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 import { transition } from "../service";
 import { recordTransitionBlocked } from "@/lib/telemetry/progress";
 
@@ -28,6 +29,7 @@ const { prisma, tx } = vi.hoisted(() => {
 vi.mock("@/lib/prisma", () => ({ prisma }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertReportTenancy: async () => ({ ok: true, data: { id: "rep" } }),
+  assertInspectionTenancy: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock("@/lib/telemetry/progress", () => ({
   recordTransitionAttempt: vi.fn(), recordTransitionBlocked: vi.fn(), recordTransitionSuccess: vi.fn(),
@@ -46,11 +48,11 @@ it("locks the report-linked job before rechecking and refuses a newly open incid
   tx.wHSIncident.count.mockResolvedValueOnce(1);
   expect(await transition(args)).toMatchObject({ ok: false, code: "GUARD_FAILED", message: expect.stringContaining("WHS") });
   expect(prisma.invoice.findMany).toHaveBeenCalledOnce();
-  expect(tx.$queryRaw.mock.calls[0][0].join("?")).toMatch(/FROM "Inspection".*"reportId".*FOR UPDATE/s);
+  expect(tx.$queryRaw.mock.calls[0][0].join("?")).toMatch(/FROM "Inspection" WHERE id = .*FOR UPDATE/s);
+  expect(tx.$queryRaw.mock.calls[0][1]).toBe("job");
   expect(tx.$queryRaw.mock.calls[1][0].join("?")).toMatch(/FROM "Report".*FOR UPDATE/);
-  expect(tx.$queryRaw.mock.calls[2][0].join("?")).toMatch(/FROM "Inspection".*"reportId"/);
-  expect(tx.$queryRaw.mock.calls[3][1]).toBe("job");
-  expect(tx.$queryRaw.mock.invocationCallOrder[7]).toBeLessThan(tx.invoice.findMany.mock.invocationCallOrder[0]);
+  expect(tx.$queryRaw.mock.calls[2][1]).toBe("job");
+  expect(tx.$queryRaw.mock.invocationCallOrder[6]).toBeLessThan(tx.invoice.findMany.mock.invocationCallOrder[0]);
   expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
   expect(tx.progressTransition.create).not.toHaveBeenCalled();
 });
@@ -114,4 +116,24 @@ it("refuses a claim whose job has moved to another report", async () => {
     ok: false, code: "GUARD_FAILED", message: expect.stringContaining("different report"),
   });
   expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
+});
+
+it.each(["close_claim", "whs_cleared"] as const)("refuses %s when the person can't open the claim's job", async (key) => {
+  prisma.claimProgress.findUnique.mockResolvedValueOnce({
+    id: "cp", reportId: "rep", inspectionId: null, version: 1,
+    currentState: key === "close_claim" ? "INVOICE_PAID" : "WHS_HOLD",
+  });
+  vi.mocked(assertInspectionTenancy).mockResolvedValueOnce({ ok: false, status: 404, reason: "Inspection not found" });
+  expect(await transition({ ...args, key })).toMatchObject({ ok: false, code: "FORBIDDEN" });
+  expect(prisma.wHSIncident.count).not.toHaveBeenCalled();
+});
+
+it("clears a WHS hold on a claim that names only its report", async () => {
+  prisma.claimProgress.findUnique.mockResolvedValueOnce({
+    id: "cp", reportId: "rep", inspectionId: null, currentState: "WHS_HOLD", version: 1,
+  });
+  const findMany = vi.fn().mockResolvedValue([]);
+  Object.assign(prisma.wHSIncident, { findMany });
+  expect(await transition({ ...args, key: "whs_cleared" })).toMatchObject({ ok: true });
+  expect(findMany.mock.calls[0][0].where.inspectionId).toBe("job");
 });

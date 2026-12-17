@@ -299,10 +299,33 @@ export async function transition(
 
   // Run guard (M-21 v1 ships a minimal guard; M-2 Stage×Evidence contract
   // fleshes this out in a follow-up PR — see .claude/board-2026-04-18/00-board-minutes.md §5.2)
+  // An older claim may name only its report. Closing it and clearing a WHS hold
+  // read the job's records, so find that job and check this person can open it.
+  let inspectionId = cp.inspectionId;
+  if (!inspectionId && (args.key === "close_claim" || args.key === "whs_cleared")) {
+    const job = await prisma.inspection.findFirst({
+      where: { reportId: cp.reportId },
+      select: { id: true },
+    });
+    if (job && !(await assertInspectionTenancy({ user: { id: args.actorUserId } }, job.id)).ok) {
+      void recordTransitionBlocked({
+        claimProgressId: cp.id,
+        transitionKey: args.key,
+        userId: args.actorUserId,
+        payload: { code: "FORBIDDEN", reason: "job_access" },
+      });
+      return {
+        ok: false,
+        code: "FORBIDDEN",
+        message: "You don't have access to this claim's job. Ask a manager to do this step.",
+      };
+    }
+    inspectionId = job?.id ?? null;
+  }
   const context = {
     claimProgressId: cp.id,
     reportId: cp.reportId,
-    inspectionId: cp.inspectionId,
+    inspectionId,
     fromState: cp.currentState,
     toState,
     key: args.key,

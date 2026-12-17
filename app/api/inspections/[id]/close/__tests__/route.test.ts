@@ -26,6 +26,7 @@ const closeReadinessChecks = vi.fn();
 const claimProgressFindFirst = vi.fn();
 const inspectionFindFirst = vi.fn();
 const queryRaw = vi.fn();
+const assertReportTenancy = vi.fn();
 const invoiceFindMany = vi.fn();
 const paymentFindFirst = vi.fn();
 
@@ -34,6 +35,7 @@ vi.mock("next-auth", () => ({
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
+  assertReportTenancy: (...a: unknown[]) => assertReportTenancy(...a),
   assertInspectionTenancy: (...a: unknown[]) => assertInspectionTenancy(...a),
   resolveInspectionWrite: (...a: unknown[]) => resolveInspectionWrite(...a),
 }));
@@ -83,6 +85,7 @@ import { POST } from "../route";
 
 beforeEach(() => {
   canSeeMoney.mockReset().mockResolvedValue(true);
+  assertReportTenancy.mockReset().mockResolvedValue({ ok: true });
   getServerSession.mockReset();
   assertInspectionTenancy.mockReset();
   resolveInspectionWrite.mockReset();
@@ -125,7 +128,7 @@ beforeEach(() => {
     reportId: "rep_1",
     currentState: "INVOICE_PAID",
   });
-  inspectionFindFirst.mockResolvedValue({ userId: "owner", workspaceId: "ws_1", createdAt: new Date() });
+  inspectionFindFirst.mockResolvedValue({ userId: "owner", workspaceId: "ws_1", createdAt: new Date(), reportId: "rep_1" });
   queryRaw.mockReset().mockResolvedValue([{ reportId: "rep_1" }]);
   closeReadinessChecks.mockResolvedValue({ passed: true, snapshot: { openWhs: 0 } });
   inspectionUpdateMany.mockResolvedValue({ count: 1 });
@@ -255,7 +258,7 @@ describe("POST /api/inspections/[id]/close — preconditions", () => {
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 
-  it("409 with missing invoice_paid when a PAID invoice has an unreconciled payment", async () => {
+  it("409 asking for reconciliation when a PAID invoice has an unreconciled payment", async () => {
     getServerSession.mockResolvedValueOnce({
       user: { id: "u_1", name: "A", role: "MANAGER" },
     });
@@ -270,7 +273,7 @@ describe("POST /api/inspections/[id]/close — preconditions", () => {
     const res = await POST(makeReq(), routeParams);
 
     expect(res.status).toBe(409);
-    expect((await res.json()).missing).toContain("invoice_paid");
+    expect((await res.json()).reasons).toEqual([expect.stringMatching(/^Reconcile/)]);
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 
@@ -584,6 +587,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
 
   it.each(["INTAKE", "DRYING_ACTIVE", "VARIATION_REVIEW", "INVOICE_ISSUED"])("links and closes a report-only claim in %s", async (currentState) => {
     getServerSession.mockResolvedValueOnce(session);
+    inspectionFindFirst.mockResolvedValue({ userId: "owner", workspaceId: "ws_1", createdAt: new Date(), reportId: "rep_9" });
     queryRaw.mockResolvedValueOnce([{ reportId: "rep_9" }]);
     claimProgressFindFirst
       .mockResolvedValueOnce(null) // nothing keyed by the job
@@ -709,6 +713,30 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 
+  it("leaves a report-only claim alone when the person can't open its report", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    assertReportTenancy.mockResolvedValue({ ok: false, status: 404, reason: "Report not found" });
+    claimProgressFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: "cp_2", inspectionId: null, reportId: "rep_1", currentState: "INVOICE_PAID", version: 1,
+    });
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    expect((await res.json()).reasons).toEqual([expect.stringMatching(/report you can't open/)]);
+    expect(claimProgressUpdateMany).not.toHaveBeenCalled();
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("asks for reconciliation, not payment, when the job's invoice is already paid", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    loadTransitionContext.mockResolvedValueOnce({
+      invoiceStatus: "PAID", invoiceHasUnreconciledPayment: true,
+      reportStatus: "COMPLETED", reportDeliveredAt: new Date(),
+    });
+    const body = await (await POST(makeReq(), routeParams)).json();
+    expect(body.missing).not.toContain("invoice_paid");
+    expect(body.reasons).toEqual([expect.stringMatching(/^Reconcile/)]);
+  });
+
   it("refuses when the report's claim is linked to another job", async () => {
     getServerSession.mockResolvedValueOnce(session);
     claimProgressFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
@@ -737,6 +765,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
 
   it("requires both invoice and delivery evidence when the inspection has no report", async () => {
     getServerSession.mockResolvedValueOnce(session);
+    inspectionFindFirst.mockResolvedValue({ userId: "owner", workspaceId: "ws_1", createdAt: new Date(), reportId: null });
     queryRaw.mockResolvedValueOnce([{ reportId: null }]);
     loadTransitionContext.mockResolvedValueOnce({
       invoiceStatus: null, invoiceHasUnreconciledPayment: false,

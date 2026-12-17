@@ -22,7 +22,7 @@ import { ClaimState, InspectionStatus, Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { canSeeMoney } from "@/lib/auth/redact-money";
-import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
+import { assertReportTenancy, resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
 import { withIdempotency } from "@/lib/idempotency";
 import { canTransition } from "@/lib/lifecycle/inspection-state-machine";
 import { loadTransitionContext } from "@/lib/lifecycle/load-context";
@@ -149,13 +149,17 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       // Resolve invoice accounts through the shared client before opening the transaction.
       const owner = await prisma.inspection.findFirst({
         where: tenancy.data.inspectionManyWhere,
-        select: { userId: true, workspaceId: true, createdAt: true },
+        select: { userId: true, workspaceId: true, createdAt: true, reportId: true },
       });
       if (!owner) return NextResponse.json({ error: "Inspection not found" }, { status: 404 });
       const invoiceOwnerIds = await jobInvoiceOwnerIds(owner);
+      // Reaching a job through its workspace doesn't prove access to its report.
+      const canOpenReport =
+        !owner.reportId || (await assertReportTenancy(freshRoleSession, owner.reportId)).ok;
       const result = await prisma.$transaction(async (tx) => {
         const job = await lockCloseEvidence(tx, { inspectionId, owner });
         if (!job || job.wrongReport) throw new ClaimProgressMirrorConflict("Inspection ownership changed");
+        if (job.reportId !== owner.reportId) throw new ClaimProgressMirrorConflict("Report link changed");
 
         const ctx = await loadTransitionContext(
           tx,
@@ -168,6 +172,17 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           ctx,
         );
         if (!gate.ok) {
+          // Paid, but not matched to the bank yet: "mark it paid" would mislead.
+          const onlyReconcile = ctx.invoiceStatus === "PAID" && ctx.invoiceHasUnreconciledPayment;
+          if (onlyReconcile && gate.missing.includes("invoice_paid")) {
+            return {
+              code: 409 as const,
+              error: "Preconditions not met",
+              missing: gate.missing.filter((key) => key !== "invoice_paid"),
+              financial: true,
+              reasons: ["Reconcile the payment on this job's invoice before closing the job."],
+            };
+          }
           return {
             code: 409 as const,
             error: "Preconditions not met",
@@ -212,6 +227,14 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             where: { reportId: job.reportId },
             select: progressSelect,
           });
+          if (progress && !canOpenReport) {
+            return {
+              code: 409 as const,
+              error: "Job can't be closed yet",
+              missing: [] as string[],
+              reasons: ["This job's claim sits on a report you can't open. Ask a manager to close the job."],
+            };
+          }
           if (progress && progress.inspectionId !== null) {
             return {
               code: 409 as const,
@@ -258,7 +281,11 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
               error: "Job can't be closed yet",
               missing: [] as string[],
               financial: true,
-              reasons: [`Every invoice on this claim must be paid first: ${settlement.reason}`],
+              reasons: [
+                canOpenReport
+                  ? `Every invoice on this claim must be paid first: ${settlement.reason}`
+                  : "Every invoice on this claim must be paid first. Ask a manager to check the invoices.",
+              ],
             };
           }
         }
