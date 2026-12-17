@@ -482,7 +482,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
   });
 
   const PAID = {
-    id: "inv_1", invoiceNumber: "RA-1", status: "PAID",
+    id: "inv_1", userId: "u_1", invoiceNumber: "RA-1", status: "PAID",
     subtotalExGST: 1000, gstAmount: 100, totalIncGST: 1100, amountDue: 0,
   };
 
@@ -619,7 +619,13 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const res = await POST(makeReq(), routeParams);
     expect(res.status).toBe(409);
     expect(paymentFindFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: { invoiceId: { in: [PAID.id, "variation"] }, reconciled: false },
+      where: {
+        reconciled: false,
+        OR: [
+          { invoiceId: { in: [PAID.id, "variation"] } },
+          { allocations: { some: { invoiceId: { in: [PAID.id, "variation"] } } } },
+        ],
+      },
     }));
     const body = await res.json();
     if (access) expect(body.reasons[0]).toMatch(/reconcil/i);
@@ -693,10 +699,13 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     getServerSession.mockResolvedValueOnce(session);
     invoiceFindMany.mockResolvedValue([
       { ...PAID, userId: "u_1" },
-      { ...PAID, id: "managers", userId: "manager", status: "SENT", amountDue: 98765 },
+      { ...PAID, id: "managers", userId: "manager", invoiceNumber: "OTHER-99", status: "SENT", amountDue: 98765 },
     ]);
     const res = await POST(makeReq(), routeParams);
     expect(res.status).toBe(409);
+    const text = await res.text();
+    expect(text).toContain("Someone else raised an invoice");
+    expect(text).not.toMatch(/OTHER-99|987\.65/);
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 

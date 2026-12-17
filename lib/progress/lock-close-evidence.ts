@@ -49,6 +49,8 @@ export async function lockCloseEvidence(tx: Prisma.TransactionClient, target: Cl
     await tx.$queryRaw`SELECT id FROM "Invoice" WHERE "reportId" = ${reportId} ORDER BY id FOR UPDATE NOWAIT`;
     await tx.$queryRaw`SELECT id FROM "InvoicePayment"
       WHERE "invoiceId" IN (SELECT id FROM "Invoice" WHERE "reportId" = ${reportId})
+        OR id IN (SELECT a."paymentId" FROM "InvoicePaymentAllocation" a
+          JOIN "Invoice" i ON i.id = a."invoiceId" WHERE i."reportId" = ${reportId})
       ORDER BY id FOR SHARE NOWAIT`;
   }
   await tx.$queryRaw`SELECT id FROM "ClaimProgress"

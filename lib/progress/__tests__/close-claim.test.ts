@@ -65,7 +65,9 @@ it("refuses a new inspection link between lookup and report lock", async () => {
 
 it.each(["balance", "reconciliation"])("marks %s failures as financial and omits details from telemetry", async (kind) => {
   if (kind === "balance") {
-    prisma.invoice.findMany.mockResolvedValueOnce([{ id: "inv", status: "SENT", amountDue: 42, currency: "AUD" }]);
+    prisma.invoice.findMany.mockResolvedValueOnce([{
+      id: "inv", userId: "owner", report: { userId: "owner" }, status: "SENT", amountDue: 42, currency: "AUD",
+    }]);
   } else {
     tx.invoicePayment.findFirst.mockResolvedValueOnce({ id: "payment" });
   }

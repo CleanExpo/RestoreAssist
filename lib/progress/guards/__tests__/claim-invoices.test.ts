@@ -2,9 +2,10 @@
  * RA-8806: the owner of "which invoices belong to this claim".
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   CLAIM_INVOICE_READ_CAP,
+  hasUnreconciledPayment,
   invoiceLabel,
   invoicesWithoutPayment,
   issuedInvoiceOf,
@@ -245,5 +246,14 @@ describe("invoiceLabel", () => {
       "RA-2026-0001",
     );
     expect(invoiceLabel({ ...row, invoiceNumber: null })).toBe("inv_x");
+  });
+});
+
+it("counts an unreconciled split payment as well as a direct one", async () => {
+  const findFirst = vi.fn().mockResolvedValue({ id: "split" });
+  expect(await hasUnreconciledPayment({ invoicePayment: { findFirst } } as never, "inv_1")).toBe(true);
+  expect(findFirst.mock.calls[0][0].where).toEqual({
+    reconciled: false,
+    OR: [{ invoiceId: "inv_1" }, { allocations: { some: { invoiceId: "inv_1" } } }],
   });
 });

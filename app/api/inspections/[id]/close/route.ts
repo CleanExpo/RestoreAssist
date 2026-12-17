@@ -250,6 +250,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           const settlement = await settlementForClose(
             tx,
             await loadClaimInvoices(tx, job.reportId),
+            invoiceOwnerIds,
           );
           if (!settlement.settled) {
             return {

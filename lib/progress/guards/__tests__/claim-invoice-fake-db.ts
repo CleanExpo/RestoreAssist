@@ -7,6 +7,8 @@
 
 export interface FakeInvoice {
   id: string;
+  userId: string;
+  report: { userId: string };
   invoiceNumber: string;
   reportId: string;
   status: string;
@@ -24,6 +26,8 @@ export function invoice(overrides: Partial<FakeInvoice> = {}): FakeInvoice {
   sequence += 1;
   return {
     id: `inv_${sequence}`,
+    userId: "u_owner",
+    report: { userId: "u_owner" },
     invoiceNumber: `RA-2026-${String(sequence).padStart(4, "0")}`,
     reportId: "r_1",
     status: "PAID",
@@ -45,7 +49,8 @@ interface FindManyArgs {
 
 function matches(row: Record<string, unknown>, where?: Record<string, unknown>) {
   if (!where) return true;
-  return Object.entries(where).every(([field, want]) => {
+  return Object.entries(where).every(([field, want]): boolean => {
+    if (field === "OR") return (want as Record<string, unknown>[]).some((part) => matches(row, part));
     const got = row[field];
     if (want && typeof want === "object" && "in" in (want as object)) {
       return ((want as { in: unknown[] }).in ?? []).includes(got);

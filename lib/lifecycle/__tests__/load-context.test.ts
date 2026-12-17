@@ -142,7 +142,10 @@ describe("loadTransitionContext — report delivery evidence", () => {
     expect(context.invoiceStatus).toBe("PAID");
     expect(context.invoiceHasUnreconciledPayment).toBe(true);
     expect(db.invoicePayment.findFirst).toHaveBeenCalledWith({
-      where: { invoiceId: "invoice-1", reconciled: false },
+      where: {
+        reconciled: false,
+        OR: [{ invoiceId: "invoice-1" }, { allocations: { some: { invoiceId: "invoice-1" } } }],
+      },
       select: { id: true },
     });
   });

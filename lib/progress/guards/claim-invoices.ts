@@ -45,6 +45,9 @@ type Db = Pick<PrismaClient, "invoice" | "invoicePayment">;
 
 export interface ClaimInvoice {
   id: string;
+  /** The account the invoice sits under. */
+  raisedBy: string;
+  reportOwnerId: string | null;
   invoiceNumber: string | null;
   status: string;
   subtotalExGST: number;
@@ -83,6 +86,8 @@ export async function loadClaimInvoices(
     take: CLAIM_INVOICE_READ_CAP + 1,
     select: {
       id: true,
+      userId: true,
+      report: { select: { userId: true } },
       invoiceNumber: true,
       status: true,
       subtotalExGST: true,
@@ -95,6 +100,8 @@ export async function loadClaimInvoices(
   if (rows.length > CLAIM_INVOICE_READ_CAP) return { overCap: true };
   const invoices = rows.map((row) => ({
     id: row.id,
+    raisedBy: row.userId,
+    reportOwnerId: row.report?.userId ?? null,
     invoiceNumber: row.invoiceNumber ?? null,
     status: String(row.status),
     subtotalExGST: Number(row.subtotalExGST),
@@ -222,16 +229,34 @@ export async function hasUnreconciledPayment(
   invoiceId: string | { in: string[] },
 ): Promise<boolean> {
   const payment = await db.invoicePayment.findFirst({
-    where: { invoiceId, reconciled: false },
+    // A split payment reaches its invoices through allocations.
+    where: { reconciled: false, OR: [{ invoiceId }, { allocations: { some: { invoiceId } } }] },
     select: { id: true },
   });
   return Boolean(payment);
 }
 
-/** Both close paths require reconciliation across all non-cancelled invoices. */
-export async function settlementForClose(db: unknown, claim: ClaimInvoices): Promise<Settlement> {
+/**
+ * Both close paths require reconciliation across all non-cancelled invoices.
+ * An invoice raised under an account we don't expect still blocks, because
+ * closing over unpaid money is worse, but its number and balance stay private.
+ */
+export async function settlementForClose(
+  db: unknown,
+  claim: ClaimInvoices,
+  knownAccounts: string[] = [],
+): Promise<Settlement> {
   const settlement = settlementOf(claim, "paid_state");
-  if (!settlement.settled) return settlement;
+  if (!settlement.settled) {
+    const blocking = settlement.invoice;
+    if (!blocking || blocking.raisedBy === blocking.reportOwnerId || knownAccounts.includes(blocking.raisedBy)) {
+      return settlement;
+    }
+    return {
+      settled: false,
+      reason: "Someone else raised an invoice on this report and it isn't settled. Ask a manager or the business owner to check it.",
+    };
+  }
   const ids = settlement.invoices.map((invoice) => invoice.id);
   if (await hasUnreconciledPayment(db as Db, { in: ids })) {
     return { settled: false, reason: "Reconcile outstanding payments on this claim before closing." };
