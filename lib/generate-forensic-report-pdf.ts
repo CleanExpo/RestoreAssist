@@ -1711,10 +1711,7 @@ export function distinctClauseRefs(
   country?: string | null,
 ): string[] {
   const water = customerStandardDesignation("S500", country);
-  const clauses = new Set([
-    `${water} §7.1`,
-    `${water} §10.1`,
-  ]);
+  const clauses = new Set([`${water} §10.4.1`]);
   scopeItems.forEach((item) => {
     const clause = currentS500Citations(item.clauseRef?.trim(), country);
     if (clause) clauses.add(clause);

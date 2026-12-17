@@ -18,7 +18,10 @@ import { PDFParse } from "pdf-parse";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildScopeExport } from "@/lib/export/scope-contract";
+import { buildScopeNarrative } from "@/lib/export/scope-narrative";
 import {
+  S500_FIELD_MAP,
   currentS500Citations,
   customerStandardDesignation,
 } from "@/lib/nir-standards-mapping";
@@ -101,13 +104,33 @@ describe("customer and insurer surfaces (owner rulings 14/12 and 17/12/2026)", (
     expect(reportPdfFooterLine("S500")).toContain("AS-IICRC S500:2025");
   });
 
+  it.each(CUSTOMER_SURFACES)("%s prints only section numbers from the app's own list", (rel) => {
+    const known = new Set(
+      Object.values(S500_FIELD_MAP).map((field) => field.clauseRef.split("§")[1]),
+    );
+    const water = "(?:S500(?::2025)?|\\$?\\{water\\}|waterStandard\\}|country\\)\\})";
+    const printed = [
+      ...read(rel)
+        .replace(/\\u00A7/g, "§")
+        .replace(/^\s*(?:\/\/|\/?\*).*$/gm, "")
+        .matchAll(new RegExp(`${water} §([\\d.]*\\d)(?![\\d\\\\])`, "g")),
+    ].map((match) => match[1]);
+    expect(printed.filter((s) => !known.has(s) && ![...known].some((k) => k?.startsWith(`${s}.`)))).toEqual([]);
+  });
+
+  it("prints NZ wording when only the job or business is recorded as NZ", () => {
+    const scope = buildScopeExport({ floors: [], materials: [], country: "AU" } as never);
+    expect(buildScopeNarrative(scope)).toContain("Reference standard: AS-IICRC S500:2025");
+    expect(buildScopeNarrative(scope, "NZ")).not.toMatch(/AS-IICRC|S500[:-]\d{4}/);
+  });
+
   it("uses yearless NZ references in both PDFs and preserves section titles", () => {
     expect(reportPdfHeaderStrap("S500", "NZ")).toBe("Inspection Report | Aligned to IICRC S500");
     expect(reportPdfFooterLine("S500", "NZ")).toBe("References IICRC S500 | Alignment, not certification");
     expect(distinctClauseRefs([
       { clauseRef: "AS-IICRC S500:2025 §7.1" },
       { clauseRef: `ANSI/IICRC ${STD}:${OLD_YEAR} §12.2` },
-    ], "NZ")).toEqual(["IICRC S500 §10.1", "IICRC S500 §12.2", "IICRC S500 §7.1"]);
+    ], "NZ")).toEqual(["IICRC S500 §10.4.1", "IICRC S500 §12.2", "IICRC S500 §7.1"]);
     const title = describeClause("IICRC S500 §7.1");
     expect(title).not.toBe("Standards reference");
     expect(title).toBe(describeClause("AS-IICRC S500:2025 §7.1"));
@@ -124,6 +147,7 @@ describe("customer and insurer surfaces (owner rulings 14/12 and 17/12/2026)", (
     const { text } = await new PDFParse({ data }).getText();
     expect(text).toContain("IICRC S500");
     expect(text).not.toMatch(/AS-IICRC|S500[:-]\d{4}/);
+    expect(text.replace(/\s+/g, " ")).not.toContain("applicable Australian standards");
   });
 
   it("localises invoice defaults without changing the AU template", () => {
@@ -170,7 +194,7 @@ describe("customer and insurer surfaces (owner rulings 14/12 and 17/12/2026)", (
         {},
       ]),
     ).toEqual([
-      "AS-IICRC S500:2025 §10.1",
+      "AS-IICRC S500:2025 §10.4.1",
       "AS-IICRC S500:2025 §12.2",
       "AS-IICRC S500:2025 §7.1",
       "S520:2024 §5.1",

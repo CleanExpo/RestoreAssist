@@ -222,26 +222,22 @@ function evidenceClassLabel(cls: string): string {
   return labels[cls] ?? cls;
 }
 
-/** S500 section reference for evidence class */
-function s500SectionForEvidenceClass(cls: string, water: string): string {
+/**
+ * S500 section for an evidence class, from the app's one list of sections
+ * (S500_FIELD_MAP). A class that list does not cover shows no section.
+ */
+function s500SectionForEvidenceClass(cls: string): string {
+  const photos = "\u00A79.2.5";
   const refs: Record<string, string> = {
-    MOISTURE_READING: `${water} \u00A77.2`,
-    THERMAL_IMAGE: `${water} \u00A77.3`,
-    AMBIENT_ENVIRONMENTAL: `${water} \u00A77.1`,
-    PHOTO_DAMAGE: `${water} \u00A710.2`,
-    PHOTO_EQUIPMENT: `${water} \u00A712.4`,
-    PHOTO_PROGRESS: `${water} \u00A710.3`,
-    PHOTO_COMPLETION: `${water} \u00A710.4`,
-    VIDEO_WALKTHROUGH: `${water} \u00A710.2`,
-    FLOOR_PLAN: `${water} \u00A710.1`,
-    SCOPE_DOCUMENT: `${water} \u00A711.1`,
-    LAB_RESULT: `${water} \u00A78.5`,
-    AUTHORITY_FORM: `${water} \u00A79.1`,
-    EQUIPMENT_LOG: `${water} \u00A712.3`,
-    TECHNICIAN_NOTE: `${water} \u00A710.5`,
-    VOICE_MEMO: `${water} \u00A710.5`,
+    MOISTURE_READING: "\u00A710",
+    AMBIENT_ENVIRONMENTAL: "\u00A75",
+    PHOTO_DAMAGE: photos,
+    PHOTO_EQUIPMENT: photos,
+    PHOTO_PROGRESS: photos,
+    PHOTO_COMPLETION: photos,
+    EQUIPMENT_LOG: "\u00A76",
   };
-  return refs[cls] ?? water;
+  return refs[cls] ?? "-";
 }
 
 /** Moisture standard target for a surface type */
@@ -897,15 +893,15 @@ function drawExecutiveSummary(w: PDFWriter, data: DisputePackData): void {
     w.subHeading(`Damage Classification (${data.waterStandard})`);
 
     const catDesc: Record<string, string> = {
-      "1": `Category 1 - Clean Water (${data.waterStandard} \u00A76.1.1)`,
-      "2": `Category 2 - Grey Water (${data.waterStandard} \u00A76.1.2)`,
-      "3": `Category 3 - Black Water (${data.waterStandard} \u00A76.1.3)`,
+      "1": `Category 1 - Clean Water (${data.waterStandard} \u00A710.4.1)`,
+      "2": `Category 2 - Grey Water (${data.waterStandard} \u00A710.4.1)`,
+      "3": `Category 3 - Black Water (${data.waterStandard} \u00A710.4.1)`,
     };
     const classDesc: Record<string, string> = {
-      "1": `Class 1 - Least amount of water absorption (${data.waterStandard} \u00A76.2.1)`,
-      "2": `Class 2 - Significant water absorption (${data.waterStandard} \u00A76.2.2)`,
-      "3": `Class 3 - Greatest amount of water absorption (${data.waterStandard} \u00A76.2.3)`,
-      "4": `Class 4 - Specialty drying situations (${data.waterStandard} \u00A76.2.4)`,
+      "1": `Class 1 - Least amount of water absorption (${data.waterStandard} \u00A710.4.3)`,
+      "2": `Class 2 - Significant water absorption (${data.waterStandard} \u00A710.4.3)`,
+      "3": `Class 3 - Greatest amount of water absorption (${data.waterStandard} \u00A710.4.3)`,
+      "4": `Class 4 - Specialty drying situations (${data.waterStandard} \u00A710.4.3)`,
     };
 
     w.kvPair(
@@ -969,7 +965,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
 
   w.heading("Evidence Timeline");
   w.drawText(
-    `All evidence items captured during the inspection, ordered chronologically. Each item includes ${data.waterStandard} section references and chain-of-custody hash.`,
+    `All evidence items captured during the inspection, ordered chronologically. Each item includes a chain-of-custody hash. Section numbers, where shown, refer to ${data.waterStandard}.`,
     { size: 8, color: SECONDARY },
   );
   // RA-7090 round 2 (MUST-FIX 1): make the distinction explicit in the
@@ -1016,10 +1012,7 @@ function drawEvidenceTimeline(w: PDFWriter, data: DisputePackData): void {
       { text: item.title, x: cols[2].x, width: cols[2].width },
       {
         text:
-          s500SectionForEvidenceClass(item.evidenceClass, data.waterStandard).replace(
-            /^(?:AS-)?IICRC S500(?::2025)?\s+/,
-            "",
-          ),
+          s500SectionForEvidenceClass(item.evidenceClass),
         x: cols[3].x,
         width: cols[3].width,
       },
@@ -1043,7 +1036,7 @@ function drawMoistureProgression(w: PDFWriter, data: DisputePackData): void {
 
   w.heading("Moisture Reading Progression");
   w.drawText(
-    `Moisture readings grouped by location/room, showing progression over time against ${data.waterStandard} target levels (${data.waterStandard} \u00A77.2).`,
+    `Moisture readings grouped by location/room, showing progression over time against ${data.waterStandard} target levels.`,
     { size: 8, color: SECONDARY },
   );
   w.skip(8);
@@ -1216,7 +1209,7 @@ function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
   const attestation =
     `Reference standard: ${data.waterStandard}. All evidence items are time-stamped, GPS-tagged ` +
     "where device capabilities permit, and cryptographically hashed (SHA-256) for chain-of-custody " +
-    "integrity. Clauses referenced: \u00A710 (Documentation) and \u00A77 (Monitoring and Evaluation).";
+    "integrity.";
 
   w.drawText(attestation, { size: 9, color: TEXT_COLOR });
   w.skip(12);
@@ -1241,7 +1234,7 @@ function drawStandardsAttestation(w: PDFWriter, data: DisputePackData): void {
     `I, ${sanitize(data.inspection.technicianName) || "[Technician Name]"}, declare that the information ` +
       "contained in this Dispute Defence Pack is true and correct to the best of my knowledge. " +
       "All measurements were taken using calibrated instruments in accordance with manufacturer " +
-      `specifications. Reference standard: ${data.waterStandard} \u00A77.`,
+      `specifications. Reference standard: ${data.waterStandard}.`,
     { size: 9 },
   );
 
@@ -1263,7 +1256,7 @@ function drawChainOfCustody(w: PDFWriter, data: DisputePackData): void {
   w.heading("Appendix: Chain of Custody — SHA-256 Hashes");
   w.drawText(
     "Full cryptographic hashes for all evidence items. These hashes can be used to verify " +
-      `that evidence has not been modified since capture (${data.waterStandard} \u00A710.6).`,
+      "that evidence has not been modified since capture.",
     { size: 8, color: SECONDARY },
   );
   w.skip(8);

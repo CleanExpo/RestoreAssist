@@ -319,7 +319,7 @@ export function buildNirReportOutput(
       longitude: p.gpsLongitude ?? null,
       sequenceNumber: idx + 1,
       category: mapPhotoCategory(p.damageCategory),
-      standardRef: `${customerStandardDesignation("S500", country)} §12.2`,
+      standardRef: `${customerStandardDesignation("S500", country)} §9.2.5`,
     })),
   };
 

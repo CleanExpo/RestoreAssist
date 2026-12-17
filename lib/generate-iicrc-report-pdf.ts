@@ -1153,16 +1153,17 @@ export async function generateIICRCReportPDF(
   // ── SECTION 10: Signed Declaration ───────────────────────────────────────────
   w.ensureSpace(100);
   w.sectionHeader("SECTION 10 — PROFESSIONAL DECLARATION");
+  const standardsOf = country === "NZ" ? "New Zealand" : "Australian";
   w.gap(6);
   w.text(
     waterClassification
       ? "I declare that the information contained in this report is accurate and complete to the best of my " +
           "knowledge, and that all restoration work has been, or will be, carried out with reference to " +
-          `${water} and applicable Australian standards. This report has been prepared for insurance claims purposes.`
+          `${water} and applicable ${standardsOf} standards. This report has been prepared for insurance claims purposes.`
       : "I declare that the information contained in this report is accurate and complete to the best of my " +
           "knowledge, and that all restoration work has been, or will be, carried out with reference to " +
           `${pdfStandard ? customerStandardDesignation(pdfStandard, country) : "the applicable IICRC standard"} and applicable ` +
-          "Australian standards. This report has been prepared for insurance claims purposes.",
+          `${standardsOf} standards. This report has been prepared for insurance claims purposes.`,
     { size: 9, maxWidth: COL_W },
   );
   w.gap(16);

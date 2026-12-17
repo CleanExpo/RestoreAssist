@@ -24,5 +24,8 @@ This applies to every page a customer can see. It is enforced in CI by `check-vi
 ## Founder rulings, Phill McGurk, 14/12/2026
 
 - **Standard edition.** Where the water damage standard is cited, it is AS-IICRC S500:2025. Never S500:2021.
-- **Customer surfaces.** This does not override RA-8844 (Phill, 03/12/2026): no IICRC name or S500 designation is added to
-  anything customers see. Until Phill rules on that conflict, only internal lines change edition.
+- **Customer surfaces.** Phill ruled on 17/12/2026, replacing RA-8844 (03/12/2026): customer and insurer documents may name
+  the standards, within IICRC's rules. Print the designation as a reference ("Reference standard: AS-IICRC S500:2025"; NZ
+  jobs print "IICRC S500" with no year). Never print the standard's text, the IICRC logo, or a claim that IICRC endorses,
+  certifies or approves the work or the app. Make no compliance claim. Leave out any section number that is not in
+  `lib/nir-standards-mapping.ts`. Nobody here sits on an IICRC committee, so never imply it.

@@ -55,7 +55,7 @@ describe("Guidewire photo manifest", () => {
     expect(scopeLineItems[0].standardsJustification).toBe(justification);
     expect(generated.lossClassification.clauseRefs).toEqual([`${standard} §7.1`]);
     expect(generated.standardsCitations[0].clauseRef).toBe(`${standard} §7.1`);
-    expect(generated.photoManifest.photos[0].standardRef).toBe(`${standard} §12.2`);
+    expect(generated.photoManifest.photos[0].standardRef).toBe(`${standard} §9.2.5`);
     if (standard === "IICRC S500") {
       expect(JSON.stringify(generated)).not.toMatch(/AS-IICRC|S500[:-]\d{4}/);
     }
@@ -114,7 +114,7 @@ describe("Guidewire photo manifest", () => {
     expect(photo.capturedAt).toBe("2026-01-01T10:30:00.000Z");
     // Citation consistency: the insurer payload cites AS-IICRC S500:2025, not
     // the legacy year-less "IICRC S500 §12.2" form (CLAUDE.md rule #12, RA-6793).
-    expect(photo.standardRef).toBe("AS-IICRC S500:2025 §12.2");
+    expect(photo.standardRef).toBe("AS-IICRC S500:2025 §9.2.5");
   });
 
   it("does not stamp capture time with now when timestamp is missing (RA-7880)", () => {

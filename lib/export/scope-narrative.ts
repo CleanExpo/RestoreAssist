@@ -16,8 +16,15 @@ import type { ScopeExport } from "./scope-contract";
 
 const area = (m2: number) => `${m2.toFixed(1)} m²`;
 
-export function buildScopeNarrative(scope: ScopeExport): string {
-  const water = customerStandardDesignation("S500", scope.jurisdiction);
+/**
+ * `wordingCountry` is the country whose S500 wording to print, when the job or
+ * business is recorded as NZ but its sketch still says AU.
+ */
+export function buildScopeNarrative(
+  scope: ScopeExport,
+  wordingCountry: "AU" | "NZ" = scope.jurisdiction,
+): string {
+  const water = customerStandardDesignation("S500", wordingCountry);
   const lines: string[] = [];
 
   // ── Header ──
@@ -108,7 +115,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
   // count and lose the S520 gate that makes it safe.
   const plan = scope.dryingPlan;
   lines.push(
-    `## Drying equipment (${plan ? currentS500Citations(plan.citation, scope.jurisdiction) : `${water} §6`})`,
+    `## Drying equipment (${plan ? currentS500Citations(plan.citation, wordingCountry) : `${water} §6`})`,
   );
   if (!plan) {
     lines.push(
@@ -123,7 +130,7 @@ export function buildScopeNarrative(scope: ScopeExport): string {
     }
     for (const phase of plan.phases) {
       // The planner also embeds a section citation in its generated phase label.
-      const label = currentS500Citations(phase.label, scope.jurisdiction) ?? phase.label;
+      const label = currentS500Citations(phase.label, wordingCountry) ?? phase.label;
       lines.push(`### Phase ${phase.phase} — ${label}`);
       lines.push(`- Dehumidifiers: ${phase.equipment.dehumidifier}`);
       lines.push(

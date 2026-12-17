@@ -34,7 +34,7 @@ export const RESTORATION_INVOICE_TYPES: RestorationInvoiceTypeConfig[] = [
     defaultLineItems: [
       {
         description:
-          "Emergency Response & Site Assessment — Initial attendance, moisture mapping, hazard assessment, containment setup, and emergency water extraction (reference: AS-IICRC S500:2025 §1.2)",
+          "Emergency Response & Site Assessment — Initial attendance, moisture mapping, hazard assessment, containment setup, and emergency water extraction (reference: AS-IICRC S500:2025)",
         qty: "1",
         unit: "EA",
         rate: "550.00",
@@ -508,5 +508,7 @@ export function templateLineKey(description: string): string {
     .replace(/ \(reference: ([^()]*)\)/, " per $1")
     .replace(/ — Per (?=[^—]*$)/, " per ")
     .replace(/(?:ANSI\/|AS-)?IICRC (?=S500)/g, "")
-    .replace(/\bS500[:-]\d{4}/g, "S500");
+    .replace(/\bS500[:-]\d{4}/g, "S500")
+    // Older water templates printed a section number that is no longer cited.
+    .replace(/\bS500 §1\.2(?![.\d])/g, "S500");
 }

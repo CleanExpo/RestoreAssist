@@ -147,7 +147,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
           <h2 className="text-sm font-semibold text-slate-700 mb-3">
             Water Damage Classification
             <span className="ml-2 text-xs font-normal text-slate-400">
-              {water} §3, §7.1
+              {water} §10.4
             </span>
           </h2>
           <div className="grid grid-cols-2 gap-3">
@@ -232,12 +232,12 @@ export default async function InsurerPortalPage({ params }: PageProps) {
             <h2 className="text-sm font-semibold text-slate-700 mb-1">
               Moisture Readings
               <span className="ml-2 text-xs font-normal text-slate-400">
-                {water} §8
+                {water} §10
               </span>
             </h2>
             <p className="text-xs text-slate-400 mb-3">
               Drying goal: all affected materials must reach equilibrium MC per{" "}
-              {water} §12.
+              {water}.
             </p>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
@@ -303,7 +303,7 @@ export default async function InsurerPortalPage({ params }: PageProps) {
             <h2 className="text-sm font-semibold text-slate-700 mb-3">
               Equipment Deployment Log
               <span className="ml-2 text-xs font-normal text-slate-400">
-                {water} §9.2.3
+                {water} §6
               </span>
             </h2>
             <div className="overflow-x-auto">
