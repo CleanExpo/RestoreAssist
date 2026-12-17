@@ -1,0 +1,202 @@
+/**
+ * Reads a schedule of rates from a spreadsheet (CSV or XLSX) by rules, not AI.
+ *
+ * The header row is found by matching common column names ("Item code",
+ * "Description", "UOM", "Rate ex GST"...). Every proposed row records its
+ * sheet and row number. A price that isn't a clean number is proposed as
+ * null with a warning: it is never guessed.
+ */
+import ExcelJS from "exceljs";
+import { parseCostItemRate } from "@/lib/pricing/cost-item-rate-rule";
+import type {
+  ImportProposal,
+  ProposedGstTreatment,
+  ProposedRateRow,
+} from "./types";
+
+export const MAX_IMPORT_ROWS = 5_000;
+
+type Grid = { sheet: string; rows: string[][] }[];
+
+const HEADER_SYNONYMS: Record<
+  "code" | "description" | "unit" | "amount" | "gst" | "category",
+  RegExp
+> = {
+  code: /^(item\s*)?(code|item\s*no\.?|line\s*code|sku|ref(erence)?|item\s*#)$/i,
+  description: /^(description|item|details|service|task|line\s*item|item\s*description|name)$/i,
+  unit: /^(unit|uom|units?\s*of\s*measure|per)$/i,
+  amount: /^(rate|price|unit\s*(price|rate|cost)|amount|cost|charge|sell(\s*price)?)(\s*\((ex|inc|incl)\.?\s*gst\))?(\s*(ex|inc|incl)\.?\s*gst)?(\s*\$)?$/i,
+  gst: /^(gst|tax|gst\s*(code|treatment|applies)|tax\s*code)$/i,
+  category: /^(category|group|section|trade|type)$/i,
+};
+
+/** Minimal RFC 4180 CSV reader: quoted fields, escaped quotes, CRLF. */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  const src = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else quoted = false;
+      } else field += ch;
+      continue;
+    }
+    if (ch === '"') quoted = true;
+    else if (ch === ",") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && src[i + 1] === "\n") i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else field += ch;
+  }
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function cellText(value: ExcelJS.CellValue): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") {
+    if ("result" in value && value.result !== undefined) return String(value.result);
+    if ("richText" in value) return value.richText.map((r) => r.text).join("");
+    if ("text" in value) return String(value.text);
+    if (value instanceof Date) return value.toISOString().slice(0, 10);
+    return "";
+  }
+  return String(value);
+}
+
+export async function readXlsx(buffer: Buffer): Promise<Grid> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer as unknown as ArrayBuffer);
+  const grid: Grid = [];
+  wb.eachSheet((ws) => {
+    const rows: string[][] = [];
+    ws.eachRow({ includeEmpty: true }, (r, rowNumber) => {
+      const values: string[] = [];
+      for (let c = 1; c <= ws.columnCount; c++) values.push(cellText(r.getCell(c).value));
+      rows[rowNumber - 1] = values;
+    });
+    for (let i = 0; i < rows.length; i++) rows[i] = rows[i] ?? [];
+    grid.push({ sheet: ws.name, rows });
+  });
+  return grid;
+}
+
+type Columns = Partial<Record<keyof typeof HEADER_SYNONYMS, number>> & {
+  amountHeader?: string;
+};
+
+/** Finds the header row: the first row (of the first 30) naming a description and a price. */
+export function detectColumns(rows: string[][]): { headerRow: number; cols: Columns } | null {
+  for (let r = 0; r < Math.min(rows.length, 30); r++) {
+    const cols: Columns = {};
+    rows[r].forEach((raw, c) => {
+      const h = raw.trim();
+      for (const key of Object.keys(HEADER_SYNONYMS) as (keyof typeof HEADER_SYNONYMS)[]) {
+        if (cols[key] === undefined && HEADER_SYNONYMS[key].test(h)) {
+          cols[key] = c;
+          if (key === "amount") cols.amountHeader = h;
+        }
+      }
+    });
+    if (cols.description !== undefined && cols.amount !== undefined) return { headerRow: r, cols };
+  }
+  return null;
+}
+
+/** Reads a price written as "$1,234.50" or "1234.5". Null for anything else. */
+export function readAmount(raw: string): number | null {
+  const cleaned = raw.trim().replace(/^\$\s?/, "").replace(/,/g, "");
+  if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
+  return parseCostItemRate(cleaned);
+}
+
+function readGst(cell: string | undefined, amountHeader: string | undefined): ProposedGstTreatment {
+  const c = (cell ?? "").trim().toLowerCase();
+  if (/free|^no$|^n$|^0%?$/.test(c)) return "gst_free";
+  if (/inc/.test(c)) return "inclusive";
+  if (/ex|^yes$|^y$|^gst$|10%|15%/.test(c)) return "exclusive";
+  const h = (amountHeader ?? "").toLowerCase();
+  if (/inc\.?\s*gst|incl/.test(h)) return "inclusive";
+  if (/ex\.?\s*gst/.test(h)) return "exclusive";
+  return "unknown";
+}
+
+export function gridToProposal(
+  grid: Grid,
+  fileName: string,
+  fileKind: "csv" | "xlsx",
+): ImportProposal {
+  const out: ProposedRateRow[] = [];
+  let skipped = 0;
+  for (const { sheet, rows } of grid) {
+    const found = detectColumns(rows);
+    if (!found) {
+      skipped += rows.length;
+      continue;
+    }
+    const { headerRow, cols } = found;
+    let section = "Uncategorised";
+    for (let r = headerRow + 1; r < rows.length; r++) {
+      if (out.length >= MAX_IMPORT_ROWS) {
+        skipped += rows.length - r;
+        break;
+      }
+      const row = rows[r];
+      const description = (row[cols.description!] ?? "").trim();
+      const rawAmount = (row[cols.amount!] ?? "").trim();
+      const filled = row.map((v) => (v ?? "").trim()).filter((v) => v !== "");
+      // A line with one filled cell and no price is a section heading,
+      // whichever column it sits in.
+      if (!rawAmount && filled.length === 1) {
+        section = filled[0];
+        skipped++;
+        continue;
+      }
+      if (filled.length === 0 || (!description && !rawAmount)) {
+        skipped++;
+        continue;
+      }
+      if (filled.some((v) => /^(sub)?total\b/i.test(v))) {
+        skipped++;
+        continue;
+      }
+      const warnings: string[] = [];
+      const amount = rawAmount ? readAmount(rawAmount) : null;
+      if (amount === null) warnings.push(rawAmount ? `Price "${rawAmount}" isn't a number, so no price is proposed` : "No price in the file");
+      const unit = cols.unit !== undefined ? (row[cols.unit] ?? "").trim() : "";
+      if (!unit) warnings.push("No unit in the file");
+      const gst = readGst(cols.gst !== undefined ? row[cols.gst] : undefined, cols.amountHeader);
+      if (gst === "unknown") warnings.push("The file doesn't say whether this price includes GST");
+      const category =
+        cols.category !== undefined && (row[cols.category] ?? "").trim()
+          ? row[cols.category].trim()
+          : section;
+      out.push({
+        code: cols.code !== undefined ? (row[cols.code] ?? "").trim() || null : null,
+        description: description || "(no description)",
+        unit: unit || "each",
+        amount,
+        gst,
+        category,
+        source: { kind: "sheet", sheet, row: r + 1 },
+        warnings,
+      });
+    }
+  }
+  return { fileName, fileKind, rows: out, requirements: [], skippedRows: skipped, usedAi: false };
+}

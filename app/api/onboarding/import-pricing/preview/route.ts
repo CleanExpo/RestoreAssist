@@ -1,0 +1,114 @@
+/**
+ * POST /api/onboarding/import-pricing/preview
+ *
+ * Agentic onboarding phase 1: reads an uploaded schedule of rates (CSV, XLSX or
+ * PDF contract) into a PROPOSED price list. Writes nothing: the owner reviews
+ * and edits the table, then calls the confirm route.
+ *
+ * Owner/manager only (prices). PDFs are read with the business's own AI key
+ * (lib/ai/workspace-byok-dispatch.ts), so the cost sits with the business; the
+ * AI sees only the uploaded document. If Xero is connected, the current account
+ * code for each category is proposed alongside, for review.
+ */
+import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { apiError, fromException } from "@/lib/api-errors";
+import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
+import {
+  resolveWorkspaceRouterConfig,
+  workspaceByokDispatch,
+} from "@/lib/ai/workspace-byok-dispatch";
+import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
+import { resolveAccountCode } from "@/lib/integrations/xero/account-code-resolver";
+import {
+  fileKindOf,
+  MAX_IMPORT_BYTES,
+  NeedsAiKeyError,
+  readUploadedFile,
+} from "@/lib/onboarding-import/read-file";
+import type { AskModel } from "@/lib/onboarding-import/pdf";
+
+export async function POST(request: NextRequest) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) {
+    return apiError(request, { code: "UNAUTHORIZED", message: "Unauthorised", status: 401 });
+  }
+  const gate = await assertMoneyViewer(session);
+  if (!gate.ok) {
+    return apiError(request, {
+      code: gate.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      message: gate.reason,
+      status: gate.status,
+    });
+  }
+  const userId = session.user.id;
+
+  try {
+    const form = await request.formData().catch(() => null);
+    const file = form?.get("file");
+    if (!file || typeof file === "string") {
+      return apiError(request, { code: "VALIDATION", message: "Attach a CSV, XLSX or PDF file", status: 400 });
+    }
+    if (file.size > MAX_IMPORT_BYTES) {
+      return apiError(request, { code: "PAYLOAD_TOO_LARGE", message: "The file is larger than 10 MB", status: 413 });
+    }
+    const kind = fileKindOf(file.name, file.type);
+    if (!kind) {
+      return apiError(request, { code: "VALIDATION", message: "Use a CSV, XLSX or PDF file", status: 415 });
+    }
+    const buffer = Buffer.from(await file.arrayBuffer());
+
+    let ask: AskModel | null = null;
+    if (kind === "pdf") {
+      const workspace = await getWorkspaceForUser(userId);
+      const config = workspace ? await resolveWorkspaceRouterConfig(workspace.id) : null;
+      if (workspace && config) {
+        ask = async (systemPrompt, userPrompt) =>
+          (
+            await workspaceByokDispatch({
+              workspaceId: workspace.id,
+              memberId: userId,
+              model: config.byokModel,
+              systemPrompt,
+              userPrompt,
+              temperature: 0,
+              maxTokens: 4_000,
+              taskType: "workflow_automation",
+            })
+          ).text;
+      }
+    }
+
+    let proposal;
+    try {
+      proposal = await readUploadedFile(buffer, file.name, kind, ask);
+    } catch (err) {
+      if (err instanceof NeedsAiKeyError) {
+        return apiError(request, { code: "PAYMENT_REQUIRED", message: err.message, status: 402 });
+      }
+      throw err;
+    }
+
+    // Xero: propose the current code per category for review. Read only.
+    const xero = await selectOAuthIntegration({ prisma, userId, provider: "XERO", requireReady: true });
+    let xeroSuggestions: { category: string; accountCode: string; taxType: string }[] = [];
+    if (xero.ok) {
+      const categories = Array.from(new Set(proposal.rows.map((r) => r.category))).slice(0, 100);
+      xeroSuggestions = await Promise.all(
+        categories.map(async (category) => ({
+          category,
+          ...(await resolveAccountCode({ integrationId: xero.data.id, lineItemCategory: category })),
+        })),
+      );
+    }
+
+    return NextResponse.json({
+      data: { proposal, xero: { connected: xero.ok, suggestions: xeroSuggestions } },
+    });
+  } catch (error) {
+    return fromException(request, error, { stage: "onboarding.import-pricing.preview" });
+  }
+}
