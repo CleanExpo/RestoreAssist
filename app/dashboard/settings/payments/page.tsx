@@ -29,6 +29,7 @@ import {
   OFFERABLE_METHODS,
   type OfferableMethod,
 } from "@/lib/invoices/payment-methods";
+import { apiErrorMessage } from "@/lib/api-error-message";
 
 interface Form {
   acceptedMethods: OfferableMethod[];
@@ -60,7 +61,7 @@ export default function PaymentSettingsPage() {
     let live = true;
     fetch("/api/invoices/payment-settings")
       .then(async (r) => {
-        if (!r.ok) throw new Error((await r.json()).error ?? "Could not load");
+        if (!r.ok) throw new Error(apiErrorMessage(await r.json().catch(() => null)) ?? "Could not load");
         return r.json();
       })
       .then(({ data }) => {
@@ -110,7 +111,7 @@ export default function PaymentSettingsPage() {
         }),
       });
       const body = await r.json();
-      if (!r.ok) throw new Error(body.error ?? "Could not save");
+      if (!r.ok) throw new Error(apiErrorMessage(body) ?? "Could not save");
       toast.success("Saved. New invoices show these payment details.");
     } catch (e) {
       toast.error((e as Error).message);
