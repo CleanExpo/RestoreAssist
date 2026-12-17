@@ -61,6 +61,7 @@ export default function PublicSigningPage() {
 
   const [pageState, setPageState] = useState<PageState>("loading");
   const [errorMessage, setErrorMessage] = useState("");
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [signatory, setSignatory] = useState<SignatoryInfo | null>(null);
   const [form, setForm] = useState<FormData | null>(null);
   const [signatoryName, setSignatoryName] = useState("");
@@ -91,7 +92,11 @@ export default function PublicSigningPage() {
         setSignatoryName(data.signatory.name);
         setPageState("ready");
       } catch {
-        setErrorMessage("Unable to connect. Please try again.");
+        setErrorMessage(
+          navigator.onLine
+            ? "Unable to connect. Please try again."
+            : "No signal. Please try again when you have a connection.",
+        );
         setPageState("error");
       }
     }
@@ -100,8 +105,11 @@ export default function PublicSigningPage() {
   }, [token]);
 
   const handleSubmit = async () => {
+    setSubmitError(null);
     if (!signatureData || !agreed || !signatoryName.trim()) return;
 
+    const noSignal =
+      "No signal. Your signature is kept. Move to a spot with signal and tap Try again.";
     setPageState("signing");
     try {
       const res = await fetch(`/api/authority-forms/sign/${token}`, {
@@ -115,15 +123,64 @@ export default function PublicSigningPage() {
 
       if (res.ok) {
         setPageState("success");
-      } else {
+        return;
+      }
+
+      // A conflict can mean an earlier attempt went through and its reply was
+      // lost, or that the form was closed meanwhile. Ask the link which.
+      const conflict = res.status === 409 || res.status === 400
+        ? await res.clone().json().then(
+            (d: { error?: { code?: string } }) => d?.error?.code === "CONFLICT" || res.status === 409,
+            () => res.status === 409,
+          )
+        : false;
+      if (conflict) {
+        const recheck = await fetch(`/api/authority-forms/sign/${token}`).catch(() => null);
+        const recheckData = recheck ? await recheck.json().catch(() => ({})) : {};
+        if (recheck && !recheck.ok && (recheckData as { error?: unknown }).error === "already_signed") {
+          setPageState("already_signed");
+          return;
+        }
         const data = await res.json().catch(() => ({}));
-        setErrorMessage(apiErrorMessage(data) ?? "Failed to submit signature");
+        setErrorMessage(
+          apiErrorMessage(data) ??
+            "This signing link is no longer valid, or has already been used.",
+        );
         setPageState("error");
+        return;
+      }
+
+      if ([401, 403, 404, 410].includes(res.status)) {
+        // Terminal: retrying cannot succeed, so show the API reason.
+        const data = await res.json().catch(() => ({}));
+        setErrorMessage(
+          apiErrorMessage(data) ??
+            "This signing link is no longer valid, or has already been used.",
+        );
+        setPageState("error");
+        return;
+      }
+      if (res.status === 400) {
+        const data = await res.json().catch(() => ({}));
+        setSubmitError(
+          apiErrorMessage(data) ??
+            "Please check your details and tap Try again.",
+        );
+      } else {
+        setSubmitError(
+          navigator.onLine
+            ? "We could not send your signature just now. Your signature is kept. Tap Try again."
+            : noSignal,
+        );
       }
     } catch {
-      setErrorMessage("Unable to submit. Please try again.");
-      setPageState("error");
+      setSubmitError(
+        navigator.onLine
+          ? "We could not send your signature just now. Your signature is kept. Tap Try again."
+          : noSignal,
+      );
     }
+    setPageState("ready");
   };
 
   const canSubmit = agreed && signatureData && signatoryName.trim();
@@ -156,6 +213,13 @@ export default function PublicSigningPage() {
             Unable to Load Form
           </h1>
           <p className="mt-2 text-slate-600">{errorMessage}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="mt-4 rounded-lg bg-brand-harbour-600 px-6 py-3 text-sm font-semibold text-white"
+          >
+            Try again
+          </button>
           <p className="mt-4 text-sm text-slate-500">
             If this issue persists, please contact the party who sent you this
             link.
@@ -384,6 +448,14 @@ export default function PublicSigningPage() {
           </div>
 
           {/* Submit */}
+          {submitError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800"
+            >
+              {submitError}
+            </div>
+          )}
           <button
             onClick={handleSubmit}
             disabled={!canSubmit || pageState === "signing"}
@@ -397,7 +469,7 @@ export default function PublicSigningPage() {
             ) : (
               <>
                 <CheckCircle className="h-4 w-4" />
-                Sign &amp; Submit
+                {submitError ? "Try again" : "Sign & Submit"}
               </>
             )}
           </button>

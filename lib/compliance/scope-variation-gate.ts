@@ -1,7 +1,9 @@
 /**
  * Scope Variation Compliance Gate — RA-1136b
  *
- * Implements ICA Code of Practice §5 + Insurance Contracts Act 1984 (AU).
+ * Insurer approval practice: a variation to the approved scope is approved
+ * before the extra work proceeds. (The General Insurance Code of Practice
+ * 2020 has no scope-variation clause; Part 5 covers service suppliers.)
  * Blocks inspection submission when any scope variation is still PENDING approval.
  *
  * Distinct from the invoice-line-item variations system (/api/invoices/[id]/variations/).

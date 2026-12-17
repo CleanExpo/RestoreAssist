@@ -54,6 +54,7 @@ export function fabricObjectToSelected(
   const id = data?.id;
   if (!data || typeof id !== "string" || id.length === 0) return null;
 
+  const ceilingHeightM = data.ceilingHeightM ?? data.heightM;
   return {
     id,
     type: (data.type as string) ?? obj?.type ?? "object",
@@ -82,8 +83,7 @@ export function fabricObjectToSelected(
         : undefined,
     wallThicknessM:
       typeof data.wallThicknessM === "number" ? data.wallThicknessM : undefined,
-    ceilingHeightM:
-      typeof data.ceilingHeightM === "number" ? data.ceilingHeightM : undefined,
+    ceilingHeightM: typeof ceilingHeightM === "number" ? ceilingHeightM : undefined,
     ...(data.voiceRaisedAcm === true ? { voiceRaisedAcm: true as const } : {}),
     ...(data.detailsLost === true ? { detailsLost: true as const } : {}),
   };

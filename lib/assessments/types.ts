@@ -15,7 +15,7 @@
 
 /**
  * IICRC / AS-NZS standard reference. Free-form so domain plug-ins can
- * reference S500 / S520 / S700 / AS-NZS 3012 / WHS Act §19 / GICOP §4.2 / etc.
+ * reference S500 / S520 / S700 / AS-NZS 3012 / WHS Act §19 / GICOP / etc.
  */
 export interface StandardCitation {
   /** e.g. "IICRC S500:2021" or "AS/NZS 3012:2019". */

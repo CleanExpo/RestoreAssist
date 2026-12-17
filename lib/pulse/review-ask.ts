@@ -28,6 +28,7 @@ import { prisma } from "@/lib/prisma";
 import { reportError } from "@/lib/observability";
 import { sendPulseUpdateEmail } from "@/lib/email";
 import { requireAddonForResource } from "@/lib/entitlements";
+import { loadBusinessContactByOrganizationId } from "@/lib/portal/business-contact";
 import { renderReviewAskEmail } from "./templates";
 import {
   buildPulseOneClickUnsubscribeUrl,
@@ -102,6 +103,7 @@ export async function dispatchReviewAskNotification(
             select: {
               organization: {
                 select: {
+                  id: true,
                   name: true,
                   tradingName: true,
                   googleReviewUrl: true,
@@ -208,6 +210,10 @@ export async function dispatchReviewAskNotification(
     job.inspectionNumber,
     reviewUrl,
     unsubscribeUrl,
+    // Only when the job's proven business is the one named in this email.
+    org?.id && org.id === jobOrganizationId
+      ? (await loadBusinessContactByOrganizationId(jobOrganizationId))?.phone
+      : null,
   );
 
   // Reserve the logical event atomically — mirrors dispatcher.ts. The unique

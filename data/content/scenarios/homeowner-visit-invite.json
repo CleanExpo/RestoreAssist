@@ -1,0 +1,27 @@
+{
+  "id": "homeowner-visit-invite",
+  "title": "Identify who is coming after a water leak",
+  "persona": "homeowner",
+  "claimType": "water",
+  "country": "NZ",
+  "region": "Auckland",
+  "steps": [
+    {
+      "action": "Open the invitation email for a water job with an assigned technician.",
+      "expected": "The email body identifies the restoration business and the affected address."
+    },
+    {
+      "action": "Check who will attend and how to contact the team.",
+      "expected": "The technician’s name and business phone number match the booking."
+    },
+    {
+      "action": "Read the link instructions and follow the link while it is valid.",
+      "expected": "The email states how long the link works and the job opens without account registration."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-client.md",
+    "finding": 8
+  },
+  "status": "capability"
+}

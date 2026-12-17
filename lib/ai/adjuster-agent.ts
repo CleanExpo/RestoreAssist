@@ -7,7 +7,7 @@
  *
  * Legal references:
  *   - ANSI/IICRC S500:2021 §10.4.1 (water category), §10.4.3 (water class), §12.5 (drying)
- *   - ICA Code of Practice §3 (claims handling), §6 (make-safe obligations)
+ *   - General Insurance Code of Practice 2020 (claims handling, make-safe)
  *   - Insurance Contracts Act 1984 (Cth) §13 (duty of utmost good faith)
  */
 
@@ -80,7 +80,7 @@ Your task: perform a single-pass structured audit of the provided claim data and
 
 Legal framework:
 - ANSI/IICRC S500:2021 (Water Damage Restoration Standard): §10.4.1 water category, §10.4.3 water class, §12.5.7 drying targets, §9 documentation requirements
-- ICA Code of Practice §3.1 (claims handling timeliness), §6 (make-safe / stabilisation obligations)
+- General Insurance Code of Practice 2020 (claims handling timeliness; make-safe / stabilisation). Name the Code only. Do not cite a paragraph or section number for it.
 - Insurance Contracts Act 1984 (Cth) §13 (duty of utmost good faith)
 
 Decision rules:
@@ -165,11 +165,11 @@ function detectAnomalies(
 ) {
   const anomalies: string[] = [];
 
-  // Make-safe completeness check (ICA Code of Practice §6)
+  // Make-safe completeness check
   const incompleteHazards = inspection.makeSafe.open;
   if (incompleteHazards.length > 0) {
     anomalies.push(
-      `${incompleteHazards.length} incomplete stabilisation action(s): ${incompleteHazards.map((a) => a.action).join(", ")} (ICA Code of Practice §6)`,
+      `${incompleteHazards.length} incomplete stabilisation action(s): ${incompleteHazards.map((a) => a.action).join(", ")}`,
     );
   }
 
@@ -243,7 +243,7 @@ Address: ${inspection.propertyAddress} (postcode: ${inspection.propertyPostcode}
 Status: ${inspection.status}
 Date: ${inspection.inspectionDate?.toISOString().split("T")[0] ?? "Unknown"}
 
-MAKE-SAFE / STABILISATION (ICA Code of Practice §6)
+MAKE-SAFE / STABILISATION
 Complete: ${makeSafeComplete ? "YES" : "NO"}
 List: ${inspection.makeSafe.kind}
 Actions: ${JSON.stringify(inspection.makeSafe.items)}

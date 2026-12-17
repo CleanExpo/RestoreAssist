@@ -1,0 +1,27 @@
+{
+  "id": "tech-field-make-safe",
+  "title": "Reach make-safe checks and hazard reporting from site",
+  "persona": "technician",
+  "claimType": "biohazard",
+  "country": "AU",
+  "region": "VIC",
+  "steps": [
+    {
+      "action": "Open a biohazard job in Field mode on a phone.",
+      "expected": "Make safe and Report hazard are visible without opening the desktop job page."
+    },
+    {
+      "action": "Tap Make safe.",
+      "expected": "The job’s stabilisation checklist opens separately from the drying checklist."
+    },
+    {
+      "action": "Return to Field mode and tap Report hazard.",
+      "expected": "The mobile form asks what happened, where it happened and for a photo."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-tech.md",
+    "finding": 5
+  },
+  "status": "capability"
+}

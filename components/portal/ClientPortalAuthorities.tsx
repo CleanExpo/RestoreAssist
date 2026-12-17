@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { telHref } from "@/lib/portal/tel-href";
 import { typedSignatureDataUrl } from "@/lib/portal/typed-signature";
 import {
   clientPortalPanelPadding,
@@ -15,29 +16,42 @@ interface Authority {
   signToken: string;
 }
 
-export function ClientPortalAuthorities({ token }: { token: string }) {
+export function ClientPortalAuthorities({
+  token,
+  businessPhone,
+}: {
+  token: string;
+  businessPhone?: string | null;
+}) {
   const [authorities, setAuthorities] = useState<Authority[] | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [signed, setSigned] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
 
+  const [loadError, setLoadError] = useState(false);
+  const [retry, setRetry] = useState(0);
+
   useEffect(() => {
     let cancelled = false;
-    (async () => {
+    async function load() {
       try {
         const res = await fetch(`/api/portal/${token}/authorities`);
-        if (!res.ok || cancelled) return;
+        if (!res.ok) throw new Error("Failed to load approvals");
         const body = await res.json();
-        if (!cancelled) setAuthorities(body.data?.authorities ?? []);
+        if (!cancelled) {
+          setAuthorities(body.data?.authorities ?? []);
+          setLoadError(false);
+        }
       } catch {
-        if (!cancelled) setAuthorities([]);
+        if (!cancelled) setLoadError(true);
       }
-    })();
+    }
+    void load();
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, retry]);
 
   async function sign(a: Authority) {
     const signatoryName = (names[a.id] ?? "").trim();
@@ -60,6 +74,26 @@ export function ClientPortalAuthorities({ token }: { token: string }) {
     } finally {
       setBusyId(null);
     }
+  }
+
+  if (loadError) {
+    return (
+      <section className={`${clientPortalPanelPadding} space-y-3 text-sm text-white`}>
+        <p role="alert">We couldn&apos;t load your approvals just now.</p>
+        <button
+          type="button"
+          className={clientPortalPrimaryLink}
+          onClick={() => setRetry((count) => count + 1)}
+        >
+          Try again
+        </button>
+        {businessPhone?.trim() && (
+          <a className="block underline" href={telHref(businessPhone)}>
+            Or call {businessPhone}
+          </a>
+        )}
+      </section>
+    );
   }
 
   if (authorities === null) return null; // not loaded yet
