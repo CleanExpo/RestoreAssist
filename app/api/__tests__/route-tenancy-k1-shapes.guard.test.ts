@@ -321,6 +321,7 @@ describe("Test helper guards", () => {
   it.each([
     ["blocked branch deletes before returning", `{ await prisma.report.deleteMany({}); ${stop} }`],
     ["blocked branch returns data", read],
+    ["blocked branch then falls through, else exits", `{ if (process.env.CI) { console.warn("blocked"); } else { ${stop} } }`],
   ])("K1-D7 %s [rule:D7-test-blocked-clean]", (_, branch) => {
     expect(classify(post(`if (testHelpersBlocked()) ${branch}`), file)).not.toBe("test-helper");
   });
@@ -451,6 +452,8 @@ describe("Admin refusal paths", () => {
     ["empty catch [rule:D7-catch-exits]", caught("")],
     ["catch exits only under an if [rule:D7-catch-exits]", caught(`if (e) ${failure}`)],
     ["catch else falls through [rule:D7-catch-exits]", caught(`if (e) { ${failure} } else { console.error(e); }`)],
+    // RA-9119 round-3 sweep: both branches must exit, not only the else.
+    ["catch then falls through, else exits [rule:D7-catch-exits]", caught(`if (e) { console.error(e); } else { ${failure} }`)],
     ["then-branch deletes before returning [rule:D7-refusal-clean]", refused("{ await prisma.report.deleteMany({}); return auth.response; }")],
     ["then-branch returns data [rule:D7-refusal-clean]", refused("return Response.json(await prisma.report.findMany({}));")],
   ])("K1-D7 %s", (_, source) => {
