@@ -69,6 +69,7 @@ export async function GET(
             estimateLineItemId: true,
             jobItemSourceKind: true,
             jobItemSourceId: true,
+            isPassThrough: true,
             createdAt: true,
           },
         },
@@ -492,10 +493,15 @@ export async function PUT(
           select: { jobItemSourceKind: true, jobItemSourceId: true },
           take: 1000,
         });
-        const { keptLines, release } = reconcileJobItemSources(
-          previousSources,
-          processedLineItems,
-        );
+        const reconciled = reconcileJobItemSources(previousSources, processedLineItems);
+        const release = reconciled.release;
+        // A receipt is billed at cost (pass-through). Only a line still linked
+        // to a receipt already on this invoice keeps that flag; the client's
+        // own isPassThrough value is never trusted.
+        const keptLines = reconciled.keptLines.map((l) => ({
+          ...l,
+          isPassThrough: l.jobItemSourceKind === "receipt" && !!l.jobItemSourceId,
+        }));
 
         // Delete existing line items
         await tx.invoiceLineItem.deleteMany({
@@ -716,6 +722,17 @@ export async function DELETE(
         id,
         userId: session.user.id,
         mutation: "delete",
+      });
+      // Consumables and receipts billed on this invoice go back to unbilled,
+      // so they can be billed again. Only rows pointing at this invoice, which
+      // the lock above has confirmed is the caller's and still deletable.
+      await tx.jobConsumableUsage.updateMany({
+        where: { billedInvoiceId: id },
+        data: { billedInvoiceId: null },
+      });
+      await tx.jobExpenseReceipt.updateMany({
+        where: { billedInvoiceId: id },
+        data: { billedInvoiceId: null },
       });
       await tx.invoice.delete({ where: { id, userId: session.user.id } });
     });
