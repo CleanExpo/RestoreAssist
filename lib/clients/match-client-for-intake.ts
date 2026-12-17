@@ -93,7 +93,7 @@ export async function clientsHoldingEmail(
   tx: Pick<Prisma.TransactionClient, "$queryRaw">,
   userId: string,
   email: string,
-): Promise<Array<{ id: string; phone: string | null; asTyped: boolean } & Placed>> {
+): Promise<Array<{ id: string; email: string; phone: string | null; asTyped: boolean } & Placed>> {
   const spellings = storedSpellings(email.trim());
   const rows = await tx.$queryRaw<Array<{ id: string; email: string; phone: string | null } & Placed>>`
     SELECT "id", "email", "phone", "createdAt", "workspaceId" FROM "Client"
@@ -102,9 +102,9 @@ export async function clientsHoldingEmail(
       AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
     ORDER BY "createdAt" ASC
     FOR UPDATE`;
-  return rows.map(({ email: stored, ...row }) => ({
+  return rows.map((row) => ({
     ...row,
-    asTyped: lowerPlainEmail(stored) === spellings[0],
+    asTyped: lowerPlainEmail(row.email) === spellings[0],
   }));
 }
 
@@ -113,7 +113,7 @@ export async function clientsHoldingEmail(
  * left for a later change. Only new clients receive the supplied phone.
  *
  * The client write lock covers the screens that add or change a client email.
- * CRM imports do not take it, so lock and re-check an existing row as well.
+ * The Zoho import does not take it, so lock and re-check an existing row as well.
  */
 export async function matchClientForIntake(
   tx: Prisma.TransactionClient,

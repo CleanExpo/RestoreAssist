@@ -6,7 +6,8 @@ const checkIntegrationAccess = vi.fn();
 const integrationFindFirst = vi.fn();
 const externalClientFindMany = vi.fn();
 const clientFindFirst = vi.fn();
-const clientUpdateMany = vi.fn();
+const clientUpdate = vi.fn();
+const heldByEmail = vi.fn();
 const clientUpsert = vi.fn();
 const externalClientUpdate = vi.fn();
 
@@ -22,8 +23,14 @@ vi.mock("@/lib/integrations/subscription-guard", () => ({
     result,
   }),
 }));
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
+vi.mock("@/lib/auth/assert-tenancy", () => ({
+  resolveClientMatchScope: async () => ({ workspaceId: null }),
+}));
+vi.mock("@/lib/prisma", () => {
+  const prisma = {
+    $transaction: (work: (tx: unknown) => unknown) => work(prisma),
+    $executeRaw: async () => 1,
+    $queryRaw: (...args: unknown[]) => heldByEmail(...args),
     integration: {
       findFirst: (...args: unknown[]) => integrationFindFirst(...args),
     },
@@ -34,10 +41,11 @@ vi.mock("@/lib/prisma", () => ({
     client: {
       findFirst: (...args: unknown[]) => clientFindFirst(...args),
       upsert: (...args: unknown[]) => clientUpsert(...args),
-      updateMany: (...args: unknown[]) => clientUpdateMany(...args),
+      update: (...args: unknown[]) => clientUpdate(...args),
     },
-  },
-}));
+  };
+  return { prisma };
+});
 
 import { POST } from "../route";
 
@@ -62,6 +70,8 @@ beforeEach(() => {
   externalClientFindMany.mockReset();
   clientFindFirst.mockReset();
   clientUpsert.mockReset();
+  clientUpdate.mockReset();
+  heldByEmail.mockReset().mockResolvedValue([]);
   externalClientUpdate.mockReset();
 
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
@@ -317,12 +327,24 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
       where: { userId_email: { userId: "user_1", email: "shared@example.com" }, workspaceId: "workspace-a" },
       create: expect.objectContaining({ userId: "user_1", workspaceId: "workspace-a" }),
     }));
-    // Only the person's own client with no workspace joins this one.
-    expect(clientUpdateMany).toHaveBeenCalledWith({
-      where: { userId: "user_1", email: "shared@example.com", workspaceId: null }, data: { workspaceId: "workspace-a" },
-    });
     expect(externalClientUpdate).toHaveBeenCalledWith({
       where: { id: "ext_a", integrationId: "integration_1" }, data: { contactId: "contact-a" },
+    });
+  });
+
+  it("adopts the person's own client, however its email was capitalised", async () => {
+    integrationFindFirst.mockResolvedValue({ id: "integration_1", workspaceId: "workspace-a" });
+    externalClientFindMany.mockResolvedValue([{ id: "ext_a", externalId: "contact-a", name: "Pat",
+      email: "Pat@Example.com", phone: null, address: null, contactId: null }]);
+    heldByEmail.mockResolvedValue([{ id: "own", email: "pat@example.com", workspaceId: null, createdAt: new Date() }]);
+    clientUpsert.mockResolvedValue({ id: "own" });
+
+    expect((await POST(postRequest({ clientIds: ["contact-a"] }), routeContext())).status).toBe(200);
+    expect(clientUpdate).toHaveBeenCalledWith({
+      where: { id: "own", userId: "user_1" }, data: { workspaceId: "workspace-a" },
+    });
+    expect(clientUpsert.mock.calls[0][0].where).toEqual({
+      userId_email: { userId: "user_1", email: "pat@example.com" }, workspaceId: "workspace-a",
     });
   });
 
@@ -330,14 +352,11 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     integrationFindFirst.mockResolvedValue({ id: "integration_1", workspaceId: "workspace-a" });
     externalClientFindMany.mockResolvedValue([{ id: "ext_a", externalId: "contact-a", name: "Foreign Collision",
       email: "shared@example.com", phone: null, address: null, contactId: null }]);
-    clientFindFirst.mockResolvedValue({ workspaceId: "workspace-b" });
+    heldByEmail.mockResolvedValue([{ id: "b", email: "shared@example.com", workspaceId: "workspace-b", createdAt: new Date() }]);
 
     const response = await POST(postRequest({ clientIds: ["contact-a"] }), routeContext());
     expect(response.status).toBe(422);
     expect((await response.json()).imported).toBe(0);
-    expect(clientFindFirst).toHaveBeenCalledWith({
-      where: { userId: "user_1", email: "shared@example.com" }, select: { workspaceId: true },
-    });
     expect(clientUpsert).not.toHaveBeenCalled();
     expect(externalClientUpdate).not.toHaveBeenCalled();
   });

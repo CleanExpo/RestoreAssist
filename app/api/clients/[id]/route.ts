@@ -309,7 +309,7 @@ export async function PUT(
       db.client.update({
         // Writers that skip the lock below, such as an import, may have changed
         // the address: then nothing matches and nothing is saved.
-        where: { id, userId: session.user.id, ...(emailChanged ? { email: existingClient.email } : {}) },
+        where: { id, userId: session.user.id, email: existingClient.email },
         data: clientData(emailChanged),
         include: {
           _count: {
@@ -317,6 +317,11 @@ export async function PUT(
           },
         },
       });
+
+    const staleOrThrow = (error: unknown) => {
+      if ((error as { code?: string } | null)?.code === "P2025") return "stale" as const;
+      throw error;
+    };
 
     // One transaction, so a refused or failed edit records nothing. Replacing
     // an email: check it again once no other screen can add it, and lock a
@@ -367,11 +372,8 @@ export async function PUT(
               });
             }
             return writeClient(tx, emailChanged);
-          }).catch((error: unknown) => {
-            if (emailChanged && (error as { code?: string } | null)?.code === "P2025") return "stale" as const;
-            throw error;
-          })
-        : await writeClient(prisma, false);
+          }).catch(staleOrThrow)
+        : await writeClient(prisma, false).catch(staleOrThrow);
     if (client === "stale") return staleResponse();
     if (!client) return emailConflictResponse();
 
