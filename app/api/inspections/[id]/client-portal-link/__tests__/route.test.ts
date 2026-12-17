@@ -13,6 +13,10 @@ vi.mock("@/lib/app-url", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // A manager: the price rule has its own test in money-viewer-only.test.ts.
+    user: {
+      findUnique: vi.fn(async () => ({ role: "MANAGER", organizationId: "org_1", organization: null })),
+    },
     inspection: { findUnique: vi.fn() },
     clientPortalAccount: {
       findFirst: vi.fn(),

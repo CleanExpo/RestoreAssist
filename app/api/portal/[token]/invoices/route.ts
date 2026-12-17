@@ -7,10 +7,18 @@
  * restorer's own payment account. Only invoices that were sent, still owe
  * money and have an unexpired public link are listed; nothing else about
  * them is returned.
+ *
+ * The link is checked the way every other portal route checks it: the account
+ * links clients are sent today first, the older signed links second. Staff who
+ * may not see prices and open the link while signed in get an empty list
+ * (D-023, founder ruling 22/11/2026).
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { verifyPortalToken } from "@/lib/portal-token";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { canSeeMoney } from "@/lib/auth/redact-money";
+import { resolvePortalAccess } from "@/lib/portal/resolve-portal-inspection";
 import { prisma } from "@/lib/prisma";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -39,13 +47,22 @@ export async function GET(
     if (rateLimited) return rateLimited;
 
     const { token } = await params;
-    const verified = verifyPortalToken(token);
-    if (!verified) {
+    const resolved = await resolvePortalAccess(token);
+    if (resolved.kind === "invalid") {
       return apiError(request, { code: "UNAUTHORIZED", message: "expired", status: 401 });
     }
 
+    // A good link to a job that is not ready yet owes nothing.
+    if (resolved.kind === "unready") return NextResponse.json({ invoices: [] });
+
+    const session = await getServerSession(authOptions);
+    const signedInStaff = Boolean(session?.user?.id) && session?.user?.userType !== "client";
+    if (signedInStaff && !(await canSeeMoney(session))) {
+      return NextResponse.json({ invoices: [] });
+    }
+
     const inspection = await prisma.inspection.findUnique({
-      where: { id: verified.inspectionId },
+      where: { id: resolved.inspectionId },
       select: { report: { select: { id: true } } },
     });
     const reportId = inspection?.report?.id;

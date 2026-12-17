@@ -197,8 +197,9 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/onboarding/first-run/route.ts#GET": "checklist flags and counts",
   "api/onboarding/status/route.ts#GET": "setup booleans and static step text",
   "api/portal/[token]/route.ts": "no staff session: the client portal token (outside the technician rule)",
-  "api/portal/[token]/invoices/route.ts":
-    "no staff session: the client portal token lists the client's own unpaid invoices (outside the technician rule)",
+  // Answers the homeowner, who has no session, so its reply cannot be behind canSeeMoney alone.
+  "api/portal/[token]/invoices/route.ts#GET":
+    "the client portal token; signed-in staff who fail canSeeMoney are answered an empty list before any invoice is read (proven in that route's test)",
   "api/portal/[token]/updates/route.ts": "no staff session: the client portal token; progress steps only",
   "api/portal/reports/[id]/approvals/route.ts": "client JWT (requireClientAuth), not a staff session (outside the technician rule)",
   "api/portal/reports/[id]/download/route.ts": "client JWT (requireClientAuth), not a staff session (outside the technician rule)",
