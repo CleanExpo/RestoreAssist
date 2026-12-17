@@ -21,6 +21,17 @@ export async function register() {
   if (!isNodeRuntime()) return;
   // Errors nobody caught still leave one structured line behind.
   installProcessErrorHandlers();
+  // Self-hosted licence: checked at start-up (then daily, on first use after
+  // 24 hours). Logs the state only; never sends client data anywhere.
+  if (process.env.SELF_HOSTED === "true") {
+    try {
+      const { getLicenceStatus } = await import("@/lib/licence/licence");
+      const status = getLicenceStatus();
+      console.info(`[licence] ${status.state}: ${status.message}`);
+    } catch (error) {
+      console.error("[licence] start-up check failed", error);
+    }
+  }
   // RA-8843: the live web service watches that the production jobs are still
   // running. A watch that cannot start must not stop the server.
   try {

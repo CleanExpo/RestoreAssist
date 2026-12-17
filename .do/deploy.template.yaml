@@ -1,0 +1,132 @@
+# RestoreAssist: install into the CLIENT's own DigitalOcean account.
+#
+# Founder ruling 17/12/2026: every client runs their own copy; nothing here is
+# hosted by Phill. The client creates the app from this spec in their own
+# account, enters their own secrets, and pays DigitalOcean directly.
+#
+# This is NOT .do/app.yaml (Phill's shared production app). That file must not
+# be pointed at a client account, and this file must never carry Phill's values.
+#
+# What it creates in the client's account:
+#   - web:      the RestoreAssist release image (pinned by digest at release time)
+#   - migrate:  a pre-deploy job that applies database migrations to the CLIENT's
+#               own new database before each release goes live
+#   - db:       a managed PostgreSQL database owned by the client
+#
+# Status (17/12/2026): validated as YAML only; not yet deployed anywhere.
+# docs/self-host/AUDIT.md lists what still needs code changes before a client
+# copy works without Google sign-in and Stripe (phase 2).
+spec:
+  name: restoreassist
+  region: syd
+
+  databases:
+    - name: db
+      engine: PG
+      version: "16"
+      production: true
+      cluster_name: restoreassist-db
+
+  jobs:
+    - name: migrate
+      kind: PRE_DEPLOY
+      image:
+        registry_type: GHCR
+        registry: cleanexpo
+        repository: restoreassist
+        # Set to the release's sha256 digest when a release is published.
+        tag: self-host-release
+      # The runner image carries the schema and migrations but not the Prisma
+      # CLI, so the exact locked version is fetched here (package-lock: 7.9.1).
+      run_command: npx --yes prisma@7.9.1 migrate deploy --schema prisma/schema.prisma
+      envs:
+        - key: DATABASE_URL
+          scope: RUN_TIME
+          value: ${db.DATABASE_URL}
+
+  services:
+    - name: web
+      image:
+        registry_type: GHCR
+        registry: cleanexpo
+        repository: restoreassist
+        tag: self-host-release
+      instance_count: 1
+      instance_size_slug: apps-s-1vcpu-1gb
+      http_port: 3000
+      health_check:
+        http_path: /api/health
+        initial_delay_seconds: 60
+        period_seconds: 15
+        timeout_seconds: 10
+        failure_threshold: 5
+      envs:
+        # --- Set automatically ------------------------------------------------
+        - key: NODE_ENV
+          scope: RUN_TIME
+          value: production
+        - key: SELF_HOSTED
+          scope: RUN_TIME
+          value: "true"
+        - key: DATABASE_URL
+          scope: RUN_TIME
+          value: ${db.DATABASE_URL}
+        - key: NEXTAUTH_URL
+          scope: RUN_TIME
+          value: ${APP_URL}
+        - key: NEXT_PUBLIC_APP_URL
+          scope: RUN_AND_BUILD_TIME
+          value: ${APP_URL}
+        - key: TENANT_DATABASE_PROVISIONING_ENABLED
+          scope: RUN_TIME
+          value: "false"
+        # --- The client enters these (secrets stay in the client's account) ---
+        - key: RESTOREASSIST_LICENCE
+          scope: RUN_TIME
+          type: SECRET
+        - key: NEXTAUTH_SECRET
+          scope: RUN_TIME
+          type: SECRET
+        - key: CREDENTIAL_ENCRYPTION_KEY
+          scope: RUN_TIME
+          type: SECRET
+        - key: CLIENT_PORTAL_JWT_SECRET
+          scope: RUN_TIME
+          type: SECRET
+        - key: CRON_SECRET
+          scope: RUN_TIME
+          type: SECRET
+        - key: GIT_SHA
+          scope: RUN_AND_BUILD_TIME
+          type: GENERAL
+        # Storage for photos and evidence: the client's own Supabase project.
+        - key: NEXT_PUBLIC_SUPABASE_URL
+          scope: RUN_AND_BUILD_TIME
+          type: GENERAL
+        - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
+          scope: RUN_AND_BUILD_TIME
+          type: SECRET
+        - key: SUPABASE_SERVICE_ROLE_KEY
+          scope: RUN_TIME
+          type: SECRET
+        # Email for invoices and invites: the client's own sending key.
+        - key: MAILTRAP_API_KEY
+          scope: RUN_TIME
+          type: SECRET
+        - key: SENDER_EMAIL
+          scope: RUN_TIME
+          type: GENERAL
+        # Required at start-up today (docker/entrypoint.sh); phase 2 makes
+        # these optional when SELF_HOSTED=true (AUDIT.md rows 2 to 4).
+        - key: GOOGLE_CLIENT_ID
+          scope: RUN_TIME
+          type: SECRET
+        - key: GOOGLE_CLIENT_SECRET
+          scope: RUN_TIME
+          type: SECRET
+        - key: NEXT_PUBLIC_GOOGLE_ANDROID_WEB_CLIENT_ID
+          scope: RUN_AND_BUILD_TIME
+          type: SECRET
+        - key: STRIPE_WEBHOOK_SECRET
+          scope: RUN_TIME
+          type: SECRET
