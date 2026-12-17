@@ -86,7 +86,8 @@ export function VoiceSmsConnections() {
       if (!res.ok) toast.error(`${name} is still connected. Try again.`);
       else toast.success(`${name} disconnected`);
     } catch {
-      toast.error(`No connection. ${name} is still connected.`);
+      // The reply was lost, not necessarily the disconnect: refresh() shows what is stored.
+      toast.error(`We could not confirm that ${name} was disconnected. Check the status, then try again.`);
     } finally {
       setBusy(null);
       await refresh();

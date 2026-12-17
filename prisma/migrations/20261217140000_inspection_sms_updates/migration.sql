@@ -13,6 +13,8 @@ SET lock_timeout = '5s';
 -- AlterTable
 ALTER TABLE "Inspection" ADD COLUMN "smsUpdatesEnabled" BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE "Inspection" ADD COLUMN "smsConsentMobile" TEXT;
+-- Marks a seeded demo job. Existing rows are left as they are.
+ALTER TABLE "Inspection" ADD COLUMN "isSample" BOOLEAN NOT NULL DEFAULT false;
 
 ALTER TABLE "ClientCommsLog" ADD COLUMN "recipientClientId" TEXT;
 CREATE INDEX "ClientCommsLog_recipientClientId_idx" ON "ClientCommsLog"("recipientClientId");

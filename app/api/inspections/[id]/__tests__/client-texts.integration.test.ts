@@ -24,7 +24,7 @@ import { POST as onTheWay } from "../on-the-way/route";
 import { DELETE as deleteClient } from "../../../clients/[id]/route";
 
 const S = `sms-${Date.now().toString(36)}`;
-const E164 = "+61412345678";
+const E164 = "+61487654678";
 const ids = { owner: "", manager: "", techA: "", techB: "", org: "", client: "", inspection: "" };
 
 const roles: Record<string, string> = {};
@@ -33,6 +33,18 @@ function as(userId: string) {
 }
 const ctx = () => ({ params: Promise.resolve({ id: ids.inspection }) });
 const url = () => `http://localhost/api/inspections/${ids.inspection}`;
+
+/** The owner turns texts on for the linked client, as the page does. */
+function turnOn() {
+  as(ids.owner);
+  return PATCH(
+    new NextRequest(url(), {
+      method: "PATCH",
+      body: JSON.stringify({ smsUpdatesEnabled: true, smsClientId: ids.client, smsMobile: "0487 654 678" }),
+    }),
+    ctx(),
+  );
+}
 
 async function open(userId: string) {
   as(userId);
@@ -70,7 +82,7 @@ describe.skipIf(!process.env.DATABASE_URL)("client texts on a job", () => {
     await prisma.client.deleteMany({ where: { userId: ids.owner } });
     ids.client = (
       await prisma.client.create({
-        data: { name: S, email: `${S}-client@test.local`, phone: "0412 345 678", userId: ids.owner },
+        data: { name: S, email: `client@${S}.com.au`, phone: "0487 654 678", userId: ids.owner },
       })
     ).id;
     ids.inspection = (
@@ -112,19 +124,19 @@ describe.skipIf(!process.env.DATABASE_URL)("client texts on a job", () => {
 
   it("the technician opens the job without the client's mobile in any form", async () => {
     const { text, inspection } = await open(ids.techA);
-    expect(text).not.toContain("412345678");
-    expect(text).not.toContain("0412 345 678");
+    expect(text).not.toContain("487654678");
+    expect(text).not.toContain("0487 654 678");
     expect(inspection.canManageTexts).toBe(false);
   });
 
   it("the owner is offered the switch; a manager who cannot edit the job is not", async () => {
     const owner = await open(ids.owner);
-    expect(owner.inspection).toMatchObject({ canManageTexts: true, client: { phone: "0412 345 678" } });
+    expect(owner.inspection).toMatchObject({ canManageTexts: true, client: { phone: "0487 654 678" } });
     expect(owner.text).not.toContain("smsConsentMobile");
 
     const manager = await open(ids.manager);
     expect(manager.inspection.canManageTexts).toBe(false);
-    expect(manager.text).not.toContain("0412 345 678");
+    expect(manager.text).not.toContain("0487 654 678");
     // The offer matches the gate: the same manager's change is refused.
     const res = await PATCH(
       new NextRequest(url(), { method: "PATCH", body: JSON.stringify({ smsUpdatesEnabled: false }) }),
@@ -133,10 +145,43 @@ describe.skipIf(!process.env.DATABASE_URL)("client texts on a job", () => {
     expect(res.status).toBe(404);
   });
 
-  it("the page is told when the client's number is no longer the one agreed", async () => {
-    expect((await open(ids.owner)).inspection.smsNumberChanged).toBe(false);
-    await prisma.client.update({ where: { id: ids.client }, data: { phone: "0499 123 456" } });
-    expect((await open(ids.owner)).inspection.smsNumberChanged).toBe(true);
+  it("the page gives the sender's reason, and the switch is refused for the same one", async () => {
+    // This organisation has no add-on, so nothing would go although the switch is saved as on.
+    const { inspection } = await open(ids.owner);
+    expect(inspection.smsUpdatesEnabled).toBe(true);
+    expect(inspection.texts).toMatchObject({ on: false, canTurnOn: false, reason: expect.stringMatching(/add-on/) });
+    const res = await turnOn();
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toBe(inspection.texts.reason);
+  });
+
+  it("a demo job is refused everywhere, before plan or add-on are considered", async () => {
+    await prisma.inspection.update({ where: { id: ids.inspection }, data: { isSample: true } });
+    expect((await open(ids.owner)).inspection.texts).toMatchObject({ on: false, canTurnOn: false, reason: expect.stringMatching(/demo job/) });
+    const res = await turnOn();
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toMatch(/demo job/);
+    as(ids.techA);
+    const tap = await onTheWay(new NextRequest(`${url()}/on-the-way`, { method: "POST" }), ctx());
+    expect((await tap.json()).data).toMatchObject({ status: "SUPPRESSED", reason: "DEMO_JOB" });
+  });
+
+  it("texts cannot be turned on for a job from before its technician joined", async () => {
+    // techB has no accepted invite, so a job they created is not provably this business's.
+    await prisma.inspection.update({
+      where: { id: ids.inspection },
+      data: { userId: ids.techB, smsUpdatesEnabled: false, smsConsentMobile: null },
+    });
+    try {
+      const { inspection } = await open(ids.owner);
+      expect(inspection.texts).toMatchObject({ on: false, canTurnOn: false, reason: expect.stringMatching(/which business/) });
+      expect((await turnOn()).status).toBe(409);
+      expect(
+        await prisma.inspection.findUnique({ where: { id: ids.inspection }, select: { smsUpdatesEnabled: true } }),
+      ).toEqual({ smsUpdatesEnabled: false });
+    } finally {
+      await prisma.inspection.update({ where: { id: ids.inspection }, data: { userId: ids.owner } });
+    }
   });
 
   it("an owner who cannot see the linked client is not shown their number", async () => {
@@ -147,7 +192,7 @@ describe.skipIf(!process.env.DATABASE_URL)("client texts on a job", () => {
       await prisma.client.update({ where: { id: ids.client }, data: { userId: stranger.id } });
       const { text, inspection } = await open(ids.owner);
       expect(inspection.canManageTexts).toBe(true);
-      expect(text).not.toContain("0412 345 678");
+      expect(text).not.toContain("0487 654 678");
     } finally {
       await prisma.user.delete({ where: { id: stranger.id } });
     }

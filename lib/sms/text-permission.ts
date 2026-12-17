@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   resolveClientReach,
@@ -5,15 +6,165 @@ import {
   type SessionLike,
 } from "@/lib/auth/assert-tenancy";
 import { canUseOwnerJobActions } from "@/lib/inspections/job-actions";
-import { jobOrganisation, toMobileE164 } from "./client-texts";
+import { getResourceTenant, resourceBillsToCaller } from "@/lib/organization-credits";
+import { isDemoJob } from "./demo-job";
+import { resolveJobTwilio, type WorkspaceTwilio } from "./twilio-client";
 
-export interface ClientTextControls {
-  /** PATCH /api/inspections/[id] would accept this caller's change to the switch. */
-  canManageTexts: boolean;
-  /** The linked client's number, only when the caller may also see that client. */
-  client?: { phone: string | null };
-  /** Texts are on, but for a number the client no longer has: the sender refuses. */
-  smsNumberChanged?: boolean;
+export type SuppressReason =
+  | "DEMO_JOB"
+  | "UPDATES_OFF"
+  | "CLIENT_OPTED_OUT"
+  | "NO_MOBILE"
+  | "NUMBER_CHANGED"
+  | "NOT_THIS_BUSINESS"
+  | "ACCESS_CHANGED"
+  | "BUSINESS_UNCLEAR"
+  | "CLIENT_NOT_OURS"
+  | "PLAN_INACTIVE"
+  | "ADDON_INACTIVE"
+  | "NOT_CONNECTED";
+
+/** Plain words for the person who pressed the button. */
+export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
+  DEMO_JOB: "This is a demo job, so no texts are sent for it.",
+  UPDATES_OFF: "Texts are off for this job. Turn on \"Text the client too\" on the job page.",
+  CLIENT_OPTED_OUT: "This client asked not to receive updates.",
+  NO_MOBILE: "There's no mobile number for the client on this job.",
+  NUMBER_CHANGED: "The client's mobile changed since texts were turned on. Turn texts on again on the job page to confirm the new number.",
+  NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
+  ACCESS_CHANGED: "This job was changed or reassigned just now, so no text was sent. Refresh the page.",
+  BUSINESS_UNCLEAR: "We couldn't tell which business this job belongs to, so no text was sent. Check the job's business in Settings.",
+  CLIENT_NOT_OURS: "The client on this job belongs to another business, so they can't be texted from here.",
+  PLAN_INACTIVE: "Texts need a current RestoreAssist plan. Ask the business owner to check billing.",
+  ADDON_INACTIVE: "Texts need the Voice + Phone + SMS add-on.",
+  NOT_CONNECTED: "Connect your Twilio account in Settings → AI Providers and click 'Check account' before texts can be sent.",
+};
+
+/**
+ * The client's mobile in international form, read by the business's country,
+ * or null for a landline, a number it cannot place, or nothing.
+ */
+export function toMobileE164(raw: string | null | undefined, country: "AU" | "NZ"): string | null {
+  if (!raw) return null;
+  const c = raw.replace(/[\s().-]/g, "");
+  // Written in international form: trusted for either country.
+  if (/^\+614\d{8}$/.test(c)) return c;
+  if (/^\+642\d{7,9}$/.test(c)) return c;
+  if (country === "AU" && /^04\d{8}$/.test(c)) return `+61${c.slice(1)}`;
+  if (country === "NZ" && /^02\d{7,9}$/.test(c)) return `+64${c.slice(1)}`;
+  return null;
+}
+
+type JobOrg = { name: string; country: string | null } | null;
+
+/**
+ * The organisation the job belongs to (RA-7893: from its creator and creation
+ * date), for the business name and country in a text. Never the
+ * creator's current organisation, which may be a later employer.
+ */
+export async function jobOrganisation(creatorId: string, createdAt: Date): Promise<JobOrg> {
+  const tenant = await getResourceTenant(creatorId, createdAt);
+  if (!tenant) return null;
+  const select = { name: true, country: true } as const;
+  if (tenant.organizationId) {
+    return prisma.organization.findUnique({ where: { id: tenant.organizationId }, select });
+  }
+  const owned = await prisma.organization.findMany({
+    where: { ownerId: tenant.ownerId },
+    select,
+    take: 2,
+  });
+  return owned.length === 1 ? owned[0] : null;
+}
+
+export type TextPermission =
+  | { ok: true; clientId: string; phone: string; mobile: string; business: string; twilio: WorkspaceTwilio }
+  /** `clientId` and `mobile` are set only once the client is proven to be this business's. */
+  | { ok: false; reason: SuppressReason; clientId: string | null; mobile: string | null };
+
+/**
+ * May this job text its client right now, and if not, why not?
+ *
+ * The one answer. The job page shows it, the switch turns on only when it says
+ * yes, and the sender asks again just before each text. Add a new rule here,
+ * never in a caller.
+ */
+export async function mayTextClient(input: {
+  inspectionId: string;
+  /** The signed-in user. The job and its client must bill to their business. */
+  actorUserId: string;
+  /** The caller's own reach over the job. */
+  scope?: Prisma.InspectionWhereInput;
+  /** Turning texts on: the client and number being agreed to, in place of the saved ones. */
+  agreeing?: { clientId: string; mobile: string | null };
+}): Promise<TextPermission> {
+  const read = () =>
+    prisma.inspection.findFirst({
+      where: { AND: [{ id: input.inspectionId }, input.scope ?? {}] },
+      select: {
+        userId: true,
+        createdAt: true,
+        inspectionNumber: true,
+        isSample: true,
+        smsUpdatesEnabled: true,
+        smsConsentMobile: true,
+        report: { select: { isSample: true } },
+        client: {
+          select: {
+            id: true,
+            phone: true,
+            email: true,
+            isSample: true,
+            pulseOptOut: true,
+            userId: true,
+            createdAt: true,
+          },
+        },
+      },
+    });
+  const no = (reason: SuppressReason, clientId: string | null = null, mobile: string | null = null) =>
+    ({ ok: false, reason, clientId, mobile }) as const;
+
+  const first = await read();
+  if (!first) return no("ACCESS_CHANGED");
+  const owner = { userId: first.userId, createdAt: first.createdAt };
+  const org = await jobOrganisation(owner.userId, owner.createdAt);
+  const jobIsOurs = org !== null && (await resourceBillsToCaller(input.actorUserId, owner));
+  const clientIsOurs =
+    jobIsOurs && (!first.client || (await resourceBillsToCaller(input.actorUserId, first.client)));
+  const account = clientIsOurs ? await resolveJobTwilio(owner) : null;
+
+  // Reach, consent and number are read last and in one go, so they agree with
+  // each other and nothing slow comes between this read and the answer.
+  const job = await read();
+  if (!job || job.client?.id !== first.client?.id || job.client?.userId !== first.client?.userId) {
+    return no("ACCESS_CHANGED");
+  }
+  const client = job.client;
+  const mobile = toMobileE164(client?.phone, org?.country === "NZ" ? "NZ" : "AU");
+  // First, so it holds whatever the business, plan, add-on or switch says.
+  if (isDemoJob(job, mobile)) return no("DEMO_JOB");
+  if (!org) return no("BUSINESS_UNCLEAR");
+  if (!jobIsOurs) return no("NOT_THIS_BUSINESS");
+  if (!clientIsOurs || !account) return no("CLIENT_NOT_OURS");
+  if (input.agreeing && input.agreeing.clientId !== client?.id) return no("ACCESS_CHANGED");
+  if (client?.pulseOptOut) return no("CLIENT_OPTED_OUT", client.id, mobile);
+  if (!client?.phone || !mobile) return no("NO_MOBILE", client?.id);
+  if (!account.ok) return no(account.reason, client.id, mobile);
+  // Consent last: these two are the only refusals that turning texts on fixes.
+  if (!input.agreeing && !job.smsUpdatesEnabled) return no("UPDATES_OFF", client.id, mobile);
+  const agreed = input.agreeing
+    ? toMobileE164(input.agreeing.mobile, org.country === "NZ" ? "NZ" : "AU")
+    : job.smsConsentMobile;
+  if (mobile !== agreed) return no("NUMBER_CHANGED", client.id, mobile);
+  return {
+    ok: true,
+    clientId: client.id,
+    phone: client.phone,
+    mobile,
+    business: org.name.trim() || "Your restoration company",
+    twilio: account.twilio,
+  };
 }
 
 /**
@@ -33,13 +184,33 @@ export async function hasOwnerJobActions(userId: string, ownerId: string): Promi
 export async function reachableClient(
   session: SessionLike,
   clientId: string,
-): Promise<{ phone: string | null; pulseOptOut: boolean } | null> {
+): Promise<{ phone: string | null } | null> {
   const reach = await resolveClientReach(session);
   if (!reach.ok) return null;
   return prisma.client.findFirst({
     where: { AND: [{ id: clientId }, reach.data] },
-    select: { phone: true, pulseOptOut: true },
+    select: { phone: true },
   });
+}
+
+/** The caller may manage the job but not see the client linked to it. */
+export const CLIENT_NOT_REACHABLE =
+  "You can't text this client. Link a client of your business to this job first.";
+
+export interface ClientTextControls {
+  /** PATCH /api/inspections/[id] would accept this caller's change to the switch. */
+  canManageTexts: boolean;
+  /** The linked client's number, only when the caller may also see that client. */
+  client?: { phone: string | null };
+  /** What the texting rule says now, not what was last saved. */
+  texts?: {
+    /** A text would go if the technician tapped the button. */
+    on: boolean;
+    /** Off, and the switch would be accepted. */
+    canTurnOn: boolean;
+    /** Why texts are off, when it is not just the switch. */
+    reason?: string;
+  };
 }
 
 /**
@@ -52,7 +223,7 @@ export async function reachableClient(
  */
 export async function clientTextControls(
   session: SessionLike & { user: { id: string } },
-  job: { id: string; userId: string; createdAt: Date; clientId: string | null },
+  job: { id: string; userId: string; clientId: string | null },
 ): Promise<ClientTextControls> {
   if (
     !(await hasOwnerJobActions(session.user.id, job.userId)) ||
@@ -60,20 +231,37 @@ export async function clientTextControls(
   ) {
     return { canManageTexts: false };
   }
-  if (!job.clientId) return { canManageTexts: true };
-
-  const client = await reachableClient(session, job.clientId);
-  if (!client) return { canManageTexts: true };
-
-  const consent = await prisma.inspection.findUnique({
-    where: { id: job.id },
-    select: { smsUpdatesEnabled: true, smsConsentMobile: true },
-  });
-  let smsNumberChanged = false;
-  if (consent?.smsUpdatesEnabled) {
-    const org = await jobOrganisation(job.userId, job.createdAt);
-    const mobile = toMobileE164(client.phone, org?.country === "NZ" ? "NZ" : "AU");
-    smsNumberChanged = mobile !== consent.smsConsentMobile;
+  const client = job.clientId ? await reachableClient(session, job.clientId) : null;
+  let answer: TextPermission;
+  try {
+    answer = await mayTextClient({ inspectionId: job.id, actorUserId: session.user.id });
+  } catch (err) {
+    // The job still opens when the Twilio account or plan cannot be read.
+    console.error("[client-text] check failed:", err instanceof Error ? err.name : "error");
+    return {
+      canManageTexts: true,
+      ...(client ? { client: { phone: client.phone } } : {}),
+      texts: { on: false, canTurnOn: false, reason: "We couldn't check whether this job can be texted. Refresh the page." },
+    };
   }
-  return { canManageTexts: true, client: { phone: client.phone }, smsNumberChanged };
+  if (answer.ok) {
+    return {
+      canManageTexts: true,
+      ...(client ? { client: { phone: client.phone } } : {}),
+      texts: { on: true, canTurnOn: false },
+    };
+  }
+  const fixedBySwitch = answer.reason === "UPDATES_OFF" || answer.reason === "NUMBER_CHANGED";
+  if (!client && fixedBySwitch) {
+    return { canManageTexts: true, texts: { on: false, canTurnOn: false, reason: CLIENT_NOT_REACHABLE } };
+  }
+  return {
+    canManageTexts: true,
+    ...(client ? { client: { phone: client.phone } } : {}),
+    texts: {
+      on: false,
+      canTurnOn: fixedBySwitch,
+      ...(answer.reason === "UPDATES_OFF" ? {} : { reason: SUPPRESS_MESSAGE[answer.reason] }),
+    },
+  };
 }

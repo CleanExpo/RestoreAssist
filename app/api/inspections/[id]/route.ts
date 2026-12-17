@@ -8,8 +8,14 @@ import {
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
-import { jobOrganisation, toMobileE164 } from "@/lib/sms/client-texts";
-import { clientTextControls, hasOwnerJobActions, reachableClient } from "@/lib/sms/text-permission";
+import {
+  CLIENT_NOT_REACHABLE,
+  clientTextControls,
+  hasOwnerJobActions,
+  mayTextClient,
+  reachableClient,
+  SUPPRESS_MESSAGE,
+} from "@/lib/sms/text-permission";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
 import {
   auditRowsFor,
@@ -633,7 +639,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     if (typeof body.smsUpdatesEnabled === "boolean") {
       const inspection = await prisma.inspection.findUnique({
         where: tenancy.data.inspectionWhere,
-        select: { userId: true, createdAt: true },
+        select: { userId: true },
       });
       if (!inspection || !(await hasOwnerJobActions(session.user.id, inspection.userId))) {
         return apiError(request, {
@@ -651,43 +657,32 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
             status: 400,
           });
         }
-        const org = await jobOrganisation(inspection.userId, inspection.createdAt);
-        // The write below also requires this client to be the one on the job.
-        const client = await reachableClient(session, smsClientId);
-        if (!client) {
-          return apiError(request, {
-            code: "NOT_FOUND",
-            message: "You can't text this client. Link a client of your business to this job first.",
-            status: 404,
-          });
+        if (!(await reachableClient(session, smsClientId))) {
+          return apiError(request, { code: "NOT_FOUND", message: CLIENT_NOT_REACHABLE, status: 404 });
         }
-        if (client.pulseOptOut) {
+        // The same rule the sender uses, so texts are never on for a job it refuses.
+        const allowed = await mayTextClient({
+          inspectionId: id,
+          actorUserId: session.user.id,
+          scope: tenancy.data.inspectionManyWhere,
+          agreeing: { clientId: smsClientId, mobile: typeof smsMobile === "string" ? smsMobile : null },
+        });
+        if (!allowed.ok) {
+          const { reason } = allowed;
           return apiError(request, {
-            code: "CONFLICT",
-            message: "This client asked not to receive updates, so texts can't be turned on.",
-            status: 409,
-          });
-        }
-        const { phone } = client;
-        const country = org?.country === "NZ" ? "NZ" : "AU";
-        const smsConsentMobile = toMobileE164(phone, country);
-        if (!smsConsentMobile) {
-          return apiError(request, {
-            code: "VALIDATION",
-            message: "This client has no mobile number to text.",
-            status: 400,
-          });
-        }
-        if (typeof smsMobile !== "string" || !smsMobile.trim() || toMobileE164(smsMobile, country) !== smsConsentMobile) {
-          return apiError(request, {
-            code: "CONFLICT",
-            message: "The client's mobile changed. Refresh the page and check the number before turning texts on.",
-            status: 409,
+            code: reason === "NO_MOBILE" ? "VALIDATION" : "CONFLICT",
+            message:
+              reason === "NUMBER_CHANGED"
+                ? "The client's mobile changed. Refresh the page and check the number before turning texts on."
+                : reason === "ACCESS_CHANGED"
+                  ? "The client on this job changed. Refresh the page and check before turning texts on."
+                  : SUPPRESS_MESSAGE[reason],
+            status: reason === "NO_MOBILE" ? 400 : 409,
           });
         }
         const { count } = await prisma.inspection.updateMany({
-          where: { ...tenancy.data.inspectionWhere, clientId: smsClientId, client: { phone, pulseOptOut: false } },
-          data: { ...data, smsUpdatesEnabled: true, smsConsentMobile },
+          where: { ...tenancy.data.inspectionWhere, clientId: smsClientId, client: { phone: allowed.phone, pulseOptOut: false } },
+          data: { ...data, smsUpdatesEnabled: true, smsConsentMobile: allowed.mobile },
         });
         if (!count) {
           return apiError(request, {

@@ -2352,6 +2352,8 @@ model Inspection {
   // mid-dispute kill switch, judge AC6). Additive + defaulted → safe on
   // existing rows.
   pulseEnabled Boolean @default(false)
+  // A seeded demo job. No real text is ever sent for one (lib/sms/demo-job.ts).
+  isSample Boolean @default(false)
   // Manual "On my way" texts require separate consent from email updates.
   smsUpdatesEnabled Boolean @default(false)
   smsConsentMobile  String?

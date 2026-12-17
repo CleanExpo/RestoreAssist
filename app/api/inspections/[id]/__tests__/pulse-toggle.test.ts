@@ -9,6 +9,10 @@ const inspectionUpdate = vi.fn();
 const inspectionUpdateMany = vi.fn();
 const clientFindFirst = vi.fn();
 const roleInDb = vi.fn();
+const bills = vi.fn();
+const twilio = vi.fn();
+/** The job as the texting rule reads it. */
+const jobRow = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -22,14 +26,17 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
 }));
 vi.mock("@/lib/organization-credits", () => ({
   getResourceTenant: async () => ({ organizationId: "org_1" }),
+  resourceBillsToCaller: (...args: unknown[]) => bills(...args),
 }));
+vi.mock("@/lib/sms/twilio-client", () => ({ resolveJobTwilio: (...args: unknown[]) => twilio(...args) }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: async () => ({ role: roleInDb() }) },
     client: { findFirst: (...args: unknown[]) => clientFindFirst(...args) },
-    organization: { findUnique: async () => ({ country: "NZ" }) },
+    organization: { findUnique: async () => ({ name: "Auckland Dry", country: "NZ" }) },
     inspection: {
       findUnique: (...args: unknown[]) => inspectionFindUnique(...args),
+      findFirst: (...args: unknown[]) => jobRow(...args),
       update: (...args: unknown[]) => inspectionUpdate(...args),
       updateMany: (...args: unknown[]) => inspectionUpdateMany(...args),
     },
@@ -91,7 +98,33 @@ describe("PATCH /api/inspections/[id] — pulseEnabled toggle", () => {
 });
 
 describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
+  const job = (over: Record<string, unknown> = {}, client: Record<string, unknown> = {}) => ({
+    userId: "user_1",
+    createdAt: new Date("2026-12-01T00:00:00Z"),
+    inspectionNumber: "NIR-2026-12-AB12CD",
+    isSample: false,
+    smsUpdatesEnabled: false,
+    smsConsentMobile: null,
+    report: null,
+    client: {
+      id: "client_1",
+      phone: "021 234 5678",
+      email: "client@aucklandhomes.co.nz",
+      isSample: false,
+      pulseOptOut: false,
+      userId: "user_1",
+      createdAt: new Date("2026-11-01T00:00:00Z"),
+      ...client,
+    },
+    ...over,
+  });
+  const turnOn = (body: Record<string, unknown> = {}) =>
+    PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile: "021 234 5678", ...body }), ctx);
+
   beforeEach(() => {
+    bills.mockResolvedValue(true);
+    twilio.mockResolvedValue({ ok: true, twilio: {} });
+    jobRow.mockResolvedValue(job());
     getServerSession.mockResolvedValue({ user: { id: "user_1", role: "USER" } });
     roleInDb.mockReturnValue("USER");
     inspectionFindUnique.mockResolvedValue({ userId: "user_1" });
@@ -116,17 +149,19 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
   it("refuses texts to a landline", async () => {
     const phone = "09 123 4567";
     clientFindFirst.mockResolvedValue({ phone, pulseOptOut: false });
+    jobRow.mockResolvedValue(job({}, { phone }));
     const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile: phone }), ctx);
     expect(res.status).toBe(400);
-    expect((await res.json()).error.message).toBe("This client has no mobile number to text.");
+    expect((await res.json()).error.message).toBe("There's no mobile number for the client on this job.");
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 
   it("says the client has no mobile, not that it changed, when there is none", async () => {
     clientFindFirst.mockResolvedValue({ phone: null, pulseOptOut: false });
+    jobRow.mockResolvedValue(job({}, { phone: null }));
     const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1" }), ctx);
     expect(res.status).toBe(400);
-    expect((await res.json()).error.message).toBe("This client has no mobile number to text.");
+    expect((await res.json()).error.message).toBe("There's no mobile number for the client on this job.");
   });
 
   it("rejects a stale client without a second write", async () => {
@@ -169,8 +204,35 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
 
   it("does not turn texts on for a client who opted out", async () => {
     clientFindFirst.mockResolvedValue({ phone: "021 234 5678", pulseOptOut: true });
+    jobRow.mockResolvedValue(job({}, { pulseOptOut: true }));
     const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile: "021 234 5678" }), ctx);
     expect(res.status).toBe(409);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
+  // The switch and the sender share one rule, so it can never be turned on for a
+  // job the sender would refuse: here, a technician's job from before they joined.
+  it("cannot turn texts on for a job that belongs to another business", async () => {
+    bills.mockResolvedValue(false);
+    const res = await turnOn();
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toMatch(/belongs to another business/);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("cannot turn texts on for a demo job", async () => {
+    jobRow.mockResolvedValue(job({ isSample: true }));
+    const res = await turnOn();
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toMatch(/demo job/);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("cannot turn texts on while Twilio is not connected", async () => {
+    twilio.mockResolvedValue({ ok: false, reason: "NOT_CONNECTED", message: "x" });
+    const res = await turnOn();
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toMatch(/Connect your Twilio account/);
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 

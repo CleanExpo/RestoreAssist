@@ -1,0 +1,45 @@
+/**
+ * Which jobs are demos, so no real text ever goes out for one.
+ *
+ * `Inspection.isSample` is the marker. Demo jobs seeded before it existed do
+ * not carry it, so the other signs refuse them too. Every sign only ever adds
+ * a refusal: a wrong match means no text is sent, never that one is.
+ */
+import { isDemoOrReservedRecipient } from "@/lib/email/reserved-recipient";
+
+/** Job numbers the demo seeds use. Real ones end in hex, which has no M or O. */
+const DEMO_JOB_NUMBER = /^NIR-\d{4}-\d{2}-DEMO(-|$)/;
+
+const DEMO_MOBILES = new Set([
+  // Seeded before this change. Neither is reserved, so a real person may hold it.
+  "+61412345678",
+  "+61400000000",
+  // Reserved by the ACMA for TV, film and creative works. Single numbers, not
+  // a range: their neighbours can be real.
+  ...[
+    "570006", "570156", "570157", "570158", "570159", "570110", "570313", "570737",
+    "571266", "571491", "571804", "572549", "572665", "572983", "573770", "573087",
+    "574118", "574632", "575254", "575789", "576398", "576801", "577426", "577644",
+    "578957", "578148", "578888", "579212", "579760", "579455",
+  ].map((rest) => `+61491${rest}`),
+]);
+
+export function isDemoJob(
+  job: {
+    isSample: boolean;
+    inspectionNumber: string;
+    report: { isSample: boolean } | null;
+    client: { isSample: boolean; email: string | null } | null;
+  },
+  /** The client's mobile in international form. */
+  mobile: string | null,
+): boolean {
+  return (
+    job.isSample ||
+    DEMO_JOB_NUMBER.test(job.inspectionNumber) ||
+    job.report?.isSample === true ||
+    job.client?.isSample === true ||
+    (Boolean(job.client?.email) && isDemoOrReservedRecipient(job.client!.email!)) ||
+    (mobile !== null && DEMO_MOBILES.has(mobile))
+  );
+}

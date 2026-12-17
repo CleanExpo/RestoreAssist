@@ -260,8 +260,8 @@ interface Inspection {
   smsUpdatesEnabled?: boolean;
   /** The server would accept this caller's change to the texts switch. */
   canManageTexts?: boolean;
-  /** Texts are on for a number the client no longer has, so none will go. */
-  smsNumberChanged?: boolean;
+  /** The server's answer now: would a text go, could it be turned on, and why not. */
+  texts?: { on: boolean; canTurnOn: boolean; reason?: string };
   reportId?: string | null;
   clientId?: string | null;
   client?: { phone: string | null } | null;
@@ -1058,7 +1058,15 @@ export default function InspectionDetailPage({
         toast.error(await failedResponseMessage(res, "Couldn't change texts for this job. Try again."));
         return;
       }
-      setInspection(prev => prev && prev.id === inspection.id ? { ...prev, smsUpdatesEnabled: next, smsNumberChanged: false } : prev);
+      setInspection(prev => prev && prev.id === inspection.id ? {
+        ...prev,
+        smsUpdatesEnabled: next,
+        texts: next
+          ? { on: true, canTurnOn: false }
+          : prev.texts?.on || prev.texts?.canTurnOn
+            ? { on: false, canTurnOn: true }
+            : prev.texts,
+      } : prev);
       toast.success(next ? "Texts to the client turned on" : "Texts to the client turned off");
     } catch {
       toast.error("Couldn't change texts for this job. Try again.");
@@ -1749,13 +1757,13 @@ export default function InspectionDetailPage({
           </Dialog>
       </header>
 
-      {inspection.canManageTexts && (
+      {inspection.canManageTexts && inspection.texts && (
         <section className={cn(INSPECTION_HUB_CARD, "p-3 sm:p-4")}>
           <label className="flex items-start gap-3 cursor-pointer">
             <input
               type="checkbox"
-              checked={inspection.smsUpdatesEnabled === true}
-              disabled={pulseSaving || (!inspection.client?.phone && !inspection.smsUpdatesEnabled)}
+              checked={inspection.texts.on}
+              disabled={pulseSaving || (!inspection.texts.on && !inspection.texts.canTurnOn)}
               onChange={(e) => handleToggleSms(e.target.checked)}
               className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-harbour-600 focus-visible:ring-2 focus-visible:ring-brand-harbour-500"
               aria-label={SMS_JOB_TOGGLE_LABEL}
@@ -1764,18 +1772,28 @@ export default function InspectionDetailPage({
               <span className="font-medium text-neutral-800 dark:text-slate-200">
                 {SMS_JOB_TOGGLE_LABEL}
               </span>
-              {inspection.smsNumberChanged ? (
-                <span className="block">
-                  Texts are paused: the client&apos;s number changed. Turn this off and on again to confirm the new one.
-                </span>
-              ) : inspection.client?.phone && (
+              {inspection.texts.reason && (
+                <span className="block">Texts are off. {inspection.texts.reason}</span>
+              )}
+              {inspection.client?.phone && (inspection.texts.on || inspection.texts.canTurnOn) && (
                 <span className="block">Texts go to {inspection.client.phone}</span>
               )}
               <span className="block text-xs text-neutral-600 dark:text-slate-400">
-                {inspection.client?.phone ? SMS_JOB_TOGGLE_HINT : "Link a client of yours with a mobile number to this job before turning on texts."}
+                {SMS_JOB_TOGGLE_HINT}
               </span>
             </span>
           </label>
+          {/* Saved as on but refused now: without this it would start again by itself. */}
+          {inspection.smsUpdatesEnabled && !inspection.texts.on && (
+            <button
+              type="button"
+              disabled={pulseSaving}
+              onClick={() => handleToggleSms(false)}
+              className="mt-2 rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40"
+            >
+              Keep texts off for this job
+            </button>
+          )}
         </section>
       )}
 

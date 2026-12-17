@@ -5,11 +5,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-hot-toast", () => ({ default: { success: vi.fn(), error: vi.fn() } }));
 
+import toast from "react-hot-toast";
 import { VoiceSmsConnections } from "../VoiceSmsConnections";
 
 const SID = "AC" + "0123456789abcdef".repeat(2);
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
 
 function stubFetch(connections: unknown[] = []) {
   const calls: Array<{ url: string; body: unknown }> = [];
@@ -50,6 +54,20 @@ describe("Voice and text messages settings", () => {
     render(<VoiceSmsConnections />);
     fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
     await waitFor(() => expect(calls.some((c) => (c.body as { provider?: string } | null)?.provider === "TWILIO" && c.url.endsWith("provider-connections"))).toBe(true));
+  });
+
+  it("does not claim the account is still connected when the reply to Disconnect is lost", async () => {
+    stubFetch([{ provider: "TWILIO", status: "ACTIVE" }]);
+    const answer = fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "DELETE") throw new TypeError("Failed to fetch");
+      return answer(url, init);
+    }));
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    render(<VoiceSmsConnections />);
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/could not confirm/i)));
+    expect(toast.error).not.toHaveBeenCalledWith(expect.stringMatching(/still connected/));
   });
 
   it("says the accounts could not be loaded, rather than only showing them as not connected", async () => {

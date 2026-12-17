@@ -120,6 +120,7 @@ async function main() {
 
   const report = await prisma.report.create({
     data: {
+      isSample: true,
       title: "Water Damage Restoration Report — 42 Harbourside Drive, Manly",
       description:
         "Category 2 grey water damage from washing machine supply hose failure. 150 m² affected across living room, kitchen, and hallway. 3-day structural drying program completed.",
@@ -221,6 +222,7 @@ async function main() {
   const inspection = await prisma.inspection.create({
     data: {
       inspectionNumber: DEMO_INSPECTION_NUMBER,
+      isSample: true,
       propertyAddress: "42 Harbourside Drive, Manly NSW 2095",
       propertyPostcode: "2095",
       inspectionDate: day1,

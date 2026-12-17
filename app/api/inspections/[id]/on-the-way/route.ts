@@ -18,8 +18,8 @@ import { assertInspectionAssignedWrite, assertInspectionReadable } from "@/lib/a
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { applyRateLimit } from "@/lib/rate-limiter";
-import { sendClientText, SUPPRESS_MESSAGE } from "@/lib/sms/client-texts";
-import { hasOwnerJobActions } from "@/lib/sms/text-permission";
+import { sendClientText } from "@/lib/sms/client-texts";
+import { hasOwnerJobActions, SUPPRESS_MESSAGE } from "@/lib/sms/text-permission";
 
 const NOT_ALLOWED =
   "Only the technician assigned to this job, its owner, or a manager who can edit it can text the client.";

@@ -67,6 +67,7 @@ vi.mock("@/lib/prisma", () => {
     },
   };
 });
+vi.mock("@/lib/auth/assert-tenancy", () => ({}));
 vi.mock("@/lib/organization-credits", () => ({ resourceBillsToCaller: m.bills, getResourceTenant: m.tenant }));
 vi.mock("../twilio-client", async (orig) => {
   const real = await orig<typeof import("../twilio-client")>();
@@ -79,7 +80,8 @@ vi.mock("../twilio-client", async (orig) => {
 });
 
 import { TwilioSendError } from "../twilio-client";
-import { maskMobile, sendClientText, toMobileE164 } from "../client-texts";
+import { maskMobile, sendClientText } from "../client-texts";
+import { toMobileE164 } from "../text-permission";
 
 const T0 = new Date("2026-12-17T00:29:59Z");
 const TWILIO = { workspaceId: "ws_job", accountSid: "AC1", authToken: "t", fromNumber: "+61400000000" };
@@ -95,9 +97,11 @@ beforeEach(() => {
     userId: "owner_1",
     createdAt: new Date("2026-12-01T00:00:00Z"),
     smsUpdatesEnabled: true,
-    smsConsentMobile: "+61412345678",
+    smsConsentMobile: "+61487654678",
     insuredPhone: null,
-    client: { id: "job_client", phone: "0412 345 678", pulseOptOut: false, userId: "owner_1", createdAt: CLIENT_AT },
+    inspectionNumber: "NIR-2026-12-AB12CD",
+    isSample: false,
+    client: { id: "job_client", email: "client@brisbanehomes.com.au", isSample: false, phone: "0487 654 678", pulseOptOut: false, userId: "owner_1", createdAt: CLIENT_AT },
     report: null,
   };
   m.org = { name: "Brisbane Water Rescue", timezone: "Australia/Brisbane", country: "AU" };
@@ -109,17 +113,17 @@ beforeEach(() => {
 
 describe("client mobiles, read by the business's country", () => {
   it("AU business: 04 mobiles only; a Sydney 02 landline is not an NZ mobile", () => {
-    expect(toMobileE164("0412 345 678", "AU")).toBe("+61412345678");
+    expect(toMobileE164("0487 654 678", "AU")).toBe("+61487654678");
     expect(toMobileE164("02 9265 9333", "AU")).toBeNull();
     expect(toMobileE164("07 3000 0000", "AU")).toBeNull();
   });
   it("NZ business: 02 mobiles; international numbers are trusted either way", () => {
     expect(toMobileE164("021 234 5678", "NZ")).toBe("+64212345678");
     expect(toMobileE164("+64 21 234 5678", "AU")).toBe("+64212345678");
-    expect(toMobileE164("+61 412 345 678", "NZ")).toBe("+61412345678");
+    expect(toMobileE164("+61 487 654 678", "NZ")).toBe("+61487654678");
   });
   it("masks the number in the log", () => {
-    expect(maskMobile("+61412345678")).toBe("+614•••••678");
+    expect(maskMobile("+61487654678")).toBe("+614•••••678");
   });
 });
 
@@ -128,11 +132,11 @@ describe("on my way", () => {
     expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
     expect(m.twilio).toHaveBeenCalledWith({ userId: "owner_1", createdAt: expect.any(Date) });
     expect(m.send).toHaveBeenCalledWith(TWILIO, {
-      to: "+61412345678",
+      to: "+61487654678",
       body: "Brisbane Water Rescue: your technician is on the way to your property now.",
     });
     expect(m.rows[0]).toMatchObject({ channel: "SMS", status: "SUBMITTED", providerMessageId: "SM1", recipientClientId: "job_client", recipient: "+614•••••678" });
-    expect(JSON.stringify(m.rows)).not.toContain("412345678");
+    expect(JSON.stringify(m.rows)).not.toContain("487654678");
     expect(m.locks).toEqual(["client-sms:insp_1:ON_THE_WAY"]);
   });
 
@@ -158,7 +162,7 @@ describe("on my way", () => {
     expect(m.owned).toHaveBeenCalledWith(expect.objectContaining({ where: { ownerId: "owner_2" }, take: 2 }));
   });
 
-  it("suppresses a changed mobile for the same client under the lock", async () => {
+  it("suppresses a changed mobile for the same client after the lock", async () => {
     m.onLock.mockImplementationOnce(() => {
       (m.job as { client: { phone: string } }).client.phone = "0499 123 456";
     });
@@ -192,7 +196,7 @@ describe("on my way", () => {
     }
   });
 
-  it("re-checks the caller's reach under the lock: a technician reassigned while waiting sends nothing", async () => {
+  it("re-checks the caller's reach after the lock: a technician reassigned while waiting sends nothing", async () => {
     m.onLock.mockImplementationOnce(() => { m.job = null; });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "ACCESS_CHANGED" });
     expect(m.scoped).toHaveBeenCalledWith({ AND: [{ id: "insp_1" }, SCOPE] });
@@ -216,18 +220,20 @@ describe("on my way", () => {
   it("ignores the report client's number and opt-out", async () => {
     Object.assign(m.job as object, { report: { client: { phone: "0499 123 456", pulseOptOut: true } } });
     expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
-    expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61412345678" }));
+    expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61487654678" }));
   });
 
-  it.each([null, { id: "job_client", phone: null }, { id: "job_client", phone: "02 9265 9333" }])(
-    "never falls back to the report or insured number after a client change (%j)",
+  it.each([
+    null,
+    { id: "job_client", phone: null, userId: "owner_1", createdAt: CLIENT_AT },
+    { id: "job_client", phone: "02 9265 9333", userId: "owner_1", createdAt: CLIENT_AT },
+  ])(
+    "never falls back to the report or insured number (%j)",
     async (client) => {
-      m.onLock.mockImplementationOnce(() => {
-        Object.assign(m.job as object, {
-          client,
-          insuredPhone: "0499 123 456",
-          report: { client: { phone: "0499 000 111" } },
-        });
+      Object.assign(m.job as object, {
+        client,
+        insuredPhone: "0499 123 456",
+        report: { isSample: false, client: { phone: "0499 000 111" } },
       });
       expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "NO_MOBILE" });
       expect(m.rows).toMatchObject([{ status: "SUPPRESSED", recipientClientId: client?.id ?? null, recipient: "(none)" }]);
@@ -235,22 +241,24 @@ describe("on my way", () => {
     },
   );
 
-  it("uses the client and mobile linked when the lock is acquired", async () => {
-    Object.assign(m.job as object, { smsUpdatesEnabled: false, client: null });
+  it.each([false, true])("a client swapped in while waiting is not texted, even a permitted one (opted out: %s)", async (pulseOptOut) => {
     m.onLock.mockImplementationOnce(() => {
-      m.job = { smsUpdatesEnabled: true, smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: false, userId: "owner_1", createdAt: CLIENT_AT } };
+      Object.assign(m.job as object, {
+        smsConsentMobile: "+61499123456",
+        client: { id: "new", phone: "0499 123 456", pulseOptOut, userId: "owner_1", createdAt: CLIENT_AT },
+      });
     });
-    expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
-    expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61499123456" }));
-    expect(m.rows).toMatchObject([{ recipientClientId: "new", recipient: maskMobile("+61499123456") }]);
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: pulseOptOut ? "CLIENT_OPTED_OUT" : "ACCESS_CHANGED" });
+    // The record stays about the client the claim was made for.
+    expect(m.rows).toMatchObject([{ status: "SUPPRESSED", recipientClientId: "job_client" }]);
+    expect(m.send).not.toHaveBeenCalled();
   });
 
-  it("honours a client opt-out while waiting for the lock", async () => {
+  it("honours an opt-out that arrives while waiting for the lock", async () => {
     m.onLock.mockImplementationOnce(() => {
-      m.job = { smsUpdatesEnabled: true, smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: true } };
+      (m.job as { client: { pulseOptOut: boolean } }).client.pulseOptOut = true;
     });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "CLIENT_OPTED_OUT" });
-    expect(m.rows).toMatchObject([{ status: "SUPPRESSED", recipientClientId: "new", recipient: maskMobile("+61499123456") }]);
     expect(m.send).not.toHaveBeenCalled();
   });
 
@@ -273,6 +281,30 @@ describe("on my way", () => {
     await onTheWay();
     // Same timestamp and reason collide on the unique log key.
     await expect(onTheWay()).resolves.toEqual({ status: "FAILED" });
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    ["the job is marked as a sample", { isSample: true }, {}],
+    ["its report is a sample", { report: { isSample: true } }, {}],
+    ["its client is a sample", {}, { isSample: true }],
+    ["its client has a demo or reserved email", {}, { email: "sarah.thompson@example.com" }],
+    ["its number is the admin demo's", { inspectionNumber: "NIR-2026-04-DEMO-admin_1" }, {}],
+    ["its number is the seed script's", { inspectionNumber: "NIR-2026-04-DEMO" }, {}],
+    ["the mobile is the old admin demo one", { smsConsentMobile: "+61412345678" }, { phone: "0412 345 678" }],
+    ["the mobile is the old sample client's", { smsConsentMobile: "+61400000000" }, { phone: "+61 400 000 000" }],
+    ["the mobile is reserved for fiction", { smsConsentMobile: "+61491570006" }, { phone: "0491 570 006" }],
+  ])("a demo job never sends a text: %s", async (_why, job, client) => {
+    Object.assign(m.job as object, job);
+    Object.assign((m.job as { client: object }).client, client);
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "DEMO_JOB" });
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it("a real job whose mobile only looks like the fictional ones still sends", async () => {
+    Object.assign(m.job as object, { smsConsentMobile: "+61491570007" });
+    (m.job as { client: { phone: string } }).client.phone = "0491 570 007";
+    expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
+    expect(m.send).toHaveBeenCalledTimes(1);
   });
 
   it("without the add-on or Twilio: nothing sent", async () => {
@@ -307,6 +339,19 @@ describe("on my way", () => {
     expect(m.send).not.toHaveBeenCalled();
   });
 
+  it("nothing about another business's client swapped in during the wait is logged", async () => {
+    const foreign = new Date("2026-10-01T00:00:00Z");
+    m.bills.mockImplementation(async (_caller, r: { createdAt: Date }) => r.createdAt !== foreign);
+    m.onLock.mockImplementationOnce(() => {
+      Object.assign(m.job as object, {
+        client: { id: "foreign", phone: "0499 123 456", pulseOptOut: true, userId: "owner_9", createdAt: foreign },
+      });
+    });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "CLIENT_NOT_OURS" });
+    expect(JSON.stringify(m.rows)).not.toContain("foreign");
+    expect(JSON.stringify(m.rows)).not.toContain(maskMobile("+61499123456"));
+  });
+
   it.each(["failed", "undelivered", "canceled"])("a message Twilio answers as %s is a failure, and a retry can send", async (status) => {
     m.send.mockResolvedValueOnce({ sid: "SM0", status });
     expect(await onTheWay()).toEqual({ status: "FAILED" });
@@ -334,7 +379,7 @@ describe("on my way", () => {
   });
 
   it("an account that cannot be read sends nothing and frees the job", async () => {
-    m.twilio.mockRejectedValueOnce(new Error("db down"));
+    m.onLock.mockImplementationOnce(() => { m.twilio.mockRejectedValueOnce(new Error("db down")); });
     expect(await onTheWay()).toEqual({ status: "FAILED" });
     expect(m.rows).toMatchObject([{ status: "FAILED" }]);
     expect(m.send).not.toHaveBeenCalled();
