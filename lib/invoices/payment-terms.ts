@@ -13,6 +13,7 @@
  * client reads on the quote and invoice. Money stays in cents.
  */
 
+/** Mirrors the Prisma enum `ClientKind` (Client.clientKind, #2923): one owner for client type. */
 export const CLIENT_TYPES = ["PRIVATE", "COMMERCIAL", "INSURER", "OTHER"] as const;
 export type ClientType = (typeof CLIENT_TYPES)[number];
 
