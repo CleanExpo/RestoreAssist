@@ -5,6 +5,7 @@
  * Definite failures release the claim. Uncertain sends keep it.
  * Log only masked mobiles and short error codes.
  */
+import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { mayTextClient, type SuppressReason, type TextPermission } from "./text-permission";
@@ -71,7 +72,7 @@ export async function sendClientText(input: {
           status: "SUPPRESSED",
           suppressionReason: before.reason,
           templateKey: eventType,
-          idempotencyKey: `sms:${input.kind}:${input.inspectionId}:suppressed:${before.reason}:${now.getTime()}`,
+          idempotencyKey: `sms:${input.kind}:${input.inspectionId}:suppressed:${before.reason}:${now.getTime()}:${randomUUID()}`,
         },
         select: { id: true },
       });

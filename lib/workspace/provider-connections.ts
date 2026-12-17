@@ -483,7 +483,7 @@ export async function validateProviderKey(
   // checked again (that is what the button is for); a DISABLED one cannot.
   const row = await prisma.providerConnection.findUnique({
     where: { workspaceId_provider: { workspaceId, provider } },
-    select: { status: true, encryptedCredentials: true, updatedAt: true },
+    select: { status: true, encryptedCredentials: true },
   });
   let snapshot: CredentialPayload | null = null;
   if (row && row.status !== "DISABLED" && row.encryptedCredentials) {
@@ -523,9 +523,11 @@ export async function validateProviderKey(
   const latencyMs = Date.now() - start;
 
   // Persist the result only on the row that was checked: if the details were
-  // replaced or disabled meanwhile, this stale result changes nothing.
+  // replaced or disabled meanwhile, this stale result changes nothing. Matched
+  // on the stored details (every save encrypts them afresh), not updatedAt,
+  // which another check of the same details also moves.
   const { count } = await prisma.providerConnection.updateMany({
-    where: { workspaceId, provider, updatedAt: row?.updatedAt, status: { not: "DISABLED" } },
+    where: { workspaceId, provider, encryptedCredentials: row?.encryptedCredentials, status: { not: "DISABLED" } },
     data: valid
       ? { status: "ACTIVE", lastValidatedAt: new Date(), lastError: null }
       : {

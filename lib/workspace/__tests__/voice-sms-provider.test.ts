@@ -45,6 +45,22 @@ beforeEach(() => {
 });
 
 describe("Voice & SMS connections", () => {
+  it("two checks of the same details at once both report the key works", async () => {
+    let row = { status: "ACTIVE", encryptedCredentials: "enc", updatedAt: new Date(1) };
+    findUnique.mockImplementation(async () => ({ ...row }));
+    decrypt.mockReturnValue(JSON.stringify({ apiKey: "sk_" + "a".repeat(48) }));
+    // As the database does: only a matching row is written, which moves updatedAt on.
+    updateMany.mockImplementation(async ({ where }: { where: Partial<typeof row> }) => {
+      if (where.updatedAt && where.updatedAt.getTime() !== row.updatedAt.getTime()) return { count: 0 };
+      if (where.encryptedCredentials && where.encryptedCredentials !== row.encryptedCredentials) return { count: 0 };
+      row = { ...row, updatedAt: new Date(row.updatedAt.getTime() + 1) };
+      return { count: 1 };
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ voices: [] })));
+    const both = await Promise.all([validateProviderKey("ws_1", "ELEVENLABS"), validateProviderKey("ws_1", "ELEVENLABS")]);
+    expect(both.map((r) => r.valid)).toEqual([true, true]);
+  });
+
   it("are never counted as an AI key", () => {
     expect(OPERATING_PROVIDERS).not.toContain("TWILIO");
     expect(OPERATING_PROVIDERS).not.toContain("ELEVENLABS");
@@ -186,7 +202,7 @@ describe("Voice & SMS connections", () => {
     vi.stubGlobal("fetch", twilioOk());
     expect((await validateProviderKey("ws_1", "TWILIO")).valid).toBe(true);
     // Written only to the row that was checked, and never to a disabled one.
-    expect(updateMany.mock.calls[0][0].where).toMatchObject({ updatedAt: new Date(1), status: { not: "DISABLED" } });
+    expect(updateMany.mock.calls[0][0].where).toMatchObject({ encryptedCredentials: "enc", status: { not: "DISABLED" } });
 
     findUnique.mockResolvedValue({ status: "DISABLED", encryptedCredentials: "enc", updatedAt: new Date(2) });
     expect((await validateProviderKey("ws_1", "TWILIO")).valid).toBe(false);

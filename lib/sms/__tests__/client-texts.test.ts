@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   rows: [] as Row[],
   send: vi.fn(),
   onUpdate: vi.fn(),
+  onCreate: vi.fn(),
   bills: vi.fn(),
   twilio: vi.fn(),
   onLock: vi.fn(),
@@ -32,6 +33,7 @@ function matches(r: Row, where: Record<string, unknown>) {
 vi.mock("@/lib/prisma", () => {
   const clientCommsLog = {
     create: async ({ data }: { data: Record<string, unknown> }) => {
+      m.onCreate();
       if (m.rows.some((r) => r.idempotencyKey === data.idempotencyKey)) throw new Error("unique violation");
       const row = { createdAt: new Date(), ...data, id: `log${m.rows.length + 1}` } as Row;
       m.rows.push(row);
@@ -388,9 +390,15 @@ describe("on my way", () => {
 
   it("returns FAILED when the suppression log cannot be written", async () => {
     Object.assign(m.job as object, { smsUpdatesEnabled: false });
-    await onTheWay();
-    // Same timestamp and reason collide on the unique log key.
+    m.onCreate.mockImplementationOnce(() => { throw new Error("log unavailable"); });
     await expect(onTheWay()).resolves.toEqual({ status: "FAILED" });
+  });
+
+  it("gives the reason to both of two refused taps in the same millisecond", async () => {
+    Object.assign(m.job as object, { smsUpdatesEnabled: false });
+    const refused = { status: "SUPPRESSED", reason: "UPDATES_OFF" };
+    expect(await Promise.all([onTheWay(), onTheWay()])).toEqual([refused, refused]);
+    expect(m.rows).toHaveLength(2);
   });
 
   it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
