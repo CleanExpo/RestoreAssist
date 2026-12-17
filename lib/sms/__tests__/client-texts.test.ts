@@ -83,6 +83,7 @@ import { maskMobile, sendClientText, toMobileE164 } from "../client-texts";
 
 const T0 = new Date("2026-12-17T00:29:59Z");
 const TWILIO = { workspaceId: "ws_job", accountSid: "AC1", authToken: "t", fromNumber: "+61400000000" };
+const CLIENT_AT = new Date("2026-11-01T00:00:00Z");
 const SCOPE = { technicianId: "tech_1" };
 const onTheWay = (now = T0) =>
   sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", scope: SCOPE, kind: "ON_THE_WAY", now });
@@ -96,7 +97,7 @@ beforeEach(() => {
     smsUpdatesEnabled: true,
     smsConsentMobile: "+61412345678",
     insuredPhone: null,
-    client: { id: "job_client", phone: "0412 345 678", pulseOptOut: false },
+    client: { id: "job_client", phone: "0412 345 678", pulseOptOut: false, userId: "owner_1", createdAt: CLIENT_AT },
     report: null,
   };
   m.org = { name: "Brisbane Water Rescue", timezone: "Australia/Brisbane", country: "AU" };
@@ -168,14 +169,14 @@ describe("on my way", () => {
 
   it("keeps the job cooldown after a client change", async () => {
     await onTheWay();
-    Object.assign(m.job as object, { smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: false } });
+    Object.assign(m.job as object, { smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: false, userId: "owner_1", createdAt: CLIENT_AT } });
     expect(await onTheWay()).toEqual({ status: "ALREADY_SENT" });
     expect(m.send).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the job cooldown after the same client's mobile changes", async () => {
     await onTheWay();
-    Object.assign(m.job as object, { smsConsentMobile: "+61499123456", client: { id: "job_client", phone: "0499 123 456", pulseOptOut: false } });
+    Object.assign(m.job as object, { smsConsentMobile: "+61499123456", client: { id: "job_client", phone: "0499 123 456", pulseOptOut: false, userId: "owner_1", createdAt: CLIENT_AT } });
     expect(await onTheWay()).toEqual({ status: "ALREADY_SENT" });
     expect(m.send).toHaveBeenCalledTimes(1);
   });
@@ -237,7 +238,7 @@ describe("on my way", () => {
   it("uses the client and mobile linked when the lock is acquired", async () => {
     Object.assign(m.job as object, { smsUpdatesEnabled: false, client: null });
     m.onLock.mockImplementationOnce(() => {
-      m.job = { smsUpdatesEnabled: true, smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: false } };
+      m.job = { smsUpdatesEnabled: true, smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: false, userId: "owner_1", createdAt: CLIENT_AT } };
     });
     expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
     expect(m.send).toHaveBeenCalledWith(TWILIO, expect.objectContaining({ to: "+61499123456" }));
@@ -284,6 +285,13 @@ describe("on my way", () => {
     m.onLock.mockImplementationOnce(() => { m.bills.mockResolvedValue(false); });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "NOT_THIS_BUSINESS" });
     expect(m.rows).toMatchObject([{ status: "SUPPRESSED", suppressionReason: "NOT_THIS_BUSINESS" }]);
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it("a client who belongs to another business is never texted", async () => {
+    m.bills.mockImplementation(async (_caller, r: { createdAt: Date }) => r.createdAt !== CLIENT_AT);
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "CLIENT_NOT_OURS" });
+    expect(m.bills).toHaveBeenCalledWith("tech_1", { userId: "owner_1", createdAt: CLIENT_AT });
     expect(m.send).not.toHaveBeenCalled();
   });
 

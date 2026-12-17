@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const m = vi.hoisted(() => ({ session: vi.fn(), tenancy: vi.fn(), job: vi.fn(), send: vi.fn(), rate: vi.fn(), readable: vi.fn() }));
+const m = vi.hoisted(() => ({ session: vi.fn(), tenancy: vi.fn(), job: vi.fn(), send: vi.fn(), rate: vi.fn(), readable: vi.fn(), role: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: m.session }));
-vi.mock("@/lib/prisma", () => ({ prisma: { inspection: { findUnique: m.job } } }));
+vi.mock("@/lib/prisma", () => ({ prisma: { inspection: { findUnique: m.job }, user: { findUnique: async () => ({ role: m.role() }) } } }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({ assertInspectionAssignedWrite: m.tenancy, assertInspectionReadable: m.readable }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: m.rate }));
@@ -30,6 +30,7 @@ beforeEach(() => {
   m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: true, inspectionManyWhere: ASSIGNED } });
   m.readable.mockResolvedValue({ ok: false, status: 404 });
   m.rate.mockResolvedValue(null);
+  m.role.mockReturnValue("USER");
 });
 
 describe("POST on-the-way", () => {
@@ -54,6 +55,7 @@ describe("POST on-the-way", () => {
     ["MANAGER", "manager_1"],
   ])("allows a %s with owner actions without an assignment", async (role, id) => {
     m.session.mockResolvedValue({ user: { id, role } });
+    m.role.mockReturnValue(role);
     m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" }, inspectionManyWhere: REACH } });
     m.job.mockResolvedValue({ userId: "owner_1" });
     m.send.mockResolvedValue({ status: "SUBMITTED" });
@@ -79,6 +81,14 @@ describe("POST on-the-way", () => {
     const res = await call();
     expect(res.status).toBe(403);
     expect((await res.json()).error.message).toBe(NOT_ALLOWED);
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it("a demoted manager whose session still says MANAGER is refused", async () => {
+    m.session.mockResolvedValue({ user: { id: "manager_1", role: "MANAGER" } });
+    m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" }, inspectionManyWhere: REACH } });
+    m.job.mockResolvedValue({ userId: "owner_1" });
+    expect((await call()).status).toBe(403);
     expect(m.send).not.toHaveBeenCalled();
   });
 

@@ -15,11 +15,11 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertInspectionAssignedWrite, assertInspectionReadable } from "@/lib/auth/assert-tenancy";
-import { canUseOwnerJobActions } from "@/lib/inspections/job-actions";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { sendClientText, SUPPRESS_MESSAGE } from "@/lib/sms/client-texts";
+import { hasOwnerJobActions } from "@/lib/sms/text-permission";
 
 const NOT_ALLOWED =
   "Only the technician assigned to this job, its owner, or a manager who can edit it can text the client.";
@@ -49,11 +49,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       });
       // The assigned technician may text even when they also reach the job
       // another way (then the tenancy check reports viaAssignment false).
-      const ownerActions = Boolean(inspection) && canUseOwnerJobActions({
-        role: session!.user!.role,
-        callerId: userId,
-        ownerId: inspection!.userId,
-      });
+      const ownerActions = Boolean(inspection) && (await hasOwnerJobActions(userId, inspection!.userId));
       if (!inspection || (inspection.technicianId !== userId && !ownerActions)) {
         return apiError(request, {
           code: "FORBIDDEN",

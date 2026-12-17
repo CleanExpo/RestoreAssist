@@ -3,18 +3,33 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const m = vi.hoisted(() => ({
   requireAddon: vi.fn(),
   getProviderCredentials: vi.fn(),
+  requireAddonForResource: vi.fn(),
+  active: vi.fn(),
+  plan: vi.fn(),
 }));
-vi.mock("@/lib/entitlements/require-addon", () => ({ requireAddon: m.requireAddon }));
+vi.mock("@/lib/entitlements/require-addon", () => ({
+  requireAddon: m.requireAddon,
+  requireAddonForResource: m.requireAddonForResource,
+}));
+vi.mock("@/lib/billing/subscription-gate", async (orig) => ({
+  ...(await orig<typeof import("@/lib/billing/subscription-gate")>()),
+  hasActiveSubscription: m.active,
+}));
+vi.mock("@/lib/organization-credits", () => ({
+  getEffectiveSubscription: vi.fn(),
+  getEffectiveSubscriptionForResource: m.plan,
+}));
 vi.mock("@/lib/workspace/provider-connections", () => ({ getProviderCredentials: m.getProviderCredentials }));
 
 import { parseTwilioDetails, parseVoiceId, toE164 } from "../twilio-credentials";
-import { resolveWorkspaceTwilio, sendWorkspaceSms, TwilioSendError } from "../twilio-client";
+import { resolveJobTwilio, resolveWorkspaceTwilio, sendWorkspaceSms, TwilioSendError } from "../twilio-client";
 
 const SID = "AC" + "0123456789abcdef".repeat(2);
 const TOKEN = "f".repeat(32);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  m.active.mockResolvedValue(true);
 });
 
 describe("Twilio details", () => {
@@ -42,6 +57,26 @@ describe("Twilio details", () => {
 
   it("leaves numbers already in international form alone", () => {
     expect(toE164("+61 7 3000 0000")).toBe("+61730000000");
+  });
+});
+
+describe("the business's plan", () => {
+  const job = { userId: "owner_1", createdAt: new Date("2026-12-01T00:00:00Z") };
+
+  it.each(["CANCELED", "PAST_DUE", null])("a %s plan sends nothing, even with the add-on still paid", async (status) => {
+    m.plan.mockResolvedValue(status && { subscriptionStatus: status, trialEndsAt: null });
+    m.requireAddonForResource.mockResolvedValue({ allowed: true, workspaceId: "ws_1" });
+    expect(await resolveJobTwilio(job)).toMatchObject({ ok: false, reason: "PLAN_INACTIVE" });
+    m.active.mockResolvedValue(false);
+    expect(await resolveWorkspaceTwilio("u1")).toMatchObject({ ok: false, reason: "PLAN_INACTIVE" });
+    expect(m.getProviderCredentials).not.toHaveBeenCalled();
+  });
+
+  it("a current plan goes on to the add-on", async () => {
+    m.plan.mockResolvedValue({ subscriptionStatus: "ACTIVE", trialEndsAt: null });
+    m.requireAddonForResource.mockResolvedValue({ allowed: false });
+    expect(await resolveJobTwilio(job)).toMatchObject({ ok: false, reason: "ADDON_INACTIVE" });
+    expect(m.plan).toHaveBeenCalledWith("owner_1", job.createdAt);
   });
 });
 

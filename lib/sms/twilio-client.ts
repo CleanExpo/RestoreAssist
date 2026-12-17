@@ -5,10 +5,14 @@
  * Rules that any caller inherits:
  *   - only for a workspace with the Voice & SMS add-on active
  *     (FeatureEntitlement VOICE, A$11/month) AND its own Twilio connected;
+ *   - only while the business's own plan is current (RULES 8): the add-on is
+ *     billed separately and can outlive it;
  *   - never a platform Twilio account (there isn't one);
  *   - the Auth Token never appears in an error or log.
  */
 import { requireAddon, requireAddonForResource, type AddonGateResult } from "@/lib/entitlements/require-addon";
+import { hasActiveSubscription, isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
+import { getEffectiveSubscriptionForResource } from "@/lib/organization-credits";
 import { getProviderCredentials } from "@/lib/workspace/provider-connections";
 import { toE164 } from "./twilio-credentials";
 
@@ -26,13 +30,20 @@ export interface WorkspaceTwilio {
 
 export type WorkspaceTwilioResult =
   | { ok: true; twilio: WorkspaceTwilio }
-  | { ok: false; reason: "ADDON_INACTIVE" | "NOT_CONNECTED"; message: string };
+  | { ok: false; reason: "PLAN_INACTIVE" | "ADDON_INACTIVE" | "NOT_CONNECTED"; message: string };
+
+const PLAN_INACTIVE = {
+  ok: false,
+  reason: "PLAN_INACTIVE",
+  message: "Text messages need a current RestoreAssist plan.",
+} as const;
 
 /**
  * The workspace's own Twilio details, only when the add-on is active and the
  * account is active and checked. Otherwise a plain reason.
  */
 export async function resolveWorkspaceTwilio(userId: string): Promise<WorkspaceTwilioResult> {
+  if (!(await hasActiveSubscription(userId))) return PLAN_INACTIVE;
   return twilioForGate(await requireAddon(userId, "VOICE"));
 }
 
@@ -42,6 +53,9 @@ export async function resolveWorkspaceTwilio(userId: string): Promise<WorkspaceT
  * for any text about a job, so the job's own business is the one billed.
  */
 export async function resolveJobTwilio(job: { userId: string; createdAt: Date }): Promise<WorkspaceTwilioResult> {
+  if (!isEffectivePlanCurrent(await getEffectiveSubscriptionForResource(job.userId, job.createdAt))) {
+    return PLAN_INACTIVE;
+  }
   return twilioForGate(await requireAddonForResource(job.userId, job.createdAt, "VOICE"));
 }
 

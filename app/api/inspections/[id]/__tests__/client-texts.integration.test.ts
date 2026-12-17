@@ -51,7 +51,7 @@ describe.skipIf(!process.env.DATABASE_URL)("client texts on a job", () => {
       ["techB", "USER"],
     ] as const) {
       const user = await prisma.user.create({
-        data: { email: `${S}-${key}@test.local`, role, subscriptionStatus: "TRIAL" },
+        data: { email: `${S}-${key}@test.local`, role, subscriptionStatus: "ACTIVE" },
       });
       ids[key] = user.id;
       roles[user.id] = role;

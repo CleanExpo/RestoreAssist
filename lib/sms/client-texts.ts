@@ -24,6 +24,8 @@ export type SuppressReason =
   | "NOT_THIS_BUSINESS"
   | "ACCESS_CHANGED"
   | "BUSINESS_UNCLEAR"
+  | "CLIENT_NOT_OURS"
+  | "PLAN_INACTIVE"
   | "ADDON_INACTIVE"
   | "NOT_CONNECTED";
 
@@ -44,6 +46,8 @@ export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
   NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
   ACCESS_CHANGED: "This job was changed or reassigned just now, so no text was sent. Refresh the page.",
   BUSINESS_UNCLEAR: "We couldn't tell which business this job belongs to, so no text was sent. Check the job's business in Settings.",
+  CLIENT_NOT_OURS: "The client on this job belongs to another business, so they can't be texted from here.",
+  PLAN_INACTIVE: "Texts need a current RestoreAssist plan. Ask the business owner to check billing.",
   ADDON_INACTIVE: "Texts need the Voice + Phone + SMS add-on.",
   NOT_CONNECTED: "Connect your Twilio account in Settings → AI Providers and click 'Check account' before texts can be sent.",
 };
@@ -155,7 +159,7 @@ export async function sendClientText(input: {
         select: {
           smsUpdatesEnabled: true,
           smsConsentMobile: true,
-          client: { select: { id: true, phone: true, pulseOptOut: true } },
+          client: { select: { id: true, phone: true, pulseOptOut: true, userId: true, createdAt: true } },
         },
       });
       if (!current) return { reason: "ACCESS_CHANGED", recipientClientId: null, mobile: null } as const;
@@ -166,7 +170,8 @@ export async function sendClientText(input: {
       if (client?.pulseOptOut) return { reason: "CLIENT_OPTED_OUT", recipientClientId, mobile } as const;
       if (!mobile) return { reason: "NO_MOBILE", recipientClientId, mobile } as const;
       if (mobile !== current.smsConsentMobile) return { reason: "NUMBER_CHANGED", recipientClientId, mobile } as const;
-      return { reason: undefined, recipientClientId, mobile } as const;
+      const clientOwner = { userId: client!.userId, createdAt: client!.createdAt };
+      return { reason: undefined, recipientClientId, mobile, clientOwner } as const;
     };
 
     // Claim under a per-job lock: a second request waits, then sees the claim.
@@ -181,7 +186,7 @@ export async function sendClientText(input: {
       if (allowed.reason) {
         return { reason: allowed.reason, recipientClientId: allowed.recipientClientId, mobile: allowed.mobile };
       }
-      const { mobile, recipientClientId } = allowed;
+      const { mobile, recipientClientId, clientOwner } = allowed;
 
       const holder = await tx.clientCommsLog.findFirst({
         where: {
@@ -220,7 +225,7 @@ export async function sendClientText(input: {
         },
         select: { id: true },
       });
-      return { id: row.id, mobile, recipientClientId, claimKey } as const;
+      return { id: row.id, mobile, recipientClientId, clientOwner, claimKey } as const;
     });
     if (claimed.reason) return await suppress(claimed.reason, claimed.recipientClientId, claimed.mobile);
     if (claimed.held !== undefined) return claimed.held;
@@ -236,6 +241,7 @@ export async function sendClientText(input: {
     let twilio: Awaited<ReturnType<typeof resolveJobTwilio>>;
     let latest: Awaited<ReturnType<typeof mayText>>;
     let stillBills: boolean;
+    let clientIsOurs: boolean;
     try {
       // The caller's business and the account after the wait for the lock, so
       // someone removed meanwhile cannot spend its credit and an account
@@ -243,6 +249,7 @@ export async function sendClientText(input: {
       // last read before the text goes. A change saved after that came after the
       // text, which cannot be recalled once handed to Twilio.
       stillBills = await billsToCaller();
+      clientIsOurs = await resourceBillsToCaller(input.actorUserId, claimed.clientOwner);
       twilio = await resolveJobTwilio({ userId: job.userId, createdAt: job.createdAt });
       latest = await mayText(prisma);
     } catch (err) {
@@ -256,6 +263,7 @@ export async function sendClientText(input: {
       return { status: "SUPPRESSED", reason };
     };
     if (!stillBills) return await refuse("NOT_THIS_BUSINESS");
+    if (!clientIsOurs) return await refuse("CLIENT_NOT_OURS");
     if (latest.reason) return await refuse(latest.reason);
     if (!sameRecipient) return await refuse("NUMBER_CHANGED");
     if (!twilio.ok) return await refuse(twilio.reason);

@@ -8,9 +8,8 @@ import {
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
-import { canUseOwnerJobActions } from "@/lib/inspections/job-actions";
 import { jobOrganisation, toMobileE164 } from "@/lib/sms/client-texts";
-import { clientTextControls } from "@/lib/sms/text-permission";
+import { clientTextControls, hasOwnerJobActions, reachableClient } from "@/lib/sms/text-permission";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
 import {
   auditRowsFor,
@@ -634,13 +633,9 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     if (typeof body.smsUpdatesEnabled === "boolean") {
       const inspection = await prisma.inspection.findUnique({
         where: tenancy.data.inspectionWhere,
-        select: { userId: true, createdAt: true, client: { select: { phone: true } } },
+        select: { userId: true, createdAt: true },
       });
-      if (!inspection || !canUseOwnerJobActions({
-        role: session.user.role,
-        callerId: session.user.id,
-        ownerId: inspection.userId,
-      })) {
+      if (!inspection || !(await hasOwnerJobActions(session.user.id, inspection.userId))) {
         return apiError(request, {
           code: "FORBIDDEN",
           message: "Only the job owner, or a manager who can edit this job, can change texts for it.",
@@ -657,7 +652,23 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
           });
         }
         const org = await jobOrganisation(inspection.userId, inspection.createdAt);
-        const phone = inspection.client?.phone;
+        // The write below also requires this client to be the one on the job.
+        const client = await reachableClient(session, smsClientId);
+        if (!client) {
+          return apiError(request, {
+            code: "NOT_FOUND",
+            message: "You can't text this client. Link a client of your business to this job first.",
+            status: 404,
+          });
+        }
+        if (client.pulseOptOut) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message: "This client asked not to receive updates, so texts can't be turned on.",
+            status: 409,
+          });
+        }
+        const { phone } = client;
         const country = org?.country === "NZ" ? "NZ" : "AU";
         const smsConsentMobile = toMobileE164(phone, country);
         if (!smsConsentMobile) {

@@ -7,6 +7,8 @@ const resolveInspectionWrite = vi.fn();
 const inspectionFindUnique = vi.fn();
 const inspectionUpdate = vi.fn();
 const inspectionUpdateMany = vi.fn();
+const clientFindFirst = vi.fn();
+const roleInDb = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -16,12 +18,15 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertInspectionTenancy: vi.fn(),
   resolveInspectionWrite: (...args: unknown[]) =>
     resolveInspectionWrite(...args),
+  resolveClientReach: async () => ({ ok: true, data: { userId: "reach" } }),
 }));
 vi.mock("@/lib/organization-credits", () => ({
   getResourceTenant: async () => ({ organizationId: "org_1" }),
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    user: { findUnique: async () => ({ role: roleInDb() }) },
+    client: { findFirst: (...args: unknown[]) => clientFindFirst(...args) },
     organization: { findUnique: async () => ({ country: "NZ" }) },
     inspection: {
       findUnique: (...args: unknown[]) => inspectionFindUnique(...args),
@@ -88,7 +93,9 @@ describe("PATCH /api/inspections/[id] — pulseEnabled toggle", () => {
 describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
   beforeEach(() => {
     getServerSession.mockResolvedValue({ user: { id: "user_1", role: "USER" } });
-    inspectionFindUnique.mockResolvedValue({ userId: "user_1", client: { phone: "021 234 5678" } });
+    roleInDb.mockReturnValue("USER");
+    inspectionFindUnique.mockResolvedValue({ userId: "user_1" });
+    clientFindFirst.mockResolvedValue({ phone: "021 234 5678", pulseOptOut: false });
     inspectionUpdateMany.mockResolvedValue({ count: 1 });
   });
 
@@ -108,7 +115,7 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
 
   it("refuses texts to a landline", async () => {
     const phone = "09 123 4567";
-    inspectionFindUnique.mockResolvedValue({ userId: "user_1", client: { phone } });
+    clientFindFirst.mockResolvedValue({ phone, pulseOptOut: false });
     const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile: phone }), ctx);
     expect(res.status).toBe(400);
     expect((await res.json()).error.message).toBe("This client has no mobile number to text.");
@@ -116,7 +123,7 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
   });
 
   it("says the client has no mobile, not that it changed, when there is none", async () => {
-    inspectionFindUnique.mockResolvedValue({ userId: "user_1", client: { phone: null } });
+    clientFindFirst.mockResolvedValue({ phone: null, pulseOptOut: false });
     const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1" }), ctx);
     expect(res.status).toBe(400);
     expect((await res.json()).error.message).toBe("This client has no mobile number to text.");
@@ -140,13 +147,38 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
     ["MANAGER", "owner_1"],
   ])("allows a %s with owner actions", async (role, userId) => {
     getServerSession.mockResolvedValue({ user: { id: "user_1", role } });
-    inspectionFindUnique.mockResolvedValue({ userId, client: { phone: "021 234 5678" } });
+    roleInDb.mockReturnValue(role);
+    inspectionFindUnique.mockResolvedValue({ userId });
     const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile: "+64212345678" }), ctx);
     expect(res.status).toBe(200);
     expect(inspectionUpdateMany).toHaveBeenCalledWith({
       where: { id: "insp_1", clientId: "client_1", client: { phone: "021 234 5678" } },
       data: { smsUpdatesEnabled: true, smsConsentMobile: "+64212345678" },
     });
+  });
+
+  it("reads the client through the caller's own client reach", async () => {
+    clientFindFirst.mockResolvedValue(null);
+    const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile: "021 234 5678" }), ctx);
+    expect(res.status).toBe(404);
+    expect(clientFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { AND: [{ id: "client_1" }, { userId: "reach" }] } }),
+    );
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("does not turn texts on for a client who opted out", async () => {
+    clientFindFirst.mockResolvedValue({ phone: "021 234 5678", pulseOptOut: true });
+    const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile: "021 234 5678" }), ctx);
+    expect(res.status).toBe(409);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("a demoted manager whose session still says MANAGER is refused", async () => {
+    getServerSession.mockResolvedValue({ user: { id: "user_1", role: "MANAGER" } });
+    inspectionFindUnique.mockResolvedValue({ userId: "owner_1" });
+    expect((await PATCH(patch({ smsUpdatesEnabled: false }), ctx)).status).toBe(403);
+    expect(inspectionUpdate).not.toHaveBeenCalled();
   });
 
   it("refuses the whole edit when a non-owner tries to disable texts", async () => {
