@@ -20,6 +20,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
     (scopePrisma as unknown as { $transaction: (fn: (tx: unknown) => unknown) => unknown })
       .$transaction(work),
   assertInspectionTenancy: vi.fn(),
+  assertInspectionReadable: vi.fn(),
   assertInspectionAssignedWrite: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({
@@ -34,13 +35,14 @@ import { getServerSession } from "next-auth";
 import {
   assertInspectionAssignedWrite,
   assertInspectionTenancy,
+  assertInspectionReadable,
 } from "@/lib/auth/assert-tenancy";
 import { prisma } from "@/lib/prisma";
 import { GET, POST } from "../route";
 
 const session = getServerSession as unknown as ReturnType<typeof vi.fn>;
 const assignedWrite = assertInspectionAssignedWrite as unknown as ReturnType<typeof vi.fn>;
-const tenancy = assertInspectionTenancy as unknown as ReturnType<typeof vi.fn>;
+const tenancy = assertInspectionReadable as unknown as ReturnType<typeof vi.fn>;
 const p = prisma as unknown as {
   $transaction: ReturnType<typeof vi.fn>;
   inspection: { findFirst: ReturnType<typeof vi.fn> };

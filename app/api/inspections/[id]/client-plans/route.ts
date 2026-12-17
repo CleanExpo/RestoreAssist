@@ -14,8 +14,8 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import {
   assertInspectionAssignedWrite,
-  assertInspectionTenancy,
   writeWithinInspectionScope,
+  assertInspectionReadable,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
 import { prisma } from "@/lib/prisma";
@@ -42,7 +42,7 @@ export async function GET(request: NextRequest, { params }: Params) {
       return apiError(request, { code: "UNAUTHORIZED", message: "Unauthorized", status: 401 });
     }
     const { id } = await params;
-    const tenancy = await assertInspectionTenancy(session, id);
+    const tenancy = await assertInspectionReadable(session, id);
     if (!tenancy.ok) {
       return apiError(request, {
         code: tenancy.status === 404 ? "NOT_FOUND" : "FORBIDDEN",

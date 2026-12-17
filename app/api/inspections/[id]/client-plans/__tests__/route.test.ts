@@ -26,7 +26,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
   ) =>
     (scopePrisma as unknown as { $transaction: (fn: (tx: unknown) => unknown) => unknown })
       .$transaction(work),
-  assertInspectionTenancy: vi.fn(),
+  assertInspectionReadable: vi.fn(),
   assertInspectionAssignedWrite: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({
