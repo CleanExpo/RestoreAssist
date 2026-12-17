@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { formatMoney, formatDate } from "@/lib/locale/format";
 import { useOrganizationGst } from "@/hooks/use-organization-gst";
+import { apiErrorMessage } from "@/lib/api-error-message";
 
 interface Row {
   id: string;
@@ -33,7 +34,7 @@ export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: str
     fetch(url)
       .then(async (r) => {
         const b = await r.json().catch(() => null);
-        if (!r.ok) throw new Error(b?.error ?? "Could not load");
+        if (!r.ok) throw new Error(apiErrorMessage(b) ?? "Could not load");
         setRows(b.data.invoices);
       })
       .catch((e: Error) => setError(e.message));
@@ -61,7 +62,7 @@ export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: str
         if (r.status === 409 && String(b?.error ?? "").includes("already issued tax invoice")) {
           setNeedsReason(true);
         }
-        throw new Error(b?.error ?? "Could not save");
+        throw new Error(apiErrorMessage(b) ?? "Could not save");
       }
       setForm({ rctiNumber: "", issueDate: "", amount: "", reportId: "", overrideReason: "" });
       setNeedsReason(false);
