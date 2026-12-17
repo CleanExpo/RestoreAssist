@@ -38,6 +38,20 @@ export interface LicencePayload {
   /** ISO 8601 date-time. */
   expiresAt: string;
   plan: string;
+  /**
+   * Add-ons this licence pays for (founder ruling 17/12/2026: $99/month licence,
+   * each add-on a fixed monthly price). Signed with the rest of the payload, so
+   * an add-on cannot be added without Phill's key. Absent = no add-ons.
+   */
+  addons?: LicenceAddon[];
+}
+
+/** One paid add-on on a self-hosted licence. */
+export interface LicenceAddon {
+  /** The add-on key (`AddonSku`, e.g. "BOOKKEEPING"). */
+  sku: string;
+  /** ISO 8601 date-time the add-on is paid to. */
+  expiresAt: string;
 }
 
 export type LicenceState = "valid" | "grace" | "read_only";
@@ -59,10 +73,25 @@ function b64urlDecode(s: string): Buffer {
   return Buffer.from(s, "base64url");
 }
 
+function isAddonList(v: unknown): v is LicenceAddon[] | undefined {
+  if (v === undefined) return true;
+  if (!Array.isArray(v)) return false;
+  return v.every(
+    (a) =>
+      !!a &&
+      typeof a === "object" &&
+      typeof (a as LicenceAddon).sku === "string" &&
+      (a as LicenceAddon).sku.length > 0 &&
+      typeof (a as LicenceAddon).expiresAt === "string" &&
+      !Number.isNaN(Date.parse((a as LicenceAddon).expiresAt)),
+  );
+}
+
 function isPayload(v: unknown): v is LicencePayload {
   if (!v || typeof v !== "object") return false;
   const p = v as Record<string, unknown>;
   return (
+    isAddonList(p.addons) &&
     typeof p.licenceId === "string" &&
     p.licenceId.length > 0 &&
     typeof p.businessName === "string" &&
@@ -192,7 +221,9 @@ export interface LicenceStatusOptions {
   publicKey?: KeyObject | string | null;
 }
 
-export function getLicenceStatus(opts: LicenceStatusOptions = {}): LicenceStatus {
+export function getLicenceStatus(
+  opts: LicenceStatusOptions = testOptions ?? {},
+): LicenceStatus {
   const selfHosted = "selfHosted" in opts ? opts.selfHosted : process.env.SELF_HOSTED;
   if (!isLicenceEnforced(selfHosted)) return ALWAYS_WRITABLE;
   const now = opts.now ?? new Date();
@@ -205,6 +236,56 @@ export function getLicenceStatus(opts: LicenceStatusOptions = {}): LicenceStatus
   const status = evaluateLicence(licence, publicKey, now);
   cached = { status, checkedAt: now.getTime() };
   return status;
+}
+
+let testOptions: LicenceStatusOptions | null = null;
+
+/**
+ * Test hook: the options `getLicenceStatus()` uses when called with none, so a
+ * test can drive callers (the add-on gate) that take no options. `null` restores
+ * the environment. Tests only.
+ */
+export function setLicenceStatusOptionsForTest(
+  opts: LicenceStatusOptions | null,
+): void {
+  testOptions = opts;
+  cached = null;
+}
+
+/**
+ * Self-hosted access to one add-on:
+ *   active     paid up, or within GRACE_DAYS of its end: full use
+ *   read_only  ended beyond grace, or the licence itself is read-only: what the
+ *              add-on already holds can be opened and exported, no new work
+ *   absent     the licence never carried it (or no valid licence): no access
+ *
+ * An add-on never outlives the licence: a read-only licence makes every add-on
+ * read-only.
+ */
+export type LicenceAddonAccess = "active" | "read_only" | "absent";
+
+export function licenceAddonAccess(
+  status: LicenceStatus,
+  sku: string,
+  now: Date = new Date(),
+): LicenceAddonAccess {
+  const entry = status.licence?.addons?.find((a) => a.sku === sku);
+  if (!entry) return "absent";
+  if (!status.writable) return "read_only";
+  const graceEnd = Date.parse(entry.expiresAt) + GRACE_DAYS * DAY_MS;
+  return now.getTime() <= graceEnd ? "active" : "read_only";
+}
+
+/** Whether this copy enforces the licence (the test hook's setting, else SELF_HOSTED). */
+export function isLicenceEnforcedNow(): boolean {
+  return isLicenceEnforced(
+    testOptions && "selfHosted" in testOptions ? testOptions.selfHosted : process.env.SELF_HOSTED,
+  );
+}
+
+/** The `now` the current licence status was evaluated with (tests pin it). */
+export function licenceNow(): Date {
+  return testOptions?.now ?? new Date();
 }
 
 /** Test hook: forget the cached result. */

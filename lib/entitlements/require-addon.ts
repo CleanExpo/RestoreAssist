@@ -26,6 +26,12 @@ import {
 } from "@/lib/organization-credits";
 import { isAddonSku, type AddonSku } from "./types";
 import { workspaceHasTrialFullPlan } from "@/lib/billing/trial-full-plan";
+import {
+  getLicenceStatus,
+  isLicenceEnforcedNow,
+  licenceAddonAccess,
+  licenceNow,
+} from "@/lib/licence/licence";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -288,9 +294,19 @@ export async function requireAddon(
  * right one. For the portal that means token -> Inspection -> owning workspace,
  * never a workspace id taken from user input.
  */
+export interface AddonGateOptions {
+  /**
+   * "read" for opening or exporting what an add-on already holds; "write"
+   * (default) for anything new. Only a self-hosted add-on that has lapsed past
+   * grace treats them differently: reads stay open so data is never locked away.
+   */
+  access?: "read" | "write";
+}
+
 export async function requireAddonForWorkspace(
   workspaceId: string,
   sku: string,
+  options: AddonGateOptions = {},
 ): Promise<AddonGateResult> {
   if (!isAddonSku(sku)) {
     return {
@@ -299,6 +315,26 @@ export async function requireAddonForWorkspace(
       sku,
       response: unknownSkuResponse(sku),
     };
+  }
+
+  // Self-hosted copy (founder ruling 17/12/2026): the signed licence is the only
+  // source of add-on entitlement. Entitlement rows and the trial full plan are
+  // not read, because on a client's own server those are editable by the client.
+  // The shared deployment never takes this branch.
+  if (isLicenceEnforcedNow()) {
+    const licenceStatus = getLicenceStatus();
+    const access = licenceAddonAccess(licenceStatus, sku, licenceNow());
+    const allowed =
+      access === "active" || (access === "read_only" && options.access === "read");
+    if (!allowed) {
+      return {
+        allowed: false,
+        reason: "NOT_ENTITLED",
+        sku,
+        response: addonRequiredResponse(sku, "ADDON_REQUIRED"),
+      };
+    }
+    return { allowed: true, sku, workspaceId };
   }
 
   const entitlement = await prisma.featureEntitlement.findUnique({
