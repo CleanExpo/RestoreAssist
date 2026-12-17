@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState } from "react";
 import { paymentAmountToDollars } from "@/lib/invoices/payment-amount";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { DaysToPayByClient } from "@/components/invoices/DaysToPayByClient";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -415,6 +416,8 @@ export default function PaymentRegisterPage() {
           </CardContent>
         </Card>
       </div>
+
+      <DaysToPayByClient />
 
       {/* Filter bar */}
       <Card>
