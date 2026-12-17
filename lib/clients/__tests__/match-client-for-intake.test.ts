@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobClientType, Prisma } from "@prisma/client";
-import { matchClientForIntake } from "../match-client-for-intake";
+import { clientsHoldingEmail, matchClientForIntake } from "../match-client-for-intake";
 
 type Row = {
   id: string;
@@ -295,4 +295,23 @@ describe("matchClientForIntake", () => {
     const res = await match(tx, { name: "Zed", email: "zed@example.com", phone: "0499 000 111" });
     expect(res.status).toBe("created");
   });
+});
+
+describe("clientsHoldingEmail", () => {
+  it.each(["o'brien@example.test", "o&#x27;brien@example.test", "o&amp;#x27;brien@example.test"])(
+    "looks for the plain and the encoded spellings when given %s",
+    async (email) => {
+      const $queryRaw = vi.fn().mockResolvedValue([]);
+      await clientsHoldingEmail({ $queryRaw } as never, "u1", email);
+      expect($queryRaw.mock.calls[0][2]).toEqual(
+        expect.arrayContaining([
+          "o'brien@example.test",
+          "o&#x27;brien@example.test",
+          "o&#39;brien@example.test",
+          "o&amp;#x27;brien@example.test",
+          "o&amp;amp;#x27;brien@example.test",
+        ]),
+      );
+    },
+  );
 });

@@ -1,7 +1,7 @@
 import type { JobClientType, Prisma } from "@prisma/client";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
 import { isWholeEmail } from "@/lib/contact-email";
-import { encodeHtmlEntities } from "@/lib/sanitize";
+import { decodeSanitizedEntities, encodeHtmlEntities } from "@/lib/sanitize";
 import { lowerPlainEmail, parseEmail } from "@/lib/validation/email";
 
 export interface IntakeClientInput {
@@ -31,13 +31,21 @@ const NOTE_SUPPORT = "RestoreAssist support can link this job once the client re
 /** The address as typed, plus the encoded ways a client record may hold it. */
 function storedSpellings(email: string): string[] {
   const spellings = [email];
+  // An address sent already encoded must still find the plain one.
+  let plain = email;
+  while (decodeSanitizedEntities(plain) !== plain) {
+    plain = decodeSanitizedEntities(plain);
+    spellings.push(plain);
+  }
   for (const quote of ["&#x27;", "&#039;", "&#39;"]) {
-    let stored = encodeHtmlEntities(email).replaceAll("&#x27;", quote);
+    let stored = encodeHtmlEntities(plain).replaceAll("&#x27;", quote);
     // Each save of the client form used to encode the address once more.
     // Client emails were cut at 320 characters, so nothing longer is stored.
-    while (stored.length <= 320 && !spellings.includes(stored)) {
+    while (stored.length <= 320) {
       spellings.push(stored);
-      stored = encodeHtmlEntities(stored);
+      const again = encodeHtmlEntities(stored);
+      if (again === stored) break;
+      stored = again;
     }
   }
   return [...new Set(spellings.map((s) => s.toLowerCase()))];

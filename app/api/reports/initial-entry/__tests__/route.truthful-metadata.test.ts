@@ -150,6 +150,14 @@ describe("truthful initial-entry metadata", () => {
     expect(emails).toEqual(["known@example.test"]);
     expect(mocks.clientCreate.mock.calls[0][0].data.email).toBe("known@example.test");
   });
+  it.each([
+    ["john12345@example.test", null],
+    ["o&#x27;brien12345@example.test", null],
+    ["0412 345 678,john98765@example.test", "0412 345 678"],
+  ])("never takes a phone number out of the email address in %s", async (clientContactDetails, phone) => {
+    await saved({ clientContactDetails });
+    expect(mocks.clientCreate.mock.calls[0][0].data.phone || null).toBe(phone);
+  });
   it("links a client matched by email and never rewrites its email or address (WP-02)", async () => {
     mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: "0400 111 222" }]);
     const data = await saved({ clientContactDetails: "known@example.test" });
