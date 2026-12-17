@@ -80,6 +80,11 @@ jobs:
       - name: Prepare runner for the sandbox
         run: node "$SB" prepare-host --checkout . --codex-home "$CODEX_HOME"
 
+      # RA-9197: on the real repository, remove every version of the files the AI
+      # reviewer may not read. The exec proof below refuses to run if any is left.
+      - name: Hide files the AI reviewer may not read
+        run: node "$SB" hide --checkout . --base main
+
       - name: Control, sandbox off
         run: >-
           node "$SB" probe --mode off --expect breach:outside-read,net-ip,net-host

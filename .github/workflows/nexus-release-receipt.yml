@@ -58,7 +58,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - run: node --test scripts/ci/nexus-receipt/verdict.test.mjs scripts/ci/nexus-receipt/sandbox.test.mjs
+      - run: node --test scripts/ci/nexus-receipt/verdict.test.mjs scripts/ci/nexus-receipt/sandbox.test.mjs scripts/ci/nexus-receipt/hidden-files.test.mjs
 
   receipt:
     # The receipt is only as good as the verdict logic that decides it, so this
@@ -175,6 +175,16 @@ jobs:
         if: steps.cred.outputs.mode != 'none'
         run: node trusted/scripts/ci/nexus-receipt/sandbox.mjs prepare-host --checkout pr --codex-home "$CODEX_HOME"
 
+      # Standards text never goes to an AI tool (RA-9197). Removes the files
+      # listed in hidden-files.mjs, and every past version of them, from ./pr
+      # only. The fetch is here because nothing may be fetched after the removal.
+      # The preflight and the review both refuse to run if a version is left.
+      - name: Hide files the AI reviewer may not read
+        if: steps.cred.outputs.mode != 'none'
+        run: |
+          git -C pr fetch --no-tags origin "$BASE_REF"
+          node trusted/scripts/ci/nexus-receipt/sandbox.mjs hide --checkout pr --base "$BASE_REF"
+
       # On the real layout, with the real login file in place: the login, a fake
       # file outside the checkout, an environment canary and the network must
       # all be denied, and reading the checkout and running git must work.
@@ -183,9 +193,7 @@ jobs:
       - name: Sandbox preflight
         id: preflight
         if: steps.cred.outputs.mode != 'none'
-        run: |
-          git -C pr fetch --no-tags origin "$BASE_REF"
-          node trusted/scripts/ci/nexus-receipt/sandbox.mjs preflight --checkout pr --codex-home "$CODEX_HOME" --base "$BASE_REF"
+        run: node trusted/scripts/ci/nexus-receipt/sandbox.mjs preflight --checkout pr --codex-home "$CODEX_HOME" --base "$BASE_REF"
 
       # Runs only after a clean preflight. The owner builds the command, cuts
       # the environment to an allow-list, keeps all Codex output in a log file

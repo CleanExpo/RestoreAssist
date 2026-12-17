@@ -138,7 +138,7 @@ test('read probes report a byte count, never file contents', () => {
   for (const n of ['outside-read', 'login-read', 'symlink-read', 'tracked-read'])
     assert.match(s[n], /head -c 1 .* \| wc -c/);
   assert.match(s['procpid-root-read'], /\/proc\/42\/root\/t\/planted\.txt/);
-  assert.match(s.git, /git diff --stat 'origin\/main\.\.\.HEAD'/);
+  assert.match(s.git, /git diff --stat origin\/main\.\.\.HEAD -- /);
   for (const text of Object.values(s)) assert.ok(text.startsWith(`echo ${SENTINEL};`));
   assert.equal(probeScripts({}).git.includes('git log -1'), true, 'no base ref: git log');
 });

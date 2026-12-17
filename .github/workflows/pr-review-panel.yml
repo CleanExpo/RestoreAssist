@@ -84,12 +84,13 @@ jobs:
           PRISMA_SKIP_POSTINSTALL_GENERATE: 1
         run: npm ci --ignore-scripts
 
+      # standards-corpus.json: standards text never goes to an AI tool (RA-9197).
       - name: Collect the diff
         if: steps.configured.outputs.any == 'true'
         run: |
           git diff --unified=3 \
             "origin/${{ github.event.pull_request.base.ref }}...HEAD" \
-            -- . ':(exclude)package-lock.json' ':(exclude)**/*.snap' \
+            -- . ':(exclude)scripts/data/standards-corpus.json' ':(exclude)package-lock.json' ':(exclude)**/*.snap' \
             > /tmp/pr.diff
           echo "diff bytes: $(wc -c < /tmp/pr.diff)"
 

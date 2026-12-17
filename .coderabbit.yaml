@@ -7,3 +7,6 @@
 inheritance: true # everything else stays as set in the CodeRabbit dashboard
 reviews:
   high_level_summary_in_walkthrough: true
+  # RA-9197. Standards text never goes to an AI tool.
+  path_filters:
+    - '!scripts/data/standards-corpus.json'
