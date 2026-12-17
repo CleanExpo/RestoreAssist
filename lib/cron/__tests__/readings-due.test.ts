@@ -67,9 +67,10 @@ describe("drying readings due", () => {
   it("skips closed, billed, completed, rejected, archived and draft jobs", async () => {
     twoBusinesses();
     await sendReadingsDueReminders({ now: NOW });
-    const where = (inspFindMany.mock.calls[0][0] as { where: { status: { notIn: string[] } } }).where;
-    expect(where.status.notIn.sort()).toEqual(
-      ["ARCHIVED", "CLOSED", "COMPLETED", "DRAFT", "IN_BILLING", "REJECTED"].sort(),
+    const where = (inspFindMany.mock.calls[0][0] as { where: { status: { in: string[] } } }).where;
+    // Only submitted, still-worked jobs: never DRAFT, IN_BILLING or a finished state.
+    expect([...where.status.in].sort()).toEqual(
+      ["CLASSIFIED", "ESTIMATED", "PROCESSING", "SCOPED", "SUBMITTED"].sort(),
     );
   });
 

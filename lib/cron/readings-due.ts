@@ -1,4 +1,4 @@
-import type { InspectionStatus } from "@prisma/client";
+import { READINGS_DUE_INSPECTION_STATUSES } from "@/lib/inspections/active-status";
 import { prisma } from "@/lib/prisma";
 import type { CronJobResult } from "./runner";
 
@@ -35,7 +35,6 @@ export const READINGS_STALE_AFTER_DAYS = 14;
 /** Jobs handled per run; the rest are counted and picked up the next day. */
 export const READINGS_DUE_MAX_JOBS = 500;
 
-const CLOSED_STATUSES: InspectionStatus[] = ["CLOSED", "COMPLETED", "REJECTED", "IN_BILLING", "ARCHIVED", "DRAFT"];
 
 export const READINGS_DUE_TITLE = "Drying readings due";
 
@@ -73,7 +72,7 @@ export async function sendReadingsDueReminders(
   const jobs = await prisma.inspection.findMany({
     where: {
       id: { in: window.map((r) => r.inspectionId) },
-      status: { notIn: CLOSED_STATUSES },
+      status: { in: [...READINGS_DUE_INSPECTION_STATUSES] },
     },
     select: {
       id: true,
