@@ -40,7 +40,7 @@ function makeInspection(overrides: Record<string, unknown> = {}) {
       {
         category: "2",
         class: "2",
-        standardReference: "IICRC S500:2021 §10.4",
+        standardReference: "IICRC S500:2025 §10.4",
         confidence: 0.92,
       },
     ],
@@ -49,7 +49,7 @@ function makeInspection(overrides: Record<string, unknown> = {}) {
         id: "scope_1",
         itemType: "EQUIPMENT",
         description: "Dehumidifier hire",
-        justification: "IICRC S500:2021 §8.3",
+        justification: "IICRC S500:2025 §8.3",
         quantity: 2,
         unit: "unit",
         isRequired: true,

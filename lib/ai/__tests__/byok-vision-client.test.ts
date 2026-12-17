@@ -48,7 +48,7 @@ const s500Json = JSON.stringify({
   structuralConcerns: [],
   materials: ["drywall"],
   photoQualityScore: 80,
-  s500ComplianceNotes: "S500:2021 §7.1",
+  s500ComplianceNotes: "S500:2025 §7.1",
   rawDescription: "wet drywall",
   confidence: 0.9,
 });

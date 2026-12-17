@@ -236,7 +236,7 @@ function auCriticalRequirements(): string {
   return `CRITICAL REQUIREMENTS - You MUST explicitly reference and comply with:
 
 **Australian Standards:**
-- ANSI/IICRC S500:2021 - Standard for Professional Water Damage Restoration
+- AS-IICRC S500:2025 - Standard for Professional Water Damage Restoration
 - ANSI/IICRC S520 - Standard for Professional Mold Remediation
 - AS/NZS 3000:2018 - Electrical Installations (Wiring Rules)
 - AS/NZS 3500 - Plumbing and Drainage Standards
@@ -307,7 +307,7 @@ Generate a comprehensive Professional Inspection Report (Enhanced Version) that 
 4. **Weather/Seasonal Context**: Add relevant weather/seasonal information if applicable
 5. **Areas Affected**: Detailed breakdown of all affected areas (upstairs, downstairs, specific rooms, materials)
 6. **Standards & Compliance**:
-   - EXPLICITLY reference ANSI/IICRC S500:2021
+   - EXPLICITLY reference AS-IICRC S500:2025
    - EXPLICITLY reference relevant IICRC standards
    - EXPLICITLY reference National Construction Code (NCC) and state building codes (e.g., QDC 4.5)
    - EXPLICITLY reference Australian OH&S requirements
@@ -320,9 +320,9 @@ Generate a comprehensive Professional Inspection Report (Enhanced Version) that 
 7. **Material Identification**: Identify materials mentioned (e.g., Yellow tongue particleboard, floating timber, plasterboard, etc.) and drying requirements per Australian standards
 8. **Procedures Completed**:
    - Site risk assessment (per Australian OH&S requirements)
-   - Water category classification (per ANSI/IICRC S500:2021)
+   - Water category classification (per AS-IICRC S500:2025)
    - Moisture and thermal imaging (per IICRC standards)
-   - Extraction methods (per ANSI/IICRC S500:2021)
+   - Extraction methods (per AS-IICRC S500:2025)
    - Equipment deployed (with quantities)
 9. **Specific Drying Recommendations**: Detailed recommendations for each material type per Australian standards and IICRC guidelines
 10. **Equipment and Power Requirements**:
@@ -351,7 +351,7 @@ Generate a comprehensive Professional Inspection Report (Enhanced Version) that 
     - Circuit protection requirements
 15. **Monitoring & Documentation**:
     - Photo documentation per IICRC standards
-    - Moisture logs per ANSI/IICRC S500:2021
+    - Moisture logs per AS-IICRC S500:2025
     - Thermal images per IICRC standards
     - Compliance documentation
 16. **Conclusion & Risk Factors**:
@@ -363,7 +363,7 @@ Generate a comprehensive Professional Inspection Report (Enhanced Version) that 
 CRITICAL INSTRUCTIONS:
 - You MUST explicitly mention and reference specific standards, codes, and regulations throughout the report
 - Use proper Australian technical terminology and standards nomenclature
-- Include specific standard numbers (e.g., "ANSI/IICRC S500:2021", "AS/NZS 3000:2018", "NCC", "QDC 4.5")
+- Include specific standard numbers (e.g., "AS-IICRC S500:2025", "AS/NZS 3000:2018", "NCC", "QDC 4.5")
 - Reference Australian OH&S requirements by name (e.g., "Work Health and Safety Act 2011", "Safe Work Australia Guidelines")
 - Reference IICRC standards explicitly (e.g., "IICRC S500 Standard", "IICRC S520 Standard")
 - Include material-specific standards where applicable
@@ -390,7 +390,7 @@ function nzCriticalRequirements(stateInfo: StateInfo): string {
 ${recorded}
 
 **IICRC / AS/NZS standards (these apply in New Zealand):**
-- ANSI/IICRC S500:2021 - Standard for Professional Water Damage Restoration
+- AS-IICRC S500:2025 - Standard for Professional Water Damage Restoration
 - ANSI/IICRC S520 - Standard for Professional Mold Remediation
 - AS/NZS 3000:2018 - Electrical Installations (Wiring Rules)
 - AS/NZS 3500 - Plumbing and Drainage Standards
@@ -452,7 +452,7 @@ Generate a comprehensive Professional Inspection Report (Enhanced Version) that 
 4. **Weather/Seasonal Context**: Add relevant weather/seasonal information if applicable
 5. **Areas Affected**: Detailed breakdown of all affected areas (upstairs, downstairs, specific rooms, materials)
 6. **Standards & Compliance**:
-   - EXPLICITLY reference ANSI/IICRC S500:2021
+   - EXPLICITLY reference AS-IICRC S500:2025
    - EXPLICITLY reference relevant IICRC standards
    - EXPLICITLY reference ${stateInfo.whsAct} and ${stateInfo.workSafetyAuthority}
    - EXPLICITLY reference relevant AS/NZS standards
@@ -462,9 +462,9 @@ Generate a comprehensive Professional Inspection Report (Enhanced Version) that 
 7. **Material Identification**: Identify materials mentioned and drying requirements per IICRC and AS/NZS standards
 8. **Procedures Completed**:
    - Site risk assessment (per ${stateInfo.whsAct})
-   - Water category classification (per ANSI/IICRC S500:2021)
+   - Water category classification (per AS-IICRC S500:2025)
    - Moisture and thermal imaging (per IICRC standards)
-   - Extraction methods (per ANSI/IICRC S500:2021)
+   - Extraction methods (per AS-IICRC S500:2025)
    - Equipment deployed (with quantities)
 9. **Specific Drying Recommendations**: Detailed recommendations for each material type per IICRC guidelines
 10. **Equipment and Power Requirements**:
@@ -492,7 +492,7 @@ Generate a comprehensive Professional Inspection Report (Enhanced Version) that 
     - Circuit protection requirements
 15. **Monitoring & Documentation**:
     - Photo documentation per IICRC standards
-    - Moisture logs per ANSI/IICRC S500:2021
+    - Moisture logs per AS-IICRC S500:2025
     - Thermal images per IICRC standards
     - Compliance documentation
 16. **Conclusion & Risk Factors**:
@@ -504,7 +504,7 @@ Generate a comprehensive Professional Inspection Report (Enhanced Version) that 
 CRITICAL INSTRUCTIONS:
 - You MUST explicitly mention ${stateInfo.whsAct} and ${stateInfo.workSafetyAuthority} where safety compliance is discussed
 - Use proper New Zealand technical terminology
-- Include specific standard numbers (e.g., "ANSI/IICRC S500:2021", "AS/NZS 3000:2018")
+- Include specific standard numbers (e.g., "AS-IICRC S500:2025", "AS/NZS 3000:2018")
 - ${NZ_LAW_GUARD}
 - Reference IICRC standards explicitly (e.g., "IICRC S500 Standard", "IICRC S520 Standard")
 - Reference electrical standards for power requirements (AS/NZS 3000:2018)
@@ -524,7 +524,7 @@ function unknownCriticalRequirements(): string {
 - ${AU_LAW_INVENTION_GUARD}
 
 **IICRC / AS/NZS standards:**
-- ANSI/IICRC S500:2021 - Standard for Professional Water Damage Restoration
+- AS-IICRC S500:2025 - Standard for Professional Water Damage Restoration
 - ANSI/IICRC S520 - Standard for Professional Mold Remediation
 - AS/NZS 3000:2018 - Electrical Installations (Wiring Rules)
 - AS/NZS 3500 - Plumbing and Drainage Standards
@@ -550,12 +550,12 @@ Generate a comprehensive Professional Inspection Report (Enhanced Version) that 
 4. **Weather/Seasonal Context**: Add relevant weather/seasonal information if applicable
 5. **Areas Affected**: Detailed breakdown of all affected areas
 6. **Standards & Compliance**:
-   - EXPLICITLY reference ANSI/IICRC S500:2021
+   - EXPLICITLY reference AS-IICRC S500:2025
    - EXPLICITLY reference relevant IICRC standards
    - EXPLICITLY reference AS/NZS 3000
    - Do not invent a safety Act, building code, or Australian instrument
 7. **Material Identification**
-8. **Procedures Completed** (water category per ANSI/IICRC S500:2021)
+8. **Procedures Completed** (water category per AS-IICRC S500:2025)
 9. **Specific Drying Recommendations**
 10. **Equipment and Power Requirements** (AS/NZS 3000:2018)
 11. **Health and Safety Compliance** — cite only instruments recorded above

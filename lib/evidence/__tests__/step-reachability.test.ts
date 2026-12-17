@@ -14,7 +14,7 @@
  * and that run MUST find unreachable steps. If it ever stops finding them,
  * this file has stopped testing anything and says so.
  *
- * No minimum is lowered anywhere in this change. IICRC S500:2021 §10.2.
+ * No minimum is lowered anywhere in this change. IICRC S500:2025 §10.2.
  */
 import { describe, it, expect } from "vitest";
 import type { EvidenceClass } from "@prisma/client";
@@ -91,7 +91,7 @@ describe("step reachability - the current rule", () => {
     expect(canCaptureAnother("PHOTO_DAMAGE" as EvidenceClass, 2)).toBe(true);
   });
 
-  it("pins the moisture survey minimum at five - IICRC S500:2021 section 10.2", () => {
+  it("pins the moisture survey minimum at five - IICRC S500:2025 section 10.2", () => {
     // Lowering a minimum to make a gate pass is forbidden. If this literal
     // ever has to change, it changes here, deliberately, with the standard
     // named - not quietly inside a workflow template.

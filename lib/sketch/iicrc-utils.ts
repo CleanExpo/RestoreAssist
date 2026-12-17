@@ -1,9 +1,9 @@
 /**
- * iicrc-utils.ts — IICRC S500:2021 moisture classification helpers
+ * iicrc-utils.ts — IICRC S500:2025 moisture classification helpers
  *
  * References:
- *  - IICRC S500:2021 §7.1  Water damage categories (1–3)
- *  - IICRC S500:2021 §8.1  Moisture levels and drying classes (1–4)
+ *  - IICRC S500:2025 §7.1  Water damage categories (1–3)
+ *  - IICRC S500:2025 §8.1  Moisture levels and drying classes (1–4)
  */
 
 // ── Moisture Classes ──────────────────────────────────────────
@@ -22,7 +22,7 @@ export interface IicrClassInfo {
   thresholdMax: number;
 }
 
-/** IICRC S500:2021 §8.1 — Moisture class definitions */
+/** IICRC S500:2025 §8.1 — Moisture class definitions */
 export const IICRC_CLASSES: IicrClassInfo[] = [
   {
     class: 1,
@@ -60,7 +60,7 @@ export const IICRC_CLASSES: IicrClassInfo[] = [
 
 /**
  * Derive IICRC moisture class from a WME % reading.
- * IICRC S500:2021 §8.1
+ * IICRC S500:2025 §8.1
  */
 export function deriveIicrClass(wmePercent: number): IicrClass {
   if (wmePercent < 15) return 1;
@@ -73,7 +73,7 @@ export function getClassInfo(cls: IicrClass): IicrClassInfo {
   return IICRC_CLASSES[cls - 1];
 }
 
-// ── Material types (IICRC S500:2021 §7.1) ────────────────────
+// ── Material types (IICRC S500:2025 §7.1) ────────────────────
 
 export const MATERIAL_TYPES = [
   { id: "timber_floor", label: "Timber Floor", dryTargetWme: 12 },

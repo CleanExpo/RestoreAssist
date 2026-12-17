@@ -73,7 +73,7 @@ export interface ParsedObservation {
   basis?: "OBSERVED" | "MEASURED" | "HYPOTHESISED";
 }
 
-// ─── S500:2021 Completion Checking ────────────────────────────────────────────
+// ─── S500:2025 Completion Checking ────────────────────────────────────────────
 
 export type S500CompletionItemId =
   | "psychrometric_per_room"

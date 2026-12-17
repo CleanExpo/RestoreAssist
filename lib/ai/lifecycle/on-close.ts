@@ -157,7 +157,7 @@ export async function buildCloseSummary(
 const SYSTEM_PROMPT = `You are RestoreAssist's close-summary assistant.
 Draft a concise, client-facing summary (max 200 words) for a completed water
 damage / restoration inspection in Australia. Be warm but professional.
-Cite IICRC S500:2021 §X.Y where relevant. Include: scope completed, the total
+Cite IICRC S500:2025 §X.Y where relevant. Include: scope completed, the total
 billed (including GST) when one is given, warranty period. Never state a
 dollar amount that is not given to you. No internal jargon.`;
 
