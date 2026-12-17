@@ -84,10 +84,22 @@ export async function PUT(request: NextRequest) {
         status: 400,
       });
     }
+    // Payments are sent to Xero only from the moment it is switched on, so a
+    // payment the bookkeeper already entered in Xero is never doubled.
+    const before = await prisma.businessPaymentSettings.findUnique({
+      where: { userId: ownerId },
+      select: { pushPaymentsToXero: true, pushPaymentsFrom: true },
+    });
+    const pushPaymentsFrom = parsed.value.pushPaymentsToXero
+      ? before?.pushPaymentsToXero && before.pushPaymentsFrom
+        ? before.pushPaymentsFrom
+        : new Date()
+      : null;
+    const data = { ...parsed.value, pushPaymentsFrom };
     const settings = await prisma.businessPaymentSettings.upsert({
       where: { userId: ownerId },
-      create: { userId: ownerId, ...parsed.value },
-      update: parsed.value,
+      create: { userId: ownerId, ...data },
+      update: data,
       select: PAYMENT_SETTINGS_SELECT,
     });
     return NextResponse.json({ data: { settings, canEdit: true } });

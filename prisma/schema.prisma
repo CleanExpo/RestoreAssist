@@ -5353,6 +5353,13 @@ model InvoicePayment {
   externalProvider  IntegrationProvider? // Which system this came from
   webhookEventId    String? // Link to WebhookEvent that created this
 
+  // Payment sent from RestoreAssist to the accounting system (CRM audit fix 2).
+  // Null status: never queued. PENDING, SENT or FAILED otherwise.
+  externalPushStatus   String?
+  externalPushAttempts Int       @default(0)
+  externalPushError    String?   @db.Text
+  externalPushedAt     DateTime?
+
   // Bank reconciliation
   reconciled   Boolean   @default(false)
   reconciledAt DateTime?
@@ -5785,6 +5792,14 @@ model BusinessPaymentSettings {
   /// on the due date, then 7, 14 and 30 days overdue). Off until the owner
   /// switches it on.
   remindersEnabled  Boolean         @default(false)
+  /// Send payments recorded in RestoreAssist to Xero (Bookkeeping add-on).
+  /// Off until switched on; only payments recorded on or after
+  /// pushPaymentsFrom are sent, so payments the bookkeeper already entered
+  /// in Xero by hand are never doubled.
+  pushPaymentsToXero     Boolean   @default(false)
+  pushPaymentsFrom       DateTime?
+  /// Xero bank account code the payments are received into (for example 090).
+  xeroPaymentAccountCode String?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
 }
