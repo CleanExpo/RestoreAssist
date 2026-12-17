@@ -47,6 +47,7 @@ import {
   EstimateStatusWorkflow,
   estimateForParent,
 } from "@/components/EstimateStatusWorkflow";
+import { EstimateJobTerms } from "@/components/estimates/EstimateJobTerms";
 import {
   LineItemLibraryPicker,
   type LibraryPickItem,
@@ -1386,6 +1387,13 @@ export default function EstimationEngine({
             );
             if (forPage) onEstimateComplete(forPage);
           }}
+        />
+      </div>
+
+      <div className="bg-slate-800/50 p-4 rounded-lg">
+        <EstimateJobTerms
+          estimateId={lastSavedEstimate?.id ?? initialEstimateData?.id}
+          status={estimateData.status}
         />
       </div>
 
