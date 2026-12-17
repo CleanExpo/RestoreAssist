@@ -28,9 +28,10 @@ import {
   returnPath,
   type BusinessEmailReturn,
 } from "@/lib/email/business-email-owner";
+import { readEnv } from "@/lib/env";
 
 const appUrl = (path: string) =>
-  new URL(path, process.env.NEXTAUTH_URL ?? "http://localhost:3000");
+  new URL(path, readEnv("NEXTAUTH_URL") ?? "http://localhost:3000");
 
 export async function GET(
   request: NextRequest,

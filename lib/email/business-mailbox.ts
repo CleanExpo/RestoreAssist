@@ -11,6 +11,7 @@
 
 import crypto from "crypto";
 import { getMicrosoftTenantId } from "@/lib/cloud-mirror/onedrive";
+import { readEnv } from "@/lib/env";
 
 export type MailboxProvider = "GOOGLE" | "MICROSOFT";
 
@@ -51,7 +52,7 @@ export class MailboxSendError extends Error {
 }
 
 export function businessEmailRedirectUri(provider: MailboxProvider): string {
-  const base = (process.env.NEXTAUTH_URL ?? "http://localhost:3000").replace(
+  const base = (readEnv("NEXTAUTH_URL") ?? "http://localhost:3000").replace(
     /\/$/,
     "",
   );
@@ -62,8 +63,8 @@ export function googleClientCredentials(): {
   clientId: string;
   clientSecret: string;
 } | null {
-  const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
+  const clientId = readEnv("GOOGLE_CLIENT_ID")?.trim();
+  const clientSecret = readEnv("GOOGLE_CLIENT_SECRET")?.trim();
   return clientId && clientSecret ? { clientId, clientSecret } : null;
 }
 
@@ -71,8 +72,8 @@ export function microsoftClientCredentials(): {
   clientId: string;
   clientSecret: string;
 } | null {
-  const clientId = process.env.MICROSOFT_CLIENT_ID?.trim();
-  const clientSecret = process.env.MICROSOFT_CLIENT_SECRET?.trim();
+  const clientId = readEnv("MICROSOFT_CLIENT_ID")?.trim();
+  const clientSecret = readEnv("MICROSOFT_CLIENT_SECRET")?.trim();
   return clientId && clientSecret ? { clientId, clientSecret } : null;
 }
 

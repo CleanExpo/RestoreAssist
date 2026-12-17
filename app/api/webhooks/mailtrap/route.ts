@@ -4,6 +4,7 @@ import {
   isDeliveryFailureEvent,
   recordDeliveryFailure,
 } from "@/lib/email/delivery-failures";
+import { readEnv } from "@/lib/env";
 
 /**
  * POST /api/webhooks/mailtrap — delivery failures for platform-sent email
@@ -56,7 +57,7 @@ function parseEvents(rawBody: string): unknown[] {
 }
 
 export async function POST(request: NextRequest) {
-  const secret = process.env.MAILTRAP_WEBHOOK_SIGNING_SECRET?.trim();
+  const secret = readEnv("MAILTRAP_WEBHOOK_SIGNING_SECRET")?.trim();
   if (!secret) {
     return NextResponse.json(
       { error: "Bounce webhook is not configured" },
