@@ -59,7 +59,7 @@ beforeEach(() => {
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
   resolveInspectionWrite.mockResolvedValue({
     ok: true,
-    data: { inspectionWhere: { id: "insp_1" } },
+    data: { inspectionWhere: { id: "insp_1" }, inspectionManyWhere: { id: "insp_1" } },
   });
   inspectionUpdate.mockResolvedValue({ id: "insp_1" });
 });

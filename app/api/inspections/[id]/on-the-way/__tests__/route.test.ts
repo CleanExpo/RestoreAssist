@@ -24,6 +24,9 @@ const call = () =>
     params: Promise.resolve({ id: "insp_1" }),
   });
 
+/** What the sender gets when it asks, at that moment, whether the caller may still text. */
+const scopeNow = () => m.send.mock.calls[0][0].scope();
+
 beforeEach(() => {
   vi.clearAllMocks();
   m.session.mockResolvedValue({ user: { id: "tech_1", role: "USER" } });
@@ -46,7 +49,8 @@ describe("POST on-the-way", () => {
     m.send.mockResolvedValue({ status: "SUBMITTED" });
     const res = await call();
     expect(res.status).toBe(200);
-    expect(m.send).toHaveBeenCalledWith({ inspectionId: "insp_1", actorUserId: "tech_1", scope: ASSIGNED, kind: "ON_THE_WAY" });
+    expect(m.send).toHaveBeenCalledWith({ inspectionId: "insp_1", actorUserId: "tech_1", scope: expect.any(Function), kind: "ON_THE_WAY" });
+    expect(await scopeNow()).toEqual(ASSIGNED);
     expect((await res.json()).data).toEqual({ status: "SUBMITTED", message: "Text handed to Twilio for delivery." });
   });
 
@@ -60,7 +64,8 @@ describe("POST on-the-way", () => {
     m.job.mockResolvedValue({ userId: "owner_1" });
     m.send.mockResolvedValue({ status: "SUBMITTED" });
     expect((await call()).status).toBe(200);
-    expect(m.send).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: id, scope: REACH }));
+    expect(m.send).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: id }));
+    expect(await scopeNow()).toEqual(REACH);
   });
 
   it("allows the assigned technician who also reaches the job another way", async () => {
@@ -70,9 +75,22 @@ describe("POST on-the-way", () => {
     m.send.mockResolvedValue({ status: "SUBMITTED" });
     expect((await call()).status).toBe(200);
     // Allowed by the assignment, so the assignment is what is re-checked.
-    expect(m.send).toHaveBeenCalledWith(
-      expect.objectContaining({ scope: { AND: [REACH, { technicianId: "tech_1" }] } }),
-    );
+    expect(await scopeNow()).toEqual({ AND: [REACH, { technicianId: "tech_1" }] });
+  });
+
+  it("a manager demoted, or who loses the job, while the text waits no longer has a reach to send with", async () => {
+    m.session.mockResolvedValue({ user: { id: "manager_1", role: "MANAGER" } });
+    m.role.mockReturnValue("MANAGER");
+    m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" }, inspectionManyWhere: REACH } });
+    m.job.mockResolvedValue({ userId: "owner_1" });
+    m.send.mockResolvedValue({ status: "SUBMITTED" });
+    await call();
+    expect(await scopeNow()).toEqual(REACH);
+    m.role.mockReturnValue("USER");
+    expect(await scopeNow()).toBeNull();
+    m.role.mockReturnValue("MANAGER");
+    m.tenancy.mockResolvedValue({ ok: false, status: 404 });
+    expect(await scopeNow()).toBeNull();
   });
 
   it("refuses an unassigned team member with write access", async () => {

@@ -664,7 +664,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         const allowed = await mayTextClient({
           inspectionId: id,
           actorUserId: session.user.id,
-          scope: tenancy.data.inspectionManyWhere,
+          scope: async () => tenancy.data.inspectionManyWhere,
           agreeing: { clientId: smsClientId, mobile: typeof smsMobile === "string" ? smsMobile : null },
         });
         if (!allowed.ok) {

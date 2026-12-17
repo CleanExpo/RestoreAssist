@@ -47,8 +47,8 @@ export async function sendClientText(input: {
   inspectionId: string;
   /** The signed-in user who triggered it. The job must bill to their business. */
   actorUserId: string;
-  /** The caller's own reach over the job, asked again after the wait for the lock: a technician reassigned while waiting sends nothing. */
-  scope: Prisma.InspectionWhereInput;
+  /** The caller's own reach over the job, worked out afresh after the wait for the lock: a technician reassigned while waiting sends nothing. */
+  scope: () => Promise<Prisma.InspectionWhereInput | null>;
   kind: ClientTextKind;
   now?: Date;
 }): Promise<ClientTextResult> {

@@ -97,14 +97,19 @@ export async function mayTextClient(input: {
   inspectionId: string;
   /** The signed-in user. The job and its client must bill to their business. */
   actorUserId: string;
-  /** The caller's own reach over the job. */
-  scope?: Prisma.InspectionWhereInput;
+  /**
+   * The caller's own reach over the job, or null when they have none. Asked
+   * again for the last read, so a role or assignment lost meanwhile counts.
+   */
+  scope?: () => Promise<Prisma.InspectionWhereInput | null>;
   /** Turning texts on: the client and number being agreed to, in place of the saved ones. */
   agreeing?: { clientId: string; mobile: string | null };
 }): Promise<TextPermission> {
-  const read = () =>
-    prisma.inspection.findFirst({
-      where: { AND: [{ id: input.inspectionId }, input.scope ?? {}] },
+  const read = async () => {
+    const scope = input.scope ? await input.scope() : {};
+    if (!scope) return null;
+    return prisma.inspection.findFirst({
+      where: { AND: [{ id: input.inspectionId }, scope] },
       select: {
         userId: true,
         createdAt: true,
@@ -126,6 +131,7 @@ export async function mayTextClient(input: {
         },
       },
     });
+  };
   const no = (
     reason: SuppressReason,
     known: { clientId: string | null; phone: string | null; mobile: string | null } = { clientId: null, phone: null, mobile: null },

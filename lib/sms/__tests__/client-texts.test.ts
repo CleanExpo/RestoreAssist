@@ -13,6 +13,7 @@ const m = vi.hoisted(() => ({
   locks: [] as string[],
   /** Every database call, in order. */
   ops: [] as string[],
+  reach: vi.fn(),
   org: null as unknown,
   owned: vi.fn(),
   tenant: vi.fn(),
@@ -92,8 +93,9 @@ const T0 = new Date("2026-12-17T00:29:59Z");
 const TWILIO = { workspaceId: "ws_job", accountSid: "AC1", authToken: "t", fromNumber: "+61400000000" };
 const CLIENT_AT = new Date("2026-11-01T00:00:00Z");
 const SCOPE = { technicianId: "tech_1" };
+const reach = () => m.reach();
 const onTheWay = (now = T0) =>
-  sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", scope: SCOPE, kind: "ON_THE_WAY", now });
+  sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", scope: reach, kind: "ON_THE_WAY", now });
 beforeEach(() => {
   vi.clearAllMocks();
   m.rows = [];
@@ -112,6 +114,7 @@ beforeEach(() => {
   };
   m.org = { name: "Brisbane Water Rescue", timezone: "Australia/Brisbane", country: "AU" };
   m.tenant.mockResolvedValue({ ownerId: "owner_1", organizationId: "org_1" });
+  m.reach.mockResolvedValue(SCOPE);
   m.bills.mockResolvedValue(true);
   m.twilio.mockResolvedValue({ ok: true, twilio: TWILIO });
   m.send.mockResolvedValue({ sid: "SM1", status: "queued" });
@@ -191,6 +194,14 @@ describe("on my way", () => {
     expect(m.send).toHaveBeenCalledTimes(1);
   });
 
+  it("a caller who loses the right to text during the final check sends nothing", async () => {
+    m.onLock.mockImplementationOnce(() => {
+      m.twilio.mockImplementationOnce(async () => { m.reach.mockResolvedValue(null); return { ok: true, twilio: TWILIO }; });
+    });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "ACCESS_CHANGED" });
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
   it("the permission check is the last thing before the text goes, with no write in between", async () => {
     m.send.mockImplementationOnce(async () => {
       expect(m.ops.at(-1)).toBe("permission");
@@ -230,7 +241,7 @@ describe("on my way", () => {
     vi.useFakeTimers({ now: T0, toFake: ["Date"] });
     try {
       m.onLock.mockImplementationOnce(() => vi.setSystemTime(T0.getTime() + 60_000));
-      await sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", scope: SCOPE, kind: "ON_THE_WAY" });
+      await sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", scope: reach, kind: "ON_THE_WAY" });
       expect(m.rows[0].createdAt).toEqual(new Date(T0.getTime() + 60_000));
     } finally {
       vi.useRealTimers();
@@ -238,7 +249,7 @@ describe("on my way", () => {
   });
 
   describe("the 30 minutes run from the hand-over to Twilio, not from the claim", () => {
-    const tap = () => sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", scope: SCOPE, kind: "ON_THE_WAY" });
+    const tap = () => sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", scope: reach, kind: "ON_THE_WAY" });
     const at = (ms: number) => vi.setSystemTime(T0.getTime() + ms);
     const MIN = 60_000;
     beforeEach(() => { vi.useFakeTimers({ now: T0, toFake: ["Date"] }); });
