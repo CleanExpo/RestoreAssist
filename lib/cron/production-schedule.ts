@@ -127,6 +127,7 @@ export const PRODUCTION_EXCLUDED: readonly ExcludedCron[] = [
   { path: "dr-nrpg-liveness", reason: "wave 2: can mark DR-NRPG integrations inactive after auth failures; review before enabling" },
   { path: "prune-webhook-events", reason: "wave 2: deletes webhook and sync audit rows past 90/180 days; needs retention sign-off (D-017)" },
   { path: "pulse-digest", reason: "wave 2: sends client-facing drying digests and Code of Practice updates; review before enabling" },
+  { path: "owner-evening-summary", reason: "wave 2: emails opted-in business owners their evening job summary; enable after the opt-in migration is applied and the owner reviews the wording" },
   { path: "override-governance", reason: "wave 2: monthly board roll-up only, nothing customer-facing depends on it yet" },
   { path: "sync-ascora-historical", reason: "operator-run: fired on demand by trigger-ascora-sync.yml, not on a schedule" },
   { path: "sync-ascora-labour", reason: "operator-run: fired on demand by trigger-ascora-sync.yml, not on a schedule" },

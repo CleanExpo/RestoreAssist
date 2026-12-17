@@ -12,6 +12,7 @@ import { TechLicenceBanner } from "@/components/dashboard/TechLicenceBanner";
 import { HomeAddons } from "@/components/addons/HomeAddons";
 import { BasicReportWithoutKeyCta } from "@/components/onboarding/BasicReportWithoutKeyCta";
 import { InboundJobAlert } from "@/components/dashboard/InboundJobAlert";
+import { OwnerEveningSummaryCard } from "@/components/dashboard/OwnerEveningSummaryCard";
 import { EvaluatorScoreBadge } from "@/components/SessionMetadataCard";
 import {
   DashboardPanel,
@@ -567,6 +568,7 @@ function DashboardContent({
       <div className="space-y-3">
         <InboundJobAlert />
       <TechLicenceBanner />
+      <OwnerEveningSummaryCard />
       {(searchParams.get("welcome") === "1" ||
           searchParams.get("firstRun") === "1" ||
           searchParams.get("firstRun") === "tech") && (
