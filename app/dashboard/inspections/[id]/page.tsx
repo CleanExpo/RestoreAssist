@@ -1755,7 +1755,7 @@ export default function InspectionDetailPage({
             <input
               type="checkbox"
               checked={inspection.smsUpdatesEnabled === true}
-              disabled={pulseSaving || (!inspection.clientId && !inspection.smsUpdatesEnabled)}
+              disabled={pulseSaving || (!inspection.client?.phone && !inspection.smsUpdatesEnabled)}
               onChange={(e) => handleToggleSms(e.target.checked)}
               className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-harbour-600 focus-visible:ring-2 focus-visible:ring-brand-harbour-500"
               aria-label={SMS_JOB_TOGGLE_LABEL}
@@ -1772,7 +1772,7 @@ export default function InspectionDetailPage({
                 <span className="block">Texts go to {inspection.client.phone}</span>
               )}
               <span className="block text-xs text-neutral-600 dark:text-slate-400">
-                {inspection.clientId ? SMS_JOB_TOGGLE_HINT : "Link a client to this job before turning on texts."}
+                {inspection.client?.phone ? SMS_JOB_TOGGLE_HINT : "Link a client of yours with a mobile number to this job before turning on texts."}
               </span>
             </span>
           </label>

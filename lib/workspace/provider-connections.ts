@@ -675,7 +675,7 @@ async function testTwilioCredentials(
   );
   if (!owned.ok) throw new Error(`Twilio number check failed (${owned.status})`);
   const body = (await owned.json().catch(() => null)) as
-    | { incoming_phone_numbers?: Array<{ phone_number?: string; capabilities?: { sms?: boolean } }> }
+    | { incoming_phone_numbers?: Array<{ phone_number?: string; capabilities?: Record<string, unknown> }> }
     | null;
   // An unreadable reply proves nothing about the number.
   if (!body || !Array.isArray(body.incoming_phone_numbers)) {
@@ -687,7 +687,10 @@ async function testTwilioCredentials(
   if (numbers.length === 0) {
     throw new Error(`${fromNumber} isn't a number on this Twilio account. Check "Your Twilio number".`);
   }
-  if (!numbers.some((n) => n.capabilities?.sms === true)) {
+  // Twilio has spelled this key both "sms" and "SMS".
+  const canText = (caps: Record<string, unknown> | undefined) =>
+    Object.entries(caps ?? {}).some(([name, on]) => name.toLowerCase() === "sms" && on === true);
+  if (!numbers.some((n) => canText(n.capabilities))) {
     throw new Error(`${fromNumber} can't send text messages. Choose a Twilio number with SMS.`);
   }
 }

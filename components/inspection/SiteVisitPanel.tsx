@@ -560,11 +560,6 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
           >
             {texting ? "Texting…" : "Text client: on my way"}
           </button>
-          {textNote && (
-            <p role="status" className="text-sm text-brand-slate dark:text-white/70">
-              {textNote}
-            </p>
-          )}
           <button
             type="button"
             disabled={busy}
@@ -576,6 +571,13 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
               : `Start visit ${nextVisitNumber}`}
           </button>
         </div>
+      )}
+
+      {/* Outside the visit card: the answer can arrive after a visit has started. */}
+      {textNote && (
+        <p role="status" className="text-sm text-brand-slate dark:text-white/70">
+          {textNote}
+        </p>
       )}
 
       {submitted.length > 0 && (

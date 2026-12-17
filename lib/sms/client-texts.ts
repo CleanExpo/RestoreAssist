@@ -145,9 +145,9 @@ export async function sendClientText(input: {
 
     if (!org) return await suppress("BUSINESS_UNCLEAR");
     const country = org.country === "NZ" ? "NZ" : "AU";
-    if (!(await resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt }))) {
-      return await suppress("NOT_THIS_BUSINESS");
-    }
+    const billsToCaller = () =>
+      resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt });
+    if (!(await billsToCaller())) return await suppress("NOT_THIS_BUSINESS");
     // Reach, consent and number in one read, so they agree with each other.
     const mayText = async (db: Pick<Prisma.TransactionClient, "inspection">) => {
       const current = await db.inspection.findFirst({
@@ -178,7 +178,9 @@ export async function sendClientText(input: {
       const claimedAt = input.now ?? new Date();
       const claimKey = `sms:on-the-way:${input.inspectionId}:${claimedAt.getTime()}`;
       const allowed = await mayText(tx);
-      if (allowed.reason) return allowed;
+      if (allowed.reason) {
+        return { reason: allowed.reason, recipientClientId: allowed.recipientClientId, mobile: allowed.mobile };
+      }
       const { mobile, recipientClientId } = allowed;
 
       const holder = await tx.clientCommsLog.findFirst({
@@ -233,11 +235,14 @@ export async function sendClientText(input: {
     };
     let twilio: Awaited<ReturnType<typeof resolveJobTwilio>>;
     let latest: Awaited<ReturnType<typeof mayText>>;
+    let stillBills: boolean;
     try {
-      // The account after the wait for the lock, so one disconnected or replaced
-      // meanwhile is never used; then reach, consent and number once more, as the
+      // The caller's business and the account after the wait for the lock, so
+      // someone removed meanwhile cannot spend its credit and an account
+      // disconnected or replaced is never used; then reach, consent and number once more, as the
       // last read before the text goes. A change saved after that came after the
       // text, which cannot be recalled once handed to Twilio.
+      stillBills = await billsToCaller();
       twilio = await resolveJobTwilio({ userId: job.userId, createdAt: job.createdAt });
       latest = await mayText(prisma);
     } catch (err) {
@@ -246,12 +251,14 @@ export async function sendClientText(input: {
     }
     const sameRecipient =
       latest.mobile === claimed.mobile && latest.recipientClientId === claimed.recipientClientId;
-    const refusal = latest.reason ?? (!sameRecipient ? "NUMBER_CHANGED" : twilio.ok ? null : twilio.reason);
-    if (refusal || !twilio.ok) {
-      const reason = refusal ?? "NOT_CONNECTED";
+    const refuse = async (reason: SuppressReason): Promise<ClientTextResult> => {
       await release("SUPPRESSED", reason);
       return { status: "SUPPRESSED", reason };
-    }
+    };
+    if (!stillBills) return await refuse("NOT_THIS_BUSINESS");
+    if (latest.reason) return await refuse(latest.reason);
+    if (!sameRecipient) return await refuse("NUMBER_CHANGED");
+    if (!twilio.ok) return await refuse(twilio.reason);
 
     const business = org.name.trim() || "Your restoration company";
     let sent;

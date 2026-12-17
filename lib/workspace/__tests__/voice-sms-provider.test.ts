@@ -25,10 +25,10 @@ const SID = "AC" + "0123456789abcdef".repeat(2);
 const TOKEN = "f".repeat(32);
 
 /** Twilio answers: the account, then the number lookup. */
-const twilioOk = (sms = true, found = true, phoneNumber = "+61412345678") =>
+const twilioOk = (sms = true, found = true, phoneNumber = "+61412345678", key = "sms") =>
   vi.fn(async (url: string, _init: { method: string; headers: { Authorization: string } }) =>
     url.includes("IncomingPhoneNumbers")
-      ? { ok: true, status: 200, json: async () => ({ incoming_phone_numbers: found ? [{ phone_number: phoneNumber, capabilities: { sms } }] : [] }) }
+      ? { ok: true, status: 200, json: async () => ({ incoming_phone_numbers: found ? [{ phone_number: phoneNumber, capabilities: { [key]: sms } }] : [] }) }
       : { ok: true, status: 200, json: async () => ({ status: "active" }) },
   );
 
@@ -48,6 +48,12 @@ describe("Voice & SMS connections", () => {
   it("are never counted as an AI key", () => {
     expect(OPERATING_PROVIDERS).not.toContain("TWILIO");
     expect(OPERATING_PROVIDERS).not.toContain("ELEVENLABS");
+  });
+
+  it.each(["sms", "SMS"])("accepts a number whose capability is spelled %s", async (key) => {
+    stored({ apiKey: TOKEN, accountSid: SID, fromNumber: "+61412345678" });
+    vi.stubGlobal("fetch", twilioOk(true, true, "+61412345678", key));
+    expect((await validateProviderKey("ws_1", "TWILIO")).valid).toBe(true);
   });
 
   it("checks a Twilio account by reading it (no message sent)", async () => {

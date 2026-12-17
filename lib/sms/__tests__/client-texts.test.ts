@@ -280,6 +280,13 @@ describe("on my way", () => {
     expect(m.send).not.toHaveBeenCalled();
   });
 
+  it("someone removed from the business while waiting cannot spend its credit", async () => {
+    m.onLock.mockImplementationOnce(() => { m.bills.mockResolvedValue(false); });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "NOT_THIS_BUSINESS" });
+    expect(m.rows).toMatchObject([{ status: "SUPPRESSED", suppressionReason: "NOT_THIS_BUSINESS" }]);
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
   it("reads consent after the account, so an opt-out during that read is honoured", async () => {
     m.twilio.mockImplementationOnce(async () => {
       (m.job as { client: { pulseOptOut: boolean } }).client.pulseOptOut = true;
