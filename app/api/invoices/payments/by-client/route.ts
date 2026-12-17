@@ -32,7 +32,7 @@ const invoiceSelect = {
   amountDue: true,
   clientId: true,
   clientNameSnapshot: true,
-  client: { select: { name: true, company: true, clientType: true } },
+  client: { select: { name: true, company: true, clientKind: true } },
 } as const;
 
 export async function GET(request: NextRequest) {
@@ -94,7 +94,7 @@ export async function GET(request: NextRequest) {
       clientCompany: i.client?.company ?? null,
       clientName: i.client?.name ?? null,
       clientNameSnapshot: i.clientNameSnapshot,
-      clientType: i.client?.clientType ?? null,
+      clientType: i.client?.clientKind ?? null,
     });
 
     const { clients, clientTypes } = daysToPayByClient(

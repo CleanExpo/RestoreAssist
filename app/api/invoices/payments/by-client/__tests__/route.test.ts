@@ -75,7 +75,7 @@ describe("GET /api/invoices/payments/by-client", () => {
           amountDue: 0,
           clientId: "c1",
           clientNameSnapshot: null,
-          client: { name: "Jo", company: null, clientType: "PRIVATE" },
+          client: { name: "Jo", company: null, clientKind: "PRIVATE" },
         },
       ])
       .mockResolvedValueOnce([]);
