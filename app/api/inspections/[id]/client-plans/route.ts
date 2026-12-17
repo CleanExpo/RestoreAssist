@@ -182,7 +182,14 @@ export async function POST(request: NextRequest, { params }: Params) {
       return apiError(request, { code: "NOT_FOUND", message: "Inspection not found", status: 404 });
     }
     return NextResponse.json(
-      { data: { ...saved, imageUrl: stored.signedUrl, floorNumber } },
+      {
+        data: {
+          ...saved,
+          imageUrl: stored.signedUrl,
+          contentSha256: prepared.contentSha256,
+          floorNumber,
+        },
+      },
       { status: 201 },
     );
   } catch (error) {

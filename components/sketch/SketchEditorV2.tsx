@@ -192,6 +192,23 @@ import {
 import { SketchScaleModal } from "./SketchScaleModal";
 import type { ScaleConfig } from "./SketchScaleModal";
 import { FloorPlanUnderlayLoader } from "./FloorPlanUnderlayLoader";
+import {
+  RedrawFromSourcesPanel,
+  type StoredOutline,
+  type UsedClientPlan,
+} from "./RedrawFromSourcesPanel";
+import {
+  HIDDEN_REFERENCE_OPACITY,
+  OUTLINE_OBJECT_ID,
+  OUTLINE_PROVIDER_NAMES,
+  REDRAW_LABEL_OBJECT_ID,
+  addRedrawSource,
+  outlineObjectData,
+  outlineToCanvasPoints,
+  readRedrawSources,
+  redrawLabelText,
+  type RedrawSource,
+} from "@/lib/sketch/redraw/redraw";
 import { UnderlayTransformControls } from "./UnderlayTransformControls";
 import { SketchStartOverlay } from "./SketchStartOverlay";
 import { SketchCreateCoach } from "./SketchCreateCoach";
@@ -2975,7 +2992,7 @@ export function SketchEditorV2({
         );
         if (rooms.length === 0) {
           toast("These suggested rooms are already on the plan.");
-          return;
+          return 0;
         }
 
         const vendor = reader?.vendor ?? "anthropic";
@@ -3106,6 +3123,7 @@ export function SketchEditorV2({
             if (sel) setSelectedObj(sel);
           }
         }
+        return rooms.length;
       } finally {
         toast.dismiss(loadingToast);
       }
@@ -3149,6 +3167,141 @@ export function SketchEditorV2({
       );
     }
   }, [inspectionId, underlayReference, runRoomImport]);
+
+  // ── Redraw as rooms (17/12/2026) ─────────────────────────
+  // Every source becomes our own vector plan. The plan carries one label naming
+  // its sources and their required credits; a source image stays as a hidden
+  // reference (opacity 0), never as the plan.
+  const markRedrawn = useCallback(
+    async (floorNumber: number, source: RedrawSource, hideReference: boolean) => {
+      const floor =
+        floorsData.find((f) => f.floor.floorNumber === floorNumber) ??
+        floorsData[activeIdx];
+      const fc = floor?.canvasRef.current?.getFabricCanvas() as {
+        add: (...objs: unknown[]) => void;
+        remove: (...objs: unknown[]) => void;
+        getObjects: () => { data?: { id?: string } }[];
+        renderAll: () => void;
+      } | null;
+      if (!floor || !fc) return;
+      const existing = fc.getObjects().find((o) => o.data?.id === REDRAW_LABEL_OBJECT_ID);
+      const sources = addRedrawSource(readRedrawSources(existing?.data), source);
+      if (existing) fc.remove(existing);
+      const fabric = await import("fabric");
+      const FabricText = (
+        fabric as unknown as { IText: new (text: string, opts: object) => unknown }
+      ).IText;
+      fc.add(
+        new FabricText(redrawLabelText(sources), {
+          left: 16,
+          top: 16,
+          fontSize: 12,
+          fill: "#64748b",
+          selectable: true,
+          evented: true,
+          data: { id: REDRAW_LABEL_OBJECT_ID, type: "text", sources },
+        }),
+      );
+      fc.renderAll();
+      if (hideReference) {
+        setFloorsData((prev) =>
+          prev.map((fd) =>
+            fd.floor.floorNumber === floor.floor.floorNumber && fd.backgroundUrl
+              ? { ...fd, backgroundOpacity: HIDDEN_REFERENCE_OPACITY }
+              : fd,
+          ),
+        );
+      }
+      scheduleSave();
+    },
+    [floorsData, activeIdx, scheduleSave],
+  );
+
+  // The outline becomes the external-wall polygon: one per floor, never a room.
+  const handleAddOutline = useCallback(
+    async (outline: StoredOutline) => {
+      const fc = activeFloor?.canvasRef.current?.getFabricCanvas() as {
+        add: (...objs: unknown[]) => void;
+        remove: (...objs: unknown[]) => void;
+        getObjects: () => { data?: { id?: string } }[];
+        sendObjectToBack?: (o: unknown) => void;
+        renderAll: () => void;
+      } | null;
+      if (!fc) {
+        toast.error("Canvas not ready — try again in a moment.");
+        return;
+      }
+      const pts = outlineToCanvasPoints(
+        outline.outlineMetres,
+        activeFloor?.scaleConfig?.pxPerMetre ?? DEFAULT_PX_PER_METRE,
+        width,
+        height,
+      );
+      if (pts.length < 3) {
+        toast.error("That outline has too few corners to draw.");
+        return;
+      }
+      for (const o of fc.getObjects().filter((x) => x.data?.id === OUTLINE_OBJECT_ID)) {
+        fc.remove(o);
+      }
+      const fabric = await import("fabric");
+      const FabricPolygon = (
+        fabric as unknown as {
+          Polygon: new (p: { x: number; y: number }[], opts: object) => unknown;
+        }
+      ).Polygon;
+      const polygon = new FabricPolygon(pts, {
+        fill: "transparent",
+        stroke: "#94a3b8",
+        strokeWidth: 6,
+        strokeDashArray: [12, 6],
+        selectable: true,
+        evented: true,
+        data: outlineObjectData(outline.label, outline.attribution),
+      });
+      fc.add(polygon);
+      fc.sendObjectToBack?.(polygon);
+      fc.renderAll();
+      await markRedrawn(
+        activeFloor?.floor.floorNumber ?? 0,
+        {
+          kind: "outline",
+          providerName: OUTLINE_PROVIDER_NAMES[outline.source] ?? outline.source,
+          attribution: outline.attribution,
+        },
+        false,
+      );
+      toast.success("Outline drawn as external walls. Confirm the walls on site.");
+    },
+    [activeFloor, width, height, markRedrawn],
+  );
+
+  // A homeowner's plan: set as the reference, read into rooms, then hidden.
+  const handleUseClientPlan = useCallback(
+    async (plan: UsedClientPlan, contentSha256: string) => {
+      if (!inspectionId) return;
+      const binding: UnderlayReferenceBinding = {
+        referenceId: plan.referenceId,
+        contentSha256,
+        floorNumber: plan.floorNumber,
+      };
+      handleApplyBackground(plan.imageUrl, 0.35, binding);
+      try {
+        const placed = await runRoomImport({
+          send: () => requestReferenceRooms(inspectionId, binding),
+          failureMessage: referenceImportFailureMessage,
+          emptyReferenceMessage:
+            "No rooms found on that plan. It is on the canvas as a reference, so you can trace the rooms by hand.",
+        });
+        if (placed && placed > 0) {
+          await markRedrawn(plan.floorNumber, { kind: "homeowner_plan" }, true);
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Couldn't read that plan.");
+      }
+    },
+    [inspectionId, handleApplyBackground, runRoomImport, markRedrawn],
+  );
 
   // ── RA-7091: apply CapturedRoom JSON onto a floor canvas ─
   const applyCapturedRoomToFloor = useCallback(
@@ -3256,9 +3409,12 @@ export function SketchEditorV2({
       fc.renderAll();
       canvasHandle?.saveState();
       scheduleSave();
+      if (scene.rooms.length > 0) {
+        await markRedrawn(floorNumber, { kind: "phone_scan" }, true);
+      }
       return scene.rooms.length;
     },
-    [floorsData, activeIdx, scheduleSave],
+    [floorsData, activeIdx, scheduleSave, markRedrawn],
   );
 
   // ── RA-8325: send LiDAR custody receipts that have not reached the server ─
@@ -4937,6 +5093,15 @@ export function SketchEditorV2({
             openUploadRef={underlayOpenUploadRef}
             className="border-white/10"
           />
+          {inspectionId && (
+            <RedrawFromSourcesPanel
+              inspectionId={inspectionId}
+              floorNumber={activeFloor?.floor.floorNumber ?? 0}
+              onAddOutline={(o) => void handleAddOutline(o)}
+              onUseClientPlan={handleUseClientPlan}
+              className="mt-3 rounded-xl border border-white/10 bg-brand-navy/40 p-3"
+            />
+          )}
           {activeFloor?.backgroundUrl && (
             <UnderlayTransformControls
               value={{
