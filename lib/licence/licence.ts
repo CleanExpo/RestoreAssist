@@ -23,6 +23,7 @@
  */
 
 import { createPublicKey, verify, type KeyObject } from "node:crypto";
+import { readEnv } from "@/lib/env";
 
 export const LICENCE_PREFIX = "RA1";
 export const GRACE_DAYS = 14;
@@ -195,7 +196,7 @@ export function evaluateLicence(
 
 /** Licence enforcement applies only to self-hosted client copies. */
 export function isLicenceEnforced(
-  selfHosted: string | undefined = process.env.SELF_HOSTED,
+  selfHosted: string | undefined = readEnv("SELF_HOSTED"),
 ): boolean {
   return selfHosted === "true";
 }
@@ -224,7 +225,7 @@ export interface LicenceStatusOptions {
 export function getLicenceStatus(
   opts: LicenceStatusOptions = testOptions ?? {},
 ): LicenceStatus {
-  const selfHosted = "selfHosted" in opts ? opts.selfHosted : process.env.SELF_HOSTED;
+  const selfHosted = "selfHosted" in opts ? opts.selfHosted : readEnv("SELF_HOSTED");
   if (!isLicenceEnforced(selfHosted)) return ALWAYS_WRITABLE;
   const now = opts.now ?? new Date();
   if (cached && now.getTime() - cached.checkedAt < RECHECK_INTERVAL_MS) {
@@ -232,7 +233,7 @@ export function getLicenceStatus(
   }
   const publicKey =
     opts.publicKey !== undefined ? opts.publicKey : LICENCE_PUBLIC_KEY_PEM || null;
-  const licence = "licence" in opts ? opts.licence : process.env.RESTOREASSIST_LICENCE;
+  const licence = "licence" in opts ? opts.licence : readEnv("RESTOREASSIST_LICENCE");
   const status = evaluateLicence(licence, publicKey, now);
   cached = { status, checkedAt: now.getTime() };
   return status;
@@ -279,7 +280,7 @@ export function licenceAddonAccess(
 /** Whether this copy enforces the licence (the test hook's setting, else SELF_HOSTED). */
 export function isLicenceEnforcedNow(): boolean {
   return isLicenceEnforced(
-    testOptions && "selfHosted" in testOptions ? testOptions.selfHosted : process.env.SELF_HOSTED,
+    testOptions && "selfHosted" in testOptions ? testOptions.selfHosted : readEnv("SELF_HOSTED"),
   );
 }
 

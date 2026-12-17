@@ -10,7 +10,7 @@
  * See docs/compliance/OBSERVABILITY-SETUP.md for the full stack.
  */
 import type { Instrumentation } from "next";
-import { isNodeRuntime } from "@/lib/env";
+import { isNodeRuntime, readEnv } from "@/lib/env";
 import {
   installProcessErrorHandlers,
   redactRoutePath,
@@ -23,7 +23,7 @@ export async function register() {
   installProcessErrorHandlers();
   // Self-hosted licence: checked at start-up (then daily, on first use after
   // 24 hours). Logs the state only; never sends client data anywhere.
-  if (process.env.SELF_HOSTED === "true") {
+  if (readEnv("SELF_HOSTED") === "true") {
     try {
       const { getLicenceStatus } = await import("@/lib/licence/licence");
       const status = getLicenceStatus();

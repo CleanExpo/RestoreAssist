@@ -245,6 +245,9 @@ export const ENV_SCHEMA = {
   SCOUT_AGENT_LLM_PROVIDER: { required: false },
   TENANT_DATABASE_HOST_ALLOWLIST: { required: false },
   TENANT_DATABASE_PROVISIONING_ENABLED: { required: false },
+  // Self-hosted client copy and its offline licence (lib/licence).
+  SELF_HOSTED: { required: false },
+  RESTOREASSIST_LICENCE: { required: false },
   NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: { required: false },
   PLATFORM_SUPPORT_DEV_OPEN: { required: false },
 } as const satisfies Record<string, EnvVarSpec>;
