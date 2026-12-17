@@ -6,7 +6,6 @@
  * anywhere and no link is made. Owners and managers only (it holds invoices).
  */
 import { useState } from "react";
-import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
@@ -59,7 +58,6 @@ export default function ClientClaimPackPanel({
         choose who gets it; nothing is sent anywhere.
       </p>
       <Button onClick={download} disabled={busy} variant="outline">
-        <Download className="h-4 w-4 mr-2" aria-hidden="true" />
         {busy ? "Making the pack…" : "Download claim pack"}
       </Button>
       {error && (
