@@ -79,7 +79,9 @@ async function clientsByEmail(
       AND "isSample" = false
       AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
     ORDER BY "createdAt" ASC`;
-  return rows.filter((row) => usableClient(row, scope));
+  const usable = rows.filter((row) => usableClient(row, scope));
+  // True when the address is taken, but only by clients this job can't use.
+  return { usable, blocked: rows.length > 0 && usable.length === 0 };
 }
 
 /**
@@ -153,8 +155,9 @@ export async function matchClientForIntake(
       FOR UPDATE`;
     if (!client) return none(`The client record changed while saving. ${PICK}`);
     // Another client with this email may have been saved while waiting for the lock.
-    const now = await clientsByEmail(tx, userId, spellings, scope);
+    const { usable: now } = await clientsByEmail(tx, userId, spellings, scope);
     if (now.length > 1) return none(`More than one client has this email. ${PICK}`);
+    if (now[0]?.id !== client.id) return none(`The client record changed while saving. ${PICK}`);
     // The Clients screen saves ' and & in an encoded form that mail cannot
     // reach, so linking would send this job's emails nowhere.
     if (lowerPlainEmail(client.email) !== spellings[0]) {
@@ -165,7 +168,8 @@ export async function matchClientForIntake(
     return { status: "linked", clientId: client.id, matchedBy: "email" };
   }
 
-  const byEmail = await clientsByEmail(tx, userId, spellings, scope);
+  const { usable: byEmail, blocked } = await clientsByEmail(tx, userId, spellings, scope);
+  if (blocked) return none(`A client with this email can't be used. ${PICK}`);
   if (byEmail.length > 1) return none(`More than one client has this email. ${PICK}`);
   if (byEmail.length === 1) return linkExisting(byEmail[0].id);
 
@@ -192,7 +196,7 @@ export async function matchClientForIntake(
     skipDuplicates: true,
   });
   if (count === 0) {
-    const matches = await clientsByEmail(tx, userId, spellings, scope);
+    const { usable: matches } = await clientsByEmail(tx, userId, spellings, scope);
     if (matches.length > 1) return none(`More than one client has this email. ${PICK}`);
     if (!matches.length) return none(`A client with this email can't be used. ${PICK}`);
     return linkExisting(matches[0].id);
@@ -206,7 +210,7 @@ export async function matchClientForIntake(
   if (!row || row.isSample) return none(`A client with this email can't be used. ${PICK}`);
 
   // The unique index allows case and entity variants saved during intake.
-  const others = (await clientsByEmail(tx, userId, spellings, scope)).filter((c) => c.id !== row.id);
+  const others = (await clientsByEmail(tx, userId, spellings, scope)).usable.filter((c) => c.id !== row.id);
   if (others.length === 0) return { status: "created", clientId: row.id };
   await tx.client.delete({ where: { id: row.id } });
   if (others.length > 1) return none(`More than one client has this email. ${PICK}`);

@@ -319,6 +319,12 @@ describe("a client made for a business the person has left", () => {
     expect(rows).toHaveLength(1);
   });
 
+  it("is not copied into a second client when only the capitals differ", async () => {
+    rows = [client("old", "Jo@Example.test", "2026-03-01")];
+    expect(await intake()).toMatchObject({ status: "none", clientId: null });
+    expect(rows).toHaveLength(1);
+  });
+
   it("does not hide the person's own client with the same email", async () => {
     rows = [client("old", "Jo@example.test", "2026-03-01"), client("own", "jo@example.test", "2026-07-01")];
     expect(await intake()).toEqual({ status: "linked", clientId: "own", matchedBy: "email" });
