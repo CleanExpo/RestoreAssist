@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const mocks = vi.hoisted(() => ({
+const mocks = vi.hoisted(() => ({ leftWindow: vi.fn(),
   jobFind: vi.fn(), clientRaw: vi.fn(),
   session: vi.fn(), user: vi.fn(), clientFind: vi.fn(), clientCreate: vi.fn(),
   clientUpdate: vi.fn(), create: vi.fn(), reportFind: vi.fn(), reportUpdate: vi.fn(),
@@ -32,7 +32,7 @@ vi.mock("@/lib/report-limits", () => ({
   refundCreditsAndTrackUsage: mocks.refund,
 }));
 vi.mock("@/lib/analytics/first-report-saved", () => ({ recordFirstReportSaved: mocks.firstSaved }));
-vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveReportFinancialReach: vi.fn(), resolveInspectionWrite: mocks.inspectionWrite }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveReportFinancialReach: vi.fn(), resolveInspectionWrite: mocks.inspectionWrite, resolveLeftWindow: mocks.leftWindow }));
 vi.mock("@/lib/services/ai/generate-enhanced-report", () => ({
   enhancedReportJurisdiction: vi.fn(), resolveEnhancedReportStateInfo: vi.fn(),
 }));
@@ -162,6 +162,16 @@ describe("truthful initial-entry metadata", () => {
     mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: "0400 111 222" }]);
     const data = await saved({ clientContactDetails: "known@example.test" });
     expect(data.clientId).toBe("known-client");
+    expect(mocks.clientUpdate).not.toHaveBeenCalled();
+    expect(mocks.clientCreate).not.toHaveBeenCalled();
+  });
+  it("never links a client made for a business the person has left", async () => {
+    mocks.leftWindow.mockResolvedValueOnce({ from: new Date("2026-01-01"), until: new Date("2026-06-01") });
+    mocks.clientRaw.mockResolvedValue([
+      { id: "old-employer", email: "known@example.test", phone: null, createdAt: new Date("2026-03-01") },
+    ]);
+    const data = await saved({ clientContactDetails: "known@example.test 0412 345 678" });
+    expect(data.clientId).toBeNull();
     expect(mocks.clientUpdate).not.toHaveBeenCalled();
     expect(mocks.clientCreate).not.toHaveBeenCalled();
   });

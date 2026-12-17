@@ -248,6 +248,18 @@ async function ownLeftWindow(
   return { from: from ?? new Date(0), until: user.organizationLeftAt };
 }
 
+/**
+ * The time this person worked for a business they have since left, if any.
+ * Records they made inside it stay with that business.
+ */
+export async function resolveLeftWindow(userId: string): Promise<MembershipWindow | undefined> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { email: true, organizationLeftAt: true, organizationLeftId: true },
+  });
+  return user ? ownLeftWindow(userId, user) : undefined;
+}
+
 const REMOVED_MEMBERS_TTL_MS = 30_000;
 const removedMembersCache = new Map<
   string,

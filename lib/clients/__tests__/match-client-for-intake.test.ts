@@ -9,6 +9,7 @@ type Row = {
   email: string;
   phone: string | null;
   isSample: boolean;
+  createdAt?: Date;
 };
 
 let rows: Row[];
@@ -39,7 +40,7 @@ function fakeTx(beforeLock?: (row: Row) => void) {
       return rows
         .filter((r) => r.userId === first && !r.isSample && matches(r, second))
         .slice(0, Number(third))
-        .map(({ id }) => ({ id }));
+        .map(({ id, createdAt }) => ({ id, createdAt: createdAt ?? new Date() }));
     }),
     client: {
       // Exact email lookup after createMany.
@@ -294,6 +295,31 @@ describe("matchClientForIntake", () => {
     const tx = fakeTx();
     const res = await match(tx, { name: "Zed", email: "zed@example.com", phone: "0499 000 111" });
     expect(res.status).toBe("created");
+  });
+});
+
+describe("a client made for a business the person has left", () => {
+  const left = { from: new Date("2026-01-01"), until: new Date("2026-06-01") };
+  const client = (id: string, email: string, createdAt: string): Row => ({
+    id, userId: "u1", name: "Jo", email, phone: null, isSample: false, createdAt: new Date(createdAt),
+  });
+  const intake = () =>
+    matchClientForIntake(
+      fakeTx() as unknown as Prisma.TransactionClient,
+      "u1",
+      { clientType: "CLIENT", name: "Jo", email: "jo@example.test", phone: null, address: ADDR },
+      left,
+    );
+
+  it("is never linked to a new job", async () => {
+    rows = [client("old", "jo@example.test", "2026-03-01")];
+    expect(await intake()).toMatchObject({ status: "none", clientId: null });
+    expect(rows).toHaveLength(1);
+  });
+
+  it("does not hide the person's own client with the same email", async () => {
+    rows = [client("old", "Jo@example.test", "2026-03-01"), client("own", "jo@example.test", "2026-07-01")];
+    expect(await intake()).toEqual({ status: "linked", clientId: "own", matchedBy: "email" });
   });
 });
 

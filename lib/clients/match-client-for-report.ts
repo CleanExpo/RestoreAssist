@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
-import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
+import type { MembershipWindow } from "@/lib/auth/assert-tenancy";
+import { belongsToFormerBusiness, clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
 
 export interface ReportClientInput {
   name: string;
@@ -30,14 +31,22 @@ export async function matchClientForReport(
   tx: Prisma.TransactionClient,
   userId: string,
   input: ReportClientInput,
+  left?: MembershipWindow,
 ): Promise<ReportClientMatch> {
   const name = input.name.trim();
   if (input.email) await lockClientWrites(tx, userId);
   // The same matching as intake, or a job and its report end up with
   // different clients.
-  let held = input.email ? await clientsHoldingEmail(tx, userId, input.email) : [];
+  let all = input.email ? await clientsHoldingEmail(tx, userId, input.email) : [];
   // An import may have added a second one while this waited for the first.
-  if (held.length === 1 && input.email) held = await clientsHoldingEmail(tx, userId, input.email);
+  if (all.length === 1 && input.email) all = await clientsHoldingEmail(tx, userId, input.email);
+  const held = all.filter((client) => !belongsToFormerBusiness(client, left));
+  if (all.length > 0 && held.length === 0) {
+    return {
+      clientId: null,
+      warning: "Report saved without a client link, because a client with this email can't be used.",
+    };
+  }
   const [existing, another] = held;
   if (another) {
     return {

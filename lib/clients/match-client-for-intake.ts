@@ -1,4 +1,5 @@
 import type { JobClientType, Prisma } from "@prisma/client";
+import type { MembershipWindow } from "@/lib/auth/assert-tenancy";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
 import { isWholeEmail } from "@/lib/contact-email";
 import { decodeSanitizedEntities, encodeHtmlEntities } from "@/lib/sanitize";
@@ -51,44 +52,57 @@ function storedSpellings(email: string): string[] {
   return [...new Set(spellings.map((s) => s.toLowerCase()))];
 }
 
+/** Made for a business this person has since left, so it stays with them. */
+export function belongsToFormerBusiness(
+  client: { createdAt: Date },
+  left: MembershipWindow | undefined,
+): boolean {
+  return Boolean(left && client.createdAt >= left.from && client.createdAt < left.until);
+}
+
+// More rows than can be used, so former-business ones never hide the rest.
+const READ_LIMIT = 20;
+
 // Compare literally so underscores and percent signs in email addresses
 // never act as wildcards.
-function clientsByEmail(
+async function clientsByEmail(
   tx: Prisma.TransactionClient,
   userId: string,
   spellings: string[],
-  limit: number,
+  left: MembershipWindow | undefined,
 ) {
-  return tx.$queryRaw<Array<{ id: string }>>`
-    SELECT "id" FROM "Client"
+  const rows = await tx.$queryRaw<Array<{ id: string; createdAt: Date }>>`
+    SELECT "id", "createdAt" FROM "Client"
     WHERE "userId" = ${userId}
       AND "isSample" = false
       AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
     ORDER BY "createdAt" ASC
-    LIMIT ${limit}`;
+    LIMIT ${READ_LIMIT}`;
+  return rows.filter((row) => !belongsToFormerBusiness(row, left));
 }
 
 /**
  * Clients already holding this address: in any capitalisation, with spaces
- * around it, or encoded by an older save. At most two, locked for the caller.
+ * around it, or encoded by an older save. Locked for the caller.
  */
 export async function clientsHoldingEmail(
   tx: Pick<Prisma.TransactionClient, "$queryRaw">,
   userId: string,
   email: string,
-): Promise<Array<{ id: string; phone: string | null; asTyped: boolean }>> {
+): Promise<Array<{ id: string; phone: string | null; createdAt: Date; asTyped: boolean }>> {
   const spellings = storedSpellings(email.trim());
-  const rows = await tx.$queryRaw<Array<{ id: string; email: string; phone: string | null }>>`
-    SELECT "id", "email", "phone" FROM "Client"
+  const rows = await tx.$queryRaw<Array<{ id: string; email: string; phone: string | null; createdAt: Date }>>`
+    SELECT "id", "email", "phone", "createdAt" FROM "Client"
     WHERE "userId" = ${userId}
       AND "isSample" = false
       AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
     ORDER BY "createdAt" ASC
-    LIMIT 2
+    LIMIT ${READ_LIMIT}
     FOR UPDATE`;
-  return rows.map(({ id, email: stored, phone }) => ({
+  return rows.map(({ id, email: stored, phone, createdAt }) => ({
     id,
     phone,
+    createdAt,
     asTyped: lowerPlainEmail(stored) === spellings[0],
   }));
 }
@@ -104,6 +118,7 @@ export async function matchClientForIntake(
   tx: Prisma.TransactionClient,
   userId: string,
   input: IntakeClientInput,
+  left?: MembershipWindow,
 ): Promise<IntakeClientLink> {
   const email = input.email?.trim() || null;
 
@@ -140,7 +155,7 @@ export async function matchClientForIntake(
       FOR UPDATE`;
     if (!client) return none(`The client record changed while saving. ${PICK}`);
     // Another client with this email may have been saved while waiting for the lock.
-    const now = await clientsByEmail(tx, userId, spellings, 2);
+    const now = await clientsByEmail(tx, userId, spellings, left);
     if (now.length > 1) return none(`More than one client has this email. ${PICK}`);
     // The Clients screen saves ' and & in an encoded form that mail cannot
     // reach, so linking would send this job's emails nowhere.
@@ -152,7 +167,7 @@ export async function matchClientForIntake(
     return { status: "linked", clientId: client.id, matchedBy: "email" };
   }
 
-  const byEmail = await clientsByEmail(tx, userId, spellings, 2);
+  const byEmail = await clientsByEmail(tx, userId, spellings, left);
   if (byEmail.length > 1) return none(`More than one client has this email. ${PICK}`);
   if (byEmail.length === 1) return linkExisting(byEmail[0].id);
 
@@ -179,7 +194,7 @@ export async function matchClientForIntake(
     skipDuplicates: true,
   });
   if (count === 0) {
-    const matches = await clientsByEmail(tx, userId, spellings, 2);
+    const matches = await clientsByEmail(tx, userId, spellings, left);
     if (matches.length > 1) return none(`More than one client has this email. ${PICK}`);
     if (!matches.length) return none(`A client with this email can't be used. ${PICK}`);
     return linkExisting(matches[0].id);
@@ -193,7 +208,7 @@ export async function matchClientForIntake(
   if (!row || row.isSample) return none(`A client with this email can't be used. ${PICK}`);
 
   // The unique index allows case and entity variants saved during intake.
-  const others = (await clientsByEmail(tx, userId, spellings, 3)).filter((c) => c.id !== row.id);
+  const others = (await clientsByEmail(tx, userId, spellings, left)).filter((c) => c.id !== row.id);
   if (others.length === 0) return { status: "created", clientId: row.id };
   await tx.client.delete({ where: { id: row.id } });
   if (others.length > 1) return none(`More than one client has this email. ${PICK}`);

@@ -30,6 +30,7 @@ import { allocateJobNumber } from "@/lib/jobs/job-number";
 import { filledFieldNames, parseOfficeIntake } from "@/lib/jobs/office-intake";
 import { reportError } from "@/lib/observability";
 import { enqueueZohoCustomer, scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
+import { resolveLeftWindow } from "@/lib/auth/assert-tenancy";
 import { matchClientForIntake } from "@/lib/clients/match-client-for-intake";
 
 class IdempotencyReservationLostError extends Error {}
@@ -113,6 +114,7 @@ export async function POST(request: NextRequest) {
         const now = new Date();
         const inspectionNumber = `NIR-${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${randomBytes(3).toString("hex").toUpperCase()}`;
 
+        const leftWindow = await resolveLeftWindow(userId);
         const created = await prisma.$transaction(async (tx) => {
           const allocated = await allocateJobNumber(tx, orgId);
           // Match by email in the same transaction as the job.
@@ -122,7 +124,7 @@ export async function POST(request: NextRequest) {
             email: input.insuredEmail,
             phone: input.insuredPhone,
             address: input.propertyAddress,
-          });
+          }, leftWindow);
           let inspection;
           try {
             inspection = await tx.inspection.create({

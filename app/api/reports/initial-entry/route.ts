@@ -21,7 +21,7 @@ import {
 import { isRecentlyIssuedCreationKey } from "@/lib/creation-attempt-key";
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
-import { resolveInspectionWrite } from "@/lib/auth/assert-tenancy";
+import { resolveInspectionWrite, resolveLeftWindow } from "@/lib/auth/assert-tenancy";
 import type { Prisma } from "@prisma/client";
 import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import { getEffectiveSubscription } from "@/lib/organization-credits";
@@ -307,7 +307,7 @@ export async function POST(request: NextRequest) {
         // Try to extract phone (look for phone patterns)
         // Digits inside the email address or an encoded character are not a phone.
         const phoneMatch = decodeSanitizedEntities(contactDetails)
-          .replace(/[^\s,;:<>()[\]"]*@[^\s,;:<>()[\]"]*/g, " ")
+          .replace(/[^\s,;:<>()[\]"]+/g, (word) => (word.includes("@") ? " " : word))
           .match(
           /(\+?\d{1,3}[\s-]?)?\(?\d{2,4}\)?[\s-]?\d{1,4}[\s-]?\d{1,4}[\s-]?\d{1,9}/,
         );
@@ -591,6 +591,7 @@ export async function POST(request: NextRequest) {
       // in one transaction. A refusal or failed insert leaves none of them.
       let report;
       let successPayload;
+      const leftWindow = clientEmail ? await resolveLeftWindow(user.id) : undefined;
       try {
         const result = await prisma.$transaction(async (tx) => {
           await deductCreditsAndTrackUsage(user.id, tx);
@@ -599,7 +600,7 @@ export async function POST(request: NextRequest) {
             email: clientEmail || null,
             phone: clientPhone || null,
             address: data.propertyAddress,
-          });
+          }, leftWindow);
           const linkedClientId = match.clientId;
           if (match.warning) clientLinkWarning = match.warning;
           const created = await tx.report.create({
