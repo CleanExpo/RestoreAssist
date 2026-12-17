@@ -138,5 +138,6 @@ export function resolveClientSignatoryEmail(input: {
 }): string | null {
   const structured = input.clientEmail?.trim();
   if (structured && isWholeEmail(structured)) return structured;
-  return extractEmailFromText(input.clientContactDetails);
+  // Two addresses give none: a signing request must not go to a guess.
+  return onlyEmailInText(input.clientContactDetails);
 }

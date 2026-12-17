@@ -104,6 +104,6 @@ export async function matchClientForReport(
   return {
     clientId: null,
     warning:
-      "Report saved without a client link. Add the client's email to create their client record.",
+      "Report saved without a client link. Enter one complete email address for the client to create their client record.",
   };
 }

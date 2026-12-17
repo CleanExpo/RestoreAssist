@@ -324,6 +324,8 @@ export async function PUT(
       emailChanged || (body.pulseOptOut === true && !existingClient.pulseOptOut)
         ? await prisma.$transaction(async (tx) => {
             await lockClientWrites(tx, session.user.id);
+            // Writers that skip that lock, such as an import, wait on the row.
+            await tx.$queryRaw`SELECT id FROM "Client" WHERE id = ${id} FOR UPDATE`;
             // Read again under the lock: another edit may have replaced the
             // address or recorded a withdrawal since the first read.
             const current = await tx.client.findFirst({
