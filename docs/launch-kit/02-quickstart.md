@@ -33,7 +33,7 @@ what the output looks like.
 
 ## 3. Generate the report (2 min)
 
-**Reports → New**, pick the job, generate. You get an IICRC S500:2021-referenced report
+**Reports → New**, pick the job, generate. You get an IICRC S500:2025-referenced report
 with your readings, photos and scope in it.
 
 That's one of your 50 trial credits.

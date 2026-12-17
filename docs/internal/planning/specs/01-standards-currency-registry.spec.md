@@ -16,7 +16,7 @@ citation resolves to a real clause at all.
    zero consumers**. By its own data NCC 2022 was due for revision in 2025 (now past) and
    S500/S100 are due in 2026 (now); no surface warns, and no gate blocks.
 2. **An unresolvable citation shipped as structured data.** The 2026-07-25 review wave
-   caught `S500:2021 §5.1` pinned into report-gap rows — §5 is "Psychrometry and Drying
+   caught `S500:2025 §5.1` pinned into report-gap rows — §5 is "Psychrometry and Drying
    Technology" and has no 5.1 entry in the verified section index. It was caught by an
    adversarial reviewer reading the diff, not by any gate. The same class of defect in a
    generated insurer report is a defensibility failure, not a cosmetic one.
@@ -44,7 +44,7 @@ existing citation's clause number beyond what the section index proves wrong.
 2. `standardCurrency("S520")` returns `current` (due 2029).
 3. A standard within 12 months of `nextRevisionExpected` returns `due_soon` — asserted at
    both boundaries (12 months minus a day is `due_soon`; 12 months plus a day is `current`).
-4. `resolveCitation("S500:2021 §5.1")` returns `{ resolvable: false }`; `"S500:2021 §10.6"`
+4. `resolveCitation("S500:2025 §5.1")` returns `{ resolvable: false }`; `"S500:2025 §10.6"`
    returns `{ resolvable: true, title: "Initial Response, Inspection, and Preliminary
    Determination" }`.
 5. Report generation with a citation whose standard is `overdue` **or** whose clause is
@@ -64,7 +64,7 @@ existing citation's clause number beyond what the section index proves wrong.
 ## Positive controls — required before any "clean" claim
 
 - Criterion 8's checker must be proven able to fail: introduce a probe literal
-  (`S500:2021 §5.1`), observe the check fail, remove it, observe it pass. A green run
+  (`S500:2025 §5.1`), observe the check fail, remove it, observe it pass. A green run
   from a checker never shown to fail is not evidence.
 - Criterion 5's gate must be proven able to block: a fixture report carrying an overdue
   standard must produce the refusal before the happy-path test is trusted.
