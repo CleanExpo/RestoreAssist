@@ -49,7 +49,7 @@ function storedSpellings(email: string): string[] {
       stored = again;
     }
   }
-  return [...new Set(spellings.map((s) => s.toLowerCase()))];
+  return [...new Set(spellings.map(lowerPlainEmail))];
 }
 
 interface Placed {

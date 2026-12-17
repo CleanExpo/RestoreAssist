@@ -279,6 +279,14 @@ export async function POST(
           // Added by hand, from a job or from a report: it has no workspace
           // yet, so it joins the one importing it.
           if (existing && workspaceId && !existing.workspaceId) {
+            // Unless another connection brought it in: then it stays with that one.
+            const importedElsewhere = await tx.externalClient.findFirst({
+              where: { contactId: existing.id, integrationId: { not: integration.id } },
+              select: { id: true },
+            });
+            if (importedElsewhere) {
+              throw new Error("Client was imported by another connection");
+            }
             await tx.client.update({
               where: { id: existing.id, userId: session.user.id },
               data: { workspaceId },

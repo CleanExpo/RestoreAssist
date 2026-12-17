@@ -8,6 +8,7 @@ const externalClientFindMany = vi.fn();
 const clientFindFirst = vi.fn();
 const clientUpdate = vi.fn();
 const heldByEmail = vi.fn();
+const externalClientFindFirst = vi.fn();
 const clientUpsert = vi.fn();
 const externalClientUpdate = vi.fn();
 
@@ -36,6 +37,7 @@ vi.mock("@/lib/prisma", () => {
     },
     externalClient: {
       findMany: (...args: unknown[]) => externalClientFindMany(...args),
+      findFirst: (...args: unknown[]) => externalClientFindFirst(...args),
       update: (...args: unknown[]) => externalClientUpdate(...args),
     },
     client: {
@@ -71,6 +73,7 @@ beforeEach(() => {
   clientFindFirst.mockReset();
   clientUpsert.mockReset();
   clientUpdate.mockReset();
+  externalClientFindFirst.mockReset().mockResolvedValue(null);
   heldByEmail.mockReset().mockResolvedValue([]);
   externalClientUpdate.mockReset();
 
@@ -346,6 +349,18 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     expect(clientUpsert.mock.calls[0][0].where).toEqual({
       userId_email: { userId: "user_1", email: "pat@example.com" }, workspaceId: "workspace-a",
     });
+  });
+
+  it("leaves a client another connection imported where it is", async () => {
+    integrationFindFirst.mockResolvedValue({ id: "integration_1", workspaceId: "workspace-a" });
+    externalClientFindMany.mockResolvedValue([{ id: "ext_a", externalId: "contact-a", name: "Pat",
+      email: "pat@example.com", phone: null, address: null, contactId: null }]);
+    heldByEmail.mockResolvedValue([{ id: "own", email: "pat@example.com", workspaceId: null, createdAt: new Date() }]);
+    externalClientFindFirst.mockResolvedValue({ id: "ext_personal" });
+
+    expect((await POST(postRequest({ clientIds: ["contact-a"] }), routeContext())).status).toBe(422);
+    expect(clientUpdate).not.toHaveBeenCalled();
+    expect(clientUpsert).not.toHaveBeenCalled();
   });
 
   it("never updates a client whose stored email is not the imported one", async () => {
