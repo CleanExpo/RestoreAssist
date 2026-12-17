@@ -278,6 +278,10 @@ export const INSPECTION_LINKS: Readonly<Record<string, LinkUse>> = {
   voiceNotes: ["document", "many"],
   voiceCopilotSessions: ["other", "many"],
   inboundJobMessages: ["document", "many"],
+  // Building outline from public data, labelled not surveyed.
+  propertyOutline: ["other", "one"],
+  // Plans a homeowner uploaded with consent.
+  clientPlanSubmissions: ["document", "many"],
   propertyLookupCache: ["other", "one"],
   evidenceItems: ["document", "many"],
   inspectionWorkflow: ["other", "one"],

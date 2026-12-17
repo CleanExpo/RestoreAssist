@@ -2410,6 +2410,10 @@ model Inspection {
   voiceCopilotSessions VoiceCopilotSession[] @relation("InspectionVoiceCopilotSessions")
   inboundJobMessages   InboundJobMessage[]
 
+  // Address-to-layout: the building outline (not surveyed) and homeowner plans.
+  propertyOutline       InspectionPropertyOutline?
+  clientPlanSubmissions ClientPlanSubmission[]
+
   // AI Assistant Tier (Phase 5 - Property Data Integration)
   propertyYearBuilt        Int? // Exact year built
   propertyWallMaterial     String? // "Brick", "Timber", "Concrete", "Brick Veneer"
