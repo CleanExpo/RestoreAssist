@@ -28,7 +28,7 @@ import { writeWithinInspectionScope } from "@/lib/auth/assert-tenancy";
 import { FILE_EVIDENCE_STATUS_SELECT, rejectedOnlyFileUrls } from "@/lib/evidence/countable-evidence";
 import { evaluateVisitSubmission, isVisitLockedStatus, type MissingItem, type VisitPatch } from "./visit-gate";
 import { stoppedPointsAboveGoal } from "./reopen-point";
-import { evaluateVisitRound, stoppedEarlier } from "./visit-round";
+import { evaluateVisitRound } from "./visit-round";
 
 export const JOB_CLOSED_MESSAGE = "This job is closed. Reopen it before recording or changing a site visit.";
 
@@ -192,7 +192,7 @@ export function submitVisit(
     });
     if (points.length > 0) {
       const [aboveGoal, readings, outcomes] = await Promise.all([
-        stoppedPointsAboveGoal(tx, inspectionId, stoppedEarlier(points, visit.id)),
+        stoppedPointsAboveGoal(tx, inspectionId, points.filter((p) => p.status === "STOPPED").map((p) => p.id)),
         tx.moistureReading.findMany({
           where: { inspectionId, siteVisitId: visit.id, invalidatedAt: null, pointId: { not: null } },
           select: { pointId: true },

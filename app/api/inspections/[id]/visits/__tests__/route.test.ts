@@ -475,6 +475,18 @@ describe("POST /visits/[visitId]/submit — return-visit round", () => {
     expect((await submitWith(1)).status).toBe(200);
   });
 
+  it("refuses a point this visit marked dry once its goal moves below its reading", async () => {
+    m.visitFindFirst.mockResolvedValue(openVisit());
+    m.pointFindMany.mockResolvedValueOnce([{ id: "p5", room: "Office", position: null, status: "STOPPED", closedInVisitId: "v1" }]);
+    m.readingFindMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ pointId: "p5", location: "Office", surfaceType: "plasterboard", moistureLevel: 24, unit: "PERCENT_MC" }])
+      .mockResolvedValueOnce([{ pointId: "p5" }]);
+    m.outcomeFindMany.mockResolvedValueOnce([{ pointId: "p5" }]);
+    const res = await SUBMIT(req("POST"), vctx);
+    await expectRefused(res, 422, /Office: marked dry but now above its drying goal\."/);
+  });
+
   it("200 once every point has a reading or a reason", async () => {
     m.visitFindFirst.mockResolvedValue(openVisit());
     m.pointFindMany.mockResolvedValueOnce(POINTS);

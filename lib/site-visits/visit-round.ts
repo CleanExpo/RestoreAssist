@@ -87,6 +87,8 @@ export type RoundMissingItem = { field: `point:${string}`; label: string };
  * Which due points still lack a reading or a reason on this visit.
  * `readPointIds`: points with a reading (not invalidated) taken on this visit.
  * `outcomePointIds`: points with a reason recorded on this visit.
+ * `aboveGoal`: stopped points that no longer meet their goal. One this visit
+ * marked dry is not accounted for until it is read again or undone.
  */
 export function evaluateVisitRound(
   points: PointForRound[],
@@ -96,8 +98,13 @@ export function evaluateVisitRound(
   aboveGoal: ReadonlySet<string> = new Set(),
 ): RoundMissingItem[] {
   return pointsDueOnVisit(points, visitId, aboveGoal)
-    .filter((p) => !readPointIds.has(p.id) && !outcomePointIds.has(p.id))
-    .map((p) => ({ field: `point:${p.id}` as const, label: `${pointLabel(p)}: reading or reason` }));
+    .map((p) => {
+      const staleDry = p.closedInVisitId === visitId && aboveGoal.has(p.id);
+      if (!staleDry && (readPointIds.has(p.id) || outcomePointIds.has(p.id))) return null;
+      const needs = staleDry ? "marked dry but now above its drying goal" : "reading or reason";
+      return { field: `point:${p.id}` as const, label: `${pointLabel(p)}: ${needs}` };
+    })
+    .filter((item) => item !== null);
 }
 
 /** Moisture level as stored on MoistureReading: a number from 0 to 100. */

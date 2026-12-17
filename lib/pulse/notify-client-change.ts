@@ -215,6 +215,8 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
           isBaseline: true,
           unit: true,
           invalidatedAt: true,
+          pointId: true,
+          point: { select: { room: true, status: true } },
         },
         // Newest first, so the bound can only ever drop the oldest readings.
         orderBy: { recordedAt: "desc" },

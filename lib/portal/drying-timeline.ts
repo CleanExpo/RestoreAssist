@@ -73,6 +73,12 @@ export interface DryingTimelineReadingInput {
   isBaseline: boolean;
   unit: string | null;
   invalidatedAt: Date | string | null;
+  /**
+   * Return-visit round: the permanent point the reading was taken at, if any.
+   * Its room names the area (the reading's location also carries the position).
+   */
+  pointId?: string | null;
+  point?: { room: string; status: string } | null;
 }
 
 export interface DryingTimelineAreaInput {
@@ -109,7 +115,13 @@ export function buildDryingTimeline(
 
   for (const area of input.areas) {
     const areaReadings = input.readings
-      .filter((r) => r.location === area.roomZoneId && isProgressReading(r))
+      .filter(
+        (r) =>
+          (r.point ? r.point.room : r.location) === area.roomZoneId &&
+          // Material that was cut out is not drying any more.
+          r.point?.status !== "REMOVED" &&
+          isProgressReading(r),
+      )
       .map((r) => ({ ...r, recordedAt: new Date(r.recordedAt) }))
       .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
 
@@ -117,8 +129,10 @@ export function buildDryingTimeline(
 
     // RA-8536: an area can hold readings on several materials (timber floor,
     // plasterboard wall). Each material is judged on its own latest reading
-    // against its own drying goal — never against another material's goal.
-    const materials = groupBySurfaceType(areaReadings).map((readings) =>
+    // against its own drying goal — never against another material's goal. Each
+    // permanent point is judged on its own too, as certification does, so a
+    // dry point never speaks for a wet one on the same material.
+    const materials = groupByPointOrSurface(areaReadings).map((readings) =>
       assessMaterial(readings, references, now, category, waterClass),
     );
 
@@ -225,15 +239,16 @@ function buildProjectedEstimate(
     : `Estimate: needs attention — revised estimate dry by ${formattedDate}.`;
 }
 
-/** Split readings by surfaceType, preserving each group's chronological order. */
-function groupBySurfaceType<T extends { surfaceType: string }>(
+/** Split readings by permanent point, else by surfaceType, keeping each group's order. */
+function groupByPointOrSurface<T extends { surfaceType: string; pointId?: string | null }>(
   readings: T[],
 ): T[][] {
   const groups = new Map<string, T[]>();
   for (const r of readings) {
-    const group = groups.get(r.surfaceType);
+    const key = r.pointId ? `point:${r.pointId}` : `surface:${r.surfaceType}`;
+    const group = groups.get(key);
     if (group) group.push(r);
-    else groups.set(r.surfaceType, [r]);
+    else groups.set(key, [r]);
   }
   return [...groups.values()];
 }

@@ -375,3 +375,35 @@ describe("buildDryingTimeline — per-material reference goals (RA-8508 + RA-853
     expect(states[0].estimateLabel).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
   });
 });
+
+describe("buildDryingTimeline — permanent monitoring points", () => {
+  const reading = (pointId: string, moistureLevel: number, day: number, status = "ACTIVE") => ({
+    location: "Hallway · north wall",
+    surfaceType: "plasterboard",
+    moistureLevel,
+    recordedAt: new Date(Date.UTC(2026, 11, day)),
+    isBaseline: false,
+    unit: "PERCENT_MC",
+    invalidatedAt: null,
+    pointId,
+    point: { room: "Hallway", status },
+  });
+  const build = (readings: ReturnType<typeof reading>[]) =>
+    buildDryingTimeline({ areas: [{ id: "a1", roomZoneId: "Hallway" }], readings, now: new Date(Date.UTC(2026, 11, 5)) });
+
+  it("finds a positioned point's area by its room", () => {
+    expect(build([reading("p1", 1, 2)])).toHaveLength(1);
+  });
+
+  it("is not complete while one point is wet, even when another on the same material read dry later", () => {
+    const [state] = build([reading("wet", 24, 2), reading("dry", 1, 3)]);
+    expect(isAreaAtDryingGoal(state)).toBe(false);
+    const [both] = build([reading("wet", 24, 2), reading("dry", 1, 3), reading("wet", 1, 4)]);
+    expect(isAreaAtDryingGoal(both)).toBe(true);
+  });
+
+  it("leaves out a point whose material was removed", () => {
+    const [state] = build([reading("removed", 24, 2, "REMOVED"), reading("dry", 1, 3)]);
+    expect(isAreaAtDryingGoal(state)).toBe(true);
+  });
+});

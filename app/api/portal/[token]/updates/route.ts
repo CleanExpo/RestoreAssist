@@ -66,6 +66,8 @@ export async function GET(
             isBaseline: true,
             unit: true,
             invalidatedAt: true,
+            pointId: true,
+            point: { select: { room: true, status: true } },
           },
         },
       },

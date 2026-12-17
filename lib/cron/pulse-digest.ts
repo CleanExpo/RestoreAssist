@@ -100,6 +100,8 @@ export async function runPulseDigest(): Promise<CronJobResult> {
           isBaseline: true,
           unit: true,
           invalidatedAt: true,
+          pointId: true,
+          point: { select: { room: true, status: true } },
         },
       },
     },
