@@ -208,6 +208,25 @@ describe("dispatchPulseNotification — sends", () => {
     });
   });
 
+  it("records the client it is addressed to: the report's, not the job's (RA-9187)", async () => {
+    inspectionFindUnique.mockResolvedValue({
+      ...jobFixture(),
+      client: {
+        id: "client_2",
+        email: "other@owner.test",
+        pulseOptOut: false,
+        portalAccounts: [],
+      },
+    });
+
+    await dispatchPulseNotification({ inspectionId: "insp_1", event: STEP_EVENT });
+
+    expect(sentCreateCall()).toMatchObject({
+      recipient: "home@owner.test",
+      recipientClientId: "client_1",
+    });
+  });
+
   it("sends the drying-update template for a drying-goal change", async () => {
     inspectionFindUnique.mockResolvedValue(jobFixture());
 

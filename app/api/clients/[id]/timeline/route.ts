@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { buildClientTimeline } from "@/lib/crm/client-timeline";
+import { OLD_EMAIL_SELECT, clientsForOldEmails } from "@/lib/crm/old-email-client";
 import {
   resolveClientReach,
   resolveInspectionReach,
@@ -35,7 +36,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     }
     const client = await prisma.client.findFirst({
       where: { AND: [{ id }, clientReach.data] },
-      select: { id: true },
+      select: { id: true, email: true },
     });
     if (!client) {
       return NextResponse.json({ error: "Client not found" }, { status: 404 });
@@ -54,14 +55,30 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       orderBy: { createdAt: "desc" },
       take: MAX_JOBS,
     });
-    const comms = inspections.length
-      ? await prisma.clientCommsLog.findMany({
-          where: { inspectionId: { in: inspections.map((i) => i.id) }, status: "SENT" },
-          select: { inspectionId: true, createdAt: true, status: true, eventType: true },
-          orderBy: { createdAt: "desc" },
-          take: MAX_COMMS,
-        })
-      : [];
+    // RA-9187: the emails sent to this client, whichever client the job has
+    // now. An older row has no client recorded, so its address finds it and
+    // clientsForOldEmails decides whether it was this client's.
+    const address = client.email.trim();
+    const sentEmails = await prisma.clientCommsLog.findMany({
+      where: {
+        AND: [
+          { channel: "EMAIL", status: "SENT", inspection: inspectionReach.data },
+          {
+            OR: [
+              { recipientClientId: id },
+              ...(address
+                ? [{ recipientClientId: null, recipient: { contains: address, mode: "insensitive" as const } }]
+                : []),
+            ],
+          },
+        ],
+      },
+      select: { ...OLD_EMAIL_SELECT, recipientClientId: true, inspectionId: true, status: true, eventType: true },
+      orderBy: { createdAt: "desc" },
+      take: MAX_COMMS,
+    });
+    const oldEmailClients = await clientsForOldEmails(sentEmails.filter((e) => e.recipientClientId === null));
+    const comms = sentEmails.filter((e) => (e.recipientClientId ?? oldEmailClients.get(e.id)) === id);
 
     return NextResponse.json({ events: buildClientTimeline(inspections, comms) });
   } catch (error) {

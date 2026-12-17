@@ -254,6 +254,7 @@ export async function dispatchPulseNotification(
     inspectionId,
     channel: CHANNEL_EMAIL,
     eventType: event.type,
+    recipientClientId: client?.id ?? null,
     recipient,
     templateKey:
       event.type === "DRYING_GOAL_CHANGE"

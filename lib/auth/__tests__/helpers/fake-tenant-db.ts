@@ -54,8 +54,15 @@ function compare(actual: any, filter: any): boolean {
           typeof value === "string"
           ? actual.toLowerCase() === value.toLowerCase()
           : actual === value;
+      case "contains":
+        return (
+          typeof actual === "string" &&
+          (filter.mode === "insensitive"
+            ? actual.toLowerCase().includes(value.toLowerCase())
+            : actual.includes(value))
+        );
       case "mode":
-        // Read by `equals` above; not a condition of its own.
+        // Read by `equals` and `contains` above; not a condition of its own.
         if (value !== "insensitive" && value !== "default") {
           throw new Error(`fake-tenant-db: unknown mode ${value}`);
         }
@@ -207,6 +214,8 @@ export const fakePrisma = {
   client: modelApi("client"),
   lead: modelApi("lead"),
   report: modelApi("report"),
+  clientCommsLog: modelApi("clientCommsLog"),
+  auditLog: modelApi("auditLog"),
   inspectionPhoto: modelApi("inspectionPhoto"),
   waterDamageClassification: modelApi("waterDamageClassification"),
   // Hand-written SQL cannot be evaluated here, and no figure may depend on it.
