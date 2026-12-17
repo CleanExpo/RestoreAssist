@@ -36,13 +36,16 @@ export const PRICING_CONFIG = {
     currency: "AUD",
     /** Length of the free trial in days. Mirrors `trialEndsAt` in register/route.ts. */
     trialDays: 15,
-    /** Report credits granted on signup. Mirrors `creditsRemaining` in register/route.ts. */
-    trialReportCredits: PLAN_REPORT_ALLOWANCE,
+    /**
+     * Report credits granted on signup. Mirrors `creditsRemaining` in register/route.ts.
+     * Founder ruling 17/12/2026: 10 trial reports (previously the 50-report plan allowance).
+     */
+    trialReportCredits: 10,
     /** Quick Fill credits granted on signup. Mirrors `quickFillCreditsRemaining`. */
     trialQuickFillCredits: 30,
     /** @deprecated Use `trialReportCredits`. Kept so display cards reading `reportLimit` still work. */
-    reportLimit: PLAN_REPORT_ALLOWANCE,
-    description: `Try RestoreAssist free for 15 days — ${PLAN_REPORT_ALLOWANCE} inspection report credits, Basic reports, and available add-ons and integrations while the trial runs. No credit card required.`,
+    reportLimit: 10,
+    description: `Try RestoreAssist free for 15 days — 10 inspection report credits, Basic reports, and available add-ons and integrations while the trial runs. No credit card required.`,
     features: [
       "15-day free trial",
       `${PLAN_REPORT_ALLOWANCE} inspection report credits`,

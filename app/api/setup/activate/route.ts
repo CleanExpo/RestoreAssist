@@ -1,3 +1,4 @@
+import { PRICING_CONFIG } from "@/lib/pricing";
 import { track } from "@/lib/analytics/track";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -198,7 +199,7 @@ export async function POST(request: NextRequest) {
           recipientName: user.name ?? user.email,
           loginUrl: `${process.env.NEXTAUTH_URL ?? "https://restoreassist.app"}/dashboard`,
           trialDays: TRIAL_DAYS,
-          trialCredits: 10,
+          trialCredits: PRICING_CONFIG.free.trialReportCredits,
         }),
       ).catch((err) =>
         console.error("[setup] welcome email dispatch failed:", err),

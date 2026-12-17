@@ -24,7 +24,7 @@ describe("RA-1585 pricing-config integrity", () => {
     // Decided model: a 15-day free trial that grants 50 report credits.
     // These three values are the SSOT the register route + marketing copy read.
     expect(free.trialDays).toBe(15);
-    expect(free.trialReportCredits).toBe(50);
+    expect(free.trialReportCredits).toBe(10); // founder ruling 17/12/2026
     // `reportLimit` is the deprecated alias the display cards still read; it
     // must equal the real credit grant so the card never shows a stale number.
     expect(free.reportLimit).toBe(free.trialReportCredits);
