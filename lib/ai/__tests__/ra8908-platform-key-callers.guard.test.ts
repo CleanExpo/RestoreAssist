@@ -691,7 +691,7 @@ describe("who can reach a key that RestoreAssist pays for", () => {
         "Anthropic { apiKey: input.apiKey }",
       ],
       "lib/live-teacher/openrouter-cloud.ts": [
-        "OpenAI { apiKey: input.apiKey }",
+        "OpenAI { apiKey: input.apiKey, ...(endpoint.headers ? { defaultHeaders: endpoint.headers } : {}) }",
       ],
       "lib/rag/embed.ts": ["OpenAI { apiKey }"],
       "lib/revolutionary-gap-analysis.ts": [
