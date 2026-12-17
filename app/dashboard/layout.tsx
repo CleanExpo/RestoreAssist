@@ -7,9 +7,11 @@ import { ShellPlatformProvider } from "@/components/capacitor/ShellPlatformProvi
 import { authOptions } from "@/lib/auth";
 import { isAllowlistedPlatformSupportOperator } from "@/lib/auth/assert-tenancy";
 import { isIosShellUserAgent } from "@/lib/capacitor";
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 
 import DashboardShell from "./DashboardShell";
 import { PlatformOperatorProvider } from "./PlatformOperatorContext";
+import { SelfHostedProvider } from "./SelfHostedContext";
 
 /**
  * Thin SERVER layout over the client dashboard shell.
@@ -68,7 +70,9 @@ export default async function DashboardLayout({
       >
         <AccountScope>
           <PlatformOperatorProvider value={isPlatformOperator}>
-            {children}
+            <SelfHostedProvider value={isLicenceEnforcedNow()}>
+              {children}
+            </SelfHostedProvider>
           </PlatformOperatorProvider>
         </AccountScope>
       </DashboardShell>

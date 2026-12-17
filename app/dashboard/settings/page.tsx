@@ -33,6 +33,8 @@ import { SignInAgainButton } from "@/components/dashboard/SignInAgainButton";
 import BillingGate from "@/components/capacitor/BillingGate";
 import { OrganizationLocaleSetting } from "@/components/settings/OrganizationLocaleSetting";
 import { OrganizationProfileSetting } from "@/components/settings/OrganizationProfileSetting";
+import { OwnServerSettingLinks } from "@/components/settings/OwnServerSettingLinks";
+import { useIsSelfHosted } from "@/app/dashboard/SelfHostedContext";
 import { BusinessDetailsSetting } from "@/components/settings/BusinessDetailsSetting";
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
 import { DashboardPageFrame } from "@/app/dashboard/components/DashboardPageFrame";
@@ -64,6 +66,7 @@ interface UserProfile {
 
 export default function SettingsPage() {
   const { data: session, status } = useSession();
+  const isSelfHosted = useIsSelfHosted();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -394,6 +397,8 @@ export default function SettingsPage() {
         </div>
         <span className="text-sm text-brand-harbour-700 dark:text-brand-harbour-400 shrink-0">Open →</span>
       </a>
+
+      {isSelfHosted && <OwnServerSettingLinks />}
 
       <div className="grid lg:grid-cols-3 gap-6">
         {/* Profile Information */}

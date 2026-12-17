@@ -51,6 +51,16 @@ Your secrets are stored in your DigitalOcean account. RestoreAssist cannot see t
 2. Create your owner account.
 3. Go to **Settings, AI providers** and add your AI key.
 
+## Step 4: connect your team's phones
+
+1. On a computer, sign in and go to **Settings, Connect a phone**.
+2. On the phone, open the camera, point it at the code, and tap the link.
+3. Sign in with your own account.
+
+The code holds only your server's web address. It does not sign anyone in. If the page says the
+address is not set, fill in `NEXT_PUBLIC_APP_URL` and deploy again. The RestoreAssist apps in the
+App Store and Google Play do not open your own server yet, so use the phone's browser.
+
 ## Your licence
 
 - RestoreAssist checks your licence when it starts and once a day. The check happens on your
