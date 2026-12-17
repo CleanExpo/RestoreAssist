@@ -148,6 +148,9 @@ export async function PATCH(
   }
 }
 
+/** Upcoming visits unassigned in one removal; more than this is logged, not silently dropped. */
+const MAX_VISITS_TO_REASSIGN = 500;
+
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -238,28 +241,68 @@ export async function DELETE(
     }
 
     // Remove member from organization (soft remove - set organizationId to null)
-    // This allows the user account to remain but removes them from the team
-    await prisma.user.update({
-      // RA-6800: re-assert same-org boundary atomically in the write.
-      where: { id: memberId, organizationId: currentUser.organizationId },
-      data: {
-        organizationId: null,
-        managedById: null, // Also remove management relationship
-        // RA-7893: the leave date and organisation tell an old job made in
-        // this organisation apart from one the user makes after leaving.
-        organizationLeftAt: new Date(),
-        organizationLeftId: currentUser.organizationId,
-      },
+    // This allows the user account to remain but removes them from the team.
+    //
+    // Gap sweep 17/12/2026, item 7: their upcoming visits on this business's
+    // jobs used to stay assigned to them, so nobody turned up. In the same
+    // transaction, unassign them (never delete) and hand the list back so the
+    // owner reassigns each one.
+    const organizationId = currentUser.organizationId;
+    const visitsNeedingReassignment = await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        // RA-6800: re-assert same-org boundary atomically in the write.
+        where: { id: memberId, organizationId },
+        data: {
+          organizationId: null,
+          managedById: null, // Also remove management relationship
+          // RA-7893: the leave date and organisation tell an old job made in
+          // this organisation apart from one the user makes after leaving.
+          organizationLeftAt: new Date(),
+          organizationLeftId: organizationId,
+        },
+      });
+      const upcoming = await tx.jobAppointment.findMany({
+        where: {
+          assignedUserId: memberId,
+          startsAt: { gte: new Date() },
+          status: { in: ["SCHEDULED", "ACKNOWLEDGED"] },
+          inspection: { user: { organizationId } },
+        },
+        select: { id: true, title: true, startsAt: true, inspectionId: true },
+        orderBy: { startsAt: "asc" },
+        take: MAX_VISITS_TO_REASSIGN,
+      });
+      if (upcoming.length === MAX_VISITS_TO_REASSIGN) {
+        console.warn("[TEAM] remove-member: visit reassignment list truncated", {
+          memberId,
+          organizationId,
+        });
+      }
+      if (upcoming.length > 0) {
+        await tx.jobAppointment.updateMany({
+          where: { id: { in: upcoming.map((a) => a.id) }, assignedUserId: memberId },
+          data: { assignedUserId: null, acknowledgedAt: null },
+        });
+      }
+      return upcoming;
     });
 
+    const who = memberToRemove.name || memberToRemove.email;
+    const n = visitsNeedingReassignment.length;
+    const visitsNote =
+      n === 0
+        ? ""
+        : ` ${n} booked visit${n === 1 ? " now needs" : "s now need"} a technician.`;
+
     return NextResponse.json({
-      message: `${memberToRemove.name || memberToRemove.email} has been removed from the team`,
+      message: `${who} has been removed from the team.${visitsNote}`,
       removedMember: {
         id: memberToRemove.id,
         email: memberToRemove.email,
         name: memberToRemove.name,
         role: memberToRemove.role,
       },
+      visitsNeedingReassignment,
     });
   } catch (error: any) {
     console.error("[TEAM] Error removing member:", error);

@@ -8,6 +8,8 @@ import { TechnicianSeatLimitReached } from "@/lib/billing/technician-seats";
 const getServerSession = vi.fn();
 const userFindUnique = vi.fn();
 const userUpdate = vi.fn();
+const apptFindMany = vi.fn().mockResolvedValue([]);
+const apptUpdateMany = vi.fn().mockResolvedValue({ count: 0 });
 
 // J-09: seat enforcement is exercised against Postgres in
 // technician-seat-enforcement.integration.test.ts; here it is a seam.
@@ -36,8 +38,18 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: (...a: unknown[]) => userFindUnique(...a),
       update: (...a: unknown[]) => userUpdate(...a),
     },
+    jobAppointment: {
+      findMany: (...a: unknown[]) => apptFindMany(...a),
+      updateMany: (...a: unknown[]) => apptUpdateMany(...a),
+    },
     $transaction: async (fn: (tx: unknown) => unknown) =>
-      fn({ user: { update: (...a: unknown[]) => userUpdate(...a) } }),
+      fn({
+        user: { update: (...a: unknown[]) => userUpdate(...a) },
+        jobAppointment: {
+          findMany: (...a: unknown[]) => apptFindMany(...a),
+          updateMany: (...a: unknown[]) => apptUpdateMany(...a),
+        },
+      }),
   },
 }));
 
@@ -129,5 +141,51 @@ describe("team/members/[id] — org-scoped writes", () => {
     expect(res.status).toBe(402);
     expect(assertTechnicianSeatAvailable).toHaveBeenCalledWith(expect.anything(), "org1");
     expect(userUpdate).not.toHaveBeenCalled();
+  });
+
+  // Gap sweep 17/12/2026, item 7: removing a technician left their booked
+  // visits assigned to them, so nobody turned up.
+  it("DELETE unassigns the member's upcoming visits and reports them for reassignment", async () => {
+    const startsAt = new Date(Date.now() + 86_400_000);
+    apptFindMany.mockResolvedValueOnce([
+      { id: "appt1", title: "Day 3 readings", startsAt, inspectionId: "insp1" },
+    ]);
+    apptUpdateMany.mockResolvedValueOnce({ count: 1 });
+    const res = await DELETE(
+      new NextRequest("http://localhost/api/team/members/member1", { method: "DELETE" }),
+      params("member1"),
+    );
+    expect(res.status).toBe(200);
+    const findArgs = apptFindMany.mock.calls[0][0];
+    expect(findArgs.where).toEqual({
+      assignedUserId: "member1",
+      startsAt: { gte: expect.any(Date) },
+      status: { in: ["SCHEDULED", "ACKNOWLEDGED"] },
+      inspection: { user: { organizationId: "org1" } },
+    });
+    expect(apptUpdateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["appt1"] }, assignedUserId: "member1" },
+      data: { assignedUserId: null, acknowledgedAt: null },
+    });
+    const body = await res.json();
+    expect(body.visitsNeedingReassignment).toEqual([
+      { id: "appt1", title: "Day 3 readings", startsAt: startsAt.toISOString(), inspectionId: "insp1" },
+    ]);
+    expect(body.message).toMatch(/1 booked visit now needs a technician/);
+  });
+
+  it("DELETE refused for another organisation's member touches no visits", async () => {
+    userFindUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+      where.id === "admin1"
+        ? Promise.resolve({ role: "ADMIN", organizationId: "org1" })
+        : Promise.resolve({ id: "member1", email: "m@x.com", name: "M", role: "USER", organizationId: "org2" }),
+    );
+    const res = await DELETE(
+      new NextRequest("http://localhost/api/team/members/member1", { method: "DELETE" }),
+      params("member1"),
+    );
+    expect(res.status).toBe(403);
+    expect(apptFindMany).not.toHaveBeenCalled();
+    expect(apptUpdateMany).not.toHaveBeenCalled();
   });
 });
