@@ -10,6 +10,7 @@
  * missing, the list it sends back is shown next to the form.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { apiErrorMessage } from "@/lib/api-error-message";
 import { cn } from "@/lib/utils";
 import {
   EQUIPMENT_OUTCOME_LABEL,
@@ -224,7 +225,7 @@ export function SiteVisitPanel({ inspectionId }: { inspectionId: string }) {
       const json = await res.json().catch(() => null);
       setTextNote(
         json?.data?.message ??
-          (typeof json?.error === "string" ? json.error : json?.error?.message) ??
+          apiErrorMessage(json) ??
           "We couldn't confirm whether the text went. Check with the client before trying again.",
       );
     } catch {

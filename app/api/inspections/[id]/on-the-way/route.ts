@@ -7,17 +7,22 @@
  * within 30 minutes sends once. Writes no job data: only the message log.
  * The job's own business pays, and only when that is the caller's business.
  *
- * Owner, manager or the job's assigned technician (they are the one driving).
+ * The assigned technician (they are the one driving), the job's owner, or a
+ * manager who can edit the job. Opening a colleague's job is not enough (D-023).
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { apiError, fromException } from "@/lib/api-errors";
-import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { assertInspectionAssignedWrite, assertInspectionReadable } from "@/lib/auth/assert-tenancy";
 import { canUseOwnerJobActions } from "@/lib/inspections/job-actions";
 import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { sendClientText, SUPPRESS_MESSAGE } from "@/lib/sms/client-texts";
+
+const NOT_ALLOWED =
+  "Only the technician assigned to this job, its owner, or a manager who can edit it can text the client.";
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -25,11 +30,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const { id } = await params;
     const tenancy = await assertInspectionAssignedWrite(session, id);
     if (!tenancy.ok) {
+      // A colleague who can open the job is told why; anyone else gets the
+      // same answer as for a job that does not exist.
+      if (tenancy.status === 404 && (await assertInspectionReadable(session, id)).ok) {
+        return apiError(request, { code: "FORBIDDEN", message: NOT_ALLOWED, status: 403 });
+      }
       return tenancy.status === 401
         ? apiError(request, { code: "UNAUTHORIZED", message: "Unauthorized", status: 401 })
         : apiError(request, { code: "NOT_FOUND", message: "Inspection not found", status: 404 });
     }
     const userId = session!.user!.id;
+    // What let this caller text, checked again when the text is about to go.
+    let scope: Prisma.InspectionWhereInput = tenancy.data.inspectionManyWhere;
     if (tenancy.data.viaAssignment !== true) {
       const inspection = await prisma.inspection.findUnique({
         where: tenancy.data.inspectionWhere,
@@ -37,17 +49,19 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       });
       // The assigned technician may text even when they also reach the job
       // another way (then the tenancy check reports viaAssignment false).
-      if (!inspection || (inspection.technicianId !== userId && !canUseOwnerJobActions({
+      const ownerActions = Boolean(inspection) && canUseOwnerJobActions({
         role: session!.user!.role,
         callerId: userId,
-        ownerId: inspection.userId,
-      }))) {
+        ownerId: inspection!.userId,
+      });
+      if (!inspection || (inspection.technicianId !== userId && !ownerActions)) {
         return apiError(request, {
           code: "FORBIDDEN",
-          message: "Only the technician assigned to this job, the owner or a manager can text the client.",
+          message: NOT_ALLOWED,
           status: 403,
         });
       }
+      if (!ownerActions) scope = { AND: [scope, { technicianId: userId }] };
     }
     const rateLimited = await applyRateLimit(request, {
       windowMs: 60 * 1000,
@@ -58,7 +72,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     });
     if (rateLimited) return rateLimited;
 
-    const result = await sendClientText({ inspectionId: id, actorUserId: userId, kind: "ON_THE_WAY" });
+    const result = await sendClientText({ inspectionId: id, actorUserId: userId, scope, kind: "ON_THE_WAY" });
     switch (result.status) {
       case "SUBMITTED":
         return NextResponse.json({ data: { status: "SUBMITTED", message: "Text handed to Twilio for delivery." } });
@@ -68,7 +82,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         return NextResponse.json({
           data: {
             status: result.status,
-            message: "A text went to the previous client on this job less than 30 minutes ago. Try again shortly.",
+            message: "A text went to a different client or number on this job less than 30 minutes ago. Try again shortly.",
           },
         });
       case "IN_PROGRESS":

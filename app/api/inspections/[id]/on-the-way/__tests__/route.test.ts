@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const m = vi.hoisted(() => ({ session: vi.fn(), tenancy: vi.fn(), job: vi.fn(), send: vi.fn(), rate: vi.fn() }));
+const m = vi.hoisted(() => ({ session: vi.fn(), tenancy: vi.fn(), job: vi.fn(), send: vi.fn(), rate: vi.fn(), readable: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: m.session }));
 vi.mock("@/lib/prisma", () => ({ prisma: { inspection: { findUnique: m.job } } }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/auth/assert-tenancy", () => ({ assertInspectionAssignedWrite: m.tenancy }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({ assertInspectionAssignedWrite: m.tenancy, assertInspectionReadable: m.readable }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: m.rate }));
 vi.mock("@/lib/sms/client-texts", async (orig) => ({
   ...(await orig<typeof import("@/lib/sms/client-texts")>()),
@@ -13,6 +13,11 @@ vi.mock("@/lib/sms/client-texts", async (orig) => ({
 }));
 
 import { POST } from "../route";
+
+const ASSIGNED = { id: "insp_1", technicianId: "tech_1" };
+const REACH = { id: "insp_1", OR: [{ userId: "owner_1" }] };
+const NOT_ALLOWED =
+  "Only the technician assigned to this job, its owner, or a manager who can edit it can text the client.";
 
 const call = () =>
   POST(new NextRequest("http://localhost/api/inspections/insp_1/on-the-way", { method: "POST" }), {
@@ -22,7 +27,8 @@ const call = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   m.session.mockResolvedValue({ user: { id: "tech_1", role: "USER" } });
-  m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: true } });
+  m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: true, inspectionManyWhere: ASSIGNED } });
+  m.readable.mockResolvedValue({ ok: false, status: 404 });
   m.rate.mockResolvedValue(null);
 });
 
@@ -31,7 +37,7 @@ describe("POST on-the-way", () => {
     m.send.mockResolvedValue({ status: "RECENTLY_SENT_OTHER" });
     expect((await (await call()).json()).data).toEqual({
       status: "RECENTLY_SENT_OTHER",
-      message: "A text went to the previous client on this job less than 30 minutes ago. Try again shortly.",
+      message: "A text went to a different client or number on this job less than 30 minutes ago. Try again shortly.",
     });
   });
 
@@ -39,7 +45,7 @@ describe("POST on-the-way", () => {
     m.send.mockResolvedValue({ status: "SUBMITTED" });
     const res = await call();
     expect(res.status).toBe(200);
-    expect(m.send).toHaveBeenCalledWith({ inspectionId: "insp_1", actorUserId: "tech_1", kind: "ON_THE_WAY" });
+    expect(m.send).toHaveBeenCalledWith({ inspectionId: "insp_1", actorUserId: "tech_1", scope: ASSIGNED, kind: "ON_THE_WAY" });
     expect((await res.json()).data).toEqual({ status: "SUBMITTED", message: "Text handed to Twilio for delivery." });
   });
 
@@ -48,29 +54,31 @@ describe("POST on-the-way", () => {
     ["MANAGER", "manager_1"],
   ])("allows a %s with owner actions without an assignment", async (role, id) => {
     m.session.mockResolvedValue({ user: { id, role } });
-    m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" } } });
+    m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" }, inspectionManyWhere: REACH } });
     m.job.mockResolvedValue({ userId: "owner_1" });
     m.send.mockResolvedValue({ status: "SUBMITTED" });
     expect((await call()).status).toBe(200);
-    expect(m.send).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: id }));
+    expect(m.send).toHaveBeenCalledWith(expect.objectContaining({ actorUserId: id, scope: REACH }));
   });
 
   it("allows the assigned technician who also reaches the job another way", async () => {
     m.session.mockResolvedValue({ user: { id: "tech_1", role: "USER" } });
-    m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" } } });
+    m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" }, inspectionManyWhere: REACH } });
     m.job.mockResolvedValue({ userId: "owner_1", technicianId: "tech_1" });
     m.send.mockResolvedValue({ status: "SUBMITTED" });
     expect((await call()).status).toBe(200);
+    // Allowed by the assignment, so the assignment is what is re-checked.
+    expect(m.send).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: { AND: [REACH, { technicianId: "tech_1" }] } }),
+    );
   });
 
   it("refuses an unassigned team member with write access", async () => {
-    m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" } } });
+    m.tenancy.mockResolvedValue({ ok: true, data: { viaAssignment: false, inspectionWhere: { id: "insp_1" }, inspectionManyWhere: REACH } });
     m.job.mockResolvedValue({ userId: "owner_1" });
     const res = await call();
     expect(res.status).toBe(403);
-    expect((await res.json()).error.message).toBe(
-      "Only the technician assigned to this job, the owner or a manager can text the client.",
-    );
+    expect((await res.json()).error.message).toBe(NOT_ALLOWED);
     expect(m.send).not.toHaveBeenCalled();
   });
 
@@ -79,6 +87,16 @@ describe("POST on-the-way", () => {
     const body = await (await call()).json();
     expect(body.data).toMatchObject({ status: "SUPPRESSED", reason: "UPDATES_OFF" });
     expect(body.data.message).toMatch(/Texts are off for this job/);
+  });
+
+  it("a colleague who can open the job but not edit it is told why", async () => {
+    m.session.mockResolvedValue({ user: { id: "manager_1", role: "MANAGER" } });
+    m.tenancy.mockResolvedValue({ ok: false, status: 404 });
+    m.readable.mockResolvedValue({ ok: true, data: { id: "insp_1" } });
+    const res = await call();
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.message).toBe(NOT_ALLOWED);
+    expect(m.send).not.toHaveBeenCalled();
   });
 
   it("a stranger to the job gets 404 and nothing is sent", async () => {

@@ -35,7 +35,7 @@ const NO_KEY_MESSAGE =
 /** Shared gates. Returns the workspace's own key, or the refusal to send. */
 async function gate(
   request: NextRequest,
-  rateLimit: (userId: string) => Promise<NextResponse | null>,
+  checkLimit: (userId: string) => Promise<NextResponse | null>,
 ): Promise<{ ok: true; apiKey: string; voiceId?: string | null } | { ok: false; response: NextResponse }> {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) {
@@ -44,7 +44,7 @@ async function gate(
   const addonGate = await requireAddon(session.user.id, VOICE_SKU);
   if (!addonGate.allowed) return { ok: false, response: addonGate.response };
 
-  const rateLimited = await rateLimit(session.user.id);
+  const rateLimited = await checkLimit(session.user.id);
   if (rateLimited) return { ok: false, response: rateLimited };
 
   const subscriptionGate = await requireActiveSubscription(session.user.id);

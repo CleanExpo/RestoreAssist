@@ -258,6 +258,8 @@ interface Inspection {
   // RA-6949 — per-job Restoration Pulse notification toggle.
   pulseEnabled: boolean;
   smsUpdatesEnabled?: boolean;
+  /** The server would accept this caller's change to the texts switch. */
+  canManageTexts?: boolean;
   reportId?: string | null;
   clientId?: string | null;
   client?: { phone: string | null } | null;
@@ -1050,11 +1052,10 @@ export default function InspectionDetailPage({
           smsMobile: next ? inspection.client?.phone : undefined,
         }),
       });
-      if (res.status === 409) {
-        toast.error((await res.json()).error.message);
+      if (!res.ok) {
+        toast.error(await failedResponseMessage(res, "Couldn't change texts for this job. Try again."));
         return;
       }
-      if (!res.ok) throw new Error("patch failed");
       setInspection(prev => prev && prev.id === inspection.id ? { ...prev, smsUpdatesEnabled: next } : prev);
       toast.success(next ? "Texts to the client turned on" : "Texts to the client turned off");
     } catch {
@@ -1746,13 +1747,13 @@ export default function InspectionDetailPage({
           </Dialog>
       </header>
 
-      {ownerActions && (
+      {inspection.canManageTexts && (
         <section className={cn(INSPECTION_HUB_CARD, "p-3 sm:p-4")}>
           <label className="flex items-start gap-3 cursor-pointer">
             <input
               type="checkbox"
               checked={inspection.smsUpdatesEnabled === true}
-              disabled={pulseSaving || !inspection.clientId}
+              disabled={pulseSaving || (!inspection.clientId && !inspection.smsUpdatesEnabled)}
               onChange={(e) => handleToggleSms(e.target.checked)}
               className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-harbour-600 focus-visible:ring-2 focus-visible:ring-brand-harbour-500"
               aria-label={SMS_JOB_TOGGLE_LABEL}

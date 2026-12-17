@@ -10,6 +10,7 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { canUseOwnerJobActions } from "@/lib/inspections/job-actions";
 import { jobOrganisation, toMobileE164 } from "@/lib/sms/client-texts";
+import { canManageClientTexts } from "@/lib/sms/text-permission";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
 import {
   auditRowsFor,
@@ -510,11 +511,14 @@ export async function GET(request: NextRequest, context: RouteContext) {
     // RA-8683: `moneyWithheld` tells the job page that values were withheld,
     // so the Job Closed card can say the close summary is hidden instead of
     // looking like a job that never had one.
-    const visibleInspection = canUseOwnerJobActions({
-      role: session.user.role,
-      callerId: session.user.id,
-      ownerId: inspection.userId,
-    }) ? inspection : { ...inspection, client: undefined };
+    // The texts switch and the number it names go only to a caller whose PATCH
+    // would be accepted.
+    const canManageTexts = await canManageClientTexts(session, inspection);
+    const visibleInspection = {
+      ...inspection,
+      client: canManageTexts ? inspection.client : undefined,
+      canManageTexts,
+    };
     if (seesMoney) {
       return NextResponse.json({ inspection: visibleInspection });
     }
@@ -644,7 +648,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       })) {
         return apiError(request, {
           code: "FORBIDDEN",
-          message: "Only the job owner or a manager can change texts for this job.",
+          message: "Only the job owner, or a manager who can edit this job, can change texts for it.",
           status: 403,
         });
       }

@@ -4,6 +4,7 @@
  * Definite failures release the claim. Uncertain sends keep it.
  * Log only masked mobiles and short error codes.
  */
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getResourceTenant, resourceBillsToCaller } from "@/lib/organization-credits";
 import {
@@ -21,6 +22,7 @@ export type SuppressReason =
   | "NO_MOBILE"
   | "NUMBER_CHANGED"
   | "NOT_THIS_BUSINESS"
+  | "ACCESS_CHANGED"
   | "BUSINESS_UNCLEAR"
   | "ADDON_INACTIVE"
   | "NOT_CONNECTED";
@@ -41,6 +43,7 @@ export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
   NO_MOBILE: "There's no mobile number for the client on this job.",
   NUMBER_CHANGED: "The client's mobile changed since texts were turned on. Turn texts off and on again to confirm the new number.",
   NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
+  ACCESS_CHANGED: "This job was changed or reassigned just now, so no text was sent. Refresh the page.",
   BUSINESS_UNCLEAR: "We couldn't tell which business this job belongs to, so no text was sent. Check the job's business in Settings.",
   ADDON_INACTIVE: "Texts need the Voice + Phone + SMS add-on.",
   NOT_CONNECTED: "Connect your Twilio account in Settings → AI Providers and click 'Check account' before texts can be sent.",
@@ -72,9 +75,9 @@ export function maskMobile(e164: string): string {
   return `${e164.slice(0, 4)}${"•".repeat(Math.max(0, e164.length - 7))}${e164.slice(-3)}`;
 }
 
-function statusOfHolder(status: string, sameClient: boolean): ClientTextResult {
+function statusOfHolder(status: string, sameRecipient: boolean): ClientTextResult {
   if (status === "SUBMITTED" || status === "SENT") {
-    return sameClient ? { status: "ALREADY_SENT" } : { status: "RECENTLY_SENT_OTHER" };
+    return sameRecipient ? { status: "ALREADY_SENT" } : { status: "RECENTLY_SENT_OTHER" };
   }
   if (status === "SENDING") return { status: "IN_PROGRESS" };
   return { status: "UNCONFIRMED" };
@@ -106,6 +109,8 @@ export async function sendClientText(input: {
   inspectionId: string;
   /** The signed-in user who triggered it. The job must bill to their business. */
   actorUserId: string;
+  /** The caller's own reach over the job, re-checked under the lock: a technician reassigned while waiting sends nothing. */
+  scope: Prisma.InspectionWhereInput;
   kind: ClientTextKind;
   now?: Date;
 }): Promise<ClientTextResult> {
@@ -155,18 +160,19 @@ export async function sendClientText(input: {
     const claimed = await prisma.$transaction(async (tx) => {
       // $executeRaw: pg_advisory_xact_lock returns void, which $queryRaw cannot read.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-sms:${input.inspectionId}:${input.kind}`}))`;
-      const current = await tx.inspection.findUnique({
-        where: { id: input.inspectionId },
+      const current = await tx.inspection.findFirst({
+        where: { AND: [{ id: input.inspectionId }, input.scope] },
         select: {
           smsUpdatesEnabled: true,
           smsConsentMobile: true,
           client: { select: { id: true, phone: true, pulseOptOut: true } },
         },
       });
-      const client = current?.client;
+      if (!current) return { reason: "ACCESS_CHANGED", recipientClientId: null, mobile: null } as const;
+      const client = current.client;
       const mobile = toMobileE164(client?.phone, country);
       const recipientClientId = client?.id ?? null;
-      if (!current?.smsUpdatesEnabled) return { reason: "UPDATES_OFF", recipientClientId, mobile } as const;
+      if (!current.smsUpdatesEnabled) return { reason: "UPDATES_OFF", recipientClientId, mobile } as const;
       if (client?.pulseOptOut) return { reason: "CLIENT_OPTED_OUT", recipientClientId, mobile } as const;
       if (!mobile) return { reason: "NO_MOBILE", recipientClientId, mobile } as const;
       if (mobile !== current.smsConsentMobile) return { reason: "NUMBER_CHANGED", recipientClientId, mobile } as const;
@@ -179,7 +185,7 @@ export async function sendClientText(input: {
           createdAt: { gt: new Date(now.getTime() - ON_THE_WAY_COOLDOWN_MS) },
         },
         orderBy: { createdAt: "desc" },
-        select: { id: true, status: true, createdAt: true, recipientClientId: true },
+        select: { id: true, status: true, createdAt: true, recipientClientId: true, recipient: true },
       });
       // A send that never finished (the server stopped mid-send) is not left
       // "in progress" for ever: it becomes uncertain. It still blocks a resend,
@@ -192,7 +198,10 @@ export async function sendClientText(input: {
         return { held: { status: "UNCONFIRMED" } } as const;
       }
       if (holder) {
-        return { held: statusOfHolder(holder.status, holder.recipientClientId === recipientClientId) };
+        // The log keeps only a masked number, so compare masks for the same client.
+        const sameRecipient =
+          holder.recipientClientId === recipientClientId && holder.recipient === maskMobile(mobile);
+        return { held: statusOfHolder(holder.status, sameRecipient) };
       }
       const row = await tx.clientCommsLog.create({
         data: {

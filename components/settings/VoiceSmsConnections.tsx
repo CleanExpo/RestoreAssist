@@ -9,8 +9,8 @@
  * ElevenLabs account for a client.
  */
 import { useEffect, useState } from "react";
-import { Check, Loader2, RefreshCw } from "lucide-react";
 import toast from "react-hot-toast";
+import { RAIcon } from "@/components/brand/RAIcon";
 
 type Provider = "ELEVENLABS" | "TWILIO";
 type Conn = {
@@ -39,7 +39,7 @@ function StatusLine({ conn }: { conn: Conn | undefined }) {
   }
   return (
     <p className="text-xs text-success">
-      <Check size={11} className="inline mr-1" />
+      <RAIcon name="success" size={12} decorative className="mr-1" />
       Connected
     </p>
   );
@@ -166,7 +166,7 @@ export function VoiceSmsConnections() {
             onClick={() => save("ELEVENLABS", { apiKey: xiKey.trim(), voiceId: voiceId.trim() })}
             className="rounded-lg bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-40"
           >
-            {busy === "save-ELEVENLABS" ? <Loader2 size={12} className="animate-spin" /> : "Save"}
+            {busy === "save-ELEVENLABS" ? "Saving…" : "Save"}
           </button>
           {connected("ELEVENLABS") && (
             <button
@@ -175,7 +175,7 @@ export function VoiceSmsConnections() {
               onClick={() => check("ELEVENLABS")}
               className="flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40"
             >
-              <RefreshCw size={12} /> Check account
+              {busy === "check-ELEVENLABS" ? "Checking…" : "Check account"}
             </button>
           )}
           {connected("ELEVENLABS") && (
@@ -185,7 +185,7 @@ export function VoiceSmsConnections() {
               onClick={() => disconnect("ELEVENLABS")}
               className="rounded-lg border px-3 py-1.5 text-xs text-destructive disabled:opacity-40"
             >
-              {busy === "off-ELEVENLABS" ? <Loader2 size={12} className="animate-spin" /> : "Disconnect"}
+              {busy === "off-ELEVENLABS" ? "Disconnecting…" : "Disconnect"}
             </button>
           )}
         </div>
@@ -217,7 +217,7 @@ export function VoiceSmsConnections() {
             onClick={() => save("TWILIO", { apiKey: token.trim(), accountSid: sid.trim(), fromNumber: fromNumber.trim() })}
             className="rounded-lg bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-40"
           >
-            {busy === "save-TWILIO" ? <Loader2 size={12} className="animate-spin" /> : "Save"}
+            {busy === "save-TWILIO" ? "Saving…" : "Save"}
           </button>
           {connected("TWILIO") && (
             <button
@@ -226,7 +226,7 @@ export function VoiceSmsConnections() {
               onClick={() => check("TWILIO")}
               className="flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40"
             >
-              <RefreshCw size={12} /> Check account
+              {busy === "check-TWILIO" ? "Checking…" : "Check account"}
             </button>
           )}
           {connected("TWILIO") && (
@@ -236,7 +236,7 @@ export function VoiceSmsConnections() {
               onClick={() => disconnect("TWILIO")}
               className="rounded-lg border px-3 py-1.5 text-xs text-destructive disabled:opacity-40"
             >
-              {busy === "off-TWILIO" ? <Loader2 size={12} className="animate-spin" /> : "Disconnect"}
+              {busy === "off-TWILIO" ? "Disconnecting…" : "Disconnect"}
             </button>
           )}
         </div>

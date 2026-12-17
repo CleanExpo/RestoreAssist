@@ -208,6 +208,8 @@ export const INSPECTION_FIELDS: Readonly<Record<string, FieldUse>> = {
   source: "other",
   acceptedAt: "other",
   pulseEnabled: "system",
+  smsUpdatesEnabled: "system",
+  smsConsentMobile: "other",
   claimType: "finding",
   signatureUrl: "other",
   signedAt: "other",

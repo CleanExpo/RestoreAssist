@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   org: null as unknown,
   owned: vi.fn(),
   tenant: vi.fn(),
+  scoped: vi.fn(),
 }));
 
 function matches(r: Row, where: Record<string, unknown>) {
@@ -40,7 +41,12 @@ vi.mock("@/lib/prisma", () => {
       [...m.rows].reverse().find((r) => matches(r, where)) ?? null,
   };
   const tx = {
-    inspection: { findUnique: async () => m.job },
+    inspection: {
+      findFirst: async (q: { where: unknown }) => {
+        m.scoped(q.where);
+        return m.job;
+      },
+    },
     clientCommsLog,
     // The real lock returns void, which $queryRaw cannot read: it must not be used.
     $queryRaw: async () => {
@@ -77,8 +83,9 @@ import { maskMobile, sendClientText, toMobileE164 } from "../client-texts";
 
 const T0 = new Date("2026-12-17T00:29:59Z");
 const TWILIO = { workspaceId: "ws_job", accountSid: "AC1", authToken: "t", fromNumber: "+61400000000" };
+const SCOPE = { technicianId: "tech_1" };
 const onTheWay = (now = T0) =>
-  sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", kind: "ON_THE_WAY", now });
+  sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", scope: SCOPE, kind: "ON_THE_WAY", now });
 beforeEach(() => {
   vi.clearAllMocks();
   m.rows = [];
@@ -164,6 +171,20 @@ describe("on my way", () => {
     Object.assign(m.job as object, { smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: false } });
     expect(await onTheWay()).toEqual({ status: "RECENTLY_SENT_OTHER" });
     expect(m.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("after the same client's mobile changes, never says the new number was texted", async () => {
+    await onTheWay();
+    Object.assign(m.job as object, { smsConsentMobile: "+61499123456", client: { id: "job_client", phone: "0499 123 456", pulseOptOut: false } });
+    expect(await onTheWay()).toEqual({ status: "RECENTLY_SENT_OTHER" });
+    expect(m.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-checks the caller's reach under the lock: a technician reassigned while waiting sends nothing", async () => {
+    m.onLock.mockImplementationOnce(() => { m.job = null; });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "ACCESS_CHANGED" });
+    expect(m.scoped).toHaveBeenCalledWith({ AND: [{ id: "insp_1" }, SCOPE] });
+    expect(m.send).not.toHaveBeenCalled();
   });
 
   it("keeps the cooldown for older SENT rows", async () => {

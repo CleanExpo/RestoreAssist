@@ -147,7 +147,7 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
     inspectionFindUnique.mockResolvedValue({ userId: "owner_1" });
     const res = await PATCH(patch({ smsUpdatesEnabled: false, technicianName: "Sam" }), ctx);
     expect(res.status).toBe(403);
-    expect((await res.json()).error.message).toBe("Only the job owner or a manager can change texts for this job.");
+    expect((await res.json()).error.message).toBe("Only the job owner, or a manager who can edit this job, can change texts for it.");
     expect(inspectionUpdate).not.toHaveBeenCalled();
   });
 });

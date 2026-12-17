@@ -1,0 +1,176 @@
+/**
+ * "On my way" texts (Voice + Phone + SMS add-on): who may see and use them,
+ * on real rows. The consent mobile never leaves the server, the switch is
+ * offered only to a caller whose change would be accepted, a reassigned
+ * technician's reach is gone, and consent ends with the client.
+ *
+ * Runs only when DATABASE_URL is set (`npm run test:db`). Session is mocked;
+ * Prisma is real. No text is sent: nothing here has Twilio connected.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+
+const getServerSession = vi.fn();
+vi.mock("next-auth", () => ({
+  getServerSession: (...a: unknown[]) => getServerSession(...a),
+}));
+vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: vi.fn(async () => null) }));
+
+import { prisma } from "@/lib/prisma";
+import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
+import { GET, PATCH } from "../route";
+import { POST as onTheWay } from "../on-the-way/route";
+import { DELETE as deleteClient } from "../../../clients/[id]/route";
+
+const S = `sms-${Date.now().toString(36)}`;
+const E164 = "+61412345678";
+const ids = { owner: "", manager: "", techA: "", techB: "", org: "", client: "", inspection: "" };
+
+const roles: Record<string, string> = {};
+function as(userId: string) {
+  getServerSession.mockResolvedValue({ user: { id: userId, role: roles[userId] } });
+}
+const ctx = () => ({ params: Promise.resolve({ id: ids.inspection }) });
+const url = () => `http://localhost/api/inspections/${ids.inspection}`;
+
+async function open(userId: string) {
+  as(userId);
+  const res = await GET(new NextRequest(url()), ctx());
+  expect(res.status).toBe(200);
+  const text = await res.text();
+  return { text, inspection: JSON.parse(text).inspection };
+}
+
+describe.skipIf(!process.env.DATABASE_URL)("client texts on a job", () => {
+  beforeAll(async () => {
+    for (const [key, role] of [
+      ["owner", "ADMIN"],
+      ["manager", "MANAGER"],
+      ["techA", "USER"],
+      ["techB", "USER"],
+    ] as const) {
+      const user = await prisma.user.create({
+        data: { email: `${S}-${key}@test.local`, role, subscriptionStatus: "TRIAL" },
+      });
+      ids[key] = user.id;
+      roles[user.id] = role;
+    }
+    ids.org = (
+      await prisma.organization.create({ data: { name: S, ownerId: ids.owner, country: "AU" } })
+    ).id;
+    await prisma.user.updateMany({
+      where: { id: { in: [ids.owner, ids.manager, ids.techA, ids.techB] } },
+      data: { organizationId: ids.org },
+    });
+  });
+
+  beforeEach(async () => {
+    await prisma.inspection.deleteMany({ where: { userId: ids.owner } });
+    await prisma.client.deleteMany({ where: { userId: ids.owner } });
+    ids.client = (
+      await prisma.client.create({
+        data: { name: S, email: `${S}-client@test.local`, phone: "0412 345 678", userId: ids.owner },
+      })
+    ).id;
+    ids.inspection = (
+      await prisma.inspection.create({
+        data: {
+          inspectionNumber: `${S}-${ids.client}`,
+          propertyAddress: "7 Text St",
+          propertyPostcode: "4000",
+          userId: ids.owner,
+          technicianId: ids.techA,
+          clientId: ids.client,
+          smsUpdatesEnabled: true,
+          smsConsentMobile: E164,
+        },
+      })
+    ).id;
+  });
+
+  afterAll(async () => {
+    const users = [ids.owner, ids.manager, ids.techA, ids.techB].filter(Boolean);
+    await prisma.inspection.deleteMany({ where: { userId: { in: users } } });
+    await prisma.client.deleteMany({ where: { userId: { in: users } } });
+    await prisma.user.updateMany({ where: { id: { in: users } }, data: { organizationId: null } });
+    if (ids.org) await prisma.organization.deleteMany({ where: { id: ids.org } });
+    await prisma.user.deleteMany({ where: { id: { in: users } } });
+  });
+
+  it("the consent mobile is in no whole-row read, and is read only when named", async () => {
+    const whole = await prisma.inspection.findUnique({ where: { id: ids.inspection } });
+    expect(whole).toMatchObject({ smsUpdatesEnabled: true });
+    expect(whole).not.toHaveProperty("smsConsentMobile");
+    expect(
+      await prisma.inspection.findUnique({
+        where: { id: ids.inspection },
+        select: { smsConsentMobile: true },
+      }),
+    ).toEqual({ smsConsentMobile: E164 });
+  });
+
+  it("the technician opens the job without the client's mobile in any form", async () => {
+    const { text, inspection } = await open(ids.techA);
+    expect(text).not.toContain("412345678");
+    expect(text).not.toContain("0412 345 678");
+    expect(inspection.canManageTexts).toBe(false);
+  });
+
+  it("the owner is offered the switch; a manager who cannot edit the job is not", async () => {
+    const owner = await open(ids.owner);
+    expect(owner.inspection).toMatchObject({ canManageTexts: true, client: { phone: "0412 345 678" } });
+    expect(owner.text).not.toContain("smsConsentMobile");
+
+    const manager = await open(ids.manager);
+    expect(manager.inspection.canManageTexts).toBe(false);
+    expect(manager.text).not.toContain("0412 345 678");
+    // The offer matches the gate: the same manager's change is refused.
+    const res = await PATCH(
+      new NextRequest(url(), { method: "PATCH", body: JSON.stringify({ smsUpdatesEnabled: false }) }),
+      ctx(),
+    );
+    expect(res.status).toBe(404);
+  });
+
+  it("the assigned technician reaches the sender; a colleague is told why not", async () => {
+    const tap = () => onTheWay(new NextRequest(`${url()}/on-the-way`, { method: "POST" }), ctx());
+    as(ids.techA);
+    const mine = await tap();
+    expect(mine.status).toBe(200);
+    expect((await mine.json()).data).toMatchObject({ status: "SUPPRESSED", reason: "ADDON_INACTIVE" });
+    for (const colleague of [ids.manager, ids.techB]) {
+      as(colleague);
+      expect((await tap()).status).toBe(403);
+    }
+  });
+
+  it("reassigning the job empties the first technician's scope", async () => {
+    as(ids.techA);
+    const tenancy = await assertInspectionAssignedWrite(await getServerSession(), ids.inspection);
+    if (!tenancy.ok) throw new Error("expected the assigned technician to pass");
+    const held = () =>
+      prisma.inspection.findFirst({
+        where: { AND: [{ id: ids.inspection }, tenancy.data.inspectionManyWhere] },
+        select: { id: true },
+      });
+    expect(await held()).toEqual({ id: ids.inspection });
+    await prisma.inspection.update({ where: { id: ids.inspection }, data: { technicianId: ids.techB } });
+    expect(await held()).toBeNull();
+  });
+
+  it("deleting the client ends the text consent on the job", async () => {
+    as(ids.owner);
+    const res = await deleteClient(
+      new NextRequest(`http://localhost/api/clients/${ids.client}`, { method: "DELETE" }),
+      { params: Promise.resolve({ id: ids.client }) },
+    );
+    expect(res.status).toBe(200);
+    expect(
+      await prisma.inspection.findUnique({
+        where: { id: ids.inspection },
+        select: { clientId: true, smsUpdatesEnabled: true, smsConsentMobile: true },
+      }),
+    ).toEqual({ clientId: null, smsUpdatesEnabled: false, smsConsentMobile: null });
+  });
+});
