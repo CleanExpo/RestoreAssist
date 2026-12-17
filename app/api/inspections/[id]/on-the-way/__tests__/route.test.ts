@@ -34,10 +34,10 @@ beforeEach(() => {
 
 describe("POST on-the-way", () => {
   it("explains the cooldown after a client change", async () => {
-    m.send.mockResolvedValue({ status: "RECENTLY_SENT_OTHER" });
+    m.send.mockResolvedValue({ status: "ALREADY_SENT" });
     expect((await (await call()).json()).data).toEqual({
-      status: "RECENTLY_SENT_OTHER",
-      message: "A text went to a different client or number on this job less than 30 minutes ago. Try again shortly.",
+      status: "ALREADY_SENT",
+      message: "A text already went for this job in the last 30 minutes. If the client or their number just changed, try again shortly.",
     });
   });
 

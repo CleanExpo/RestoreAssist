@@ -52,6 +52,12 @@ describe("Voice and text messages settings", () => {
     await waitFor(() => expect(calls.some((c) => (c.body as { provider?: string } | null)?.provider === "TWILIO" && c.url.endsWith("provider-connections"))).toBe(true));
   });
 
+  it("says the accounts could not be loaded, rather than only showing them as not connected", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, json: async () => ({}) })));
+    render(<VoiceSmsConnections />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn't load your connected accounts");
+  });
+
   it("offers no disconnect for an account that isn't connected", async () => {
     stubFetch([{ provider: "TWILIO", status: "DISABLED" }]);
     render(<VoiceSmsConnections />);

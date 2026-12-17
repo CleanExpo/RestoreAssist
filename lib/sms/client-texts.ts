@@ -30,7 +30,6 @@ export type SuppressReason =
 export type ClientTextResult =
   | { status: "SUBMITTED" }
   | { status: "ALREADY_SENT" }
-  | { status: "RECENTLY_SENT_OTHER" }
   | { status: "IN_PROGRESS" }
   | { status: "UNCONFIRMED" }
   | { status: "SUPPRESSED"; reason: SuppressReason }
@@ -75,10 +74,8 @@ export function maskMobile(e164: string): string {
   return `${e164.slice(0, 4)}${"•".repeat(Math.max(0, e164.length - 7))}${e164.slice(-3)}`;
 }
 
-function statusOfHolder(status: string, sameRecipient: boolean): ClientTextResult {
-  if (status === "SUBMITTED" || status === "SENT") {
-    return sameRecipient ? { status: "ALREADY_SENT" } : { status: "RECENTLY_SENT_OTHER" };
-  }
+function statusOfHolder(status: string): ClientTextResult {
+  if (status === "SUBMITTED" || status === "SENT") return { status: "ALREADY_SENT" };
   if (status === "SENDING") return { status: "IN_PROGRESS" };
   return { status: "UNCONFIRMED" };
 }
@@ -154,12 +151,17 @@ export async function sendClientText(input: {
     const twilio = await resolveJobTwilio({ userId: job.userId, createdAt: job.createdAt });
     if (!twilio.ok) return await suppress(twilio.reason);
 
-    const claimKey = `sms:on-the-way:${input.inspectionId}:${now.getTime()}`;
-
     // Claim under a per-job lock: a second request waits, then sees the claim.
+    // Everything that allows the text (reach, consent, number) is read here, last
+    // thing before it goes. A change saved after this read came after the text,
+    // which cannot be recalled once handed to Twilio.
     const claimed = await prisma.$transaction(async (tx) => {
       // $executeRaw: pg_advisory_xact_lock returns void, which $queryRaw cannot read.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-sms:${input.inspectionId}:${input.kind}`}))`;
+      // Read the clock once the lock is held: a request that waited starts its
+      // 30 minutes from the send, not from the tap.
+      const claimedAt = input.now ?? new Date();
+      const claimKey = `sms:on-the-way:${input.inspectionId}:${claimedAt.getTime()}`;
       const current = await tx.inspection.findFirst({
         where: { AND: [{ id: input.inspectionId }, input.scope] },
         select: {
@@ -182,15 +184,15 @@ export async function sendClientText(input: {
           inspectionId: input.inspectionId,
           eventType,
           status: { in: HOLDING },
-          createdAt: { gt: new Date(now.getTime() - ON_THE_WAY_COOLDOWN_MS) },
+          createdAt: { gt: new Date(claimedAt.getTime() - ON_THE_WAY_COOLDOWN_MS) },
         },
         orderBy: { createdAt: "desc" },
-        select: { id: true, status: true, createdAt: true, recipientClientId: true, recipient: true },
+        select: { id: true, status: true, createdAt: true },
       });
       // A send that never finished (the server stopped mid-send) is not left
       // "in progress" for ever: it becomes uncertain. It still blocks a resend,
       // because the text may have gone.
-      if (holder?.status === "SENDING" && holder.createdAt.getTime() < now.getTime() - STALE_SENDING_MS) {
+      if (holder?.status === "SENDING" && holder.createdAt.getTime() < claimedAt.getTime() - STALE_SENDING_MS) {
         await tx.clientCommsLog.update({
           where: { id: holder.id },
           data: { status: "UNCERTAIN", suppressionReason: "no_reply" },
@@ -198,10 +200,7 @@ export async function sendClientText(input: {
         return { held: { status: "UNCONFIRMED" } } as const;
       }
       if (holder) {
-        // The log keeps only a masked number, so compare masks for the same client.
-        const sameRecipient =
-          holder.recipientClientId === recipientClientId && holder.recipient === maskMobile(mobile);
-        return { held: statusOfHolder(holder.status, sameRecipient) };
+        return { held: statusOfHolder(holder.status) };
       }
       const row = await tx.clientCommsLog.create({
         data: {
@@ -213,11 +212,11 @@ export async function sendClientText(input: {
           status: "SENDING",
           templateKey: eventType,
           idempotencyKey: claimKey,
-          createdAt: now,
+          createdAt: claimedAt,
         },
         select: { id: true },
       });
-      return { id: row.id, mobile } as const;
+      return { id: row.id, mobile, claimKey } as const;
     });
     if (claimed.reason) return await suppress(claimed.reason, claimed.recipientClientId, claimed.mobile);
     if (claimed.held !== undefined) return claimed.held;
@@ -237,7 +236,7 @@ export async function sendClientText(input: {
         // Twilio did not take it: release the claim so a retry can send.
         await prisma.clientCommsLog.update({
           where: { id: claimed.id },
-          data: { status: "FAILED", suppressionReason: code, idempotencyKey: `${claimKey}:failed:${claimed.id}` },
+          data: { status: "FAILED", suppressionReason: code, idempotencyKey: `${claimed.claimKey}:failed:${claimed.id}` },
         });
         return { status: "FAILED" };
       }

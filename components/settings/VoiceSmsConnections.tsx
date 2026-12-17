@@ -47,6 +47,7 @@ function StatusLine({ conn }: { conn: Conn | undefined }) {
 
 export function VoiceSmsConnections() {
   const [conns, setConns] = useState<Conn[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [xiKey, setXiKey] = useState("");
   const [voiceId, setVoiceId] = useState("");
@@ -56,10 +57,10 @@ export function VoiceSmsConnections() {
 
   async function refresh() {
     const res = await fetch("/api/workspace/provider-connections").catch(() => null);
-    if (res?.ok) {
-      const json = await res.json().catch(() => null);
-      setConns(json?.connections ?? []);
-    }
+    const json = res?.ok ? await res.json().catch(() => null) : null;
+    // A failed load is not "no accounts": keep what was shown and say so.
+    setLoadFailed(!Array.isArray(json?.connections));
+    if (Array.isArray(json?.connections)) setConns(json.connections);
   }
   useEffect(() => {
     void refresh();
@@ -147,6 +148,12 @@ export function VoiceSmsConnections() {
           nothing is charged.
         </p>
       </div>
+
+      {loadFailed && (
+        <p role="alert" className="text-sm text-destructive-subtle-foreground">
+          We couldn't load your connected accounts, so the status below may be wrong. Refresh the page.
+        </p>
+      )}
 
       <div className="space-y-2">
         <h3 className="text-sm font-medium">ElevenLabs (voice)</h3>

@@ -166,18 +166,29 @@ describe("on my way", () => {
     expect(m.rows).toMatchObject([{ status: "SUPPRESSED", suppressionReason: "NUMBER_CHANGED" }]);
   });
 
-  it("keeps the job cooldown and identifies a text sent to the previous client", async () => {
+  it("keeps the job cooldown after a client change", async () => {
     await onTheWay();
     Object.assign(m.job as object, { smsConsentMobile: "+61499123456", client: { id: "new", phone: "0499 123 456", pulseOptOut: false } });
-    expect(await onTheWay()).toEqual({ status: "RECENTLY_SENT_OTHER" });
+    expect(await onTheWay()).toEqual({ status: "ALREADY_SENT" });
     expect(m.send).toHaveBeenCalledTimes(1);
   });
 
-  it("after the same client's mobile changes, never says the new number was texted", async () => {
+  it("keeps the job cooldown after the same client's mobile changes", async () => {
     await onTheWay();
     Object.assign(m.job as object, { smsConsentMobile: "+61499123456", client: { id: "job_client", phone: "0499 123 456", pulseOptOut: false } });
-    expect(await onTheWay()).toEqual({ status: "RECENTLY_SENT_OTHER" });
+    expect(await onTheWay()).toEqual({ status: "ALREADY_SENT" });
     expect(m.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("a request that waited for the lock starts its 30 minutes when it sends", async () => {
+    vi.useFakeTimers({ now: T0, toFake: ["Date"] });
+    try {
+      m.onLock.mockImplementationOnce(() => vi.setSystemTime(T0.getTime() + 60_000));
+      await sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", scope: SCOPE, kind: "ON_THE_WAY" });
+      expect(m.rows[0].createdAt).toEqual(new Date(T0.getTime() + 60_000));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("re-checks the caller's reach under the lock: a technician reassigned while waiting sends nothing", async () => {
