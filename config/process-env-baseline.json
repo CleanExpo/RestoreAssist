@@ -15,7 +15,6 @@
     "app/api/auth/google-signin/route.ts",
     "app/api/auth/native-token-exchange/route.ts",
     "app/api/auth/register/route.ts",
-    "app/api/authority-forms/[id]/send-signature-request/route.ts",
     "app/api/claims/analyze-batch/route.ts",
     "app/api/claims/list-files/route.ts",
     "app/api/create-checkout-session/route.ts",

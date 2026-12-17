@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChromeCalendar, ChromePlus, ChromeSpinner } from "@/components/brand/chrome-icons";
 import { Button } from "@/components/ui/button";
+import { apiErrorMessage } from "@/lib/api-error-message";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -143,7 +144,7 @@ export function JobAppointmentsPanel({ inspectionId }: { inspectionId: string })
         const j = await res.json().catch(() => ({}));
         if (res.status === 409 && j?.code === "BOOKING_RULES_UNMET") {
           setBlocked({
-            message: String(j.error ?? "This job can't be booked yet."),
+            message: apiErrorMessage(j) ?? "This job can't be booked yet.",
             canOverride: !!j.canOverride,
             reportId: typeof j.reportId === "string" ? j.reportId : null,
           });
@@ -337,7 +338,7 @@ export function JobAppointmentsPanel({ inspectionId }: { inspectionId: string })
                 );
                 const j = await res.json().catch(() => ({}));
                 setResendNote(
-                  res.ok ? "Authority form sent to the client again." : String(j?.error ?? "Could not resend the form."),
+                  res.ok ? "Authority form sent to the client again." : (apiErrorMessage(j) ?? "Could not resend the form."),
                 );
               }}
             >

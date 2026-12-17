@@ -6,6 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { apiErrorMessage } from "@/lib/api-error-message";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
@@ -92,7 +93,7 @@ export function BookingRulesSetting() {
       setRules(j.data);
       setMessage("Saved.");
     } else {
-      setMessage(String(j?.error?.message ?? j?.error ?? "Could not save."));
+      setMessage(apiErrorMessage(j) ?? "Could not save.");
     }
   };
 
