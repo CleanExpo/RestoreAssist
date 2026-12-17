@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { CLIENT_TYPES, validateTerms } from "@/lib/invoices/payment-terms";
+import { validateTerms } from "@/lib/invoices/payment-terms";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -224,23 +224,10 @@ export async function PUT(
       brandPrimaryColor = parsed.data;
     }
 
-    // Founder ruling 17/12/2026: each client carries its own type and payment
-    // terms. Only touched when the form sends them; blank terms inherit the
+    // Founder ruling 17/12/2026: each client carries its own payment terms
+    // (its type is `clientKind`, set at onboarding, #2923). Only touched when the form sends them; blank terms inherit the
     // business default (lib/invoices/payment-terms.ts).
     let clientTerms: Record<string, unknown> = {};
-    if (body.clientType !== undefined) {
-      if (
-        body.clientType !== null &&
-        !(CLIENT_TYPES as readonly unknown[]).includes(body.clientType)
-      ) {
-        return apiError(request, {
-          code: "VALIDATION",
-          message: `Client type must be one of: ${CLIENT_TYPES.join(", ")}`,
-          status: 400,
-        });
-      }
-      clientTerms.clientType = body.clientType;
-    }
     if (body.termsType !== undefined) {
       const terms = validateTerms(body, true);
       if (!terms.ok) {

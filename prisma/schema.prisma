@@ -408,8 +408,8 @@ model Client {
   // Pulse kill switch (Inspection.pulseEnabled). Additive + defaulted.
   pulseOptOut Boolean @default(false)
 
-  // PRIVATE | COMMERCIAL | INSURER | OTHER — set by the business, not inferred.
-  clientType String?
+  // Client type is `clientKind` (enum ClientKind), added by the onboarding
+  // build (#2923): one owner for client type.
   // Payment terms (founder ruling 17/12/2026; lib/invoices/payment-terms.ts).
   // Null means "use the level above".
   termsType      String?
