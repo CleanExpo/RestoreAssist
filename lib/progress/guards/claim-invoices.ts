@@ -41,7 +41,7 @@ export const CLAIM_INVOICE_READ_CAP = 50;
  */
 const CREATOR = "only the person who created that invoice can";
 
-type Db = Pick<PrismaClient, "invoice" | "invoicePayment">;
+type Db = Pick<PrismaClient, "invoice" | "invoicePayment" | "invoicePaymentAllocation">;
 
 export interface ClaimInvoice {
   id: string;
@@ -281,5 +281,15 @@ export async function invoicesWithoutPayment(
     take: ids.length,
   });
   const withPayment = new Set(rows.map((row) => row.invoiceId));
-  return invoices.filter((invoice) => !withPayment.has(invoice.id));
+  const missing = invoices.filter((invoice) => !withPayment.has(invoice.id));
+  if (missing.length === 0) return [];
+  // A split payment names its invoices through its shares.
+  const shares = await prisma.invoicePaymentAllocation.findMany({
+    where: { invoiceId: { in: missing.map((invoice) => invoice.id) } },
+    select: { invoiceId: true },
+    distinct: ["invoiceId"],
+    take: missing.length,
+  });
+  const withShare = new Set(shares.map((share) => share.invoiceId));
+  return missing.filter((invoice) => !withShare.has(invoice.id));
 }

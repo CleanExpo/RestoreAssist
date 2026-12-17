@@ -304,12 +304,14 @@ export async function transition(
   // Both are also checked again below, with those records locked.
   const readsJob = args.key === "close_claim" || args.key === "whs_cleared";
   let inspectionId = cp.inspectionId;
-  if (!inspectionId && readsJob) {
-    const job = await prisma.inspection.findFirst({
-      where: { reportId: cp.reportId },
-      select: { id: true },
-    });
-    if (job && !(await assertInspectionTenancy({ user: { id: args.actorUserId } }, job.id)).ok) {
+  if (readsJob) {
+    inspectionId ??= (
+      await prisma.inspection.findFirst({
+        where: { reportId: cp.reportId },
+        select: { id: true },
+      })
+    )?.id ?? null;
+    if (inspectionId && !(await assertInspectionTenancy({ user: { id: args.actorUserId } }, inspectionId)).ok) {
       void recordTransitionBlocked({
         claimProgressId: cp.id,
         transitionKey: args.key,
@@ -322,7 +324,6 @@ export async function transition(
         message: "You don't have access to this claim's job. Ask a manager to do this step.",
       };
     }
-    inspectionId = job?.id ?? null;
   }
   const context = {
     claimProgressId: cp.id,

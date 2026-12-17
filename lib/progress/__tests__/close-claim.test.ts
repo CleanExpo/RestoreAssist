@@ -118,9 +118,11 @@ it("refuses a claim whose job has moved to another report", async () => {
   expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
 });
 
-it.each(["close_claim", "whs_cleared"] as const)("refuses %s when the person can't open the claim's job", async (key) => {
+it.each([
+  ["close_claim", null], ["close_claim", "job"], ["whs_cleared", null], ["whs_cleared", "job"],
+] as const)("refuses %s when the person can't open the claim's job (linked: %s)", async (key, inspectionId) => {
   prisma.claimProgress.findUnique.mockResolvedValueOnce({
-    id: "cp", reportId: "rep", inspectionId: null, version: 1,
+    id: "cp", reportId: "rep", inspectionId, version: 1,
     currentState: key === "close_claim" ? "INVOICE_PAID" : "WHS_HOLD",
   });
   vi.mocked(assertInspectionTenancy).mockResolvedValueOnce({ ok: false, status: 404, reason: "Inspection not found" });

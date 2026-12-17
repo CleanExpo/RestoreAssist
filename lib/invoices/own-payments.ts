@@ -6,9 +6,9 @@ import type { Prisma } from "@prisma/client";
  * its invoices. An unreconciled split payment blocks closing a job, so it has
  * to be reachable here.
  */
-export function ownPayments(userId: string): Prisma.InvoicePaymentWhereInput {
+export function ownPayments(userId: string) {
   const mine = { invoice: { userId } };
   return {
     OR: [mine, { invoiceId: null, allocations: { some: mine, every: mine } }],
-  };
+  } satisfies Prisma.InvoicePaymentWhereInput;
 }

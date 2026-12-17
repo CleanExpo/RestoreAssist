@@ -94,6 +94,8 @@ export async function POST(
 
       const noCache = { "X-RestoreAssist-Idempotency-No-Cache": "true" };
       const closing = body.key === "close_claim";
+      // What blocks these can clear, so the same request must be able to succeed.
+      const retryable = closing || body.key === "whs_cleared";
       const authority = await resolveProgressAuthority(session, reportId);
       if (!authority.ok) {
         const refusal = apiError(request, {
@@ -141,7 +143,7 @@ export async function POST(
           },
           {
             status,
-            headers: closing || result.financial ? noCache : undefined,
+            headers: retryable || result.financial ? noCache : undefined,
           },
         );
       }

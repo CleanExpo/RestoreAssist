@@ -186,6 +186,13 @@ describe("settlementOf", () => {
 });
 
 describe("invoicesWithoutPayment", () => {
+  it("counts a share of a split payment as a payment", async () => {
+    const claim = [invoice(), invoice()];
+    const db = fakeDb({ invoices: claim, sharesFor: [claim[0].id] });
+    const rows = rowsOf(await loadClaimInvoices(db, "r_1"));
+    expect((await invoicesWithoutPayment(db, rows)).map((row) => row.id)).toEqual([claim[1].id]);
+  });
+
   it("returns the invoices with no payment row, in one read", async () => {
     const first = invoice();
     const second = invoice();
