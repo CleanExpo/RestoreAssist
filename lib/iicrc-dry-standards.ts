@@ -165,7 +165,6 @@ export interface DryingGoal {
  * moisture-content reference. `null` means no unit was recorded.
  */
 export interface ReferenceCandidate {
-  id?: string;
   surfaceType?: string | null;
   moistureLevel?: number | null;
   isBaseline: boolean | null | undefined;
@@ -193,28 +192,11 @@ export function isProgressReading(r: {
   return !r.isBaseline && !r.invalidatedAt;
 }
 
-function timestamp(raw: ReferenceCandidate["recordedAt"]): number {
+function timestamp(r: ReferenceCandidate): number {
+  const raw = r.recordedAt ?? r.createdAt;
   if (!raw) return 0;
   const t = raw instanceof Date ? raw.getTime() : new Date(raw).getTime();
   return Number.isFinite(t) ? t : 0;
-}
-
-export function isValidBaseline(r: ReferenceCandidate): boolean {
-  return !!r.isBaseline && !r.invalidatedAt && isMoistureContentUnit(r.unit);
-}
-
-type DatedReading = Pick<ReferenceCandidate, "id" | "recordedAt" | "createdAt"> & { moistureLevel: number };
-
-export function readingTimestamp(r: DatedReading): number {
-  return timestamp(r.recordedAt ?? r.createdAt);
-}
-
-export function compareReadings(a: DatedReading, b: DatedReading, kind: "baseline" | "monitoring"): number {
-  // A lower reference sets a stricter target. A higher monitoring value is harder to pass.
-  return readingTimestamp(a) - readingTimestamp(b) ||
-    timestamp(a.createdAt) - timestamp(b.createdAt) ||
-    (kind === "baseline" ? b.moistureLevel - a.moistureLevel : a.moistureLevel - b.moistureLevel) ||
-    (a.id ?? "").localeCompare(b.id ?? "");
 }
 
 /**
@@ -226,19 +208,20 @@ export function compareReadings(a: DatedReading, b: DatedReading, kind: "baselin
 export function pickReferenceReadings(
   readings: ReadonlyArray<ReferenceCandidate>,
 ): Record<string, number> {
-  const newest = new Map<string, DatedReading>();
+  const newest = new Map<string, { mc: number; at: number }>();
   for (const r of readings) {
-    if (!isValidBaseline(r)) continue;
+    if (!r.isBaseline || r.invalidatedAt) continue;
+    if (!isMoistureContentUnit(r.unit)) continue;
     const mc = r.moistureLevel;
     if (typeof mc !== "number" || !Number.isFinite(mc)) continue;
     const key = materialKey(r.surfaceType);
     if (!key) continue;
-    const candidate = { ...r, moistureLevel: mc };
+    const at = timestamp(r);
     const prev = newest.get(key);
-    if (!prev || compareReadings(candidate, prev, "baseline") > 0) newest.set(key, candidate);
+    if (!prev || at >= prev.at) newest.set(key, { mc, at });
   }
   const out: Record<string, number> = {};
-  for (const [key, v] of newest) out[key] = v.moistureLevel;
+  for (const [key, v] of newest) out[key] = v.mc;
   return out;
 }
 

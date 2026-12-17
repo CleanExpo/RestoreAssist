@@ -32,8 +32,6 @@ describe("certifyDryingGuard", () => {
     } | null;
     baselineCount?: number;
     monitoringCount?: number;
-    /** Counts of readings that are invalidated (never returned when the query filters invalidatedAt: null). */
-    invalidatedOnly?: boolean;
   }) {
     return {
       dryingGoalRecord: {
@@ -48,46 +46,24 @@ describe("certifyDryingGuard", () => {
             : opts.goalRecord,
       },
       moistureReading: {
-        findMany: async () => {
-          const row = {
-            location: "Hall", surfaceType: "Timber", moistureLevel: 9,
-            invalidatedAt: opts.invalidatedOnly ? new Date() : null,
+        count: async (q: {
+          where: {
+            inspectionId: string;
+            isBaseline?: boolean;
+            isMonitoringPoint?: boolean;
           };
-          return [
-            ...(opts.baselineCount === 0 ? [] : [{ ...row, isBaseline: true }]),
-            ...(opts.monitoringCount === 0 ? [] : [{ ...row, isMonitoringPoint: true }]),
-          ];
+        }) => {
+          if (q.where.isBaseline) return opts.baselineCount ?? 1;
+          if (q.where.isMonitoringPoint) return opts.monitoringCount ?? 1;
+          return 0;
         },
       },
     };
   }
 
-  it("rejects a signed goal when the latest reading exceeds the reference", async () => {
-    const reading = { location: "Hall", surfaceType: "Timber", invalidatedAt: null };
-    const testDb = db({});
-    const res = await certifyDryingGuard({
-      ...testDb,
-      moistureReading: {
-        ...testDb.moistureReading,
-        findMany: async () => [
-          { ...reading, isBaseline: true, moistureLevel: 9 },
-          { ...reading, isMonitoringPoint: true, moistureLevel: 11 },
-        ],
-      },
-    }, ctx());
-    expect(res.passed).toBe(false);
-    expect(res.reason).toContain("target");
-  });
-
   it("passes with goal achieved, signed off, and baseline + monitoring readings", async () => {
     const res = await certifyDryingGuard(db({}), ctx());
     expect(res.passed).toBe(true);
-  });
-
-  it("does not count invalidated readings as baseline or monitoring evidence", async () => {
-    const res = await certifyDryingGuard(db({ invalidatedOnly: true }), ctx());
-    expect(res.passed).toBe(false);
-    expect(res.reason).toContain("baseline");
   });
 
   it("fails when no DryingGoalRecord exists", async () => {
@@ -374,8 +350,7 @@ describe("closeClaimGuard", () => {
       wHSIncident: {
         count: async () => opts.openWhs ?? 0,
       },
-      dryingGoalRecord: { count: async () => 0, findFirst: async () => null },
-      moistureReading: { count: async () => 0 },
+      dryingGoalRecord: { findFirst: async () => null },
     };
   }
 

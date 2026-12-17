@@ -6,17 +6,17 @@
  * the Close Job route (inspection-keyed), so both enforce the same rules:
  *   - No PENDING ScopeVariation
  *   - No unresolved (not CLOSED) WHSIncident of HIGH/CRITICAL severity
- *   - If a drying goal exists, the latest goal must be met and the job
- *     must have at least one valid baseline reading and at least one
- *     valid monitoring reading.
+ *
+ * Drying never blocks a close. No office screen can set a drying goal, mark it
+ * met or sign it off, so a blocked job could never be closed. The snapshot
+ * records where the goal stood.
  *
  * Reasons are plain English for the office: they are shown in the UI.
  */
 import type { PrismaClient } from "@prisma/client";
-import { dryingEvidence } from "./drying";
 import type { GuardResult } from "./types";
 
-type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident" | "dryingGoalRecord" | "moistureReading">;
+type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident" | "dryingGoalRecord">;
 
 export async function closeReadinessChecks(
   db: unknown,
@@ -39,7 +39,7 @@ export async function closeReadinessChecks(
     prisma.dryingGoalRecord.findFirst({
       where: { inspectionId },
       orderBy: { createdAt: "desc" },
-      select: { id: true, goalAchieved: true, materialTargets: true },
+      select: { id: true, goalAchieved: true },
     }),
   ]);
 
@@ -60,35 +60,12 @@ export async function closeReadinessChecks(
     };
   }
 
-  if (goal) {
-    // Sign-off belongs to the DRYING_CERTIFIED transition only.
-    if (!goal.goalAchieved) {
-      return {
-        passed: false,
-        reason: "Drying isn't finished: the drying goal hasn't been met. Finish drying on the Drying page before closing the job.",
-        snapshot: { goalRecordId: goal.id, goalAchieved: false },
-      };
-    }
-    const { baselineCount, monitoringCount, reason } = await dryingEvidence(
-      prisma, inspectionId, goal.materialTargets,
-    );
-    const hasBaseline = baselineCount > 0;
-    const hasMonitoring = monitoringCount > 0;
-    if (!hasBaseline || !hasMonitoring) {
-      const missing = !hasBaseline ? "baseline" : "monitoring";
-      return {
-        passed: false,
-        reason: `Drying isn't finished: there is no valid ${missing} reading. Record one on the Drying page before closing the job.`,
-        snapshot: { goalRecordId: goal.id, hasBaseline, hasMonitoring },
-      };
-    }
-    if (reason) {
-      return { passed: false, reason, snapshot: { goalRecordId: goal.id } };
-    }
-  }
-
   return {
     passed: true,
-    snapshot: { pendingVariations: 0, openWhs: 0, dryingStarted: !!goal },
+    snapshot: {
+      pendingVariations: 0,
+      openWhs: 0,
+      dryingGoal: goal && { id: goal.id, achieved: goal.goalAchieved },
+    },
   };
 }

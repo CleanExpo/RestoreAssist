@@ -43,8 +43,6 @@ export async function lockCloseEvidence(tx: Prisma.TransactionClient, target: Cl
   if (inspectionId) {
     await tx.$queryRaw`SELECT id FROM "WHSIncident" WHERE "inspectionId" = ${inspectionId} ORDER BY id FOR SHARE NOWAIT`;
     await tx.$queryRaw`SELECT id FROM "ScopeVariation" WHERE "inspectionId" = ${inspectionId} ORDER BY id FOR SHARE NOWAIT`;
-    await tx.$queryRaw`SELECT id FROM "DryingGoalRecord" WHERE "inspectionId" = ${inspectionId} ORDER BY id FOR SHARE NOWAIT`;
-    await tx.$queryRaw`SELECT id FROM "MoistureReading" WHERE "inspectionId" = ${inspectionId} ORDER BY id FOR SHARE NOWAIT`;
   }
   if (reportId) {
     // Block the foreign key check for a new payment as well as invoice edits.

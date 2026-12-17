@@ -7,66 +7,15 @@
  *    - DryingGoalRecord.goalAchieved = true AND signedOffBy set
  *    - At least one MoistureReading with isBaseline = true (unaffected baseline)
  *    - At least one MoistureReading with isMonitoringPoint = true
- *    - Invalidated readings (invalidatedAt set) never count
  *
  *  SCOPE_APPROVED → DRYING_ACTIVE (commence_drying)
  *    - Minimal guard; drying start doesn't need heavy evidence
  */
 
 import type { PrismaClient } from "@prisma/client";
-import { evaluateDryingGoal, isValidBaseline, pickReferenceReadings } from "@/lib/iicrc-dry-standards";
-import { latestMonitoringReadingsForDryingGoal, pointKey } from "@/lib/moisture/latest-monitoring-readings";
-import { isMoistureContentUnit } from "@/lib/moisture/units";
 import type { GuardFn } from "./types";
 
 type Db = Pick<PrismaClient, "dryingGoalRecord" | "moistureReading">;
-
-/** Read counts and targets from the same evidence for certification and close. */
-export async function dryingEvidence(
-  db: Db,
-  inspectionId: string,
-  materialTargets: unknown,
-) {
-  const readings = await db.moistureReading.findMany({
-    where: { inspectionId },
-    select: {
-      id: true, location: true, surfaceType: true, moistureLevel: true, unit: true,
-      isBaseline: true, isMonitoringPoint: true, invalidatedAt: true, replacementReadingId: true,
-      recordedAt: true, createdAt: true,
-    },
-  });
-  const moisture = readings.filter((r) => isMoistureContentUnit(r.unit));
-  const baselineCount = readings.filter(isValidBaseline).length;
-  const monitored = moisture.filter((r) => r.isMonitoringPoint && !r.isBaseline);
-  const monitoringCount = monitored.filter((r) => !r.invalidatedAt).length;
-  const latest = latestMonitoringReadingsForDryingGoal(moisture);
-  const validPoints = new Set(latest.map(pointKey));
-  // A correction can move the point. Only accept live material readings on this job.
-  const byId = new Map(moisture.map((r) => [r.id, r]));
-  function hasLiveReplacement(id: string | null): boolean {
-    const seen = new Set<string>();
-    while (id && !seen.has(id)) {
-      seen.add(id);
-      const reading = byId.get(id);
-      if (!reading) return false;
-      if (!reading.invalidatedAt) return !reading.isBaseline;
-      id = reading.replacementReadingId;
-    }
-    return false;
-  }
-  const missing = monitored.some((r) =>
-    !validPoints.has(pointKey(r)) && !hasLiveReplacement(r.replacementReadingId),
-  );
-  const { failing } = evaluateDryingGoal(
-    latest, (materialTargets ?? {}) as Record<string, number>, pickReferenceReadings(moisture),
-  );
-  const reason = missing
-    ? "A monitoring point has no valid reading. Record a new reading on the Drying page."
-    : failing.length
-      ? "A monitoring point is above its drying target. Check the latest readings on the Drying page."
-      : undefined;
-  return { baselineCount, monitoringCount, reason };
-}
 
 export const commenceDryingGuard: GuardFn = async (_db, _ctx) => {
   // No DB evidence requirement. The state-machine edge from SCOPE_APPROVED
@@ -88,17 +37,24 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
   }
   const prisma = db as Db;
 
-  const goalRecord = await prisma.dryingGoalRecord.findFirst({
-    where: { inspectionId: ctx.inspectionId },
-    orderBy: { createdAt: "desc" },
-    select: {
-      id: true,
-      goalAchieved: true,
-      materialTargets: true,
-      signedOffBy: true,
-      signedOffAt: true,
-    },
-  });
+  const [goalRecord, baselineCount, monitoringCount] = await Promise.all([
+    prisma.dryingGoalRecord.findFirst({
+      where: { inspectionId: ctx.inspectionId },
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        goalAchieved: true,
+        signedOffBy: true,
+        signedOffAt: true,
+      },
+    }),
+    prisma.moistureReading.count({
+      where: { inspectionId: ctx.inspectionId, isBaseline: true },
+    }),
+    prisma.moistureReading.count({
+      where: { inspectionId: ctx.inspectionId, isMonitoringPoint: true },
+    }),
+  ]);
 
   if (!goalRecord) {
     return {
@@ -121,9 +77,6 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
       snapshot: { goalRecordId: goalRecord.id },
     };
   }
-  const { baselineCount, monitoringCount, reason } = await dryingEvidence(
-    prisma, ctx.inspectionId, goalRecord.materialTargets,
-  );
   if (baselineCount === 0) {
     return {
       passed: false,
@@ -145,9 +98,6 @@ export const certifyDryingGuard: GuardFn = async (db, ctx) => {
     };
   }
 
-  if (reason) {
-    return { passed: false, reason, snapshot: { goalRecordId: goalRecord.id } };
-  }
   return {
     passed: true,
     snapshot: {

@@ -19,9 +19,8 @@
  *      (belt-and-braces check over invoice guard; RA-8806: which invoices
  *      belong to the claim is owned by ./claim-invoices)
  *    - When an inspection is linked (directly, or through the report):
- *      no open WHSIncident HIGH/CRITICAL, no PENDING ScopeVariation, and
- *      once a drying goal exists, the latest goal must be met with valid
- *      baseline and monitoring readings. Sign-off belongs to DRYING_CERTIFIED.
+ *      no unresolved WHSIncident HIGH/CRITICAL and no PENDING
+ *      ScopeVariation. Drying is recorded but never blocks.
  *      These checks are shared with the Close Job route via ./close-readiness.
  *    - With no linked inspection those checks have nothing to read (all
  *      inspection-keyed), so the claim closes on settlement alone
@@ -73,7 +72,7 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
 
   // Progress rows may be created without an inspection link. Resolve it
   // through the report so the readiness checks still run. With no inspection
-  // at all there can be no WHS incidents, variations or drying records (all
+  // at all there can be no WHS incidents or variations (both
   // inspection-keyed), so the claim closes on settlement, as before.
   const inspectionId =
     ctx.inspectionId ??

@@ -4,8 +4,7 @@
  * readings are excluded from the drying-goal pass/fail set.
  */
 
-import { isMoistureContentUnit } from "./units";
-import { compareReadings, isProgressReading, readingTimestamp } from "@/lib/iicrc-dry-standards";
+import { isProgressReading } from "@/lib/iicrc-dry-standards";
 
 export type MoistureReadingRow = {
   id: string;
@@ -22,7 +21,14 @@ export type MoistureReadingRow = {
   createdAt?: Date | string | null;
 };
 
-export function pointKey(r: MoistureReadingRow): string {
+function readingTimestamp(r: MoistureReadingRow): number {
+  const raw = r.recordedAt ?? r.createdAt;
+  if (!raw) return 0;
+  const t = raw instanceof Date ? raw.getTime() : new Date(raw).getTime();
+  return Number.isFinite(t) ? t : 0;
+}
+
+function pointKey(r: MoistureReadingRow): string {
   return `${r.location.trim().toLowerCase()}|${r.surfaceType.trim().toLowerCase()}`;
 }
 
@@ -34,13 +40,13 @@ export function pointKey(r: MoistureReadingRow): string {
 export function latestMonitoringReadingsForDryingGoal<T extends MoistureReadingRow>(
   readings: T[],
 ): T[] {
-  const candidates = readings.filter((r) => isProgressReading(r) && isMoistureContentUnit(r.unit));
+  const candidates = readings.filter(isProgressReading);
   const byKey = new Map<string, T>();
 
   for (const reading of candidates) {
     const key = pointKey(reading);
     const existing = byKey.get(key);
-    if (!existing || compareReadings(reading, existing, "monitoring") > 0) {
+    if (!existing || readingTimestamp(reading) >= readingTimestamp(existing)) {
       byKey.set(key, reading);
     }
   }

@@ -12,7 +12,7 @@
  * Returns 409 with `{ error, missing[], reasons[] }` when a precondition is
  * unmet (mirrors rule 23 evidence-gated promotion). `reasons` carries the
  * plain-English close-readiness blockers (open WHS incidents, pending
- * variations, uncertified drying) so the office can act on them.
+ * variations) so the office can act on them.
  *
  * Plan ref: docs/superpowers/plans/2026-05-14-sp-a-job-close.md Task 7.
  */

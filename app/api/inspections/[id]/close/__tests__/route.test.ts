@@ -432,7 +432,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(inspection.slice(1)).toEqual(["ins_1", "owner", "ws_1"]);
     expect(report[0].join("?")).toMatch(/FROM "Report".*FOR UPDATE NOWAIT/);
     expect(report[1]).toBe("rep_1");
-    const tables = ["WHSIncident", "ScopeVariation", "DryingGoalRecord", "MoistureReading", "Invoice", "InvoicePayment", "ClaimProgress"];
+    const tables = ["WHSIncident", "ScopeVariation", "Invoice", "InvoicePayment", "ClaimProgress"];
     for (const [index, table] of tables.entries()) {
       const [sql, ...params] = queryRaw.mock.calls[index + 2];
       const statement = sql.join("?").replace(/\s+/g, " ");
@@ -442,7 +442,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
       expect(params).toContain(table.startsWith("Invoice") ? "rep_1" : "ins_1");
     }
     for (const read of [loadTransitionContext, claimProgressFindFirst, closeReadinessChecks]) {
-      expect(queryRaw.mock.invocationCallOrder[8]).toBeLessThan(read.mock.invocationCallOrder[0]);
+      expect(queryRaw.mock.invocationCallOrder[6]).toBeLessThan(read.mock.invocationCallOrder[0]);
     }
     expect(closeReadinessChecks).toHaveBeenCalledWith(
       expect.objectContaining({ inspection: expect.objectContaining({ updateMany: inspectionUpdateMany }) }),
@@ -738,7 +738,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(res.status).toBe(409);
     expect((await res.json()).missing).toEqual(expect.arrayContaining(["invoice_paid", "report_sent"]));
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
-    expect(queryRaw).toHaveBeenCalledTimes(6);
+    expect(queryRaw).toHaveBeenCalledTimes(4);
     expect(invoiceFindMany).not.toHaveBeenCalled();
   });
 

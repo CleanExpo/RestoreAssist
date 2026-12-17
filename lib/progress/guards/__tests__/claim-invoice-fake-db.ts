@@ -85,22 +85,8 @@ export interface FakeDbOptions {
   openWhs?: number;
   /** Inspection linked to the report, found when the claim has no inspectionId. */
   reportInspectionId?: string | null;
-  /** Drying goal records of the inspection (none = no drying requirement). */
-  goalRecords?: {
-    id: string;
-    goalAchieved: boolean;
-    signedOffBy: string | null;
-    signedOffAt: Date | null;
-  }[];
-  /** Moisture readings of the inspection. */
-  readings?: {
-    isBaseline: boolean;
-    isMonitoringPoint: boolean;
-    invalidatedAt: Date | null;
-    moistureLevel?: number;
-    location?: string;
-    surfaceType?: string;
-  }[];
+  /** Drying goals of the inspection, newest first. */
+  goalRecords?: { id: string; goalAchieved: boolean }[];
 }
 
 export function fakeDb(options: FakeDbOptions = {}) {
@@ -149,40 +135,7 @@ export function fakeDb(options: FakeDbOptions = {}) {
         options.reportInspectionId ? { id: options.reportInspectionId } : null,
     },
     dryingGoalRecord: {
-      count: async () => (options.goalRecords ?? []).length,
       findFirst: async () => (options.goalRecords ?? [])[0] ?? null,
-    },
-    moistureReading: {
-      // Include invalidated history so a missing point remains visible.
-      findMany: async () =>
-        (options.readings ?? [])
-          .map((r, n) => ({
-            id: `mr_${n}`,
-            location: "Hall",
-            surfaceType: "Drywall",
-            moistureLevel: 5,
-            unit: "%MC",
-            recordedAt: new Date(Date.UTC(2026, 10, 1, 0, n)),
-            createdAt: new Date(Date.UTC(2026, 10, 1, 0, n)),
-            ...r,
-          })),
-      count: async (args: {
-        where?: {
-          isBaseline?: boolean;
-          isMonitoringPoint?: boolean;
-          invalidatedAt?: null;
-        };
-      }) => {
-        const w = args.where ?? {};
-        return (options.readings ?? []).filter(
-          (r) =>
-            (w.isBaseline === undefined || r.isBaseline === w.isBaseline) &&
-            (w.isMonitoringPoint === undefined ||
-              r.isMonitoringPoint === w.isMonitoringPoint) &&
-            (w.invalidatedAt === undefined ||
-              r.invalidatedAt === w.invalidatedAt),
-        ).length;
-      },
     },
   };
 }

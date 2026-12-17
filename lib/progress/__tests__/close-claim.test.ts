@@ -50,7 +50,7 @@ it("locks the report-linked job before rechecking and refuses a newly open incid
   expect(tx.$queryRaw.mock.calls[1][0].join("?")).toMatch(/FROM "Report".*FOR UPDATE/);
   expect(tx.$queryRaw.mock.calls[2][0].join("?")).toMatch(/FROM "Inspection".*"reportId"/);
   expect(tx.$queryRaw.mock.calls[3][1]).toBe("job");
-  expect(tx.$queryRaw.mock.invocationCallOrder[9]).toBeLessThan(tx.invoice.findMany.mock.invocationCallOrder[0]);
+  expect(tx.$queryRaw.mock.invocationCallOrder[7]).toBeLessThan(tx.invoice.findMany.mock.invocationCallOrder[0]);
   expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
   expect(tx.progressTransition.create).not.toHaveBeenCalled();
 });
