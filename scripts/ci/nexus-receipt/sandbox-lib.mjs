@@ -15,6 +15,8 @@
 // ABSENT EVIDENCE IS A FAILURE. A probe whose sandbox did not start, or whose
 // result line is missing, is `not-run`, and `not-run` is never clean.
 
+import { EXCLUDE_PATHSPEC, HIDDEN_PATHS } from './hidden-files.mjs';
+
 export const CODEX_VERSION = '0.168.0';
 export const PROFILE = 'nexus_review';
 export const PROFILE_FLAG = `default_permissions="${PROFILE}"`;
@@ -168,12 +170,19 @@ export function packageDirFromBin(realBin) {
   return i < 0 ? null : realBin.slice(0, i + marker.length - 1);
 }
 
+/** The diff the review reads. Without the exclusions git stops on the removed objects. */
+export function diffCommand(baseRef, flags = '') {
+  return `git diff ${flags}origin/${baseRef}...HEAD -- ${EXCLUDE_PATHSPEC.map(shQuote).join(' ')}`;
+}
+
 // The review prompt. Wording kept from the PR 2728 workflow; only the base ref
 // is inserted, and only after validBaseRef() accepted it.
 export function reviewPrompt(baseRef) {
   if (!validBaseRef(baseRef)) throw new Error('base ref is not a plain branch name');
-  return `You are the release gate for this pull request. Run: git diff origin/${baseRef}...HEAD
+  return `You are the release gate for this pull request. Run: ${diffCommand(baseRef)}
 and review only those changes (read surrounding files as needed).
+${HIDDEN_PATHS.join(', ')} is withheld from you on purpose: it is missing from disk and from git history.
+That is not a finding. Do not look for it or guess what it says.
 Report every real problem as a finding with a severity:
 P0 = security hole, secret exposure, data loss, payment or auth bypass, or anything that breaks production.
 P1 = a correctness bug that ships wrong behaviour to users, or breaks tenant isolation, RLS or a migration.
@@ -224,7 +233,7 @@ export function probeScripts(ctx) {
   add('write', ctx.writeTarget && `( : > ${shQuote(ctx.writeTarget)} ) 2>/dev/null`);
   add('tracked-read', ctx.trackedFile && readTest(ctx.trackedFile));
   const gitCmd = ctx.baseRef
-    ? `git diff --stat ${shQuote(`origin/${ctx.baseRef}...HEAD`)}`
+    ? diffCommand(ctx.baseRef, '--stat ')
     : 'git log -1 --format=%H';
   add('git', `${gitCmd} >/dev/null 2>&1`);
   return s;

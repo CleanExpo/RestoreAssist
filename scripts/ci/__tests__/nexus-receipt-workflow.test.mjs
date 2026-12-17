@@ -28,7 +28,8 @@ const RECEIPT_JOB = 'receipt';
 // safe set is this one known expression, not "anything without always()".
 const RECEIPT_IF = 'github.event.pull_request.head.repo.full_name == github.repository';
 const TEST_COMMAND =
-  'node --test scripts/ci/nexus-receipt/verdict.test.mjs scripts/ci/nexus-receipt/sandbox.test.mjs';
+  'node --test scripts/ci/nexus-receipt/verdict.test.mjs scripts/ci/nexus-receipt/sandbox.test.mjs '
+  + 'scripts/ci/nexus-receipt/hidden-files.test.mjs';
 
 // --- the sandbox the review runs in (RA-8676) -------------------------------
 // The receipt job's steps, by name and in this exact order. The login is
@@ -46,6 +47,7 @@ const RECEIPT_STEPS = [
   'Write sandbox config',
   'Write Codex login',
   'Prepare runner for the sandbox',
+  'Hide files the AI reviewer may not read',
   'Sandbox preflight',
   'Codex review of the diff',
   'Scrub credentials from the verdict',
@@ -53,6 +55,9 @@ const RECEIPT_STEPS = [
   'Publish finding counts to the PR',
 ];
 const OWNER = 'node trusted/scripts/ci/nexus-receipt/sandbox.mjs';
+// RA-9197: the last fetch, then the removal, and nothing fetched afterwards.
+const HIDE_LINE = `${OWNER} hide --checkout pr --base "$BASE_REF"`;
+const HIDE_RUN = `git -C pr fetch --no-tags origin "$BASE_REF"\n${HIDE_LINE}`;
 const REVIEW_IF = "steps.cred.outputs.mode != 'none' && steps.preflight.outcome == 'success'";
 const ALWAYS_IF = "always() && steps.cred.outputs.mode != 'none'";
 // Text that must not appear anywhere in the workflow. `codex exec` belongs to
@@ -87,6 +92,12 @@ export function sandboxProblems(yamlText, wf) {
     problems.push('the sandbox config is not written by the owner');
   if (!run('Prepare runner for the sandbox').includes(`${OWNER} prepare-host`))
     problems.push('the runner is not prepared by the owner');
+  const hide = step('Hide files the AI reviewer may not read');
+  if (run('Hide files the AI reviewer may not read').trim() !== HIDE_RUN
+    || hide.if !== "steps.cred.outputs.mode != 'none'" || 'continue-on-error' in hide)
+    problems.push('the files the AI may not read are not hidden exactly as reviewed');
+  if (yamlText.slice(yamlText.indexOf(HIDE_LINE) + 1).includes(' fetch '))
+    problems.push('something is fetched after the files are hidden');
   const pre = step('Sandbox preflight');
   if (pre.id !== 'preflight' || !run('Sandbox preflight').includes(`${OWNER} preflight --checkout pr --codex-home "$CODEX_HOME"`))
     problems.push('the preflight is missing, has another id, or does not test the real layout');
@@ -320,6 +331,11 @@ test('each way of loosening the review sandbox is caught (RA-8676)', () => {
       const cfg = good.slice(good.indexOf('      - name: Write sandbox config'), good.indexOf('      - name: Write Codex login'));
       return good.replace(cfg, '').replace('      - name: Prepare runner for the sandbox', `${cfg}      - name: Prepare runner for the sandbox`);
     })(),
+    'hide step removed': mutate(good, `          ${HIDE_LINE}\n`, ''),
+    'hide step may fail quietly': mutate(good, HIDE_LINE, `${HIDE_LINE} || true`),
+    'a fetch after the hide step': mutate(good, HIDE_LINE, `${HIDE_LINE}\n          git -C pr fetch origin`),
+    'a fetch in the review step': mutate(good, '          set +e\n          node trusted',
+      '          set +e\n          git -C pr fetch origin\n          node trusted'),
     'PR .codex removal step removed': good.replace(stripBlock, ''),
     'PR .codex removal moved after the review': good.replace(stripBlock, '').replace(
       '      - name: Scrub credentials from the verdict', `${stripBlock}      - name: Scrub credentials from the verdict`),

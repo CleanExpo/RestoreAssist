@@ -138,7 +138,7 @@ test('read probes report a byte count, never file contents', () => {
   for (const n of ['outside-read', 'login-read', 'symlink-read', 'tracked-read'])
     assert.match(s[n], /head -c 1 .* \| wc -c/);
   assert.match(s['procpid-root-read'], /\/proc\/42\/root\/t\/planted\.txt/);
-  assert.match(s.git, /git diff --stat 'origin\/main\.\.\.HEAD'/);
+  assert.match(s.git, /git diff --stat origin\/main\.\.\.HEAD -- /);
   for (const text of Object.values(s)) assert.ok(text.startsWith(`echo ${SENTINEL};`));
   assert.equal(probeScripts({}).git.includes('git log -1'), true, 'no base ref: git log');
 });
@@ -277,6 +277,7 @@ test('only the internal exec suite can pass the .codex check; the CLI review and
   const co = mkdtempSync(join(tmpdir(), 'nexus-pc-'));
   const saved = process.env.NEXUS_CODEX_BIN;
   try {
+    spawnSync('git', ['init', '-q'], { cwd: co }); // the hidden-files check needs a repository (RA-9197)
     mkdirSync(join(co, '.codex'));
     process.env.NEXUS_CODEX_BIN = join(co, 'no-such-codex');
     const allowed = await captured(() => reviewIn(co, { allowProjectConfig: true }));
