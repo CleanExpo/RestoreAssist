@@ -19,6 +19,7 @@
  */
 
 import { decodeAllSanitizedEntities } from "@/lib/sanitize";
+import { lowerPlainEmail } from "@/lib/validation/email";
 
 // RFC 5322 atext: every character a dot-atom local part may hold besides ".".
 const ATEXT = "A-Za-z0-9!#$%&'*+/=?^_`{|}~-";
@@ -88,24 +89,36 @@ const AMBIGUOUS_IN_TEXT = /[/|=]/;
 export function extractEmailFromText(
   text: string | null | undefined,
 ): string | null {
-  if (!text) return null;
+  return emailTokens(text).find((email) => email !== null) ?? null;
+}
+
+/**
+ * The address in `text` when it names exactly one, however often. Null when it
+ * names two, or holds an "@" word that can't be read as a whole address.
+ */
+export function onlyEmailInText(text: string | null | undefined): string | null {
+  const [first, ...rest] = emailTokens(text);
+  if (!first) return null;
+  const same = rest.every((email) => email !== null && lowerPlainEmail(email) === lowerPlainEmail(first));
+  return same ? first : null;
+}
+
+/** Each word holding an "@", as its whole address or null. */
+function emailTokens(text: string | null | undefined): Array<string | null> {
+  if (!text) return [];
   // Read "o&#x27;brien@" as o'brien@, never as brien@.
   const plain = decodeAllSanitizedEntities(text);
-  if (plain === null) return null;
-  for (const match of plain.matchAll(TOKEN)) {
-    const token = match[0];
-    if (!token.includes("@")) continue;
-    if (token[0] === "'" || token[0] === "`") continue;
-    let end = token.length;
-    while (end > 0 && TRAILING_PUNCTUATION.has(token[end - 1])) end -= 1;
-    const candidate = token.slice(0, end);
-    if (!isWholeEmail(candidate)) continue;
-    if (AMBIGUOUS_IN_TEXT.test(candidate.slice(0, candidate.indexOf("@")))) {
-      continue;
-    }
-    return candidate;
-  }
-  return null;
+  if (plain === null) return [];
+  return (plain.match(TOKEN) ?? []).filter((token) => token.includes("@")).map(readEmailToken);
+}
+
+function readEmailToken(token: string): string | null {
+  if (token[0] === "'" || token[0] === "`") return null;
+  let end = token.length;
+  while (end > 0 && TRAILING_PUNCTUATION.has(token[end - 1])) end -= 1;
+  const candidate = token.slice(0, end);
+  if (!isWholeEmail(candidate)) return null;
+  return AMBIGUOUS_IN_TEXT.test(candidate.slice(0, candidate.indexOf("@"))) ? null : candidate;
 }
 
 /**

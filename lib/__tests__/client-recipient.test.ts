@@ -52,7 +52,12 @@ describe("resolveClientRecipient", () => {
     },
   );
 
-  it.each(["0400 111 222", "Job@example.test, 0400 111 222"])("uses the job's client for %j", (reportContactDetails) => {
+  it("has no recipient when the report names the job's client and somebody else", () => {
+    const reportContactDetails = "job@example.test, other@example.test";
+    expect(resolveClientRecipient({ inspectionClient: b, reportContactDetails })).toBeNull();
+  });
+
+  it.each(["0400 111 222", "Job@example.test, 0400 111 222", "job@example.test JOB@example.test"])("uses the job's client for %j", (reportContactDetails) => {
     expect(resolveClientRecipient({ inspectionClient: b, reportContactDetails })?.email).toBe("job@example.test");
   });
 });
