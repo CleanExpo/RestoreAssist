@@ -14,10 +14,15 @@
  */
 
 import { OUTLINE_USER_AGENT } from "./osm-overpass";
+import { readEnv } from "@/lib/env";
 
 export const DEFAULT_NOMINATIM_URL = "https://nominatim.openstreetmap.org";
 
-export function publicGeocoderEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function publicGeocoderEnabled(
+  env: { PUBLIC_GEOCODER_ENABLED?: string } = {
+    PUBLIC_GEOCODER_ENABLED: readEnv("PUBLIC_GEOCODER_ENABLED"),
+  },
+): boolean {
   const raw = env.PUBLIC_GEOCODER_ENABLED?.trim().toLowerCase();
   return !(raw === "false" || raw === "0" || raw === "off");
 }
@@ -25,7 +30,7 @@ export function publicGeocoderEnabled(env: NodeJS.ProcessEnv = process.env): boo
 export function nominatimSearchUrl(
   address: string,
   country: "AU" | "NZ",
-  base = process.env.NOMINATIM_URL?.trim() || DEFAULT_NOMINATIM_URL,
+  base = readEnv("NOMINATIM_URL")?.trim() || DEFAULT_NOMINATIM_URL,
 ): string {
   const url = new URL("/search", base);
   url.searchParams.set("q", address);
