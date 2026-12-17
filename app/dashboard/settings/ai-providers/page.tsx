@@ -73,7 +73,7 @@ const PROVIDERS: {
     id: "GOOGLE",
     name: "Google AI (Gemini)",
     description:
-      "Gemini 2.0 Flash / Pro — used for multi-modal analysis and document understanding.",
+      "Your Gemini API key (the same key Google AI Studio and Antigravity use). Runs Margot direct to Google, including live voice on site.",
     keyPlaceholder: "AIza...",
     docsUrl: "https://aistudio.google.com/app/apikey",
   },

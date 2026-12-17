@@ -60,14 +60,61 @@ function parseArgs(raw: string | undefined): unknown {
   }
 }
 
-export async function invokeOpenRouterCloud(
+/**
+ * Gemini's OpenAI-compatible endpoint. The client's own Gemini API key (the
+ * same key Google AI Studio and Antigravity use) works here directly, with no
+ * OpenRouter in between. Founder ruling 17/12/2026.
+ */
+const GEMINI_OPENAI_BASE_URL =
+  "https://generativelanguage.googleapis.com/v1beta/openai/";
+
+/** Fallback when a Gemini key was saved without a model; Google's own example model. */
+export const LIVE_TEACHER_GEMINI_DEFAULT_MODEL = "gemini-3.8-flash";
+
+interface CompatibleEndpoint {
+  baseURL: string;
+  defaultModel: string;
+  /** Short tag for logs and the session's modelUsedCloud, e.g. "openrouter". */
+  tag: string;
+  headers?: Record<string, string>;
+}
+
+const OPENROUTER_ENDPOINT: CompatibleEndpoint = {
+  baseURL: OPENROUTER_BASE_URL,
+  defaultModel: LIVE_TEACHER_OPENROUTER_DEFAULT_MODEL,
+  tag: "openrouter",
+  headers: { "X-Title": "RestoreAssist" },
+};
+
+const GEMINI_ENDPOINT: CompatibleEndpoint = {
+  baseURL: GEMINI_OPENAI_BASE_URL,
+  defaultModel: LIVE_TEACHER_GEMINI_DEFAULT_MODEL,
+  tag: "gemini",
+};
+
+/** Live Teacher on the workspace's own OpenRouter key. */
+export function invokeOpenRouterCloud(
   input: OpenRouterCloudInput,
 ): Promise<ClaudeCloudResult> {
-  const model = input.model?.trim() || LIVE_TEACHER_OPENROUTER_DEFAULT_MODEL;
+  return invokeCompatibleCloud(input, OPENROUTER_ENDPOINT);
+}
+
+/** Live Teacher on the workspace's own Gemini API key, direct to Google. */
+export function invokeGeminiCloud(
+  input: OpenRouterCloudInput,
+): Promise<ClaudeCloudResult> {
+  return invokeCompatibleCloud(input, GEMINI_ENDPOINT);
+}
+
+async function invokeCompatibleCloud(
+  input: OpenRouterCloudInput,
+  endpoint: CompatibleEndpoint,
+): Promise<ClaudeCloudResult> {
+  const model = input.model?.trim() || endpoint.defaultModel;
   const client = new OpenAI({
     apiKey: input.apiKey,
-    baseURL: OPENROUTER_BASE_URL,
-    defaultHeaders: { "X-Title": "RestoreAssist" },
+    baseURL: endpoint.baseURL,
+    ...(endpoint.headers ? { defaultHeaders: endpoint.headers } : {}),
   });
 
   const messages: ChatMessage[] = [
@@ -131,7 +178,7 @@ export async function invokeOpenRouterCloud(
       }
     }
   } catch (err) {
-    console.error("[invokeOpenRouterCloud] OpenRouter API error:", err);
+    console.error(`[live-teacher/${endpoint.tag}] model API error:`, err);
     if (!content && executedToolCalls.length === 0) {
       // Same alertable marker as the Anthropic path (RA-7060); never log the key.
       console.error("[live-teacher] turn fallback (model call failed)", {
@@ -155,20 +202,20 @@ export async function invokeOpenRouterCloud(
   const clauseRefs = extractClauseRefs(content);
   const confidence = deriveConfidence(content, clauseRefs);
 
-  // Cost is billed by OpenRouter to the workspace's own key and varies by the
+  // Cost is billed by the provider to the workspace's own key and varies by the
   // model they picked, so no platform price table applies. Tokens are tallied;
   // cost is recorded as 0 rather than a guessed figure.
   try {
     await prisma.liveTeacherSession.updateMany({
       where: { id: input.sessionId },
       data: {
-        modelUsedCloud: `openrouter:${model}`,
+        modelUsedCloud: `${endpoint.tag}:${model}`,
         totalInputTokens: { increment: inputTokens },
         totalOutputTokens: { increment: outputTokens },
       },
     });
   } catch (err: unknown) {
-    console.error("[invokeOpenRouterCloud] Failed to update session tally:", err);
+    console.error(`[live-teacher/${endpoint.tag}] Failed to update session tally:`, err);
   }
 
   return {

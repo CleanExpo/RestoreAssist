@@ -22,7 +22,9 @@ vi.mock("@/lib/prisma", () => ({
 }));
 
 import {
+  invokeGeminiCloud,
   invokeOpenRouterCloud,
+  LIVE_TEACHER_GEMINI_DEFAULT_MODEL,
   LIVE_TEACHER_OPENROUTER_DEFAULT_MODEL,
 } from "../openrouter-cloud";
 
@@ -139,5 +141,15 @@ describe("invokeOpenRouterCloud — BYOK Live Teacher", () => {
     const result = await invokeOpenRouterCloud(base);
     expect(result.content).toBe("I'm having trouble connecting — please try again");
     expect(result.confidence).toBe(0);
+  });
+
+  it("Gemini key goes direct to Google's endpoint, not OpenRouter", async () => {
+    mockCreate.mockResolvedValueOnce(reply({ content: "ok" }));
+    await invokeGeminiCloud({ ...base, apiKey: "AIza-test" });
+    expect(mockOpenAiCtor.mock.calls[0][0]).toMatchObject({
+      apiKey: "AIza-test",
+      baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
+    });
+    expect(mockCreate.mock.calls[0][0].model).toBe(LIVE_TEACHER_GEMINI_DEFAULT_MODEL);
   });
 });
