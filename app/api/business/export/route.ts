@@ -17,6 +17,7 @@ import {
   writeBusinessExport,
   type BusinessExportDb,
 } from "@/lib/exports/business-export";
+import { readEnv } from "@/lib/env";
 
 export const runtime = "nodejs";
 
@@ -88,7 +89,7 @@ export async function GET(request: NextRequest) {
 
     const includePhotos = request.nextUrl.searchParams.get("photos") !== "0";
     const extraHosts: string[] = [];
-    const storage = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const storage = readEnv("NEXT_PUBLIC_SUPABASE_URL");
     if (storage) {
       try {
         extraHosts.push(new URL(storage).hostname);
