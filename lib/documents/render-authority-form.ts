@@ -29,6 +29,7 @@
  * several surfaces" shape this codebase keeps paying for.
  */
 
+import { ratesFromSummary } from "@/lib/authority-forms/rates-summary";
 import { generateAuthorityFormPDF } from "@/lib/generate-authority-form-pdf";
 import { AUTHORITY_TEMPLATES } from "@/lib/documents/authority-catalogue";
 import { buildProvenanceBlock } from "@/lib/documents/provenance";
@@ -69,6 +70,8 @@ export interface AuthorityFormRenderSource {
   incidentDate?: Date | null;
   incidentBrief?: string | null;
   authorityDescription: string;
+  /** Opt-in rates snapshot taken when the form was issued. */
+  ratesSummary?: unknown;
   template: { code: string; name: string };
   signatures: Array<{
     signatoryName: string;
@@ -147,6 +150,7 @@ export async function renderAuthorityFormPdf(
     claimReferenceNumber: form.report.claimReferenceNumber,
     formName: form.template.name,
     authorityDescription: form.authorityDescription,
+    rates: ratesFromSummary(form.ratesSummary),
     date: options.now ?? new Date(),
     signatures,
     provenance,

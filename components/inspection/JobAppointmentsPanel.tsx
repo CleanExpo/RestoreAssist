@@ -71,6 +71,16 @@ export function JobAppointmentsPanel({ inspectionId }: { inspectionId: string })
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<BookingForm | null>(null);
+  // Founder ruling 17/12/2026: the business's booking rules (signed authority
+  // form, deposit) are unmet. Shown with a resend button and, for permitted
+  // roles, "book anyway" with a recorded reason.
+  const [blocked, setBlocked] = useState<{
+    message: string;
+    canOverride: boolean;
+    reportId: string | null;
+  } | null>(null);
+  const [overrideReason, setOverrideReason] = useState("");
+  const [resendNote, setResendNote] = useState<string | null>(null);
   // The server reads typed times in the organisation's timezone and sends it
   // with the list, so booked times are shown in it too.
   const [timeZone, setTimeZone] = useState(DEFAULT_TIME_ZONE);
@@ -111,7 +121,7 @@ export function JobAppointmentsPanel({ inspectionId }: { inspectionId: string })
   const update = (field: keyof BookingForm, value: string) =>
     setForm((f) => (f ? { ...f, [field]: value } : f));
 
-  const book = async () => {
+  const book = async (withOverride?: string) => {
     if (!form) return;
     setSaving(true);
     setError(null);
@@ -126,13 +136,24 @@ export function JobAppointmentsPanel({ inspectionId }: { inspectionId: string })
           endTime: form.endTime,
           assignedUserId: form.assignedUserId || undefined,
           notes: form.notes,
+          ...(withOverride ? { overrideReason: withOverride } : {}),
         }),
       });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
+        if (res.status === 409 && j?.code === "BOOKING_RULES_UNMET") {
+          setBlocked({
+            message: String(j.error ?? "This job can't be booked yet."),
+            canOverride: !!j.canOverride,
+            reportId: typeof j.reportId === "string" ? j.reportId : null,
+          });
+          return;
+        }
         throw new Error(j?.error?.message ?? j?.message ?? "Could not book the visit");
       }
       setForm(null);
+      setBlocked(null);
+      setOverrideReason("");
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Save failed");
@@ -298,6 +319,53 @@ export function JobAppointmentsPanel({ inspectionId }: { inspectionId: string })
         <p className="text-xs text-destructive" role="alert">
           {error}
         </p>
+      )}
+      {blocked && (
+        <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs" role="alert">
+          <p>{blocked.message}</p>
+          {blocked.reportId && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={async () => {
+                setResendNote(null);
+                const res = await fetch(
+                  `/api/reports/${blocked.reportId}/authority-forms/auto`,
+                  { method: "POST" },
+                );
+                const j = await res.json().catch(() => ({}));
+                setResendNote(
+                  res.ok ? "Authority form sent to the client again." : String(j?.error ?? "Could not resend the form."),
+                );
+              }}
+            >
+              Resend authority form
+            </Button>
+          )}
+          {resendNote && <p>{resendNote}</p>}
+          {blocked.canOverride && (
+            <div className="space-y-1">
+              <label className="block" htmlFor="booking-override-reason">
+                Book anyway (for example, emergency make-safe). Your reason is recorded on the job.
+              </label>
+              <Input
+                id="booking-override-reason"
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+              />
+              <Button
+                type="button"
+                size="sm"
+                disabled={saving || overrideReason.trim().length < 5}
+                onClick={() => book(overrideReason.trim())}
+              >
+                Book anyway
+              </Button>
+            </div>
+          )}
+        </div>
       )}
       {!loading && rows.length === 0 && (
         <p className="text-xs text-slate-500">No appointments yet.</p>
