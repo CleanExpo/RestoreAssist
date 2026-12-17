@@ -11,6 +11,8 @@ const m = vi.hoisted(() => ({
   twilio: vi.fn(),
   onLock: vi.fn(),
   locks: [] as string[],
+  /** Every database call, in order. */
+  ops: [] as string[],
   org: null as unknown,
   owned: vi.fn(),
   tenant: vi.fn(),
@@ -18,7 +20,8 @@ const m = vi.hoisted(() => ({
 }));
 
 function matches(r: Row, where: Record<string, unknown>) {
-  return Object.entries(where).every(([k, v]) => {
+  return Object.entries(where).every(([k, v]): boolean => {
+    if (k === "OR") return (v as Record<string, unknown>[]).some((w) => matches(r, w));
     if (v && typeof v === "object" && "in" in (v as object)) return (v as { in: unknown[] }).in.includes(r[k]);
     if (v && typeof v === "object" && "gt" in (v as object)) return (r[k] as Date) > (v as { gt: Date }).gt;
     return r[k] === v;
@@ -33,12 +36,8 @@ vi.mock("@/lib/prisma", () => {
       m.rows.push(row);
       return { id: row.id };
     },
-    updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
-      const hit = m.rows.filter((r) => matches(r, where));
-      hit.forEach((r) => Object.assign(r, data));
-      return { count: hit.length };
-    },
     update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+      m.ops.push("write");
       m.onUpdate();
       return Object.assign(m.rows.find((r) => r.id === where.id)!, data);
     },
@@ -48,6 +47,7 @@ vi.mock("@/lib/prisma", () => {
   const tx = {
     inspection: {
       findFirst: async (q: { where: unknown }) => {
+        m.ops.push("permission");
         m.scoped(q.where);
         return m.job;
       },
@@ -66,7 +66,7 @@ vi.mock("@/lib/prisma", () => {
   return {
     prisma: {
       inspection: { findUnique: async () => m.job, findFirst: tx.inspection.findFirst },
-      organization: { findUnique: async () => m.org, findMany: m.owned },
+      organization: { findUnique: async (q: { where: { id: string } }) => (typeof m.org === "function" ? m.org(q.where.id) : m.org), findMany: m.owned },
       clientCommsLog,
       $transaction: async (work: (t: typeof tx) => unknown) => work(tx),
     },
@@ -98,6 +98,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   m.rows = [];
   m.locks = [];
+  m.ops = [];
   m.job = {
     userId: "owner_1",
     createdAt: new Date("2026-12-01T00:00:00Z"),
@@ -190,6 +191,41 @@ describe("on my way", () => {
     expect(m.send).toHaveBeenCalledTimes(1);
   });
 
+  it("the permission check is the last thing before the text goes, with no write in between", async () => {
+    m.send.mockImplementationOnce(async () => {
+      expect(m.ops.at(-1)).toBe("permission");
+      return { sid: "SM1", status: "queued" };
+    });
+    expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
+  });
+
+  describe("an owner with more than one organisation", () => {
+    const ORGS = { org_1: { id: "org_1", name: "Brisbane Water Rescue", country: "AU" }, org_2: { id: "org_2", name: "Gold Coast Dry", country: "AU" } };
+    /** The organisation each record is known to belong to; null when only the owner is known. */
+    const belongs = (job: "org_1" | null, client: "org_1" | "org_2" | null) => {
+      m.owned.mockResolvedValue([ORGS.org_1, ORGS.org_2]);
+      m.org = (id: string) => ORGS[id as keyof typeof ORGS];
+      m.tenant.mockImplementation(async (_creator: string, at: Date) => ({ ownerId: "owner_1", organizationId: at === CLIENT_AT ? client : job }));
+    };
+
+    it("texts when the job and client are both known to be the same one's", async () => {
+      belongs("org_1", "org_1");
+      expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
+    });
+
+    it.each<["org_1" | null, "org_2" | null, string]>([
+      ["org_1", "org_2", "CLIENT_NOT_OURS"],
+      ["org_1", null, "CLIENT_BUSINESS_UNCLEAR"],
+      [null, "org_2", "BUSINESS_UNCLEAR"],
+      [null, null, "BUSINESS_UNCLEAR"],
+    ])("sends nothing for a job of %s and a client of %s", async (job, client, reason) => {
+      belongs(job, client);
+      expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason });
+      expect(m.rows).toMatchObject([{ recipientClientId: null, recipient: "(none)" }]);
+      expect(m.send).not.toHaveBeenCalled();
+    });
+  });
+
   it("a request that waited for the lock starts its 30 minutes when it sends", async () => {
     vi.useFakeTimers({ now: T0, toFake: ["Date"] });
     try {
@@ -227,13 +263,18 @@ describe("on my way", () => {
       expect(await tap()).toEqual({ status: "SUBMITTED" });
     });
 
-    it("the claim is restarted before Twilio is called, so a crash mid-send keeps the full 30 minutes", async () => {
+    it.each([[[]], [[10 * MIN]]])("a crash mid-send still holds off the next text for 30 minutes (taps before: %j)", async (earlier) => {
       slowCheck(MIN);
-      m.send.mockImplementationOnce(async () => {
-        expect(m.rows[0]).toMatchObject({ status: "SENDING", createdAt: new Date(T0.getTime() + MIN) });
-        return { sid: "SM1", status: "queued" };
-      });
-      expect(await tap()).toEqual({ status: "SUBMITTED" });
+      // The server stops: nothing after the hand-over is written.
+      m.onUpdate.mockImplementationOnce(() => { throw new Error("gone"); });
+      await tap();
+      for (const ms of earlier) {
+        at(ms);
+        expect(await tap()).toEqual({ status: "UNCONFIRMED" });
+      }
+      at(30 * MIN + 30_000);
+      expect(await tap()).toEqual({ status: "UNCONFIRMED" });
+      expect(m.send).toHaveBeenCalledTimes(1);
     });
 
     it("a request that stalled long enough to lose its claim sends nothing", async () => {

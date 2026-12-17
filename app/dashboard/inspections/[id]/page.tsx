@@ -62,6 +62,7 @@ import {
   SMS_JOB_TOGGLE_HINT,
   SMS_JOB_TOGGLE_LABEL,
 } from "@/lib/pulse/pulse-inspection-ui-copy";
+import { textsAfterSwitch, type TextsShown } from "@/lib/sms/texts-after-switch";
 import { FloorPlanFieldGuide } from "@/components/inspection/FloorPlanFieldGuide";
 import EnvironmentalSummary from "@/components/inspection/EnvironmentalSummary";
 import {
@@ -261,7 +262,7 @@ interface Inspection {
   /** The server would accept this caller's change to the texts switch. */
   canManageTexts?: boolean;
   /** The server's answer now: would a text go, could it be turned on, and why not. */
-  texts?: { on: boolean; canTurnOn: boolean; reason?: string };
+  texts?: TextsShown;
   reportId?: string | null;
   clientId?: string | null;
   client?: { phone: string | null } | null;
@@ -1061,11 +1062,7 @@ export default function InspectionDetailPage({
       setInspection(prev => prev && prev.id === inspection.id ? {
         ...prev,
         smsUpdatesEnabled: next,
-        texts: next
-          ? { on: true, canTurnOn: false }
-          : prev.texts?.on || prev.texts?.canTurnOn
-            ? { on: false, canTurnOn: true }
-            : prev.texts,
+        texts: textsAfterSwitch(prev, next),
       } : prev);
       toast.success(next ? "Texts to the client turned on" : "Texts to the client turned off");
     } catch {

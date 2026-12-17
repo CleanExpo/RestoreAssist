@@ -8,6 +8,7 @@ import {
 import { canUseOwnerJobActions } from "@/lib/inspections/job-actions";
 import { getResourceTenant, resourceBillsToCaller } from "@/lib/organization-credits";
 import { isDemoJob } from "./demo-job";
+import { CLIENT_NOT_REACHABLE, type TextsShown } from "./texts-after-switch";
 import { resolveJobTwilio, type WorkspaceTwilio } from "./twilio-client";
 
 export type SuppressReason =
@@ -20,6 +21,7 @@ export type SuppressReason =
   | "ACCESS_CHANGED"
   | "BUSINESS_UNCLEAR"
   | "CLIENT_NOT_OURS"
+  | "CLIENT_BUSINESS_UNCLEAR"
   | "PLAN_INACTIVE"
   | "ADDON_INACTIVE"
   | "NOT_CONNECTED";
@@ -33,8 +35,9 @@ export const SUPPRESS_MESSAGE: Record<SuppressReason, string> = {
   NUMBER_CHANGED: "The client's mobile changed since texts were turned on. Turn texts on again on the job page to confirm the new number.",
   NOT_THIS_BUSINESS: "This job belongs to another business, so it can't be texted from here.",
   ACCESS_CHANGED: "This job was changed or reassigned just now, so no text was sent. Refresh the page.",
-  BUSINESS_UNCLEAR: "We couldn't tell which business this job belongs to, so no text was sent. Check the job's business in Settings.",
+  BUSINESS_UNCLEAR: "We couldn't tell which business this job belongs to, so no text was sent. This can happen when the owner has more than one organisation.",
   CLIENT_NOT_OURS: "The client on this job belongs to another business, so they can't be texted from here.",
+  CLIENT_BUSINESS_UNCLEAR: "The business owner has more than one organisation and we couldn't tell which one this client belongs to, so no text was sent.",
   PLAN_INACTIVE: "Texts need a current RestoreAssist plan. Ask the business owner to check billing.",
   ADDON_INACTIVE: "Texts need the Voice + Phone + SMS add-on.",
   NOT_CONNECTED: "Connect your Twilio account in Settings → AI Providers and click 'Check account' before texts can be sent.",
@@ -55,17 +58,18 @@ export function toMobileE164(raw: string | null | undefined, country: "AU" | "NZ
   return null;
 }
 
-type JobOrg = { name: string; country: string | null } | null;
+type ResourceOrg = { id: string; name: string; country: string | null } | null;
 
 /**
- * The organisation the job belongs to (RA-7893: from its creator and creation
- * date), for the business name and country in a text. Never the
- * creator's current organisation, which may be a later employer.
+ * The organisation a job or client belongs to (RA-7893: from its creator and
+ * creation date). Never the creator's current organisation, which may be a
+ * later employer. Null when the record does not say: one made by an owner with
+ * several organisations could be any of theirs.
  */
-export async function jobOrganisation(creatorId: string, createdAt: Date): Promise<JobOrg> {
+async function resourceOrganisation(creatorId: string, createdAt: Date): Promise<ResourceOrg> {
   const tenant = await getResourceTenant(creatorId, createdAt);
   if (!tenant) return null;
-  const select = { name: true, country: true } as const;
+  const select = { id: true, name: true, country: true } as const;
   if (tenant.organizationId) {
     return prisma.organization.findUnique({ where: { id: tenant.organizationId }, select });
   }
@@ -130,11 +134,17 @@ export async function mayTextClient(input: {
   const first = await read();
   if (!first) return no("ACCESS_CHANGED");
   const owner = { userId: first.userId, createdAt: first.createdAt };
-  const org = await jobOrganisation(owner.userId, owner.createdAt);
+  const org = await resourceOrganisation(owner.userId, owner.createdAt);
   const jobIsOurs = org !== null && (await resourceBillsToCaller(input.actorUserId, owner));
   const clientIsOurs =
     jobIsOurs && (!first.client || (await resourceBillsToCaller(input.actorUserId, first.client)));
-  const account = clientIsOurs ? await resolveJobTwilio(owner) : null;
+  // One owner can have several organisations, and each texts under its own name.
+  const clientOrg =
+    clientIsOurs && first.client
+      ? await resourceOrganisation(first.client.userId, first.client.createdAt)
+      : org;
+  const sameOrg = clientIsOurs && clientOrg?.id === org?.id;
+  const account = sameOrg ? await resolveJobTwilio(owner) : null;
 
   // Reach, consent and number are read last and in one go, so they agree with
   // each other and nothing slow comes between this read and the answer.
@@ -148,7 +158,8 @@ export async function mayTextClient(input: {
   if (isDemoJob(job, mobile)) return no("DEMO_JOB");
   if (!org) return no("BUSINESS_UNCLEAR");
   if (!jobIsOurs) return no("NOT_THIS_BUSINESS");
-  if (!clientIsOurs || !account) return no("CLIENT_NOT_OURS");
+  if (clientIsOurs && !clientOrg) return no("CLIENT_BUSINESS_UNCLEAR");
+  if (!sameOrg || !account) return no("CLIENT_NOT_OURS");
   if (input.agreeing && input.agreeing.clientId !== client?.id) return no("ACCESS_CHANGED");
   const known = { clientId: client?.id ?? null, phone: client?.phone ?? null, mobile };
   if (client?.pulseOptOut) return no("CLIENT_OPTED_OUT", known);
@@ -194,10 +205,6 @@ export async function canReachClient(session: SessionLike, clientId: string): Pr
   return client !== null;
 }
 
-/** The caller may manage the job but not see the client linked to it. */
-export const CLIENT_NOT_REACHABLE =
-  "You can't text this client. Link a client of your business to this job first.";
-
 export interface ClientTextControls {
   /** PATCH /api/inspections/[id] would accept this caller's change to the switch. */
   canManageTexts: boolean;
@@ -207,14 +214,7 @@ export interface ClientTextControls {
    * What the texting rule says now, not what was last saved. Absent for a
    * caller who may not manage texts; present without it when the check failed.
    */
-  texts?: {
-    /** A text would go if the technician tapped the button. */
-    on: boolean;
-    /** Off, and the switch would be accepted. */
-    canTurnOn: boolean;
-    /** Why texts are off, when it is not just the switch. */
-    reason?: string;
-  };
+  texts?: TextsShown;
 }
 
 /**

@@ -1,7 +1,7 @@
 /**
  * A technician manually texts the job's linked client. mayTextClient decides
  * before the rolling 30-minute slot is claimed, and again just before sending.
- * The 30 minutes restart at the hand-over to Twilio and again at its answer.
+ * The 30 minutes start at the claim and restart when Twilio answers, or does not.
  * Definite failures release the claim. Uncertain sends keep it.
  * Log only masked mobiles and short error codes.
  */
@@ -25,12 +25,12 @@ export type ClientTextResult =
   | { status: "FAILED" };
 
 const ON_THE_WAY_COOLDOWN_MS = 30 * 60 * 1000;
-/** A send still "in progress" after this long is treated as uncertain. */
+/** A send still "in progress" after this long is treated as uncertain, and is never started later than this. */
 const STALE_SENDING_MS = 5 * 60 * 1000;
 /** Twilio message statuses that mean the text did not and will not go. */
 const NOT_SENT = new Set(["failed", "undelivered", "canceled"]);
-/** Rows that hold the claim: sent, being sent, or possibly sent. */
-const HOLDING = ["SUBMITTED", "SENT", "SENDING", "UNCERTAIN"];
+/** Finished rows that hold the claim: sent, or possibly sent. A row still SENDING holds it too. */
+const HOLDING = ["SUBMITTED", "SENT", "UNCERTAIN"];
 
 /** "+61412345678" → "+614•••••678": enough to recognise, not to dial. */
 export function maskMobile(e164: string): string {
@@ -90,8 +90,14 @@ export async function sendClientText(input: {
         where: {
           inspectionId: input.inspectionId,
           eventType,
-          status: { in: HOLDING },
-          createdAt: { gt: new Date(claimedAt.getTime() - ON_THE_WAY_COOLDOWN_MS) },
+          OR: [
+            { status: { in: HOLDING }, createdAt: { gt: new Date(claimedAt.getTime() - ON_THE_WAY_COOLDOWN_MS) } },
+            // Its text may have gone up to STALE_SENDING_MS after the claim.
+            {
+              status: "SENDING",
+              createdAt: { gt: new Date(claimedAt.getTime() - ON_THE_WAY_COOLDOWN_MS - STALE_SENDING_MS) },
+            },
+          ],
         },
         orderBy: { createdAt: "desc" },
         select: { id: true, status: true, createdAt: true },
@@ -102,7 +108,12 @@ export async function sendClientText(input: {
       if (holder?.status === "SENDING" && holder.createdAt.getTime() < claimedAt.getTime() - STALE_SENDING_MS) {
         await tx.clientCommsLog.update({
           where: { id: holder.id },
-          data: { status: "UNCERTAIN", suppressionReason: "no_reply" },
+          data: {
+            status: "UNCERTAIN",
+            suppressionReason: "no_reply",
+            // The latest it can have gone, so its 30 minutes are never short.
+            createdAt: new Date(holder.createdAt.getTime() + STALE_SENDING_MS),
+          },
         });
         return { held: { status: "UNCONFIRMED" } } as const;
       }
@@ -123,7 +134,7 @@ export async function sendClientText(input: {
         },
         select: { id: true },
       });
-      return { id: row.id, claimKey } as const;
+      return { id: row.id, claimKey, claimedAt } as const;
     });
     if (claimed.held !== undefined) return claimed.held;
 
@@ -153,19 +164,9 @@ export async function sendClientText(input: {
     // Another client or number, even a permitted one, is not who this claim logged.
     if (latest.clientId !== before.clientId || latest.mobile !== before.mobile) return await refuse("ACCESS_CHANGED");
 
-    // The 30 minutes run from here, not from the claim, so a slow check does not
-    // shorten them. Only while this request still holds its claim: after a long
-    // stall another request may already have texted.
-    const handedOverAt = clock();
-    const held = await prisma.clientCommsLog.updateMany({
-      where: {
-        id: claimed.id,
-        status: "SENDING",
-        createdAt: { gt: new Date(handedOverAt.getTime() - STALE_SENDING_MS) },
-      },
-      data: { createdAt: handedOverAt },
-    });
-    if (held.count === 0) {
+    // After a long stall another request may already have texted. Only the clock
+    // is read here: a write would leave room for consent to change unseen.
+    if (clock().getTime() - claimed.claimedAt.getTime() >= STALE_SENDING_MS) {
       await release("FAILED", "claim_expired");
       return { status: "FAILED" };
     }

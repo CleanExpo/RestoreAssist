@@ -8,8 +8,8 @@ import {
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
+import { CLIENT_NOT_REACHABLE } from "@/lib/sms/texts-after-switch";
 import {
-  CLIENT_NOT_REACHABLE,
   clientTextControls,
   hasOwnerJobActions,
   mayTextClient,
