@@ -416,6 +416,7 @@ model Client {
   workspace   Workspace? @relation("ClientWorkspace", fields: [workspaceId], references: [id], onDelete: SetNull)
 
   reports        Report[]
+  hardFloorRecords HardFloorRecord[]
   clientUser     ClientUser?
   invitations    PortalInvitation[]
   portalAccounts ClientPortalAccount[]
@@ -6335,6 +6336,7 @@ model Workspace {
   id   String @id @default(cuid())
   name String
   slug String @unique // URL-safe identifier e.g. "acme-restoration"
+  hardFloorRecords HardFloorRecord[]
 
   // Ownership & billing
   ownerId                String
@@ -9534,4 +9536,43 @@ model InboundJobMessage {
 
   @@index([organizationId, userId, status, createdAt])
   @@index([inspectionId])
+}
+
+// Hard Floor add-on (lib/hardfloor, PR #2521): one persistent record per
+// client site, and every visit kept in order. A maintenance visit adds a new
+// HardFloorVisit; earlier visits are never rewritten. Addresses and contact
+// details stay on Client; siteLabel is a short name only.
+model HardFloorRecord {
+  id          String           @id @default(cuid())
+  workspaceId String
+  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  clientId    String
+  client      Client           @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  siteLabel   String
+  traffic     HardFloorTraffic
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  visits      HardFloorVisit[]
+
+  @@index([workspaceId, clientId])
+}
+
+model HardFloorVisit {
+  id             String          @id @default(cuid())
+  recordId       String
+  record         HardFloorRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  visitNumber    Int
+  startedAt      DateTime
+  completedSteps String[]        @default([])
+  captures       Json            @default("{}")
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@unique([recordId, visitNumber])
+}
+
+enum HardFloorTraffic {
+  high
+  medium
+  low
 }
