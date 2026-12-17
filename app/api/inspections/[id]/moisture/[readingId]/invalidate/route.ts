@@ -87,7 +87,7 @@ export async function POST(
           inspection: tenancy.data.childInspectionFilter,
         }),
       },
-      select: { id: true, invalidatedAt: true },
+      select: { id: true, invalidatedAt: true, moistureLevel: true },
     });
     if (!existing) {
       return apiError(request, {
@@ -132,7 +132,9 @@ export async function POST(
           throw new VisitRefusal(422, "VALIDATION", "Replacement reading not found on this job");
         }
         const invalidated = await tx.moistureReading.updateMany({
-          where: { id: readingId, inspectionId: id, invalidatedAt: null },
+          // Only the measurement this request saw: one corrected on a return
+          // visit in between is not the one being called wrong.
+          where: { id: readingId, inspectionId: id, invalidatedAt: null, moistureLevel: existing.moistureLevel },
           data: {
             invalidatedAt: now,
             invalidatedByUserId: userId,
@@ -142,7 +144,7 @@ export async function POST(
         });
         // Thrown, so the claim on the job row rolls back with it.
         if (invalidated.count === 0) {
-          throw new VisitRefusal(409, "CONFLICT", "Reading is already invalidated");
+          throw new VisitRefusal(409, "CONFLICT", "This reading was just changed or invalidated. Reload and check it again.");
         }
         await reopenPointAfterInvalidation(tx, id, readingId, userId, now);
         await tx.auditLog.create({

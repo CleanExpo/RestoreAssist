@@ -18,6 +18,7 @@ vi.mock("@/components/inspection/NIRClaimAssessmentPanel", () => ({ default: () 
 vi.mock("@/components/inspection/MakeSafeChecklist", () => ({ MakeSafeChecklist: () => null }));
 vi.mock("@/components/inspection/ClaimTypePicker", () => ({ default: () => null }));
 
+import toast from "react-hot-toast";
 import NIRTechnicianInputForm from "@/components/NIRTechnicianInputForm";
 
 afterEach(() => {
@@ -30,7 +31,7 @@ const reading = (id: string, location: string, moistureLevel: number) => ({
   mapX: null, mapY: null, sketchRoomId: null,
 });
 
-async function renderLoaded() {
+async function renderLoaded(pointId?: string) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
@@ -47,7 +48,7 @@ async function renderLoaded() {
             }],
             moistureReadings: [
               reading("reading-loaded-a", "Bedroom 4 ceiling", 11.8),
-              reading("reading-loaded-b", "Western wall", 13.9),
+              { ...reading("reading-loaded-b", "Western wall", 13.9), ...(pointId && { pointId }) },
             ],
             affectedAreas: [], scopeItems: [], photos: [],
           },
@@ -81,6 +82,16 @@ describe("NIRTechnicianInputForm draft save names the rows it loaded (B23)", () 
     expect(body.moistureReadings.map((r: { id: string }) => r.id)).toEqual(["reading-loaded-b"]);
     expect(body.environmentalData.id).toBe("env-loaded-1");
     expect(body.baseIds.environmentalData).toEqual(["env-loaded-1"]);
+  });
+
+  it("keeps a return-visit reading when its remove button is pressed, so the draft still saves", async () => {
+    const calls = await renderLoaded("point-1");
+    fireEvent.click(screen.getAllByTitle("Remove reading")[1]);
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Western wall was taken on a return visit"), expect.anything());
+    expect(screen.getByText("Western wall")).toBeInTheDocument();
+    const body = await saveDraft(calls, 1);
+    expect(body.moistureReadings.map((r: { id: string }) => r.id)).toEqual(["reading-loaded-a", "reading-loaded-b"]);
   });
 
   it("stops naming a removed reading once a save has confirmed it gone", async () => {

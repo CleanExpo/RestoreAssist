@@ -1357,6 +1357,15 @@ export default function NIRTechnicianInputForm({
       );
       return;
     }
+    // Same for a return-visit reading: the draft save keeps every reading taken
+    // at a permanent monitoring point, so removing it here would block saving.
+    if ((signed as { pointId?: string | null } | undefined)?.pointId) {
+      toast.error(
+        `The reading at ${signed?.location} was taken on a return visit and can't be removed here.`,
+        { duration: 15000 },
+      );
+      return;
+    }
     setMoistureReadings(moistureReadings.filter((r) => r.id !== id));
     toast.success("Moisture reading removed");
   };

@@ -425,6 +425,7 @@ describe("buildDryingTimeline — permanent monitoring points", () => {
       points: [{ id: "new", room: "Kitchen", status: "ACTIVE" }],
     });
     expect(states.map((s) => s.estimateLabel)).toEqual(["Estimate: waiting on a moisture reading in this area."]);
+    expect(states[0].status).toBe("awaiting-reading"); // never "on track" unmeasured
   });
 
   it("matches a point to its area however the room was typed", () => {

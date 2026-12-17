@@ -232,10 +232,12 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
   }
 
   // Past the bound, a point last read long ago would look unread. Fetch the
-  // newest valid reading of each point the bound left out.
+  // newest valid reading of each point the bound left out, and the older
+  // reference readings, which set the goals.
   const readings = [...job.moistureReadings];
   if (readings.length === MAX_READINGS) {
     const seen = new Set(readings.map((r) => r.pointId));
+    const oldest = readings[readings.length - 1].recordedAt;
     const leftOut = job.moisturePoints.filter((p) => p.status !== "REMOVED" && !seen.has(p.id));
     if (leftOut.length > 0) {
       readings.push(
@@ -248,6 +250,14 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
         })),
       );
     }
+    readings.push(
+      ...(await prisma.moistureReading.findMany({
+        where: { inspectionId, invalidatedAt: null, isBaseline: true, recordedAt: { lt: oldest } },
+        select: DRYING_READING_SELECT,
+        orderBy: { recordedAt: "desc" },
+        take: MAX_READINGS,
+      })),
+    );
   }
 
   const goal = await prisma.dryingGoalRecord.findUnique({

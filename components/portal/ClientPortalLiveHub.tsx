@@ -173,7 +173,11 @@ function ClaimStatusView({
                         : "bg-warning-subtle text-warning-subtle-foreground",
                     ].join(" ")}
                   >
-                    {area.status === "on-track" ? "On track" : "Needs attention"}
+                    {area.status === "on-track"
+                      ? "On track"
+                      : area.status === "awaiting-reading"
+                        ? "Waiting on a reading"
+                        : "Needs attention"}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500">{area.estimateLabel}</p>

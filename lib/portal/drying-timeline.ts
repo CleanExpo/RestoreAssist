@@ -4,7 +4,7 @@
  * Projects each affected area's drying trajectory using the same IICRC S500
  * exponential-decay model as the technician-facing drying goal
  * (lib/drying/target-curve.ts), then collapses the projection into a curated
- * on-track / needs-attention state with a plain-English "estimate" label.
+ * on-track / needs-attention / awaiting-reading state with a plain-English "estimate" label.
  *
  * Moisture-content readings are legal exhibits (drying logs) — this module
  * NEVER returns a raw reading or MC% value, only the derived state and a
@@ -42,7 +42,7 @@ const ESTIMATE_DATE_FORMAT: Intl.DateTimeFormatOptions = {
   year: "numeric",
 };
 
-export type AreaDryingStatus = "on-track" | "needs-attention";
+export type AreaDryingStatus = "on-track" | "needs-attention" | "awaiting-reading";
 
 export interface AreaDryingState {
   areaId: string;
@@ -155,11 +155,15 @@ export function buildDryingTimeline(
     // every permanent point in the area has been read.
     const allDry = materials.every((m) => m.isDry);
     const wetMaterials = materials.filter((m) => !m.isDry);
+    // With nothing wet but a point still unread, no measurement supports
+    // "on track".
     const status: AreaDryingStatus = wetMaterials.some(
       (m) => m.gap > ON_TRACK_GAP_TOLERANCE,
     )
       ? "needs-attention"
-      : "on-track";
+      : allDry && hasUnreadPoint
+        ? "awaiting-reading"
+        : "on-track";
 
     const estimateLabel = allDry
       ? hasUnreadPoint

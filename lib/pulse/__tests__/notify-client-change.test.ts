@@ -497,9 +497,9 @@ describe("notifyClientDryingChange", () => {
         moistureReadings: Array.from({ length: 5000 }, () => dry),
       }),
     );
-    h.readingFindMany.mockResolvedValue([
+    h.readingFindMany.mockResolvedValueOnce([
       { ...dry, recordedAt: new Date("2026-06-01T01:00:00Z"), pointId: "old", point: { room: "Kitchen", status: "STOPPED" } },
-    ]);
+    ]).mockResolvedValueOnce([]);
 
     await notifyClientDryingChange("insp_1");
 
@@ -511,6 +511,19 @@ describe("notifyClientDryingChange", () => {
     const email = JSON.stringify(h.send.mock.calls[0][0]);
     expect(email).toContain("drying complete for this area");
     expect(email).not.toContain("waiting on a moisture reading");
+  });
+
+  it("uses a reference reading older than the 5,000-reading window", async () => {
+    const at14 = { ...job().moistureReadings[0], surfaceType: "timber", moistureLevel: 14, unit: "PERCENT_MC", isBaseline: false, invalidatedAt: null, pointId: null, point: null };
+    h.inspectionFindUnique.mockResolvedValue(job({ moistureReadings: Array.from({ length: 5000 }, () => at14) }));
+    h.readingFindMany.mockResolvedValue([
+      { ...at14, isBaseline: true, moistureLevel: 5, recordedAt: new Date("2026-06-01T01:00:00Z") },
+    ]);
+
+    await notifyClientDryingChange("insp_1");
+
+    expect(h.readingFindMany.mock.calls[0][0].where).toMatchObject({ isBaseline: true, invalidatedAt: null, recordedAt: { lt: at14.recordedAt } });
+    expect(JSON.stringify(h.send.mock.calls[0][0])).not.toContain("drying complete for this area");
   });
 
   it("sends nothing when no area has a reading", async () => {

@@ -90,7 +90,7 @@ beforeEach(() => {
   m.txFindReading.mockResolvedValue({ pointId: null });
   m.txUpdateMany.mockResolvedValue({ count: 1 });
   m.updateMany.mockResolvedValue({ count: 1 });
-  m.findFirst.mockResolvedValue({ id: "r1", invalidatedAt: null, pointId: null });
+  m.findFirst.mockResolvedValue({ id: "r1", invalidatedAt: null, pointId: null, moistureLevel: 24 });
 });
 
 describe("invalidation takes the job lock", () => {
@@ -106,7 +106,9 @@ describe("invalidation takes the job lock", () => {
     m.txUpdateMany.mockResolvedValue({ count: 0 });
     const res = await INVALIDATE(req("POST", { reason: "x" }), { params });
     expect(res.status).toBe(409);
-    expect((await res.json()).error.message).toBe("Reading is already invalidated");
+    expect((await res.json()).error.message).toBe("This reading was just changed or invalidated. Reload and check it again.");
+    // Matched on the value seen, so a correction in between is never invalidated.
+    expect(m.txUpdateMany.mock.calls[0][0].where).toMatchObject({ invalidatedAt: null, moistureLevel: 24 });
     expect(m.txAudit).not.toHaveBeenCalled();
     expect(m.rolledBack).toBe(true); // the job's updatedAt too
   });
