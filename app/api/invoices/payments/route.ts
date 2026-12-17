@@ -42,21 +42,31 @@ export async function GET(request: NextRequest) {
     if (reconciled === "true") where.reconciled = true;
     if (reconciled === "false") where.reconciled = false;
 
+    const invoiceSummary = {
+      invoiceNumber: true,
+      id: true,
+      client: { select: { name: true } },
+    } as const;
     const payments = await prisma.invoicePayment.findMany({
       where,
       include: {
-        invoice: {
-          select: {
-            invoiceNumber: true,
-            id: true,
-            client: { select: { name: true } },
-          },
+        invoice: { select: invoiceSummary },
+        allocations: {
+          select: { invoice: { select: invoiceSummary } },
+          orderBy: { createdAt: "asc" },
+          take: 1,
         },
       },
       orderBy: { paymentDate: "desc" },
       take: 200,
     });
-    return NextResponse.json({ payments });
+    return NextResponse.json({
+      // A split payment has no invoice of its own: show the first it was split to.
+      payments: payments.map(({ allocations, ...payment }) => ({
+        ...payment,
+        invoice: payment.invoice ?? allocations[0]?.invoice ?? null,
+      })),
+    });
   } catch (error) {
     return fromException(request, error, { stage: "list-payments" });
   }

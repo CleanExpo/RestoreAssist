@@ -18,7 +18,7 @@
  *    - Every invoice of the Report that is not cancelled must be PAID
  *      (belt-and-braces check over invoice guard; RA-8806: which invoices
  *      belong to the claim is owned by ./claim-invoices)
- *    - When an inspection is linked (directly, or through the report):
+ *    - When an inspection is linked (directly, or through the report by the service):
  *      no unresolved WHSIncident HIGH/CRITICAL and no PENDING
  *      ScopeVariation. Drying is recorded but never blocks.
  *      These checks are shared with the Close Job route via ./close-readiness.
@@ -31,12 +31,7 @@
 
 import type { GuardFn } from "./types";
 import { loadClaimInvoices, settlementForClose } from "./claim-invoices";
-import type { PrismaClient } from "@prisma/client";
 import { closeReadinessChecks } from "./close-readiness";
-
-type InspectionDb = Pick<PrismaClient, "inspection">;
-
-
 
 export const raiseDisputeGuard: GuardFn = async (_db, _ctx) => {
   // Evidence + reason enforced at API layer (min 20 char reason +
@@ -61,7 +56,9 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
     return {
       passed: false,
       financial: true,
-      reason: `Invoice must be PAID before claim can close: ${settlement.reason}`,
+      reason: settlement.onlyReconcile
+        ? settlement.reason
+        : `Invoice must be PAID before claim can close: ${settlement.reason}`,
       snapshot: {
         invoiceId: settlement.invoice?.id,
         status: settlement.invoice?.status,
@@ -70,19 +67,11 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
   }
   const invoice = settlement.invoices[0];
 
-  // Progress rows may be created without an inspection link. Resolve it
-  // through the report so the readiness checks still run. With no inspection
-  // at all there can be no WHS incidents or variations (both
+  // The service finds the job through the report when the claim doesn't name
+  // it, and checks access. Never look it up here: that job would be unchecked.
+  // With no inspection at all there can be no WHS incidents or variations (both
   // inspection-keyed), so the claim closes on settlement, as before.
-  const inspectionId =
-    ctx.inspectionId ??
-    (
-      await (db as InspectionDb).inspection.findFirst({
-        where: { reportId: ctx.reportId },
-        select: { id: true },
-      })
-    )?.id ??
-    null;
+  const { inspectionId } = ctx;
   if (!inspectionId) {
     return {
       passed: true,

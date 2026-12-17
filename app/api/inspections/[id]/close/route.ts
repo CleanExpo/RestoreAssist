@@ -283,7 +283,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
               missing: [] as string[],
               financial: true,
               reasons: [
-                canOpenReport
+                canOpenReport && settlement.onlyReconcile
+                  ? settlement.reason
+                  : canOpenReport
                   ? `Every invoice on this claim must be paid first: ${settlement.reason}`
                   : "Every invoice on this claim must be paid first. Ask a manager to check the invoices.",
               ],

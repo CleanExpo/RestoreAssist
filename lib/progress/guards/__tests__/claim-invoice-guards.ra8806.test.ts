@@ -287,13 +287,13 @@ describe("close_claim — no linked inspection and drying", () => {
       ctx("close_claim"),
     );
 
-  it("resolves the inspection through the report when the claim has none, and runs the checks", async () => {
+  // The service finds the job and checks access (see close-claim.test.ts).
+  it("never reads a job the service did not hand it", async () => {
     const res = await closeClaimGuard(
       fakeDb({ invoices: [invoice()], reportInspectionId: "ins_r", pendingVariations: 1 }),
       { ...ctx("close_claim"), inspectionId: null },
     );
-    expect(res.passed).toBe(false);
-    expect(res.reason).toContain("scope variation");
+    expect(res.snapshot).toMatchObject({ note: "no_inspection_linked" });
   });
 
   it("closes on settlement when no inspection exists at all (nothing inspection-keyed to check)", async () => {

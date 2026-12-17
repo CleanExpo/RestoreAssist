@@ -166,7 +166,7 @@ export type SettledRule = "paid_state" | "paid_or_nothing_due";
 
 export type Settlement =
   | { settled: true; invoices: ClaimInvoice[] }
-  | { settled: false; reason: string; invoice?: ClaimInvoice };
+  | { settled: false; /** Everything is paid; a payment still has to be reconciled. */ onlyReconcile?: true; reason: string; invoice?: ClaimInvoice };
 
 function isSettled(invoice: ClaimInvoice, rule: SettledRule): boolean {
   if (isPaid(invoice.status)) return true;
@@ -259,7 +259,11 @@ export async function settlementForClose(
   }
   const ids = settlement.invoices.map((invoice) => invoice.id);
   if (await hasUnreconciledPayment(db as Db, { in: ids })) {
-    return { settled: false, reason: "Reconcile outstanding payments on this claim before closing." };
+    return {
+      settled: false,
+      onlyReconcile: true,
+      reason: "Reconcile outstanding payments on this claim before closing.",
+    };
   }
   return settlement;
 }
