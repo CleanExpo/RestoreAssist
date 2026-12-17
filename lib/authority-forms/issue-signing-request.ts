@@ -22,6 +22,7 @@ import {
   SIGNING_LINK_TTL_DAYS,
   unchangedSlotWhere,
 } from "@/lib/authority-forms/signing-link";
+import { readEnv } from "@/lib/env";
 
 export interface SigningRequestForm {
   id: string;
@@ -209,7 +210,7 @@ export async function issueSigningRequest(args: {
     };
   }
 
-  const baseUrl = process.env.NEXTAUTH_URL || "http://localhost:3008";
+  const baseUrl = readEnv("NEXTAUTH_URL") || "http://localhost:3008";
   const signingUrl = `${baseUrl}/sign/${token}`;
   const { subject, html } = buildSigningRequestEmail({
     form,

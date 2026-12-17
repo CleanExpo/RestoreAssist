@@ -23,6 +23,7 @@ import {
 } from "@/lib/authority-forms/booking-rules";
 import { recordCommsEvent } from "@/lib/jobs/comms-chain";
 import { formatMoney } from "@/lib/locale/format";
+import { readEnv } from "@/lib/env";
 
 export const AUTO_FORM_TEMPLATE_CODE = "AUTH_COMMENCE";
 /** Hours between reminders to a client who hasn't signed. */
@@ -75,7 +76,7 @@ async function depositExtras(
   const live =
     invoice?.publicToken &&
     (!invoice.publicTokenExpiresAt || invoice.publicTokenExpiresAt.getTime() > Date.now());
-  const appUrl = process.env.NEXTAUTH_URL || "http://localhost:3008";
+  const appUrl = readEnv("NEXTAUTH_URL") || "http://localhost:3008";
   return {
     depositLine,
     depositPayUrl: live ? `${appUrl}/invoices/public/${invoice!.publicToken}` : null,
