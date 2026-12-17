@@ -12,6 +12,33 @@ import { BOOKKEEPING_SKU, isBookkeepingProvider } from "@/lib/billing/bookkeepin
 import { getReadyWorkspaceOwnedBy } from "@/lib/entitlements/require-addon";
 import { hasTrialFullPlan, ownerHasPaidHistory } from "@/lib/billing/trial-full-plan";
 import { isIntegrationDevMode } from "./dev-mode";
+import { getLicenceStatus, isLicenceEnforcedNow } from "@/lib/licence/licence";
+
+/**
+ * Self-hosted copy (founder ruling 17/12/2026): base integration access is the
+ * signed licence, valid or in grace. Subscription fields, the trial and the
+ * Founding Trial grant are not read: on a client's own server they are editable
+ * by the client. Per-add-on gates (bookkeeping, Service CRM) stay separate and
+ * read the licence's add-ons themselves.
+ */
+function licenceIntegrationAccess(userId: string): SubscriptionCheckResult {
+  const status = getLicenceStatus();
+  if (status.writable) {
+    return {
+      isAllowed: true,
+      userId,
+      subscriptionStatus: "LICENCE",
+      subscriptionPlan: status.licence?.plan ?? null,
+    };
+  }
+  return {
+    isAllowed: false,
+    userId,
+    subscriptionStatus: null,
+    subscriptionPlan: status.licence?.plan ?? null,
+    error: status.message,
+  };
+}
 
 /**
  * RA-7893: whose plan counts for this user's integrations. The business
@@ -85,6 +112,23 @@ export async function checkIntegrationAccess(
       subscriptionStatus: "DEV_MODE",
       subscriptionPlan: "development",
     };
+  }
+
+  if (isLicenceEnforcedNow()) {
+    const exists = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+    if (!exists) {
+      return {
+        isAllowed: false,
+        userId,
+        subscriptionStatus: null,
+        subscriptionPlan: null,
+        error: "User not found",
+      };
+    }
+    return licenceIntegrationAccess(userId);
   }
 
   const select = {
@@ -239,6 +283,12 @@ export type IntegrationWorkDecision =
 export async function decideIntegrationWork(
   integration: DispatchableIntegration,
 ): Promise<IntegrationWorkDecision> {
+  // Self-hosted: the licence decides; paid history on the shared billing record
+  // does not apply to a client's own server.
+  if (isLicenceEnforcedNow()) {
+    const access = await checkIntegrationAccess(integration.userId, integration.provider);
+    return access.isAllowed ? { allowed: true } : { allowed: false, access };
+  }
   if (await businessOwnerHasPaidHistory(integration.userId)) {
     return { allowed: true };
   }

@@ -42,6 +42,12 @@ import {
   type AddonHoldingRow,
 } from "@/lib/billing/addon-access";
 import { workspaceHasTrialFullPlan } from "@/lib/billing/trial-full-plan";
+import {
+  getLicenceStatus,
+  isLicenceEnforcedNow,
+  licenceAddonAccess,
+  licenceNow,
+} from "@/lib/licence/licence";
 
 export async function GET(req: NextRequest) {
   try {
@@ -85,7 +91,19 @@ export async function GET(req: NextRequest) {
     // for. RA-7893: an invited technician reads the owner's workspace.
     let owned: string[] = [];
     const rows = new Map<string, AddonHoldingRow>();
-    const workspace = await getEntitlementWorkspaceForUser(session.user.id);
+    // Self-hosted copy (founder ruling 17/12/2026): ownership comes from the
+    // signed licence, the same source the add-on gate (requireAddonForWorkspace)
+    // reads there, so a card never says on what the gate refuses. Entitlement
+    // rows and the trial are not read: on a client's own server they are
+    // editable by the client.
+    const licenceEnforced = isLicenceEnforcedNow();
+    const licenceStatus = licenceEnforced ? getLicenceStatus() : null;
+    const licenceOwns = (sku: string) =>
+      licenceStatus !== null &&
+      licenceAddonAccess(licenceStatus, sku, licenceNow()) === "active";
+    const workspace = licenceEnforced
+      ? null
+      : await getEntitlementWorkspaceForUser(session.user.id);
     // Trial full plan: the same check, on the same workspace, the add-on gate
     // (requireAddonForWorkspace) makes, so a card never says on what the gate
     // refuses, or off what it allows.
@@ -106,7 +124,11 @@ export async function GET(req: NextRequest) {
         ? skus.filter((sku) => rows.has(sku) || addonFeatureLive(sku))
         : entitlements.map((e) => e.sku);
     }
+    if (licenceEnforced) {
+      owned = addons.map((a) => a.sku).filter(licenceOwns);
+    }
     const holding = (sku: string): AddonHolding => {
+      if (licenceEnforced) return licenceOwns(sku) ? "included" : "none";
       const row = rows.get(sku);
       if (row) return holdingFor(row);
       return trialFullPlan ? "trial" : "none";

@@ -212,6 +212,7 @@ export async function requireAddonForResource(
   creatorId: string,
   resourceCreatedAt: Date,
   sku: string,
+  options: AddonGateOptions = {},
 ): Promise<AddonGateResult> {
   if (!isAddonSku(sku)) {
     return {
@@ -231,7 +232,7 @@ export async function requireAddonForResource(
       response: addonRequiredResponse(sku, "NO_WORKSPACE"),
     };
   }
-  return requireAddonForWorkspace(workspace.id, sku);
+  return requireAddonForWorkspace(workspace.id, sku, options);
 }
 
 // ─── Guard ─────────────────────────────────────────────────────────────────────
@@ -247,6 +248,7 @@ export async function requireAddonForResource(
 export async function requireAddon(
   userId: string,
   sku: string,
+  options: AddonGateOptions = {},
 ): Promise<AddonGateResult> {
   if (!isAddonSku(sku)) {
     return {
@@ -267,7 +269,7 @@ export async function requireAddon(
     };
   }
 
-  return requireAddonForWorkspace(workspace.id, sku);
+  return requireAddonForWorkspace(workspace.id, sku, options);
 }
 
 /**
