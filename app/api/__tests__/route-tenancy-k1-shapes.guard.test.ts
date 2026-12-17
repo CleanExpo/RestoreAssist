@@ -6,10 +6,12 @@ import {
   FAILING_CLASSES,
   classifyRoute,
   listRouteFiles,
-  ROUTE_FILE_PATTERN,
   modelDelegates,
   scanRoute,
 } from "../../../scripts/lib/route-tenancy-inventory";
+// Read through the namespace so this file still loads on a classifier that
+// predates the constant; the pattern test then fails on its rule, not a crash.
+import * as inventory from "../../../scripts/lib/route-tenancy-inventory";
 
 const delegates = modelDelegates(
   readFileSync(path.resolve(__dirname, "../../../prisma/schema.prisma"), "utf8"),
@@ -357,8 +359,8 @@ describe("Route files", () => {
   // RA-9119 verdict round 2: sampled suffixes let a seventh extension (.mts)
   // pass. The one pattern listRouteFiles uses is compared whole, as text.
   it("K1-D4 the route file pattern is exactly the six extensions [rule:D4-extensions]", () => {
-    expect(ROUTE_FILE_PATTERN.source).toBe("^route\\.(ts|tsx|js|jsx|mjs|cjs)$");
-    expect(ROUTE_FILE_PATTERN.flags).toBe("");
+    expect(inventory.ROUTE_FILE_PATTERN?.source).toBe("^route\\.(ts|tsx|js|jsx|mjs|cjs)$");
+    expect(inventory.ROUTE_FILE_PATTERN?.flags).toBe("");
   });
 
   it.each([
