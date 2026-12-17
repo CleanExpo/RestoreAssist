@@ -305,9 +305,39 @@ const READ_ONLY_ALLOWED_PREFIXES = [
   "/api/health",
 ];
 
+/**
+ * Requests that answer a POST but must pass in read-only mode, one entry per
+ * route and method, matched exactly (`[name]` is one path segment).
+ *
+ * Exports only read what is already saved and answer it as a file: exporting
+ * is always allowed (founder ruling 17/12/2026). The two Stripe webhooks record
+ * payments that have already been made; each checks Stripe's signature itself
+ * before it acts. No other webhook is listed, because the rest bring new work in.
+ *
+ * lib/licence/__tests__/read-only-exports.test.ts walks every route file and
+ * fails when an export is missing here.
+ */
+export const READ_ONLY_ALLOWED_ROUTES: readonly string[] = [
+  "POST /api/inspections/[id]/dispute-pack",
+  "POST /api/inspections/[id]/sketches/pdf",
+  "POST /api/inspections/[id]/sketches/scope-export",
+  "POST /api/inspections/[id]/sketches/scope-narrative",
+  "POST /api/reports/[id]/generate-detailed",
+  "POST /api/reports/bulk-export-excel",
+  "POST /api/reports/bulk-export-excel-list",
+  "POST /api/reports/bulk-export-zip",
+  "POST /api/webhooks/stripe",
+  "POST /api/webhooks/stripe-connect",
+];
+
+const READ_ONLY_ALLOWED_PATTERNS = READ_ONLY_ALLOWED_ROUTES.map(
+  (route) => new RegExp(`^${route.replace(/\[[^\]]+\]/g, "[^/]+")}$`),
+);
+
 export function isAllowedWhenReadOnly(method: string, pathname: string): boolean {
   const m = method.toUpperCase();
   if (m === "GET" || m === "HEAD" || m === "OPTIONS") return true;
   if (/\/export(\/|$|-)/.test(pathname)) return true;
+  if (READ_ONLY_ALLOWED_PATTERNS.some((p) => p.test(`${m} ${pathname}`))) return true;
   return READ_ONLY_ALLOWED_PREFIXES.some((p) => pathname.startsWith(p));
 }

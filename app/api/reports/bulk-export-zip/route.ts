@@ -8,6 +8,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { renderReportPdf } from "@/lib/reports/render-report-pdf";
 import { buildReportsZip } from "@/lib/reports/build-reports-zip";
@@ -67,7 +68,9 @@ export async function POST(request: NextRequest) {
     }
 
     // 3. Active subscription, as for the single download.
-    if (!(await hasActiveSubscription(session.user.id))) {
+    // A self-hosted copy has a licence instead of a plan, and export is always
+    // allowed there (founder ruling 17/12/2026).
+    if (!isLicenceEnforcedNow() && !(await hasActiveSubscription(session.user.id))) {
       return apiError(request, {
         code: "FORBIDDEN",
         message: "Active subscription required",

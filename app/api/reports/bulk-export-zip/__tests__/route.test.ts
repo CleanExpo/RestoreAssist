@@ -161,6 +161,20 @@ describe("criterion 3: the download route's checks, before any rendering", () =>
     expectNothingRead();
   });
 
+  // Founder ruling 17/12/2026: a self-hosted copy has a licence, not a plan on
+  // the shared deployment, and exporting works even when the licence is unpaid.
+  it("a self-hosted copy exports without a shared-hosting plan", async () => {
+    vi.stubEnv("SELF_HOSTED", "true");
+    try {
+      hasActiveSubscription.mockResolvedValue(false);
+      const res = await POST(post({ ids: ["r1"] }));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Content-Type")).toBe("application/zip");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("no active subscription: 402", async () => {
     hasActiveSubscription.mockResolvedValue(false);
     const res = await POST(post({ ids: ["r1"] }));

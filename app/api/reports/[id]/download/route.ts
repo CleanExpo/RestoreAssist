@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveReportFinancialReach } from "@/lib/auth/assert-tenancy";
 import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 /**
@@ -53,7 +54,9 @@ export async function GET(
         status: 404,
       });
     }
-    if (!(await hasActiveSubscription(session.user.id))) {
+    // A self-hosted copy has a licence instead of a plan, and export is always
+    // allowed there (founder ruling 17/12/2026).
+    if (!isLicenceEnforcedNow() && !(await hasActiveSubscription(session.user.id))) {
       return apiError(request, {
         code: "FORBIDDEN",
         message: "Active subscription required",
