@@ -74,4 +74,17 @@ describe("GET /api/inspections/[id]/drying-status", () => {
     expect(body.data.ready).toBe(true);
     expect(body.data.blockers).toEqual([]);
   });
+
+  it("leaves out readings on material that has been removed", async () => {
+    mockSession.mockResolvedValue({ user: { id: "u1" } } as any);
+    mockAssertTenancy.mockResolvedValue({ ok: true });
+    mockMoistureFindMany.mockResolvedValue([]);
+    const { GET } = await import("../drying-status/route");
+    await GET(req(), ctx);
+    expect(mockMoistureFindMany.mock.calls[0][0].where).toEqual({
+      inspectionId: "i1",
+      invalidatedAt: null,
+      OR: [{ pointId: null }, { point: { status: { not: "REMOVED" } } }],
+    });
+  });
 });

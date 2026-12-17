@@ -8,7 +8,11 @@
  *
  * AffectedArea has no sketchRoomId in this change, so a linked reading
  * matches an area only when the SketchRoom name exactly matches roomZoneId.
+ *
+ * Names are compared as a person reads them: the draft save stores an area's
+ * name encoded, so "Kitchen & Dining" can be held as "Kitchen &amp; Dining".
  */
+import { canonicalRoomName, plainRoomName } from "@/lib/moisture/point-area";
 
 export interface ReadingRoomJoinInput {
   location: string;
@@ -24,7 +28,8 @@ export interface ReadingRoomJoinInput {
 }
 
 /** The text that names the reading's room. */
-const roomText = (reading: ReadingRoomJoinInput) => reading.point?.room ?? reading.location;
+const roomText = (reading: ReadingRoomJoinInput) =>
+  plainRoomName(reading.point?.room ?? reading.location);
 
 export interface AreaRoomJoinInput {
   roomZoneId: string;
@@ -82,10 +87,12 @@ export function locationMatchesRoomName(
   location: string,
   roomName: string,
 ): boolean {
-  const index = roomPhraseIndex(location, roomName);
+  const text = plainRoomName(location);
+  const name = plainRoomName(roomName);
+  const index = roomPhraseIndex(text, name);
   return index >= 0 &&
-    !hasSpecificRoomSuffix(location, roomName, index) &&
-    !hasMeasurementContinuation(location, roomName, index);
+    !hasSpecificRoomSuffix(text, name, index) &&
+    !hasMeasurementContinuation(text, name, index);
 }
 
 export function readingMatchesArea(
@@ -99,7 +106,7 @@ export function readingMatchesArea(
     if (area.roomZoneId === reading.sketchRoomId) return true;
     const roomName = reading.sketchRoom?.name;
     return Boolean(
-      roomName && roomName.trim().toLowerCase() === area.roomZoneId.trim().toLowerCase(),
+      roomName && canonicalRoomName(roomName) === canonicalRoomName(area.roomZoneId),
     );
   }
   return locationMatchesRoomName(roomText(reading), area.roomZoneId);
@@ -152,7 +159,7 @@ export function unlinkedReadingsAreaAmbiguity(
     const matches = areas.filter((area) => readingMatchesArea(reading, area));
     if (matches.length > 1) return true;
     if (matches.length === 1) {
-      const label = matches[0].roomZoneId.trim();
+      const label = plainRoomName(matches[0].roomZoneId);
       const index = roomPhraseIndex(location, label);
       const suffix = index >= 0
         ? location.trim().slice(index + label.length)
@@ -161,11 +168,11 @@ export function unlinkedReadingsAreaAmbiguity(
       // "Kitchen 1 m" can mean a distance in Kitchen or a point in Kitchen 1.
       // If both labels exist, ask for a clear location instead of guessing.
       return Boolean(measuredNumber && areas.some((area) =>
-        area.roomZoneId.trim().toLowerCase() === `${label} ${measuredNumber}`.toLowerCase(),
+        canonicalRoomName(area.roomZoneId) === `${label} ${measuredNumber}`.toLowerCase(),
       ));
     }
     return areas.some((area) => {
-      const label = area.roomZoneId.trim();
+      const label = plainRoomName(area.roomZoneId);
       const exactIndex = roomPhraseIndex(location, label);
       if (exactIndex >= 0 && (
         hasSpecificRoomSuffix(location, label, exactIndex) ||

@@ -43,7 +43,7 @@ const reading = (id: string, location: string, moistureLevel: number) => ({
   mapX: null, mapY: null, sketchRoomId: null,
 });
 
-async function renderLoaded(pointId?: string, roundReadings: object[] = []) {
+async function renderLoaded(pointId?: string, roundReadings: object[] = [], affectedAreas: object[] = []) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
@@ -63,7 +63,7 @@ async function renderLoaded(pointId?: string, roundReadings: object[] = []) {
               { ...reading("reading-loaded-b", "Western wall", 13.9), ...(pointId && { pointId }) },
               ...roundReadings,
             ],
-            affectedAreas: [], scopeItems: [], photos: [],
+            affectedAreas, scopeItems: [], photos: [],
           },
         }),
       };
@@ -138,6 +138,20 @@ describe("NIRTechnicianInputForm draft save names the rows it loaded (B23)", () 
     expect(canvas.pins.map((p) => p.id)).toEqual(["valid"]);
     await saveDraft(calls, 1);
     expect(calls.filter((call) => call.init?.method === "PATCH")).toEqual([]);
+  });
+
+  it("does not let an invalidated return-visit reading block submission over its area", async () => {
+    const area = { id: "area-1", roomZoneId: "Bedroom 4", affectedAreaSqm: 12, affectedSquareFootage: 129.17, waterSource: "Clean Water", timeSinceLoss: null, description: "" };
+    const unlinked = { ...reading("voided-a", "Bedroom", 20), pointId: "point-1" };
+    const linked = { ...reading("voided-b", "Hallway", 20), pointId: "point-2", sketchRoomId: "sr-hall", sketchRoom: { id: "sr-hall", name: "Hallway" } };
+    const warnings = () => screen.queryAllByText(/Each drawn room with linked|A location-only moisture reading/);
+
+    await renderLoaded(undefined, [unlinked, linked], [area]);
+    expect(warnings()).toHaveLength(2); // both count while they stand
+    cleanup();
+    const invalidatedAt = "2026-12-01T00:00:00.000Z";
+    await renderLoaded(undefined, [{ ...unlinked, invalidatedAt }, { ...linked, invalidatedAt }], [area]);
+    expect(warnings()).toHaveLength(0);
   });
 
   it("stops naming a removed reading once a save has confirmed it gone", async () => {

@@ -31,7 +31,12 @@ export async function GET(
     }
 
     const readings = await prisma.moistureReading.findMany({
-      where: { inspectionId: id, invalidatedAt: null },
+      where: {
+        inspectionId: id,
+        invalidatedAt: null,
+        // Removed material has nothing left to dry.
+        OR: [{ pointId: null }, { point: { status: { not: "REMOVED" } } }],
+      },
       select: {
         location: true,
         sketchRoomId: true,

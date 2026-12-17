@@ -1185,8 +1185,10 @@ export default function NIRTechnicianInputForm({
     }
   }, [reportId, draftInspectionId]);
 
-  const linkedAreaConflict = linkedReadingsAreaConflict(moistureReadings, affectedAreas);
-  const unlinkedAreaAmbiguity = unlinkedReadingsAreaAmbiguity(moistureReadings, affectedAreas);
+  // An invalidated reading is history: the server's submit check skips it too.
+  const currentReadings = moistureReadings.filter((reading) => !reading.invalidatedAt);
+  const linkedAreaConflict = linkedReadingsAreaConflict(currentReadings, affectedAreas);
+  const unlinkedAreaAmbiguity = unlinkedReadingsAreaAmbiguity(currentReadings, affectedAreas);
 
   const tieredFieldToErrorKey = (fieldName: string): string => {
     if (fieldName === "waterSource") return "affectedAreas";

@@ -1,8 +1,8 @@
 /**
  * Room names as stored. The draft save encodes an affected area's name every
  * time the form saves it, so "Kitchen & Dining" can be stored encoded more than
- * once. Used to name a new monitoring point after the job's own area. Never
- * used to group readings or to decide what is dry.
+ * once. Used to name a new monitoring point after the job's own area, and to
+ * match a reading to its affected area. Never used to decide what is dry.
  */
 import { decodeSanitizedEntities } from "@/lib/sanitize";
 

@@ -315,4 +315,17 @@ describe("RA-7610 — reading ↔ room link", () => {
     // A point whose own room is ambiguous is still flagged.
     expect(unlinkedReadingsAreaAmbiguity([{ location, point: { room: "Kitchen 2" } }], areas)).toBe(true);
   });
+
+  it("matches an area whose name the draft save has encoded, however many times", () => {
+    const location = "Kitchen & Dining · north wall";
+    const drawn = { location: "North Wall", sketchRoomId: "sr-1", sketchRoom: { name: "Kitchen & Dining" } };
+    for (const stored of ["Kitchen & Dining", "Kitchen &amp; Dining", "Kitchen &amp;amp; Dining"]) {
+      const areas = [{ roomZoneId: stored }, { roomZoneId: "Laundry" }];
+      for (const reading of [{ location, point: { room: "Kitchen & Dining" } }, { location: "Kitchen &amp; Dining" }, drawn]) {
+        expect(areas.filter((a) => readingMatchesArea(reading, a))).toEqual([areas[0]]);
+        expect(unlinkedReadingsAreaAmbiguity([reading], areas)).toBe(false);
+        expect(linkedReadingsAreaConflict([reading], areas)).toBe(false);
+      }
+    }
+  });
 });
