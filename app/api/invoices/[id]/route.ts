@@ -12,7 +12,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
 import { lineSubtotalCents } from "@/lib/invoices/calc";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
-import { ROUNDING_LINE_CATEGORY } from "@/lib/invoices/rounding-line";
+import { lineMayBeNegative } from "@/lib/invoices/excess-split";
 import {
   getGstTreatmentForCurrency,
   resolveLineGstRatePercent,
@@ -360,10 +360,11 @@ export async function PUT(
             fields: { [`lineItems.${index}.quantity`]: "Must be a non-negative number" },
           });
         }
-        // RA-7650: only the Rounding line of a generated invoice may be negative.
+        // RA-7650: only a Rounding line, or the insurance excess credit
+        // (lib/invoices/excess-split.ts), may be negative.
         if (
           !Number.isFinite(unitPrice) ||
-          (unitPrice < 0 && item.category !== ROUNDING_LINE_CATEGORY)
+          (unitPrice < 0 && !lineMayBeNegative(item.category))
         ) {
           return apiError(request, {
             code: "VALIDATION",
