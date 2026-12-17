@@ -75,6 +75,17 @@ describe.skipIf(!process.env.DATABASE_URL)("a stopped point whose goal moved, on
     ok(await saveReading(scope, { ...on(v3, hall), moistureLevel: 0.9 }));
     expect(await round(v3)).toEqual([["Hall", "ACTIVE", 0.9, null], ["Kitchen", "ACTIVE", null, null]]);
 
+    // Marked dry today, then the goal moves again: the round and Submit agree
+    // that the Hall is not done.
+    ok(await saveReading(scope, { ...on(v3, hall), moistureLevel: 0.3 }));
+    ok(await setPointOutcome(scope, { ...on(v3, hall), outcome: "DRY_STOPPED" }));
+    ok(await setPointOutcome(scope, { ...on(v3, kitchen), outcome: "NO_ACCESS" }));
+    expect(await loadVisitRound(inspectionId, v3)).toMatchObject({ done: 2, total: 2 });
+    await prisma.moistureReading.updateMany({ where: { inspectionId, isBaseline: true }, data: { moistureLevel: 0.2 } });
+    expect(await loadVisitRound(inspectionId, v3)).toMatchObject({ done: 1, total: 2 });
+    const stale = await submitVisit(scope, { inspectionId, visitId: v3, userId, now: new Date() });
+    expect(!stale.ok && stale.refusal.missing?.map((x) => x.label)).toContain("Hall: marked dry but now above its drying goal");
+
     expect(await round(v1)).toEqual([["Hall", "STOPPED", 1, "DRY_STOPPED"], ["Kitchen", "ACTIVE", 24, null]]);
     expect(await round(v2)).toEqual([["Kitchen", "ACTIVE", 20, null]]);
   });

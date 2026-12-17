@@ -18,6 +18,7 @@ import { underJobLock, openVisitInTx, VisitRefusal } from "./visit-writes";
 import {
   POINT_OUTCOME_LABEL,
   STATUS_AFTER_OUTCOME,
+  evaluateVisitRound,
   pointLabel,
   pointsDueOnVisit,
   stoppedEarlier,
@@ -375,6 +376,8 @@ export interface RoundRow {
   last: { moistureLevel: number; recordedAt: Date; visitNumber: number | null } | null;
   today: { readingId: string; moistureLevel: number } | null;
   outcome: PointOutcome | null;
+  /** Accounted for, by the same rule Submit visit applies. */
+  done: boolean;
 }
 
 /**
@@ -408,13 +411,16 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
   // An open visit's round is what the submit check asks for. A submitted
   // visit's round is what it recorded, so a point closed or reopened since
   // never changes it.
+  const aboveGoal = visit.submittedAt
+    ? new Set<string>()
+    : await stoppedPointsAboveGoal(
+        prisma,
+        inspectionId,
+        allPoints.filter((p) => p.status === "STOPPED").map((p) => p.id),
+      );
   const points = visit.submittedAt
     ? roundOnSubmittedVisit(allPoints, new Set(visitReadings.map((r) => r.pointId as string)), outcomeBy)
-    : pointsDueOnVisit(
-        allPoints,
-        visit.id,
-        await stoppedPointsAboveGoal(prisma, inspectionId, stoppedEarlier(allPoints, visit.id)),
-      ).map((p) => (p.status === "STOPPED" && p.closedInVisitId !== visit.id ? { ...p, status: "ACTIVE" as const } : p));
+    : pointsDueOnVisit(allPoints, visit.id, aboveGoal).map((p) => (p.status === "STOPPED" && p.closedInVisitId !== visit.id ? { ...p, status: "ACTIVE" as const } : p));
   const ids = points.map((p) => p.id);
   const readings = ids.length
     ? await prisma.moistureReading.findMany({
@@ -431,6 +437,14 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
       })
     : [];
 
+  const readToday = new Set(readings.filter((r) => r.siteVisitId === visit.id).map((r) => r.pointId as string));
+  // Submit was refused until every point was done, so a submitted round is
+  // complete even if a reading was invalidated later (its `today` is null).
+  const missing = new Set(
+    visit.submittedAt
+      ? []
+      : evaluateVisitRound(points, visit.id, readToday, new Set(outcomeBy.keys()), aboveGoal).map((m) => m.field),
+  );
   const rows: RoundRow[] = points.map((p) => {
     const mine = readings.filter((r) => r.pointId === p.id);
     const today = mine.find((r) => r.siteVisitId === visit.id) ?? null;
@@ -447,10 +461,9 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
         : null,
       today: today ? { readingId: today.id, moistureLevel: today.moistureLevel } : null,
       outcome: outcomeBy.get(p.id) ?? null,
+      done: !missing.has(`point:${p.id}`),
     };
   });
-  // Submit was refused until every point was done, so a submitted round is
-  // complete even if a reading was invalidated later (its `today` is null).
-  const done = visit.submittedAt ? rows.length : rows.filter((r) => r.today || r.outcome).length;
+  const done = rows.filter((r) => r.done).length;
   return { visit, points: rows, done, total: rows.length };
 }

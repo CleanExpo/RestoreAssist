@@ -57,6 +57,10 @@ export interface AreaDryingState {
 export const DRY_COMPLETE_ESTIMATE_LABEL =
   "Estimate: drying complete for this area.";
 
+/** Every measured spot is dry, but one monitoring point has no valid reading. */
+export const DRY_UNREAD_ESTIMATE_LABEL =
+  "Estimate: waiting on a moisture reading in this area.";
+
 export function isAreaAtDryingGoal(
   state: Pick<AreaDryingState, "estimateLabel">,
 ): boolean {
@@ -89,6 +93,11 @@ export interface DryingTimelineAreaInput {
 export interface BuildDryingTimelineInput {
   areas: DryingTimelineAreaInput[];
   readings: DryingTimelineReadingInput[];
+  /**
+   * Return-visit round: the job's permanent points. As in certification, an
+   * area is not complete while one of them (not removed) has no valid reading.
+   */
+  points?: { id: string; room: string; status: string }[];
   /** From DryingGoalRecord.targetCategory — defaults to "Category 2" when not yet set. */
   targetCategory?: string | null;
   /** From DryingGoalRecord.targetClass — defaults to "Class 2" when not yet set. */
@@ -136,7 +145,12 @@ export function buildDryingTimeline(
       assessMaterial(readings, references, now, category, waterClass),
     );
 
-    // Complete only when every monitored material is at its own goal.
+    // Complete only when every monitored material is at its own goal, and
+    // every permanent point in the area has been read.
+    const read = new Set(areaReadings.map((r) => r.pointId));
+    const hasUnreadPoint = (input.points ?? []).some(
+      (p) => p.room === area.roomZoneId && p.status !== "REMOVED" && !read.has(p.id),
+    );
     const allDry = materials.every((m) => m.isDry);
     const wetMaterials = materials.filter((m) => !m.isDry);
     const status: AreaDryingStatus = wetMaterials.some(
@@ -146,7 +160,9 @@ export function buildDryingTimeline(
       : "on-track";
 
     const estimateLabel = allDry
-      ? DRY_COMPLETE_ESTIMATE_LABEL
+      ? hasUnreadPoint
+        ? DRY_UNREAD_ESTIMATE_LABEL
+        : DRY_COMPLETE_ESTIMATE_LABEL
       : buildProjectedEstimate(
           // The area is dry when its slowest material is.
           Math.max(...wetMaterials.map((m) => m.daysRemaining)),

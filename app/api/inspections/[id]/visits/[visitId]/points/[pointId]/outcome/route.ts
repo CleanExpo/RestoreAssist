@@ -14,6 +14,7 @@ import { authOptions } from "@/lib/auth";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
 import { getIdempotencyKey, withIdempotency } from "@/lib/idempotency";
+import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { visitRefusalResponse } from "@/lib/site-visits/visit-writes";
 import { clearPointOutcome, setPointOutcome } from "@/lib/site-visits/visit-round-writes";
 import { isPointOutcome, POINT_OUTCOME_VALUES } from "@/lib/site-visits/visit-round";
@@ -59,6 +60,8 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
       if (body && body.outcome === null) {
         const cleared = await clearPointOutcome(a.scope, args);
         if (!cleared.ok) return visitRefusalResponse(request, cleared.refusal);
+        // A point leaving or rejoining the round can change an area's drying state.
+        void notifyClientDryingChange(a.id);
         return NextResponse.json({ data: cleared.value });
       }
       if (!isPointOutcome(body?.outcome)) {
@@ -70,6 +73,7 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
       }
       const result = await setPointOutcome(a.scope, { ...args, outcome: body.outcome });
       if (!result.ok) return visitRefusalResponse(request, result.refusal);
+      void notifyClientDryingChange(a.id);
       return NextResponse.json({ data: result.value });
     }, {
       // With a key, the write completed the cached answer in its transaction.

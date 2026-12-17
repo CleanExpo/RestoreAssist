@@ -54,6 +54,7 @@ export async function GET(
         affectedAreas: { select: { id: true, roomZoneId: true } },
         // RA-8476: a voided reading stays on the job for audit, but the
         // client must not see it.
+        moisturePoints: { select: { id: true, room: true, status: true } },
         moistureReadings: {
           // RA-8476: a voided reading never reaches the portal.
           // RA-8508: baselines set the drying goal.
@@ -108,6 +109,7 @@ export async function GET(
     const dryingTimeline = buildDryingTimeline({
       areas: inspection.affectedAreas,
       readings: inspection.moistureReadings,
+      points: inspection.moisturePoints,
       targetCategory: dryingGoal?.targetCategory,
       targetClass: dryingGoal?.targetClass,
     });
