@@ -1,9 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FINANCE_MIN_CENTS, getFinancePartnerUrl } from "../finance-link";
 
 const env = { FINANCE_PARTNER_URL: "https://partner.example.com/apply" };
 
 describe("getFinancePartnerUrl", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("reads the partner from the FINANCE_PARTNER_URL server setting by default", () => {
+    vi.stubEnv("FINANCE_PARTNER_URL", undefined);
+    expect(getFinancePartnerUrl(500_000, "AUD")).toBeNull();
+    vi.stubEnv("FINANCE_PARTNER_URL", env.FINANCE_PARTNER_URL);
+    expect(getFinancePartnerUrl(500_000, "AUD")).toBe(env.FINANCE_PARTNER_URL);
+  });
   it("is off by default: no partner set means no link", () => {
     expect(getFinancePartnerUrl(500_000, "AUD", {})).toBeNull();
   });
