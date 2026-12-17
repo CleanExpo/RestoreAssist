@@ -82,6 +82,7 @@ describe("backupDueCrons away from a quarter-hour boundary", () => {
       "trial-reminders",
       "winback",
       "pricing-setup-reminders",
+      "invoice-reminders",
       "sync-xero-payments",
       "storage-mirror",
       "storage-mirror-recovery",
