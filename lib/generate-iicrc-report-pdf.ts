@@ -22,6 +22,7 @@
  *   9. Signed declaration
  */
 
+import { deploymentProductName } from "@/lib/white-label/platform-brand";
 import {
   mouldLabResultRows,
   shouldPrintMouldLabResults,
@@ -455,7 +456,7 @@ function drawPageHeader(
     height: 36,
     color: accent,
   });
-  p.drawText("RestoreAssist", {
+  p.drawText(sanitise(deploymentProductName()), {
     x: MARGIN,
     y: A4_H - 22,
     size: 13,
@@ -496,7 +497,7 @@ function drawPageFooter(
     },
   );
   p.drawText(
-    `Generated ${new Date().toLocaleDateString("en-AU")} by RestoreAssist`,
+    `Generated ${new Date().toLocaleDateString("en-AU")} by ${sanitise(deploymentProductName())}`,
     {
       x: A4_W - MARGIN - 145,
       y: 10,
