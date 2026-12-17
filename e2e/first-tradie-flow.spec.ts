@@ -266,63 +266,55 @@ test("first tradie tomorrow: signup → setup → inspection → report → invo
   // ──────────────────────────────────────────────────────────────
   // Seam 6: New Inspection via /dashboard/inspections/new
   //
-  // The NIRTechnicianInputForm auto-creates an Inspection ~1.5 s after
-  // address + postcode are populated (see ensureInspectionExists in
-  // components/NIRTechnicianInputForm.tsx). We assert visible UI
-  // confirmation by reading the inspectionId out of the API list once
-  // the auto-create fires, then navigating to the detail page.
+  // Save through the real form and use the draft URL to identify the exact
+  // job this run created, rather than picking the newest row from the list.
   // ──────────────────────────────────────────────────────────────
   let inspectionId = "";
-  await assertSeam("Dashboard → Inspection auto-created", async () => {
+  await assertSeam("Dashboard → water inspection saves and reopens", async () => {
+    const incident = "Reported: occupant noticed a leak. Observed: wet entry. Unknown: concealed extent.";
     await page.goto("/dashboard/inspections/new");
-    await expect(
-      page.getByRole("heading", { name: /new inspection/i }),
-    ).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole("heading", { name: /new inspection/i })).toBeVisible();
 
-    // Find the property address + postcode inputs (placeholders / labels
-    // in the form). Filling both triggers the debounced auto-create.
-    const address = page
-      .getByLabel(/property address/i)
-      .or(page.getByPlaceholder(/address/i))
-      .first();
-    const postcode = page
-      .getByLabel(/postcode/i)
-      .or(page.getByPlaceholder(/postcode|2000/i))
-      .first();
+    await page.getByRole("radio", { name: "Water Damage", exact: true }).check();
+    const notes = page.getByRole("textbox", { name: "Incident and first attendance" });
+    await expect(notes).toHaveValue("");
+    await notes.fill(incident);
+    const address = page.getByPlaceholder("Full property address");
+    const postcode = page.getByPlaceholder("0000");
     await address.fill("1 Demo Street, Sydney NSW 2000");
     await postcode.fill("2000");
-    // Save Draft refuses until a claim type is chosen (the IICRC standard
-    // that governs the job).
-    await page.getByRole("radio", { name: /water damage \(iicrc s500/i }).check();
-    // The form creates the inspection on an explicit action (Save Draft, a
-    // photo or submit; ensureInspectionExists), not on typing.
-    const saveDraft = page.getByRole("button", { name: /^save draft$/i });
-    await expect(saveDraft).toBeEnabled({ timeout: 10_000 });
-    await saveDraft.click();
-
-    // Wait up to 5 s for the auto-create to settle and the inspection to
-    // appear in the list.
-    await expect
-      .poll(
-        async () => {
-          const res = await page.request.get("/api/inspections?limit=5");
-          if (!res.ok()) return 0;
-          const body = await res.json();
-          return body?.inspections?.length ?? 0;
-        },
-        {
-          message: "Inspection auto-create never fired",
-          timeout: 8_000,
-        },
-      )
-      .toBeGreaterThan(0);
-
-    const listRes = await page.request.get("/api/inspections?limit=5");
-    const listBody = await listRes.json();
-    inspectionId = listBody.inspections[0].id as string;
-    expect(inspectionId, "Inspection id missing from list response").toMatch(
-      /^[a-z0-9-]+$/i,
+    const save = page.getByRole("button", { name: /^save draft$/i });
+    const initialSave = page.waitForResponse((response) =>
+      response.request().method() === "PUT" &&
+      /^\/api\/inspections\/[^/]+\/draft-snapshot$/.test(new URL(response.url()).pathname),
     );
+    await save.click();
+    expect((await initialSave).ok()).toBe(true);
+    await expect(page).toHaveURL(/\?[^#]*\bdraft=[a-z0-9-]+/i);
+    inspectionId = new URL(page.url()).searchParams.get("draft") ?? "";
+    expect(inspectionId).toMatch(/^[a-z0-9-]+$/i);
+
+    await page.reload();
+    await expect(notes).toHaveValue(incident);
+    const creates: string[] = [];
+    const watchCreate = (request: import("@playwright/test").Request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/inspections") {
+        creates.push(request.url());
+      }
+    };
+    page.on("request", watchCreate);
+    try {
+      const resave = page.waitForResponse((response) =>
+        response.request().method() === "PUT" &&
+        new URL(response.url()).pathname === `/api/inspections/${inspectionId}/draft-snapshot`,
+      );
+      await save.click();
+      expect((await resave).ok()).toBe(true);
+      expect(new URL(page.url()).searchParams.get("draft")).toBe(inspectionId);
+      expect(creates).toEqual([]);
+    } finally {
+      page.off("request", watchCreate);
+    }
   });
 
   // ──────────────────────────────────────────────────────────────
