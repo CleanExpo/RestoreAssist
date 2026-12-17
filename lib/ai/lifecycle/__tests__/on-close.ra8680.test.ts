@@ -28,10 +28,13 @@ vi.mock("@/lib/prisma", () => ({
     invoice: { findUnique: vi.fn(), findFirst: vi.fn() },
   },
 }));
-vi.mock("@/lib/ai/model-router", () => ({ routeAiRequest: vi.fn() }));
+vi.mock("@/lib/ai-provider", () => ({
+  getLatestAIIntegration: vi.fn(),
+  callAIProvider: vi.fn(),
+}));
 
 import { prisma } from "@/lib/prisma";
-import { routeAiRequest } from "@/lib/ai/model-router";
+import { callAIProvider, getLatestAIIntegration } from "@/lib/ai-provider";
 import { formatMoney } from "@/lib/locale/format";
 import { buildCloseSummary } from "../on-close";
 
@@ -93,22 +96,15 @@ function job(
 
 /** The AI answers with whatever dollar figure the test hands it. */
 function aiSays(text: string) {
-  fn(routeAiRequest).mockResolvedValue({
-    text,
-    model: "gemma-4-31b-it",
-    tier: "basic",
-    fellBack: false,
-    durationMs: 10,
-    taskType: "close_summary",
-  });
+  fn(callAIProvider).mockResolvedValue(text);
 }
 const promptSent = () =>
-  fn(routeAiRequest)
-    .mock.calls.map((c) => `${c[0].systemPrompt}\n${c[0].userPrompt}`)
+  fn(callAIProvider)
+    .mock.calls.map((c) => `${c[1].system}\n${c[1].prompt}`)
     .join("\n");
 
 const run = (userId: string) =>
-  buildCloseSummary({ inspectionId: "ins_1", userId, orgId: null });
+  buildCloseSummary({ inspectionId: "ins_1", userId });
 
 async function textOf(userId: string): Promise<string> {
   const out = await run(userId);
@@ -125,8 +121,12 @@ beforeEach(() => {
   fn(prisma.userInvite.findFirst).mockResolvedValue({
     usedAt: new Date("2026-05-01T00:00:00.000Z"),
   });
-  fn(prisma.user.updateMany).mockResolvedValue({ count: 1 });
-  fn(prisma.providerConnection.findFirst).mockResolvedValue(null);
+  fn(getLatestAIIntegration).mockResolvedValue({
+    id: "pc_1",
+    name: "Anthropic Claude",
+    apiKey: "sk-ant-synthetic",
+    provider: "anthropic",
+  });
   // The job's own invoice, and a foreign one that only an ID lookup can reach.
   fn(prisma.invoice.findFirst).mockResolvedValue({
     totalIncGST: 731937,
@@ -161,19 +161,18 @@ describe("RA-8680: the server finds the job's invoice (nothing comes from the br
     expect(promptSent()).toContain(OWN_TOTAL);
   });
 
-  it("an owner's fallback draft carries the job's real total (no credits left)", async () => {
-    fn(prisma.user.updateMany).mockResolvedValue({ count: 0 });
+  it("an owner's fallback draft carries the job's real total (no AI key)", async () => {
+    fn(getLatestAIIntegration).mockResolvedValue(null);
     const out = await run("owner-b");
     expect(out.ok && out.source).toBe("fallback");
     expect(out.ok && out.draft.text).toContain(OWN_TOTAL);
   });
 
   it("an invoice ID handed in by a caller is ignored: no lookup by ID, no foreign total", async () => {
-    fn(prisma.user.updateMany).mockResolvedValue({ count: 0 });
+    fn(getLatestAIIntegration).mockResolvedValue(null);
     const out = await buildCloseSummary({
       inspectionId: "ins_1",
       userId: "owner-b",
-      orgId: null,
       invoiceId: "inv_of_another_business",
     } as never);
     expect(prisma.invoice.findUnique).not.toHaveBeenCalled();
@@ -192,7 +191,7 @@ describe("RA-8680: the server finds the job's invoice (nothing comes from the br
 describe("RA-8680: a technician's draft holds no price", () => {
   it("the draft is the fixed template: no invoice read, no model call, no credit taken", async () => {
     const text = await textOf("tech-b");
-    expect(routeAiRequest).not.toHaveBeenCalled();
+    expect(callAIProvider).not.toHaveBeenCalled();
     expect(prisma.user.updateMany).not.toHaveBeenCalled();
     expect(prisma.invoice.findFirst).not.toHaveBeenCalled();
     expect(text).not.toContain(OWN_DIGITS);
@@ -202,7 +201,7 @@ describe("RA-8680: a technician's draft holds no price", () => {
   });
 
   it("fallback path: no dollar figure", async () => {
-    fn(prisma.user.updateMany).mockResolvedValue({ count: 0 });
+    fn(getLatestAIIntegration).mockResolvedValue(null);
     const text = await textOf("tech-b");
     expect(text).not.toContain(OWN_DIGITS);
     expect(text).not.toMatch(DOLLAR_FIGURE);
@@ -234,7 +233,7 @@ describe("RA-8680: a job with no invoice", () => {
   });
 
   it("fallback draft has no [total pending] placeholder and no total line", async () => {
-    fn(prisma.user.updateMany).mockResolvedValue({ count: 0 });
+    fn(getLatestAIIntegration).mockResolvedValue(null);
     const text = await textOf("owner-b");
     expect(text).not.toContain("[total pending]");
     expect(text).not.toContain("Total billed");
@@ -253,7 +252,7 @@ describe("RA-8680: a job with no invoice", () => {
     async (said) => {
       aiSays(said);
       const out = await run("owner-b");
-      expect(routeAiRequest).not.toHaveBeenCalled();
+      expect(callAIProvider).not.toHaveBeenCalled();
       expect(prisma.user.updateMany).not.toHaveBeenCalled();
       expect(out.ok && out.source).toBe("fallback");
       expect(out.ok && out.draft.text).not.toContain("1,210");
@@ -303,12 +302,12 @@ describe("RA-8680: the fixed template names a standard only for a water job", ()
   });
 
   it("a priced fire job that falls back to the template says nothing about water", async () => {
-    fn(prisma.user.updateMany).mockResolvedValue({ count: 0 });
+    fn(getLatestAIIntegration).mockResolvedValue(null);
     job("owner-b", "rep_1", "FIRE");
 
     const text = await textOf("owner-b");
 
-    expect(routeAiRequest).not.toHaveBeenCalled();
+    expect(callAIProvider).not.toHaveBeenCalled();
     expect(text).toContain(OWN_TOTAL);
     expect(text).not.toMatch(/water damage|S500/i);
   });
@@ -396,18 +395,18 @@ describe("RA-8680: the money rule is asked again after the model has answered", 
           ? inOrg("manager-b", "USER")
           : (rows[where.id] ?? null),
     );
-    fn(routeAiRequest).mockImplementation(async () => {
+    fn(callAIProvider).mockImplementation(async () => {
       demoted = true;
       return then();
     });
   }
 
   it("a role lowered while the model was drafting: no total in the reply", async () => {
-    demoteDuringModelCall(() => ({
-      text: `Job complete. Total billed ${OWN_TOTAL}. IICRC S500:2021.`,
-    }));
+    demoteDuringModelCall(
+      () => `Job complete. Total billed ${OWN_TOTAL}. IICRC S500:2021.`,
+    );
     const text = await textOf("manager-b");
-    expect(routeAiRequest).toHaveBeenCalledTimes(1);
+    expect(callAIProvider).toHaveBeenCalledTimes(1);
     expect(text).not.toContain(OWN_DIGITS);
     expect(text).toContain("NIR-2026-05-0001");
   });
@@ -440,7 +439,7 @@ describe("RA-8680: the total is written in the invoice's own currency", () => {
       const expected = `${formatMoney(731937, country)} ${currency}`;
       await run("owner-b");
       expect(promptSent()).toContain(expected);
-      fn(prisma.user.updateMany).mockResolvedValue({ count: 0 });
+      fn(getLatestAIIntegration).mockResolvedValue(null);
       expect(await textOf("owner-b")).toContain(expected);
     },
   );
@@ -448,7 +447,7 @@ describe("RA-8680: the total is written in the invoice's own currency", () => {
   it("a currency this product does not bill in is left out rather than mislabelled", async () => {
     invoiceIn("USD");
     const text = await textOf("owner-b");
-    expect(routeAiRequest).not.toHaveBeenCalled();
+    expect(callAIProvider).not.toHaveBeenCalled();
     expect(text).not.toContain(OWN_DIGITS);
     expect(text).not.toContain("Total billed");
   });
