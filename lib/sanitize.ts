@@ -57,6 +57,20 @@ export function decodeSanitizedEntities(input: string): string {
 }
 
 /**
+ * Undo every round of encoding: an older save could encode the same text each
+ * time it was saved. Null when it is still encoded after ten rounds.
+ */
+export function decodeAllSanitizedEntities(input: string): string | null {
+  let text = input;
+  for (let round = 0; round < 10; round++) {
+    const decoded = decodeSanitizedEntities(text);
+    if (decoded === text) return text;
+    text = decoded;
+  }
+  return null;
+}
+
+/**
  * Remove NUL bytes (U+0000), which Postgres TEXT/VARCHAR columns reject with
  * "08P01 insufficient data left in message". Unlike sanitizeString, this does
  * NOT strip HTML tags or entity-encode — it preserves the text verbatim, so it

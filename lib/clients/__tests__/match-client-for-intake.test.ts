@@ -39,7 +39,6 @@ function fakeTx(beforeLock?: (row: Row) => void) {
       expect(sql).toContain('WHERE "userId" = ?');
       return rows
         .filter((r) => r.userId === first && !r.isSample && matches(r, second))
-        .slice(0, Number(third))
         .map(({ id, createdAt }) => ({ id, createdAt: createdAt ?? new Date() }));
     }),
     client: {

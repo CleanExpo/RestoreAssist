@@ -18,7 +18,7 @@
  * can backtrack, so a long line costs linear time.
  */
 
-import { decodeSanitizedEntities } from "@/lib/sanitize";
+import { decodeAllSanitizedEntities } from "@/lib/sanitize";
 
 // RFC 5322 atext: every character a dot-atom local part may hold besides ".".
 const ATEXT = "A-Za-z0-9!#$%&'*+/=?^_`{|}~-";
@@ -89,10 +89,9 @@ export function extractEmailFromText(
   text: string | null | undefined,
 ): string | null {
   if (!text) return null;
-  // Read "o&#x27;brien@" as o'brien@, never as brien@. Text still encoded
-  // after that names nobody we can be sure of.
-  const plain = decodeSanitizedEntities(text);
-  if (decodeSanitizedEntities(plain) !== plain) return null;
+  // Read "o&#x27;brien@" as o'brien@, never as brien@.
+  const plain = decodeAllSanitizedEntities(text);
+  if (plain === null) return null;
   for (const match of plain.matchAll(TOKEN)) {
     const token = match[0];
     if (!token.includes("@")) continue;

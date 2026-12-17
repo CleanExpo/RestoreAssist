@@ -60,9 +60,6 @@ export function belongsToFormerBusiness(
   return Boolean(left && client.createdAt >= left.from && client.createdAt < left.until);
 }
 
-// More rows than can be used, so former-business ones never hide the rest.
-const READ_LIMIT = 20;
-
 // Compare literally so underscores and percent signs in email addresses
 // never act as wildcards.
 async function clientsByEmail(
@@ -76,8 +73,7 @@ async function clientsByEmail(
     WHERE "userId" = ${userId}
       AND "isSample" = false
       AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
-    ORDER BY "createdAt" ASC
-    LIMIT ${READ_LIMIT}`;
+    ORDER BY "createdAt" ASC`;
   return rows.filter((row) => !belongsToFormerBusiness(row, left));
 }
 
@@ -97,7 +93,6 @@ export async function clientsHoldingEmail(
       AND "isSample" = false
       AND lower(btrim("email", ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')) = ANY(${spellings})
     ORDER BY "createdAt" ASC
-    LIMIT ${READ_LIMIT}
     FOR UPDATE`;
   return rows.map(({ id, email: stored, phone, createdAt }) => ({
     id,

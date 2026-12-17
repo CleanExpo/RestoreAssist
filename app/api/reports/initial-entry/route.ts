@@ -28,7 +28,7 @@ import { getEffectiveSubscription } from "@/lib/organization-credits";
 import { resolveEffectivePricing } from "@/lib/pricing/effective-pricing";
 import { getEquipmentGroupById, getEquipmentPricingField } from "@/lib/equipment-matrix";
 import { extractEmailFromText } from "@/lib/contact-email";
-import { decodeSanitizedEntities } from "@/lib/sanitize";
+import { decodeAllSanitizedEntities } from "@/lib/sanitize";
 
 class InspectionLinkConflictError extends Error {}
 
@@ -306,7 +306,7 @@ export async function POST(request: NextRequest) {
         clientEmail = extractEmailFromText(contactDetails) ?? "";
         // Try to extract phone (look for phone patterns)
         // Digits inside the email address or an encoded character are not a phone.
-        const phoneMatch = decodeSanitizedEntities(contactDetails)
+        const phoneMatch = (decodeAllSanitizedEntities(contactDetails) ?? "")
           .replace(/[^\s,;:<>()[\]"]+/g, (word) => (word.includes("@") ? " " : word))
           .match(
           /(\+?\d{1,3}[\s-]?)?\(?\d{2,4}\)?[\s-]?\d{1,4}[\s-]?\d{1,4}[\s-]?\d{1,9}/,

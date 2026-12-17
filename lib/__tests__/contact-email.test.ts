@@ -13,7 +13,9 @@ import {
 describe("extractEmailFromText (RA-8960)", () => {
   it("reads an encoded apostrophe as part of the address, never as a break", () => {
     expect(extractEmailFromText("0400 111 222 o&#x27;brien@example.com")).toBe("o'brien@example.com");
-    expect(extractEmailFromText("o&amp;#x27;brien@example.com")).toBeNull();
+    expect(extractEmailFromText("o&amp;#x27;brien@example.com")).toBe("o'brien@example.com");
+    expect(extractEmailFromText("O&amp;#x27;Brien, pat@example.com")).toBe("pat@example.com");
+    expect(extractEmailFromText(`o&${"amp;".repeat(20)}#x27;brien@example.com`)).toBeNull();
   });
 
   it.each([
