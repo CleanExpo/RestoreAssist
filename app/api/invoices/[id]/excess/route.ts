@@ -12,7 +12,7 @@
  * An OPTION, not the default (founder ruling 17/12/2026, 22:24): a business
  * chooses how it bills each client. The split is offered only when the
  * invoice is billed to a client the business has set as an INSURER
- * (Client.clientType, lib/invoices/payment-terms.ts) and the homeowner owes
+ * (Client.clientKind, the ClientKind enum from #2923) and the homeowner owes
  * an excess. A private or commercial client is billed in full as usual.
  *
  * Owner scoping follows every other invoice route (`userId` on the row).
@@ -130,7 +130,7 @@ export async function GET(
       where: { id, userId: g.userId },
       select: {
         ...PAIR_SELECT,
-        client: { select: { clientType: true } },
+        client: { select: { clientKind: true } },
         excessInvoice: { select: PAIR_SELECT },
       },
     });
@@ -156,7 +156,7 @@ export async function GET(
         insurer: excessInvoice ? insurer : null,
         excess: excessInvoice,
         // Offered only for a job billed to an insurer-type client.
-        available: !excessInvoice && excessSplitAvailableFor(client?.clientType),
+        available: !excessInvoice && excessSplitAvailableFor(client?.clientKind),
       },
     });
   } catch (error) {
@@ -251,7 +251,7 @@ export async function POST(
             workspaceId: true,
             templateId: true,
             excessParentInvoiceId: true,
-            client: { select: { clientType: true } },
+            client: { select: { clientKind: true } },
             excessInvoice: { select: { id: true } },
             lineItems: {
               orderBy: { sortOrder: "asc" },
@@ -270,7 +270,7 @@ export async function POST(
         if (parent.excessParentInvoiceId) {
           throw new SplitConflict("This is already an excess invoice");
         }
-        if (!excessSplitAvailableFor(parent.client?.clientType)) {
+        if (!excessSplitAvailableFor(parent.client?.clientKind)) {
           throw new SplitConflict(
             "The excess can be billed separately only when this invoice is for a client set up as an insurer",
           );

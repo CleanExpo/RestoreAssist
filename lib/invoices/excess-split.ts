@@ -31,12 +31,12 @@ export type PayerRole = "INSURER" | "HOMEOWNER";
 
 /**
  * The split is an option, offered only when the invoice's client is one the
- * business has set up as an insurer (Client.clientType, see CLIENT_TYPES in
- * lib/invoices/payment-terms.ts). Founder ruling 17/12/2026: each business
+ * business has set up as an insurer (Client.clientKind, the ClientKind enum
+ * owned by #2923). Founder ruling 17/12/2026: each business
  * chooses how it bills; a private or commercial client is billed in full.
  */
-export function excessSplitAvailableFor(clientType: string | null | undefined): boolean {
-  return clientType === "INSURER";
+export function excessSplitAvailableFor(clientKind: string | null | undefined): boolean {
+  return clientKind === "INSURER";
 }
 
 /** Lines that may carry a negative unit price: Rounding (RA-7650) and the excess credit. */

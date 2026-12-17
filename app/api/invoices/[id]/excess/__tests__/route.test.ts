@@ -115,7 +115,7 @@ const post = (body: unknown, id = "inv_1") =>
   );
 const good = { excessAmount: 500, homeowner: { name: "Sam Homeowner", email: "sam@example.com" } };
 
-function seed(owner = "u_1", status = "DRAFT", clientType: string | null = "INSURER") {
+function seed(owner = "u_1", status = "DRAFT", clientKind: string | null = "INSURER") {
   store.invoices.clear();
   store.lines = [];
   store.created = [];
@@ -140,7 +140,7 @@ function seed(owner = "u_1", status = "DRAFT", clientType: string | null = "INSU
     workspaceId: "ws_1",
     excessParentInvoiceId: null,
     payerRole: null,
-    client: { clientType },
+    client: { clientKind },
   });
   store.lines.push(
     { id: "l1", invoiceId: "inv_1", description: "Drying", category: "Labour", quantity: 1, unitPrice: 200_000, gstRate: 10, sortOrder: 0 },
