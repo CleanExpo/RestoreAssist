@@ -9,7 +9,9 @@ import {
   invokeClaudeCloud,
   type TeacherTurn,
 } from "@/lib/live-teacher/claude-cloud";
+import { invokeOpenRouterCloud } from "@/lib/live-teacher/openrouter-cloud";
 import { buildTeacherContext } from "@/lib/live-teacher/build-teacher-context";
+import { getProviderCredentials } from "@/lib/workspace/provider-connections";
 import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
@@ -149,18 +151,48 @@ export async function POST(request: NextRequest) {
   // workspace's own Anthropic key after the subscription gate and pass it into
   // invokeClaudeCloud. Never spend the platform ANTHROPIC_API_KEY. On no key,
   // return the 402 NoWorkspaceKeyError shape (chatbot sibling pattern).
-  let workspaceKey: { workspaceId: string; apiKey: string };
+  //
+  // Founder ruling 17/12/2026 (BYOK): a workspace with no Anthropic key but an
+  // OpenRouter key runs Live Teacher on its OpenRouter key and the model it
+  // chose in AI key settings. Anthropic is tried first so existing workspaces
+  // are unchanged. Neither key -> the original Anthropic 402, unchanged.
+  let workspaceKey: {
+    workspaceId: string;
+    apiKey: string;
+    provider: "ANTHROPIC" | "OPENROUTER";
+    model?: string;
+  };
   try {
-    workspaceKey = await resolveWorkspaceAiKey(session.user.id, "ANTHROPIC");
+    const anthropic = await resolveWorkspaceAiKey(session.user.id, "ANTHROPIC");
+    workspaceKey = { ...anthropic, provider: "ANTHROPIC" };
   } catch (err) {
-    if (err instanceof NoWorkspaceKeyError) {
-      return apiError(request, {
-        code: "PAYMENT_REQUIRED",
-        message: err.message,
-        status: 402,
-      });
+    if (!(err instanceof NoWorkspaceKeyError)) {
+      return fromException(request, err, { stage: "turn-key" });
     }
-    return fromException(request, err, { stage: "turn-key" });
+    try {
+      const openrouter = await resolveWorkspaceAiKey(
+        session.user.id,
+        "OPENROUTER",
+      );
+      const credentials = await getProviderCredentials(
+        openrouter.workspaceId,
+        "OPENROUTER",
+      );
+      workspaceKey = {
+        ...openrouter,
+        provider: "OPENROUTER",
+        model: credentials?.model,
+      };
+    } catch (fallbackErr) {
+      if (fallbackErr instanceof NoWorkspaceKeyError) {
+        return apiError(request, {
+          code: "PAYMENT_REQUIRED",
+          message: err.message,
+          status: 402,
+        });
+      }
+      return fromException(request, fallbackErr, { stage: "turn-key" });
+    }
   }
 
   let body: TurnBody;
@@ -254,14 +286,21 @@ export async function POST(request: NextRequest) {
         // Get assistant response from the real cloud client (RA-6731).
         // invokeClaudeCloud handles its own API errors (Rule 7) and returns a
         // safe fallback rather than throwing.
-        const result = await invokeClaudeCloud({
+        const cloudInput = {
           sessionId: body.sessionId,
           context,
           history,
           userUtterance: body.utterance.trim(),
           apiKey: workspaceKey.apiKey,
           readOnlyTools: body.readOnlyTools === true,
-        });
+        };
+        const result =
+          workspaceKey.provider === "OPENROUTER"
+            ? await invokeOpenRouterCloud({
+                ...cloudInput,
+                model: workspaceKey.model,
+              })
+            : await invokeClaudeCloud(cloudInput);
 
         // invokeClaudeCloud grades confidence 0–100; TeacherUtterance.confidence
         // is a 0..1 Float, so normalise before persisting/streaming.
