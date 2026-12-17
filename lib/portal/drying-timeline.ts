@@ -4,7 +4,7 @@
  * Projects each affected area's drying trajectory using the same IICRC S500
  * exponential-decay model as the technician-facing drying goal
  * (lib/drying/target-curve.ts), then collapses the projection into a curated
- * on-track / needs-attention / awaiting-reading state with a plain-English "estimate" label.
+ * on-track / needs-attention / awaiting-reading / not-confirmed state with a plain-English "estimate" label.
  *
  * Moisture-content readings are legal exhibits (drying logs) — this module
  * NEVER returns a raw reading or MC% value, only the derived state and a
@@ -12,7 +12,7 @@
  */
 
 import { computeTargetCurve } from "@/lib/drying/target-curve";
-import { decodeSanitizedEntities, sanitizeString } from "@/lib/sanitize";
+import { areaIdsOfPoint, canonicalRoomName, type PointPlace } from "@/lib/moisture/point-area";
 import {
   isProgressReading,
   pickReferenceReadings,
@@ -42,7 +42,7 @@ const ESTIMATE_DATE_FORMAT: Intl.DateTimeFormatOptions = {
   year: "numeric",
 };
 
-export type AreaDryingStatus = "on-track" | "needs-attention" | "awaiting-reading";
+export type AreaDryingStatus = "on-track" | "needs-attention" | "awaiting-reading" | "not-confirmed";
 
 export interface AreaDryingState {
   areaId: string;
@@ -62,6 +62,10 @@ export const DRY_COMPLETE_ESTIMATE_LABEL =
 export const DRY_UNREAD_ESTIMATE_LABEL =
   "Estimate: waiting on a moisture reading in this area.";
 
+/** This area reads dry, but a monitoring point on the job has no known area. */
+export const DRY_NOT_CONFIRMED_ESTIMATE_LABEL =
+  "Estimate: drying not confirmed for this area yet.";
+
 export function isAreaAtDryingGoal(
   state: Pick<AreaDryingState, "estimateLabel">,
 ): boolean {
@@ -78,12 +82,8 @@ export interface DryingTimelineReadingInput {
   isBaseline: boolean;
   unit: string | null;
   invalidatedAt: Date | string | null;
-  /**
-   * Return-visit round: the permanent point the reading was taken at, if any.
-   * Its room names the area (the reading's location also carries the position).
-   */
+  /** Return-visit round: the permanent point the reading was taken at, if any. */
   pointId?: string | null;
-  point?: { room: string; status: string } | null;
 }
 
 export interface DryingTimelineAreaInput {
@@ -95,10 +95,11 @@ export interface BuildDryingTimelineInput {
   areas: DryingTimelineAreaInput[];
   readings: DryingTimelineReadingInput[];
   /**
-   * Return-visit round: the job's permanent points. As in certification, an
-   * area is not complete while one of them (not removed) has no valid reading.
+   * Return-visit round: the job's permanent points, removed ones included. As
+   * in certification, an area is not complete while one of them (not removed)
+   * has no valid reading. While one cannot be placed in any area, no area is.
    */
-  points?: { id: string; room: string; status: string }[];
+  points?: (PointPlace & { id: string; status: string })[];
   /** From DryingGoalRecord.targetCategory — defaults to "Category 2" when not yet set. */
   targetCategory?: string | null;
   /** From DryingGoalRecord.targetClass — defaults to "Class 2" when not yet set. */
@@ -124,22 +125,33 @@ export function buildDryingTimeline(
   // Reference readings set the goal; they are not themselves drying progress.
   const references = pickReferenceReadings(input.readings);
 
+  // Where each point is, worked out once; readings then follow their point by
+  // ID. Material that was cut out is not drying any more.
+  const points = input.points ?? [];
+  const measured = points
+    .filter((p) => p.status !== "REMOVED")
+    .map((p) => ({ id: p.id, areaIds: areaIdsOfPoint(p, input.areas) }));
+  const areaIdsByPoint = new Map(measured.map((p) => [p.id, p.areaIds]));
+  const known = new Set(points.map((p) => p.id));
+  // Fail safe: a point in no known area could be in any of them.
+  const hasUnplacedPoint =
+    measured.some((p) => p.areaIds.length === 0) ||
+    input.readings.some((r) => r.pointId && !known.has(r.pointId) && isProgressReading(r));
+
   for (const area of input.areas) {
-    // A point's room is typed on site, so "hallway" is the "Hallway" area.
-    const isPointHere = (p: { room: string; status: string }) =>
-      sameRoom(p.room, area.roomZoneId) && p.status !== "REMOVED";
     const areaReadings = input.readings
       .filter(
         (r) =>
-          // Material that was cut out is not drying any more.
-          (r.point ? isPointHere(r.point) : r.location === area.roomZoneId) &&
+          (r.pointId
+            ? areaIdsByPoint.get(r.pointId)?.includes(area.id)
+            : canonicalRoomName(r.location) === canonicalRoomName(area.roomZoneId)) &&
           isProgressReading(r),
       )
       .map((r) => ({ ...r, recordedAt: new Date(r.recordedAt) }))
       .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
 
     const read = new Set(areaReadings.map((r) => r.pointId));
-    const hasUnreadPoint = (input.points ?? []).some((p) => isPointHere(p) && !read.has(p.id));
+    const hasUnreadPoint = measured.some((p) => p.areaIds.includes(area.id) && !read.has(p.id));
     if (areaReadings.length === 0 && !hasUnreadPoint) continue;
 
     // RA-8536: an area can hold readings on several materials (timber floor,
@@ -163,12 +175,16 @@ export function buildDryingTimeline(
       ? "needs-attention"
       : allDry && hasUnreadPoint
         ? "awaiting-reading"
-        : "on-track";
+        : allDry && hasUnplacedPoint
+          ? "not-confirmed"
+          : "on-track";
 
     const estimateLabel = allDry
       ? hasUnreadPoint
         ? DRY_UNREAD_ESTIMATE_LABEL
-        : DRY_COMPLETE_ESTIMATE_LABEL
+        : hasUnplacedPoint
+          ? DRY_NOT_CONFIRMED_ESTIMATE_LABEL
+          : DRY_COMPLETE_ESTIMATE_LABEL
       : buildProjectedEstimate(
           // The area is dry when its slowest material is.
           Math.max(...wetMaterials.map((m) => m.daysRemaining)),
@@ -260,15 +276,6 @@ function buildProjectedEstimate(
     ? `Estimate: on track — expected dry by ${formattedDate}.`
     : `Estimate: needs attention — revised estimate dry by ${formattedDate}.`;
 }
-
-/**
- * One spelling for a room name. The draft save stores an area's name through
- * sanitizeString ("Kitchen &amp; Dining"); a point's room is stored as typed.
- * Decoding first makes the second pass give the same text for both.
- */
-const roomKey = (name: string) =>
-  sanitizeString(decodeSanitizedEntities(name), 200).toLowerCase();
-const sameRoom = (a: string, b: string) => roomKey(a) === roomKey(b);
 
 /** Split readings by permanent point, else by surfaceType, keeping each group's order. */
 function groupByPointOrSurface<T extends { surfaceType: string; pointId?: string | null }>(

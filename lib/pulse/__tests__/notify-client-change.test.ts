@@ -489,41 +489,35 @@ describe("notifyClientDryingChange", () => {
     expect(sends()).toBe(2);
   });
 
-  it("a point last read before the 5,000-reading window is not called unread", async () => {
-    const dry = { ...job().moistureReadings[0], moistureLevel: 1, pointId: null, point: null };
-    h.inspectionFindUnique.mockResolvedValue(
-      job({
-        moisturePoints: [{ id: "old", room: "Kitchen", status: "STOPPED" }],
-        moistureReadings: Array.from({ length: 5000 }, () => dry),
-      }),
-    );
-    h.readingFindMany.mockResolvedValueOnce([
-      { ...dry, recordedAt: new Date("2026-06-01T01:00:00Z"), pointId: "old", point: { room: "Kitchen", status: "STOPPED" } },
-    ]).mockResolvedValueOnce([]);
-
-    await notifyClientDryingChange("insp_1");
-
-    expect(h.readingFindMany.mock.calls[0][0]).toMatchObject({
-      where: { inspectionId: "insp_1", invalidatedAt: null, pointId: { in: ["old"] } },
-      distinct: ["pointId"],
+  describe("past the 5,000-reading window", () => {
+    const row = (over: Record<string, unknown>) => ({
+      ...job().moistureReadings[0], surfaceType: "timber", moistureLevel: 1, unit: "PERCENT_MC",
+      isBaseline: false, invalidatedAt: null, pointId: null, ...over,
     });
-    expect(sends()).toBe(1);
-    const email = JSON.stringify(h.send.mock.calls[0][0]);
-    expect(email).toContain("drying complete for this area");
-    expect(email).not.toContain("waiting on a moisture reading");
-  });
+    const old = { recordedAt: new Date("2026-06-01T01:00:00Z") };
+    const COMPLETE = "drying complete for this area";
+    const emailFor = async (recent: Record<string, unknown>, older: Record<string, unknown>, points: unknown[] = []) => {
+      h.inspectionFindUnique.mockResolvedValue(
+        job({ moisturePoints: points, moistureReadings: Array.from({ length: 5000 }, () => row(recent)) }),
+      );
+      h.readingFindMany.mockResolvedValue([row(recent), row({ ...older, ...old })]);
+      await notifyClientDryingChange("insp_1");
+      expect(h.readingFindMany.mock.calls[0][0]).toMatchObject({
+        where: { inspectionId: "insp_1", invalidatedAt: null },
+        distinct: ["pointId", "location", "surfaceType", "isBaseline", "unit"],
+      });
+      return JSON.stringify(h.send.mock.calls[0][0]);
+    };
 
-  it("uses a reference reading older than the 5,000-reading window", async () => {
-    const at14 = { ...job().moistureReadings[0], surfaceType: "timber", moistureLevel: 14, unit: "PERCENT_MC", isBaseline: false, invalidatedAt: null, pointId: null, point: null };
-    h.inspectionFindUnique.mockResolvedValue(job({ moistureReadings: Array.from({ length: 5000 }, () => at14) }));
-    h.readingFindMany.mockResolvedValue([
-      { ...at14, isBaseline: true, moistureLevel: 5, recordedAt: new Date("2026-06-01T01:00:00Z") },
-    ]);
-
-    await notifyClientDryingChange("insp_1");
-
-    expect(h.readingFindMany.mock.calls[0][0].where).toMatchObject({ isBaseline: true, invalidatedAt: null, recordedAt: { lt: at14.recordedAt } });
-    expect(JSON.stringify(h.send.mock.calls[0][0])).not.toContain("drying complete for this area");
+    it("a point last read before it is not called unread", async () => {
+      expect(await emailFor({}, { pointId: "old" }, [{ id: "old", room: "Kitchen", status: "STOPPED" }])).toContain(COMPLETE);
+    });
+    it("a reference reading from before it still sets the goal", async () => {
+      expect(await emailFor({ moistureLevel: 14 }, { isBaseline: true, moistureLevel: 5 })).not.toContain(COMPLETE);
+    });
+    it("a wet spot with no permanent point, last read before it, still counts", async () => {
+      expect(await emailFor({}, { surfaceType: "plasterboard", moistureLevel: 30 })).not.toContain(COMPLETE);
+    });
   });
 
   it("sends nothing when no area has a reading", async () => {

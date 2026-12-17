@@ -121,6 +121,7 @@ const DRYING_STATUS_LABEL: Record<AreaDryingState["status"], string> = {
   "on-track": "On track",
   "needs-attention": "Needs attention",
   "awaiting-reading": "Waiting on a reading",
+  "not-confirmed": "Not confirmed",
 };
 
 /**

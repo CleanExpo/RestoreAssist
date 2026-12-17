@@ -39,7 +39,6 @@ const DRYING_READING_SELECT = {
   unit: true,
   invalidatedAt: true,
   pointId: true,
-  point: { select: { room: true, status: true } },
 } as const;
 
 /**
@@ -215,7 +214,7 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     where: { id: inspectionId },
     select: {
       affectedAreas: { select: { id: true, roomZoneId: true } },
-      moisturePoints: { select: { id: true, room: true, status: true } },
+      moisturePoints: { select: { id: true, room: true, status: true, sketchRoomId: true, sketchRoom: { select: { name: true } } } },
       moistureReadings: {
         // A voided reading must never be what the client is told about.
         where: { invalidatedAt: null },
@@ -231,33 +230,20 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     return;
   }
 
-  // Past the bound, a point last read long ago would look unread. Fetch the
-  // newest valid reading of each point the bound left out, and the older
-  // reference readings, which set the goals.
+  // Past the bound, a spot last read long ago would vanish or look unread, and
+  // an old reference would no longer set its goal. Add the newest valid
+  // reading of every spot, whatever its age. Newest first, as above.
   const readings = [...job.moistureReadings];
   if (readings.length === MAX_READINGS) {
-    const seen = new Set(readings.map((r) => r.pointId));
+    const newestPerSpot = await prisma.moistureReading.findMany({
+      where: { inspectionId, invalidatedAt: null },
+      select: DRYING_READING_SELECT,
+      orderBy: { recordedAt: "desc" },
+      distinct: ["pointId", "location", "surfaceType", "isBaseline", "unit"],
+      take: MAX_READINGS,
+    });
     const oldest = readings[readings.length - 1].recordedAt;
-    const leftOut = job.moisturePoints.filter((p) => p.status !== "REMOVED" && !seen.has(p.id));
-    if (leftOut.length > 0) {
-      readings.push(
-        ...(await prisma.moistureReading.findMany({
-          where: { inspectionId, invalidatedAt: null, pointId: { in: leftOut.map((p) => p.id) } },
-          select: DRYING_READING_SELECT,
-          orderBy: { recordedAt: "desc" },
-          distinct: ["pointId"],
-          take: leftOut.length,
-        })),
-      );
-    }
-    readings.push(
-      ...(await prisma.moistureReading.findMany({
-        where: { inspectionId, invalidatedAt: null, isBaseline: true, recordedAt: { lt: oldest } },
-        select: DRYING_READING_SELECT,
-        orderBy: { recordedAt: "desc" },
-        take: MAX_READINGS,
-      })),
-    );
+    readings.push(...newestPerSpot.filter((r) => r.recordedAt <= oldest));
   }
 
   const goal = await prisma.dryingGoalRecord.findUnique({

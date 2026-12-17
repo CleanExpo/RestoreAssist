@@ -49,7 +49,13 @@ describe.skipIf(!process.env.DATABASE_URL)("a stopped point whose goal moved, on
     const on = (visitId: string, pointId: string) => ({ inspectionId, visitId, pointId, userId, now: new Date() });
 
     const v1 = await start();
-    const hall = ok(await addPoint(scope, { inspectionId, visitId: v1, userId, now: new Date(), data: point("Hall", 1) })).point.id;
+    // Typed " hall" on site: stored under the job's own area name.
+    await prisma.affectedArea.create({
+      data: { inspectionId, roomZoneId: "Hall", affectedSquareFootage: 10, waterSource: "clean water" },
+    });
+    const added = ok(await addPoint(scope, { inspectionId, visitId: v1, userId, now: new Date(), data: point(" hall", 1) })).point;
+    expect(added.room).toBe("Hall");
+    const hall = added.id;
     const kitchen = ok(await addPoint(scope, { inspectionId, visitId: v1, userId, now: new Date(), data: point("Kitchen", 24) })).point.id;
     ok(await setPointOutcome(scope, { ...on(v1, hall), outcome: "DRY_STOPPED" }));
     await submit(v1);

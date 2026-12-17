@@ -54,7 +54,7 @@ export async function GET(
         affectedAreas: { select: { id: true, roomZoneId: true } },
         // RA-8476: a voided reading stays on the job for audit, but the
         // client must not see it.
-        moisturePoints: { select: { id: true, room: true, status: true } },
+        moisturePoints: { select: { id: true, room: true, status: true, sketchRoomId: true, sketchRoom: { select: { name: true } } } },
         moistureReadings: {
           // RA-8476: a voided reading never reaches the portal.
           // RA-8508: baselines set the drying goal.
@@ -68,7 +68,6 @@ export async function GET(
             unit: true,
             invalidatedAt: true,
             pointId: true,
-            point: { select: { room: true, status: true } },
           },
         },
       },
