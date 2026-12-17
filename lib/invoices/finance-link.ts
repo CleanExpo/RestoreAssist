@@ -11,13 +11,15 @@
  * RestoreAssist only links out. No customer data is sent to the partner.
  */
 
+import { readEnv } from "@/lib/env";
+
 export const FINANCE_MIN_CENTS = 275_000;
 const FINANCE_CURRENCIES = new Set(["AUD", "NZD"]);
 
 export function getFinancePartnerUrl(
   amountDueCents: number,
   currency: string,
-  env: { FINANCE_PARTNER_URL?: string } = process.env,
+  env: { FINANCE_PARTNER_URL?: string } = { FINANCE_PARTNER_URL: readEnv("FINANCE_PARTNER_URL") },
 ): string | null {
   const raw = env.FINANCE_PARTNER_URL?.trim();
   if (!raw) return null;

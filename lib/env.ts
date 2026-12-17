@@ -245,6 +245,8 @@ export const ENV_SCHEMA = {
   SCOUT_AGENT_LLM_PROVIDER: { required: false },
   TENANT_DATABASE_HOST_ALLOWLIST: { required: false },
   TENANT_DATABASE_PROVISIONING_ENABLED: { required: false },
+  // "Spread the cost" finance partner link on large invoices (lib/invoices/finance-link).
+  FINANCE_PARTNER_URL: { required: false },
   NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: { required: false },
   PLATFORM_SUPPORT_DEV_OPEN: { required: false },
 } as const satisfies Record<string, EnvVarSpec>;
