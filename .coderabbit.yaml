@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# RA-9190. CodeRabbit may not edit the PR description. Its edit starts every
+# workflow that runs on `edited`, GitHub refuses to run "Migration additive-only
+# check" for a bot, and a good PR turns red with a startup failure. The summary
+# goes in CodeRabbit's own walkthrough comment instead.
+# scripts/ci/__tests__/migration-additive-check.test.mjs fails if this changes.
+inheritance: true # everything else stays as set in the CodeRabbit dashboard
+reviews:
+  high_level_summary_in_walkthrough: true
