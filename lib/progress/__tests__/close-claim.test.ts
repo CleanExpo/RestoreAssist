@@ -134,6 +134,17 @@ it("clears a WHS hold on a claim that names only its report", async () => {
   });
   const findMany = vi.fn().mockResolvedValue([]);
   Object.assign(prisma.wHSIncident, { findMany });
+  Object.assign(tx.wHSIncident, { findMany });
   expect(await transition({ ...args, key: "whs_cleared" })).toMatchObject({ ok: true });
   expect(findMany.mock.calls[0][0].where.inspectionId).toBe("job");
+});
+
+it("keeps the WHS hold when an incident opens while it is being cleared", async () => {
+  prisma.claimProgress.findUnique.mockResolvedValueOnce({
+    id: "cp", reportId: "rep", inspectionId: "job", currentState: "WHS_HOLD", version: 1,
+  });
+  Object.assign(prisma.wHSIncident, { findMany: vi.fn().mockResolvedValue([]) });
+  Object.assign(tx.wHSIncident, { findMany: vi.fn().mockResolvedValue([{ id: "new", severity: "HIGH" }]) });
+  expect(await transition({ ...args, key: "whs_cleared" })).toMatchObject({ ok: false, code: "GUARD_FAILED" });
+  expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
 });

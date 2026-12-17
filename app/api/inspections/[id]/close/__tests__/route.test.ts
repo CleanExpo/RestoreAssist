@@ -726,6 +726,18 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 
+  it("doesn't reveal or close a linked claim when the person can't open its report", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    assertReportTenancy.mockResolvedValue({ ok: false, status: 404, reason: "Report not found" });
+    claimProgressFindFirst.mockResolvedValue({
+      id: "cp_1", inspectionId: "ins_1", reportId: "rep_1", currentState: "DISPUTED", version: 1,
+    });
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).not.toMatch(/disput/i);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("asks for reconciliation, not payment, when the job's invoice is already paid", async () => {
     getServerSession.mockResolvedValueOnce(session);
     loadTransitionContext.mockResolvedValueOnce({

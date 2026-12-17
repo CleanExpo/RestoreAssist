@@ -301,8 +301,10 @@ export async function transition(
   // fleshes this out in a follow-up PR — see .claude/board-2026-04-18/00-board-minutes.md §5.2)
   // An older claim may name only its report. Closing it and clearing a WHS hold
   // read the job's records, so find that job and check this person can open it.
+  // Both are also checked again below, with those records locked.
+  const readsJob = args.key === "close_claim" || args.key === "whs_cleared";
   let inspectionId = cp.inspectionId;
-  if (!inspectionId && (args.key === "close_claim" || args.key === "whs_cleared")) {
+  if (!inspectionId && readsJob) {
     const job = await prisma.inspection.findFirst({
       where: { reportId: cp.reportId },
       select: { id: true },
@@ -356,14 +358,14 @@ export async function transition(
   try {
     const result = await prisma.$transaction(async (tx) => {
       let guardSnapshot = initial;
-      if (args.key === "close_claim") {
+      if (readsJob) {
         const locked = await lockCloseEvidence(tx, context);
         if (!locked) throw new StaleVersionError();
         if (locked.wrongReport) {
           return {
             failed: {
               passed: false,
-              reason: "The claim's job is linked to a different report. Check the report link before closing the claim.",
+              reason: "The claim's job is linked to a different report. Check the report link first.",
               snapshot: { gate: "report_link" },
             } satisfies GuardResult,
           };
@@ -374,7 +376,7 @@ export async function transition(
       const updated = await tx.claimProgress.updateMany({
         where: {
           id: cp.id, version: expectedVersion,
-          ...(args.key === "close_claim" && { inspectionId: cp.inspectionId, reportId: cp.reportId }),
+          ...(readsJob && { inspectionId: cp.inspectionId, reportId: cp.reportId }),
         },
         data: {
           currentState: toState,
@@ -484,7 +486,7 @@ export async function transition(
 
     return { ok: true, data: result.trans };
   } catch (err) {
-    if (err instanceof StaleVersionError || (args.key === "close_claim" && isCloseConflict(err))) {
+    if (err instanceof StaleVersionError || (readsJob && isCloseConflict(err))) {
       void recordTransitionBlocked({
         claimProgressId: cp.id,
         transitionKey: args.key,

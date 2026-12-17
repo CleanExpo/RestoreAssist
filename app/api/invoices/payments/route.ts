@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownPayments } from "@/lib/invoices/own-payments";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
@@ -31,7 +32,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const where: any = {
-      invoice: { userId: session.user.id },
+      ...ownPayments(session.user.id),
     };
     if (from)
       where.paymentDate = { ...(where.paymentDate || {}), gte: new Date(from) };
@@ -94,7 +95,7 @@ export async function PATCH(request: NextRequest) {
     const existing = await prisma.invoicePayment.findFirst({
       where: {
         id,
-        invoice: { userId: session.user.id },
+        ...ownPayments(session.user.id),
       },
     });
 
@@ -106,7 +107,7 @@ export async function PATCH(request: NextRequest) {
       });
 
     const updated = await prisma.invoicePayment.update({
-      where: { id, invoice: { userId: session.user.id } },
+      where: { id, ...ownPayments(session.user.id) },
       data: {
         reconciled: reconciled ?? true,
         reconciledAt: reconciled !== false ? new Date() : null,

@@ -214,6 +214,29 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           },
           select: progressSelect,
         });
+        const reportOnly = !progress && job.reportId !== null;
+        if (reportOnly) {
+          progress = await tx.claimProgress.findFirst({
+            where: { reportId: job.reportId! },
+            select: progressSelect,
+          });
+        }
+        if (progress && !canOpenReport) {
+          return {
+            code: 409 as const,
+            error: "Job can't be closed yet",
+            missing: [] as string[],
+            reasons: ["This job's claim sits on a report you can't open. Ask a manager to close the job."],
+          };
+        }
+        if (progress && reportOnly && progress.inspectionId !== null) {
+          return {
+            code: 409 as const,
+            error: "Job can't be closed yet",
+            missing: [] as string[],
+            reasons: ["The claim for this report is linked to a different job. Check the claim's job link before closing this one."],
+          };
+        }
         if (progress && progress.reportId !== job.reportId) {
           return {
             code: 409 as const,
@@ -221,28 +244,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             missing: [] as string[],
             reasons: ["The claim is linked to a different report. Check the report link before closing the job."],
           };
-        }
-        if (!progress && job.reportId) {
-          progress = await tx.claimProgress.findFirst({
-            where: { reportId: job.reportId },
-            select: progressSelect,
-          });
-          if (progress && !canOpenReport) {
-            return {
-              code: 409 as const,
-              error: "Job can't be closed yet",
-              missing: [] as string[],
-              reasons: ["This job's claim sits on a report you can't open. Ask a manager to close the job."],
-            };
-          }
-          if (progress && progress.inspectionId !== null) {
-            return {
-              code: 409 as const,
-              error: "Job can't be closed yet",
-              missing: [] as string[],
-              reasons: ["The claim for this report is linked to a different job. Check the claim's job link before closing this one."],
-            };
-          }
         }
 
         const readiness = await closeReadinessChecks(tx, inspectionId);
