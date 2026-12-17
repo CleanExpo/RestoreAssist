@@ -112,6 +112,7 @@ Rules:
 const PHASE1_TOOL_NAMES: readonly ToolName[] = [
   "take_reading",
   "check_report_gaps",
+  "check_room_gaps",
   "flag_whs_hazard",
   "fill_scope_item",
   "lookup_iicrc",
@@ -126,6 +127,7 @@ const PHASE1_TOOL_NAMES: readonly ToolName[] = [
  */
 export const READ_ONLY_TOOL_NAMES: readonly ToolName[] = [
   "check_report_gaps",
+  "check_room_gaps",
   "lookup_iicrc",
   "recommend_method",
 ];
