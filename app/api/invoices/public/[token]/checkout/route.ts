@@ -25,8 +25,9 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
 import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
+import { readEnv } from "@/lib/env";
 
-const APP_URL = process.env.NEXTAUTH_URL || "https://restoreassist.app";
+const APP_URL = readEnv("NEXTAUTH_URL") || "https://restoreassist.app";
 
 const NOT_AVAILABLE =
   "Online payment is not available for this invoice. Please contact the business that sent it.";
