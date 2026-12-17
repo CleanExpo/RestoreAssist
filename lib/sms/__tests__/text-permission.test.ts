@@ -1,16 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ job: null as unknown, client: vi.fn(), bills: vi.fn(), twilio: vi.fn(), write: vi.fn() }));
+const m = vi.hoisted(() => ({ job: null as unknown, client: vi.fn(), bills: vi.fn(), twilio: vi.fn(), write: vi.fn(), role: vi.fn(), reach: vi.fn() }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
-    user: { findUnique: async () => ({ role: "ADMIN" }) },
+    user: { findUnique: m.role },
     client: { findFirst: m.client },
     organization: { findUnique: async () => ({ name: "Brisbane Water Rescue", country: "AU" }) },
     inspection: { findFirst: async () => m.job },
   },
 }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
-  resolveClientReach: async () => ({ ok: true, data: {} }),
+  resolveClientReach: m.reach,
   resolveInspectionWrite: m.write,
 }));
 vi.mock("@/lib/organization-credits", () => ({
@@ -45,6 +45,8 @@ beforeEach(() => {
   m.bills.mockResolvedValue(true);
   m.twilio.mockResolvedValue({ ok: true, twilio: {} });
   m.write.mockResolvedValue({ ok: true });
+  m.role.mockResolvedValue({ role: "ADMIN" });
+  m.reach.mockResolvedValue({ ok: true, data: {} });
 });
 
 describe("what the job page shows about texts", () => {
@@ -89,9 +91,19 @@ describe("what the job page shows about texts", () => {
     expect(JSON.stringify(shown)).not.toContain("0487");
   });
 
-  it("the job still opens when the account cannot be read", async () => {
-    m.twilio.mockRejectedValue(new Error("db down"));
-    expect((await show()).texts).toMatchObject({ on: false, canTurnOn: false });
+  it.each([
+    ["role", m.role],
+    ["write access", m.write],
+    ["client access", m.reach],
+    ["client", m.client],
+    ["Twilio account", m.twilio],
+  ])("the job still opens, with texts off and a reason, when the %s cannot be read", async (_what, lookup) => {
+    lookup.mockRejectedValue(new Error("db down"));
+    expect(await show()).toEqual({
+      // Not proven, so no control is offered and no number is shown.
+      canManageTexts: false,
+      texts: { on: false, canTurnOn: false, reason: expect.stringMatching(/couldn't check/) },
+    });
   });
 
   it("a manager who cannot edit the job is offered nothing (D-023)", async () => {

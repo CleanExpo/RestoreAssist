@@ -135,12 +135,12 @@ describe("Voice & SMS connections", () => {
 
   it.each([
     [401, { status: "invalid_api_key" }, false, "FAILED"],
-    [401, { status: "missing_permissions" }, true, "ACTIVE"],
-    [401, { code: "missing_permissions" }, true, "ACTIVE"],
-    [401, "missing_permissions", true, "ACTIVE"],
-    [403, { status: "missing_permissions" }, true, "ACTIVE"],
-    [403, { code: "missing_permissions" }, true, "ACTIVE"],
-    [403, "missing_permissions", true, "ACTIVE"],
+    [401, { status: "missing_permissions" }, false, "FAILED"],
+    [401, { code: "missing_permissions" }, false, "FAILED"],
+    [401, "missing_permissions", false, "FAILED"],
+    [403, { status: "missing_permissions" }, false, "FAILED"],
+    [403, { code: "missing_permissions" }, false, "FAILED"],
+    [403, "missing_permissions", false, "FAILED"],
     [403, undefined, false, "FAILED"],
     [403, { status: "invalid_api_key" }, false, "FAILED"],
   ] as const)("handles ElevenLabs voice listing status %i", async (status, detail, valid, expected) => {
@@ -148,7 +148,10 @@ describe("Voice & SMS connections", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ detail }, { status })));
     const result = await validateProviderKey("ws_1", "ELEVENLABS");
     expect(result.valid).toBe(valid);
-    if (status === 403 && !valid) {
+    if (JSON.stringify(detail)?.includes("missing_permissions")) {
+      // Says what to change, rather than "connected" and then an error listing voices.
+      expect(result.errorMessage).toMatch(/can't list your voices.*Voices.*Read/);
+    } else if (status === 403) {
       expect(result.errorMessage).toBe("ElevenLabs refused this key. Check it in your ElevenLabs account.");
     }
     expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({

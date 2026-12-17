@@ -300,6 +300,25 @@ describe("on my way", () => {
     expect(m.send).not.toHaveBeenCalled();
   });
 
+  // The accounting import gives a client without an email one of these.
+  describe.each(["ext-int_1-42@client.invalid", "ext-int_1-42@client.local"])("an imported client with the placeholder %s", (email) => {
+    beforeEach(() => { Object.assign((m.job as { client: object }).client, { email }); });
+
+    it("is texted: a missing email does not make a demo", async () => {
+      expect(await onTheWay()).toEqual({ status: "SUBMITTED" });
+      expect(m.send).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ["marked as a sample", { isSample: true }],
+      ["numbered as a demo", { inspectionNumber: "NIR-2026-04-DEMO-admin_1" }],
+    ])("is still refused on a job %s", async (_why, job) => {
+      Object.assign(m.job as object, job);
+      expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "DEMO_JOB" });
+      expect(m.send).not.toHaveBeenCalled();
+    });
+  });
+
   it("a real job whose mobile only looks like the fictional ones still sends", async () => {
     Object.assign(m.job as object, { smsConsentMobile: "+61491570007" });
     (m.job as { client: { phone: string } }).client.phone = "0491 570 007";

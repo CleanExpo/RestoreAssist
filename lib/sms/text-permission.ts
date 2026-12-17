@@ -202,7 +202,10 @@ export interface ClientTextControls {
   canManageTexts: boolean;
   /** The linked client's number, only when the caller may also see that client. */
   client?: { phone: string | null };
-  /** What the texting rule says now, not what was last saved. */
+  /**
+   * What the texting rule says now, not what was last saved. Absent for a
+   * caller who may not manage texts; present without it when the check failed.
+   */
   texts?: {
     /** A text would go if the technician tapped the button. */
     on: boolean;
@@ -225,6 +228,22 @@ export async function clientTextControls(
   session: SessionLike & { user: { id: string } },
   job: { id: string; userId: string; clientId: string | null },
 ): Promise<ClientTextControls> {
+  try {
+    return await readTextControls(session, job);
+  } catch (err) {
+    // A role, access, plan or account lookup failed. The job still opens.
+    console.error("[client-text] check failed:", err instanceof Error ? err.name : "error");
+    return {
+      canManageTexts: false,
+      texts: { on: false, canTurnOn: false, reason: "We couldn't check whether this job can be texted. Refresh the page." },
+    };
+  }
+}
+
+async function readTextControls(
+  session: SessionLike & { user: { id: string } },
+  job: { id: string; userId: string; clientId: string | null },
+): Promise<ClientTextControls> {
   if (
     !(await hasOwnerJobActions(session.user.id, job.userId)) ||
     !(await resolveInspectionWrite(session, job.id)).ok
@@ -232,18 +251,7 @@ export async function clientTextControls(
     return { canManageTexts: false };
   }
   const client = job.clientId ? await reachableClient(session, job.clientId) : null;
-  let answer: TextPermission;
-  try {
-    answer = await mayTextClient({ inspectionId: job.id, actorUserId: session.user.id });
-  } catch (err) {
-    // The job still opens when the Twilio account or plan cannot be read.
-    console.error("[client-text] check failed:", err instanceof Error ? err.name : "error");
-    return {
-      canManageTexts: true,
-      ...(client ? { client: { phone: client.phone } } : {}),
-      texts: { on: false, canTurnOn: false, reason: "We couldn't check whether this job can be texted. Refresh the page." },
-    };
-  }
+  const answer = await mayTextClient({ inspectionId: job.id, actorUserId: session.user.id });
   if (answer.ok) {
     return {
       canManageTexts: true,

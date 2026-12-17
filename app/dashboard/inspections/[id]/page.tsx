@@ -1757,7 +1757,7 @@ export default function InspectionDetailPage({
           </Dialog>
       </header>
 
-      {inspection.canManageTexts && inspection.texts && (
+      {inspection.texts && (
         <section className={cn(INSPECTION_HUB_CARD, "p-3 sm:p-4")}>
           <label className="flex items-start gap-3 cursor-pointer">
             <input
@@ -1784,7 +1784,7 @@ export default function InspectionDetailPage({
             </span>
           </label>
           {/* Saved as on but refused now: without this it would start again by itself. */}
-          {inspection.smsUpdatesEnabled && !inspection.texts.on && (
+          {inspection.canManageTexts && inspection.smsUpdatesEnabled && !inspection.texts.on && (
             <button
               type="button"
               disabled={pulseSaving}

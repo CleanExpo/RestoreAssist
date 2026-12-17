@@ -598,9 +598,9 @@ async function testProviderKey(
 
 /**
  * ElevenLabs: search the account's voices (GET /v2/voices, one result). Reads
- * only; no characters are spent. A scoped key may return 401 or 403. A pass
- * shows the key is accepted, not that it is allowed to generate speech: a
- * scoped key may still be refused when used.
+ * only; no characters are spent. A key limited so it cannot list voices fails
+ * here with what to change, instead of connecting and then failing in use. A
+ * pass does not show the key may generate speech.
  */
 async function testElevenLabsKey(apiKey: string, signal: AbortSignal): Promise<void> {
   const res = await reachProvider("ElevenLabs", () =>
@@ -613,7 +613,9 @@ async function testElevenLabsKey(apiKey: string, signal: AbortSignal): Promise<v
   if (res.status === 401 || res.status === 403) {
     const body = await res.json().catch(() => null);
     const detail = body?.detail;
-    if (detail?.status === "missing_permissions" || detail?.code === "missing_permissions" || detail === "missing_permissions") return;
+    if (detail?.status === "missing_permissions" || detail?.code === "missing_permissions" || detail === "missing_permissions") {
+      throw new Error("This key can't list your voices. In ElevenLabs, set the key's Voices permission to Read, then click 'Check account' again.");
+    }
     if (res.status === 403) throw new Error("ElevenLabs refused this key. Check it in your ElevenLabs account.");
   }
   if (!res.ok) throw new Error(`ElevenLabs key check failed (${res.status})`);

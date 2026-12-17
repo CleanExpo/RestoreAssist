@@ -10,6 +10,15 @@ import { isDemoOrReservedRecipient } from "@/lib/email/reserved-recipient";
 /** Job numbers the demo seeds use. Real ones end in hex, which has no M or O. */
 const DEMO_JOB_NUMBER = /^NIR-\d{4}-\d{2}-DEMO(-|$)/;
 
+/**
+ * What the accounting import gives a real client who has no email. Email must
+ * never go there, but it says nothing about whether the job is a demo.
+ */
+const NO_EMAIL_PLACEHOLDER = /@client\.(invalid|local)$/i;
+
+const isDemoEmail = (email: string) =>
+  !NO_EMAIL_PLACEHOLDER.test(email.trim()) && isDemoOrReservedRecipient(email);
+
 const DEMO_MOBILES = new Set([
   // Seeded before this change. Neither is reserved, so a real person may hold it.
   "+61412345678",
@@ -39,7 +48,7 @@ export function isDemoJob(
     DEMO_JOB_NUMBER.test(job.inspectionNumber) ||
     job.report?.isSample === true ||
     job.client?.isSample === true ||
-    (Boolean(job.client?.email) && isDemoOrReservedRecipient(job.client!.email!)) ||
+    (Boolean(job.client?.email) && isDemoEmail(job.client!.email!)) ||
     (mobile !== null && DEMO_MOBILES.has(mobile))
   );
 }
