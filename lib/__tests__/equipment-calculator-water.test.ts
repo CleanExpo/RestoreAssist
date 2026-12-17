@@ -209,7 +209,7 @@ describe("calculateEquipment — citations", () => {
     });
     const allowed = ["§12.5", "§12.4.2", "§12.3.2"];
     for (const item of r.equipmentList) {
-      expect(item.iicrcReference).toContain("S500:2021");
+      expect(item.iicrcReference).toContain("S500:2025");
       expect(
         allowed.some((s) => item.iicrcReference.includes(s)),
         `unexpected citation: ${item.iicrcReference}`,
