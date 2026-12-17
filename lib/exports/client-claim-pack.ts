@@ -11,6 +11,8 @@
  *   invoices/<number>.pdf    every issued invoice on the job, with payments shown
  *   photos/NN-<caption>.jpg  every job photo, numbered, plus photos/captions.csv
  *   moisture-readings.csv    every reading that has not been withdrawn
+ *   communication-record.csv the job's append-only chain of custody: every
+ *                            client-facing event, with the SHA-256 of what was sent
  *   scope-of-works.csv       the accepted quote's lines, with amounts
  *
  * It is a download the restorer chooses to give. Nothing is sent to an
@@ -30,7 +32,8 @@ import {
   resolvePhotoSource,
 } from "@/lib/reports/inspection-photos-to-images";
 import { generateInvoicePDF } from "@/lib/invoices/pdf-generator";
-import { formatDate, formatMoney, type Country } from "@/lib/locale/format";
+import { formatDate, formatDateTime, formatMoney, type Country } from "@/lib/locale/format";
+import { listCommsEvents } from "@/lib/jobs/comms-chain";
 
 export const MAX_PACK_PHOTOS = 300;
 export const MAX_PACK_READINGS = 2000;
@@ -124,6 +127,64 @@ export function readingsCsv(readings: PackReading[], country: Country): string {
   ]);
 }
 
+export interface PackCommsEvent {
+  kind: string;
+  channel: string;
+  actorKind: string;
+  summary: string;
+  contentSha256: string | null;
+  occurredAt: Date;
+}
+
+const COMMS_KIND_LABEL: Record<string, string> = {
+  INTRO_AND_AUTHORITY_SENT: "Introduction and authority form sent",
+  AUTHORITY_FORM_SENT: "Authority form sent",
+  AUTHORITY_FORM_VIEWED: "Authority form opened",
+  AUTHORITY_FORM_SIGNED: "Authority form signed",
+  REMINDER_SENT: "Reminder sent",
+  DEPOSIT_PAID: "Deposit paid",
+  READY_TO_BOOK: "Ready to book",
+  BOOKING_OVERRIDE: "Booked before all conditions were met (reason recorded)",
+  BOOKING_CONFIRMED: "Booking confirmed",
+  REPORT_RELEASED: "Report released",
+};
+
+const COMMS_CHANNEL_LABEL: Record<string, string> = {
+  EMAIL: "Email",
+  PORTAL: "Client portal",
+  SYSTEM: "System",
+  IN_APP: "In the app",
+};
+
+const COMMS_ACTOR_LABEL: Record<string, string> = {
+  client: "You",
+  staff: "Our staff",
+  system: "Automatic",
+};
+
+/**
+ * The job's communication record, oldest first. The UTC timestamp and the
+ * SHA-256 let anyone check a copy of what was sent against this record.
+ */
+export function communicationRecordCsv(
+  events: PackCommsEvent[],
+  country: Country,
+  timezone?: string | null,
+): string {
+  return toCsv([
+    ["When", "When (UTC)", "What happened", "How", "Who", "Details", "SHA-256 of what was sent"],
+    ...events.map((e) => [
+      formatDateTime(e.occurredAt, country, timezone),
+      e.occurredAt.toISOString(),
+      COMMS_KIND_LABEL[e.kind] ?? e.kind,
+      COMMS_CHANNEL_LABEL[e.channel] ?? e.channel,
+      COMMS_ACTOR_LABEL[e.actorKind] ?? e.actorKind,
+      e.summary,
+      e.contentSha256 ?? "",
+    ]),
+  ]);
+}
+
 export interface PackScopeLine {
   category: string | null;
   description: string;
@@ -159,6 +220,7 @@ export interface CoverFacts {
   photoCount: number;
   readingCount: number;
   scopeLineCount: number;
+  commsEventCount?: number;
 }
 
 /** The cover page, as lines of plain English for the client. */
@@ -193,6 +255,12 @@ export function coverLines(f: CoverFacts, country: Country, today: Date): string
   }
   if (f.scopeLineCount > 0) {
     lines.push("- scope-of-works.csv: each item of work you approved, with its amount.");
+  }
+  if ((f.commsEventCount ?? 0) > 0) {
+    lines.push(
+      `- communication-record.csv: ${f.commsEventCount} dated records of what we sent you and when,`,
+      "  from the first email to the report. Each sent item has a fingerprint (SHA-256) that proves it is unchanged.",
+    );
   }
   lines.push("");
   if (f.invoices.length > 0) {
@@ -483,6 +551,22 @@ export async function buildClientClaimPack(
     archive.append(scopeCsv(scope, country), { name: "scope-of-works.csv" });
   }
 
+  // communication-record.csv — the chain of custody, read only for this job.
+  let commsEvents: Awaited<ReturnType<typeof listCommsEvents>> = [];
+  if (inspection.reportId) {
+    try {
+      commsEvents = await listCommsEvents(inspection.reportId);
+    } catch (err) {
+      console.error("[Claim pack] communication record failed", { inspectionId, err });
+      missing.push("The communication record could not be included.");
+    }
+  }
+  if (commsEvents.length > 0) {
+    archive.append(communicationRecordCsv(commsEvents, country), {
+      name: "communication-record.csv",
+    });
+  }
+
   // 00-Read-me-first.pdf
   const lines = coverLines(
     {
@@ -504,6 +588,7 @@ export async function buildClientClaimPack(
       photoCount: files.filter(Boolean).length,
       readingCount: inspection.moistureReadings.length,
       scopeLineCount: scope.length,
+      commsEventCount: commsEvents.length,
     },
     country,
     new Date(),

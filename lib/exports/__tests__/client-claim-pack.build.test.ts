@@ -4,11 +4,13 @@ import JSZip from "jszip";
 const inspectionFindUnique = vi.fn();
 const invoiceFindMany = vi.fn();
 const estimateFindFirst = vi.fn();
+const commsFindMany = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     inspection: { findUnique: (...a: unknown[]) => inspectionFindUnique(...a) },
     invoice: { findMany: (...a: unknown[]) => invoiceFindMany(...a) },
     estimate: { findFirst: (...a: unknown[]) => estimateFindFirst(...a) },
+    jobCommsEvent: { findMany: (...a: unknown[]) => commsFindMany(...a) },
   },
 }));
 vi.mock("@/lib/reports/render-report-pdf", () => ({
@@ -41,6 +43,7 @@ beforeEach(() => {
   invoiceFindMany.mockResolvedValue([
     { id: "i1", invoiceNumber: "RA-2026-0001", status: "PAID", invoiceDate: new Date(), dueDate: new Date(), paidDate: new Date(), customerName: "Jo", customerEmail: null, customerPhone: null, customerAddress: null, customerABN: null, subtotalExGST: 100, gstAmount: 10, totalIncGST: 110, amountPaid: 110, amountDue: 0, terms: null, footer: null, discountAmount: 0, discountPercentage: null, shippingAmount: 0, lineItems: [], payments: [] },
   ]);
+  commsFindMany.mockResolvedValue([]);
   estimateFindFirst.mockResolvedValue({ lineItems: [{ category: "Mitigation", description: "Extract", qty: 1, unit: "hr", subtotal: 100 }] });
 });
 
@@ -81,5 +84,35 @@ describe("buildClientClaimPack", () => {
   it("leaves out withdrawn moisture readings", async () => {
     await buildClientClaimPack("insp_1", "AU");
     expect(inspectionFindUnique.mock.calls[0][0].select.moistureReadings.where).toEqual({ invalidatedAt: null });
+  });
+
+  it("adds the communication record, with the fingerprint of what was sent", async () => {
+    commsFindMany.mockResolvedValue([
+      { id: "e1", kind: "INTRO_AND_AUTHORITY_SENT", channel: "EMAIL", actorKind: "system", actorUserId: null, summary: "Introduction and authority form emailed", contentSha256: "a".repeat(64), occurredAt: new Date("2026-12-10T00:00:00Z") },
+      { id: "e2", kind: "AUTHORITY_FORM_SIGNED", channel: "PORTAL", actorKind: "client", actorUserId: null, summary: "Signed by Jo Citizen", contentSha256: null, occurredAt: new Date("2026-12-10T01:00:00Z") },
+    ]);
+    const pack = await buildClientClaimPack("insp_1", "AU");
+    const zip = await JSZip.loadAsync(pack.buffer);
+    const csv = await zip.file("communication-record.csv")!.async("string");
+    expect(csv).toContain("Introduction and authority form sent");
+    expect(csv).toContain("a".repeat(64));
+    expect(csv).toContain("2026-12-10T01:00:00.000Z");
+    expect(csv).toContain("Authority form signed");
+  });
+
+  it("reads the communication record for this job only", async () => {
+    await buildClientClaimPack("insp_1", "AU");
+    expect(commsFindMany.mock.calls[0][0].where).toEqual({ reportId: "rep_1" });
+  });
+
+  it("leaves the communication record out when there is none, and keeps the pack if it fails", async () => {
+    let pack = await buildClientClaimPack("insp_1", "AU");
+    let zip = await JSZip.loadAsync(pack.buffer);
+    expect(zip.file("communication-record.csv")).toBeNull();
+    commsFindMany.mockRejectedValueOnce(new Error("db down"));
+    pack = await buildClientClaimPack("insp_1", "AU");
+    zip = await JSZip.loadAsync(pack.buffer);
+    expect(zip.file("report.pdf")).not.toBeNull();
+    expect(pack.missing).toContain("The communication record could not be included.");
   });
 });
