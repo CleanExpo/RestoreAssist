@@ -16,6 +16,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { INACTIVE_INSPECTION_STATUSES } from "@/lib/inspections/active-status";
+import { REPORT_DELIVERY_EVIDENCE_ACTIONS } from "@/lib/lifecycle/report-delivery";
 import type { OfficeToolContext, OfficeToolResult } from "./types";
 
 export const OWNER_LIST_LIMIT = 20;
@@ -23,6 +24,10 @@ export const OWNER_LIST_LIMIT = 20;
 export const STALLED_AFTER_DAYS = 5;
 /** A report still in draft or pending for this long needs a follow-up. */
 export const REPORT_FOLLOW_UP_AFTER_DAYS = 3;
+/** A finished report not sent after this long needs chasing. */
+export const REPORT_SEND_AFTER_DAYS = 2;
+/** Finished reports checked for a sent record, most recent first. */
+export const REPORT_SENT_CHECK_LIMIT = 200;
 /** Invoices checked against Xero sync records, newest first. */
 export const XERO_CHECK_LIMIT = 200;
 
@@ -268,8 +273,59 @@ export const getReportFollowUps: OwnerTool = async (ctx, reach) => {
         daysSinceChange: daysSince(r.updatedAt, now),
       })),
     },
+  };
+};
+
+/**
+ * Finished reports with no record of being sent, REPORT_SEND_AFTER_DAYS after
+ * they were finished. "Sent" is the same evidence Close Job reads: an AuditLog
+ * REPORT_SENT (emailed to the client from RestoreAssist) or REPORT_DELIVERED
+ * row on the report. A generated insurer link is not evidence of delivery.
+ *
+ * AuditLog rows are looked up only by the ids of reports already read through
+ * the caller's reach, so no other business's rows can be counted.
+ */
+export const getReportsNotSent: OwnerTool = async (ctx, reach) => {
+  const now = nowOf(ctx);
+  const cutoff = new Date(now.getTime() - REPORT_SEND_AFTER_DAYS * DAY_MS);
+  const finished = await prisma.report.findMany({
+    where: {
+      AND: [reach.jobs, { status: "COMPLETED" as const }, { updatedAt: { lt: cutoff } }],
+    },
+    orderBy: { updatedAt: "desc" },
+    take: REPORT_SENT_CHECK_LIMIT,
+    select: { id: true, title: true, updatedAt: true },
+  });
+  const ids = finished.map((r) => r.id);
+  const sentRows =
+    ids.length === 0
+      ? []
+      : await prisma.auditLog.findMany({
+          where: {
+            entityType: "Report",
+            entityId: { in: ids },
+            action: { in: [...REPORT_DELIVERY_EVIDENCE_ACTIONS] },
+          },
+          take: ids.length * 4,
+          select: { entityId: true },
+        });
+  const sent = new Set(sentRows.map((r) => r.entityId));
+  const notSent = finished.filter((r) => !sent.has(r.id));
+  return {
+    tool: "get_reports_not_sent",
+    facts: {
+      sendAfterDays: REPORT_SEND_AFTER_DAYS,
+      finishedReportsChecked: finished.length,
+      sent: finished.length - notSent.length,
+      notSent: notSent.length,
+      reports: notSent
+        .sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime())
+        .slice(0, OWNER_LIST_LIMIT)
+        .map((r) => ({ report: r.title, daysSinceFinished: daysSince(r.updatedAt, now) })),
+    },
     gaps: [
-      "Whether a finished report was sent to the customer or insurer is not recorded on the report, so 'reports not sent' cannot be answered yet.",
+      "Only reports emailed to the customer from RestoreAssist count as sent. Sharing an insurer link, emailing from the business's own account, or printing is not recorded as sending.",
+      `Days since finished is measured from the report's last change. At most the ${REPORT_SENT_CHECK_LIMIT} most recently finished reports are checked.`,
     ],
   };
 };
@@ -394,6 +450,7 @@ export const OWNER_TOOLS = {
   get_unpaid_invoices: getUnpaidInvoices,
   get_invoice_follow_ups_due: getInvoiceFollowUpsDue,
   get_report_follow_ups: getReportFollowUps,
+  get_reports_not_sent: getReportsNotSent,
   get_authority_forms_missing: getAuthorityFormsMissing,
   get_xero_reconciliation: getXeroReconciliation,
   get_week_revenue: getWeekRevenue,

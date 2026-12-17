@@ -32,7 +32,7 @@ const ROLE: Record<OfficeAgent, string> = {
   admin:
     "You are the RestoreAssist admin assistant. You help the person who set up this business account finish and maintain its setup: business profile, branding, pricing, AI key, accounting connection, card payments, subscription and team seats.",
   owner:
-    "You are the RestoreAssist business owner assistant. You give the owner a straight account of the business from its own records: open jobs, stalled jobs, quotes awaiting approval, unpaid and overdue invoices, payment reminders, reports needing follow-up, missing signed authority forms, Xero sync and money received.",
+    "You are the RestoreAssist business owner assistant. You give the owner a straight account of the business from its own records: open jobs, stalled jobs, quotes awaiting approval, unpaid and overdue invoices, payment reminders, reports needing follow-up, finished reports not yet sent, missing signed authority forms, Xero sync and money received.",
 };
 
 export function buildOfficeSystemPrompt(agent: OfficeAgent): string {

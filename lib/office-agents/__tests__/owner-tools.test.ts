@@ -48,11 +48,19 @@ const prismaMock = vi.hoisted(() => {
     },
     report: {
       count: rec("report", "count", 1),
-      findMany: rec("report", "findMany", (args: { select?: { authorityForms?: unknown } }) =>
+      findMany: rec("report", "findMany", (args: { select?: { authorityForms?: unknown; id?: boolean } }) =>
         args.select?.authorityForms
           ? [{ title: "Bathroom flood", authorityForms: [] }]
-          : [{ title: "Bedroom ceiling", status: "DRAFT", updatedAt: new Date("2026-12-10T00:00:00Z") }],
+          : args.select?.id
+            ? [
+                { id: "rep1", title: "Lounge flood", updatedAt: new Date("2026-12-12T00:00:00Z") },
+                { id: "rep2", title: "Laundry leak", updatedAt: new Date("2026-12-08T00:00:00Z") },
+              ]
+            : [{ title: "Bedroom ceiling", status: "DRAFT", updatedAt: new Date("2026-12-10T00:00:00Z") }],
       ),
+    },
+    auditLog: {
+      findMany: rec("auditLog", "findMany", [{ entityId: "rep1" }]),
     },
     xeroSyncStatus: {
       findMany: rec("xeroSyncStatus", "findMany", [
@@ -119,6 +127,11 @@ describe("owner tools: tenancy", () => {
       // were themselves read through the reach. Its ids must be those.
       if (where.includes('"entityType":"invoice"')) {
         expect(where).toContain('"in":["inv1","inv2","inv3"]');
+        continue;
+      }
+      // AuditLog sent records are keyed by report ids read through the reach.
+      if (where.includes('"entityType":"Report"')) {
+        expect(where).toContain('"in":["rep1","rep2"]');
         continue;
       }
       expect(where).toContain(reach);
@@ -198,10 +211,27 @@ describe("owner tools: what each answers", () => {
     expect(f.reminders[0]).toMatchObject({ invoiceNumber: "RA-2026-0007", daysLate: 2 });
   });
 
-  it("lists reports needing follow-up and names the 'not sent' gap", async () => {
+  it("lists reports needing follow-up", async () => {
     const r = await dispatchOfficeTool("owner", "get_report_follow_ups", {}, ctxFor());
     expect((r.facts as any).reports[0]).toMatchObject({ report: "Bedroom ceiling", stage: "DRAFT", daysSinceChange: 7 });
-    expect(r.gaps?.join(" ")).toMatch(/sent to the customer/);
+  });
+
+  it("lists finished reports with no sent record, using Close Job's evidence", async () => {
+    const r = await dispatchOfficeTool("owner", "get_reports_not_sent", {}, ctxFor());
+    expect(r.facts).toMatchObject({ finishedReportsChecked: 2, sent: 1, notSent: 1 });
+    expect((r.facts as any).reports).toEqual([{ report: "Laundry leak", daysSinceFinished: 9 }]);
+    const audit = calls.find((c) => c.model === "auditLog")!;
+    expect(JSON.stringify(audit.args)).toContain('"action":{"in":["REPORT_SENT","REPORT_DELIVERED"]}');
+    const finished = calls.find((c) => c.model === "report" && JSON.stringify(c.args).includes('"COMPLETED"'))!;
+    expect(JSON.stringify((finished.args as any).where)).toContain(JSON.stringify(CALLER_REACH));
+    expect(r.gaps?.join(" ")).toMatch(/insurer link/);
+  });
+
+  it("never reads sent records for reports outside the caller's reach", async () => {
+    await dispatchOfficeTool("owner", "get_reports_not_sent", {}, ctxFor());
+    const audit = calls.find((c) => c.model === "auditLog")!;
+    const where = (audit.args as { where: { entityId?: { in?: string[] } } }).where;
+    expect(where.entityId?.in).toEqual(["rep1", "rep2"]);
   });
 
   it("lists started jobs with no signed authority form", async () => {
