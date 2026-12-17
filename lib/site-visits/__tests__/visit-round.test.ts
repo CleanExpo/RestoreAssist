@@ -31,9 +31,7 @@ const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =
     return row[k] === v;
   });
 
-let areaNames: string[] = [];
 const tx = {
-  affectedArea: { findMany: async () => areaNames.map((roomZoneId, i) => ({ id: `a${i}`, roomZoneId })) },
   inspection: { findUnique: async () => ({ status: "IN_PROGRESS" }) },
   siteVisit: { findFirst: async () => ({ ...db.visit }) },
   moisturePoint: {
@@ -353,16 +351,6 @@ describe("adding a point", () => {
     db.idempotencyLost = true;
     const res = await addPoint(SCOPE, { ...base, data, idempotency: idem });
     expect(res).toMatchObject({ ok: false, refusal: { status: 409 } });
-  });
-
-  it.each([
-    ["kitchen & dining", "Kitchen & Dining"], // the area's own name, though stored encoded twice
-    ["Rear Room", "Rear Room"], // not an area on the job: kept as typed
-  ])("typed as %s, is stored as %s", async (typed, stored) => {
-    areaNames = ["Hallway", "Kitchen &amp;amp; Dining"];
-    const res = await addPoint(SCOPE, { ...base, data: { ...data, room: typed } });
-    areaNames = [];
-    expect((res as { value: { point: { room: string } } }).value.point.room).toBe(stored);
   });
 
   it("needs no retry record without a key", async () => {

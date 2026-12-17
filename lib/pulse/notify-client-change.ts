@@ -17,7 +17,12 @@ import {
   buildClientStatusFeed,
   clientStepRank,
 } from "@/lib/portal/client-status-feed";
-import { buildDryingTimeline } from "@/lib/portal/drying-timeline";
+import { CURRENT_DRYING_JOB_SELECT } from "@/lib/moisture/current-drying";
+import {
+  buildDryingTimeline,
+  DRYING_TIMELINE_GOAL_SELECT,
+  dryingTimelineInput,
+} from "@/lib/portal/drying-timeline";
 import { auDateKey } from "./au-date";
 import {
   dispatchPulseNotification,
@@ -27,19 +32,6 @@ import {
 } from "./dispatcher";
 
 const DRYING_EVENT = "DRYING_GOAL_CHANGE";
-
-// More readings than any real job holds; a bound, not a business rule.
-const MAX_READINGS = 5000;
-const DRYING_READING_SELECT = {
-  location: true,
-  surfaceType: true,
-  moistureLevel: true,
-  recordedAt: true,
-  isBaseline: true,
-  unit: true,
-  invalidatedAt: true,
-  pointId: true,
-} as const;
 
 /**
  * Keep the request alive until the email work ends, so a host that stops work
@@ -214,15 +206,7 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     where: { id: inspectionId },
     select: {
       affectedAreas: { select: { id: true, roomZoneId: true } },
-      moisturePoints: { select: { id: true, room: true, status: true, sketchRoomId: true, sketchRoom: { select: { name: true } } } },
-      moistureReadings: {
-        // A voided reading must never be what the client is told about.
-        where: { invalidatedAt: null },
-        select: DRYING_READING_SELECT,
-        // Newest first, so the bound can only ever drop the oldest readings.
-        orderBy: { recordedAt: "desc" },
-        take: MAX_READINGS,
-      },
+      ...CURRENT_DRYING_JOB_SELECT,
     },
   });
   if (!job) {
@@ -230,34 +214,11 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     return;
   }
 
-  // Past the bound, a spot last read long ago would vanish or look unread, and
-  // an old reference would no longer set its goal. Add the newest valid
-  // reading of every spot, whatever its age. Newest first, as above.
-  const readings = [...job.moistureReadings];
-  if (readings.length === MAX_READINGS) {
-    const newestPerSpot = await prisma.moistureReading.findMany({
-      where: { inspectionId, invalidatedAt: null },
-      select: DRYING_READING_SELECT,
-      orderBy: { recordedAt: "desc" },
-      distinct: ["pointId", "location", "surfaceType", "isBaseline", "unit"],
-      take: MAX_READINGS,
-    });
-    const oldest = readings[readings.length - 1].recordedAt;
-    readings.push(...newestPerSpot.filter((r) => r.recordedAt <= oldest));
-  }
-
   const goal = await prisma.dryingGoalRecord.findUnique({
     where: { inspectionId },
-    select: { targetCategory: true, targetClass: true },
+    select: DRYING_TIMELINE_GOAL_SELECT,
   });
-  const areas = buildDryingTimeline({
-    areas: job.affectedAreas,
-    readings: readings.reverse(),
-    points: job.moisturePoints,
-    targetCategory: goal?.targetCategory,
-    targetClass: goal?.targetClass,
-    now,
-  });
+  const areas = buildDryingTimeline({ ...dryingTimelineInput(job, goal), now });
   if (areas.length === 0) {
     logOutcome(inspectionId, "drying", "skipped:no_areas");
     return;

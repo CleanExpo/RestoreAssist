@@ -2,6 +2,8 @@ import { prisma } from "@/lib/prisma";
 import type { CronJobResult } from "./runner";
 import { dispatchPulseNotification } from "@/lib/pulse/dispatcher";
 import { buildDailyDigest } from "@/lib/pulse/digest";
+import { CURRENT_DRYING_JOB_SELECT } from "@/lib/moisture/current-drying";
+import { DRYING_TIMELINE_GOAL_SELECT, dryingTimelineInput } from "@/lib/portal/drying-timeline";
 import { buildClientStatusFeed } from "@/lib/portal/client-status-feed";
 import { countBusinessDaysBetween } from "@/lib/pulse/business-days";
 import { auDateKey } from "@/lib/pulse/au-date";
@@ -90,20 +92,7 @@ export async function runPulseDigest(): Promise<CronJobResult> {
       createdAt: true,
       report: { select: { id: true, status: true } },
       affectedAreas: { select: { id: true, roomZoneId: true } },
-      moisturePoints: { select: { id: true, room: true, status: true, sketchRoomId: true, sketchRoom: { select: { name: true } } } },
-      moistureReadings: {
-        select: {
-          location: true,
-          surfaceType: true,
-          moistureLevel: true,
-          recordedAt: true,
-          // RA-8508: references set the goal; invalidated readings never count.
-          isBaseline: true,
-          unit: true,
-          invalidatedAt: true,
-          pointId: true,
-        },
-      },
+      ...CURRENT_DRYING_JOB_SELECT,
     },
     take: 1000, // CLAUDE.md rule 3 — explicit bound on every findMany
   });
@@ -132,7 +121,7 @@ export async function runPulseDigest(): Promise<CronJobResult> {
     await Promise.all([
       prisma.dryingGoalRecord.findMany({
         where: { inspectionId: { in: inspectionIds } },
-        select: { inspectionId: true, targetCategory: true, targetClass: true },
+        select: { inspectionId: true, ...DRYING_TIMELINE_GOAL_SELECT },
       }),
       prisma.inspectionWorkflow.findMany({
         where: { inspectionId: { in: inspectionIds } },
@@ -168,14 +157,7 @@ export async function runPulseDigest(): Promise<CronJobResult> {
 
   for (const job of jobs) {
     const dryingGoal = dryingGoalByJob.get(job.id);
-    const digest = buildDailyDigest({
-      areas: job.affectedAreas,
-      readings: job.moistureReadings,
-      points: job.moisturePoints,
-      targetCategory: dryingGoal?.targetCategory,
-      targetClass: dryingGoal?.targetClass,
-      now,
-    });
+    const digest = buildDailyDigest({ ...dryingTimelineInput(job, dryingGoal), now });
 
     let digestSentThisRun = false;
     if (digest) {

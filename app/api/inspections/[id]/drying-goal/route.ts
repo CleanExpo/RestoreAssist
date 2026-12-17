@@ -84,7 +84,8 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     if (record) {
       // Read the highest initial moisture reading for this inspection (if any)
       const readings = await prisma.moistureReading.findMany({
-        where: { inspectionId },
+        // Material that was cut out is not drying, as in certification.
+        where: { inspectionId, OR: [{ pointId: null }, { point: { status: { not: "REMOVED" } } }] },
         select: { moistureLevel: true, surfaceType: true },
         take: 200,
         orderBy: { recordedAt: "desc" },

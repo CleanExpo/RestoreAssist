@@ -37,6 +37,8 @@ beforeEach(() => {
     status: "SCOPED",
     report: { id: "r_1", status: "DRAFT" },
     affectedAreas: [{ id: "area_1", roomZoneId: "Master Bedroom" }],
+    moisturePoints: [],
+    siteVisits: [],
     moistureReadings: [
       {
         location: "Master Bedroom",

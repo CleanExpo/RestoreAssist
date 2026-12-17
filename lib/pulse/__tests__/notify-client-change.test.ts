@@ -15,7 +15,6 @@ const h = vi.hoisted(() => ({
   inspectionFindUnique: vi.fn(),
   approvalFindMany: vi.fn(),
   goalFindUnique: vi.fn(),
-  readingFindMany: vi.fn(),
   clientFindFirst: vi.fn(),
   send: vi.fn(),
   reportError: vi.fn(),
@@ -32,7 +31,6 @@ vi.mock("@/lib/prisma", () => ({
     inspection: { findUnique: h.inspectionFindUnique },
     reportApproval: { findMany: h.approvalFindMany },
     dryingGoalRecord: { findUnique: h.goalFindUnique },
-    moistureReading: { findMany: h.readingFindMany },
     client: {
       findFirst: h.clientFindFirst,
       findMany: async (args: unknown) => {
@@ -132,6 +130,7 @@ function job(over: Record<string, unknown> = {}) {
     client: null,
     affectedAreas: [{ id: "a1", roomZoneId: "Kitchen" }],
     moisturePoints: [],
+    siteVisits: [],
     moistureReadings: [
       {
         location: "Kitchen",
@@ -489,35 +488,13 @@ describe("notifyClientDryingChange", () => {
     expect(sends()).toBe(2);
   });
 
-  describe("past the 5,000-reading window", () => {
-    const row = (over: Record<string, unknown>) => ({
-      ...job().moistureReadings[0], surfaceType: "timber", moistureLevel: 1, unit: "PERCENT_MC",
-      isBaseline: false, invalidatedAt: null, pointId: null, ...over,
-    });
-    const old = { recordedAt: new Date("2026-06-01T01:00:00Z") };
-    const COMPLETE = "drying complete for this area";
-    const emailFor = async (recent: Record<string, unknown>, older: Record<string, unknown>, points: unknown[] = []) => {
-      h.inspectionFindUnique.mockResolvedValue(
-        job({ moisturePoints: points, moistureReadings: Array.from({ length: 5000 }, () => row(recent)) }),
-      );
-      h.readingFindMany.mockResolvedValue([row(recent), row({ ...older, ...old })]);
-      await notifyClientDryingChange("insp_1");
-      expect(h.readingFindMany.mock.calls[0][0]).toMatchObject({
-        where: { inspectionId: "insp_1", invalidatedAt: null },
-        distinct: ["pointId", "location", "surfaceType", "isBaseline", "unit"],
-      });
-      return JSON.stringify(h.send.mock.calls[0][0]);
-    };
-
-    it("a point last read before it is not called unread", async () => {
-      expect(await emailFor({}, { pointId: "old" }, [{ id: "old", room: "Kitchen", status: "STOPPED" }])).toContain(COMPLETE);
-    });
-    it("a reference reading from before it still sets the goal", async () => {
-      expect(await emailFor({ moistureLevel: 14 }, { isBaseline: true, moistureLevel: 5 })).not.toContain(COMPLETE);
-    });
-    it("a wet spot with no permanent point, last read before it, still counts", async () => {
-      expect(await emailFor({}, { surfaceType: "plasterboard", moistureLevel: 30 })).not.toContain(COMPLETE);
-    });
+  it("loads every reading the certificate would use, however many there are", async () => {
+    await notifyClientDryingChange("insp_1");
+    const select = h.inspectionFindUnique.mock.calls.map((call) => call[0].select).find((s) => s?.moistureReadings);
+    expect(select.moistureReadings.where).toEqual({ invalidatedAt: null });
+    expect(select.moistureReadings.take).toBeUndefined();
+    expect(select.moisturePoints.where).toEqual({ status: { in: ["ACTIVE", "STOPPED"] } });
+    expect(select.siteVisits.where).toEqual({ submittedAt: null });
   });
 
   it("sends nothing when no area has a reading", async () => {

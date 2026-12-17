@@ -14,7 +14,6 @@ import { prisma } from "@/lib/prisma";
 import { createMoistureReadingInTransaction } from "@/lib/capture/moisture-reading-writer";
 import { completeIdempotentSuccessInTransaction } from "@/lib/idempotency";
 import { loadDryingJudge, newestValidReading, reopenStoppedPoint, stoppedPointsAboveGoal } from "./reopen-point";
-import { canonicalRoomName, plainRoomName } from "@/lib/moisture/point-area";
 import { underJobLock, openVisitInTx, VisitRefusal } from "./visit-writes";
 import {
   POINT_OUTCOME_LABEL,
@@ -134,19 +133,10 @@ export function addPoint(
       });
       if (!room) throw new VisitRefusal(422, "VALIDATION", "The selected room does not belong to this job.");
     }
-    // Named as the job's own area where it is one, so "hallway" is stored as
-    // "Hallway". Any other room is kept as typed.
-    const areas = await tx.affectedArea.findMany({
-      where: { inspectionId },
-      select: { id: true, roomZoneId: true },
-      orderBy: { createdAt: "asc" },
-      take: 1000,
-    });
-    const area = areas.find((a) => canonicalRoomName(a.roomZoneId) === canonicalRoomName(data.room));
     const point = await tx.moisturePoint.create({
       data: {
         inspectionId,
-        room: area ? plainRoomName(area.roomZoneId) : data.room,
+        room: data.room,
         position: data.position,
         material: data.material,
         sketchRoomId: data.sketchRoomId,
