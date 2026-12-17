@@ -77,7 +77,7 @@ async function authorise(
   };
 }
 
-async function rateLimit(request: NextRequest, agent: OfficeAgent, userId: string) {
+async function limitOfficeAgentCalls(request: NextRequest, agent: OfficeAgent, userId: string) {
   return applyRateLimit(request, {
     windowMs: 60_000,
     maxRequests: 20,
@@ -99,7 +99,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
   try {
     const auth = await authorise(request, context);
     if ("response" in auth) return auth.response;
-    const limited = await rateLimit(request, auth.agent, auth.ctx.userId);
+    const limited = await limitOfficeAgentCalls(request, auth.agent, auth.ctx.userId);
     if (limited) return limited;
 
     const { results, failed } = await gatherOfficeFacts(auth.agent, auth.ctx);
@@ -114,7 +114,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   try {
     const auth = await authorise(request, context);
     if ("response" in auth) return auth.response;
-    const limited = await rateLimit(request, auth.agent, auth.ctx.userId);
+    const limited = await limitOfficeAgentCalls(request, auth.agent, auth.ctx.userId);
     if (limited) return limited;
 
     const body = askSchema.safeParse(await request.json().catch(() => null));
