@@ -10,11 +10,15 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
 }));
 
 const mockMoistureFindMany = vi.fn();
+const mockPointFindMany = vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []);
+const mockVisitFindFirst = vi.fn(async (..._a: unknown[]): Promise<unknown> => null);
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     moistureReading: {
       findMany: (...a: unknown[]) => mockMoistureFindMany(...a),
     },
+    moisturePoint: { findMany: (...a: unknown[]) => mockPointFindMany(...a) },
+    siteVisit: { findFirst: (...a: unknown[]) => mockVisitFindFirst(...a) },
   },
 }));
 
@@ -75,16 +79,35 @@ describe("GET /api/inspections/[id]/drying-status", () => {
     expect(body.data.blockers).toEqual([]);
   });
 
-  it("leaves out readings on material that has been removed", async () => {
-    mockSession.mockResolvedValue({ user: { id: "u1" } } as any);
-    mockAssertTenancy.mockResolvedValue({ ok: true });
-    mockMoistureFindMany.mockResolvedValue([]);
-    const { GET } = await import("../drying-status/route");
-    await GET(req(), ctx);
-    expect(mockMoistureFindMany.mock.calls[0][0].where).toEqual({
-      inspectionId: "i1",
-      invalidatedAt: null,
-      OR: [{ pointId: null }, { point: { status: { not: "REMOVED" } } }],
+  describe("monitoring points", () => {
+    const base = { location: "Ref", surfaceType: "drywall", moistureLevel: 0.4, unit: "PERCENT_MC", isBaseline: true };
+    const dry = { ...base, location: "Hall", moistureLevel: 0.8, isBaseline: false };
+    const status = async () => {
+      mockSession.mockResolvedValue({ user: { id: "u1" } } as any);
+      mockAssertTenancy.mockResolvedValue({ ok: true });
+      mockMoistureFindMany.mockResolvedValue([base]);
+      const { GET } = await import("../drying-status/route");
+      return (await (await GET(req(), ctx)).json()).data;
+    };
+
+    it("judges a point by its newest valid reading and leaves out removed material", async () => {
+      mockPointFindMany.mockResolvedValueOnce([{ readings: [dry] }]);
+      expect(await status()).toMatchObject({ ready: true, totalAssessed: 2 });
+      expect(mockMoistureFindMany.mock.calls[0][0].where.pointId).toBeNull();
+      expect(mockPointFindMany.mock.calls[0][0]).toMatchObject({
+        where: { inspectionId: "i1", status: { in: ["ACTIVE", "STOPPED"] } },
+        select: { readings: { where: { invalidatedAt: null }, orderBy: [{ recordedAt: "desc" }, { id: "desc" }], take: 1 } },
+      });
+    });
+
+    it("is not ready while a point has no reading", async () => {
+      mockPointFindMany.mockResolvedValueOnce([{ readings: [dry] }, { readings: [] }]);
+      expect(await status()).toMatchObject({ ready: false, blockers: ["1 monitoring point has no valid reading"] });
+    });
+
+    it("is not ready while a visit is open", async () => {
+      mockVisitFindFirst.mockResolvedValueOnce({ visitNumber: 2 });
+      expect(await status()).toMatchObject({ ready: false, blockers: ["visit 2 has not been submitted"] });
     });
   });
 });

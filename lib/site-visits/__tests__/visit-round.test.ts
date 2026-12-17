@@ -32,7 +32,9 @@ const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =
   });
 
 let areaNames: string[] = [];
+let drawnRoom: { name: string } | null = null;
 const tx = {
+  sketchRoom: { findFirst: async () => drawnRoom },
   affectedArea: { findMany: async () => areaNames.map((roomZoneId) => ({ roomZoneId })) },
   inspection: { findUnique: async () => ({ status: "IN_PROGRESS" }) },
   siteVisit: { findFirst: async () => ({ ...db.visit }) },
@@ -325,6 +327,24 @@ describe("reasons", () => {
     expect(db.points[0].status).toBe("STOPPED");
     await setPointOutcome(SCOPE, { ...base, pointId: "p1", outcome: "NO_ACCESS" });
     expect(db.points[0]).toMatchObject({ status: "ACTIVE", closedInVisitId: null });
+  });
+
+  it("an empty Undo leaves a point stopped earlier closed, even once it is above its goal", async () => {
+    Object.assign(db.points[0], { status: "STOPPED", closedInVisitId: "v1" }); // no reading left: above goal
+    const undone = await clearPointOutcome(SCOPE, { ...base, pointId: "p1" });
+    expect(!undone.ok && undone.refusal.status).toBe(409);
+    expect(db.points[0]).toMatchObject({ status: "STOPPED", closedInVisitId: "v1" });
+    expect(db.audits).toEqual([]);
+  });
+
+  it("refuses a point whose drawn room is not the room it names", async () => {
+    const data = { room: "Kitchen & Dining", position: null, material: "plasterboard", sketchRoomId: "sr-1", moistureLevel: 24 };
+    drawnRoom = { name: "Bathroom" };
+    const wrong = await addPoint(SCOPE, { ...base, data });
+    expect(!wrong.ok && wrong.refusal).toMatchObject({ status: 422, message: "The drawn room is Bathroom, not Kitchen & Dining. Choose the matching room." });
+    expect(db.points).toHaveLength(2);
+    drawnRoom = { name: "kitchen &amp; dining" };
+    expect((await addPoint(SCOPE, { ...base, data })).ok).toBe(true);
   });
 
   it("Undo never reopens a point closed on an earlier visit", async () => {

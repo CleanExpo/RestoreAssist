@@ -130,9 +130,13 @@ export function addPoint(
     if (data.sketchRoomId) {
       const room = await tx.sketchRoom.findFirst({
         where: { id: data.sketchRoomId, detachedAt: null, sketch: { inspectionId } },
-        select: { id: true },
+        select: { name: true },
       });
       if (!room) throw new VisitRefusal(422, "VALIDATION", "The selected room does not belong to this job.");
+      // The drawn room decides a reading's area, so it must be the room named.
+      if (canonicalRoomName(room.name) !== canonicalRoomName(data.room)) {
+        throw new VisitRefusal(422, "VALIDATION", `The drawn room is ${plainRoomName(room.name)}, not ${data.room}. Choose the matching room.`);
+      }
     }
     // Named as the job's own area where it is one, so "hallway" is stored as
     // "Hallway". Any other room is kept as typed.
@@ -355,7 +359,12 @@ export function clearPointOutcome(
   const { inspectionId, visitId, pointId, userId } = args;
   return underJobLock(scope, args.now, inspectionId, async (tx) => {
     const visit = await openVisitInTx(tx, inspectionId, visitId, SUBMITTED);
-    await duePointInTx(tx, inspectionId, visit, pointId, userId);
+    // Not duePointInTx: an undo never reopens what an earlier visit stopped.
+    const point = await tx.moisturePoint.findFirst({ where: { id: pointId, inspectionId }, select: POINT_SELECT });
+    if (!point) throw new VisitRefusal(404, "NOT_FOUND", "Monitoring point not found");
+    if (pointsDueOnVisit([point], visit.id).length === 0) {
+      throw new VisitRefusal(409, "CONFLICT", `${pointLabel(point)} is no longer being measured.`);
+    }
     // D-028: marked cleared, never deleted; the audit log keeps what it was.
     const removed = await tx.siteVisitPointOutcome.updateMany({
       where: { siteVisitId: visit.id, pointId, clearedAt: null },
