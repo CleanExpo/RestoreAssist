@@ -141,7 +141,7 @@ export function RedrawFromSourcesPanel({
     [inspectionId, onAddOutline],
   );
 
-  const usePlan = useCallback(
+  const applyPlan = useCallback(
     async (planId: string) => {
       setBusy(planId);
       try {
@@ -281,7 +281,7 @@ export function RedrawFromSourcesPanel({
                   <button
                     type="button"
                     disabled={busy !== null || !attested}
-                    onClick={() => void usePlan(plan.id)}
+                    onClick={() => void applyPlan(plan.id)}
                     className="min-h-10 rounded-lg border border-white/20 bg-white/10 px-3"
                   >
                     {busy === plan.id ? "Reading…" : "Redraw as rooms"}

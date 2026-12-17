@@ -17,6 +17,7 @@ import {
   type OutlineQuery,
   type OutlineSourceClient,
 } from "./types";
+import { readEnv } from "@/lib/env";
 
 export const DEFAULT_OVERPASS_URL = "https://overpass-api.de/api/interpreter";
 const RADIUS_M = 40;
@@ -77,7 +78,7 @@ export function parseOverpass(
 export const osmOverpassSource: OutlineSourceClient = {
   id: "osm",
   async find(q, fetchImpl = fetch) {
-    const url = process.env.OVERPASS_API_URL?.trim() || DEFAULT_OVERPASS_URL;
+    const url = readEnv("OVERPASS_API_URL")?.trim() || DEFAULT_OVERPASS_URL;
     const res = await fetchImpl(url, {
       method: "POST",
       headers: {
