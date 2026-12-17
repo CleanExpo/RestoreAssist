@@ -40,7 +40,6 @@ import {
 import { classifyGaps } from "./gate-policy";
 import type { GuardContext, GuardResult } from "./guards/types";
 import { isCloseConflict, lockCloseEvidence } from "./lock-close-evidence";
-import { claimInvoiceAccounts } from "@/lib/lifecycle/inspection-invoice";
 import {
   assertInspectionTenancy,
   assertReportTenancy,
@@ -300,7 +299,6 @@ export async function transition(
 
   // Run guard (M-21 v1 ships a minimal guard; M-2 Stage×Evidence contract
   // fleshes this out in a follow-up PR — see .claude/board-2026-04-18/00-board-minutes.md §5.2)
-  const accounts = args.key === "close_claim" ? await claimInvoiceAccounts(cp) : null;
   const context = {
     claimProgressId: cp.id,
     reportId: cp.reportId,
@@ -308,7 +306,6 @@ export async function transition(
     fromState: cp.currentState,
     toState,
     key: args.key,
-    invoiceOwnerIds: accounts?.ownerIds,
   };
   const guardFailure = (guard: GuardResult): ServiceResult<ProgressTransition> => {
     const financial = guard.financial || args.key === "issue_invoice" || args.key === "record_payment";
@@ -337,7 +334,7 @@ export async function transition(
     const result = await prisma.$transaction(async (tx) => {
       let guardSnapshot = initial;
       if (args.key === "close_claim") {
-        const locked = await lockCloseEvidence(tx, context, context.invoiceOwnerIds ?? []);
+        const locked = await lockCloseEvidence(tx, context);
         if (!locked) throw new StaleVersionError();
         if (locked.wrongReport) {
           return {
@@ -347,13 +344,6 @@ export async function transition(
               snapshot: { gate: "report_link" },
             } satisfies GuardResult,
           };
-        }
-        // The invoice accounts came from a job read before the locks.
-        if (
-          locked.inspectionId !== (accounts?.job?.id ?? null) ||
-          locked.jobUserId !== (accounts?.job?.userId ?? null)
-        ) {
-          throw new StaleVersionError();
         }
         guardSnapshot = await runGuard(tx, { ...context, inspectionId: locked.inspectionId });
         if (!guardSnapshot.passed) return { failed: guardSnapshot };

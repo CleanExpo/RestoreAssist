@@ -6,15 +6,14 @@ const { prisma, tx } = vi.hoisted(() => {
   const evidence = () => ({
     invoice: { findMany: vi.fn().mockResolvedValue([{ id: "inv", status: "PAID" }]) },
     invoicePayment: { findFirst: vi.fn().mockResolvedValue(null) },
-    inspection: { findFirst: vi.fn().mockResolvedValue({ id: "job", userId: "tech", createdAt: new Date() }) },
-    report: { findUnique: vi.fn().mockResolvedValue({ userId: "owner", createdAt: new Date() }) },
+    inspection: { findFirst: vi.fn().mockResolvedValue({ id: "job" }) },
     scopeVariation: { count: vi.fn().mockResolvedValue(0) },
     wHSIncident: { count: vi.fn().mockResolvedValue(0) },
     dryingGoalRecord: { findFirst: vi.fn().mockResolvedValue(null) },
   });
   const tx = {
     ...evidence(),
-    $queryRaw: vi.fn().mockResolvedValue([{ id: "job", userId: "tech", reportId: "rep" }]),
+    $queryRaw: vi.fn().mockResolvedValue([{ id: "job", reportId: "rep" }]),
     claimProgress: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     progressTransition: { create: vi.fn().mockResolvedValue({ id: "event" }) },
   };
@@ -27,7 +26,6 @@ const { prisma, tx } = vi.hoisted(() => {
 });
 
 vi.mock("@/lib/prisma", () => ({ prisma }));
-vi.mock("@/lib/organization-credits", () => ({ getResourceTenantOwner: async () => "owner" }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertReportTenancy: async () => ({ ok: true, data: { id: "rep" } }),
 }));
@@ -80,22 +78,14 @@ it.each(["balance", "reconciliation"])("marks %s failures as financial and omits
   }));
 });
 
-it.each([null, "job"])("excludes another account's unpaid invoice on both reads with inspection link %s", async (inspectionId) => {
-  prisma.claimProgress.findUnique.mockResolvedValueOnce({
-    id: "cp", reportId: "rep", inspectionId, currentState: "INVOICE_PAID", version: 1,
-  });
-  for (const db of [prisma, tx]) {
-    db.invoice.findMany.mockImplementationOnce(({ where }) => [
-      { id: "paid", userId: "owner", status: "PAID" },
-      { id: "other", userId: "other", status: "SENT", amountDue: 98765, currency: "AUD" },
-    ].filter(row => !where.userId || where.userId.in.includes(row.userId)));
-  }
-  expect(await transition(args)).toMatchObject({ ok: true });
-  for (const db of [prisma, tx]) {
-    expect(db.invoice.findMany.mock.calls[0][0].where).toEqual({
-      reportId: "rep", userId: { in: ["tech", "owner"] },
-    });
-  }
+it("refuses while an invoice a manager raised on the claim is unpaid", async () => {
+  tx.invoice.findMany.mockResolvedValueOnce([
+    { id: "paid", userId: "owner", status: "PAID" },
+    { id: "managers", userId: "manager", status: "SENT", amountDue: 98765, currency: "AUD" },
+  ]);
+  expect(await transition(args)).toMatchObject({ ok: false, code: "GUARD_FAILED", financial: true });
+  expect(tx.invoice.findMany.mock.calls[0][0].where).toEqual({ reportId: "rep" });
+  expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
 });
 
 it("records the locked guard snapshot", async () => {
@@ -117,15 +107,9 @@ it("refuses a claim whose job has moved to another report", async () => {
   prisma.claimProgress.findUnique.mockResolvedValueOnce({
     id: "cp", reportId: "rep", inspectionId: "job", currentState: "INVOICE_PAID", version: 1,
   });
-  tx.$queryRaw.mockResolvedValueOnce([{ id: "job", userId: "tech", reportId: "other" }]);
+  tx.$queryRaw.mockResolvedValueOnce([{ id: "job", reportId: "other" }]);
   expect(await transition(args)).toMatchObject({
     ok: false, code: "GUARD_FAILED", message: expect.stringContaining("different report"),
   });
-  expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
-});
-
-it("starts again when the job behind the invoice accounts changed before the lock", async () => {
-  prisma.inspection.findFirst.mockResolvedValueOnce(null);
-  expect(await transition(args)).toMatchObject({ ok: false, code: "STALE_VERSION" });
   expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
 });

@@ -154,8 +154,8 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       if (!owner) return NextResponse.json({ error: "Inspection not found" }, { status: 404 });
       const invoiceOwnerIds = await jobInvoiceOwnerIds(owner);
       const result = await prisma.$transaction(async (tx) => {
-        const job = await lockCloseEvidence(tx, { inspectionId, owner }, invoiceOwnerIds);
-        if (!job) throw new ClaimProgressMirrorConflict("Inspection ownership changed");
+        const job = await lockCloseEvidence(tx, { inspectionId, owner });
+        if (!job || job.wrongReport) throw new ClaimProgressMirrorConflict("Inspection ownership changed");
 
         const ctx = await loadTransitionContext(
           tx,
@@ -249,7 +249,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         if (job.reportId) {
           const settlement = await settlementForClose(
             tx,
-            await loadClaimInvoices(tx, job.reportId, invoiceOwnerIds),
+            await loadClaimInvoices(tx, job.reportId),
           );
           if (!settlement.settled) {
             return {

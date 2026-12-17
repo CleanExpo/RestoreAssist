@@ -440,7 +440,6 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
       expect(statement).toMatch(/ORDER BY .*id.* FOR /);
       expect(statement).toContain(["Invoice", "ClaimProgress"].includes(table) ? "FOR UPDATE NOWAIT" : "FOR SHARE NOWAIT");
       expect(params).toContain(table.startsWith("Invoice") ? "rep_1" : "ins_1");
-      if (table.startsWith("Invoice")) expect(params).toContainEqual(["u_1"]);
     }
     for (const read of [loadTransitionContext, claimProgressFindFirst, closeReadinessChecks]) {
       expect(queryRaw.mock.invocationCallOrder[8]).toBeLessThan(read.mock.invocationCallOrder[0]);
@@ -643,7 +642,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const res = await POST(makeReq(), routeParams);
 
     expect(res.status).toBe(409);
-    expect(invoiceFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { reportId: "rep_1", userId: { in: ["u_1"] } } }));
+    expect(invoiceFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { reportId: "rep_1" } }));
     expect((await res.json()).reasons[0]).toMatch(/Every invoice on this claim must be paid first: Invoice RA-2/);
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
     expect(writeLifecycleTransition).not.toHaveBeenCalled();
@@ -690,15 +689,15 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(writeLifecycleTransition).not.toHaveBeenCalled();
   });
 
-  it("ignores another account's unpaid invoice on the same report", async () => {
+  it("refuses while an invoice a manager raised on the report is unpaid", async () => {
     getServerSession.mockResolvedValueOnce(session);
-    invoiceFindMany.mockImplementation(({ where }) => [
+    invoiceFindMany.mockResolvedValue([
       { ...PAID, userId: "u_1" },
-      { ...PAID, id: "other", userId: "other", invoiceNumber: "OTHER-99", status: "SENT", amountDue: 98765 },
-    ].filter(row => !where.userId || where.userId.in.includes(row.userId)));
+      { ...PAID, id: "managers", userId: "manager", status: "SENT", amountDue: 98765 },
+    ]);
     const res = await POST(makeReq(), routeParams);
-    expect(await res.text()).not.toMatch(/OTHER-99|987\.65/);
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(409);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 
   it("refuses when the report's claim is linked to another job", async () => {

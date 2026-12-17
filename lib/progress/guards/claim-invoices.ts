@@ -9,7 +9,9 @@
  * unpaid invoice was never looked at.
  *
  * Rules:
- *  - Close checks restrict report invoices to the job's invoice accounts.
+ *  - A claim's invoices are every Invoice row with the claim's reportId,
+ *    whoever raised it. Attaching one needs access to the report, so a
+ *    manager's invoice counts as much as the owner's.
  *    A report can hold more than one (variation invoices copy reportId).
  *  - A CANCELLED invoice is not part of the claim's money.
  *  - "Issued" is ISSUED_STATUSES in lib/invoice-status.ts, not SENT.
@@ -58,7 +60,7 @@ export interface ClaimInvoice {
  */
 export type ClaimInvoices =
   | { overCap: true }
-  /** Every invoice in scope, newest first. */
+  /** Every invoice of the report, newest first. */
   | { overCap: false; invoices: ClaimInvoice[] };
 
 /** The name a person can find on the Invoices page. */
@@ -73,11 +75,10 @@ function overCapReason(unanswered: string): string {
 export async function loadClaimInvoices(
   db: unknown,
   reportId: string,
-  invoiceOwnerIds?: string[],
 ): Promise<ClaimInvoices> {
   const prisma = db as Db;
   const rows = await prisma.invoice.findMany({
-    where: { reportId, ...(invoiceOwnerIds && { userId: { in: invoiceOwnerIds } }) },
+    where: { reportId },
     orderBy: { createdAt: "desc" },
     take: CLAIM_INVOICE_READ_CAP + 1,
     select: {
