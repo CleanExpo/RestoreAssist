@@ -39,7 +39,7 @@ export const SIGNUP_KEY_NOTE_TITLE = BASIC_WITHOUT_KEY_HEADLINE;
 export const SIGNUP_KEY_NOTE_BODY = BASIC_WITHOUT_KEY_BODY;
 
 /** Setup wizard AI-key card — optional, not a hard wall (RA-7416). */
-export const SETUP_AI_KEY_OPTIONAL_TITLE = "Your own AI key (optional)";
+export const SETUP_AI_KEY_OPTIONAL_TITLE = "Your own AI key (optional, skip any time)";
 
 export const SETUP_AI_KEY_OPTIONAL_HINT =
   "AI reports need your own AI key: add your Anthropic API key here or later in Settings → AI Providers, and you pay that provider directly. Basic reports use no AI and need no key.";

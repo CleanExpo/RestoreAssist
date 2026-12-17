@@ -188,9 +188,10 @@ export function CapturePhotoFab({ inspectionId, onUploaded }: Props) {
       <button
         type="button"
         aria-label="Capture photo"
+        title="Take photo"
         onClick={() => fileInputRef.current?.click()}
         disabled={uploading}
-        className="fixed bottom-4 right-4 z-50 w-14 h-14 rounded-full bg-brand-navy text-white shadow-lg flex items-center justify-center hover:bg-brand-navy-hover disabled:opacity-50"
+        className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-4 right-4 z-50 w-14 h-14 rounded-full bg-brand-navy text-white shadow-lg flex items-center justify-center hover:bg-brand-navy-hover disabled:opacity-50"
       >
         <Camera className="w-6 h-6" />
       </button>

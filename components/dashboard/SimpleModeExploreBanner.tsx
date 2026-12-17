@@ -52,7 +52,7 @@ export function SimpleModeExploreBanner({
           <p className="mt-2 text-sm text-slate-800 dark:text-slate-200">
             <span className="font-medium text-slate-900 dark:text-white">Everything in one place.</span>{" "}
             These match your sidebar — jobs, reports, clients, billing, and help.
-            Need integrations or analytics? Switch to Advanced anytime.
+            Need analytics or more tools? Switch to Advanced anytime.
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
