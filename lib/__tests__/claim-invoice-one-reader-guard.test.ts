@@ -85,10 +85,14 @@ describe("RA-8806 one reader of a claim's invoices", () => {
   });
 
   it("the money guards go through the owner", () => {
-    for (const name of ["invoice.ts", "dispute.ts"]) {
+    // Closing counts only invoices under the job's own invoice accounts.
+    for (const [name, call] of [
+      ["invoice.ts", "loadClaimInvoices(db, ctx.reportId)"],
+      ["dispute.ts", "loadClaimInvoices(db, ctx.reportId, ctx.invoiceOwnerIds)"],
+    ]) {
       const source = readFileSync(path.join(GUARDS_DIR, name), "utf8");
       expect(source).toMatch(/from "\.\/claim-invoices"/);
-      expect(source).toMatch(/loadClaimInvoices\(db, ctx\.reportId\)/);
+      expect(source).toContain(call);
     }
   });
 });
