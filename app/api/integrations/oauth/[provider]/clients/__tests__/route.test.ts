@@ -6,6 +6,7 @@ const checkIntegrationAccess = vi.fn();
 const integrationFindFirst = vi.fn();
 const externalClientFindMany = vi.fn();
 const clientFindFirst = vi.fn();
+const clientUpdateMany = vi.fn();
 const clientUpsert = vi.fn();
 const externalClientUpdate = vi.fn();
 
@@ -33,6 +34,7 @@ vi.mock("@/lib/prisma", () => ({
     client: {
       findFirst: (...args: unknown[]) => clientFindFirst(...args),
       upsert: (...args: unknown[]) => clientUpsert(...args),
+      updateMany: (...args: unknown[]) => clientUpdateMany(...args),
     },
   },
 }));
@@ -315,6 +317,10 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
       where: { userId_email: { userId: "user_1", email: "shared@example.com" }, workspaceId: "workspace-a" },
       create: expect.objectContaining({ userId: "user_1", workspaceId: "workspace-a" }),
     }));
+    // Only the person's own client with no workspace joins this one.
+    expect(clientUpdateMany).toHaveBeenCalledWith({
+      where: { userId: "user_1", email: "shared@example.com", workspaceId: null }, data: { workspaceId: "workspace-a" },
+    });
     expect(externalClientUpdate).toHaveBeenCalledWith({
       where: { id: "ext_a", integrationId: "integration_1" }, data: { contactId: "contact-a" },
     });

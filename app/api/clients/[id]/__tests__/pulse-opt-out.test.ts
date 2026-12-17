@@ -221,6 +221,15 @@ describe("contractor control of the client's opt-out", () => {
     expect(written()).not.toHaveProperty("email");
   });
 
+  it("saves nothing when an import changes the email during the save", async () => {
+    h.findFirst.mockImplementation(async ({ where }: { where: { id?: string | { not: string } } }) =>
+      typeof where.id === "string" ? { id: "client_a", email: "pat@example.test", pulseOptOut: false } : null);
+    h.update.mockRejectedValueOnce(Object.assign(new Error("gone"), { code: "P2025" }));
+    const res = await put({ email: "new@example.test" });
+    expect(res.status).toBe(409);
+    expect(h.update.mock.calls[0][0].where.email).toBe("pat@example.test");
+  });
+
   it("refuses a form opened before the email was changed elsewhere", async () => {
     const res = await put({ loadedEmail: "before-the-change@example.test" });
     expect(res.status).toBe(409);

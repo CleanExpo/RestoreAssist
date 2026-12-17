@@ -257,6 +257,14 @@ export async function POST(
         // Email is unique for the user across all workspaces. Refuse a
         // same-email row owned by another workspace before any update; the
         // scoped upsert below also protects a collision created after this read.
+        // A client added by hand, from a job or from a report has no workspace
+        // yet. It is this person's own, so it joins the workspace importing it.
+        if (workspaceId) {
+          await prisma.client.updateMany({
+            where: { userId: session.user.id, email, workspaceId: null },
+            data: { workspaceId },
+          });
+        }
         const sameEmail = await prisma.client.findFirst({
           where: { userId: session.user.id, email },
           select: { workspaceId: true },

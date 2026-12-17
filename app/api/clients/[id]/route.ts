@@ -307,7 +307,9 @@ export async function PUT(
     });
     const writeClient = (db: Pick<typeof prisma, "client">, emailChanged: boolean) =>
       db.client.update({
-        where: { id, userId: session.user.id },
+        // Writers that skip the lock below, such as an import, may have changed
+        // the address: then nothing matches and nothing is saved.
+        where: { id, userId: session.user.id, ...(emailChanged ? { email: existingClient.email } : {}) },
         data: clientData(emailChanged),
         include: {
           _count: {
@@ -324,8 +326,6 @@ export async function PUT(
       emailChanged || (body.pulseOptOut === true && !existingClient.pulseOptOut)
         ? await prisma.$transaction(async (tx) => {
             await lockClientWrites(tx, session.user.id);
-            // Writers that skip that lock, such as an import, wait on the row.
-            await tx.$queryRaw`SELECT id FROM "Client" WHERE id = ${id} FOR UPDATE`;
             // Read again under the lock: another edit may have replaced the
             // address or recorded a withdrawal since the first read.
             const current = await tx.client.findFirst({
@@ -367,6 +367,9 @@ export async function PUT(
               });
             }
             return writeClient(tx, emailChanged);
+          }).catch((error: unknown) => {
+            if (emailChanged && (error as { code?: string } | null)?.code === "P2025") return "stale" as const;
+            throw error;
           })
         : await writeClient(prisma, false);
     if (client === "stale") return staleResponse();
