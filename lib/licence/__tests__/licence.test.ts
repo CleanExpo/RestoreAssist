@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   GRACE_DAYS,
@@ -96,10 +96,27 @@ describe("evaluateLicence", () => {
 
 describe("getLicenceStatus", () => {
   beforeEach(() => resetLicenceCache());
+  afterEach(() => vi.unstubAllEnvs());
 
   it("never applies to the shared deployment", () => {
     const s = getLicenceStatus({ selfHosted: undefined, publicKey: null });
     expect(s.writable).toBe(true);
+  });
+
+  it("reads SELF_HOSTED and RESTOREASSIST_LICENCE from the server settings by default", () => {
+    vi.stubEnv("SELF_HOSTED", undefined);
+    expect(getLicenceStatus({ publicKey }).writable).toBe(true);
+
+    vi.stubEnv("SELF_HOSTED", "true");
+    vi.stubEnv("RESTOREASSIST_LICENCE", undefined);
+    const now = new Date(expiry - DAY);
+    expect(getLicenceStatus({ publicKey, now }).state).toBe("read_only");
+
+    resetLicenceCache();
+    vi.stubEnv("RESTOREASSIST_LICENCE", issue(payload));
+    const s = getLicenceStatus({ publicKey, now });
+    expect(s.state).toBe("valid");
+    expect(s.licence?.licenceId).toBe(payload.licenceId);
   });
 
   it("re-checks at most once a day on a self-hosted copy", () => {

@@ -214,9 +214,9 @@ let cached: { status: LicenceStatus; checkedAt: number } | null = null;
  * (start-up plus daily). Shared deployment: always writable.
  */
 export interface LicenceStatusOptions {
-  /** Defaults to process.env.SELF_HOSTED. */
+  /** Defaults to the SELF_HOSTED setting. */
   selfHosted?: string;
-  /** Defaults to process.env.RESTOREASSIST_LICENCE. */
+  /** Defaults to the RESTOREASSIST_LICENCE setting. */
   licence?: string;
   now?: Date;
   publicKey?: KeyObject | string | null;
