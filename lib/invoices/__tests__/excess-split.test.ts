@@ -3,6 +3,7 @@ import {
   EXCESS_LINE_CATEGORY,
   EXCESS_ROUNDING_DESCRIPTION,
   ExcessSplitError,
+  excessSplitAvailableFor,
   isExcessSplitLine,
   lineMayBeNegative,
   planExcessSplit,
@@ -91,5 +92,14 @@ describe("line helpers", () => {
     ).toBe(true);
     expect(isExcessSplitLine({ category: ROUNDING_LINE_CATEGORY, description: "Rounding" })).toBe(false);
     expect(isExcessSplitLine({ category: "Labour", description: "x" })).toBe(false);
+  });
+});
+
+describe("the split is an option for insurer clients only", () => {
+  it("is available for an INSURER client and nothing else", () => {
+    expect(excessSplitAvailableFor("INSURER")).toBe(true);
+    for (const t of ["PRIVATE", "COMMERCIAL", "OTHER", null, undefined, "insurer"]) {
+      expect(excessSplitAvailableFor(t as string | null | undefined)).toBe(false);
+    }
   });
 });

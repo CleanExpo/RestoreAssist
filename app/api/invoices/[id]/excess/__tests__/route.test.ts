@@ -115,7 +115,7 @@ const post = (body: unknown, id = "inv_1") =>
   );
 const good = { excessAmount: 500, homeowner: { name: "Sam Homeowner", email: "sam@example.com" } };
 
-function seed(owner = "u_1", status = "DRAFT") {
+function seed(owner = "u_1", status = "DRAFT", clientType: string | null = "INSURER") {
   store.invoices.clear();
   store.lines = [];
   store.created = [];
@@ -140,6 +140,7 @@ function seed(owner = "u_1", status = "DRAFT") {
     workspaceId: "ws_1",
     excessParentInvoiceId: null,
     payerRole: null,
+    client: { clientType },
   });
   store.lines.push(
     { id: "l1", invoiceId: "inv_1", description: "Drying", category: "Labour", quantity: 1, unitPrice: 200_000, gstRate: 10, sortOrder: 0 },
@@ -178,6 +179,16 @@ describe("POST /api/invoices/[id]/excess", () => {
     expect(store.invoices.get("inv_1")!.totalIncGST).toBe(330_000);
   });
 
+  it("is only an option: refused unless the client is set up as an insurer", async () => {
+    for (const type of ["PRIVATE", "COMMERCIAL", "OTHER", null]) {
+      seed("u_1", "DRAFT", type);
+      const res = await post(good);
+      expect(res.status).toBe(409);
+      expect(store.created).toHaveLength(0);
+      expect(store.invoices.get("inv_1")!.totalIncGST).toBe(330_000);
+    }
+  });
+
   it("refuses a sent invoice", async () => {
     seed("u_1", "SENT");
     const res = await post(good);
@@ -205,6 +216,14 @@ describe("POST /api/invoices/[id]/excess", () => {
 });
 
 describe("GET and DELETE /api/invoices/[id]/excess", () => {
+  it("offers the split only on an insurer-client invoice", async () => {
+    const offered = await (await GET(new NextRequest("http://localhost/x"), params("inv_1"))).json();
+    expect(offered.data.available).toBe(true);
+    seed("u_1", "DRAFT", "PRIVATE");
+    const notOffered = await (await GET(new NextRequest("http://localhost/x"), params("inv_1"))).json();
+    expect(notOffered.data.available).toBe(false);
+  });
+
   it("returns the pair from either side, and not to another owner", async () => {
     await post(good);
     const fromInsurer = await (await GET(new NextRequest("http://localhost/x"), params("inv_1"))).json();

@@ -9,6 +9,12 @@
  *          on its own.
  * DELETE — undo the split while both invoices are still DRAFT.
  *
+ * An OPTION, not the default (founder ruling 17/12/2026, 22:24): a business
+ * chooses how it bills each client. The split is offered only when the
+ * invoice is billed to a client the business has set as an INSURER
+ * (Client.clientType, lib/invoices/payment-terms.ts) and the homeowner owes
+ * an excess. A private or commercial client is billed in full as usual.
+ *
  * Owner scoping follows every other invoice route (`userId` on the row).
  * The maths lives in lib/invoices/excess-split.ts.
  */
@@ -25,6 +31,7 @@ import {
 } from "@/lib/invoices/lock-invoice-for-mutation";
 import {
   ExcessSplitError,
+  excessSplitAvailableFor,
   isExcessSplitLine,
   planExcessSplit,
 } from "@/lib/invoices/excess-split";
@@ -123,6 +130,7 @@ export async function GET(
       where: { id, userId: g.userId },
       select: {
         ...PAIR_SELECT,
+        client: { select: { clientType: true } },
         excessInvoice: { select: PAIR_SELECT },
       },
     });
@@ -139,12 +147,17 @@ export async function GET(
         where: { id: invoice.excessParentInvoiceId, userId: g.userId },
         select: PAIR_SELECT,
       });
-      const { excessInvoice: _ignored, ...excess } = invoice;
-      return NextResponse.json({ data: { insurer, excess } });
+      const { excessInvoice: _ignored, client: _c, ...excess } = invoice;
+      return NextResponse.json({ data: { insurer, excess, available: false } });
     }
-    const { excessInvoice, ...insurer } = invoice;
+    const { excessInvoice, client, ...insurer } = invoice;
     return NextResponse.json({
-      data: { insurer: excessInvoice ? insurer : null, excess: excessInvoice },
+      data: {
+        insurer: excessInvoice ? insurer : null,
+        excess: excessInvoice,
+        // Offered only for a job billed to an insurer-type client.
+        available: !excessInvoice && excessSplitAvailableFor(client?.clientType),
+      },
     });
   } catch (error) {
     return fromException(request, error, { stage: "excess-get" });
@@ -238,6 +251,7 @@ export async function POST(
             workspaceId: true,
             templateId: true,
             excessParentInvoiceId: true,
+            client: { select: { clientType: true } },
             excessInvoice: { select: { id: true } },
             lineItems: {
               orderBy: { sortOrder: "asc" },
@@ -255,6 +269,11 @@ export async function POST(
         if (!parent) throw new InvoiceNotMutableError("edit", null);
         if (parent.excessParentInvoiceId) {
           throw new SplitConflict("This is already an excess invoice");
+        }
+        if (!excessSplitAvailableFor(parent.client?.clientType)) {
+          throw new SplitConflict(
+            "The excess can be billed separately only when this invoice is for a client set up as an insurer",
+          );
         }
         if (parent.excessInvoice) {
           throw new SplitConflict("The excess has already been split off this invoice");
