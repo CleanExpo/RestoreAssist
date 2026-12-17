@@ -34,6 +34,17 @@ vi.mock("@/lib/prisma", () => ({
     integration: {
       findUnique: vi.fn(),
     },
+    // RA-8807: the settle owner writes the payment row and the invoice in one
+    // transaction. Real-database proof: lib/invoices/__tests__/external-payment.test.ts.
+    invoicePayment: {
+      findFirst: async () => null,
+      create: async () => ({ id: "payment-row" }),
+    },
+    invoiceAuditLog: { create: async () => ({}) },
+    $queryRaw: async () => [],
+    $transaction(run: (tx: unknown) => unknown) {
+      return run(this);
+    },
   },
 }));
 
@@ -215,6 +226,7 @@ describe("processXeroWebhookBatch — invoice.paid", () => {
     mockFindFirstInvoice.mockResolvedValue({
       id: "local-inv-2",
       status: "SENT",
+      amountPaid: 0,
       totalIncGST: 110000, // $1,100 inc GST (cents)
     });
 
@@ -281,6 +293,7 @@ describe("processXeroWebhookBatch — payment.created", () => {
     mockFindFirstInvoice.mockResolvedValue({
       id: "local-inv-pc-1",
       status: "SENT",
+      amountPaid: 0,
       totalIncGST: 110000, // $1,100 inc GST (cents)
     });
 
@@ -291,7 +304,7 @@ describe("processXeroWebhookBatch — payment.created", () => {
           Payments: [
             {
               Amount: 1100,
-              Invoice: { InvoiceID: "xero-inv-pc-1", AmountDue: 0 },
+              Invoice: { InvoiceID: "xero-inv-pc-1", AmountPaid: 1100, AmountDue: 0 },
             },
           ],
         }),
@@ -482,10 +495,10 @@ describe("Xero webhook dispatch isolation", () => {
       { id: "foreign-owner", userId: "u-2", workspaceId: "workspace-1", externalSyncProvider: "XERO", externalInvoiceId: "shared-id" },
       { id: "foreign-workspace", userId: "u-1", workspaceId: "workspace-2", externalSyncProvider: "XERO", externalInvoiceId: "shared-id" },
       { id: "foreign-provider", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: "QUICKBOOKS", externalInvoiceId: "shared-id" },
-      { id: "correct-invoice", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: "XERO", externalInvoiceId: "shared-id" },
+      { id: "correct-invoice", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: "XERO", externalInvoiceId: "shared-id", totalIncGST: 10000, amountPaid: 0 },
     ];
     mockFindFirstInvoice.mockImplementation(({ where }) => candidates.find(candidate => Object.entries(where).every(([key, value]) => (typeof value === "object" && value !== null && "in" in value ? (value.in as string[]).includes(candidate[key as keyof typeof candidate]) : candidate[key as keyof typeof candidate] === value))) ?? null);
-    vi.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({ Payments: [{ Invoice: { InvoiceID: "shared-id", AmountDue: 0 } }] }), { status: 200 }));
+    vi.spyOn(global, "fetch").mockResolvedValue(new Response(JSON.stringify({ Payments: [{ Amount: 100, Invoice: { InvoiceID: "shared-id", AmountPaid: 100, AmountDue: 0 } }] }), { status: 200 }));
     expect(await processXeroWebhookBatch()).toEqual({ processed: 1, failed: 0, skipped: 0 });
     expect(mockFindFirstInvoice).toHaveBeenCalledWith(expect.objectContaining({ where: { externalInvoiceId: "shared-id", externalSyncProvider: { in: ["XERO", "xero"] }, userId: "u-1", workspaceId: "workspace-1" } }));
     if (eventType === "invoice.updated") {
@@ -527,7 +540,7 @@ describe("Xero webhook legacy identity compatibility", () => {
     mockFindManyEvents.mockResolvedValue([pendingEvent()]);
     mockFindFirstInvoice.mockImplementation(({ where }) =>
       where.externalSyncProvider?.in?.includes("xero") && where.userId === "u-1" && where.workspaceId === "workspace-1"
-        ? { id: "legacy-invoice", status: "SENT", totalIncGST: 10000 } : null);
+        ? { id: "legacy-invoice", status: "SENT", totalIncGST: 10000, amountPaid: 0 } : null);
     expect(await processXeroWebhookBatch()).toEqual({ processed: 1, failed: 0, skipped: 0 });
     expect(mockUpdateInvoice).toHaveBeenCalledWith(expect.objectContaining({ where: {
       id: "legacy-invoice", externalInvoiceId: "shared-id", externalSyncProvider: { in: ["XERO", "xero"] }, userId: "u-1", workspaceId: "workspace-1",

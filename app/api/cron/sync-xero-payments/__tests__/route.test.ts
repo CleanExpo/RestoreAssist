@@ -15,6 +15,7 @@ const getValidXeroAccessToken = vi.fn();
 const integrationFindMany = vi.fn();
 const invoiceFindMany = vi.fn();
 const invoiceUpdate = vi.fn();
+const invoicePaymentCreate = vi.fn();
 const cronJobRunFindFirst = vi.fn();
 const cronJobRunCreate = vi.fn();
 const cronJobRunUpdate = vi.fn();
@@ -40,7 +41,12 @@ vi.mock("@/lib/prisma", () => ({
     invoice: {
       findMany: (...a: unknown[]) => invoiceFindMany(...a),
       update: (...a: unknown[]) => invoiceUpdate(...a),
+      // RA-8807: the settle owner re-reads the invoice under a row lock.
+      findFirst: async () => ({ status: "SENT", amountPaid: 0, currency: "AUD", userId: "user-1" }),
     },
+    invoicePayment: { create: (...a: unknown[]) => invoicePaymentCreate(...a) },
+    invoiceAuditLog: { create: async () => ({}) },
+    $queryRaw: async () => [],
     cronJobRun: {
       findFirst: (...a: unknown[]) => cronJobRunFindFirst(...a),
       create: (...a: unknown[]) => cronJobRunCreate(...a),
@@ -90,6 +96,7 @@ beforeEach(() => {
   ]);
   invoiceFindMany.mockResolvedValue([{ id: "inv-1", externalInvoiceId: "xero-inv-1" }]);
   invoiceUpdate.mockResolvedValue({});
+  invoicePaymentCreate.mockResolvedValue({ id: "payment-row" });
 });
 
 afterEach(() => {
@@ -129,6 +136,9 @@ describe("GET /api/cron/sync-xero-payments — polled payment amounts", () => {
     const data = invoiceUpdate.mock.calls[0]?.[0]?.data as Record<string, unknown>;
     expect(data.amountPaid).toBe(75000);
     expect(data.amountDue).toBe(0);
+    expect(invoicePaymentCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ amount: 75000 }) }),
+    );
   });
 
   it("does not touch an invoice Xero still shows as unpaid", async () => {

@@ -1,11 +1,11 @@
 import { prisma } from "@/lib/prisma";
 import {
   IntegrationProvider,
-  InvoiceStatus,
   Prisma,
   WebhookEventStatus,
 } from "@prisma/client";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
+import { recordExternalInvoicePayment } from "@/lib/invoices/external-payment";
 import { createQuickBooksClient } from "@/lib/integrations/quickbooks/client";
 import { createMYOBClient } from "@/lib/integrations/myob/client";
 import { isOAuthIntegration } from "./identity";
@@ -486,91 +486,24 @@ async function recordInvoiceAllocation(
   // Convert payment amount to cents
   const paymentAmountCents = Math.round(paymentAmount * 100);
 
-  // Atomic create + increment inside a transaction — ensures amountPaid/amountDue
-  // move together with the payment row. `externalPaymentId` has NO DB unique
-  // constraint (only an index), so P2002 does not dedup here; the per-allocation
-  // existence check below is the real idempotency guard. It closes the
-  // multi-invoice partial-failure window: if a payment splits across invoices
-  // and a later allocation throws after an earlier one committed, the event is
-  // retried and re-runs every allocation — without this check invoice 1 would be
-  // credited twice. The check is in-transaction so it is atomic with the credit.
+  // RA-8807: the payment row, the balance and the check that stops a retried
+  // event crediting twice are owned by lib/invoices/external-payment.ts.
   let payment: { id: string } | null;
   try {
-    payment = await prisma.$transaction(async (tx) => {
-      const alreadyRecorded = await tx.invoicePayment.findFirst({
-        where: {
-          externalPaymentId,
-          invoiceId: invoice.id,
-          externalProvider: event.provider,
-        },
-        select: { id: true },
-      });
-      if (alreadyRecorded) return null;
-
-      const created = await tx.invoicePayment.create({
-        data: {
-          amount: paymentAmountCents,
-          currency: invoice.currency,
-          paymentMethod: "EXTERNAL",
-          paymentDate,
-          reference: paymentReference || `Payment from ${event.provider}`,
-          notes: `Automatically recorded from ${event.provider} webhook`,
-          externalPaymentId,
-          externalProvider: event.provider,
-          webhookEventId: event.id,
-          invoiceId: invoice.id,
-          userId: invoice.userId,
-          reconciled: true,
-          reconciledAt: new Date(),
-        },
-        select: { id: true },
-      });
-
-      // Use atomic increment — avoids stale read-modify-write across concurrent webhooks
-      const updatedInvoice = await tx.invoice.update({
-        where: { id: invoice.id, ...invoiceScope },
-        data: {
-          amountPaid: { increment: paymentAmountCents },
-          amountDue: { decrement: paymentAmountCents },
-        },
-        select: { amountPaid: true, amountDue: true, totalIncGST: true },
-      });
-
-      // Clamp amountDue to 0 and set PAID status if fully settled
-      if (updatedInvoice.amountDue <= 0) {
-        await tx.invoice.update({
-          where: { id: invoice.id, ...invoiceScope },
-          data: {
-            amountDue: 0,
-            status: "PAID",
-            paidDate: new Date(),
-          },
-        });
-      } else {
-        await tx.invoice.update({
-          where: { id: invoice.id, ...invoiceScope },
-          data: { status: InvoiceStatus.PARTIALLY_PAID },
-        });
-      }
-
-      await tx.invoiceAuditLog.create({
-        data: {
-          invoiceId: invoice.id,
-          userId: invoice.userId,
-          action: "payment_received",
-          description: `Payment received from ${event.provider}: $${(paymentAmountCents / 100).toFixed(2)}`,
-          metadata: {
-            provider: event.provider,
-            externalInvoiceId,
-            externalPaymentId,
-            paymentId: created.id,
-            paymentAmount: paymentAmountCents,
-            webhookEventId: event.id,
-          },
-        },
-      });
-
-      return created;
+    payment = await recordExternalInvoicePayment({
+      invoiceId: invoice.id,
+      invoiceScope,
+      provider: event.provider,
+      externalInvoiceId,
+      webhookEventId: event.id,
+      invoice,
+      payment: {
+        externalPaymentId,
+        amountCents: paymentAmountCents,
+        paymentDate,
+        reference: paymentReference,
+        notes: `Automatically recorded from ${event.provider} webhook`,
+      },
     });
   } catch (err: any) {
     if (err.code === "P2002") {
