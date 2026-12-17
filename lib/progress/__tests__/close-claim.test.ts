@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { transition } from "../service";
+import { recordTransitionBlocked } from "@/lib/telemetry/progress";
 
 const { prisma, tx } = vi.hoisted(() => {
   const evidence = () => ({
@@ -46,10 +47,35 @@ it("locks the report-linked job before rechecking and refuses a newly open incid
   expect(await transition(args)).toMatchObject({ ok: false, code: "GUARD_FAILED", message: expect.stringContaining("WHS") });
   expect(prisma.invoice.findMany).toHaveBeenCalledOnce();
   expect(tx.$queryRaw.mock.calls[0][0].join("?")).toMatch(/FROM "Inspection".*"reportId".*FOR UPDATE/s);
-  expect(tx.$queryRaw.mock.calls[2][1]).toBe("job");
-  expect(tx.$queryRaw.mock.invocationCallOrder[8]).toBeLessThan(tx.invoice.findMany.mock.invocationCallOrder[0]);
+  expect(tx.$queryRaw.mock.calls[1][0].join("?")).toMatch(/FROM "Report".*FOR UPDATE/);
+  expect(tx.$queryRaw.mock.calls[2][0].join("?")).toMatch(/FROM "Inspection".*"reportId"/);
+  expect(tx.$queryRaw.mock.calls[3][1]).toBe("job");
+  expect(tx.$queryRaw.mock.invocationCallOrder[9]).toBeLessThan(tx.invoice.findMany.mock.invocationCallOrder[0]);
   expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
   expect(tx.progressTransition.create).not.toHaveBeenCalled();
+});
+
+it("refuses a new inspection link between lookup and report lock", async () => {
+  prisma.inspection.findFirst.mockResolvedValueOnce(null);
+  tx.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: "rep" }]);
+  expect(await transition(args)).toMatchObject({ ok: false, code: "STALE_VERSION" });
+  expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
+  expect(tx.progressTransition.create).not.toHaveBeenCalled();
+});
+
+it.each(["balance", "reconciliation"])("marks %s failures as financial and omits details from telemetry", async (kind) => {
+  if (kind === "balance") {
+    prisma.invoice.findMany.mockResolvedValueOnce([{ id: "inv", status: "SENT", amountDue: 42, currency: "AUD" }]);
+  } else {
+    tx.invoicePayment.findFirst.mockResolvedValueOnce({ id: "payment" });
+  }
+  expect(await transition(args)).toMatchObject({
+    ok: false, code: "GUARD_FAILED", financial: true,
+    message: expect.stringContaining(kind === "balance" ? "42" : "Reconcile"),
+  });
+  expect(recordTransitionBlocked).toHaveBeenCalledWith(expect.objectContaining({
+    payload: { code: "GUARD_FAILED", reason: null },
+  }));
 });
 
 it("records the locked guard snapshot", async () => {

@@ -30,6 +30,11 @@ export async function lockCloseEvidence(tx: Prisma.TransactionClient, target: Cl
   }
   if (reportId) {
     await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE NOWAIT`;
+    // An inspection may have linked itself before we locked the report.
+    if (!target.inspectionId) {
+      const [linked] = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Inspection" WHERE "reportId" = ${reportId}`;
+      if ((linked?.id ?? null) !== inspectionId) return null;
+    }
   }
   if (inspectionId) {
     await tx.$queryRaw`SELECT id FROM "WHSIncident" WHERE "inspectionId" = ${inspectionId} ORDER BY id FOR SHARE NOWAIT`;
@@ -38,7 +43,8 @@ export async function lockCloseEvidence(tx: Prisma.TransactionClient, target: Cl
     await tx.$queryRaw`SELECT id FROM "MoistureReading" WHERE "inspectionId" = ${inspectionId} ORDER BY id FOR SHARE NOWAIT`;
   }
   if (reportId) {
-    await tx.$queryRaw`SELECT id FROM "Invoice" WHERE "reportId" = ${reportId} ORDER BY id FOR SHARE NOWAIT`;
+    // Block the foreign key check for a new payment as well as invoice edits.
+    await tx.$queryRaw`SELECT id FROM "Invoice" WHERE "reportId" = ${reportId} ORDER BY id FOR UPDATE NOWAIT`;
     await tx.$queryRaw`SELECT id FROM "InvoicePayment"
       WHERE "invoiceId" IN (SELECT id FROM "Invoice" WHERE "reportId" = ${reportId})
       ORDER BY id FOR SHARE NOWAIT`;

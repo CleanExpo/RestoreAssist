@@ -61,6 +61,7 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
   if (!settlement.settled) {
     return {
       passed: false,
+      financial: true,
       reason: `Invoice must be PAID before claim can close: ${settlement.reason}`,
       snapshot: {
         invoiceId: settlement.invoice?.id,

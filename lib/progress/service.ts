@@ -60,6 +60,7 @@ export type ServiceResult<T> =
         | "ALREADY_EXISTS"
         | "INTERNAL";
       message: string;
+      financial?: boolean;
     };
 
 export interface InitArgs {
@@ -307,19 +308,21 @@ export async function transition(
     key: args.key,
   };
   const guardFailure = (guard: GuardResult): ServiceResult<ProgressTransition> => {
+    const financial = guard.financial || args.key === "issue_invoice" || args.key === "record_payment";
     void recordTransitionBlocked({
       claimProgressId: cp.id,
       transitionKey: args.key,
       userId: args.actorUserId,
       payload: {
         code: "GUARD_FAILED",
-        reason: guard.reason ?? null,
+        reason: financial ? null : guard.reason ?? null,
       },
     });
     return {
       ok: false,
       code: "GUARD_FAILED",
       message: guard.reason ?? "Guard function rejected transition",
+      ...(financial && { financial: true }),
     };
   };
   const initial = await runGuard(prisma, context);

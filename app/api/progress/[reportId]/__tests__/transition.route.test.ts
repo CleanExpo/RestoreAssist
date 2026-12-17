@@ -6,6 +6,8 @@ import { NextRequest } from "next/server";
 // optimistic-lock 409, the junior flag plumb-through, and forbidden mapping.
 
 const getServerSession = vi.fn();
+const canSeeMoney = vi.fn();
+vi.mock("@/lib/auth/redact-money", () => ({ canSeeMoney: (...args: unknown[]) => canSeeMoney(...args) }));
 vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
 }));
@@ -25,7 +27,7 @@ vi.mock("@/lib/idempotency", () => ({
 
 const transition = vi.fn();
 vi.mock("@/lib/progress/service", () => ({
-  TRANSITION_KEYS: ["submit_report", "close_claim"],
+  TRANSITION_KEYS: ["submit_report", "close_claim", "record_payment", "issue_invoice"],
   transition: (...a: unknown[]) => transition(...a),
 }));
 const resolveProgressAuthority = vi.fn();
@@ -45,6 +47,7 @@ function postReq(body: unknown): NextRequest {
 const ctx = { params: Promise.resolve({ reportId: "r_1" }) };
 
 beforeEach(() => {
+  canSeeMoney.mockReset().mockResolvedValue(true);
   getServerSession.mockReset();
   transition.mockReset();
   resolveProgressAuthority.mockReset();
@@ -99,6 +102,38 @@ describe("POST /api/progress/[reportId]/transition", () => {
       ctx,
     );
     expect(res.status).toBe(409);
+    expect(res.headers.has("X-RestoreAssist-Idempotency-No-Cache")).toBe(false);
+  });
+
+  it.each([
+    [false, true, "Ask the office to check the job before closing it."],
+    [true, true, "Amount due $42"],
+    [false, false, "Unresolved WHS incident"],
+  ] as const)("handles a close refusal with money access %s and financial reason %s", async (allowed, financial, expected) => {
+    canSeeMoney.mockResolvedValue(false).mockResolvedValueOnce(allowed);
+    transition.mockResolvedValueOnce({
+      ok: false, code: "GUARD_FAILED", financial,
+      message: financial ? "Amount due $42" : "Unresolved WHS incident",
+    });
+    const res = await POST(postReq({ key: "close_claim" }), ctx);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ code: "GUARD_FAILED", error: expected });
+    expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
+  });
+
+  it("does not cache a close refused by the authority check", async () => {
+    resolveProgressAuthority.mockResolvedValueOnce({ ok: false, status: 404, reason: "Not found" });
+    const res = await POST(postReq({ key: "close_claim" }), ctx);
+    expect(res.status).toBe(404);
+    expect(res.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
+  });
+
+  it.each(["record_payment", "issue_invoice", "close_claim"])("withholds %s evidence without money access", async (key) => {
+    canSeeMoney.mockResolvedValue(false);
+    transition.mockResolvedValueOnce({ ok: true, data: { id: "event", guardSnapshot: { amountDue: 42 } } });
+    const res = await POST(postReq({ key }), ctx);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ data: { id: "event" } });
     expect(res.headers.has("X-RestoreAssist-Idempotency-No-Cache")).toBe(false);
   });
 

@@ -430,7 +430,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const [inspection, report] = queryRaw.mock.calls;
     expect(inspection[0].join("?").replace(/\s+/g, " ")).toMatch(/FROM "Inspection".*"userId".*"workspaceId".*FOR UPDATE/);
     expect(inspection.slice(1)).toEqual(["ins_1", "owner", "ws_1"]);
-    expect(report[0].join("?")).toMatch(/FROM "Report".*FOR SHARE/);
+    expect(report[0].join("?")).toMatch(/FROM "Report".*FOR UPDATE NOWAIT/);
     expect(report[1]).toBe("rep_1");
     const tables = ["WHSIncident", "ScopeVariation", "DryingGoalRecord", "MoistureReading", "Invoice", "InvoicePayment", "ClaimProgress"];
     for (const [index, table] of tables.entries()) {
@@ -438,7 +438,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
       const statement = sql.join("?").replace(/\s+/g, " ");
       expect(statement).toContain(`FROM "${table}"`);
       expect(statement).toMatch(/ORDER BY .*id.* FOR /);
-      expect(statement).toContain(table === "ClaimProgress" ? "FOR UPDATE NOWAIT" : "FOR SHARE NOWAIT");
+      expect(statement).toContain(["Invoice", "ClaimProgress"].includes(table) ? "FOR UPDATE NOWAIT" : "FOR SHARE NOWAIT");
       expect(params).toContain(table.startsWith("Invoice") ? "rep_1" : "ins_1");
     }
     for (const read of [loadTransitionContext, claimProgressFindFirst, closeReadinessChecks]) {
