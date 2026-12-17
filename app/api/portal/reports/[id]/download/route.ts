@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireClientAuth } from "@/lib/portal/require-client-auth";
 import { apiError, fromException } from "@/lib/api-errors";
 import { generateConsumerReportPdf } from "@/lib/portal/consumer-report";
+import { portalReportRelease } from "@/lib/portal/report-release";
 import {
   WORKSPACE_OWNER_SELECT,
   workspaceBusiness,
@@ -23,6 +24,7 @@ export async function GET(
       where: { id, clientId: auth.claims.clientId },
       select: {
         id: true,
+        workspaceId: true,
         title: true,
         status: true,
         propertyAddress: true,
@@ -57,6 +59,16 @@ export async function GET(
         code: "FORBIDDEN",
         message: "Report is not available for download",
         status: 403,
+      });
+    }
+
+    // The business's payment rule decides when the client gets the report.
+    const release = await portalReportRelease(report);
+    if (release.held) {
+      return apiError(request, {
+        code: "PAYMENT_REQUIRED",
+        message: release.message,
+        status: 402,
       });
     }
 
