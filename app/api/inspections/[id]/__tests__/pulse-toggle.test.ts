@@ -152,7 +152,7 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
     const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1", smsMobile: "+64212345678" }), ctx);
     expect(res.status).toBe(200);
     expect(inspectionUpdateMany).toHaveBeenCalledWith({
-      where: { id: "insp_1", clientId: "client_1", client: { phone: "021 234 5678" } },
+      where: { id: "insp_1", clientId: "client_1", client: { phone: "021 234 5678", pulseOptOut: false } },
       data: { smsUpdatesEnabled: true, smsConsentMobile: "+64212345678" },
     });
   });

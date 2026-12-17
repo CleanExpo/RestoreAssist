@@ -291,8 +291,27 @@ describe("on my way", () => {
   it("a client who belongs to another business is never texted", async () => {
     m.bills.mockImplementation(async (_caller, r: { createdAt: Date }) => r.createdAt !== CLIENT_AT);
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "CLIENT_NOT_OURS" });
-    expect(m.bills).toHaveBeenCalledWith("tech_1", { userId: "owner_1", createdAt: CLIENT_AT });
+    expect(m.bills).toHaveBeenCalledWith("tech_1", expect.objectContaining({ userId: "owner_1", createdAt: CLIENT_AT }));
+    // Nothing about them is logged, and their opt-out or number is not hinted at.
+    expect(m.rows).toMatchObject([{ recipientClientId: null, recipient: "(none)" }]);
     expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it("a client changed to another business's while waiting is not texted either", async () => {
+    const foreign = new Date("2026-10-01T00:00:00Z");
+    m.bills.mockImplementation(async (_caller, r: { createdAt: Date }) => r.createdAt !== foreign);
+    m.onLock.mockImplementationOnce(() => {
+      Object.assign((m.job as { client: object }).client, { createdAt: foreign });
+    });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "CLIENT_NOT_OURS" });
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it.each(["failed", "undelivered", "canceled"])("a message Twilio answers as %s is a failure, and a retry can send", async (status) => {
+    m.send.mockResolvedValueOnce({ sid: "SM0", status });
+    expect(await onTheWay()).toEqual({ status: "FAILED" });
+    expect(m.rows[0]).toMatchObject({ status: "FAILED", suppressionReason: `twilio_${status}` });
+    expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "SUBMITTED" });
   });
 
   it("reads consent after the account, so an opt-out during that read is honoured", async () => {

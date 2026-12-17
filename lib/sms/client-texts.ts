@@ -56,6 +56,8 @@ const ON_THE_WAY_COOLDOWN_MS = 30 * 60 * 1000;
 /** A send still "in progress" after this long is treated as uncertain. */
 const STALE_SENDING_MS = 5 * 60 * 1000;
 /** Rows that hold the claim: sent, being sent, or possibly sent. */
+/** Twilio message statuses that mean the text did not and will not go. */
+const NOT_SENT = new Set(["failed", "undelivered", "canceled"]);
 const HOLDING = ["SUBMITTED", "SENT", "SENDING", "UNCERTAIN"];
 
 /**
@@ -121,7 +123,7 @@ export async function sendClientText(input: {
   try {
     const job = await prisma.inspection.findUnique({
       where: { id: input.inspectionId },
-      select: { userId: true, createdAt: true },
+      select: { userId: true, createdAt: true, client: { select: { userId: true, createdAt: true } } },
     });
     if (!job) return { status: "FAILED" };
     const org = await jobOrganisation(job.userId, job.createdAt);
@@ -152,6 +154,10 @@ export async function sendClientText(input: {
     const billsToCaller = () =>
       resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt });
     if (!(await billsToCaller())) return await suppress("NOT_THIS_BUSINESS");
+    // Before anything about the client is read, answered or logged.
+    if (job.client && !(await resourceBillsToCaller(input.actorUserId, job.client))) {
+      return await suppress("CLIENT_NOT_OURS");
+    }
     // Reach, consent and number in one read, so they agree with each other.
     const mayText = async (db: Pick<Prisma.TransactionClient, "inspection">) => {
       const current = await db.inspection.findFirst({
@@ -293,6 +299,14 @@ export async function sendClientText(input: {
         data: { status: "UNCERTAIN", suppressionReason: code },
       });
       return { status: "UNCONFIRMED" };
+    }
+    if (NOT_SENT.has(sent.status)) {
+      // Twilio answered with a message it has already given up on.
+      await prisma.clientCommsLog.update({
+        where: { id: claimed.id },
+        data: { status: "FAILED", suppressionReason: `twilio_${sent.status}`, providerMessageId: sent.sid },
+      });
+      return { status: "FAILED" };
     }
     await prisma.clientCommsLog.update({
       where: { id: claimed.id },

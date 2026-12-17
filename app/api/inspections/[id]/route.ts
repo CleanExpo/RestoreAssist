@@ -686,7 +686,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
           });
         }
         const { count } = await prisma.inspection.updateMany({
-          where: { ...tenancy.data.inspectionWhere, clientId: smsClientId, client: { phone } },
+          where: { ...tenancy.data.inspectionWhere, clientId: smsClientId, client: { phone, pulseOptOut: false } },
           data: { ...data, smsUpdatesEnabled: true, smsConsentMobile },
         });
         if (!count) {
