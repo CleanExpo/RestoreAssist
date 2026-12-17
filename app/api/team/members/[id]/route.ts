@@ -283,6 +283,21 @@ export async function DELETE(
           where: { id: { in: upcoming.map((a) => a.id) }, assignedUserId: memberId },
           data: { assignedUserId: null, acknowledgedAt: null },
         });
+        // A toast disappears; the person who removed the member keeps a
+        // notification until the visits are reassigned.
+        const count = upcoming.length;
+        await tx.notification.create({
+          data: {
+            userId: session.user.id,
+            type: "WARNING",
+            title: `${count} booked visit${count === 1 ? " needs" : "s need"} a technician`,
+            message: `${memberToRemove.name || memberToRemove.email} was removed from the team. Their upcoming visits are now unassigned: ${upcoming
+              .slice(0, 10)
+              .map((a) => a.title)
+              .join(", ")}${count > 10 ? ` and ${count - 10} more` : ""}.`,
+            link: "/dashboard/inspections/schedule",
+          },
+        });
       }
       return upcoming;
     });

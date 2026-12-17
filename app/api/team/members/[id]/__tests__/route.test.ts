@@ -10,6 +10,7 @@ const userFindUnique = vi.fn();
 const userUpdate = vi.fn();
 const apptFindMany = vi.fn().mockResolvedValue([]);
 const apptUpdateMany = vi.fn().mockResolvedValue({ count: 0 });
+const notificationCreate = vi.fn().mockResolvedValue({});
 
 // J-09: seat enforcement is exercised against Postgres in
 // technician-seat-enforcement.integration.test.ts; here it is a seam.
@@ -49,6 +50,7 @@ vi.mock("@/lib/prisma", () => ({
           findMany: (...a: unknown[]) => apptFindMany(...a),
           updateMany: (...a: unknown[]) => apptUpdateMany(...a),
         },
+        notification: { create: (...a: unknown[]) => notificationCreate(...a) },
       }),
   },
 }));
@@ -172,6 +174,23 @@ describe("team/members/[id] — org-scoped writes", () => {
       { id: "appt1", title: "Day 3 readings", startsAt: startsAt.toISOString(), inspectionId: "insp1" },
     ]);
     expect(body.message).toMatch(/1 booked visit now needs a technician/);
+    // The list outlives the toast: the remover gets a notification linking to the schedule.
+    expect(notificationCreate).toHaveBeenCalledTimes(1);
+    const note = notificationCreate.mock.calls[0][0].data;
+    expect(note.userId).toBe("admin1");
+    expect(note.type).toBe("WARNING");
+    expect(note.title).toBe("1 booked visit needs a technician");
+    expect(note.message).toContain("Day 3 readings");
+    expect(note.link).toBe("/dashboard/inspections/schedule");
+  });
+
+  it("DELETE with no upcoming visits sends no notification", async () => {
+    const res = await DELETE(
+      new NextRequest("http://localhost/api/team/members/member1", { method: "DELETE" }),
+      params("member1"),
+    );
+    expect(res.status).toBe(200);
+    expect(notificationCreate).not.toHaveBeenCalled();
   });
 
   it("DELETE refused for another organisation's member touches no visits", async () => {
@@ -187,5 +206,6 @@ describe("team/members/[id] — org-scoped writes", () => {
     expect(res.status).toBe(403);
     expect(apptFindMany).not.toHaveBeenCalled();
     expect(apptUpdateMany).not.toHaveBeenCalled();
+    expect(notificationCreate).not.toHaveBeenCalled();
   });
 });
