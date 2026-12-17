@@ -20,6 +20,7 @@ vi.mock("next-auth", () => ({ getServerSession: m.session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertInspectionAssignedWrite: m.gate,
+  assertInspectionReadable: m.gate,
   writeWithinInspectionScope: vi.fn(async () => null),
 }));
 vi.mock("@/lib/prisma", () => ({
@@ -27,14 +28,17 @@ vi.mock("@/lib/prisma", () => ({
     inspection: { findFirst: m.inspectionFindFirst },
     dryingGoalRecord: { findUnique: m.recordFindUnique },
     moistureReading: {
-      findMany: async () => (await m.inspectionFindFirst())?.moistureReadings ?? [],
+      findMany: async ({ where }: { where: { invalidatedAt?: null } }) =>
+        ((await m.inspectionFindFirst())?.moistureReadings ?? []).filter(
+          (r: { invalidatedAt: Date | null }) => where.invalidatedAt !== null || r.invalidatedAt === null,
+        ),
     },
     moisturePoint: { findMany: m.findPoints },
     siteVisit: { findFirst: async () => null },
   },
 }));
 
-import { PUT } from "../route";
+import { GET, PUT } from "../route";
 
 const SCOPE = { id: "insp_1" };
 const at = new Date("2026-12-10T00:00:00Z");
@@ -128,5 +132,23 @@ describe("drying goal with monitoring points", () => {
     }));
     expect(r.body.message).toContain("Hallway (north wall)");
     expect(r.body.unreadPoints).toEqual([{ id: "p_new", room: "Hallway", position: "north wall" }]);
+  });
+
+  it("leaves an invalidated reading out of the projected completion", async () => {
+    const project = async (...rows: Array<Record<string, unknown>>) => {
+      m.inspectionFindFirst.mockResolvedValue({ id: "insp_1", moistureReadings: rows.map(reading) });
+      const res = await GET(new NextRequest("http://localhost/api/inspections/insp_1/drying-goal"), {
+        params: Promise.resolve({ id: "insp_1" }),
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.targetCurve).toBeTruthy();
+      return body.targetCurve;
+    };
+    const right = { id: "r2", moistureLevel: 12 };
+    const wrong = { id: "r1", moistureLevel: 95 };
+    const expected = await project(right);
+    expect(await project(wrong, right)).not.toEqual(expected); // it counts while it stands
+    expect(await project({ ...wrong, invalidatedAt: at }, right)).toEqual(expected);
   });
 });

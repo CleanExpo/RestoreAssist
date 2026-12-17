@@ -25,7 +25,21 @@ vi.mock("@/components/inspection/MoistureMappingCanvas", () => ({
     return null;
   },
 }));
-vi.mock("@/components/inspection/ClassificationSuggestion", () => ({ default: () => null }));
+const shown = vi.hoisted(() => ({ suggestionAverage: undefined as number | undefined, preview: null as null | { avgMoisture: number } }));
+vi.mock("@/components/inspection/ClassificationSuggestion", () => ({
+  default: (props: { averageMoistureReading?: number }) => {
+    shown.suggestionAverage = props.averageMoistureReading;
+    return null;
+  },
+}));
+vi.mock("@/lib/forms/classification-preview", async (original) => {
+  const actual = await original<typeof import("@/lib/forms/classification-preview")>();
+  return {
+    ...actual,
+    calculateClassificationPreview: (input: Parameters<typeof actual.calculateClassificationPreview>[0]) =>
+      (shown.preview = actual.calculateClassificationPreview(input)),
+  };
+});
 vi.mock("@/components/inspection/NIRClaimAssessmentPanel", () => ({ default: () => null }));
 vi.mock("@/components/inspection/MakeSafeChecklist", () => ({ MakeSafeChecklist: () => null }));
 vi.mock("@/components/inspection/ClaimTypePicker", () => ({ default: () => null }));
@@ -152,6 +166,17 @@ describe("NIRTechnicianInputForm draft save names the rows it loaded (B23)", () 
     const invalidatedAt = "2026-12-01T00:00:00.000Z";
     await renderLoaded(undefined, [{ ...unlinked, invalidatedAt }, { ...linked, invalidatedAt }], [area]);
     expect(warnings()).toHaveLength(0);
+  });
+
+  it("leaves an invalidated reading out of the classification preview and the suggested average", async () => {
+    const area = { id: "area-1", roomZoneId: "Bedroom 4", affectedAreaSqm: 12, affectedSquareFootage: 129.17, waterSource: "Clean Water", timeSinceLoss: null, description: "" };
+    const wrong = { ...reading("wrong", "Bedroom 4 floor", 95), pointId: "point-1" };
+    await renderLoaded(undefined, [wrong], [area]);
+    expect(shown.preview!.avgMoisture).toBeCloseTo((11.8 + 13.9 + 95) / 3);
+    cleanup();
+    await renderLoaded(undefined, [{ ...wrong, invalidatedAt: "2026-12-01T00:00:00.000Z" }], [area]);
+    expect(shown.preview!.avgMoisture).toBeCloseTo((11.8 + 13.9) / 2);
+    expect(shown.suggestionAverage).toBeCloseTo((11.8 + 13.9) / 2);
   });
 
   it("stops naming a removed reading once a save has confirmed it gone", async () => {

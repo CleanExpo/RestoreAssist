@@ -1185,7 +1185,8 @@ export default function NIRTechnicianInputForm({
     }
   }, [reportId, draftInspectionId]);
 
-  // An invalidated reading is history: the server's submit check skips it too.
+  // An invalidated reading is history: submit skips it too, so it is left out of
+  // the area checks, the classification preview and the suggested average.
   const currentReadings = moistureReadings.filter((reading) => !reading.invalidatedAt);
   const linkedAreaConflict = linkedReadingsAreaConflict(currentReadings, affectedAreas);
   const unlinkedAreaAmbiguity = unlinkedReadingsAreaAmbiguity(currentReadings, affectedAreas);
@@ -1748,7 +1749,7 @@ export default function NIRTechnicianInputForm({
   const calculateClassificationPreview = () =>
     computeClassificationPreview({
       affectedAreas,
-      moistureReadings,
+      moistureReadings: currentReadings,
       environmentalData: measuredEnvironmentalData,
       manualClassification,
     });
@@ -4363,12 +4364,12 @@ export default function NIRTechnicianInputForm({
           <ClassificationSuggestion
             description={damageDescription}
             averageMoistureReading={
-              moistureReadings.length > 0
-                ? moistureReadings.reduce(
+              currentReadings.length > 0
+                ? currentReadings.reduce(
                     (sum: number, r: { moistureLevel: number }) =>
                       sum + r.moistureLevel,
                     0,
-                  ) / moistureReadings.length
+                  ) / currentReadings.length
                 : undefined
             }
             onApply={(result, _claimTypes) => {
