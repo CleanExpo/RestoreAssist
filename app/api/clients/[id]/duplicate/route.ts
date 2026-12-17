@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
+import { sanitizeForPostgresText } from "@/lib/sanitize";
 import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -50,13 +51,23 @@ export async function POST(
         });
       }
       const email =
-        typeof body?.email === "string" ? body.email.trim().slice(0, 320) : "";
+        typeof body?.email === "string" ? body.email.trim() : "";
       if (!email) {
         return apiError(request, {
           code: "VALIDATION",
           message: "Enter an email for the copy. Each client needs its own email.",
           status: 400,
           fields: { email: "Enter an email for the copy" },
+        });
+      }
+
+      // Refused, not cut: a shortened address is somebody else's.
+      if (email.length > 320 || sanitizeForPostgresText(email) !== email) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Enter a valid email address",
+          status: 400,
+          fields: { email: "Enter a valid email address" },
         });
       }
 

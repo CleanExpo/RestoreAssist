@@ -45,7 +45,7 @@ describe("resolveClientRecipient", () => {
     ).toBeNull();
   });
 
-  it.each(["Someone, other@example.test", "email=other@example.test", "a/b@example.test"])(
+  it.each(["Someone, other@example.test", "email=other@example.test", "a/b@example.test", "x&#x27;job@example.test", "x&amp;#x27;job@example.test"])(
     "never sends a report written for %j to the job's client",
     (reportContactDetails) => {
       expect(resolveClientRecipient({ inspectionClient: b, reportContactDetails })).toBeNull();
