@@ -27,6 +27,8 @@ export interface PaymentSettingsInput {
   bankAccountNumber: string | null;
   payId: string | null;
   instructions: string | null;
+  /** Automatic reminders for unpaid invoices; off unless switched on. */
+  remindersEnabled: boolean;
 }
 
 export type ValidationResult =
@@ -85,6 +87,7 @@ export function validatePaymentSettings(body: unknown): ValidationResult {
     bankAccountNumber: acct,
     payId: text(b.payId),
     instructions: text(b.instructions, MAX_TEXT),
+    remindersEnabled: b.remindersEnabled === true,
   };
   if (
     methods.includes("BANK_TRANSFER") &&
@@ -107,6 +110,7 @@ export const PAYMENT_SETTINGS_SELECT = {
   bankAccountNumber: true,
   payId: true,
   instructions: true,
+  remindersEnabled: true,
 } as const;
 
 /** The business owner whose settings apply to this user's invoices. */

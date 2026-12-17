@@ -5683,6 +5683,7 @@ model PaymentReminder {
 
   createdAt DateTime @default(now())
 
+  @@unique([invoiceId, reminderType])
   @@index([status, scheduledFor])
   @@index([invoiceId])
 }
@@ -5780,6 +5781,10 @@ model BusinessPaymentSettings {
   payId             String?
   /// Plain-text extra instructions, shown to the client as written.
   instructions      String?         @db.Text
+  /// Send clients automatic reminders for unpaid invoices (3 days before due,
+  /// on the due date, then 7, 14 and 30 days overdue). Off until the owner
+  /// switches it on.
+  remindersEnabled  Boolean         @default(false)
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
 }

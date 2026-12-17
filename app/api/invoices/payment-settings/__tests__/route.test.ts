@@ -134,3 +134,22 @@ describe("payment settings validation", () => {
     expect((await PUT(put({ acceptedMethods: [] }))).status).toBe(400);
   });
 });
+
+describe("payment reminders switch", () => {
+  beforeEach(() => {
+    getServerSession.mockResolvedValue({ user: { id: "owner_a" } });
+    getOrganizationOwner.mockResolvedValue("owner_a");
+  });
+
+  it("is off unless the owner turns it on", async () => {
+    await PUT(put(goodBody));
+    expect(upsert.mock.calls[0][0].update.remindersEnabled).toBe(false);
+  });
+
+  it("turns on only for a literal true", async () => {
+    await PUT(put({ ...goodBody, remindersEnabled: "yes" }));
+    expect(upsert.mock.calls[0][0].update.remindersEnabled).toBe(false);
+    await PUT(put({ ...goodBody, remindersEnabled: true }));
+    expect(upsert.mock.calls[1][0].update.remindersEnabled).toBe(true);
+  });
+});

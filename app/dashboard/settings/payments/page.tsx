@@ -37,6 +37,7 @@ interface Form {
   bankAccountNumber: string;
   payId: string;
   instructions: string;
+  remindersEnabled: boolean;
 }
 
 const EMPTY: Form = {
@@ -46,6 +47,7 @@ const EMPTY: Form = {
   bankAccountNumber: "",
   payId: "",
   instructions: "",
+  remindersEnabled: false,
 };
 
 export default function PaymentSettingsPage() {
@@ -73,6 +75,7 @@ export default function PaymentSettingsPage() {
             bankAccountNumber: s.bankAccountNumber ?? "",
             payId: s.payId ?? "",
             instructions: s.instructions ?? "",
+            remindersEnabled: Boolean(s.remindersEnabled),
           });
         }
       })
@@ -210,6 +213,26 @@ export default function PaymentSettingsPage() {
                     setForm((f) => ({ ...f, instructions: e.target.value }))
                   }
                 />
+              </div>
+
+              <div className="space-y-1 rounded-lg border border-slate-200 dark:border-slate-700 p-4">
+                <label className="flex items-start gap-2 text-sm">
+                  <Checkbox
+                    checked={form.remindersEnabled}
+                    onCheckedChange={(c) =>
+                      setForm((f) => ({ ...f, remindersEnabled: c === true }))
+                    }
+                  />
+                  <span>
+                    <span className="font-medium">Send payment reminders automatically</span>
+                    <span className="block text-slate-600 dark:text-slate-400">
+                      Your client is emailed 3 days before an invoice is due, on
+                      the due date, and at 7, 14 and 30 days overdue. Reminders
+                      stop as soon as the invoice is paid. Replies go to your
+                      business email.
+                    </span>
+                  </span>
+                </label>
               </div>
 
               {canEdit && (
