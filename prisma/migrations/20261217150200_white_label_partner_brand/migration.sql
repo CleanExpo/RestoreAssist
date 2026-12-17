@@ -22,3 +22,7 @@ CREATE INDEX "Organization_partnerBrandId_idx" ON "Organization"("partnerBrandId
 
 ALTER TABLE "Organization" ADD CONSTRAINT "Organization_partnerBrandId_fkey"
     FOREIGN KEY ("partnerBrandId") REFERENCES "PartnerBrand"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- RLS (RA-6677 gate): default-deny for anon/authenticated roles; the app uses
+-- the Prisma service role.
+ALTER TABLE "PartnerBrand" ENABLE ROW LEVEL SECURITY;

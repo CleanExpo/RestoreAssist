@@ -27,6 +27,7 @@
  * name, so one organisation can never be served another's partner brand.
  */
 import { z } from "zod";
+import { readEnv } from "@/lib/env";
 
 export interface PlatformBrand {
   /** Product name shown in titles, "Powered by …", mail sender names. */
@@ -106,9 +107,23 @@ function cleanColour(v: string | null | undefined): string | null {
   return t && HEX.test(t) ? t : null;
 }
 
+const WHITE_LABEL_ENV = [
+  "WHITE_LABEL_PRODUCT_NAME",
+  "WHITE_LABEL_LOGO_URL",
+  "WHITE_LABEL_PRIMARY_COLOR",
+  "WHITE_LABEL_SUPPORT_EMAIL",
+  "WHITE_LABEL_SENDER_NAME",
+  "WHITE_LABEL_ASSISTANT_NAME",
+] as const;
+
+/** This server's WHITE_LABEL_* values, read through lib/env (RA-7784). */
+function deploymentEnv(): Record<string, string | undefined> {
+  return Object.fromEntries(WHITE_LABEL_ENV.map((name) => [name, readEnv(name)]));
+}
+
 /** Read the deployment-level brand for a self-hosted white-label server. */
 export function partnerBrandFromEnv(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = deploymentEnv(),
 ): PartnerBrandFields | null {
   const fields: PartnerBrandFields = {
     productName: env.WHITE_LABEL_PRODUCT_NAME,
@@ -174,7 +189,7 @@ export function brandedFromAddress(email: string, brand: PlatformBrand): string 
  * surfaces follows.
  */
 export function deploymentProductName(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> = deploymentEnv(),
 ): string {
   return resolvePlatformBrand(null, partnerBrandFromEnv(env)).productName;
 }
