@@ -109,7 +109,8 @@ export interface BuildDryingTimelineInput {
 /**
  * Build the curated per-area drying timeline for the client portal.
  *
- * Areas with no moisture readings yet are omitted (nothing to project).
+ * Areas with no moisture readings and no monitoring point are omitted (nothing
+ * to project).
  */
 export function buildDryingTimeline(
   input: BuildDryingTimelineInput,
@@ -123,18 +124,22 @@ export function buildDryingTimeline(
   const references = pickReferenceReadings(input.readings);
 
   for (const area of input.areas) {
+    // A point's room is typed on site, so "hallway" is the "Hallway" area.
+    const isPointHere = (p: { room: string; status: string }) =>
+      sameRoom(p.room, area.roomZoneId) && p.status !== "REMOVED";
     const areaReadings = input.readings
       .filter(
         (r) =>
-          (r.point ? r.point.room : r.location) === area.roomZoneId &&
           // Material that was cut out is not drying any more.
-          r.point?.status !== "REMOVED" &&
+          (r.point ? isPointHere(r.point) : r.location === area.roomZoneId) &&
           isProgressReading(r),
       )
       .map((r) => ({ ...r, recordedAt: new Date(r.recordedAt) }))
       .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
 
-    if (areaReadings.length === 0) continue;
+    const read = new Set(areaReadings.map((r) => r.pointId));
+    const hasUnreadPoint = (input.points ?? []).some((p) => isPointHere(p) && !read.has(p.id));
+    if (areaReadings.length === 0 && !hasUnreadPoint) continue;
 
     // RA-8536: an area can hold readings on several materials (timber floor,
     // plasterboard wall). Each material is judged on its own latest reading
@@ -147,10 +152,6 @@ export function buildDryingTimeline(
 
     // Complete only when every monitored material is at its own goal, and
     // every permanent point in the area has been read.
-    const read = new Set(areaReadings.map((r) => r.pointId));
-    const hasUnreadPoint = (input.points ?? []).some(
-      (p) => p.room === area.roomZoneId && p.status !== "REMOVED" && !read.has(p.id),
-    );
     const allDry = materials.every((m) => m.isDry);
     const wetMaterials = materials.filter((m) => !m.isDry);
     const status: AreaDryingStatus = wetMaterials.some(
@@ -254,6 +255,8 @@ function buildProjectedEstimate(
     ? `Estimate: on track — expected dry by ${formattedDate}.`
     : `Estimate: needs attention — revised estimate dry by ${formattedDate}.`;
 }
+
+const sameRoom = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** Split readings by permanent point, else by surfaceType, keeping each group's order. */
 function groupByPointOrSurface<T extends { surfaceType: string; pointId?: string | null }>(

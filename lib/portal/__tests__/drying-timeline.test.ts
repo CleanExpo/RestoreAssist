@@ -417,6 +417,21 @@ describe("buildDryingTimeline — permanent monitoring points", () => {
     expect(isAreaAtDryingGoal(at([{ id: "x", room: "Hallway", status: "REMOVED" }, { id: "y", room: "Kitchen", status: "ACTIVE" }]))).toBe(true);
   });
 
+  it("shows an area whose only point has not been read, as waiting", () => {
+    const states = buildDryingTimeline({
+      areas: [{ id: "a1", roomZoneId: "Kitchen" }],
+      readings: [],
+      points: [{ id: "new", room: "Kitchen", status: "ACTIVE" }],
+    });
+    expect(states.map((s) => s.estimateLabel)).toEqual(["Estimate: waiting on a moisture reading in this area."]);
+  });
+
+  it("matches a point to its area however the room was typed", () => {
+    const wet = { ...reading("wet", 24, 2), point: { room: " hallway", status: "ACTIVE" } };
+    const [state] = build([wet, reading("dry", 1, 3)]);
+    expect(isAreaAtDryingGoal(state)).toBe(false);
+  });
+
   it("leaves out a point whose material was removed", () => {
     const [state] = build([reading("removed", 24, 2, "REMOVED"), reading("dry", 1, 3)]);
     expect(isAreaAtDryingGoal(state)).toBe(true);

@@ -50,8 +50,9 @@ export async function POST(
         idempotency: key ? { key, method: request.method, path: request.nextUrl.pathname, rawBody } : null,
       });
       if (!result.ok) return visitRefusalResponse(request, result.refusal);
-      // As the reading route does; Pulse notifications are off unless the job opts in.
-      if (result.value.readingId) void notifyClientDryingChange(id);
+      // A new point, read or not, can change its area's drying state. Pulse
+      // notifications are off unless the job opts in.
+      void notifyClientDryingChange(id);
       return NextResponse.json({ data: result.value }, { status: 201 });
     }, {
       // With a key, addPoint completed the cached answer inside its own
