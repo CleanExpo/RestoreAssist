@@ -198,7 +198,13 @@ export async function GET(
           select: { id: true, name: true, email: true, phone: true },
         },
         report: {
-          select: { id: true, title: true, clientName: true },
+          select: {
+            id: true,
+            title: true,
+            clientName: true,
+            // Gap 3: the job, so the page can offer its consumables and receipts.
+            inspection: { select: { id: true } },
+          },
         },
         estimate: {
           select: { id: true, totalIncGST: true },
