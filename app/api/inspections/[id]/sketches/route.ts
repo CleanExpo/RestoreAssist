@@ -858,6 +858,10 @@ export async function POST(
                   name: node.name,
                   areaM2: node.areaM2,
                   perimeterM: node.perimeterM,
+                  // The row follows the canvas it is saved with: the estimate bills
+                  // walls from the canvas, so a kept height the canvas no longer
+                  // has would let equipment and billing disagree.
+                  heightM: node.heightM,
                   materialSlug: node.materialSlug,
                   waterCategory: node.waterCategory,
                   provenance: resolved.provenance,
@@ -888,6 +892,7 @@ export async function POST(
                   name: node.name,
                   areaM2: node.areaM2,
                   perimeterM: node.perimeterM,
+                  heightM: node.heightM,
                   materialSlug: node.materialSlug,
                   waterCategory: node.waterCategory,
                   provenance: resolved.provenance,

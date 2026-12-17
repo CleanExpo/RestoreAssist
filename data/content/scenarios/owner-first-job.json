@@ -1,0 +1,27 @@
+{
+  "id": "owner-first-job",
+  "title": "Start a fire job before the site visit",
+  "persona": "owner",
+  "claimType": "fire",
+  "country": "AU",
+  "region": "QLD",
+  "steps": [
+    {
+      "action": "Choose Start the first job on an empty dashboard.",
+      "expected": "The opening form asks for the site address and job type and identifies what is required to save."
+    },
+    {
+      "action": "Enter a test address, select fire and create the job.",
+      "expected": "The job opens with the address and type saved. Photos and site readings can wait until the assessment."
+    },
+    {
+      "action": "Return to My Jobs and reopen the draft.",
+      "expected": "The same job appears once and the assessment shows which details are still required to submit."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-owner.md",
+    "finding": 8
+  },
+  "status": "capability"
+}

@@ -900,6 +900,15 @@ export default function DashboardShell({
             </div>
 
             <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+              <button
+                type="button"
+                aria-label="Search help"
+                title="Search help"
+                onClick={() => window.dispatchEvent(new CustomEvent("open-help-search"))}
+                className="inline-flex size-11 items-center justify-center rounded-lg text-neutral-700 hover:bg-neutral-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <HelpCircle size={20} aria-hidden />
+              </button>
               <NirSyncStatusBadge />
               <div
                 className={cn(
@@ -1053,8 +1062,7 @@ export default function DashboardShell({
       {/* SP-3 T16 — credit-exhaustion modal. Listens for the
           `credit-exhausted` event; self-portals via fixed positioning. */}
       {!hideBillingNav && <CreditExhaustModal />}
-      {/* SP-8 T12 — global ⌘K help search modal. Self-portals via fixed
-          positioning; listens for the ⌘K / Ctrl+K shortcut. */}
+      {/* Opened from the Search help button. Ctrl/Cmd+K belongs to GlobalSearch. */}
       <HelpSearchModal />
     </>
   );
