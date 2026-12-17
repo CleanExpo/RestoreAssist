@@ -8,6 +8,7 @@
 import { useState } from "react";
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { apiErrorMessage } from "@/lib/api-error-message";
 
 export default function ClientClaimPackPanel({
   inspectionId,
@@ -24,7 +25,7 @@ export default function ClientClaimPackPanel({
       const res = await fetch(`/api/inspections/${inspectionId}/client-claim-pack`);
       if (!res.ok) {
         const body = await res.json().catch(() => null);
-        throw new Error(body?.error ?? "The claim pack could not be made.");
+        throw new Error(apiErrorMessage(body) ?? "The claim pack could not be made.");
       }
       const blob = await res.blob();
       const name =
