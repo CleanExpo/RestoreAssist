@@ -187,7 +187,8 @@ export async function POST(request: NextRequest) {
       if (fallbackErr instanceof NoWorkspaceKeyError) {
         return apiError(request, {
           code: "PAYMENT_REQUIRED",
-          message: err.message,
+          message:
+            "No active Anthropic or OpenRouter API key configured for this workspace. Add your own key in Workspace Settings -> AI Providers.",
           status: 402,
         });
       }
