@@ -81,3 +81,36 @@ describe("GET /api/invoices status filter (RA-7567)", () => {
     expect(invoiceCount).not.toHaveBeenCalled();
   });
 });
+
+// CRM audit 17/12/2026, fix 4: nothing writes the stored OVERDUE status, so
+// filtering on it alone always came back empty. Overdue is derived from the
+// due date, alongside any row that does carry the stored status.
+describe("GET /api/invoices Overdue filter derives from the due date", () => {
+  it("matches outstanding invoices past their due date, not only stored OVERDUE", async () => {
+    getServerSession.mockResolvedValueOnce({ user: { id: "u_1" } });
+    invoiceFindMany.mockResolvedValueOnce([]);
+    invoiceCount.mockResolvedValueOnce(0);
+
+    const res = await GET(getReq("?status=OVERDUE"));
+    expect(res.status).toBe(200);
+
+    const whereArg = invoiceFindMany.mock.calls[0][0].where;
+    expect(whereArg.status).toBeUndefined();
+    const json = JSON.stringify(whereArg.AND);
+    expect(json).toContain('"dueDate":{"lt"');
+    expect(json).toContain('"amountDue":{"gt":0}');
+    expect(json).toContain('"status":"OVERDUE"');
+  });
+
+  it("keeps other requested statuses alongside Overdue", async () => {
+    getServerSession.mockResolvedValueOnce({ user: { id: "u_1" } });
+    invoiceFindMany.mockResolvedValueOnce([]);
+    invoiceCount.mockResolvedValueOnce(0);
+
+    await GET(getReq("?status=PAID,OVERDUE"));
+    const json = JSON.stringify(invoiceFindMany.mock.calls[0][0].where.AND);
+    expect(json).toContain('"status":"PAID"');
+    expect(json).toContain('"dueDate":{"lt"');
+  });
+});
+

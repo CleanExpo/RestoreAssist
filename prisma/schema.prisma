@@ -44,6 +44,8 @@ model Session {
 
 model User {
   id                           String         @id @default(cuid())
+  /// Founder ruling 17/12/2026: how this business takes payment from its clients.
+  businessPaymentSettings      BusinessPaymentSettings?
   name                         String?
   email                        String         @unique
   emailVerified                DateTime?
@@ -5756,6 +5758,30 @@ enum InvoiceStatus {
   CANCELLED // Cancelled before sending
   WRITTEN_OFF // Bad debt
   REFUNDED // Fully refunded
+}
+
+/// How a business takes payment from its clients (founder ruling, Phill McGurk,
+/// 17/12/2026: "the client has the ability to set how they take payment").
+/// One row per business, keyed by the business owner's user id (the same owner
+/// getOrganizationOwner() resolves). Shown on the invoice PDF and the public
+/// invoice page. Card payments online still need the PAYMENTS add-on and the
+/// business's own Stripe account; everything here is in every licence.
+model BusinessPaymentSettings {
+  id                String          @id @default(cuid())
+  userId            String          @unique
+  user              User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Methods the business accepts, in the order shown to the client.
+  acceptedMethods   PaymentMethod[] @default([BANK_TRANSFER])
+  bankAccountName   String?
+  /// Australian BSB (6 digits). Null for New Zealand, whose bank account
+  /// number carries the bank and branch.
+  bankBsb           String?
+  bankAccountNumber String?
+  payId             String?
+  /// Plain-text extra instructions, shown to the client as written.
+  instructions      String?         @db.Text
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
 }
 
 enum PaymentMethod {

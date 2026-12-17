@@ -83,6 +83,12 @@ interface InvoiceData {
   lineItems: InvoiceLineItem[];
   payments?: InvoicePayment[];
   businessInfo?: BusinessInfo;
+  /**
+   * "How to pay" lines from the business's payment settings
+   * (lib/invoices/payment-settings.ts howToPayLines). Printed only while
+   * money is still owing.
+   */
+  howToPay?: string[];
 }
 
 /**
@@ -311,6 +317,22 @@ async function renderInvoicePage(
       margin,
     });
     yPosition -= 20;
+  }
+
+  // How to pay (founder ruling 17/12/2026: each business sets how it is paid)
+  if (data.howToPay && data.howToPay.length > 0 && data.invoice.amountDue > 0) {
+    const after = renderHowToPay(lastPage, {
+      helvetica,
+      helveticaBold,
+      colors,
+      lines: data.howToPay,
+      yPosition,
+      width,
+      margin,
+      addPage,
+    });
+    lastPage = after.page;
+    yPosition = after.yPosition - 20;
   }
 
   // Terms (no notes — see InvoiceData.invoice above)
@@ -1139,6 +1161,56 @@ async function renderPaymentsSection(
   });
 
   return yPosition;
+}
+
+/**
+ * Render the "How to pay" block. Continues on a new page rather than running
+ * into the footer, and returns the page it finished on.
+ */
+function renderHowToPay(
+  page: PDFPage,
+  options: {
+    helvetica: PDFFont;
+    helveticaBold: PDFFont;
+    colors: any;
+    lines: string[];
+    yPosition: number;
+    width: number;
+    margin: number;
+    addPage: () => PDFPage;
+  },
+): { page: PDFPage; yPosition: number } {
+  const { helvetica, helveticaBold, colors, width, margin } = options;
+  let yPosition = options.yPosition;
+  const ensureRoom = () => {
+    if (yPosition < FOOTER_CLEARANCE) {
+      page = options.addPage();
+      yPosition = page.getSize().height - margin;
+    }
+  };
+  ensureRoom();
+  page.drawText("HOW TO PAY", {
+    x: margin,
+    y: yPosition,
+    size: 10,
+    font: helveticaBold,
+    color: colors.darkGray,
+  });
+  yPosition -= 15;
+  for (const raw of options.lines) {
+    for (const line of wrapText(raw, width - 2 * margin, helvetica, 9)) {
+      ensureRoom();
+      page.drawText(sanitizeTextForPDF(line), {
+        x: margin,
+        y: yPosition,
+        size: 9,
+        font: helvetica,
+        color: colors.black,
+      });
+      yPosition -= 12;
+    }
+  }
+  return { page, yPosition };
 }
 
 /**

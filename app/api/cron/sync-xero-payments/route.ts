@@ -67,6 +67,7 @@ async function syncXeroPaymentsOnce() {
     webhookEventsSkipped: 0,
     invoicesPolled: 0,
     invoicesMarkedPaid: 0,
+    invoicesMarkedPartiallyPaid: 0,
     integrationErrors: 0,
     invoiceErrors: 0,
   };
@@ -137,13 +138,18 @@ async function syncXeroPaymentsOnce() {
         where: {
           userId: integration.userId,
           workspaceId: integration.workspaceId,
-          status: { in: ["SENT", "OVERDUE", "PARTIALLY_PAID"] },
+          // VIEWED too: a client opening the invoice link moves it off SENT,
+          // and it was then never polled again (CRM audit, 17/12/2026).
+          status: { in: ["SENT", "VIEWED", "OVERDUE", "PARTIALLY_PAID"] },
           externalInvoiceId: { not: null },
           externalSyncProvider: { in: ["XERO", "xero"] },
         },
         select: {
           id: true,
           externalInvoiceId: true,
+          status: true,
+          amountPaid: true,
+          amountDue: true,
         },
         take: 50,
         orderBy: { updatedAt: "asc" }, // oldest-first: most likely to be paid
@@ -207,6 +213,27 @@ async function syncXeroPaymentsOnce() {
             console.log(
               `[Xero Payment Sync] Polled PAID → invoice ${invoice.id} (Xero ${invoice.externalInvoiceId})`,
             );
+          } else {
+            // CRM audit fix 6: a part-payment in Xero left the invoice at SENT
+            // here, so it was chased for the full amount. Carry Xero's figures
+            // and mark it part paid.
+            const amountPaid = xeroDollarsToCents(xeroInvoice.AmountPaid);
+            const amountDue = xeroDollarsToCents(xeroInvoice.AmountDue);
+            if (
+              amountPaid !== null &&
+              amountPaid > 0 &&
+              amountDue !== null &&
+              amountDue > 0 &&
+              (invoice.status !== "PARTIALLY_PAID" ||
+                invoice.amountPaid !== amountPaid ||
+                invoice.amountDue !== amountDue)
+            ) {
+              await prisma.invoice.update({
+                where: { id: invoice.id, userId: integration.userId, workspaceId: integration.workspaceId, externalInvoiceId: invoice.externalInvoiceId, externalSyncProvider: { in: ["XERO", "xero"] } },
+                data: { status: "PARTIALLY_PAID", amountPaid, amountDue },
+              });
+              stats.invoicesMarkedPartiallyPaid++;
+            }
           }
         } catch (invoiceErr) {
           stats.invoiceErrors++;

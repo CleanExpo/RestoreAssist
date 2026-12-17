@@ -131,6 +131,37 @@ describe("GET /api/cron/sync-xero-payments — polled payment amounts", () => {
     expect(data.amountDue).toBe(0);
   });
 
+  it("marks a part-paid invoice PARTIALLY_PAID with Xero's figures (CRM audit fix 6)", async () => {
+    invoiceFindMany.mockResolvedValue([
+      { id: "inv-1", externalInvoiceId: "xero-inv-1", status: "SENT", amountPaid: 0, amountDue: 100000 },
+    ]);
+    xeroReturns({ Status: "AUTHORISED", AmountPaid: 400, AmountDue: 600 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdate).toHaveBeenCalledWith({
+      where: { id: "inv-1", userId: "user-1", workspaceId: null, externalInvoiceId: "xero-inv-1", externalSyncProvider: { in: ["XERO", "xero"] } },
+      data: { status: "PARTIALLY_PAID", amountPaid: 40000, amountDue: 60000 },
+    });
+  });
+
+  it("leaves a part-paid invoice alone when nothing changed", async () => {
+    invoiceFindMany.mockResolvedValue([
+      { id: "inv-1", externalInvoiceId: "xero-inv-1", status: "PARTIALLY_PAID", amountPaid: 40000, amountDue: 60000 },
+    ]);
+    xeroReturns({ Status: "AUTHORISED", AmountPaid: 400, AmountDue: 600 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("polls invoices the client has viewed, not only sent ones", async () => {
+    await GET(authorisedRequest());
+    const status = invoiceFindMany.mock.calls[0][0].where.status;
+    expect(status.in).toContain("VIEWED");
+  });
+
   it("does not touch an invoice Xero still shows as unpaid", async () => {
     xeroReturns({ Status: "AUTHORISED", AmountPaid: 0, AmountDue: 500 });
 

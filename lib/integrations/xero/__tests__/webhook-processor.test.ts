@@ -320,6 +320,52 @@ describe("processXeroWebhookBatch — payment.created", () => {
     fetchSpy.mockRestore();
   });
 
+  it("marks a part-paid invoice PARTIALLY_PAID, not left at SENT (CRM audit fix 6)", async () => {
+    mockFindManyEvents.mockResolvedValue([
+      {
+        id: "evt-pc-part",
+        provider: "XERO",
+        status: "PENDING",
+        eventType: "payment.created",
+        integrationId: "integ-1",
+        payload: { tenantId: "tenant-abc",
+          resourceId: "xero-payment-part",
+          resourceType: "PAYMENT",
+        },
+        integration: { id: "integ-1" },
+      },
+    ]);
+    mockFindUniqueIntegration.mockResolvedValue(binding);
+    mockFindFirstInvoice.mockResolvedValue({
+      id: "local-inv-part",
+      status: "SENT",
+      totalIncGST: 110000,
+    });
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          Payments: [
+            { Amount: 400, Invoice: { InvoiceID: "xero-inv-part", AmountDue: 700 } },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    await processXeroWebhookBatch(10);
+
+    expect(mockUpdateInvoice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: "PARTIALLY_PAID",
+          amountPaid: 40000,
+          amountDue: 70000,
+        }),
+      }),
+    );
+    fetchSpy.mockRestore();
+  });
+
   it("skips gracefully when PaymentID has no linked invoice", async () => {
     mockFindManyEvents.mockResolvedValue([
       {

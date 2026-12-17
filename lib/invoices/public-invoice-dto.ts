@@ -181,6 +181,8 @@ export interface PublicInvoiceDto {
   currency: string;
   terms: string | null;
   footer: string | null;
+  /** "How to pay" lines from the business's payment settings; empty when none. */
+  howToPay?: string[];
   lineItems: Array<{
     id: string;
     description: string;

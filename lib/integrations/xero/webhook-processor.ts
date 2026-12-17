@@ -427,7 +427,10 @@ async function handlePaymentCreated(
             status: "PAID",
             paidDate: new Date(payload.eventDateUtc ?? Date.now()),
           }
-        : {}),
+        : newAmountPaid > 0
+          ? // CRM audit fix 6: a part-payment used to leave the status at SENT.
+            { status: "PARTIALLY_PAID" }
+          : {}),
     },
   });
 

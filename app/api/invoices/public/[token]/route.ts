@@ -9,6 +9,10 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
 import {
+  howToPayLines,
+  loadPaymentSettingsFor,
+} from "@/lib/invoices/payment-settings";
+import {
   PUBLIC_INVOICE_SELECT,
   type PublicInvoiceDto,
 } from "@/lib/invoices/public-invoice-dto";
@@ -135,7 +139,24 @@ export async function GET(
         .catch(() => undefined);
     }
 
-    return NextResponse.json({ invoice: toPublicInvoiceDto(invoice!) });
+    // How to pay: the owner id is read here, server-side, and never emitted.
+    let howToPay: string[] = [];
+    if (invoice!.amountDue > 0 && invoice!.status !== "CANCELLED") {
+      const owner = await prisma.invoice.findUnique({
+        where: { id: invoice!.id },
+        select: { userId: true },
+      });
+      if (owner) {
+        howToPay = howToPayLines(
+          await loadPaymentSettingsFor(owner.userId),
+          invoice!.invoiceNumber,
+        );
+      }
+    }
+
+    return NextResponse.json({
+      invoice: { ...toPublicInvoiceDto(invoice!), howToPay },
+    });
   } catch (err) {
     return fromException(request, err, { stage: "invoice-public-get" });
   }
