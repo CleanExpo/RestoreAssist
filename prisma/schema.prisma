@@ -1139,6 +1139,15 @@ model StaffTrainingRecord {
   @@index([staffUserId])
 }
 
+/// Last report from one client's own copy of RestoreAssist: version and health
+/// only (app/api/self-host/beacon). The licence text is never stored.
+model SelfHostedCopy {
+  licenceId  String   @id
+  version    String
+  healthy    Boolean
+  lastSeenAt DateTime @db.Timestamptz
+}
+
 /// RA-8156 — durable Pulse consent lock for one address inside one organisation.
 ///
 /// Client.pulseOptOut stays on the person (the client row). This table is the

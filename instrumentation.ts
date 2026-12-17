@@ -22,7 +22,7 @@ export async function register() {
   // Errors nobody caught still leave one structured line behind.
   installProcessErrorHandlers();
   // Self-hosted licence: checked at start-up (then daily, on first use after
-  // 24 hours). Logs the state only; never sends client data anywhere.
+  // 24 hours). Logs the state only.
   if (readEnv("SELF_HOSTED") === "true") {
     try {
       const { getLicenceStatus } = await import("@/lib/licence/licence");
@@ -30,6 +30,14 @@ export async function register() {
       console.info(`[licence] ${status.state}: ${status.message}`);
     } catch (error) {
       console.error("[licence] start-up check failed", error);
+    }
+    // Tells RestoreAssist the version and health of this copy, and nothing
+    // else, on a timer nothing waits for (lib/self-host/beacon.ts).
+    try {
+      const { startBeacon } = await import("@/lib/self-host/beacon");
+      startBeacon();
+    } catch (error) {
+      reportError(error, { stage: "beacon-start" });
     }
   }
   // RA-8843: the live web service watches that the production jobs are still

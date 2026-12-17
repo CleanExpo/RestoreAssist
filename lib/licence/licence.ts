@@ -194,6 +194,17 @@ export function evaluateLicence(
   };
 }
 
+/**
+ * The details of a licence that carries a good signature, whether or not it has
+ * ended; null for anything else, and always null without a public key.
+ */
+export function verifiedLicence(
+  token: string,
+  publicKey: KeyObject | string | null,
+): LicencePayload | null {
+  return evaluateLicence(token, publicKey).licence ?? null;
+}
+
 /** Licence enforcement applies only to self-hosted client copies. */
 export function isLicenceEnforced(
   selfHosted: string | undefined = readEnv("SELF_HOSTED"),

@@ -70,6 +70,26 @@ App Store and Google Play do not open your own server yet, so use the phone's br
   export everything, but cannot create new jobs until the licence is renewed. Your data is never
   locked away.
 
+## What your copy tells RestoreAssist
+
+Your copy sends one small report to `https://restoreassist.app` about a minute after it starts, and
+then once every 24 hours while it runs. It tells us which release you are on and whether your copy
+is working. The report has three things in it:
+
+| Sent | What it is |
+| --- | --- |
+| Version | The release you are running (the `GIT_SHA` setting) |
+| Health | Yes or no: your database can be reached and the required settings are filled in |
+| Your licence text | The same text RestoreAssist sent you, so we know which licence the report is for. It contains your licence number, business name, plan, number of seats, end date and add-ons |
+
+Nothing else is in the report: no jobs, clients, staff, photos, counts, web address or error
+messages. RestoreAssist keeps the licence number, version, health and time of the last report, and
+does not keep the licence text. As with any internet connection, our server also sees the network
+address the report came from, and uses it for a short time to block floods of requests.
+
+If the report cannot be sent, your copy carries on as normal and tries again the next day. The
+report is still sent after a licence has ended. A copy with no licence sends nothing.
+
 ## Updates
 
 RestoreAssist publishes each new release. Updating applies any database changes to your own

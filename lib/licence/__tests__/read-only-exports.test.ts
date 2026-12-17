@@ -37,6 +37,7 @@ const NOT_AN_EXPORT: Record<string, string> = {
   "POST /api/pulse/unsubscribe": "a homeowner opting out; answers a web page, not a file",
   "POST /api/reports/parse-pdf": "import: reads an uploaded PDF",
   "POST /api/reports/upload": "import: creates a report from an uploaded PDF",
+  "POST /api/self-host/beacon": "RestoreAssist's side only; the bare response is an empty 204",
   "POST /api/test/sketch-pdf-embed": "test helper, never reached by a client",
 };
 

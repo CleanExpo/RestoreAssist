@@ -85,6 +85,33 @@ describe("route-safety one-click unsubscribe capability", () => {
   });
 });
 
+const BEACON_PATH = "app/api/self-host/beacon/route.ts";
+const beaconSource = readFileSync(join(process.cwd(), BEACON_PATH), "utf8");
+
+describe("route-safety signed-licence beacon capability", () => {
+  it("accepts only the exact route with every reviewed control", () => {
+    expect(auditRouteSafety(BEACON_PATH, beaconSource)).toEqual([]);
+    expect(auditRouteSafety("app/api/self-host/other/route.ts", beaconSource)).toEqual([
+      expect.objectContaining({ class: "mutation-no-auth" }),
+    ]);
+  });
+
+  it.each([
+    ["owner's key", "LICENCE_PUBLIC_KEY_PEM || null"],
+    ["unsigned refusal", "if (!licence) {"],
+    ["exact fields", "beaconReportSchema.safeParse("],
+    ["size limit", "readBoundedBody(request, BEACON_MAX_BYTES)"],
+    ["limit by address", 'prefix: "self-host-beacon-ip"'],
+    ["limit by licence", 'prefix: "self-host-beacon-licence"'],
+  ])("reports the route when its %s control is removed", (_name, marker) => {
+    const mutated = beaconSource.replaceAll(marker, "REMOVED_CONTROL");
+    expect(mutated).not.toBe(beaconSource);
+    expect(auditRouteSafety(BEACON_PATH, mutated)).toEqual([
+      expect.objectContaining({ class: "mutation-no-auth" }),
+    ]);
+  });
+});
+
 // RA-7647 — every self-signup is role ADMIN, so a route whose only admin gate
 // is verifyAdminFromDb( admits every trial business. The class is flagged
 // even though the route IS gated: this is about the gate being insufficient,

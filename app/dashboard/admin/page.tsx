@@ -415,6 +415,14 @@ export default function AdminDashboardPage() {
             <Button
               variant="outline"
               className="flex-col h-auto py-4 gap-2"
+              onClick={() => router.push("/dashboard/admin/client-copies")}
+            >
+              <Building2 className="h-5 w-5" />
+              <span className="text-sm">Client Copies</span>
+            </Button>
+            <Button
+              variant="outline"
+              className="flex-col h-auto py-4 gap-2"
               onClick={() => router.push("/dashboard/admin/founding-trial")}
             >
               <CreditCard className="h-5 w-5" />
