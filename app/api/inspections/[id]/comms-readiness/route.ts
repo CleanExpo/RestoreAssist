@@ -143,6 +143,7 @@ export async function GET(
       emailServiceConfigured: isEmailServiceConfigured(),
       clientHasEmail: Boolean(clientEmail),
       clientEmail,
+      portalClientReady: Boolean(clientEmail && inspection?.report?.client),
       reportId,
       reportStatus,
       reportPdfReady: reportStatus === "COMPLETED",

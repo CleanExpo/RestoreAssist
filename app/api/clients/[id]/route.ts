@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
 import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
+import { lowerPlainEmail } from "@/lib/validation/email";
 import { sanitizeForPostgresText, sanitizeString } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -166,9 +167,7 @@ export async function PUT(
     const name = sanitizeString(body.name, 200);
     // Kept as typed: an encoded apostrophe is an address mail cannot reach.
     const typedEmail = typeof body.email === "string" ? body.email.trim() : "";
-    // Plain letters only: some foreign letters lowercase into plain ones,
-    // which would turn this into somebody else's address.
-    const email = typedEmail.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+    const email = lowerPlainEmail(typedEmail);
     const phone = sanitizeString(body.phone, 50);
     const address = sanitizeString(body.address, 500);
     const company = sanitizeString(body.company, 200);

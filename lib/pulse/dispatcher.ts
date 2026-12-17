@@ -335,7 +335,10 @@ export async function dispatchPulseNotification(
     return suppress("MISSING_ENV");
   }
 
-  const token = pickPortalToken(client.portalAccounts, inspectionId);
+  // A portal link opens on the report's client. Without one it leads nowhere.
+  const token = job.report?.client
+    ? pickPortalToken(client.portalAccounts, inspectionId)
+    : null;
   const rendered = render(event, buildPortalUrl(token), unsubscribeUrl);
 
   // Reserve the logical event atomically. The unique idempotencyKey guarantees

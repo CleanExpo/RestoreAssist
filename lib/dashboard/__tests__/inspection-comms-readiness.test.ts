@@ -20,8 +20,9 @@ describe("inspection comms readiness", () => {
       emailServiceConfigured: true,
       clientHasEmail: true,
       clientEmail: "a@b.com",
+      portalClientReady: true,
     });
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(3);
     expect(items.every((i) => i.ok)).toBe(true);
   });
 
@@ -30,6 +31,7 @@ describe("inspection comms readiness", () => {
       emailServiceConfigured: false,
       clientHasEmail: true,
       clientEmail: "a@b.com",
+      portalClientReady: true,
       reportId: "r1",
       reportStatus: "COMPLETED",
       reportPdfReady: true,
@@ -48,6 +50,7 @@ describe("inspection comms readiness", () => {
       emailServiceConfigured: true,
       clientHasEmail: true,
       clientEmail: "a@b.com",
+      portalClientReady: true,
       reportId: "r1",
       reportStatus: "COMPLETED",
       reportPdfReady: true,
@@ -62,5 +65,15 @@ describe("inspection comms readiness", () => {
     expect(row?.ok).toBe(false);
     expect(row?.href).toContain("insp-1");
     expect(row?.href).toContain("#field-evidence-checklist");
+  });
+
+  it("does not offer the portal link until the report has this client", () => {
+    const items = buildClientPortalLinkChecklist({
+      emailServiceConfigured: true,
+      clientHasEmail: true,
+      clientEmail: "a@b.com",
+      portalClientReady: false,
+    });
+    expect(items.filter((item) => !item.ok).map((item) => item.id)).toEqual(["report-client"]);
   });
 });

@@ -63,13 +63,14 @@ export async function POST(
         status: 404,
       });
     }
-    const client =
-      resolveClientRecipient({
-        reportClient: inspection.report?.client,
-        inspectionClient: inspection.client,
-        reportContactDetails: inspection.report?.clientContactDetails,
-      })?.client ?? null;
-    if (!client?.id || !client.email) {
+    const resolved = resolveClientRecipient({
+      reportClient: inspection.report?.client,
+      inspectionClient: inspection.client,
+      reportContactDetails: inspection.report?.clientContactDetails,
+    });
+    // The resolved address is trimmed; a stored one may have spaces around it.
+    const client = resolved ? { ...resolved.client, email: resolved.email } : null;
+    if (!client?.id) {
       return apiError(request, {
         code: "VALIDATION",
         message:

@@ -1,4 +1,5 @@
 import { extractEmailFromText } from "@/lib/contact-email";
+import { lowerPlainEmail } from "@/lib/validation/email";
 
 /**
  * The one rule for which client a job's email goes to (RA-7997).
@@ -32,7 +33,7 @@ export function resolveClientRecipient<C extends { email?: string | null }>(
   if (!client || !email) return null;
   if (!sources.reportClient && sources.reportContactDetails?.includes("@")) {
     const writtenFor = extractEmailFromText(sources.reportContactDetails);
-    if (writtenFor?.toLowerCase() !== email.toLowerCase()) return null;
+    if (!writtenFor || lowerPlainEmail(writtenFor) !== lowerPlainEmail(email)) return null;
   }
   return { client, email };
 }

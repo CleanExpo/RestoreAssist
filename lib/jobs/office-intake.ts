@@ -7,6 +7,7 @@
  */
 import { ClaimType, JobClientType } from "@prisma/client";
 import { sanitizeForPostgresText } from "@/lib/sanitize";
+import { lowerPlainEmail } from "@/lib/validation/email";
 
 export const JOB_CLIENT_TYPES = Object.values(JobClientType) as JobClientType[];
 export const INTAKE_CLAIM_TYPES = Object.values(ClaimType) as ClaimType[];
@@ -99,11 +100,7 @@ export function parseOfficeIntake(body: unknown): ParseResult {
       clientType: clientType as JobClientType,
       insuredName,
       insuredPhone,
-      insuredEmail: insuredEmail
-        ? // Plain letters only: some foreign letters lowercase into plain ones,
-          // which would turn this into somebody else's address.
-          insuredEmail.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
-        : null,
+      insuredEmail: insuredEmail ? lowerPlainEmail(insuredEmail) : null,
       claimType: claimType as ClaimType,
       officeNotes: text(b.officeNotes, 5000),
     },

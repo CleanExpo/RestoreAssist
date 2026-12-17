@@ -2,7 +2,7 @@ import type { JobClientType, Prisma } from "@prisma/client";
 import { lockClientWrites } from "@/lib/clients/client-write-lock";
 import { isWholeEmail } from "@/lib/contact-email";
 import { encodeHtmlEntities } from "@/lib/sanitize";
-import { parseEmail } from "@/lib/validation/email";
+import { lowerPlainEmail, parseEmail } from "@/lib/validation/email";
 
 export interface IntakeClientInput {
   clientType: JobClientType;
@@ -27,9 +27,6 @@ const PICK =
   "Job saved without a client. Check the customer's record in Clients; RestoreAssist support can link this job to the right client.";
 
 const NOTE_SUPPORT = "RestoreAssist support can link this job once the client record is right.";
-
-/** Plain letters only: some foreign letters lowercase into plain ones. */
-const lowerPlain = (email: string) => email.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 
 /** The address as typed, plus the encoded ways a client record may hold it. */
 function storedSpellings(email: string): string[] {
@@ -84,7 +81,7 @@ export async function clientsHoldingEmail(
   return rows.map(({ id, email: stored, phone }) => ({
     id,
     phone,
-    asTyped: lowerPlain(stored) === spellings[0],
+    asTyped: lowerPlainEmail(stored) === spellings[0],
   }));
 }
 
@@ -139,7 +136,7 @@ export async function matchClientForIntake(
     if (now.length > 1) return none(`More than one client has this email. ${PICK}`);
     // The Clients screen saves ' and & in an encoded form that mail cannot
     // reach, so linking would send this job's emails nowhere.
-    if (lowerPlain(client.email) !== spellings[0]) {
+    if (lowerPlainEmail(client.email) !== spellings[0]) {
       return none(
         "Job saved without a client: this customer's email is stored incorrectly in Clients. " + NOTE_SUPPORT,
       );
