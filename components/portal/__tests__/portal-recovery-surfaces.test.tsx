@@ -74,14 +74,8 @@ describe("PortalLinkExpired", () => {
   it("renders a recovery card instead of a blank page", () => {
     render(<PortalLinkExpired />);
     expect(screen.getByTestId("portal-link-expired")).toBeInTheDocument();
-    expect(screen.getByText(/job link has expired/i)).toBeInTheDocument();
-    const inviteLinks = screen.getAllByRole("link", {
-      name: /request a new invite/i,
-    });
-    expect(inviteLinks.length).toBeGreaterThan(0);
-    for (const link of inviteLinks) {
-      expect(link).toHaveAttribute("href", PORTAL_PATHS.recovery);
-    }
+    expect(screen.getByText(/this job link has expired/i)).toBeInTheDocument();
+    expect(screen.getByText(/contact your restoration team for a fresh/i)).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: /sign in with a portal account/i }),
     ).toHaveAttribute("href", PORTAL_PATHS.login);

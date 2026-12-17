@@ -29,6 +29,7 @@ export interface StandardsContext {
 }
 
 export type StandardsDegradedReason =
+  | "ai_use_policy"
   | "no_ai_key"
   | "drive_access_error"
   | "empty_standards_folder"

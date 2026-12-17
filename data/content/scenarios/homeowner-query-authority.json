@@ -1,0 +1,27 @@
+{
+  "id": "homeowner-query-authority",
+  "title": "Ask about a contents authority before signing",
+  "persona": "homeowner",
+  "claimType": "contents",
+  "country": "AU",
+  "region": "TAS",
+  "steps": [
+    {
+      "action": "Open a pending authority to remove contents and choose to read the full form.",
+      "expected": "The complete authority explains what the homeowner would allow and shows a consent box."
+    },
+    {
+      "action": "Type a test name and leave consent unticked.",
+      "expected": "The name alone cannot authorise removal."
+    },
+    {
+      "action": "Choose the option to request a call instead of signing.",
+      "expected": "The job is flagged for follow-up and the authority remains unsigned."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-client.md",
+    "finding": 11
+  },
+  "status": "capability"
+}

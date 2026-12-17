@@ -520,7 +520,13 @@ export async function POST(request: NextRequest) {
       // content from general knowledge — surface that loudly for ops instead of
       // proceeding quietly. (The composer also fires its own alert; this records
       // it against this report/route so the ungrounded report is traceable.)
-      if (retrievedStandards.degraded) {
+      if (retrievedStandards.degradedReason === "ai_use_policy") {
+        // The permanent rule, not a fault: logged against the report, no alert.
+        console.info("[generate-inspection-report] standards text not used", {
+          reportId: report.id,
+          degradedReason: retrievedStandards.degradedReason,
+        });
+      } else if (retrievedStandards.degraded) {
         const { reportError } = await import("@/lib/observability");
         reportError(
           new Error(

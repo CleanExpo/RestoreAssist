@@ -7,6 +7,13 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+// What happens if a licensor ever permits it. The shipped setting is off:
+// lib/standards/__tests__/ai-use-policy.test.ts.
+vi.mock("@/lib/standards/ai-use-policy", () => ({
+  STANDARDS_TEXT_TO_AI_PERMITTED: true,
+  STANDARDS_TEXT_BLOCKED_MESSAGE: "blocked",
+}));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: { $queryRawUnsafe: vi.fn() },
 }));

@@ -4,6 +4,7 @@
 
 import {
   MANAGER_NAV_HREFS,
+  SIMPLE_MANAGER_LINKS,
   simpleNavItems,
 } from "@/app/dashboard/nav-config";
 
@@ -70,7 +71,7 @@ export function isManagerOrAdminRole(
   return role === "ADMIN" || role === "MANAGER";
 }
 
-/** Shortcuts on the overview — mirrors {@link simpleNavItems} (+ manager inbox). */
+/** Shortcuts on the overview — mirrors {@link simpleNavItems} plus manager links. */
 export function simpleWorkspaceHubLinks(options?: {
   omitHref?: string;
   isManager?: boolean;
@@ -80,7 +81,7 @@ export function simpleWorkspaceHubLinks(options?: {
     label: item.label,
   }));
   if (options?.isManager) {
-    for (const extra of MANAGER_NAV_HREFS) {
+    for (const extra of [...MANAGER_NAV_HREFS, ...SIMPLE_MANAGER_LINKS]) {
       if (!links.some((l) => l.href === extra.href)) {
         links.push({ href: extra.href, label: extra.label });
       }

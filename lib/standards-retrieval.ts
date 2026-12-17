@@ -39,6 +39,10 @@ import {
 import { analyzeStandardsFolder } from "./services/ai/standards/analyze-standards-folder";
 import { extractStandardsSections } from "./services/ai/standards/extract-standards-sections";
 import { reportError } from "./observability";
+import {
+  STANDARDS_TEXT_BLOCKED_MESSAGE,
+  STANDARDS_TEXT_TO_AI_PERMITTED,
+} from "./standards/ai-use-policy";
 
 // Re-export public types so existing callers (`import { StandardsContext }
 // from '@/lib/standards-retrieval'`) keep working.
@@ -186,6 +190,15 @@ export async function retrieveRelevantStandards(
   query: RetrievalQuery,
   anthropicApiKey?: string,
 ): Promise<StandardsContext> {
+  // A decision, not a fault, so it does not page ops.
+  if (!STANDARDS_TEXT_TO_AI_PERMITTED) {
+    return {
+      documents: [],
+      summary: STANDARDS_TEXT_BLOCKED_MESSAGE,
+      degraded: true,
+      degradedReason: "ai_use_policy",
+    };
+  }
   try {
     const standardsFolderId = getStandardsFolderId();
 

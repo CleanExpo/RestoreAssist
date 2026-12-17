@@ -27,6 +27,7 @@
  */
 import { prisma } from "@/lib/prisma";
 import { embedText } from "./embed";
+import { STANDARDS_TEXT_TO_AI_PERMITTED } from "@/lib/standards/ai-use-policy";
 
 /** Mirrors the ChunkProvenance Prisma enum (prisma/schema.prisma). */
 export type ChunkProvenance = "AUTHORITATIVE_STANDARD" | "KNOWLEDGE";
@@ -79,6 +80,8 @@ async function queryChunks(
   opts: RetrieveOptions & { provenance?: ChunkProvenance },
 ): Promise<ChunkResult[]> {
   const { apiKey, k = 5, standard, jurisdiction, provenance } = opts;
+  // Every result is headed for an AI prompt, so stored text stays out too.
+  if (!STANDARDS_TEXT_TO_AI_PERMITTED) return [];
   if (!apiKey) return [];
   const embedding = await embedText(query, apiKey);
   const vectorLiteral = `[${embedding.join(",")}]`;
