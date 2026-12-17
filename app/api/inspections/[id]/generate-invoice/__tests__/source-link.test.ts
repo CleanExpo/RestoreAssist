@@ -154,7 +154,11 @@ beforeEach(() => {
       invoiceSequence: { upsert: txSequenceUpsert },
       // RA-8273: the row lock returns the locked status row.
       $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
-      invoiceLineItem: { deleteMany: vi.fn() },
+      // Gap 3: the PUT reads the current lines' job-item sources before replacing
+      // them, and releases consumables or receipts no longer billed.
+      invoiceLineItem: { deleteMany: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
+      jobConsumableUsage: { updateMany: vi.fn() },
+      jobExpenseReceipt: { updateMany: vi.fn() },
       invoice: {
         findFirst: txInvoiceFindFirst,
         create: txInvoiceCreate,
