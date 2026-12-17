@@ -88,7 +88,7 @@ describe("append-only", () => {
   });
 
   it("the migration installs a trigger that refuses UPDATE and DELETE", () => {
-    const dir = join(ROOT, "prisma", "migrations", "20261217230000_auto_authority_form");
+    const dir = join(ROOT, "prisma", "migrations", "20261217230700_auto_authority_form");
     const sql = readFileSync(join(dir, "migration.sql"), "utf8");
     expect(sql).toMatch(/BEFORE UPDATE OR DELETE ON "JobCommsEvent"/);
     expect(sql).toMatch(/RAISE EXCEPTION 'JobCommsEvent is append-only'/);
