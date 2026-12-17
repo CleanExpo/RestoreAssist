@@ -665,18 +665,18 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         const phone = inspection.client?.phone;
         const country = org?.country === "NZ" ? "NZ" : "AU";
         const smsConsentMobile = toMobileE164(phone, country);
-        if (typeof smsMobile !== "string" || !smsMobile.trim() || toMobileE164(smsMobile, country) !== smsConsentMobile) {
-          return apiError(request, {
-            code: "CONFLICT",
-            message: "The client's mobile changed. Refresh the page and check the number before turning texts on.",
-            status: 409,
-          });
-        }
         if (!smsConsentMobile) {
           return apiError(request, {
             code: "VALIDATION",
             message: "This client has no mobile number to text.",
             status: 400,
+          });
+        }
+        if (typeof smsMobile !== "string" || !smsMobile.trim() || toMobileE164(smsMobile, country) !== smsConsentMobile) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message: "The client's mobile changed. Refresh the page and check the number before turning texts on.",
+            status: 409,
           });
         }
         const { count } = await prisma.inspection.updateMany({

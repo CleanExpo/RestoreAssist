@@ -148,9 +148,6 @@ export async function sendClientText(input: {
     if (!(await resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt }))) {
       return await suppress("NOT_THIS_BUSINESS");
     }
-    const twilio = await resolveJobTwilio({ userId: job.userId, createdAt: job.createdAt });
-    if (!twilio.ok) return await suppress(twilio.reason);
-
     // Claim under a per-job lock: a second request waits, then sees the claim.
     // Everything that allows the text (reach, consent, number) is read here, last
     // thing before it goes. A change saved after this read came after the text,
@@ -220,6 +217,27 @@ export async function sendClientText(input: {
     });
     if (claimed.reason) return await suppress(claimed.reason, claimed.recipientClientId, claimed.mobile);
     if (claimed.held !== undefined) return claimed.held;
+
+    // The add-on and the Twilio account are read after the wait for the lock, so
+    // an account disconnected or replaced meanwhile is never used.
+    let twilio: Awaited<ReturnType<typeof resolveJobTwilio>>;
+    try {
+      twilio = await resolveJobTwilio({ userId: job.userId, createdAt: job.createdAt });
+    } catch (err) {
+      await prisma.clientCommsLog.update({
+        where: { id: claimed.id },
+        data: { status: "FAILED", suppressionReason: "account_unreadable" },
+      });
+      throw err;
+    }
+    if (!twilio.ok) {
+      // Nothing went: the claim becomes the record of why, and frees the job.
+      await prisma.clientCommsLog.update({
+        where: { id: claimed.id },
+        data: { status: "SUPPRESSED", suppressionReason: twilio.reason },
+      });
+      return { status: "SUPPRESSED", reason: twilio.reason };
+    }
 
     const business = org.name.trim() || "Your restoration company";
     let sent;

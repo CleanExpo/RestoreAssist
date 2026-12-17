@@ -115,6 +115,13 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 
+  it("says the client has no mobile, not that it changed, when there is none", async () => {
+    inspectionFindUnique.mockResolvedValue({ userId: "user_1", client: { phone: null } });
+    const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "client_1" }), ctx);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toBe("This client has no mobile number to text.");
+  });
+
   it("rejects a stale client without a second write", async () => {
     inspectionUpdateMany.mockResolvedValue({ count: 0 });
     const res = await PATCH(patch({ smsUpdatesEnabled: true, smsClientId: "old", smsMobile: "021 234 5678" }), ctx);

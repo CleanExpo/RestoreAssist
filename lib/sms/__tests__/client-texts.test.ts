@@ -280,6 +280,24 @@ describe("on my way", () => {
     expect(m.send).not.toHaveBeenCalled();
   });
 
+  it("an account disconnected while waiting for the lock is never used, and frees the job", async () => {
+    m.onLock.mockImplementationOnce(() => {
+      m.twilio.mockResolvedValueOnce({ ok: false, reason: "NOT_CONNECTED", message: "x" });
+    });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "NOT_CONNECTED" });
+    expect(m.rows).toMatchObject([{ status: "SUPPRESSED", suppressionReason: "NOT_CONNECTED" }]);
+    expect(m.send).not.toHaveBeenCalled();
+    expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "SUBMITTED" });
+  });
+
+  it("an account that cannot be read sends nothing and frees the job", async () => {
+    m.twilio.mockRejectedValueOnce(new Error("db down"));
+    expect(await onTheWay()).toEqual({ status: "FAILED" });
+    expect(m.rows).toMatchObject([{ status: "FAILED" }]);
+    expect(m.send).not.toHaveBeenCalled();
+    expect(await onTheWay(new Date(T0.getTime() + 1000))).toEqual({ status: "SUBMITTED" });
+  });
+
   it("returns UNCONFIRMED if logging fails after dispatch", async () => {
     m.onUpdate.mockImplementationOnce(() => { throw new Error("log unavailable"); });
     expect(await onTheWay()).toEqual({ status: "UNCONFIRMED" });

@@ -111,7 +111,9 @@ export function VoiceSmsConnections() {
       else setXiKey("");
       await check(provider);
     } catch {
-      toast.error("No connection. Nothing was saved.");
+      // The reply was lost, not necessarily the save: show what is stored now.
+      toast.error("We lost the connection, so we can't tell if that saved. Check the status, then try again.");
+      await refresh();
     } finally {
       setBusy(null);
     }
@@ -127,7 +129,8 @@ export function VoiceSmsConnections() {
       });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.valid) toast.error(json?.errorMessage ?? "The account check failed");
-      else toast.success("Account checked: it works");
+      // A restricted ElevenLabs key can be accepted and still be refused speech.
+      else toast.success(provider === "TWILIO" ? "Account checked: it works" : "ElevenLabs accepted the key");
     } catch {
       toast.error("No connection. The account was not checked.");
     } finally {
