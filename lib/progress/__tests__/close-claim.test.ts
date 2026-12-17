@@ -6,7 +6,8 @@ const { prisma, tx } = vi.hoisted(() => {
   const evidence = () => ({
     invoice: { findMany: vi.fn().mockResolvedValue([{ id: "inv", status: "PAID" }]) },
     invoicePayment: { findFirst: vi.fn().mockResolvedValue(null) },
-    inspection: { findFirst: vi.fn().mockResolvedValue({ id: "job" }) },
+    inspection: { findFirst: vi.fn().mockResolvedValue({ id: "job", userId: "tech", createdAt: new Date() }) },
+    report: { findUnique: vi.fn().mockResolvedValue({ userId: "owner", createdAt: new Date() }) },
     scopeVariation: { count: vi.fn().mockResolvedValue(0) },
     wHSIncident: { count: vi.fn().mockResolvedValue(0) },
     dryingGoalRecord: { findFirst: vi.fn().mockResolvedValue(null) },
@@ -26,6 +27,7 @@ const { prisma, tx } = vi.hoisted(() => {
 });
 
 vi.mock("@/lib/prisma", () => ({ prisma }));
+vi.mock("@/lib/organization-credits", () => ({ getResourceTenantOwner: async () => "owner" }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertReportTenancy: async () => ({ ok: true, data: { id: "rep" } }),
 }));
@@ -76,6 +78,24 @@ it.each(["balance", "reconciliation"])("marks %s failures as financial and omits
   expect(recordTransitionBlocked).toHaveBeenCalledWith(expect.objectContaining({
     payload: { code: "GUARD_FAILED", reason: null },
   }));
+});
+
+it.each([null, "job"])("excludes another account's unpaid invoice on both reads with inspection link %s", async (inspectionId) => {
+  prisma.claimProgress.findUnique.mockResolvedValueOnce({
+    id: "cp", reportId: "rep", inspectionId, currentState: "INVOICE_PAID", version: 1,
+  });
+  for (const db of [prisma, tx]) {
+    db.invoice.findMany.mockImplementationOnce(({ where }) => [
+      { id: "paid", userId: "owner", status: "PAID" },
+      { id: "other", userId: "other", status: "SENT", amountDue: 98765, currency: "AUD" },
+    ].filter(row => !where.userId || where.userId.in.includes(row.userId)));
+  }
+  expect(await transition(args)).toMatchObject({ ok: true });
+  for (const db of [prisma, tx]) {
+    expect(db.invoice.findMany.mock.calls[0][0].where).toEqual({
+      reportId: "rep", userId: { in: ["tech", "owner"] },
+    });
+  }
 });
 
 it("records the locked guard snapshot", async () => {

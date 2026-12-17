@@ -40,6 +40,7 @@ import {
 import { classifyGaps } from "./gate-policy";
 import type { GuardContext, GuardResult } from "./guards/types";
 import { isCloseConflict, lockCloseEvidence } from "./lock-close-evidence";
+import { claimInvoiceOwnerIds } from "@/lib/lifecycle/inspection-invoice";
 import {
   assertInspectionTenancy,
   assertReportTenancy,
@@ -306,6 +307,7 @@ export async function transition(
     fromState: cp.currentState,
     toState,
     key: args.key,
+    invoiceOwnerIds: args.key === "close_claim" ? await claimInvoiceOwnerIds(cp) : undefined,
   };
   const guardFailure = (guard: GuardResult): ServiceResult<ProgressTransition> => {
     const financial = guard.financial || args.key === "issue_invoice" || args.key === "record_payment";
@@ -334,7 +336,7 @@ export async function transition(
     const result = await prisma.$transaction(async (tx) => {
       let guardSnapshot = initial;
       if (args.key === "close_claim") {
-        const locked = await lockCloseEvidence(tx, context);
+        const locked = await lockCloseEvidence(tx, context, context.invoiceOwnerIds ?? []);
         if (!locked) throw new StaleVersionError();
         guardSnapshot = await runGuard(tx, { ...context, inspectionId: locked.inspectionId });
         if (!guardSnapshot.passed) return { failed: guardSnapshot };

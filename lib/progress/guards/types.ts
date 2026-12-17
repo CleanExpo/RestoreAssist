@@ -17,6 +17,7 @@ export interface GuardContext {
   claimProgressId: string;
   reportId: string;
   inspectionId: string | null;
+  invoiceOwnerIds?: string[];
   fromState: ClaimState;
   toState: ClaimState;
   key: TransitionKey;

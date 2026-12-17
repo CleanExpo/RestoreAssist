@@ -421,7 +421,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
 
   it("runs the readiness checks on the inspection and records the real ClaimProgress state as fromState", async () => {
     getServerSession.mockResolvedValueOnce(session);
-    claimProgressFindFirst.mockResolvedValue({ currentState: "INVOICE_ISSUED" });
+    claimProgressFindFirst.mockResolvedValue({ reportId: "rep_1", currentState: "INVOICE_ISSUED" });
 
     const res = await POST(makeReq(), routeParams);
 
@@ -440,6 +440,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
       expect(statement).toMatch(/ORDER BY .*id.* FOR /);
       expect(statement).toContain(["Invoice", "ClaimProgress"].includes(table) ? "FOR UPDATE NOWAIT" : "FOR SHARE NOWAIT");
       expect(params).toContain(table.startsWith("Invoice") ? "rep_1" : "ins_1");
+      if (table.startsWith("Invoice")) expect(params).toContainEqual(["u_1"]);
     }
     for (const read of [loadTransitionContext, claimProgressFindFirst, closeReadinessChecks]) {
       expect(queryRaw.mock.invocationCallOrder[8]).toBeLessThan(read.mock.invocationCallOrder[0]);
@@ -565,7 +566,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
 
   it("requires clearance even after all WHS incidents are closed", async () => {
     getServerSession.mockResolvedValueOnce(session);
-    claimProgressFindFirst.mockResolvedValue({ currentState: "WHS_HOLD" });
+    claimProgressFindFirst.mockResolvedValue({ reportId: "rep_1", currentState: "WHS_HOLD" });
     const res = await POST(makeReq(), routeParams);
     expect(res.status).toBe(409);
     expect((await res.json()).reasons[0]).toMatch(/clear the WHS hold/i);
@@ -633,7 +634,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
 
   it.each(["INVOICE_PAID", "CLOSED", null])("blocks an unpaid variation with claim state %s", async (state) => {
     getServerSession.mockResolvedValueOnce(session);
-    claimProgressFindFirst.mockResolvedValue(state && { currentState: state, inspectionId: "ins_1" });
+    claimProgressFindFirst.mockResolvedValue(state && { currentState: state, inspectionId: "ins_1", reportId: "rep_1" });
     invoiceFindMany.mockResolvedValue([
       { ...PAID, id: "inv_var", invoiceNumber: "RA-2", status: "SENT", amountDue: 500 },
       PAID,
@@ -642,7 +643,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const res = await POST(makeReq(), routeParams);
 
     expect(res.status).toBe(409);
-    expect(invoiceFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { reportId: "rep_1" } }));
+    expect(invoiceFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { reportId: "rep_1", userId: { in: ["u_1"] } } }));
     expect((await res.json()).reasons[0]).toMatch(/Every invoice on this claim must be paid first: Invoice RA-2/);
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
     expect(writeLifecycleTransition).not.toHaveBeenCalled();
@@ -689,11 +690,43 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     expect(writeLifecycleTransition).not.toHaveBeenCalled();
   });
 
-  it("uses only the job payment gate when the inspection has no report", async () => {
+  it("ignores another account's unpaid invoice on the same report", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    invoiceFindMany.mockImplementation(({ where }) => [
+      { ...PAID, userId: "u_1" },
+      { ...PAID, id: "other", userId: "other", invoiceNumber: "OTHER-99", status: "SENT", amountDue: 98765 },
+    ].filter(row => !where.userId || where.userId.in.includes(row.userId)));
+    const res = await POST(makeReq(), routeParams);
+    expect(await res.text()).not.toMatch(/OTHER-99|987\.65/);
+    expect(res.status).toBe(200);
+  });
+
+  it("refuses a claim linked to a different report even without financial access", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    canSeeMoney.mockResolvedValue(false);
+    claimProgressFindFirst.mockResolvedValue({
+      id: "cp_1", inspectionId: "ins_1", reportId: "rep_2", currentState: "INVOICE_PAID", version: 1,
+    });
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    expect((await res.json()).reasons).toEqual([expect.stringMatching(/different report/i)]);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+    expect(claimProgressUpdateMany).not.toHaveBeenCalled();
+    expect(writeLifecycleTransition).not.toHaveBeenCalled();
+  });
+
+  it("requires both invoice and delivery evidence when the inspection has no report", async () => {
     getServerSession.mockResolvedValueOnce(session);
     queryRaw.mockResolvedValueOnce([{ reportId: null }]);
+    loadTransitionContext.mockResolvedValueOnce({
+      invoiceStatus: null, invoiceHasUnreconciledPayment: false,
+      reportStatus: null, reportDeliveredAt: null,
+    });
 
-    expect((await POST(makeReq(), routeParams)).status).toBe(200);
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    expect((await res.json()).missing).toEqual(expect.arrayContaining(["invoice_paid", "report_sent"]));
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
     expect(queryRaw).toHaveBeenCalledTimes(6);
     expect(invoiceFindMany).not.toHaveBeenCalled();
   });

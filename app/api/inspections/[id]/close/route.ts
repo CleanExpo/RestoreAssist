@@ -154,7 +154,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       if (!owner) return NextResponse.json({ error: "Inspection not found" }, { status: 404 });
       const invoiceOwnerIds = await jobInvoiceOwnerIds(owner);
       const result = await prisma.$transaction(async (tx) => {
-        const job = await lockCloseEvidence(tx, { inspectionId, owner });
+        const job = await lockCloseEvidence(tx, { inspectionId, owner }, invoiceOwnerIds);
         if (!job) throw new ClaimProgressMirrorConflict("Inspection ownership changed");
 
         const ctx = await loadTransitionContext(
@@ -197,6 +197,14 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
           },
           select: progressSelect,
         });
+        if (progress && progress.reportId !== job.reportId) {
+          return {
+            code: 409 as const,
+            error: "Job can't be closed yet",
+            missing: [] as string[],
+            reasons: ["The claim is linked to a different report. Check the report link before closing the job."],
+          };
+        }
         if (!progress && job.reportId) {
           progress = await tx.claimProgress.findFirst({
             where: { reportId: job.reportId, inspectionId: null },
@@ -231,7 +239,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         if (job.reportId) {
           const settlement = await settlementForClose(
             tx,
-            await loadClaimInvoices(tx, job.reportId),
+            await loadClaimInvoices(tx, job.reportId, invoiceOwnerIds),
           );
           if (!settlement.settled) {
             return {

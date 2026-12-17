@@ -9,7 +9,7 @@
  * unpaid invoice was never looked at.
  *
  * Rules:
- *  - A claim's invoices are every Invoice row with the claim's reportId.
+ *  - Close checks restrict report invoices to the job's invoice accounts.
  *    A report can hold more than one (variation invoices copy reportId).
  *  - A CANCELLED invoice is not part of the claim's money.
  *  - "Issued" is ISSUED_STATUSES in lib/invoice-status.ts, not SENT.
@@ -58,7 +58,7 @@ export interface ClaimInvoice {
  */
 export type ClaimInvoices =
   | { overCap: true }
-  /** Every invoice of the report, newest first. */
+  /** Every invoice in scope, newest first. */
   | { overCap: false; invoices: ClaimInvoice[] };
 
 /** The name a person can find on the Invoices page. */
@@ -73,10 +73,11 @@ function overCapReason(unanswered: string): string {
 export async function loadClaimInvoices(
   db: unknown,
   reportId: string,
+  invoiceOwnerIds?: string[],
 ): Promise<ClaimInvoices> {
   const prisma = db as Db;
   const rows = await prisma.invoice.findMany({
-    where: { reportId },
+    where: { reportId, ...(invoiceOwnerIds && { userId: { in: invoiceOwnerIds } }) },
     orderBy: { createdAt: "desc" },
     take: CLAIM_INVOICE_READ_CAP + 1,
     select: {
@@ -207,7 +208,7 @@ export function settlementOf(
       return {
         settled: false,
         invoice,
-        reason: `Invoice ${invoiceLabel(invoice)} not settled. Amount due ${formatCurrencyCents(invoice.amountDue, { currency: invoice.currency })}${who}`,
+        reason: `Invoice ${invoiceLabel(invoice)} is marked as ${invoice.status.toLowerCase().replace(/_/g, " ")} and is not settled. Amount due ${formatCurrencyCents(invoice.amountDue, { currency: invoice.currency })}${who}`,
       };
     }
   }

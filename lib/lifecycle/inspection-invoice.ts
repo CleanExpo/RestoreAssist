@@ -45,6 +45,20 @@ export async function loadJobInvoiceOwnerIds(
   return job ? jobInvoiceOwnerIds(job) : [];
 }
 
+/** The same accounts for a claim, which may have a report but no job yet. */
+export async function claimInvoiceOwnerIds(claim: {
+  inspectionId: string | null;
+  reportId: string;
+}): Promise<string[]> {
+  const select = { userId: true, createdAt: true };
+  const job =
+    (await prisma.inspection.findFirst({
+      where: claim.inspectionId ? { id: claim.inspectionId } : { reportId: claim.reportId },
+      select,
+    })) ?? (await prisma.report.findUnique({ where: { id: claim.reportId }, select }));
+  return job ? jobInvoiceOwnerIds(job) : [];
+}
+
 export function inspectionInvoiceQuery(
   inspectionId: string,
   reportId: string,

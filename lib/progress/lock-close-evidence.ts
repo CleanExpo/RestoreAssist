@@ -9,7 +9,11 @@ type CloseTarget =
 // progress mirror last. Order each set by id for concurrent multi-row writes.
 // Account deletion takes invoices before reports. NOWAIT breaks that cycle
 // by refusing the close immediately if a writer already holds a conflicting lock.
-export async function lockCloseEvidence(tx: Prisma.TransactionClient, target: CloseTarget) {
+export async function lockCloseEvidence(
+  tx: Prisma.TransactionClient,
+  target: CloseTarget,
+  invoiceOwnerIds: string[],
+) {
   let { inspectionId } = target;
   let reportId: string | null;
   if ("owner" in target) {
@@ -44,9 +48,9 @@ export async function lockCloseEvidence(tx: Prisma.TransactionClient, target: Cl
   }
   if (reportId) {
     // Block the foreign key check for a new payment as well as invoice edits.
-    await tx.$queryRaw`SELECT id FROM "Invoice" WHERE "reportId" = ${reportId} ORDER BY id FOR UPDATE NOWAIT`;
+    await tx.$queryRaw`SELECT id FROM "Invoice" WHERE "reportId" = ${reportId} AND "userId" = ANY(${invoiceOwnerIds}) ORDER BY id FOR UPDATE NOWAIT`;
     await tx.$queryRaw`SELECT id FROM "InvoicePayment"
-      WHERE "invoiceId" IN (SELECT id FROM "Invoice" WHERE "reportId" = ${reportId})
+      WHERE "invoiceId" IN (SELECT id FROM "Invoice" WHERE "reportId" = ${reportId} AND "userId" = ANY(${invoiceOwnerIds}))
       ORDER BY id FOR SHARE NOWAIT`;
   }
   await tx.$queryRaw`SELECT id FROM "ClaimProgress"
