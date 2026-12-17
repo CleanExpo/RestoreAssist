@@ -17,6 +17,14 @@ describe("what the page shows after the text switch is saved", () => {
     expect(textsAfterSwitch({ texts: ON }, false)).toEqual({ on: false, canTurnOn: false, reason: CLIENT_NOT_REACHABLE });
   });
 
+  it("off for certain after turning off a job whose texts could not be checked", () => {
+    expect(textsAfterSwitch({ texts: { on: null, canTurnOn: false, reason: "We couldn't check" }, client }, false)).toEqual({
+      on: false,
+      canTurnOn: false,
+      reason: expect.stringMatching(/Refresh the page/),
+    });
+  });
+
   it("keeps the reason when texts were already refused", () => {
     const refused = { on: false, canTurnOn: false, reason: "This client asked not to receive updates." };
     expect(textsAfterSwitch({ texts: refused, client }, false)).toEqual(refused);

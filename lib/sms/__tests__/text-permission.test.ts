@@ -91,7 +91,7 @@ describe("what the job page shows about texts", () => {
   it("asks for a refresh when the client changed while the page was loading", async () => {
     set({}, { id: "client_2", phone: "0499 123 456" });
     const shown = await show();
-    expect(shown.texts).toMatchObject({ on: false, canTurnOn: false, reason: expect.stringMatching(/Refresh the page/) });
+    expect(shown.texts).toMatchObject({ on: null, canTurnOn: false, reason: expect.stringMatching(/Refresh the page/) });
     expect(JSON.stringify(shown)).not.toContain("0499");
   });
 
@@ -104,17 +104,17 @@ describe("what the job page shows about texts", () => {
   });
 
   it.each([
-    ["role", m.role],
-    ["write access", m.write],
-    ["client access", m.reach],
-    ["client", m.client],
-    ["Twilio account", m.twilio],
-  ])("the job still opens, with texts off and a reason, when the %s cannot be read", async (_what, lookup) => {
+    ["role", m.role, false],
+    ["write access", m.write, false],
+    ["client access", m.reach, true],
+    ["client", m.client, true],
+    ["Twilio account", m.twilio, true],
+  ])("the job still opens, with texts not known rather than off, when the %s cannot be read", async (_what, lookup, canManageTexts) => {
     lookup.mockRejectedValue(new Error("db down"));
     expect(await show()).toEqual({
-      // Not proven, so no control is offered and no number is shown.
-      canManageTexts: false,
-      texts: { on: false, canTurnOn: false, reason: expect.stringMatching(/couldn't check/) },
+      // Still offered the way to turn texts off, once proven allowed to.
+      canManageTexts,
+      texts: { on: null, canTurnOn: false, reason: expect.stringMatching(/couldn't check/) },
     });
   });
 

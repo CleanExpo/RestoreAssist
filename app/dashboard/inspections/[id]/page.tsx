@@ -59,9 +59,8 @@ import { SketchMeasurementChecklistLoader } from "@/components/inspection/Sketch
 import {
   PULSE_JOB_TOGGLE_HINT,
   PULSE_JOB_TOGGLE_LABEL,
-  SMS_JOB_TOGGLE_HINT,
-  SMS_JOB_TOGGLE_LABEL,
 } from "@/lib/pulse/pulse-inspection-ui-copy";
+import { TextClientSwitch } from "@/components/inspection/TextClientSwitch";
 import { textsAfterSwitch, type TextsShown } from "@/lib/sms/texts-after-switch";
 import { FloorPlanFieldGuide } from "@/components/inspection/FloorPlanFieldGuide";
 import EnvironmentalSummary from "@/components/inspection/EnvironmentalSummary";
@@ -1756,41 +1755,14 @@ export default function InspectionDetailPage({
 
       {inspection.texts && (
         <section className={cn(INSPECTION_HUB_CARD, "p-3 sm:p-4")}>
-          <label className="flex items-start gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={inspection.texts.on}
-              disabled={pulseSaving || (!inspection.texts.on && !inspection.texts.canTurnOn)}
-              onChange={(e) => handleToggleSms(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-brand-harbour-600 focus-visible:ring-2 focus-visible:ring-brand-harbour-500"
-              aria-label={SMS_JOB_TOGGLE_LABEL}
-            />
-            <span className="text-sm">
-              <span className="font-medium text-neutral-800 dark:text-slate-200">
-                {SMS_JOB_TOGGLE_LABEL}
-              </span>
-              {inspection.texts.reason && (
-                <span className="block">Texts are off. {inspection.texts.reason}</span>
-              )}
-              {inspection.client?.phone && (inspection.texts.on || inspection.texts.canTurnOn) && (
-                <span className="block">Texts go to {inspection.client.phone}</span>
-              )}
-              <span className="block text-xs text-neutral-600 dark:text-slate-400">
-                {SMS_JOB_TOGGLE_HINT}
-              </span>
-            </span>
-          </label>
-          {/* Saved as on but refused now: without this it would start again by itself. */}
-          {inspection.canManageTexts && inspection.smsUpdatesEnabled && !inspection.texts.on && (
-            <button
-              type="button"
-              disabled={pulseSaving}
-              onClick={() => handleToggleSms(false)}
-              className="mt-2 rounded-lg border px-3 py-1.5 text-xs disabled:opacity-40"
-            >
-              Keep texts off for this job
-            </button>
-          )}
+          <TextClientSwitch
+            texts={inspection.texts}
+            phone={inspection.client?.phone}
+            savedOn={inspection.smsUpdatesEnabled === true}
+            canManage={inspection.canManageTexts === true}
+            saving={pulseSaving}
+            onChange={handleToggleSms}
+          />
         </section>
       )}
 

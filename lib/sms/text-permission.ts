@@ -218,7 +218,7 @@ export interface ClientTextControls {
   client?: { phone: string | null };
   /**
    * What the texting rule says now, not what was last saved. Absent for a
-   * caller who may not manage texts; present without it when the check failed.
+   * caller who may not manage texts; not known when the check failed.
    */
   texts?: TextsShown;
 }
@@ -235,34 +235,36 @@ export async function clientTextControls(
   session: SessionLike & { user: { id: string } },
   job: { id: string; userId: string; clientId: string | null },
 ): Promise<ClientTextControls> {
+  // A lookup that fails never stops the job opening, and never reads as "off".
+  let canManageTexts = false;
   try {
-    return await readTextControls(session, job);
+    canManageTexts =
+      (await hasOwnerJobActions(session.user.id, job.userId)) &&
+      (await resolveInspectionWrite(session, job.id)).ok;
+    return canManageTexts ? await readTextControls(session, job) : { canManageTexts };
   } catch (err) {
-    // A role, access, plan or account lookup failed. The job still opens.
     console.error("[client-text] check failed:", err instanceof Error ? err.name : "error");
-    return UNCHECKED;
+    return { canManageTexts, texts: UNCHECKED };
   }
 }
 
-const UNCHECKED: ClientTextControls = {
-  canManageTexts: false,
-  texts: { on: false, canTurnOn: false, reason: "We couldn't check whether this job can be texted. Refresh the page." },
+const UNCHECKED: TextsShown = {
+  on: null,
+  canTurnOn: false,
+  reason: "We couldn't check texts for this job. Refresh the page.",
 };
 
+/** For a caller already allowed to manage the texts. */
 async function readTextControls(
   session: SessionLike & { user: { id: string } },
   job: { id: string; userId: string; clientId: string | null },
 ): Promise<ClientTextControls> {
-  if (
-    !(await hasOwnerJobActions(session.user.id, job.userId)) ||
-    !(await resolveInspectionWrite(session, job.id)).ok
-  ) {
-    return { canManageTexts: false };
-  }
   const answer = await mayTextClient({ inspectionId: job.id, actorUserId: session.user.id });
   // The client was changed after the page read the job: never show one client
   // with the other's number.
-  if (answer.clientId !== null && answer.clientId !== job.clientId) return UNCHECKED;
+  if (answer.clientId !== null && answer.clientId !== job.clientId) {
+    return { canManageTexts: true, texts: UNCHECKED };
+  }
   const reachable = answer.clientId !== null && (await canReachClient(session, answer.clientId));
   // The number the answer is about, never one read separately.
   const client = reachable ? { client: { phone: answer.phone } } : {};
