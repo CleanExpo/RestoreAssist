@@ -138,4 +138,39 @@ describe("POST /api/setup/activate — skip for now (RA-7427)", () => {
     expect(res.status).toBe(409);
     expect(orgUpdate).not.toHaveBeenCalled();
   });
+
+  it("skip does NOT waive business details: activation still refuses", async () => {
+    runAllChecks.mockResolvedValue([
+      RED_KEY_CHECK,
+      { capability: "business_profile", label: "Business profile", status: "red", note: "Add your ABN" },
+    ]);
+    const res = await POST(makeReq({ skip: true }));
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.failedChecks.map((c: { capability: string }) => c.capability)).toEqual([
+      "business_profile",
+    ]);
+    expect(orgUpdate).not.toHaveBeenCalled();
+  });
+
+  it("skip does NOT waive pricing: activation still refuses", async () => {
+    runAllChecks.mockResolvedValue([
+      RED_KEY_CHECK,
+      { capability: "pricing", label: "Pricing config", status: "red", note: "Set labour rates and admin fee" },
+    ]);
+    const res = await POST(makeReq({ skip: true }));
+    expect(res.status).toBe(400);
+    expect(orgUpdate).not.toHaveBeenCalled();
+  });
+
+  it("skip still waives checks the owner cannot fix in the wizard (AI key, email, integrations)", async () => {
+    runAllChecks.mockResolvedValue([
+      RED_KEY_CHECK,
+      { capability: "welcome_email", label: "Welcome email", status: "red", note: "not configured" },
+      { capability: "accounting", label: "Accounting", status: "red", note: "Xero API unreachable" },
+    ]);
+    const res = await POST(makeReq({ skip: true }));
+    expect(res.status).toBe(200);
+    expect(orgUpdate).toHaveBeenCalledTimes(1);
+  });
 });

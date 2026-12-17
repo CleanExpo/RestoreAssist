@@ -96,7 +96,16 @@ type CardState = 'idle' | 'saving' | 'success' | 'error';
 const DEFAULT_KEY_ERROR =
   "We couldn't save that key. Please check the key and try again.";
 
-function friendlySaveError(status: number, code?: string): string {
+/** Shown when the workspace is suspended for lapsed billing (payment-gate 403). */
+export const BILLING_LAPSED_MESSAGE =
+  'Billing has lapsed for this workspace. Update your subscription to save AI keys again.';
+
+export function friendlySaveError(status: number, code?: string): string {
+  // Checked before the generic 403: a lapsed payment is not a permissions
+  // problem, and telling the owner otherwise sends them the wrong way.
+  if (code === 'WORKSPACE_SUSPENDED') {
+    return BILLING_LAPSED_MESSAGE;
+  }
   if (status === 402 || code === 'NO_WORKSPACE') {
     return 'Your workspace is still being set up. Refresh the page and try again.';
   }
@@ -403,6 +412,14 @@ export function AiKeyCard({
                 className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
               >
                 {errorMessage}
+                {errorMessage === BILLING_LAPSED_MESSAGE && (
+                  <>
+                    {' '}
+                    <a href="/dashboard/subscription" className="font-medium underline">
+                      Go to subscription
+                    </a>
+                  </>
+                )}
               </div>
             )}
 
