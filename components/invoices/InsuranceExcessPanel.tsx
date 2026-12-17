@@ -43,7 +43,11 @@ export function InsuranceExcessPanel({
   defaultEmail = "",
   onChanged,
 }: Props) {
-  const [pair, setPair] = useState<{ insurer: PairSide | null; excess: PairSide | null } | null>(null);
+  const [pair, setPair] = useState<{
+    insurer: PairSide | null;
+    excess: PairSide | null;
+    available?: boolean;
+  } | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [amount, setAmount] = useState("");
@@ -115,7 +119,9 @@ export function InsuranceExcessPanel({
   const bothDraft =
     hasSplit && isDraft(pair!.insurer!.status) && isDraft(pair!.excess!.status);
 
-  if (!hasSplit && !isDraft(invoiceStatus)) return null;
+  // An option, not the default: offered only when this invoice's client is set
+  // up as an insurer (the server decides; see excessSplitAvailableFor).
+  if (!hasSplit && (!isDraft(invoiceStatus) || !pair?.available)) return null;
 
   return (
     <div className="bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 p-6">

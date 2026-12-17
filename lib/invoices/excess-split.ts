@@ -29,6 +29,16 @@ export const EXCESS_ROUNDING_DESCRIPTION = "Insurance excess rounding";
 
 export type PayerRole = "INSURER" | "HOMEOWNER";
 
+/**
+ * The split is an option, offered only when the invoice's client is one the
+ * business has set up as an insurer (Client.clientType, see CLIENT_TYPES in
+ * lib/invoices/payment-terms.ts). Founder ruling 17/12/2026: each business
+ * chooses how it bills; a private or commercial client is billed in full.
+ */
+export function excessSplitAvailableFor(clientType: string | null | undefined): boolean {
+  return clientType === "INSURER";
+}
+
 /** Lines that may carry a negative unit price: Rounding (RA-7650) and the excess credit. */
 export function lineMayBeNegative(category: string | null | undefined): boolean {
   return category === ROUNDING_LINE_CATEGORY || category === EXCESS_LINE_CATEGORY;
