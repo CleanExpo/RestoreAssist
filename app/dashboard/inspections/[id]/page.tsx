@@ -260,6 +260,8 @@ interface Inspection {
   smsUpdatesEnabled?: boolean;
   /** The server would accept this caller's change to the texts switch. */
   canManageTexts?: boolean;
+  /** Texts are on for a number the client no longer has, so none will go. */
+  smsNumberChanged?: boolean;
   reportId?: string | null;
   clientId?: string | null;
   client?: { phone: string | null } | null;
@@ -1056,7 +1058,7 @@ export default function InspectionDetailPage({
         toast.error(await failedResponseMessage(res, "Couldn't change texts for this job. Try again."));
         return;
       }
-      setInspection(prev => prev && prev.id === inspection.id ? { ...prev, smsUpdatesEnabled: next } : prev);
+      setInspection(prev => prev && prev.id === inspection.id ? { ...prev, smsUpdatesEnabled: next, smsNumberChanged: false } : prev);
       toast.success(next ? "Texts to the client turned on" : "Texts to the client turned off");
     } catch {
       toast.error("Couldn't change texts for this job. Try again.");
@@ -1762,7 +1764,11 @@ export default function InspectionDetailPage({
               <span className="font-medium text-neutral-800 dark:text-slate-200">
                 {SMS_JOB_TOGGLE_LABEL}
               </span>
-              {inspection.client?.phone && (
+              {inspection.smsNumberChanged ? (
+                <span className="block">
+                  Texts are paused: the client&apos;s number changed. Turn this off and on again to confirm the new one.
+                </span>
+              ) : inspection.client?.phone && (
                 <span className="block">Texts go to {inspection.client.phone}</span>
               )}
               <span className="block text-xs text-neutral-600 dark:text-slate-400">

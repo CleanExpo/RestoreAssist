@@ -148,18 +148,9 @@ export async function sendClientText(input: {
     if (!(await resourceBillsToCaller(input.actorUserId, { userId: job.userId, createdAt: job.createdAt }))) {
       return await suppress("NOT_THIS_BUSINESS");
     }
-    // Claim under a per-job lock: a second request waits, then sees the claim.
-    // Everything that allows the text (reach, consent, number) is read here, last
-    // thing before it goes. A change saved after this read came after the text,
-    // which cannot be recalled once handed to Twilio.
-    const claimed = await prisma.$transaction(async (tx) => {
-      // $executeRaw: pg_advisory_xact_lock returns void, which $queryRaw cannot read.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-sms:${input.inspectionId}:${input.kind}`}))`;
-      // Read the clock once the lock is held: a request that waited starts its
-      // 30 minutes from the send, not from the tap.
-      const claimedAt = input.now ?? new Date();
-      const claimKey = `sms:on-the-way:${input.inspectionId}:${claimedAt.getTime()}`;
-      const current = await tx.inspection.findFirst({
+    // Reach, consent and number in one read, so they agree with each other.
+    const mayText = async (db: Pick<Prisma.TransactionClient, "inspection">) => {
+      const current = await db.inspection.findFirst({
         where: { AND: [{ id: input.inspectionId }, input.scope] },
         select: {
           smsUpdatesEnabled: true,
@@ -175,6 +166,20 @@ export async function sendClientText(input: {
       if (client?.pulseOptOut) return { reason: "CLIENT_OPTED_OUT", recipientClientId, mobile } as const;
       if (!mobile) return { reason: "NO_MOBILE", recipientClientId, mobile } as const;
       if (mobile !== current.smsConsentMobile) return { reason: "NUMBER_CHANGED", recipientClientId, mobile } as const;
+      return { reason: undefined, recipientClientId, mobile } as const;
+    };
+
+    // Claim under a per-job lock: a second request waits, then sees the claim.
+    const claimed = await prisma.$transaction(async (tx) => {
+      // $executeRaw: pg_advisory_xact_lock returns void, which $queryRaw cannot read.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-sms:${input.inspectionId}:${input.kind}`}))`;
+      // Read the clock once the lock is held: a request that waited starts its
+      // 30 minutes from the send, not from the tap.
+      const claimedAt = input.now ?? new Date();
+      const claimKey = `sms:on-the-way:${input.inspectionId}:${claimedAt.getTime()}`;
+      const allowed = await mayText(tx);
+      if (allowed.reason) return allowed;
+      const { mobile, recipientClientId } = allowed;
 
       const holder = await tx.clientCommsLog.findFirst({
         where: {
@@ -213,30 +218,39 @@ export async function sendClientText(input: {
         },
         select: { id: true },
       });
-      return { id: row.id, mobile, claimKey } as const;
+      return { id: row.id, mobile, recipientClientId, claimKey } as const;
     });
     if (claimed.reason) return await suppress(claimed.reason, claimed.recipientClientId, claimed.mobile);
     if (claimed.held !== undefined) return claimed.held;
 
-    // The add-on and the Twilio account are read after the wait for the lock, so
-    // an account disconnected or replaced meanwhile is never used.
-    let twilio: Awaited<ReturnType<typeof resolveJobTwilio>>;
-    try {
-      twilio = await resolveJobTwilio({ userId: job.userId, createdAt: job.createdAt });
-    } catch (err) {
+    // Nothing has gone yet. A refusal from here turns the claim into the record of
+    // why, which also frees the job for another try.
+    const release = async (status: "SUPPRESSED" | "FAILED", reason: string) => {
       await prisma.clientCommsLog.update({
         where: { id: claimed.id },
-        data: { status: "FAILED", suppressionReason: "account_unreadable" },
+        data: { status, suppressionReason: reason },
       });
+    };
+    let twilio: Awaited<ReturnType<typeof resolveJobTwilio>>;
+    let latest: Awaited<ReturnType<typeof mayText>>;
+    try {
+      // The account after the wait for the lock, so one disconnected or replaced
+      // meanwhile is never used; then reach, consent and number once more, as the
+      // last read before the text goes. A change saved after that came after the
+      // text, which cannot be recalled once handed to Twilio.
+      twilio = await resolveJobTwilio({ userId: job.userId, createdAt: job.createdAt });
+      latest = await mayText(prisma);
+    } catch (err) {
+      await release("FAILED", "check_unreadable");
       throw err;
     }
-    if (!twilio.ok) {
-      // Nothing went: the claim becomes the record of why, and frees the job.
-      await prisma.clientCommsLog.update({
-        where: { id: claimed.id },
-        data: { status: "SUPPRESSED", suppressionReason: twilio.reason },
-      });
-      return { status: "SUPPRESSED", reason: twilio.reason };
+    const sameRecipient =
+      latest.mobile === claimed.mobile && latest.recipientClientId === claimed.recipientClientId;
+    const refusal = latest.reason ?? (!sameRecipient ? "NUMBER_CHANGED" : twilio.ok ? null : twilio.reason);
+    if (refusal || !twilio.ok) {
+      const reason = refusal ?? "NOT_CONNECTED";
+      await release("SUPPRESSED", reason);
+      return { status: "SUPPRESSED", reason };
     }
 
     const business = org.name.trim() || "Your restoration company";

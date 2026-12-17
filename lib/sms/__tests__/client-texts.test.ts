@@ -60,7 +60,7 @@ vi.mock("@/lib/prisma", () => {
   };
   return {
     prisma: {
-      inspection: { findUnique: async () => m.job },
+      inspection: { findUnique: async () => m.job, findFirst: tx.inspection.findFirst },
       organization: { findUnique: async () => m.org, findMany: m.owned },
       clientCommsLog,
       $transaction: async (work: (t: typeof tx) => unknown) => work(tx),
@@ -277,6 +277,15 @@ describe("on my way", () => {
   it("without the add-on or Twilio: nothing sent", async () => {
     m.twilio.mockResolvedValue({ ok: false, reason: "ADDON_INACTIVE", message: "x" });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "ADDON_INACTIVE" });
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
+  it("reads consent after the account, so an opt-out during that read is honoured", async () => {
+    m.twilio.mockImplementationOnce(async () => {
+      (m.job as { client: { pulseOptOut: boolean } }).client.pulseOptOut = true;
+      return { ok: true, twilio: TWILIO };
+    });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "CLIENT_OPTED_OUT" });
     expect(m.send).not.toHaveBeenCalled();
   });
 

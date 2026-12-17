@@ -133,6 +133,26 @@ describe.skipIf(!process.env.DATABASE_URL)("client texts on a job", () => {
     expect(res.status).toBe(404);
   });
 
+  it("the page is told when the client's number is no longer the one agreed", async () => {
+    expect((await open(ids.owner)).inspection.smsNumberChanged).toBe(false);
+    await prisma.client.update({ where: { id: ids.client }, data: { phone: "0499 123 456" } });
+    expect((await open(ids.owner)).inspection.smsNumberChanged).toBe(true);
+  });
+
+  it("an owner who cannot see the linked client is not shown their number", async () => {
+    const stranger = await prisma.user.create({
+      data: { email: `${S}-stranger-${ids.client}@test.local`, role: "ADMIN", subscriptionStatus: "TRIAL" },
+    });
+    try {
+      await prisma.client.update({ where: { id: ids.client }, data: { userId: stranger.id } });
+      const { text, inspection } = await open(ids.owner);
+      expect(inspection.canManageTexts).toBe(true);
+      expect(text).not.toContain("0412 345 678");
+    } finally {
+      await prisma.user.delete({ where: { id: stranger.id } });
+    }
+  });
+
   it("the assigned technician reaches the sender; a colleague is told why not", async () => {
     const tap = () => onTheWay(new NextRequest(`${url()}/on-the-way`, { method: "POST" }), ctx());
     as(ids.techA);

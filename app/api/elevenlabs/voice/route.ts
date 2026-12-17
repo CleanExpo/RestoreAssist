@@ -145,7 +145,8 @@ export async function GET(request: NextRequest) {
     // The same shape as before the move off Synthex (camelCase, defaultVoices
     // an object), so existing callers keep working. defaultVoices is empty:
     // there are no platform voices any more.
-    const brand = withBrandVoice({});
+    // The voice a POST without a voice_id uses: the workspace's own, else the brand's.
+    const brand = withBrandVoice(g.voiceId ? { voice_id: g.voiceId } : {});
     return NextResponse.json({
       voices: result.voices.map((v) => ({ voiceId: v.voice_id, name: v.name, category: v.category })),
       defaultVoices: {},
