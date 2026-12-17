@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, Mail } from "lucide-react";
+import { RAIcon } from "@/components/brand/RAIcon";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -146,7 +146,6 @@ export function BusinessEmailCard({ from = "settings" }: { from?: "setup" | "set
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
-          <Mail className="h-4 w-4" aria-hidden="true" />
           Your business email
         </CardTitle>
         <p className="text-sm text-neutral-500">
@@ -195,13 +194,13 @@ export function BusinessEmailCard({ from = "settings" }: { from?: "setup" | "set
         <div className="space-y-3 border-t pt-4">
           {connected && (
             <p className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-300" role="status">
-              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              <RAIcon name="success" size={16} decorative />
               Sending from {sender.connectedEmail ?? "your mailbox"} through {providerLabel}.
             </p>
           )}
           {needsReconnect && (
             <p className="flex items-start gap-2 text-sm text-amber-700 dark:text-amber-300" role="alert">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <RAIcon name="warning" size={16} decorative className="mt-0.5 shrink-0" />
               <span>
                 Your mailbox needs reconnecting{sender.lastError ? `: ${sender.lastError}` : "."} Until then, emails go out in
                 your business name via RestoreAssist, with replies to you.
