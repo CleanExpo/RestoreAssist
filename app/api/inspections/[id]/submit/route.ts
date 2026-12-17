@@ -112,6 +112,8 @@ export async function POST(
               sketchRoomId: true,
               isBaseline: true,
               sketchRoom: { select: { id: true, name: true } },
+              // A return-visit reading's room, without its position text.
+              point: { select: { room: true } },
               surfaceType: true,
               moistureLevel: true,
               depth: true,

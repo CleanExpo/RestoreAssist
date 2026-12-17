@@ -450,6 +450,17 @@ describe("buildDryingTimeline — the same answer as the drying certificate", ()
     });
   });
 
+  it("a dry reading speaks only for its own room; a wet one holds back every room it names", () => {
+    const drawnKitchen = point("p", "Dining Room", { sketchRoomId: "room_1", sketchRoom: { name: "Kitchen" } });
+    const rooms = ["Kitchen", "Dining Room"];
+    const labels = (readings: R[], points: P[] = []) => run(rooms, points, readings).states.map((s) => s.areaLabel);
+    expect(labels([reading(drawnKitchen, DRY)], [drawnKitchen])).toEqual(["Kitchen"]);
+    expect(labels([reading("Shed adjoining Kitchen", DRY)])).toEqual([]);
+    expect(labels([reading("Kitchen wall adjoining Dining Room", DRY)])).toEqual(["Kitchen"]);
+    const wet = run(rooms, [drawnKitchen], [reading(drawnKitchen, WET), reading("Kitchen", DRY), reading("Dining Room", DRY)]);
+    expect(wet).toMatchObject({ dry: [false, false], met: false });
+  });
+
   it("an unread point: waiting in its own area, not confirmed everywhere when its area is unknown", () => {
     expect(run(["Kitchen", "Hallway"], [point("u", "kitchen")], [reading("Hallway", DRY)]).status).toEqual(["awaiting-reading", "on-track"]);
     expect(run(["Kitchen", "Hallway"], [point("u", "Shed")], [reading("Kitchen", DRY), reading("Hallway", DRY)]).status).toEqual(["not-confirmed", "not-confirmed"]);

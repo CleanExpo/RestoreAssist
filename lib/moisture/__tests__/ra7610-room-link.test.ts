@@ -303,4 +303,16 @@ describe("RA-7610 — reading ↔ room link", () => {
     expect(unlinkedReadingsAreaAmbiguity([{ ...baseline, sketchRoomId: null }], areas))
       .toBe(false);
   });
+
+  it("reads a return-visit reading's room, not its position text", () => {
+    const areas = [{ roomZoneId: "Kitchen" }, { roomZoneId: "Dining Room" }];
+    const location = "Kitchen · wall adjoining Dining Room";
+    // Typed into the form, that text is ambiguous and can be corrected there.
+    expect(unlinkedReadingsAreaAmbiguity([{ location }], areas)).toBe(true);
+    const onPoint = { location, point: { room: "Kitchen" } };
+    expect(unlinkedReadingsAreaAmbiguity([onPoint], areas)).toBe(false);
+    expect(areas.filter((a) => readingMatchesArea(onPoint, a))).toEqual([{ roomZoneId: "Kitchen" }]);
+    // A point whose own room is ambiguous is still flagged.
+    expect(unlinkedReadingsAreaAmbiguity([{ location, point: { room: "Kitchen 2" } }], areas)).toBe(true);
+  });
 });

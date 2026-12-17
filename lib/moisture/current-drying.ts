@@ -16,7 +16,7 @@
  */
 import type { Prisma } from "@prisma/client";
 import { evaluateDryingGoal, pickReferenceReadings } from "@/lib/iicrc-dry-standards";
-import { decodeSanitizedEntities } from "@/lib/sanitize";
+import { plainRoomName } from "./point-area";
 import { readingMatchesArea } from "./reading-room-join";
 import { latestMonitoringReadingsForDryingGoal } from "./latest-monitoring-readings";
 
@@ -115,27 +115,49 @@ export interface AreaDrying {
   failing: CurrentDryingRow[];
 }
 
-/** The draft save encodes an area's name on every save, so decode to the end. */
-function plainName(stored: string): string {
-  const next = decodeSanitizedEntities(stored);
-  return next === stored ? stored : plainName(next);
+type Spot = {
+  room: string;
+  sketchRoomId?: string | null;
+  sketchRoom?: { name: string } | null;
+};
+type Area = { id: string; roomZoneId: string };
+
+const joinInput = (spot: Spot) => ({
+  location: plainRoomName(spot.room),
+  sketchRoomId: spot.sketchRoomId,
+  sketchRoom: spot.sketchRoom && { name: plainRoomName(spot.sketchRoom.name) },
+});
+
+/**
+ * Areas a spot could be in: any its drawn room or its room text names. Used for
+ * what is wet or unread, where holding back one area too many is safe.
+ */
+function possibleAreas(spot: Spot, areas: Area[]): string[] {
+  const drawn = joinInput(spot);
+  const typed = { ...drawn, sketchRoomId: null };
+  return areas
+    .filter((a) => {
+      const area = { roomZoneId: plainRoomName(a.roomZoneId) };
+      return readingMatchesArea(drawn, area) || readingMatchesArea(typed, area);
+    })
+    .map((a) => a.id);
 }
 
-/** The areas a spot's drawn room or its own room text names. May be none. */
-function areasNamed<A extends { roomZoneId: string }>(
-  spot: { room: string; sketchRoomId?: string | null; sketchRoom?: { name: string } | null },
-  areas: A[],
-): A[] {
-  const typed = { location: plainName(spot.room) };
-  const drawn = {
-    ...typed,
-    sketchRoomId: spot.sketchRoomId,
-    sketchRoom: spot.sketchRoom && { name: plainName(spot.sketchRoom.name) },
-  };
-  return areas.filter((a) => {
-    const area = { roomZoneId: plainName(a.roomZoneId) };
-    return readingMatchesArea(typed, area) || readingMatchesArea(drawn, area);
-  });
+/**
+ * The one area a spot is evidence for. A drawn room decides alone. Otherwise the
+ * text must begin with the area's name, the longest such name winning, so "Shed
+ * adjoining Kitchen" never stands in for a reading in the Kitchen.
+ */
+function provenAreas(spot: Spot, areas: Area[]): string[] {
+  const input = joinInput(spot);
+  const named = areas
+    .map((a) => ({ id: a.id, name: plainRoomName(a.roomZoneId) }))
+    .filter(({ name }) => readingMatchesArea(input, { roomZoneId: name }));
+  if (input.sketchRoomId) return named.map((a) => a.id);
+  const text = input.location.toLowerCase();
+  const leading = named.filter((a) => text.startsWith(a.name.toLowerCase()));
+  const longest = Math.max(0, ...leading.map((a) => a.name.length));
+  return leading.filter((a) => a.name.length === longest).map((a) => a.id);
 }
 
 /**
@@ -143,15 +165,16 @@ function areasNamed<A extends { roomZoneId: string }>(
  * where a spot is shown. It never decides whether something is dry: whatever is
  * wet or unread and cannot be placed holds back every area. So every area is
  * "dry" exactly when the certificate's own check is met.
- * An area with nothing measured in it is left out.
+ * An area with no reading of its own is left out: another room's reading is
+ * never evidence that it is dry.
  */
 export function assessAreaDrying(
   current: CurrentDrying,
   areas: { id: string; roomZoneId: string }[],
 ): AreaDrying[] {
-  const at = (spot: Parameters<typeof areasNamed>[0]) => areasNamed(spot, areas).map((a) => a.id);
+  const at = (spot: Spot) => possibleAreas(spot, areas);
   const roomOf = (r: CurrentDryingRow) => ({ ...r, room: r.point?.room ?? r.location });
-  const measured = new Set(current.readings.flatMap((r) => at(roomOf(r))));
+  const measured = new Set(current.readings.flatMap((r) => provenAreas(roomOf(r), areas)));
   const wet = current.failing.map((reading) => ({ reading, areaIds: at(roomOf(reading)) }));
   const unread = current.unreadPoints.map(at);
   const heldBack =

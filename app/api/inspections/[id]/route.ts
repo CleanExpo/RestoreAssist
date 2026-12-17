@@ -343,6 +343,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
             deviceModel: true,
             source: true,
             pointId: true,
+            point: { select: { room: true } },
             isBaseline: true,
             isMonitoringPoint: true,
             // RA-8509: the job page needs it to pick valid reference readings.

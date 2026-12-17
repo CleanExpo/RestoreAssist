@@ -504,6 +504,7 @@ export default function NIRTechnicianInputForm({
       depth: "Surface" | "Subsurface";
       /** The permanent point of a return-visit reading. */
       pointId?: string | null;
+      point?: { room: string } | null;
       sketchRoomId?: string | null;
       isBaseline?: boolean;
       isMonitoringPoint?: boolean;

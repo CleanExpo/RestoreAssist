@@ -15,7 +15,16 @@ export interface ReadingRoomJoinInput {
   sketchRoomId?: string | null;
   sketchRoom?: { id?: string; name: string } | null;
   isBaseline?: boolean;
+  /**
+   * The permanent point of a return-visit reading. Its location text also says
+   * where in the room ("Kitchen · wall adjoining Dining Room"), so its room
+   * alone is what names an area.
+   */
+  point?: { room: string } | null;
 }
+
+/** The text that names the reading's room. */
+const roomText = (reading: ReadingRoomJoinInput) => reading.point?.room ?? reading.location;
 
 export interface AreaRoomJoinInput {
   roomZoneId: string;
@@ -93,7 +102,7 @@ export function readingMatchesArea(
       roomName && roomName.trim().toLowerCase() === area.roomZoneId.trim().toLowerCase(),
     );
   }
-  return locationMatchesRoomName(reading.location, area.roomZoneId);
+  return locationMatchesRoomName(roomText(reading), area.roomZoneId);
 }
 
 /**
@@ -139,13 +148,14 @@ export function unlinkedReadingsAreaAmbiguity(
 ): boolean {
   return readings.some((reading) => {
     if (reading.sketchRoomId || reading.isBaseline) return false;
+    const location = roomText(reading);
     const matches = areas.filter((area) => readingMatchesArea(reading, area));
     if (matches.length > 1) return true;
     if (matches.length === 1) {
       const label = matches[0].roomZoneId.trim();
-      const index = roomPhraseIndex(reading.location, label);
+      const index = roomPhraseIndex(location, label);
       const suffix = index >= 0
-        ? reading.location.trim().slice(index + label.length)
+        ? location.trim().slice(index + label.length)
         : "";
       const measuredNumber = /^\s+(\d+)\s+(?:mm|cm|km|m|ft|feet|metres?|meters?)\b/iu.exec(suffix)?.[1];
       // "Kitchen 1 m" can mean a distance in Kitchen or a point in Kitchen 1.
@@ -156,10 +166,10 @@ export function unlinkedReadingsAreaAmbiguity(
     }
     return areas.some((area) => {
       const label = area.roomZoneId.trim();
-      const exactIndex = roomPhraseIndex(reading.location, label);
+      const exactIndex = roomPhraseIndex(location, label);
       if (exactIndex >= 0 && (
-        hasSpecificRoomSuffix(reading.location, label, exactIndex) ||
-        hasMeasurementContinuation(reading.location, label, exactIndex)
+        hasSpecificRoomSuffix(location, label, exactIndex) ||
+        hasMeasurementContinuation(location, label, exactIndex)
       )) {
         return true;
       }
@@ -169,9 +179,9 @@ export function unlinkedReadingsAreaAmbiguity(
         ? [label.slice(0, separator), label.slice(separator + 3)]
         : numbered ? [numbered[1]] : [];
       return aliases.some((alias) => {
-        const index = roomPhraseIndex(reading.location, alias);
+        const index = roomPhraseIndex(location, alias);
         if (index < 0) return false;
-        const after = reading.location.trim().slice(index + alias.length).trimStart();
+        const after = location.trim().slice(index + alias.length).trimStart();
         // "Bedroom 3 North Wall" must not hint at an unrelated Bedroom 4.
         return !/^\d/.test(after);
       });
