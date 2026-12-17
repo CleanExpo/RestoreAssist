@@ -179,6 +179,8 @@ export async function POST(
             total: l.total,
             isPassThrough: l.isPassThrough,
             sortOrder: nextSort + i,
+            jobItemSourceKind: l.sourceKind,
+            jobItemSourceId: l.sourceId,
           })),
         });
 

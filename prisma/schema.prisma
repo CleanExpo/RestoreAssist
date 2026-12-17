@@ -5323,6 +5323,11 @@ model InvoiceLineItem {
 
   // Link to original estimate item (for reference)
   estimateLineItemId String?
+  /// Gap 3 follow-up: the job consumable or receipt this line bills
+  /// ("consumable" | "receipt" + its id). Kept across invoice edits; a billed
+  /// item whose lines are all removed goes back to unbilled.
+  jobItemSourceKind  String? @db.VarChar(20)
+  jobItemSourceId    String?
 
   // Timestamps
   createdAt DateTime @default(now())

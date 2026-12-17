@@ -203,3 +203,45 @@ export function suggestJobItemLines(input: {
 
   return { lines, unpriced };
 }
+
+type SourceKind = "consumable" | "receipt";
+interface SourcedLine {
+  jobItemSourceKind: string | null;
+  jobItemSourceId: string | null;
+}
+
+/**
+ * Gap 3 follow-up: an invoice edit replaces every line. Keep a line's link to
+ * its job consumable or receipt only when that link was already on this
+ * invoice (a client can't attach someone else's item), and list the items
+ * whose lines were all removed so they go back to unbilled. Items with no
+ * linked line before the edit (billed before links existed) are left alone,
+ * so nothing is released by accident and nothing can be billed twice.
+ */
+export function reconcileJobItemSources<L extends SourcedLine>(
+  previous: SourcedLine[],
+  incoming: L[],
+): { keptLines: L[]; release: { consumableIds: string[]; receiptIds: string[] } } {
+  const key = (k: string | null, id: string | null) => (k && id ? `${k}:${id}` : null);
+  const allowed = new Set(
+    previous.map((l) => key(l.jobItemSourceKind, l.jobItemSourceId)).filter((k): k is string => !!k),
+  );
+  const kept = new Set<string>();
+  const keptLines = incoming.map((l) => {
+    const k = key(l.jobItemSourceKind, l.jobItemSourceId);
+    if (k && allowed.has(k)) {
+      kept.add(k);
+      return l;
+    }
+    return { ...l, jobItemSourceKind: null, jobItemSourceId: null };
+  });
+  const consumableIds: string[] = [];
+  const receiptIds: string[] = [];
+  for (const k of allowed) {
+    if (kept.has(k)) continue;
+    const [kind, id] = k.split(/:(.*)/s) as [SourceKind, string];
+    if (kind === "consumable") consumableIds.push(id);
+    else if (kind === "receipt") receiptIds.push(id);
+  }
+  return { keptLines, release: { consumableIds, receiptIds } };
+}
