@@ -221,6 +221,12 @@ describe("contractor control of the client's opt-out", () => {
     expect(written()).not.toHaveProperty("email");
   });
 
+  it("refuses a form opened before the email was changed elsewhere", async () => {
+    const res = await put({ loadedEmail: "before-the-change@example.test" });
+    expect(res.status).toBe(409);
+    expect(h.update).not.toHaveBeenCalled();
+  });
+
   it("leaves it alone when the field is omitted", async () => {
     await put({});
 

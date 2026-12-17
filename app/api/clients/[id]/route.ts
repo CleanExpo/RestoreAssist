@@ -252,6 +252,18 @@ export async function PUT(
       });
     }
 
+    const staleResponse = () =>
+      apiError(request, {
+        code: "CONFLICT",
+        message: "Someone else just changed this client. Reload the page and try again.",
+        status: 409,
+      });
+    // The address the form was opened with. If it has changed since, saving
+    // the form would put the old address back.
+    if (typeof body.loadedEmail === "string" && body.loadedEmail !== existingClient.email) {
+      return staleResponse();
+    }
+
     // Check if email is being changed and if it conflicts with another client
     // RA-8535: compared without case, so "Jo@X.com" and "jo@x.com" are one
     // person. The stored value is whatever this request sends.
@@ -355,13 +367,7 @@ export async function PUT(
             return writeClient(tx, emailChanged);
           })
         : await writeClient(prisma, false);
-    if (client === "stale") {
-      return apiError(request, {
-        code: "CONFLICT",
-        message: "Someone else just changed this client. Reload the page and try again.",
-        status: 409,
-      });
-    }
+    if (client === "stale") return staleResponse();
     if (!client) return emailConflictResponse();
 
     scheduleZohoCustomerPush(session.user.id, {

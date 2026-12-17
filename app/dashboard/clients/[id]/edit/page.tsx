@@ -34,6 +34,7 @@ export default function ClientEditPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [clientName, setClientName] = useState("");
   const [savedOptOut, setSavedOptOut] = useState(false);
+  const [loadedEmail, setLoadedEmail] = useState("");
 
   const [form, setForm] = useState<ClientFormData>({
     name: "",
@@ -64,6 +65,7 @@ export default function ClientEditPage() {
       const data = await response.json();
       setSavedOptOut(data.pulseOptOut === true);
       setClientName(data.name ?? "");
+      setLoadedEmail(data.email ?? "");
       setForm({
         name: data.name ?? "",
         email: data.email ?? "",
@@ -114,7 +116,7 @@ export default function ClientEditPage() {
       const response = await fetch(`/api/clients/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, loadedEmail }),
       });
 
       if (!response.ok) {
