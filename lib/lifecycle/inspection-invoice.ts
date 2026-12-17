@@ -45,18 +45,25 @@ export async function loadJobInvoiceOwnerIds(
   return job ? jobInvoiceOwnerIds(job) : [];
 }
 
-/** The same accounts for a claim, which may have a report but no job yet. */
-export async function claimInvoiceOwnerIds(claim: {
+/**
+ * The same accounts for a claim, which may have a report but no job yet.
+ * `job` is the job they were worked out from, so the caller can check that it
+ * is still the claim's job once its rows are locked.
+ */
+export async function claimInvoiceAccounts(claim: {
   inspectionId: string | null;
   reportId: string;
-}): Promise<string[]> {
-  const select = { userId: true, createdAt: true };
-  const job =
-    (await prisma.inspection.findFirst({
-      where: claim.inspectionId ? { id: claim.inspectionId } : { reportId: claim.reportId },
-      select,
-    })) ?? (await prisma.report.findUnique({ where: { id: claim.reportId }, select }));
-  return job ? jobInvoiceOwnerIds(job) : [];
+}): Promise<{ ownerIds: string[]; job: { id: string; userId: string } | null }> {
+  const select = { id: true, userId: true, createdAt: true };
+  const job = await prisma.inspection.findFirst({
+    where: claim.inspectionId ? { id: claim.inspectionId } : { reportId: claim.reportId },
+    select,
+  });
+  const source = job ?? (await prisma.report.findUnique({ where: { id: claim.reportId }, select }));
+  return {
+    ownerIds: source ? await jobInvoiceOwnerIds(source) : [],
+    job: job && { id: job.id, userId: job.userId },
+  };
 }
 
 export function inspectionInvoiceQuery(

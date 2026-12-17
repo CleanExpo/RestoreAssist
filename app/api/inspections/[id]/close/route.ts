@@ -180,7 +180,9 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         // (it was hard-coded to INVOICE_PAID). No row = progress never
         // started; INVOICE_PAID remains the lifecycle-mapped default.
         // The job's claim: keyed by the job, or (older rows) only by the
-        // job's report. The report comes from the job row read in scope.
+        // job's report. The report comes from the job row read in scope. A
+        // claim on this report that names another job is never skipped: it
+        // may be disputed or on hold, so the link must be put right first.
         const progressSelect = {
           id: true,
           reportId: true,
@@ -207,9 +209,17 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         }
         if (!progress && job.reportId) {
           progress = await tx.claimProgress.findFirst({
-            where: { reportId: job.reportId, inspectionId: null },
+            where: { reportId: job.reportId },
             select: progressSelect,
           });
+          if (progress && progress.inspectionId !== null) {
+            return {
+              code: 409 as const,
+              error: "Job can't be closed yet",
+              missing: [] as string[],
+              reasons: ["The claim for this report is linked to a different job. Check the claim's job link before closing this one."],
+            };
+          }
         }
 
         const readiness = await closeReadinessChecks(tx, inspectionId);
@@ -327,7 +337,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
             where: {
               OR: [
                 { inspectionId },
-                ...(job.reportId ? [{ reportId: job.reportId, inspectionId: null }] : []),
+                ...(job.reportId ? [{ reportId: job.reportId }] : []),
               ],
             },
             select: { id: true },

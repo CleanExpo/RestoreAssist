@@ -4,6 +4,8 @@ type CloseTarget =
   | { inspectionId: string; owner: { userId: string; workspaceId: string | null } }
   | { inspectionId: string | null; reportId: string };
 
+type LockedJob = { id: string; userId: string; reportId: string | null };
+
 // FOR UPDATE on the job and report also makes new evidence for them wait.
 // Keep the parent before its evidence, invoices before payments and the
 // progress mirror last. Order each set by id for concurrent multi-row writes.
@@ -16,6 +18,7 @@ export async function lockCloseEvidence(
 ) {
   let { inspectionId } = target;
   let reportId: string | null;
+  let jobUserId: string | null = null;
   if ("owner" in target) {
     const [job] = await tx.$queryRaw<Array<{ reportId: string | null }>>`
       SELECT "reportId" FROM "Inspection"
@@ -24,13 +27,17 @@ export async function lockCloseEvidence(
       FOR UPDATE NOWAIT`;
     if (!job) return null;
     reportId = job.reportId;
+    jobUserId = target.owner.userId;
   } else {
     reportId = target.reportId;
     const [job] = inspectionId
-      ? await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Inspection" WHERE id = ${inspectionId} FOR UPDATE NOWAIT`
-      : await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Inspection" WHERE "reportId" = ${reportId} FOR UPDATE NOWAIT`;
+      ? await tx.$queryRaw<LockedJob[]>`SELECT id, "userId", "reportId" FROM "Inspection" WHERE id = ${inspectionId} FOR UPDATE NOWAIT`
+      : await tx.$queryRaw<LockedJob[]>`SELECT id, "userId", "reportId" FROM "Inspection" WHERE "reportId" = ${reportId} FOR UPDATE NOWAIT`;
     if (inspectionId && !job) return null;
+    // Evidence from a job on another report must never close this claim.
+    if (job && job.reportId !== reportId) return { wrongReport: true as const };
     inspectionId = job?.id ?? null;
+    jobUserId = job?.userId ?? null;
   }
   if (reportId) {
     await tx.$queryRaw`SELECT id FROM "Report" WHERE id = ${reportId} FOR UPDATE NOWAIT`;
@@ -56,7 +63,7 @@ export async function lockCloseEvidence(
   await tx.$queryRaw`SELECT id FROM "ClaimProgress"
     WHERE "inspectionId" = ${inspectionId} OR "reportId" = ${reportId}
     ORDER BY id FOR UPDATE NOWAIT`;
-  return { inspectionId, reportId };
+  return { wrongReport: false as const, inspectionId, reportId, jobUserId };
 }
 
 export function isCloseConflict(error: unknown): boolean {

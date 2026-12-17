@@ -594,7 +594,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const res = await POST(makeReq(), routeParams);
 
     expect(res.status, await res.clone().text()).toBe(200);
-    expect(claimProgressFindFirst.mock.calls[1][0].where).toEqual({ reportId: "rep_9", inspectionId: null });
+    expect(claimProgressFindFirst.mock.calls[1][0].where).toEqual({ reportId: "rep_9" });
     expect(queryRaw.mock.calls[1][1]).toBe("rep_9");
     // Linked to the job so the audit row, the mirror and a later reopen find it.
     expect(claimProgressUpdateMany).toHaveBeenCalledWith({
@@ -699,6 +699,18 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const res = await POST(makeReq(), routeParams);
     expect(await res.text()).not.toMatch(/OTHER-99|987\.65/);
     expect(res.status).toBe(200);
+  });
+
+  it("refuses when the report's claim is linked to another job", async () => {
+    getServerSession.mockResolvedValueOnce(session);
+    claimProgressFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: "cp_2", inspectionId: "ins_2", reportId: "rep_1", currentState: "DISPUTED", version: 1,
+    });
+    const res = await POST(makeReq(), routeParams);
+    expect(res.status).toBe(409);
+    expect((await res.json()).reasons).toEqual([expect.stringMatching(/different job/i)]);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+    expect(writeLifecycleTransition).not.toHaveBeenCalled();
   });
 
   it("refuses a claim linked to a different report even without financial access", async () => {

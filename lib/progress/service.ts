@@ -40,7 +40,7 @@ import {
 import { classifyGaps } from "./gate-policy";
 import type { GuardContext, GuardResult } from "./guards/types";
 import { isCloseConflict, lockCloseEvidence } from "./lock-close-evidence";
-import { claimInvoiceOwnerIds } from "@/lib/lifecycle/inspection-invoice";
+import { claimInvoiceAccounts } from "@/lib/lifecycle/inspection-invoice";
 import {
   assertInspectionTenancy,
   assertReportTenancy,
@@ -300,6 +300,7 @@ export async function transition(
 
   // Run guard (M-21 v1 ships a minimal guard; M-2 Stage×Evidence contract
   // fleshes this out in a follow-up PR — see .claude/board-2026-04-18/00-board-minutes.md §5.2)
+  const accounts = args.key === "close_claim" ? await claimInvoiceAccounts(cp) : null;
   const context = {
     claimProgressId: cp.id,
     reportId: cp.reportId,
@@ -307,7 +308,7 @@ export async function transition(
     fromState: cp.currentState,
     toState,
     key: args.key,
-    invoiceOwnerIds: args.key === "close_claim" ? await claimInvoiceOwnerIds(cp) : undefined,
+    invoiceOwnerIds: accounts?.ownerIds,
   };
   const guardFailure = (guard: GuardResult): ServiceResult<ProgressTransition> => {
     const financial = guard.financial || args.key === "issue_invoice" || args.key === "record_payment";
@@ -338,6 +339,22 @@ export async function transition(
       if (args.key === "close_claim") {
         const locked = await lockCloseEvidence(tx, context, context.invoiceOwnerIds ?? []);
         if (!locked) throw new StaleVersionError();
+        if (locked.wrongReport) {
+          return {
+            failed: {
+              passed: false,
+              reason: "The claim's job is linked to a different report. Check the report link before closing the claim.",
+              snapshot: { gate: "report_link" },
+            } satisfies GuardResult,
+          };
+        }
+        // The invoice accounts came from a job read before the locks.
+        if (
+          locked.inspectionId !== (accounts?.job?.id ?? null) ||
+          locked.jobUserId !== (accounts?.job?.userId ?? null)
+        ) {
+          throw new StaleVersionError();
+        }
         guardSnapshot = await runGuard(tx, { ...context, inspectionId: locked.inspectionId });
         if (!guardSnapshot.passed) return { failed: guardSnapshot };
       }

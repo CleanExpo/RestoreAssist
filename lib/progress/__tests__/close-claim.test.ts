@@ -14,7 +14,7 @@ const { prisma, tx } = vi.hoisted(() => {
   });
   const tx = {
     ...evidence(),
-    $queryRaw: vi.fn().mockResolvedValue([{ id: "job", reportId: "rep" }]),
+    $queryRaw: vi.fn().mockResolvedValue([{ id: "job", userId: "tech", reportId: "rep" }]),
     claimProgress: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
     progressTransition: { create: vi.fn().mockResolvedValue({ id: "event" }) },
   };
@@ -111,4 +111,21 @@ it("records the locked guard snapshot", async () => {
 it.each(["55P03", "40P01"])("returns the retry conflict for %s", async (code) => {
   tx.$queryRaw.mockRejectedValueOnce({ code: "P2010", meta: { code } });
   expect(await transition(args)).toMatchObject({ ok: false, code: "STALE_VERSION" });
+});
+
+it("refuses a claim whose job has moved to another report", async () => {
+  prisma.claimProgress.findUnique.mockResolvedValueOnce({
+    id: "cp", reportId: "rep", inspectionId: "job", currentState: "INVOICE_PAID", version: 1,
+  });
+  tx.$queryRaw.mockResolvedValueOnce([{ id: "job", userId: "tech", reportId: "other" }]);
+  expect(await transition(args)).toMatchObject({
+    ok: false, code: "GUARD_FAILED", message: expect.stringContaining("different report"),
+  });
+  expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
+});
+
+it("starts again when the job behind the invoice accounts changed before the lock", async () => {
+  prisma.inspection.findFirst.mockResolvedValueOnce(null);
+  expect(await transition(args)).toMatchObject({ ok: false, code: "STALE_VERSION" });
+  expect(tx.claimProgress.updateMany).not.toHaveBeenCalled();
 });
