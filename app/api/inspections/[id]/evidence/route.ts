@@ -493,10 +493,13 @@ export async function POST(
         const evidenceItem = plan
           ? await prisma.$transaction(async (tx) => {
               if (plan.table === "moistureReading") {
-                await tx.inspection.updateMany({
-                  where: { id: inspectionId },
+                // Claimed with the caller's scope, so reach lost since the
+                // check at the top writes nothing.
+                const claimed = await tx.inspection.updateMany({
+                  where: { ...tenancy.data.inspectionManyWhere, id: inspectionId },
                   data: { updatedAt: new Date() },
                 });
+                if (claimed.count === 0) return null;
               }
               const created = await tx.evidenceItem.create({
                 data: evidenceData,
@@ -529,6 +532,9 @@ export async function POST(
               return created;
             }, EVIDENCE_TRANSACTION_OPTIONS)
           : await prisma.evidenceItem.create({ data: evidenceData });
+        if (!evidenceItem) {
+          return NextResponse.json({ error: "Inspection not found" }, { status: 404 });
+        }
 
         return NextResponse.json({ evidenceItem }, { status: 201 });
       } catch (error) {

@@ -25,6 +25,7 @@ const db = vi.hoisted(() => ({
 
 const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =>
   Object.entries(where).every(([k, v]) => {
+    if (v && typeof v === "object" && "in" in (v as object)) return (v as { in: unknown[] }).in.includes(row[k]);
     if (v && typeof v === "object" && "not" in (v as object)) return row[k] !== (v as { not: unknown }).not;
     if (v === null) return row[k] == null;
     return row[k] === v;
@@ -32,10 +33,7 @@ const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =
 
 const tx = {
   inspection: { findUnique: async () => ({ status: "IN_PROGRESS" }) },
-  siteVisit: {
-    findFirst: async () => ({ ...db.visit }),
-    create: async ({ data }: { data: Record<string, unknown> }) => ({ id: "v_new", ...data }),
-  },
+  siteVisit: { findFirst: async () => ({ ...db.visit }) },
   moisturePoint: {
     create: async ({ data }: { data: Omit<Point, "id" | "status" | "closedInVisitId"> }) => {
       const p = { ...data, id: `p${db.points.length + 1}`, status: "ACTIVE" as const, closedInVisitId: null };
@@ -43,7 +41,6 @@ const tx = {
       return p;
     },
     findFirst: async ({ where }: { where: Record<string, unknown> }) => db.points.find((p) => matches(p, where)) ?? null,
-    findMany: async ({ where }: { where: Record<string, unknown> }) => db.points.filter((p) => matches(p, where)),
     update: async ({ where, data }: { where: { id: string }; data: Partial<Point> }) =>
       Object.assign(db.points.find((p) => p.id === where.id)!, data),
     updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Partial<Point> }) => {
@@ -103,7 +100,7 @@ vi.mock("@/lib/capture/moisture-reading-writer", () => ({
 }));
 
 import { addPoint, clearPointOutcome, saveReading, setPointOutcome } from "../visit-round-writes";
-import { startVisit } from "../visit-writes";
+import { stoppedPointsAboveGoal } from "../reopen-point";
 
 const base = { inspectionId: "insp_1", visitId: "v2", userId: "tech_1", now: new Date() };
 const SCOPE = { id: "insp_1" };
@@ -385,36 +382,46 @@ describe("a keyed reading, reason or undo", () => {
   });
 });
 
-describe("a stopped point whose goal moved", () => {
+describe("a point stopped on an earlier visit, now above its goal", () => {
   const dryReading = { id: "r_dry", inspectionId: "insp_1", pointId: "p1", siteVisitId: "v1", moistureLevel: 1, invalidatedAt: null, surfaceType: "plasterboard", location: "Hallway", unit: "PERCENT_MC" };
-  const reference = (moistureLevel: number) => ({ ...dryReading, id: "ref", pointId: "other", isBaseline: true, moistureLevel, recordedAt: new Date("2026-12-01"), createdAt: new Date("2026-12-01") });
-  const start = async () => {
-    // No visit is open; startVisit then creates the next one.
-    const find = vi.spyOn(tx.siteVisit, "findFirst").mockResolvedValueOnce(null as never);
-    try {
-      return await startVisit(SCOPE, { inspectionId: "insp_1", userId: "tech_1", arrivedAt: base.now, now: base.now });
-    } finally {
-      find.mockRestore();
-    }
-  };
+  const lowerReference = { ...dryReading, id: "ref", pointId: null, siteVisitId: null, isBaseline: true, moistureLevel: 0.5, recordedAt: new Date("2026-12-01"), createdAt: new Date("2026-12-01") };
+  const args = { ...base, pointId: "p1" };
   beforeEach(() => {
     Object.assign(db.points[0], { status: "STOPPED", closedInVisitId: "v1" });
     db.readings = [dryReading as never];
     db.outcomes = [{ siteVisitId: "v1", pointId: "p1", outcome: "DRY_STOPPED", clearedAt: null }];
   });
 
-  it("returns to the next visit's round, and the earlier visit keeps its reason", async () => {
-    db.readings.push(reference(0.5) as never);
-    expect((await start()).ok).toBe(true);
+  it("is due on the open visit, whenever the goal moved", async () => {
+    expect(await stoppedPointsAboveGoal(tx as never, "insp_1", ["p1"])).toEqual(new Set());
+    db.readings.push(lowerReference as never);
+    const aboveGoal = await stoppedPointsAboveGoal(tx as never, "insp_1", ["p1"]);
+    expect(aboveGoal).toEqual(new Set(["p1"]));
+    expect(evaluateVisitRound(db.points, "v2", new Set(), new Set(), aboveGoal)).toEqual([
+      { field: "point:p1", label: "Hallway · north wall: reading or reason" },
+    ]);
+  });
+
+  it("is reopened by the reading taken on it, and the earlier visit keeps its reason", async () => {
+    db.readings.push(lowerReference as never);
+    expect((await saveReading(SCOPE, { ...args, moistureLevel: 0.9 })).ok).toBe(true);
     expect(db.points[0]).toMatchObject({ status: "ACTIVE", closedInVisitId: null });
     expect(db.outcomes[0].clearedAt).toBeNull();
     expect(db.audits).toContain("Monitoring point reopened: above its drying goal");
   });
 
-  it("stays stopped while its newest reading still meets the goal; a REMOVED point is never touched", async () => {
-    expect((await start()).ok).toBe(true);
-    expect(db.points[0]).toMatchObject({ status: "STOPPED", closedInVisitId: "v1" });
-    expect(db.points[1]).toMatchObject({ status: "REMOVED", closedInVisitId: "v1" });
-    expect(db.audits).toEqual([]);
+  it("still refuses a reading while it meets its goal", async () => {
+    const res = await saveReading(SCOPE, { ...args, moistureLevel: 0.9 });
+    expect(res).toMatchObject({ ok: false, refusal: { status: 409 } });
+    expect(db.points[0].status).toBe("STOPPED");
   });
+});
+
+it("refuses a reading on a point this visit marked material removed, until that is undone", async () => {
+  await setPointOutcome(SCOPE, { ...base, pointId: "p1", outcome: "MATERIAL_REMOVED" });
+  const res = await saveReading(SCOPE, { ...base, pointId: "p1", moistureLevel: 24 });
+  expect(res).toMatchObject({ ok: false, refusal: { status: 409, message: expect.stringMatching(/material removed\. Undo/) } });
+  expect(db.readings).toEqual([]);
+  await clearPointOutcome(SCOPE, { ...base, pointId: "p1" });
+  expect((await saveReading(SCOPE, { ...base, pointId: "p1", moistureLevel: 24 })).ok).toBe(true);
 });

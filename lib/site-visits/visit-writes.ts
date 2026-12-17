@@ -27,8 +27,8 @@ import { apiError } from "@/lib/api-errors";
 import { writeWithinInspectionScope } from "@/lib/auth/assert-tenancy";
 import { FILE_EVIDENCE_STATUS_SELECT, rejectedOnlyFileUrls } from "@/lib/evidence/countable-evidence";
 import { evaluateVisitSubmission, isVisitLockedStatus, type MissingItem, type VisitPatch } from "./visit-gate";
-import { reopenStoppedPointsAboveGoal } from "./reopen-point";
-import { evaluateVisitRound } from "./visit-round";
+import { stoppedPointsAboveGoal } from "./reopen-point";
+import { evaluateVisitRound, stoppedEarlier } from "./visit-round";
 
 export const JOB_CLOSED_MESSAGE = "This job is closed. Reopen it before recording or changing a site visit.";
 
@@ -95,9 +95,6 @@ export function startVisit(
       orderBy: { visitNumber: "desc" },
       select: { visitNumber: true },
     });
-    // Return-visit round: this visit must re-read any stopped point whose
-    // drying goal has moved below its last reading.
-    await reopenStoppedPointsAboveGoal(tx, args.inspectionId, args.userId);
     return tx.siteVisit.create({
       data: {
         inspectionId: args.inspectionId,
@@ -189,12 +186,13 @@ export function submitVisit(
     // a reading taken on it (not invalidated) or a reason. Jobs without points
     // are unaffected.
     const points = await tx.moisturePoint.findMany({
-      where: { inspectionId, OR: [{ status: "ACTIVE" }, { closedInVisitId: visit.id }] },
+      where: { inspectionId, OR: [{ status: { in: ["ACTIVE", "STOPPED"] } }, { closedInVisitId: visit.id }] },
       select: { id: true, room: true, position: true, status: true, closedInVisitId: true },
       orderBy: [{ room: "asc" }, { createdAt: "asc" }],
     });
     if (points.length > 0) {
-      const [readings, outcomes] = await Promise.all([
+      const [aboveGoal, readings, outcomes] = await Promise.all([
+        stoppedPointsAboveGoal(tx, inspectionId, stoppedEarlier(points, visit.id)),
         tx.moistureReading.findMany({
           where: { inspectionId, siteVisitId: visit.id, invalidatedAt: null, pointId: { not: null } },
           select: { pointId: true },
@@ -210,6 +208,7 @@ export function submitVisit(
           visit.id,
           new Set(readings.map((r) => r.pointId as string)),
           new Set(outcomes.map((o) => o.pointId)),
+          aboveGoal,
         ),
       );
     }

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
+import type { Prisma } from "@prisma/client";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -48,12 +49,14 @@ export async function POST(
   const { id } = await params;
 
   let inspection;
+  let scope: Prisma.InspectionWhereInput = { id };
   let workspace;
   try {
     // RA-7755: any member of the job's business may add a reading, not only
     // the creator. Create-only handler, so the capture reach applies.
     const access = await assertInspectionCapturable(session, id);
     inspection = access.ok ? { id: access.data.id } : null;
+    if (access.ok) scope = { ...access.data.inspectionManyWhere, id };
     // RA-7586: the sync ledger is keyed to the caller's workspace, not
     // Inspection.workspaceId, which no create path writes.
     workspace = inspection ? await getWorkspaceForUser(userId) : null;
@@ -203,7 +206,10 @@ export async function POST(
         const moistureReading = await prisma.$transaction(async (tx) => {
           // The job lock (the job row, as visit writes and drying-goal
           // certification claim it): a reading and a certificate never cross.
-          await tx.inspection.updateMany({ where: { id }, data: { updatedAt: new Date() } });
+          // Claimed with the caller's scope, so reach lost since the check
+          // above writes nothing.
+          const claimed = await tx.inspection.updateMany({ where: scope, data: { updatedAt: new Date() } });
+          if (claimed.count === 0) return null;
           return createMoistureReadingInTransaction(tx, {
             inspectionId: id,
             userId,
@@ -219,6 +225,14 @@ export async function POST(
               : null,
           });
         });
+
+        if (!moistureReading) {
+          return apiError(request, {
+            code: "NOT_FOUND",
+            message: "Inspection not found",
+            status: 404,
+          });
+        }
 
         void notifyClientDryingChange(id);
 

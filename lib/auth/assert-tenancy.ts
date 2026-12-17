@@ -539,21 +539,36 @@ export async function assertInspectionReadable(
 ): Promise<
   TenancyResult<{ id: string; userId: string; workspaceId: string | null }>
 > {
+  const found = await findReadableInspection(session, inspectionId);
+  return found.ok ? { ok: true, data: found.data.insp } : found;
+}
+
+/** The readable inspection, and the scoped filter that found it. */
+async function findReadableInspection(
+  session: SessionLike | null,
+  inspectionId: string,
+): Promise<
+  TenancyResult<{
+    insp: { id: string; userId: string; workspaceId: string | null };
+    where: Prisma.InspectionWhereInput;
+  }>
+> {
   if (!session?.user?.id) {
     return { ok: false, status: 401, reason: "Unauthorized" };
   }
   const reach = await resolveReach(session, "read");
   if (!reach.ok) return reach;
 
+  const where = { id: inspectionId, ...(reach.data as Prisma.InspectionWhereInput) };
   const insp = await prisma.inspection.findFirst({
-    where: { id: inspectionId, ...(reach.data as Prisma.InspectionWhereInput) },
+    where,
     select: { id: true, userId: true, workspaceId: true },
   });
   // 404 rather than 403, so a tenant cannot enumerate inspection ids.
   if (!insp) {
     return { ok: false, status: 404, reason: "Inspection not found" };
   }
-  return { ok: true, data: insp };
+  return { ok: true, data: { insp, where } };
 }
 
 /**
@@ -570,14 +585,26 @@ export async function assertInspectionReadable(
  * Deliberately narrow: only for handlers that CREATE rows and never update or
  * delete an existing one. Editing or deleting a colleague's record stays on
  * `assertInspectionTenancy`.
+ *
+ * `inspectionManyWhere` is the filter the job was found with. A handler that
+ * claims the job row inside its transaction claims it with this, so reach lost
+ * after this check writes nothing.
  */
 export async function assertInspectionCapturable(
   session: SessionLike | null,
   inspectionId: string,
 ): Promise<
-  TenancyResult<{ id: string; userId: string; workspaceId: string | null }>
+  TenancyResult<{
+    id: string;
+    userId: string;
+    workspaceId: string | null;
+    inspectionManyWhere: Prisma.InspectionWhereInput;
+  }>
 > {
-  return assertInspectionReadable(session, inspectionId);
+  const found = await findReadableInspection(session, inspectionId);
+  return found.ok
+    ? { ok: true, data: { ...found.data.insp, inspectionManyWhere: found.data.where } }
+    : found;
 }
 
 /**

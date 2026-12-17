@@ -7,20 +7,23 @@
  * A stopped point that no longer meets its goal blocks the drying certificate,
  * so it must come back into the round to be read again.
  *
- * Every function here runs inside a transaction holding the job lock.
+ * Every write here runs inside a transaction holding the job lock.
  */
 import type { Prisma } from "@prisma/client";
 import { CURRENT_DRYING_READING_SELECT } from "@/lib/moisture/current-drying";
 import { evaluateDryingGoal, pickReferenceReadings, type MonitoredReading } from "@/lib/iicrc-dry-standards";
 
 /** Judges one reading as certification does: the job's reference readings, then the stored targets. */
-export async function loadDryingJudge(tx: Prisma.TransactionClient, inspectionId: string) {
+export async function loadDryingJudge(
+  db: Pick<Prisma.TransactionClient, "moistureReading" | "dryingGoalRecord">,
+  inspectionId: string,
+) {
   const [baselines, record] = await Promise.all([
-    tx.moistureReading.findMany({
+    db.moistureReading.findMany({
       where: { inspectionId, isBaseline: true, invalidatedAt: null },
       select: CURRENT_DRYING_READING_SELECT,
     }),
-    tx.dryingGoalRecord.findUnique({ where: { inspectionId }, select: { materialTargets: true } }),
+    db.dryingGoalRecord.findUnique({ where: { inspectionId }, select: { materialTargets: true } }),
   ]);
   const targets = (record?.materialTargets as Record<string, number> | null) ?? {};
   const references = pickReferenceReadings(baselines);
@@ -79,35 +82,46 @@ export async function reopenPointAfterInvalidation(
 }
 
 /**
- * Called when a visit starts: every stopped point that no longer meets its
- * goal returns to the round, so the visit asks for a new reading. One check
- * here covers every way a goal can move, and no writer has to remember it.
- * The visit that stopped the point keeps its recorded reason.
+ * Of these stopped points, the ones that no longer meet their goal. An open
+ * visit must read them again, so they count as due on it. Worked out from what
+ * is stored each time, so it holds however and whenever the goal moved.
  */
-export async function reopenStoppedPointsAboveGoal(
-  tx: Prisma.TransactionClient,
+export async function stoppedPointsAboveGoal(
+  db: Pick<Prisma.TransactionClient, "moistureReading" | "dryingGoalRecord">,
   inspectionId: string,
-  userId: string,
+  stoppedPointIds: string[],
+): Promise<Set<string>> {
+  if (stoppedPointIds.length === 0) return new Set();
+  const [judge, newest] = await Promise.all([
+    loadDryingJudge(db, inspectionId),
+    db.moistureReading.findMany({
+      where: { inspectionId, pointId: { in: stoppedPointIds }, invalidatedAt: null },
+      distinct: ["pointId"],
+      orderBy: [{ pointId: "asc" }, { recordedAt: "desc" }, { id: "desc" }],
+      select: { pointId: true, location: true, surfaceType: true, moistureLevel: true, unit: true },
+    }),
+  ]);
+  const dry = new Set(newest.filter((r) => !judge(r)).map((r) => r.pointId));
+  return new Set(stoppedPointIds.filter((id) => !dry.has(id)));
+}
+
+/** Put a stopped point back into the round. The visit that stopped it keeps its recorded reason. */
+export async function reopenStoppedPoint(
+  tx: Prisma.TransactionClient,
+  args: { inspectionId: string; pointId: string; userId: string; visitNumber: number },
 ) {
-  const stopped = await tx.moisturePoint.findMany({
-    where: { inspectionId, status: "STOPPED" },
-    select: { id: true },
+  await tx.moisturePoint.update({
+    where: { id: args.pointId },
+    data: { status: "ACTIVE", closedInVisitId: null },
   });
-  if (stopped.length === 0) return;
-  const judge = await loadDryingJudge(tx, inspectionId);
-  for (const { id } of stopped) {
-    const newest = await newestValidReading(tx, inspectionId, id);
-    if (newest && !judge(newest)) continue;
-    await tx.moisturePoint.update({ where: { id }, data: { status: "ACTIVE", closedInVisitId: null } });
-    await tx.auditLog.create({
-      data: {
-        inspectionId,
-        action: "Monitoring point reopened: above its drying goal",
-        entityType: "MoisturePoint",
-        entityId: id,
-        userId,
-        changes: JSON.stringify({ reason: "visit started" }),
-      },
-    });
-  }
+  await tx.auditLog.create({
+    data: {
+      inspectionId: args.inspectionId,
+      action: "Monitoring point reopened: above its drying goal",
+      entityType: "MoisturePoint",
+      entityId: args.pointId,
+      userId: args.userId,
+      changes: JSON.stringify({ visitNumber: args.visitNumber }),
+    },
+  });
 }

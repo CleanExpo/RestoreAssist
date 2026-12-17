@@ -102,6 +102,14 @@ describe("invalidation takes the job lock", () => {
     expect(m.txAudit).not.toHaveBeenCalled();
   });
 
+  it("POST invalidate: a replacement invalidated since the check is refused under the lock", async () => {
+    m.findFirst.mockResolvedValue({ id: "r2", invalidatedAt: null });
+    m.txFindReading.mockResolvedValue(null);
+    const res = await INVALIDATE(req("POST", { reason: "x", replacementReadingId: "r2" }), { params });
+    expect(res.status).toBe(422);
+    expect(m.lockedWrites).toEqual([]);
+  });
+
   it("legacy DELETE: also under the lock", async () => {
     const res = await DELETE(req("DELETE"), { params });
     expect(res.status).toBe(200);

@@ -44,11 +44,21 @@ export function pointLabel(p: Pick<PointForRound, "room" | "position">): string 
 }
 
 /**
- * The points a visit must account for: those still measured, plus those this
- * visit itself removed or stopped (they were measured when it started).
+ * The points a visit must account for: those still measured, those this visit
+ * itself removed or stopped (they were measured when it started), and those an
+ * earlier visit stopped that are now above their goal (`aboveGoal`).
  */
-export function pointsDueOnVisit<P extends PointForRound>(points: P[], visitId: string): P[] {
-  return points.filter((p) => p.status === "ACTIVE" || p.closedInVisitId === visitId);
+export function pointsDueOnVisit<P extends PointForRound>(
+  points: P[],
+  visitId: string,
+  aboveGoal: ReadonlySet<string> = new Set(),
+): P[] {
+  return points.filter((p) => p.status === "ACTIVE" || p.closedInVisitId === visitId || aboveGoal.has(p.id));
+}
+
+/** The points an earlier visit stopped: due again only if now above their goal. */
+export function stoppedEarlier(points: PointForRound[], visitId: string): string[] {
+  return points.filter((p) => p.status === "STOPPED" && p.closedInVisitId !== visitId).map((p) => p.id);
 }
 
 /**
@@ -83,8 +93,9 @@ export function evaluateVisitRound(
   visitId: string,
   readPointIds: ReadonlySet<string>,
   outcomePointIds: ReadonlySet<string>,
+  aboveGoal: ReadonlySet<string> = new Set(),
 ): RoundMissingItem[] {
-  return pointsDueOnVisit(points, visitId)
+  return pointsDueOnVisit(points, visitId, aboveGoal)
     .filter((p) => !readPointIds.has(p.id) && !outcomePointIds.has(p.id))
     .map((p) => ({ field: `point:${p.id}` as const, label: `${pointLabel(p)}: reading or reason` }));
 }

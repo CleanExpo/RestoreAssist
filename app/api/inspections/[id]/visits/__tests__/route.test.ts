@@ -74,6 +74,7 @@ vi.mock("@/lib/prisma", () => {
     moisturePoint: { findMany: m.pointFindMany },
     moistureReading: { findMany: m.readingFindMany },
     siteVisitPointOutcome: { findMany: m.outcomeFindMany },
+    dryingGoalRecord: { findUnique: async () => null },
   };
   return {
     prisma: {
@@ -449,14 +450,29 @@ describe("POST /visits/[visitId]/submit — return-visit round", () => {
     // Kitchen only: Hallway has a reading, Laundry was removed on this visit.
     await expectRefused(res, 422, /cannot be submitted yet: Kitchen: reading or reason\."/);
     expect(m.visitUpdate).not.toHaveBeenCalled();
-    // Only points still measured, or closed on this visit, are asked for.
+    // Points still measured, stopped (asked for only when now above their
+    // goal), or closed on this visit. Never one removed on an earlier visit.
     expect(m.pointFindMany.mock.calls[0][0]).toMatchObject({
-      where: { inspectionId: "insp_1", OR: [{ status: "ACTIVE" }, { closedInVisitId: "v1" }] },
+      where: { inspectionId: "insp_1", OR: [{ status: { in: ["ACTIVE", "STOPPED"] } }, { closedInVisitId: "v1" }] },
     });
     // Invalidated readings and readings from other visits don't count.
     expect(m.readingFindMany.mock.calls[0][0]).toMatchObject({
       where: { siteVisitId: "v1", invalidatedAt: null },
     });
+  });
+
+  it("asks for a point an earlier visit stopped only when it is now above its goal", async () => {
+    const stopped = { id: "p4", room: "Study", position: null, status: "STOPPED", closedInVisitId: "v0" };
+    const newest = (moistureLevel: number) => [{ pointId: "p4", location: "Study", surfaceType: "plasterboard", moistureLevel, unit: "PERCENT_MC" }];
+    const submitWith = (moistureLevel: number) => {
+      m.visitFindFirst.mockResolvedValue(openVisit());
+      m.pointFindMany.mockResolvedValueOnce([stopped]);
+      // In order: the job's references, the point's newest reading, this visit's readings.
+      m.readingFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce(newest(moistureLevel)).mockResolvedValueOnce([]);
+      return SUBMIT(req("POST"), vctx);
+    };
+    await expectRefused(await submitWith(24), 422, /cannot be submitted yet: Study: reading or reason\."/);
+    expect((await submitWith(1)).status).toBe(200);
   });
 
   it("200 once every point has a reading or a reason", async () => {

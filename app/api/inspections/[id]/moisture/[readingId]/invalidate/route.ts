@@ -119,6 +119,17 @@ export async function POST(
       tenancy.data.inspectionManyWhere,
       { updatedAt: now },
       async (tx) => {
+        // Checked again under the lock: the replacement may have been
+        // invalidated since the check above.
+        if (
+          replacementReadingId &&
+          !(await tx.moistureReading.findFirst({
+            where: { id: replacementReadingId, inspectionId: id, invalidatedAt: null },
+            select: { id: true },
+          }))
+        ) {
+          return "NO_REPLACEMENT" as const;
+        }
         const invalidated = await tx.moistureReading.updateMany({
           where: { id: readingId, inspectionId: id, invalidatedAt: null },
           data: {
@@ -152,6 +163,13 @@ export async function POST(
         code: "NOT_FOUND",
         message: "Reading not found",
         status: 404,
+      });
+    }
+    if (outcome === "NO_REPLACEMENT") {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Replacement reading not found on this job",
+        status: 422,
       });
     }
     if (outcome === "ALREADY") {

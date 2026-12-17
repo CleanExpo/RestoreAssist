@@ -13,13 +13,14 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { createMoistureReadingInTransaction } from "@/lib/capture/moisture-reading-writer";
 import { completeIdempotentSuccessInTransaction } from "@/lib/idempotency";
-import { loadDryingJudge, newestValidReading } from "./reopen-point";
+import { loadDryingJudge, newestValidReading, reopenStoppedPoint, stoppedPointsAboveGoal } from "./reopen-point";
 import { underJobLock, openVisitInTx, VisitRefusal } from "./visit-writes";
 import {
   POINT_OUTCOME_LABEL,
   STATUS_AFTER_OUTCOME,
   pointLabel,
   pointsDueOnVisit,
+  stoppedEarlier,
   roundOnSubmittedVisit,
   type NewPoint,
   type PointOutcome,
@@ -38,11 +39,24 @@ const POINT_SELECT = {
 
 type Scope = Prisma.InspectionWhereInput;
 
-/** The point, if it belongs to this job and is measured on this visit. */
-async function duePointInTx(tx: Prisma.TransactionClient, inspectionId: string, visitId: string, pointId: string) {
+/**
+ * The point, if it belongs to this job and is measured on this visit. One that
+ * an earlier visit stopped and that is now above its goal is reopened first.
+ */
+async function duePointInTx(
+  tx: Prisma.TransactionClient,
+  inspectionId: string,
+  visit: { id: string; visitNumber: number },
+  pointId: string,
+  userId: string,
+) {
   const point = await tx.moisturePoint.findFirst({ where: { id: pointId, inspectionId }, select: POINT_SELECT });
   if (!point) throw new VisitRefusal(404, "NOT_FOUND", "Monitoring point not found");
-  if (pointsDueOnVisit([point], visitId).length === 0) {
+  if ((await stoppedPointsAboveGoal(tx, inspectionId, stoppedEarlier([point], visit.id))).has(pointId)) {
+    await reopenStoppedPoint(tx, { inspectionId, pointId, userId, visitNumber: visit.visitNumber });
+    return { ...point, status: "ACTIVE" as const, closedInVisitId: null };
+  }
+  if (pointsDueOnVisit([point], visit.id).length === 0) {
     throw new VisitRefusal(409, "CONFLICT", `${pointLabel(point)} is no longer being measured.`);
   }
   return point;
@@ -181,7 +195,12 @@ export function saveReading(
   const { inspectionId, visitId, pointId, userId, moistureLevel } = args;
   return underJobLock(scope, args.now, inspectionId, async (tx) => {
     const visit = await openVisitInTx(tx, inspectionId, visitId, SUBMITTED);
-    const point = await duePointInTx(tx, inspectionId, visit.id, pointId);
+    const point = await duePointInTx(tx, inspectionId, visit, pointId, userId);
+    // A removed point is left out of the drying check, so a reading on it
+    // would be recorded and then ignored.
+    if (point.status === "REMOVED") {
+      throw new VisitRefusal(409, "CONFLICT", `${pointLabel(point)} is marked material removed. Undo that before taking a reading.`);
+    }
 
     // D-028: never delete a recorded reason. A reading supersedes "No access
     // today": the reason is marked cleared and stays on record.
@@ -260,7 +279,7 @@ export function setPointOutcome(
   const { inspectionId, visitId, pointId, userId, outcome } = args;
   return underJobLock(scope, args.now, inspectionId, async (tx) => {
     const visit = await openVisitInTx(tx, inspectionId, visitId, SUBMITTED);
-    const point = await duePointInTx(tx, inspectionId, visit.id, pointId);
+    const point = await duePointInTx(tx, inspectionId, visit, pointId, userId);
     if (outcome === "NO_ACCESS") {
       const read = await tx.moistureReading.count({
         where: { inspectionId, pointId, siteVisitId: visit.id, invalidatedAt: null },
@@ -325,7 +344,7 @@ export function clearPointOutcome(
   const { inspectionId, visitId, pointId, userId } = args;
   return underJobLock(scope, args.now, inspectionId, async (tx) => {
     const visit = await openVisitInTx(tx, inspectionId, visitId, SUBMITTED);
-    await duePointInTx(tx, inspectionId, visit.id, pointId);
+    await duePointInTx(tx, inspectionId, visit, pointId, userId);
     // D-028: marked cleared, never deleted; the audit log keeps what it was.
     const removed = await tx.siteVisitPointOutcome.updateMany({
       where: { siteVisitId: visit.id, pointId, clearedAt: null },
@@ -391,7 +410,11 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
   // never changes it.
   const points = visit.submittedAt
     ? roundOnSubmittedVisit(allPoints, new Set(visitReadings.map((r) => r.pointId as string)), outcomeBy)
-    : pointsDueOnVisit(allPoints, visit.id);
+    : pointsDueOnVisit(
+        allPoints,
+        visit.id,
+        await stoppedPointsAboveGoal(prisma, inspectionId, stoppedEarlier(allPoints, visit.id)),
+      ).map((p) => (p.status === "STOPPED" && p.closedInVisitId !== visit.id ? { ...p, status: "ACTIVE" as const } : p));
   const ids = points.map((p) => p.id);
   const readings = ids.length
     ? await prisma.moistureReading.findMany({
@@ -426,6 +449,8 @@ export async function loadVisitRound(inspectionId: string, visitId: string) {
       outcome: outcomeBy.get(p.id) ?? null,
     };
   });
-  const done = rows.filter((r) => r.today || r.outcome).length;
+  // Submit was refused until every point was done, so a submitted round is
+  // complete even if a reading was invalidated later (its `today` is null).
+  const done = visit.submittedAt ? rows.length : rows.filter((r) => r.today || r.outcome).length;
   return { visit, points: rows, done, total: rows.length };
 }
