@@ -33,6 +33,8 @@ const LABEL_CHARS = /^[A-Za-z0-9-]+$/;
 const ALNUM = /^[A-Za-z0-9]$/;
 const TLD = /^[A-Za-z]{2,63}$/;
 
+const OTHER_CODE_IN_EMAIL = /&(?:#x?[0-9a-f]{1,8}|[a-z]{2,10});[^\s,;:<>()[\]"@]*@/i;
+
 const MAX_LOCAL = 64;
 const MAX_ADDRESS = 254;
 const MAX_LABEL = 63;
@@ -109,6 +111,9 @@ function emailTokens(text: string | null | undefined): Array<string | null> {
   // Read "o&#x27;brien@" as o'brien@, never as brien@.
   const plain = decodeAllSanitizedEntities(text);
   if (plain === null) return [];
+  // Any other code before an "@" would be cut at its ";", leaving someone
+  // else's address, so nothing here can be trusted.
+  if (OTHER_CODE_IN_EMAIL.test(plain)) return [];
   return (plain.match(TOKEN) ?? []).filter((token) => token.includes("@")).map(readEmailToken);
 }
 

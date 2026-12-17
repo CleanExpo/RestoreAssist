@@ -81,7 +81,8 @@ async function clientsByEmail(
     ORDER BY "createdAt" ASC`;
   const usable = rows.filter((row) => usableClient(row, scope));
   // True when the address is taken, but only by clients this job can't use.
-  return { usable, blocked: rows.length > 0 && usable.length === 0 };
+  const hidden = rows.length > usable.length;
+  return { usable, hidden, blocked: hidden && usable.length === 0 };
 }
 
 /**
@@ -210,9 +211,11 @@ export async function matchClientForIntake(
   if (!row || row.isSample) return none(`A client with this email can't be used. ${PICK}`);
 
   // The unique index allows case and entity variants saved during intake.
-  const others = (await clientsByEmail(tx, userId, spellings, scope)).usable.filter((c) => c.id !== row.id);
-  if (others.length === 0) return { status: "created", clientId: row.id };
+  const after = await clientsByEmail(tx, userId, spellings, scope);
+  const others = after.usable.filter((c) => c.id !== row.id);
+  if (others.length === 0 && !after.hidden) return { status: "created", clientId: row.id };
   await tx.client.delete({ where: { id: row.id } });
   if (others.length > 1) return none(`More than one client has this email. ${PICK}`);
+  if (!others.length) return none(`A client with this email can't be used. ${PICK}`);
   return linkExisting(others[0].id);
 }

@@ -15,7 +15,7 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
   $transaction: mocks.transaction,
   user: { findUnique: mocks.user },
-  client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+  client: { findFirst: mocks.clientFind, createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
   report: { create: mocks.create, findFirst: mocks.reportFind, update: mocks.reportUpdate },
   inspection: { findFirst: mocks.inspectionFind, updateMany: mocks.inspectionUpdate },
   idempotencyRecord: { updateMany: mocks.idemComplete, findUnique: mocks.idemFind },
@@ -61,7 +61,7 @@ beforeEach(() => {
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
     report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate, findFirst: mocks.jobFind },
     $queryRaw: mocks.clientRaw,
-    client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+    client: { findFirst: mocks.clientFind, createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
     idempotencyRecord: { updateMany: mocks.idemComplete },
   }));
   mocks.idemComplete.mockResolvedValue({ count: 1 });
@@ -334,7 +334,7 @@ describe("truthful initial-entry metadata", () => {
       let pendingCharges = 0;
       const tx = {
         report: { create: async () => { pendingReports++; return { id: "synthetic-report" }; } },
-        client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+        client: { findFirst: mocks.clientFind, createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
         inspection: { updateMany: mocks.inspectionUpdate },
         idempotencyRecord: { updateMany: mocks.idemComplete },
       };

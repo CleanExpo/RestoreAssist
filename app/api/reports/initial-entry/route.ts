@@ -27,7 +27,7 @@ import { isEffectivePlanCurrent } from "@/lib/billing/subscription-gate";
 import { getEffectiveSubscription } from "@/lib/organization-credits";
 import { resolveEffectivePricing } from "@/lib/pricing/effective-pricing";
 import { getEquipmentGroupById, getEquipmentPricingField } from "@/lib/equipment-matrix";
-import { extractEmailFromText } from "@/lib/contact-email";
+import { onlyEmailInText } from "@/lib/contact-email";
 import { decodeAllSanitizedEntities } from "@/lib/sanitize";
 
 class InspectionLinkConflictError extends Error {}
@@ -303,7 +303,7 @@ export async function POST(request: NextRequest) {
         const contactDetails = data.clientContactDetails.trim();
         // RA-8960: the whole address, or none. A truncated one can link this
         // report to a different client and later receive their signing request.
-        clientEmail = extractEmailFromText(contactDetails) ?? "";
+        clientEmail = onlyEmailInText(contactDetails) ?? "";
         // Try to extract phone (look for phone patterns)
         // Digits inside the email address or an encoded character are not a phone.
         const phoneMatch = (decodeAllSanitizedEntities(contactDetails) ?? "")

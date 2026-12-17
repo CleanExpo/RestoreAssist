@@ -72,20 +72,27 @@ export async function matchClientForReport(
     return { clientId: existing.id };
   }
   if (input.email) {
-    const created = await tx.client.create({
-      data: {
-        name,
-        email: input.email,
-        phone: input.phone || null,
-        address: input.address.trim() || null,
-        status: "ACTIVE",
-        userId,
-      },
+    // Skips, rather than fails the report, if an import just saved this email.
+    const [created] = await tx.client.createManyAndReturn({
+      data: [
+        {
+          name,
+          email: input.email,
+          phone: input.phone || null,
+          address: input.address.trim() || null,
+          status: "ACTIVE",
+          userId,
+        },
+      ],
+      skipDuplicates: true,
       select: { id: true },
     });
     // An import may have saved the same address, in other capitals, meanwhile.
-    if ((await clientsHoldingEmail(tx, userId, input.email)).some((client) => client.id !== created.id)) {
-      await tx.client.delete({ where: { id: created.id, userId } });
+    if (
+      !created ||
+      (await clientsHoldingEmail(tx, userId, input.email)).some((client) => client.id !== created.id)
+    ) {
+      if (created) await tx.client.delete({ where: { id: created.id, userId } });
       return {
         clientId: null,
         warning:

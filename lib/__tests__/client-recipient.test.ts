@@ -57,6 +57,10 @@ describe("resolveClientRecipient", () => {
     expect(resolveClientRecipient({ inspectionClient: b, reportContactDetails })).toBeNull();
   });
 
+  it.each(["o&#X27;job@example.test", "o&apos;job@example.test"])("has no recipient when a code hides the address in %j", (reportContactDetails) => {
+    expect(resolveClientRecipient({ inspectionClient: b, reportContactDetails })).toBeNull();
+  });
+
   it.each(["0400 111 222", "Job@example.test, 0400 111 222", "job@example.test JOB@example.test"])("uses the job's client for %j", (reportContactDetails) => {
     expect(resolveClientRecipient({ inspectionClient: b, reportContactDetails })?.email).toBe("job@example.test");
   });

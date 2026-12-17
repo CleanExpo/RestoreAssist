@@ -27,7 +27,7 @@ vi.mock("@/lib/prisma", () => ({
       report: { create: (...a: unknown[]) => reportCreate(...a) },
       client: {
         findFirst: (...a: unknown[]) => clientFindFirst(...a),
-        create: (...a: unknown[]) => clientCreate(...a),
+        createManyAndReturn: async (a: { data: unknown[] }) => [await clientCreate({ ...a, data: a.data[0] })],
         update: (...a: unknown[]) => clientUpdate(...a),
       },
       // A lookup that does not exclude samples finds the sample client.
@@ -41,7 +41,7 @@ vi.mock("@/lib/prisma", () => ({
     user: { findUnique: (...a: unknown[]) => userFindUnique(...a) },
     client: {
       findFirst: (...a: unknown[]) => clientFindFirst(...a),
-      create: (...a: unknown[]) => clientCreate(...a),
+      createManyAndReturn: async (a: { data: unknown[] }) => [await clientCreate({ ...a, data: a.data[0] })],
       update: (...a: unknown[]) => clientUpdate(...a),
     },
     report: { create: (...a: unknown[]) => reportCreate(...a) },

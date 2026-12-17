@@ -47,7 +47,7 @@ vi.mock("@/lib/prisma", () => ({
     organizationPricingConfig: { findUnique: mocks.orgPricingFind },
     companyPricingConfig: { findUnique: mocks.legacyPricingFind },
     report: { create: mocks.reportCreate },
-    client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+    client: { findFirst: mocks.clientFind, createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
     inspection: { updateMany: mocks.inspectionUpdate },
     idempotencyRecord: { updateMany: mocks.idemComplete },
   },
@@ -141,7 +141,7 @@ beforeEach(() => {
   );
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
     report: { create: mocks.reportCreate },
-    client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+    client: { findFirst: mocks.clientFind, createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
     inspection: { updateMany: mocks.inspectionUpdate },
     idempotencyRecord: { updateMany: mocks.idemComplete },
   }));
