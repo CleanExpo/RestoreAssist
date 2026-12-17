@@ -17,7 +17,7 @@
  *  - Rate limit: 10/min/user (ticket)
  *  - Anthropic key via resolveWorkspaceAiKey(userId, "ANTHROPIC") (RA-6960) —
  *    the workspace's own BYOK key, never the platform ANTHROPIC_API_KEY
- *  - IICRC S500:2021 §6 (structural drying chambers) cited in prompt
+ *  - IICRC S500:2025 §6 (structural drying chambers) cited in prompt
  */
 
 import { NextRequest, NextResponse } from "next/server";

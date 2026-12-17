@@ -65,10 +65,10 @@ const GROUPS: readonly FeatureGroup[] = [
   {
     title: "Reports built on the standard's own structure",
     summary:
-      "Reports cite IICRC S500:2021 by edition and section number rather than gesturing at industry practice. Section numbers and titles are indexed in the product; the standard's licensed wording never is.",
+      "Reports cite IICRC S500:2025 by edition and section number rather than gesturing at industry practice. Section numbers and titles are indexed in the product; the standard's licensed wording never is.",
     items: [
       {
-        label: "62 indexed S500:2021 sections and subsections",
+        label: "62 indexed S500:2025 sections and subsections",
         detail:
           "Plus 13 chapters of S520:2024 for mould work. The index holds section numbers and titles only — the licensed wording stays with the IICRC. A check in pull-request CI rejects any citation whose chapter is absent from the index, and any invented subsection inside the three subtrees transcribed in full. It runs on every pull request, not in the deploy build.",
       },

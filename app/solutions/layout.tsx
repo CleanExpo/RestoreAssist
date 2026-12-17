@@ -14,7 +14,7 @@ import { OG_SHARE_IMAGE } from "@/lib/og/constants";
 export const metadata: Metadata = {
   title: "Solutions for Australian Restoration Contractors",
   description:
-    "RestoreAssist solutions for water damage, mould, fire and structural drying. Built for the restoration contractor — documentation your client understands and your insurer can't argue with. IICRC S500:2021 structure. Australia and New Zealand.",
+    "RestoreAssist solutions for water damage, mould, fire and structural drying. Built for the restoration contractor — documentation your client understands and your insurer can't argue with. IICRC S500:2025 structure. Australia and New Zealand.",
   keywords: [
     "water damage restoration solutions",
     "disaster recovery software",
