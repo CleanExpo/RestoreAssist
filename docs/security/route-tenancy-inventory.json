@@ -5,8 +5,8 @@
     "auth-framework": 18,
     "cron-secret": 32,
     "internal-bearer": 1,
-    "needs-review": 47,
-    "no-data": 52,
+    "needs-review": 50,
+    "no-data": 49,
     "public-token": 9,
     "reach-helper": 153,
     "reviewed": 121,
@@ -6467,7 +6467,13 @@
       ],
       "models": [],
       "helpers": [],
-      "class": "no-data"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "client:fs",
+          "line": 4
+        }
+      ]
     },
     {
       "route": "app/api/notifications/[id]/read/route.ts",
@@ -9593,7 +9599,13 @@
       ],
       "models": [],
       "helpers": [],
-      "class": "no-data"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "client:@supabase/supabase-js",
+          "line": 6
+        }
+      ]
     },
     {
       "route": "app/api/video/engagement/route.ts",
@@ -9602,7 +9614,13 @@
       ],
       "models": [],
       "helpers": [],
-      "class": "no-data"
+      "class": "needs-review",
+      "unscoped": [
+        {
+          "call": "client:@supabase/supabase-js",
+          "line": 5
+        }
+      ]
     },
     {
       "route": "app/api/vision/extract-reading/route.ts",

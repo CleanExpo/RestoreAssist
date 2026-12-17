@@ -1,7 +1,4 @@
-// Shared comment stripper for the static route analysers.
-//
-// One owner: the route tenancy inventory and the AI route budget coverage
-// analyser both import this function; neither keeps its own copy.
+// Comment stripper for the route tenancy inventory.
 import ts from "typescript";
 
 /** Comments removed, so a call named in prose is not a call. */

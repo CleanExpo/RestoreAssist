@@ -21,6 +21,7 @@ import {
   FAILING_CLASSES,
   PENDING_BASELINE,
   REACH_HELPERS,
+  TENANCY_RULE_IDS,
   buildInventory,
   classifyRoute,
   currentRouteShas,
@@ -52,6 +53,12 @@ const inventory = buildInventory({
 const pending = readPending(root);
 
 const sessionImport = 'import { getServerSession } from "next-auth";';
+
+it("D8-rule-coverage every tenancy rule has a K1 fixture", () => {
+  const fixtures = readFileSync(path.join(__dirname, "route-tenancy-k1-shapes.guard.test.ts"), "utf8");
+  expect(TENANCY_RULE_IDS).toBeDefined();
+  for (const id of TENANCY_RULE_IDS) expect(fixtures).toContain(`[rule:${id}]`);
+});
 
 describe("route tenancy inventory (live tree)", () => {
   it("the committed inventory is exactly what the code generates", () => {

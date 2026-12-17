@@ -26,7 +26,7 @@
  *   reach-helper    calls an owner of D-023 reach, imported from lib/auth/assert-tenancy.
  *   scoped          every Prisma call on a tenant model has a caller-derived owner
  *                   value in its parsed where (or create data).
- *   no-data         authenticated, no Prisma use at all (delegates to lib/).
+ *   no-data         authenticated, no Prisma call, and every module it loads is on the pure allow-list (delegates to lib/).
  *   reviewed        a person read the route and recorded the verdict, pinned to
  *                   the exact bytes read (docs/security/route-tenancy-reviews.json).
  *   needs-review    a required proof is missing. THE GAP
@@ -51,6 +51,8 @@
  *   4. The live gate check follows names to an early exit and honours the
  *      separate API audit's reviewed route pins. It does not prove that
  *      every handler checks a session or that a signature check succeeds.
+ *   NL6. In-repo modules are trusted under NL2 except @/lib/supabase and
+ *        @/lib/supabase-server, which return raw clients. Global fetch is not counted.
  */
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -81,6 +83,32 @@ export type RouteClass =
   | "no-gate";
 
 export const FAILING_CLASSES: readonly RouteClass[] = ["needs-review", "no-gate"];
+
+/** D8: every stated rule. Each id is named by at least one K1 guard fixture as `[rule:<id>]`. */
+export const TENANCY_RULE_IDS: readonly string[] = [
+  "D1-last-write", // a later write to the same owner key replaces the earlier value
+  "D1-computed-key", // a computed key whose name cannot be read cancels earlier proof
+  "D1-unseen-spread", // a spread the scan cannot see into cancels earlier proof
+  "D1-visible-spread", // a visible spread proves a key only if every branch leaves it proven
+  "D1-create-data", // in a create, only the data object can prove the owner
+  "D2-local-functions", // a range touches data through a same-file function it names
+  "D2-containers", // a range touches data through a member of a same-file object or class
+  "D2-depth-cap", // following local functions stops at depth 8, and the cap counts as data
+  "D3-guard-forms", // the test guard is the imported helper or the ALLOW_TEST_HELPERS comparison
+  "D3-polarity", // the guard returns early only when helpers are blocked (!= / !==, not negated, not under &&)
+  "D3-every-handler", // every exported handler carries the guard
+  "D3-before-data", // the guard comes before any statement that touches data
+  "D4-extensions", // route.ts, .tsx, .js, .jsx, .mjs, .cjs and nothing else are route files
+  "D4-script-kind", // a route file is parsed with the script kind of its extension
+  "D5-finally", // a finally around the admin gate must not touch data
+  "D5-gate-result", // a session gate counts only if its result controls an early return
+  "D5-live-fn", // a session gate counts only inside a function that runs on a request
+  "D6-data-clients", // no-data needs every loaded module to be shown pure
+  "D6-dynamic-loads", // import(), require() and createRequire loads are checked, and a non-literal load is a client
+  "D7-catch-exits", // a catch around the admin gate must exit without touching data
+  "D7-refusal-clean", // the admin gate's refusal branch must exit without touching data
+  "D7-test-blocked-clean", // the test guard's blocked branch must exit without touching data
+];
 
 export type ReviewVerdict =
   /** Read by a person: every data access is confined to the caller's business. */
@@ -341,13 +369,14 @@ interface CallFact {
 }
 
 interface RouteFacts {
+  dataClients: DataClient[];
   methods: string[];
   calls: CallFact[];
   rawSql: boolean;
   helpers: string[];
   /** Every exported handler returns early on a failed verifyAdminFromDb from ADMIN_MODULE. */
   adminGated: boolean;
-  /** Admin check awaited and no data access in its catch or finally. */
+  /** Admin refusal and catches exit without data access, and finally touches no data. */
   adminStrict: boolean;
   testHelperGated: boolean;
 }
@@ -1342,6 +1371,15 @@ function reachHelpersCalled(sf: ts.SourceFile, imported: ReadonlyMap<string, str
   return [...called].sort();
 }
 
+/** D7: every path leaves by return or throw, and nothing on the way touches data. */
+function exitsWithoutData(stmt: ts.Statement, touchesData: (node: ts.Node) => boolean): boolean {
+  if (touchesData(stmt)) return false;
+  if (ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt)) return true;
+  if (ts.isBlock(stmt)) return stmt.statements.length > 0 && exitsWithoutData(stmt.statements[stmt.statements.length - 1], touchesData);
+  if (ts.isIfStatement(stmt)) return !!stmt.elseStatement && exitsWithoutData(stmt.thenStatement, touchesData) && exitsWithoutData(stmt.elseStatement, touchesData);
+  return false;
+}
+
 /**
  * THE ONE OWNER of the admin class. True only when every exported handler, at
  * its own statement level (a top-level try counts), declares
@@ -1416,10 +1454,10 @@ function everyHandlerAdminGated(
         checksResponse(stmt.expression) &&
         returnsEarly(stmt.thenStatement)
       ) {
-        // r5: a catch or finally around the gate runs when the check throws: it must not reach data.
         if (strict) {
+          if (!exitsWithoutData(stmt.thenStatement, touchesData)) return false;
           for (const t of tries.get(stmt) ?? []) {
-            if (t.catchClause && touchesData(t.catchClause.block)) return false;
+            if (t.catchClause && !exitsWithoutData(t.catchClause.block, touchesData)) return false;
             if (t.finallyBlock && touchesData(t.finallyBlock)) return false;
           }
         }
@@ -1529,9 +1567,7 @@ function everyHandlerTestGated(
   return everyHandler(sf, methods, (body) => {
     for (const stmt of body.statements) {
       if (ts.isIfStatement(stmt) && blocked(stmt.expression)) {
-        const then = stmt.thenStatement;
-        const last = ts.isBlock(then) ? then.statements.at(-1) : then;
-        if (last && (ts.isReturnStatement(last) || ts.isThrowStatement(last))) return true;
+        if (exitsWithoutData(stmt.thenStatement, touchesData)) return true;
       }
       if (touchesData(stmt)) return false;
     }
@@ -1591,6 +1627,72 @@ function localDataReferences(sf: ts.SourceFile, direct: (node: ts.Node) => boole
   };
 }
 
+/** D6: packages shown not to reach stored data. Anything else a route loads counts as a data client. */
+export const PURE_PACKAGES: ReadonlySet<string> = new Set([
+  "next/server", "next-auth", "zod", "openai", "pdf-parse",
+  "path", "node:path", "crypto", "node:crypto", "module", "node:module",
+]);
+/** D6: in-repo modules that hand a raw non-Prisma client back to the route (named limit NL6). */
+export const DATA_CLIENT_MODULES: ReadonlySet<string> = new Set(["@/lib/supabase", "@/lib/supabase-server"]);
+
+interface DataClient {
+  module: string;
+  line: number;
+}
+
+function modulePure(spec: string): boolean {
+  if (spec.startsWith("@/") || spec.startsWith("./") || spec.startsWith("../")) return !DATA_CLIENT_MODULES.has(spec);
+  return PURE_PACKAGES.has(spec);
+}
+
+/** D6: every module the file loads that is not shown pure, and every load whose specifier is not a literal. */
+function dataClientsOf(sf: ts.SourceFile): DataClient[] {
+  const clients: DataClient[] = [];
+  const lineOf = (node: ts.Node): number => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+  const checkSpec = (spec: string, node: ts.Node): void => {
+    if (!modulePure(spec)) clients.push({ module: spec, line: lineOf(node) });
+  };
+  const loaders = new Set<string>(["require"]);
+  for (const stmt of sf.statements) {
+    if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      const clause = stmt.importClause;
+      const named = clause?.namedBindings && ts.isNamedImports(clause.namedBindings) ? clause.namedBindings.elements : null;
+      const typeOnly = clause?.isTypeOnly || (!!clause && !clause.name && !!named && named.length > 0 && named.every((el) => el.isTypeOnly));
+      if (!typeOnly) checkSpec(stmt.moduleSpecifier.text, stmt);
+    } else if (ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly) {
+      const ref = stmt.moduleReference;
+      if (ts.isExternalModuleReference(ref) && ts.isStringLiteral(ref.expression)) checkSpec(ref.expression.text, stmt);
+      else if (ts.isExternalModuleReference(ref)) clients.push({ module: "dynamic", line: lineOf(stmt) });
+    } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      checkSpec(stmt.moduleSpecifier.text, stmt);
+    }
+  }
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = unwrap(node.initializer);
+      if (ts.isCallExpression(init) && ts.isIdentifier(unwrap(init.expression)) && (unwrap(init.expression) as ts.Identifier).text === "createRequire") {
+        loaders.add(node.name.text);
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = unwrap(node.expression);
+      const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const isLoad = isDynamicImport || (ts.isIdentifier(callee) && loaders.has(callee.text));
+      if (isLoad) {
+        const arg = node.arguments[0];
+        if (!arg || !ts.isStringLiteralLike(arg)) clients.push({ module: "dynamic", line: lineOf(node) });
+        else checkSpec(arg.text, node);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return clients;
+}
+
+const clientUnscoped = (clients: readonly DataClient[]): UnscopedCall[] =>
+  clients.map((c) => ({ call: `client:${c.module}`, line: c.line }));
+
 export function scanRoute(source: string, delegates: ReadonlySet<string>): RouteFacts {
   const sf = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   return scanSourceFile(sf, delegates);
@@ -1619,6 +1721,7 @@ function scanSourceFile(sf: ts.SourceFile, delegates: ReadonlySet<string>): Rout
     methods,
     calls,
     rawSql,
+    dataClients: dataClientsOf(sf),
     helpers: reachHelpersCalled(sf, helpers),
     adminGated: everyHandlerAdminGated(sf, counts, methods, touchesData),
     adminStrict: everyHandlerAdminGated(sf, counts, methods, touchesData, true),
@@ -1920,7 +2023,7 @@ export function classifyRoute(input: ClassifyInput): RouteRecord {
   if (facts.rawSql) return reviewOrOpen(unscoped);
   if (tenantCalls.some((c) => c.op === UNRESOLVED_OP)) return reviewOrOpen(unscoped);
   if (facts.helpers.length > 0) return done("reach-helper");
-  if (facts.calls.length === 0) return done("no-data");
+  if (facts.calls.length === 0) return facts.dataClients.length === 0 ? done("no-data") : reviewOrOpen(clientUnscoped(facts.dataClients));
   if (unscoped.length === 0) return done("scoped");
   return reviewOrOpen(unscoped);
 }
@@ -2116,8 +2219,8 @@ export function currentRouteShas(
   return out;
 }
 
-// Founder ruling of 17/12/2026 (RA-9119). Keep the approved pins independent
-// of the mutable pending file so moving a pin cannot authorise new bytes.
+// Founder ruling of 17/12/2026 (RA-9119) plus the three D6 routes (RA-9180).
+// Keep pins independent of the pending file so moving a pin cannot authorise new bytes.
 export const PENDING_BASELINE: {
   needsReview: Readonly<Record<string, string>>;
   redundantReviews: readonly string[];
@@ -2153,6 +2256,7 @@ export const PENDING_BASELINE: {
     "app/api/media/[id]/seo/route.ts": "5c6714e48d131d93f9da1149fdf09a59f89dbbe2edd4821b517488d7592d0905",
     "app/api/media/route.ts": "ed44747f9f5c9b96f39c93c293e0544a08826900368d7597a0d815b91d890ee9",
     "app/api/media/stats/route.ts": "ad5f0cade37e2553186097283869f1d76c2aca7b636ff87600b99062f9cf2f22",
+    "app/api/mobile/beta-signup/route.ts": "b7d270ac9e10c01a2e456432060a06baefd218038a76b67e09d08c43e542640d",
     "app/api/onboarding/first-run/route.ts": "7182bb3c80834333085cb25734e86eb22359d6b554106b65d587af149982a8c2",
     "app/api/pilot/observations/route.ts": "f03929ed7be09b719de43a61a7350e8087903a161301ebe3d0b00e12e6eb835c",
     "app/api/pilot/survey-status/route.ts": "4018d4ed46ccadf1ecb2e8f3ebd0f8a8def0e0f7f7db24eeaa19a57436105f32",
@@ -2168,6 +2272,8 @@ export const PENDING_BASELINE: {
     "app/api/team/activity/route.ts": "e2b25e1200b4688910ff52d85eb8ada733a4cd2b7ce53fd1379a284a5ae33c8e",
     "app/api/team/training-records/[id]/route.ts": "8fe1ea20b27905e5285795afcfbeac665d678ba9663187bb31fd19d43dbc3d97",
     "app/api/user/profile/route.ts": "03781d05685ed50af175f2cfb8a9a024b13331b922b14f8cc91c26a1bb3cf405",
+    "app/api/video/analytics/route.ts": "999c989b27909759be9c8c415716caab4a7cad86963f2b88dc91a9455ba357b4",
+    "app/api/video/engagement/route.ts": "9340887274e968002f3766fd9de9511958779f09e8cef012025c65e152136cba",
     "app/api/webhooks/logs/[id]/retry/route.ts": "b8cdf4a06b3e983158275b7146ab9c4abf3b8c522cba3605b5673ae1ed55db26",
     "app/api/webhooks/logs/route.ts": "2900cc6567a1abc3124bc2099919a993bbc36d6d79d734104372c14b244d77b9",
   },
