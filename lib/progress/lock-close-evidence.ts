@@ -28,6 +28,8 @@ export async function lockCloseEvidence(tx: Prisma.TransactionClient, target: Cl
       ? await tx.$queryRaw<LockedJob[]>`SELECT id, "reportId" FROM "Inspection" WHERE id = ${inspectionId} FOR UPDATE NOWAIT`
       : await tx.$queryRaw<LockedJob[]>`SELECT id, "reportId" FROM "Inspection" WHERE "reportId" = ${reportId} FOR UPDATE NOWAIT`;
     if (inspectionId && !job) return null;
+    // Linked since the caller looked, so nobody has checked access to it.
+    if (!inspectionId && job) return null;
     // Evidence from a job on another report must never close this claim.
     if (job && job.reportId !== reportId) return { wrongReport: true as const };
     inspectionId = job?.id ?? null;

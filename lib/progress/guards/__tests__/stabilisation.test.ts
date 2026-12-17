@@ -203,7 +203,16 @@ describe("whsClearedGuard", () => {
       baseCtx(),
     );
     expect(res.passed).toBe(false);
-    expect(res.reason).toContain("remain OPEN");
+    expect(res.reason).toContain("still unresolved");
+  });
+
+  it("counts incidents under review or escalated, not only open ones", async () => {
+    let where: unknown;
+    await whsClearedGuard(
+      { wHSIncident: { findMany: async (q: { where: unknown }) => ((where = q.where), []) } },
+      baseCtx(),
+    );
+    expect(where).toMatchObject({ status: { not: "CLOSED" } });
   });
 });
 
