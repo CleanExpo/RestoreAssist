@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-hot-toast", () => ({ default: { success: vi.fn(), error: vi.fn() } }));
@@ -68,6 +68,28 @@ describe("Voice and text messages settings", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/could not confirm/i)));
     expect(toast.error).not.toHaveBeenCalledWith(expect.stringMatching(/still connected/));
+  });
+
+  it("ignores an older status that arrives after a newer one", async () => {
+    const replies: Array<(status: string) => void> = [];
+    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) =>
+      init?.method
+        ? Promise.resolve({ ok: true, json: async () => ({ valid: true }) })
+        : new Promise((resolve) => {
+            replies.push((status) => resolve({ ok: true, json: async () => ({ connections: [{ provider: "TWILIO", status, lastValidatedAt: "2026-12-17T00:00:00Z" }] }) }));
+          }),
+    ));
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    render(<VoiceSmsConnections />);
+    await act(async () => replies[0]("ACTIVE"));
+    fireEvent.click(screen.getByRole("button", { name: "Check account" }));
+    await waitFor(() => expect(replies).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(replies).toHaveLength(3));
+    await act(async () => replies[2]("DISABLED"));
+    await act(async () => replies[1]("ACTIVE"));
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.getAllByText("Not connected")).toHaveLength(2);
   });
 
   it("says the accounts could not be loaded, rather than only showing them as not connected", async () => {

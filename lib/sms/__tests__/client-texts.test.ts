@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Row = Record<string, unknown> & { id: string; createdAt: Date };
 
@@ -32,6 +32,11 @@ vi.mock("@/lib/prisma", () => {
       const row = { createdAt: new Date(), ...data, id: `log${m.rows.length + 1}` } as Row;
       m.rows.push(row);
       return { id: row.id };
+    },
+    updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+      const hit = m.rows.filter((r) => matches(r, where));
+      hit.forEach((r) => Object.assign(r, data));
+      return { count: hit.length };
     },
     update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
       m.onUpdate();
@@ -196,6 +201,48 @@ describe("on my way", () => {
     }
   });
 
+  describe("the 30 minutes run from the hand-over to Twilio, not from the claim", () => {
+    const tap = () => sendClientText({ inspectionId: "insp_1", actorUserId: "tech_1", scope: SCOPE, kind: "ON_THE_WAY" });
+    const at = (ms: number) => vi.setSystemTime(T0.getTime() + ms);
+    const MIN = 60_000;
+    beforeEach(() => { vi.useFakeTimers({ now: T0, toFake: ["Date"] }); });
+    afterEach(() => { vi.useRealTimers(); });
+    /** The check after the claim takes this long. */
+    const slowCheck = (ms: number) =>
+      m.onLock.mockImplementationOnce(() => {
+        m.twilio.mockImplementationOnce(async () => { at(ms); return { ok: true, twilio: TWILIO }; });
+      });
+
+    it.each<[string, () => void, string, string]>([
+      ["sent", () => {}, "SUBMITTED", "ALREADY_SENT"],
+      ["with an unknown result", () => m.send.mockRejectedValueOnce(new Error("timeout")), "UNCONFIRMED", "UNCONFIRMED"],
+    ])("a slow text %s still holds off the next one for a full 30 minutes", async (_how, arrange, first, second) => {
+      slowCheck(MIN);
+      arrange();
+      expect(await tap()).toEqual({ status: first });
+      at(30 * MIN + 30_000); // 30.5 minutes after the claim, 29.5 after the hand-over
+      expect(await tap()).toEqual({ status: second });
+      expect(m.send).toHaveBeenCalledTimes(1);
+      at(31 * MIN + 1);
+      expect(await tap()).toEqual({ status: "SUBMITTED" });
+    });
+
+    it("the claim is restarted before Twilio is called, so a crash mid-send keeps the full 30 minutes", async () => {
+      slowCheck(MIN);
+      m.send.mockImplementationOnce(async () => {
+        expect(m.rows[0]).toMatchObject({ status: "SENDING", createdAt: new Date(T0.getTime() + MIN) });
+        return { sid: "SM1", status: "queued" };
+      });
+      expect(await tap()).toEqual({ status: "SUBMITTED" });
+    });
+
+    it("a request that stalled long enough to lose its claim sends nothing", async () => {
+      slowCheck(31 * MIN);
+      expect(await tap()).toEqual({ status: "FAILED" });
+      expect(m.send).not.toHaveBeenCalled();
+    });
+  });
+
   it("re-checks the caller's reach after the lock: a technician reassigned while waiting sends nothing", async () => {
     m.onLock.mockImplementationOnce(() => { m.job = null; });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "ACCESS_CHANGED" });
@@ -290,6 +337,12 @@ describe("on my way", () => {
     ["its client has a demo or reserved email", {}, { email: "sarah.thompson@example.com" }],
     ["its number is the admin demo's", { inspectionNumber: "NIR-2026-04-DEMO-admin_1" }, {}],
     ["its number is the seed script's", { inspectionNumber: "NIR-2026-04-DEMO" }, {}],
+    ["it is the Play Store reviewer's", { inspectionNumber: "NIR-2026-05-PLAY1" }, {}],
+    ["it is the App Store reviewer's first", { inspectionNumber: "NIR-2026-04-RVW1" }, {}],
+    ["it is the App Store reviewer's second", { inspectionNumber: "NIR-2026-04-RVW2" }, {}],
+    ["a test helper made it", { inspectionNumber: "TEST-test-inspection" }, {}],
+    ["it is the reference claim", { inspectionNumber: "V1-ref" }, {}],
+    ["it is the reference claim's incomplete job", { inspectionNumber: "GAP-ref" }, {}],
     ["the mobile is the old admin demo one", { smsConsentMobile: "+61412345678" }, { phone: "0412 345 678" }],
     ["the mobile is the old sample client's", { smsConsentMobile: "+61400000000" }, { phone: "+61 400 000 000" }],
     ["the mobile is reserved for fiction", { smsConsentMobile: "+61491570006" }, { phone: "0491 570 006" }],

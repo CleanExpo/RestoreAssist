@@ -1,6 +1,7 @@
 /**
  * A technician manually texts the job's linked client. mayTextClient decides
  * before the rolling 30-minute slot is claimed, and again just before sending.
+ * The 30 minutes restart at the hand-over to Twilio and again at its answer.
  * Definite failures release the claim. Uncertain sends keep it.
  * Log only masked mobiles and short error codes.
  */
@@ -51,7 +52,8 @@ export async function sendClientText(input: {
   kind: ClientTextKind;
   now?: Date;
 }): Promise<ClientTextResult> {
-  const now = input.now ?? new Date();
+  const clock = () => input.now ?? new Date();
+  const now = clock();
   const eventType = `SMS_${input.kind}`;
   let dispatched = false;
   try {
@@ -80,9 +82,8 @@ export async function sendClientText(input: {
     const claimed = await prisma.$transaction(async (tx) => {
       // $executeRaw: pg_advisory_xact_lock returns void, which $queryRaw cannot read.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`client-sms:${input.inspectionId}:${input.kind}`}))`;
-      // Read the clock once the lock is held: a request that waited starts its
-      // 30 minutes from the send, not from the tap.
-      const claimedAt = input.now ?? new Date();
+      // Read the clock once the lock is held, not at the tap.
+      const claimedAt = clock();
       const claimKey = `sms:on-the-way:${input.inspectionId}:${claimedAt.getTime()}`;
 
       const holder = await tx.clientCommsLog.findFirst({
@@ -152,6 +153,23 @@ export async function sendClientText(input: {
     // Another client or number, even a permitted one, is not who this claim logged.
     if (latest.clientId !== before.clientId || latest.mobile !== before.mobile) return await refuse("ACCESS_CHANGED");
 
+    // The 30 minutes run from here, not from the claim, so a slow check does not
+    // shorten them. Only while this request still holds its claim: after a long
+    // stall another request may already have texted.
+    const handedOverAt = clock();
+    const held = await prisma.clientCommsLog.updateMany({
+      where: {
+        id: claimed.id,
+        status: "SENDING",
+        createdAt: { gt: new Date(handedOverAt.getTime() - STALE_SENDING_MS) },
+      },
+      data: { createdAt: handedOverAt },
+    });
+    if (held.count === 0) {
+      await release("FAILED", "claim_expired");
+      return { status: "FAILED" };
+    }
+
     let sent;
     try {
       dispatched = true;
@@ -173,7 +191,7 @@ export async function sendClientText(input: {
       // It may have gone: keep the claim so nothing sends it twice.
       await prisma.clientCommsLog.update({
         where: { id: claimed.id },
-        data: { status: "UNCERTAIN", suppressionReason: code },
+        data: { status: "UNCERTAIN", suppressionReason: code, createdAt: clock() },
       });
       return { status: "UNCONFIRMED" };
     }
@@ -187,7 +205,7 @@ export async function sendClientText(input: {
     }
     await prisma.clientCommsLog.update({
       where: { id: claimed.id },
-      data: { status: "SUBMITTED", providerMessageId: sent.sid },
+      data: { status: "SUBMITTED", providerMessageId: sent.sid, createdAt: clock() },
     });
     return { status: "SUBMITTED" };
   } catch (err) {

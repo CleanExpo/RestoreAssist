@@ -8,7 +8,7 @@
  * sent and nothing is spent. RestoreAssist never uses its own Twilio or
  * ElevenLabs account for a client.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { RAIcon } from "@/components/brand/RAIcon";
 
@@ -55,9 +55,14 @@ export function VoiceSmsConnections() {
   const [token, setToken] = useState("");
   const [fromNumber, setFromNumber] = useState("");
 
+  const lastRefresh = useRef(0);
+
   async function refresh() {
+    const mine = ++lastRefresh.current;
     const res = await fetch("/api/workspace/provider-connections").catch(() => null);
     const json = res?.ok ? await res.json().catch(() => null) : null;
+    // A newer refresh has started: this answer is out of date.
+    if (mine !== lastRefresh.current) return;
     // A failed load is not "no accounts": keep what was shown and say so.
     setLoadFailed(!Array.isArray(json?.connections));
     if (Array.isArray(json?.connections)) setConns(json.connections);

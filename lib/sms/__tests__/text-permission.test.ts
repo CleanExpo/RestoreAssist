@@ -83,6 +83,18 @@ describe("what the job page shows about texts", () => {
     expect((await show()).texts).toEqual({ on: false, canTurnOn: false, reason: SUPPRESS_MESSAGE.NOT_THIS_BUSINESS });
   });
 
+  it("shows the number the rule checked, not one read separately", async () => {
+    m.client.mockResolvedValue({ id: "client_1", phone: "0499 123 456" });
+    expect((await show()).client).toEqual({ phone: "0487 654 678" });
+  });
+
+  it("asks for a refresh when the client changed while the page was loading", async () => {
+    set({}, { id: "client_2", phone: "0499 123 456" });
+    const shown = await show();
+    expect(shown.texts).toMatchObject({ on: false, canTurnOn: false, reason: expect.stringMatching(/Refresh the page/) });
+    expect(JSON.stringify(shown)).not.toContain("0499");
+  });
+
   it("cannot be turned on for a client this caller may not see, and hides the number", async () => {
     m.client.mockResolvedValue(null);
     set({ smsUpdatesEnabled: false });

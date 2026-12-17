@@ -79,8 +79,8 @@ export async function jobOrganisation(creatorId: string, createdAt: Date): Promi
 
 export type TextPermission =
   | { ok: true; clientId: string; phone: string; mobile: string; business: string; twilio: WorkspaceTwilio }
-  /** `clientId` and `mobile` are set only once the client is proven to be this business's. */
-  | { ok: false; reason: SuppressReason; clientId: string | null; mobile: string | null };
+  /** The client's details are set only once the client is proven to be this business's. */
+  | { ok: false; reason: SuppressReason; clientId: string | null; phone: string | null; mobile: string | null };
 
 /**
  * May this job text its client right now, and if not, why not?
@@ -122,8 +122,10 @@ export async function mayTextClient(input: {
         },
       },
     });
-  const no = (reason: SuppressReason, clientId: string | null = null, mobile: string | null = null) =>
-    ({ ok: false, reason, clientId, mobile }) as const;
+  const no = (
+    reason: SuppressReason,
+    known: { clientId: string | null; phone: string | null; mobile: string | null } = { clientId: null, phone: null, mobile: null },
+  ) => ({ ok: false, reason, ...known }) as const;
 
   const first = await read();
   if (!first) return no("ACCESS_CHANGED");
@@ -148,15 +150,16 @@ export async function mayTextClient(input: {
   if (!jobIsOurs) return no("NOT_THIS_BUSINESS");
   if (!clientIsOurs || !account) return no("CLIENT_NOT_OURS");
   if (input.agreeing && input.agreeing.clientId !== client?.id) return no("ACCESS_CHANGED");
-  if (client?.pulseOptOut) return no("CLIENT_OPTED_OUT", client.id, mobile);
-  if (!client?.phone || !mobile) return no("NO_MOBILE", client?.id);
-  if (!account.ok) return no(account.reason, client.id, mobile);
+  const known = { clientId: client?.id ?? null, phone: client?.phone ?? null, mobile };
+  if (client?.pulseOptOut) return no("CLIENT_OPTED_OUT", known);
+  if (!client?.phone || !mobile) return no("NO_MOBILE", known);
+  if (!account.ok) return no(account.reason, known);
   // Consent last: these two are the only refusals that turning texts on fixes.
-  if (!input.agreeing && !job.smsUpdatesEnabled) return no("UPDATES_OFF", client.id, mobile);
+  if (!input.agreeing && !job.smsUpdatesEnabled) return no("UPDATES_OFF", known);
   const agreed = input.agreeing
     ? toMobileE164(input.agreeing.mobile, org.country === "NZ" ? "NZ" : "AU")
     : job.smsConsentMobile;
-  if (mobile !== agreed) return no("NUMBER_CHANGED", client.id, mobile);
+  if (mobile !== agreed) return no("NUMBER_CHANGED", known);
   return {
     ok: true,
     clientId: client.id,
@@ -177,20 +180,18 @@ export async function hasOwnerJobActions(userId: string, ownerId: string): Promi
 }
 
 /**
- * The linked client, only when this caller may also see that client. Managing a
- * job is not seeing its client: a former employee's job can be linked to a
- * client of their own.
+ * Whether this caller may also see the linked client. Managing a job is not
+ * seeing its client: a former employee's job can be linked to a client of
+ * their own.
  */
-export async function reachableClient(
-  session: SessionLike,
-  clientId: string,
-): Promise<{ phone: string | null } | null> {
+export async function canReachClient(session: SessionLike, clientId: string): Promise<boolean> {
   const reach = await resolveClientReach(session);
-  if (!reach.ok) return null;
-  return prisma.client.findFirst({
+  if (!reach.ok) return false;
+  const client = await prisma.client.findFirst({
     where: { AND: [{ id: clientId }, reach.data] },
-    select: { phone: true },
+    select: { id: true },
   });
+  return client !== null;
 }
 
 /** The caller may manage the job but not see the client linked to it. */
@@ -233,12 +234,14 @@ export async function clientTextControls(
   } catch (err) {
     // A role, access, plan or account lookup failed. The job still opens.
     console.error("[client-text] check failed:", err instanceof Error ? err.name : "error");
-    return {
-      canManageTexts: false,
-      texts: { on: false, canTurnOn: false, reason: "We couldn't check whether this job can be texted. Refresh the page." },
-    };
+    return UNCHECKED;
   }
 }
+
+const UNCHECKED: ClientTextControls = {
+  canManageTexts: false,
+  texts: { on: false, canTurnOn: false, reason: "We couldn't check whether this job can be texted. Refresh the page." },
+};
 
 async function readTextControls(
   session: SessionLike & { user: { id: string } },
@@ -250,22 +253,23 @@ async function readTextControls(
   ) {
     return { canManageTexts: false };
   }
-  const client = job.clientId ? await reachableClient(session, job.clientId) : null;
   const answer = await mayTextClient({ inspectionId: job.id, actorUserId: session.user.id });
+  // The client was changed after the page read the job: never show one client
+  // with the other's number.
+  if (answer.clientId !== null && answer.clientId !== job.clientId) return UNCHECKED;
+  const reachable = answer.clientId !== null && (await canReachClient(session, answer.clientId));
+  // The number the answer is about, never one read separately.
+  const client = reachable ? { client: { phone: answer.phone } } : {};
   if (answer.ok) {
-    return {
-      canManageTexts: true,
-      ...(client ? { client: { phone: client.phone } } : {}),
-      texts: { on: true, canTurnOn: false },
-    };
+    return { canManageTexts: true, ...client, texts: { on: true, canTurnOn: false } };
   }
   const fixedBySwitch = answer.reason === "UPDATES_OFF" || answer.reason === "NUMBER_CHANGED";
-  if (!client && fixedBySwitch) {
+  if (!reachable && fixedBySwitch) {
     return { canManageTexts: true, texts: { on: false, canTurnOn: false, reason: CLIENT_NOT_REACHABLE } };
   }
   return {
     canManageTexts: true,
-    ...(client ? { client: { phone: client.phone } } : {}),
+    ...client,
     texts: {
       on: false,
       canTurnOn: fixedBySwitch,

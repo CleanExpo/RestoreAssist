@@ -13,7 +13,7 @@ import {
   clientTextControls,
   hasOwnerJobActions,
   mayTextClient,
-  reachableClient,
+  canReachClient,
   SUPPRESS_MESSAGE,
 } from "@/lib/sms/text-permission";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
@@ -657,7 +657,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
             status: 400,
           });
         }
-        if (!(await reachableClient(session, smsClientId))) {
+        if (!(await canReachClient(session, smsClientId))) {
           return apiError(request, { code: "NOT_FOUND", message: CLIENT_NOT_REACHABLE, status: 404 });
         }
         // The same rule the sender uses, so texts are never on for a job it refuses.

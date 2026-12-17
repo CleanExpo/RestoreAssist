@@ -7,8 +7,18 @@
  */
 import { isDemoOrReservedRecipient } from "@/lib/email/reserved-recipient";
 
-/** Job numbers the demo seeds use. Real ones end in hex, which has no M or O. */
-const DEMO_JOB_NUMBER = /^NIR-\d{4}-\d{2}-DEMO(-|$)/;
+/**
+ * Job numbers our own seeds use: the demos, the app store reviewers' jobs, and
+ * the test helpers'. Every real job is NIR-, the year and month, then hex,
+ * which none of these are. demo-job-seeds.guard.test.ts makes new seeds set
+ * the marker, so this list is only for jobs seeded before it.
+ */
+const DEMO_JOB_NUMBERS = [
+  /^NIR-\d{4}-\d{2}-DEMO(-|$)/,
+  /^NIR-2026-05-PLAY1$/,
+  /^NIR-2026-04-RVW[12]$/,
+  /^(TEST|V1|GAP|REH)-/,
+];
 
 /**
  * What the accounting import gives a real client who has no email. Email must
@@ -45,7 +55,7 @@ export function isDemoJob(
 ): boolean {
   return (
     job.isSample ||
-    DEMO_JOB_NUMBER.test(job.inspectionNumber) ||
+    DEMO_JOB_NUMBERS.some((seeded) => seeded.test(job.inspectionNumber)) ||
     job.report?.isSample === true ||
     job.client?.isSample === true ||
     (Boolean(job.client?.email) && isDemoEmail(job.client!.email!)) ||
