@@ -3859,6 +3859,7 @@ model InspectionPhoto {
   cocoaCapturedAtUtc DateTime? // UTC timestamp at capture moment
   cocoaUserHash      String? // server-computed SHA-256(user.id + ":" + user.image)
   cocoaDeviceHint    String? // first 200 chars of user-agent string
+  expenseReceipts    JobExpenseReceipt[] @relation("JobExpenseReceiptPhoto")
 
   @@index([inspectionId])
   @@index([timestamp])
@@ -3867,7 +3868,6 @@ model InspectionPhoto {
   @@index([damageCategory]) // RA-448 evidence screen filter
   @@index([photoStage]) // RA-448 evidence screen filter
   @@index([roomId]) // RA-6996 room-linkage filter
-  expenseReceipts JobExpenseReceipt[] @relation("JobExpenseReceiptPhoto")
 }
 
 model ChatMessage {

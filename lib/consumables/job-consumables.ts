@@ -239,7 +239,10 @@ export function reconcileJobItemSources<L extends SourcedLine>(
   const receiptIds: string[] = [];
   for (const k of allowed) {
     if (kept.has(k)) continue;
-    const [kind, id] = k.split(/:(.*)/s) as [SourceKind, string];
+    // Split on the first ":" only; an id may itself contain ":".
+    const cut = k.indexOf(":");
+    const kind = k.slice(0, cut) as SourceKind;
+    const id = k.slice(cut + 1);
     if (kind === "consumable") consumableIds.push(id);
     else if (kind === "receipt") receiptIds.push(id);
   }
