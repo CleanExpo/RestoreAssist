@@ -36,6 +36,9 @@ interface LineItem {
   quantity: number;
   unitPrice: number;
   gstRate: number;
+  /** The job consumable or receipt this line bills; sent back unchanged. */
+  jobItemSourceKind?: string | null;
+  jobItemSourceId?: string | null;
 }
 
 interface FetchedInvoice {
@@ -57,6 +60,8 @@ interface FetchedInvoice {
     quantity: number;
     unitPrice: number;
     gstRate: number;
+    jobItemSourceKind?: string | null;
+    jobItemSourceId?: string | null;
   }>;
   discountAmount?: number | null;
   discountPercentage?: number | null;
@@ -186,6 +191,8 @@ export default function EditInvoicePage({
                 unitPrice:
                   typeof li.unitPrice === "number" ? li.unitPrice / 100 : 0,
                 gstRate: li.gstRate ?? invoiceGstRate,
+                jobItemSourceKind: li.jobItemSourceKind ?? null,
+                jobItemSourceId: li.jobItemSourceId ?? null,
               }))
             : [
                 {
@@ -355,6 +362,8 @@ export default function EditInvoicePage({
             quantity: item.quantity,
             unitPrice: dollarsToCents(item.unitPrice),
             gstRate: item.gstRate,
+            jobItemSourceKind: item.jobItemSourceKind ?? null,
+            jobItemSourceId: item.jobItemSourceId ?? null,
           })),
         notes: notes.trim() || null,
         terms: terms.trim() || null,

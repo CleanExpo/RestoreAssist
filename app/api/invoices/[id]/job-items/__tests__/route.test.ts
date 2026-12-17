@@ -127,6 +127,9 @@ describe("POST /api/invoices/[id]/job-items", () => {
     expect(data.totalIncGST).toBe(110_000 + 2750 + 5500);
     expect(db.usages[0].billedInvoiceId).toBe("inv_1");
     expect(db.receipts[0].billedInvoiceId).toBe("inv_1");
+    // Each line remembers the item it bills, so an edit that removes it releases it.
+    expect(db.lines.find((l) => l.description === "Bin bags")).toMatchObject({ jobItemSourceKind: "consumable", jobItemSourceId: "u1" });
+    expect(db.lines.filter((l) => l.jobItemSourceId === "r1").every((l) => l.jobItemSourceKind === "receipt")).toBe(true);
   });
 
   it("cannot bill the same item twice", async () => {

@@ -95,3 +95,22 @@ describe("suggested lines", () => {
     expect(unpriced.map((u) => u.id)).toEqual(["nr"]);
   });
 });
+
+describe("reconcileJobItemSources", () => {
+  const line = (k: string | null, id: string | null) => ({ description: "x", jobItemSourceKind: k, jobItemSourceId: id });
+  it("releases items with no line left and keeps the rest", async () => {
+    const { reconcileJobItemSources } = await import("../job-consumables");
+    const r = reconcileJobItemSources(
+      [line("consumable", "u1"), line("receipt", "r1"), line("receipt", "r1"), line("consumable", "u2")],
+      [line("receipt", "r1"), line("consumable", "u2")],
+    );
+    expect(r.release).toEqual({ consumableIds: ["u1"], receiptIds: [] });
+    expect(r.keptLines.map((l) => l.jobItemSourceId)).toEqual(["r1", "u2"]);
+  });
+  it("drops a link that wasn't on the invoice before, and releases nothing unlinked", async () => {
+    const { reconcileJobItemSources } = await import("../job-consumables");
+    const r = reconcileJobItemSources([line(null, null)], [line("consumable", "forged")]);
+    expect(r.keptLines[0]).toMatchObject({ jobItemSourceKind: null, jobItemSourceId: null });
+    expect(r.release).toEqual({ consumableIds: [], receiptIds: [] });
+  });
+});
