@@ -2,7 +2,7 @@
  * Trial report-cap enforcement (PR #1254 — honest 15-day trial).
  *
  * FOUNDER DECISION: the 15-day free trial is CAPPED at
- * PRICING_CONFIG.free.trialReportCredits (50) reports, so the "50 report
+ * PRICING_CONFIG.free.trialReportCredits (10, founder ruling 17/12/2026) reports, so the "10 report
  * credits" marketing copy is true rather than an unlimited free-for-all.
  *
  * This suite asserts the enforcement at three layers:
@@ -74,7 +74,7 @@ beforeEach(() => {
   getOrganizationOwner.mockResolvedValue("admin-1");
 });
 
-describe("canCreateReport — trial 50-report cap", () => {
+describe("canCreateReport — trial report cap", () => {
   // Trial full plan (founder ruling 30/11/2026): an in-period trial is no
   // longer refused at 0 credits. The cap still refuses a TRIAL with no valid
   // end date, because the rule fails closed.
@@ -294,7 +294,7 @@ describe("credits/use route enforces the trial cap (no unlimited bypass)", () =>
   });
 });
 
-describe("every signup path grants a ~15-day / 50-credit trial from PRICING_CONFIG", () => {
+describe("every signup path grants a ~15-day / 10-credit trial from PRICING_CONFIG", () => {
   const paths = [
     "app/api/auth/register/route.ts",
     "app/api/auth/google-signin/route.ts",
@@ -302,9 +302,9 @@ describe("every signup path grants a ~15-day / 50-credit trial from PRICING_CONF
     "app/api/user/profile/route.ts",
   ];
 
-  it("PRICING_CONFIG is the 15-day / 50-credit SSOT", () => {
+  it("PRICING_CONFIG is the 15-day / 10-credit SSOT", () => {
     expect(PRICING_CONFIG.free.trialDays).toBe(15);
-    expect(PRICING_CONFIG.free.trialReportCredits).toBe(50);
+    expect(PRICING_CONFIG.free.trialReportCredits).toBe(10); // founder ruling 17/12/2026
   });
 
   for (const rel of paths) {
