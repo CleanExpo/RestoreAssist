@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import type { Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sanitizeString } from "@/lib/sanitize";
@@ -21,6 +22,9 @@ import {
   auditRowsFor,
   withoutPackageKeys,
 } from "@/lib/auth/job-history-visibility";
+
+const CANNOT_CHANGE_TEXTS =
+  "Only the job owner, or a manager who can edit this job, can change texts for it.";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -644,7 +648,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       if (!inspection || !(await hasOwnerJobActions(session.user.id, inspection.userId))) {
         return apiError(request, {
           code: "FORBIDDEN",
-          message: "Only the job owner, or a manager who can edit this job, can change texts for it.",
+          message: CANNOT_CHANGE_TEXTS,
           status: 403,
         });
       }
@@ -660,13 +664,26 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         if (!(await canReachClient(session, smsClientId))) {
           return apiError(request, { code: "NOT_FOUND", message: CLIENT_NOT_REACHABLE, status: 404 });
         }
+        // Worked out again by the rule after its slow lookups, and used for the save.
+        const editable: { now: Prisma.InspectionWhereInput | null } = { now: null };
+        const stillEditable = async () => {
+          const [write, owner] = await Promise.all([
+            resolveInspectionWrite(session, id),
+            hasOwnerJobActions(session.user.id, inspection.userId),
+          ]);
+          editable.now = write.ok && owner ? write.data.inspectionManyWhere : null;
+          return editable.now;
+        };
         // The same rule the sender uses, so texts are never on for a job it refuses.
         const allowed = await mayTextClient({
           inspectionId: id,
           actorUserId: session.user.id,
-          scope: async () => tenancy.data.inspectionManyWhere,
+          scope: stillEditable,
           agreeing: { clientId: smsClientId, mobile: typeof smsMobile === "string" ? smsMobile : null },
         });
+        if (!editable.now) {
+          return apiError(request, { code: "FORBIDDEN", message: CANNOT_CHANGE_TEXTS, status: 403 });
+        }
         if (!allowed.ok) {
           const { reason } = allowed;
           return apiError(request, {
@@ -681,7 +698,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
           });
         }
         const { count } = await prisma.inspection.updateMany({
-          where: { ...tenancy.data.inspectionWhere, clientId: smsClientId, client: { phone: allowed.phone, pulseOptOut: false } },
+          where: { ...editable.now, clientId: smsClientId, client: { phone: allowed.phone, pulseOptOut: false } },
           data: { ...data, smsUpdatesEnabled: true, smsConsentMobile: allowed.mobile },
         });
         if (!count) {

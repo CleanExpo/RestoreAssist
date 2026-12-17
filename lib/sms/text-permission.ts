@@ -105,8 +105,8 @@ export async function mayTextClient(input: {
   /** Turning texts on: the client and number being agreed to, in place of the saved ones. */
   agreeing?: { clientId: string; mobile: string | null };
 }): Promise<TextPermission> {
-  const read = async () => {
-    const scope = input.scope ? await input.scope() : {};
+  const reach = async () => (input.scope ? input.scope() : {});
+  const read = async (scope: Prisma.InspectionWhereInput | null) => {
     if (!scope) return null;
     return prisma.inspection.findFirst({
       where: { AND: [{ id: input.inspectionId }, scope] },
@@ -137,7 +137,7 @@ export async function mayTextClient(input: {
     known: { clientId: string | null; phone: string | null; mobile: string | null } = { clientId: null, phone: null, mobile: null },
   ) => ({ ok: false, reason, ...known }) as const;
 
-  const first = await read();
+  const first = await read(await reach());
   if (!first) return no("ACCESS_CHANGED");
   const owner = { userId: first.userId, createdAt: first.createdAt };
   const org = await resourceOrganisation(owner.userId, owner.createdAt);
@@ -150,11 +150,13 @@ export async function mayTextClient(input: {
       ? await resourceOrganisation(first.client.userId, first.client.createdAt)
       : org;
   const sameOrg = clientIsOurs && clientOrg?.id === org?.id;
-  const account = sameOrg ? await resolveJobTwilio(owner) : null;
+  // The caller's access and the account, side by side: neither is left to go
+  // stale while the other is looked up.
+  const [scope, account] = await Promise.all([reach(), sameOrg ? resolveJobTwilio(owner) : null]);
 
-  // Reach, consent and number are read last and in one go, so they agree with
-  // each other and nothing slow comes between this read and the answer.
-  const job = await read();
+  // Assignment, consent and number are read last and in one query, so they agree
+  // with each other and nothing slow comes between this read and the answer.
+  const job = await read(scope);
   if (!job || job.client?.id !== first.client?.id || job.client?.userId !== first.client?.userId) {
     return no("ACCESS_CHANGED");
   }

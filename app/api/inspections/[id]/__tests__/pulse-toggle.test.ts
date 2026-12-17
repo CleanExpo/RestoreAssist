@@ -220,6 +220,18 @@ describe("PATCH /api/inspections/[id] smsUpdatesEnabled toggle", () => {
     expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 
+  it.each<[string, () => void]>([
+    ["demoted", () => roleInDb.mockReturnValue("USER")],
+    ["no longer able to edit the job", () => resolveInspectionWrite.mockResolvedValue({ ok: false, status: 404, reason: "Inspection not found" })],
+  ])("a manager %s while the account is being checked cannot turn texts on", async (_what, lose) => {
+    roleInDb.mockReturnValue("MANAGER");
+    inspectionFindUnique.mockResolvedValue({ userId: "owner_1" });
+    bills.mockImplementationOnce(async () => { lose(); return true; });
+    const res = await turnOn();
+    expect(res.status).toBe(403);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("cannot turn texts on for a demo job", async () => {
     jobRow.mockResolvedValue(job({ isSample: true }));
     const res = await turnOn();

@@ -194,9 +194,20 @@ describe("on my way", () => {
     expect(m.send).toHaveBeenCalledTimes(1);
   });
 
+  it("an account disconnected while the caller's access is re-checked is not used", async () => {
+    m.onLock.mockImplementationOnce(() => {
+      m.reach.mockResolvedValueOnce(SCOPE).mockImplementationOnce(async () => {
+        m.twilio.mockResolvedValue({ ok: false, reason: "NOT_CONNECTED", message: "x" });
+        return SCOPE;
+      });
+    });
+    expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "NOT_CONNECTED" });
+    expect(m.send).not.toHaveBeenCalled();
+  });
+
   it("a caller who loses the right to text during the final check sends nothing", async () => {
     m.onLock.mockImplementationOnce(() => {
-      m.twilio.mockImplementationOnce(async () => { m.reach.mockResolvedValue(null); return { ok: true, twilio: TWILIO }; });
+      m.bills.mockImplementationOnce(async () => { m.reach.mockResolvedValue(null); return true; });
     });
     expect(await onTheWay()).toEqual({ status: "SUPPRESSED", reason: "ACCESS_CHANGED" });
     expect(m.send).not.toHaveBeenCalled();
