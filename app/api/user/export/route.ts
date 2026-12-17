@@ -67,9 +67,8 @@ export async function GET(request: NextRequest) {
           estimates: {
             select: {
               id: true,
-              title: true,
               status: true,
-              totalExGST: true,
+              subtotalExGST: true,
               createdAt: true,
             },
           },
@@ -91,13 +90,13 @@ export async function GET(request: NextRequest) {
           createdAt: true,
         },
       }),
-      (prisma.inspection as any).findMany({
+      prisma.inspection.findMany({
         where: { userId: session.user.id },
         take: 10000, // CLAUDE.md rule 4
         include: {
           affectedAreas: true,
           moistureReadings: true,
-          environmentalReadings: true,
+          environmentalData: true,
           photos: true,
         },
       }),
