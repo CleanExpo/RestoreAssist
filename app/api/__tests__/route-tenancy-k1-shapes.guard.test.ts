@@ -6,6 +6,7 @@ import {
   FAILING_CLASSES,
   classifyRoute,
   listRouteFiles,
+  ROUTE_FILE_PATTERN,
   modelDelegates,
   scanRoute,
 } from "../../../scripts/lib/route-tenancy-inventory";
@@ -351,6 +352,13 @@ describe("Route files", () => {
       writeFileSync(dest, "export async function GET() { return new Response(null); }");
     }
     expect(listRouteFiles(root).sort()).toEqual(want);
+  });
+
+  // RA-9119 verdict round 2: sampled suffixes let a seventh extension (.mts)
+  // pass. The one pattern listRouteFiles uses is compared whole, as text.
+  it("K1-D4 the route file pattern is exactly the six extensions [rule:D4-extensions]", () => {
+    expect(ROUTE_FILE_PATTERN.source).toBe("^route\\.(ts|tsx|js|jsx|mjs|cjs)$");
+    expect(ROUTE_FILE_PATTERN.flags).toBe("");
   });
 
   it.each([

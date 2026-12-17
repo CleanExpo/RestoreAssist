@@ -325,6 +325,9 @@ export function routeSha256(source: string): string {
   return createHash("sha256").update(normaliseForHash(source), "utf8").digest("hex");
 }
 
+/** The one definition of a route file name: route.ts, .tsx, .js, .jsx, .mjs, .cjs. */
+export const ROUTE_FILE_PATTERN = /^route\.(ts|tsx|js|jsx|mjs|cjs)$/;
+
 export function listRouteFiles(root: string): string[] {
   const out: string[] = [];
   const visit = (dir: string): void => {
@@ -332,7 +335,7 @@ export function listRouteFiles(root: string): string[] {
       if (name === "node_modules") continue;
       const full = path.join(dir, name);
       if (statSync(full).isDirectory()) visit(full);
-      else if (/^route\.(ts|tsx|js|jsx|mjs|cjs)$/.test(name)) {
+      else if (ROUTE_FILE_PATTERN.test(name)) {
         out.push(path.relative(root, full).split(path.sep).join("/"));
       }
     }
