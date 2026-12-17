@@ -78,7 +78,7 @@ describe("submission check panel references", () => {
       site_arrival: undefined,
     });
     expect(refsByStep("NZ").environmental_readings).toBe(
-      "ANSI/IICRC S500-2021 §9.2.3",
+      "AS-IICRC S500:2025 §9.2.3",
     );
     expect(refsByStep(null).environmental_readings).toBe("IICRC S500 §9.2.3");
     expect(refsByStep().environmental_readings).toBe("IICRC S500 §9.2.3");
@@ -86,7 +86,7 @@ describe("submission check panel references", () => {
 
   it.each([
     ["AU", "AS-IICRC S500:2025 §9.2.3"],
-    ["NZ", "ANSI/IICRC S500-2021 §9.2.3"],
+    ["NZ", "AS-IICRC S500:2025 §9.2.3"],
     [null, "IICRC S500 §9.2.3"],
   ])("route names the edition for property country %s", async (country, ref) => {
     db.workflowFindFirst.mockResolvedValue({
@@ -139,7 +139,7 @@ describe("field evidence checklist references", () => {
     const moisture = (j: "NZ" | null) =>
       checklist(j).find((i) => i.stepKey === "moisture_survey")?.s500Ref;
     expect(moisture("NZ")).toBe(
-      "ANSI/IICRC S500-2021 §10.6.3; ANSI/IICRC S500-2021 §10.6.8",
+      "AS-IICRC S500:2025 §10.6.3; AS-IICRC S500:2025 §10.6.8",
     );
     expect(moisture(null)).toBe("IICRC S500 §10.6.3; IICRC S500 §10.6.8");
   });
@@ -155,7 +155,7 @@ describe("field evidence checklist references", () => {
     const { categories } = await auditInspectionById("i");
     expect(
       categories.required.find((i) => i.stepKey === "moisture_survey")?.s500Ref,
-    ).toContain("ANSI/IICRC S500-2021");
+    ).toContain("AS-IICRC S500:2025");
     expect(
       db.inspectionFindUnique.mock.calls.at(-1)?.[0].select.propertyCountry,
     ).toBe(true);

@@ -91,7 +91,7 @@ describe("RA-7711 Quick Fill fills the form only", () => {
     await quickFill("Residential Burst Pipe");
 
     expect(
-      screen.getByRole("radio", { name: "Water Damage (IICRC S500:2021)" }),
+      screen.getByRole("radio", { name: "Water Damage (IICRC S500:2025)" }),
     ).toHaveAttribute("aria-checked", "true");
 
     const category = document.querySelector<HTMLInputElement>(
