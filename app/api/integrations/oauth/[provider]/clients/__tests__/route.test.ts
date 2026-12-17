@@ -348,6 +348,15 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
     });
   });
 
+  it("never updates a client whose stored email is not the imported one", async () => {
+    externalClientFindMany.mockResolvedValue([{ id: "ext_a", externalId: "contact-a", name: "Kim",
+      email: "kim@example.com", phone: null, address: null, contactId: null }]);
+    heldByEmail.mockResolvedValue([{ id: "other", email: "\u212Aim@example.com", workspaceId: null, createdAt: new Date() }]);
+
+    expect((await POST(postRequest({ clientIds: ["contact-a"] }), routeContext())).status).toBe(422);
+    expect(clientUpsert).not.toHaveBeenCalled();
+  });
+
   it("fails closed when a same-email Client exists in another workspace", async () => {
     integrationFindFirst.mockResolvedValue({ id: "integration_1", workspaceId: "workspace-a" });
     externalClientFindMany.mockResolvedValue([{ id: "ext_a", externalId: "contact-a", name: "Foreign Collision",

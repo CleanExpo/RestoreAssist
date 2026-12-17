@@ -83,7 +83,7 @@ export async function POST(
     if (!inspection.report?.client) {
       return apiError(request, {
         code: "VALIDATION",
-        message: "The portal shows this client's report. Create the report with the client's email first, then send the link.",
+        message: "The portal shows this client's report. Create it with the client's email; if the job already has a report, RestoreAssist support can link the client to it.",
         status: 422,
       });
     }

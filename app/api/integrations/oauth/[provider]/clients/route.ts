@@ -265,11 +265,15 @@ export async function POST(
           await lockClientWrites(tx, session.user.id);
           // The same matching as jobs and reports: any capitalisation, never a
           // sample, another workspace's client or one a former business keeps.
-          const held = await clientsHoldingEmail(tx, session.user.id, email);
+          // A made-up address for a contact with no email is matched exactly, below.
+          const held = trimmedEmail ? await clientsHoldingEmail(tx, session.user.id, email) : [];
           if (held.length > 1) throw new Error("More than one client has this email");
           const [existing] = held;
           if (existing && !usableClient(existing, { ...scope, workspaceId })) {
             throw new Error("Client email belongs to another workspace");
+          }
+          if (existing && !existing.asTyped) {
+            throw new Error("This client's email is stored incorrectly in Clients");
           }
           const storedEmail = existing?.email ?? email;
           // Added by hand, from a job or from a report: it has no workspace

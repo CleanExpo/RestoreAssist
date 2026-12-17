@@ -51,7 +51,7 @@ export function buildClientPortalLinkChecklist(
       ok: input.portalClientReady,
       hint: input.portalClientReady
         ? "The portal will open on this client's report."
-        : "Create the report with the client's email first. The portal shows that report.",
+        : "The portal shows this client's report. Create it with the client's email; if the job already has a report, RestoreAssist support can link the client to it.",
     },
     {
       id: "mailtrap",
