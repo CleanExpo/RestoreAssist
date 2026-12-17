@@ -17,6 +17,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertReportTenancy } from "@/lib/auth/assert-tenancy";
+import { canSeeMoney } from "@/lib/auth/redact-money";
 import { evaluateReadiness, loadRules } from "@/lib/authority-forms/booking-rules";
 import { ensureAutoAuthorityForm, resendAutoForm } from "@/lib/authority-forms/auto-send";
 import { listCommsEvents } from "@/lib/jobs/comms-chain";
@@ -33,7 +34,7 @@ async function tenancyOr404(request: NextRequest, id: string) {
       }),
     } as const;
   }
-  return { reportId: tenancy.data.id, userId: session!.user!.id } as const;
+  return { reportId: tenancy.data.id, userId: session!.user!.id, session } as const;
 }
 
 export async function GET(
@@ -78,6 +79,8 @@ export async function GET(
       t.reportId,
       rules,
       org?.country === "NZ" ? "NZ" : "AU",
+      // RA-8494: the deposit's dollar figures only for a caller who may see money.
+      { showAmounts: await canSeeMoney(t.session) },
     );
     return NextResponse.json({
       data: {

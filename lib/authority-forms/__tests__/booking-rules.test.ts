@@ -61,9 +61,15 @@ describe("evaluateReadiness", () => {
   it("fixed deposit $275: $274.99 paid stays blocked, $275 paid is ready", async () => {
     const r1 = rules({ bookingRequiresDeposit: true, bookingDepositMode: "FIXED", bookingDepositCents: 27500 });
     invoiceFindMany.mockResolvedValue([{ amountPaid: 27499, amountDue: 1, status: "PARTIALLY_PAID" }]);
-    const below = await evaluateReadiness("rep-1", r1);
+    const below = await evaluateReadiness("rep-1", r1, "AU", { showAmounts: true });
     expect(below.ready).toBe(false);
     expect(below.reasons[0]).toMatch(/\$275\.00/);
+    // RA-8494: without showAmounts (a caller who may not see money) the reason
+    // names the deposit but no dollar figure.
+    const hidden = await evaluateReadiness("rep-1", r1);
+    expect(hidden.ready).toBe(false);
+    expect(hidden.reasons[0]).toMatch(/deposit/i);
+    expect(hidden.reasons.join(" ")).not.toMatch(/\$|\d/);
     invoiceFindMany.mockResolvedValue([{ amountPaid: 27500, amountDue: 0, status: "PAID" }]);
     expect((await evaluateReadiness("rep-1", r1)).ready).toBe(true);
   });

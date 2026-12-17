@@ -39,7 +39,11 @@ async function dbRole(userId: string): Promise<string | null> {
   return user?.role ?? null;
 }
 
-export async function bookingGateForInspection(inspectionId: string): Promise<BookingGate> {
+export async function bookingGateForInspection(
+  inspectionId: string,
+  /** Dollar figures in the reasons only for a caller who passed canSeeMoney. */
+  opts: { showAmounts?: boolean } = {},
+): Promise<BookingGate> {
   const inspection = await prisma.inspection.findUnique({
     where: { id: inspectionId },
     select: {
@@ -64,6 +68,7 @@ export async function bookingGateForInspection(inspectionId: string): Promise<Bo
       reportId,
       rules,
       org?.country === "NZ" ? "NZ" : "AU",
+      opts,
     );
     reasons = readiness.reasons;
   }

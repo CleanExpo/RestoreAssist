@@ -156,6 +156,11 @@ export async function evaluateReadiness(
   reportId: string,
   rules: BookingRules,
   country: "AU" | "NZ" = "AU",
+  /**
+   * Put dollar figures in the reasons. Off unless the caller has checked
+   * canSeeMoney (RA-8494): a technician sees that a deposit is owed, not how much.
+   */
+  opts: { showAmounts?: boolean } = {},
 ): Promise<Readiness> {
   const reasons: string[] = [];
   const signed = rules.bookingRequiresSignedAuthority ? await clientHasSigned(reportId) : true;
@@ -176,7 +181,9 @@ export async function evaluateReadiness(
       );
     } else if (paidCents < requiredCents) {
       reasons.push(
-        `A deposit of ${formatMoney(requiredCents, country)} is required; ${formatMoney(paidCents, country)} has been paid.`,
+        opts.showAmounts
+          ? `A deposit of ${formatMoney(requiredCents, country)} is required; ${formatMoney(paidCents, country)} has been paid.`
+          : "The required deposit hasn't been paid in full yet.",
       );
     }
   }

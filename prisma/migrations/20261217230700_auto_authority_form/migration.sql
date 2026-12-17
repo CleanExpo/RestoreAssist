@@ -92,7 +92,10 @@ BEGIN
   RAISE EXCEPTION 'JobCommsEvent is append-only';
 END;
 $$ LANGUAGE plpgsql;
-DROP TRIGGER IF EXISTS job_comms_event_append_only ON "JobCommsEvent";
-CREATE TRIGGER job_comms_event_append_only
-  BEFORE UPDATE OR DELETE ON "JobCommsEvent"
-  FOR EACH ROW EXECUTE FUNCTION job_comms_event_append_only();
+-- Created once; a re-run leaves the existing trigger in place (no DROP, so the
+-- additive-only check stays clean).
+DO $$ BEGIN
+  CREATE TRIGGER job_comms_event_append_only
+    BEFORE UPDATE OR DELETE ON "JobCommsEvent"
+    FOR EACH ROW EXECUTE FUNCTION job_comms_event_append_only();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
