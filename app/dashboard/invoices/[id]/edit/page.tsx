@@ -14,6 +14,10 @@ import {
 } from "@/lib/invoices/calc";
 import { LineExIncPrices } from "@/components/invoices/LineExIncPrices";
 import {
+  BillableSuggestionsPanel,
+  type SuggestedLineView,
+} from "@/components/invoices/BillableSuggestionsPanel";
+import {
   DEFAULT_GST_TREATMENT,
   getGstTreatmentForCurrency,
 } from "@/lib/gst-rules";
@@ -79,6 +83,11 @@ export default function EditInvoicePage({
   const [_loadingClients, setLoadingClients] = useState(false);
   const [defaultGstRate, setDefaultGstRate] = useState<number>(
     DEFAULT_GST_TREATMENT.ratePercent,
+  );
+  const [invoiceCountry, setInvoiceCountry] = useState<"AU" | "NZ">("AU");
+  // Gap sweep item 1: which suggested labour/hire lines were added this session.
+  const [addedSuggestionKeys, setAddedSuggestionKeys] = useState<Set<string>>(
+    () => new Set(),
   );
 
   const [customerType, setCustomerType] = useState<"client" | "manual">(
@@ -149,6 +158,7 @@ export default function EditInvoicePage({
         const inv: FetchedInvoice = data.invoice;
         const invoiceGstRate = getGstTreatmentForCurrency(inv.currency).ratePercent;
         setDefaultGstRate(invoiceGstRate);
+        setInvoiceCountry(inv.currency === "NZD" ? "NZ" : "AU");
         if (inv.status !== "DRAFT") {
           setFetchError("Only draft invoices can be edited.");
           return;
@@ -268,6 +278,25 @@ export default function EditInvoicePage({
         gstRate: defaultGstRate,
       },
     ]);
+  };
+
+  const addSuggestedLine = (line: SuggestedLineView) => {
+    if (line.unitPriceCents === null) return;
+    const added: LineItem = {
+      id: crypto.randomUUID(),
+      description: line.description,
+      category: line.category,
+      quantity: line.quantity,
+      unitPrice: line.unitPriceCents / 100,
+      gstRate: line.gstRatePercent,
+    };
+    setLineItems((prev) => {
+      // Replace the single blank starter line rather than leaving it empty.
+      const blank =
+        prev.length === 1 && !prev[0].description.trim() && !prev[0].unitPrice;
+      return blank ? [added] : [...prev, added];
+    });
+    setAddedSuggestionKeys((prev) => new Set(prev).add(line.key));
   };
 
   const removeLineItem = (id: string) => {
@@ -558,6 +587,15 @@ export default function EditInvoicePage({
               </div>
             </div>
           </div>
+
+          {invoiceId && (
+            <BillableSuggestionsPanel
+              invoiceId={invoiceId}
+              country={invoiceCountry}
+              addedKeys={addedSuggestionKeys}
+              onAdd={addSuggestedLine}
+            />
+          )}
 
           <div className="bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 p-6">
             <div className="flex items-center justify-between mb-4">
