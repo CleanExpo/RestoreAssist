@@ -6,8 +6,8 @@
  * anywhere and no link is made. Owners and managers only (it holds invoices).
  */
 import { useState } from "react";
-import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { apiErrorMessage } from "@/lib/api-error-message";
 
 export default function ClientClaimPackPanel({
   inspectionId,
@@ -24,7 +24,7 @@ export default function ClientClaimPackPanel({
       const res = await fetch(`/api/inspections/${inspectionId}/client-claim-pack`);
       if (!res.ok) {
         const body = await res.json().catch(() => null);
-        throw new Error(body?.error ?? "The claim pack could not be made.");
+        throw new Error(apiErrorMessage(body) ?? "The claim pack could not be made.");
       }
       const blob = await res.blob();
       const name =
@@ -58,7 +58,6 @@ export default function ClientClaimPackPanel({
         choose who gets it; nothing is sent anywhere.
       </p>
       <Button onClick={download} disabled={busy} variant="outline">
-        <Download className="h-4 w-4 mr-2" aria-hidden="true" />
         {busy ? "Making the pack…" : "Download claim pack"}
       </Button>
       {error && (
