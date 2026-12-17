@@ -2,10 +2,9 @@
  * RA-8806: the owner of "which invoices belong to this claim".
  */
 
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 import {
   CLAIM_INVOICE_READ_CAP,
-  hasUnreconciledPayment,
   invoiceLabel,
   invoicesWithoutPayment,
   issuedInvoiceOf,
@@ -186,13 +185,6 @@ describe("settlementOf", () => {
 });
 
 describe("invoicesWithoutPayment", () => {
-  it("counts a share of a split payment as a payment", async () => {
-    const claim = [invoice(), invoice()];
-    const db = fakeDb({ invoices: claim, sharesFor: [claim[0].id] });
-    const rows = rowsOf(await loadClaimInvoices(db, "r_1"));
-    expect((await invoicesWithoutPayment(db, rows)).map((row) => row.id)).toEqual([claim[1].id]);
-  });
-
   it("returns the invoices with no payment row, in one read", async () => {
     const first = invoice();
     const second = invoice();
@@ -253,14 +245,5 @@ describe("invoiceLabel", () => {
       "RA-2026-0001",
     );
     expect(invoiceLabel({ ...row, invoiceNumber: null })).toBe("inv_x");
-  });
-});
-
-it("counts an unreconciled split payment as well as a direct one", async () => {
-  const findFirst = vi.fn().mockResolvedValue({ id: "split" });
-  expect(await hasUnreconciledPayment({ invoicePayment: { findFirst } } as never, "inv_1")).toBe(true);
-  expect(findFirst.mock.calls[0][0].where).toEqual({
-    reconciled: false,
-    OR: [{ invoiceId: "inv_1" }, { allocations: { some: { invoiceId: "inv_1" } } }],
   });
 });

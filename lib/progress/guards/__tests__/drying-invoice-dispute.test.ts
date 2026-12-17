@@ -279,7 +279,6 @@ describe("recordPaymentGuard", () => {
         findMany: async () =>
           (opts.paymentCount ?? 1) > 0 ? [{ invoiceId: "inv_1" }] : [],
       },
-      invoicePaymentAllocation: { findMany: async () => [] },
     };
   }
 

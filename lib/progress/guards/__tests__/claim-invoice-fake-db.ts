@@ -86,8 +86,6 @@ export interface FakeDbOptions {
   /** Ids of invoices that have at least one InvoicePayment row. */
   paidRowsFor?: string[];
   unreconciledFor?: string[];
-  /** Ids of invoices paid only through a share of a split payment. */
-  sharesFor?: string[];
   pendingVariations?: number;
   openWhs?: number;
   /** Inspection linked to the report, found when the claim has no inspectionId. */
@@ -130,10 +128,6 @@ export function fakeDb(options: FakeDbOptions = {}) {
         record("invoicePayment", "findMany", args);
         return query(payments as never[], args);
       },
-    },
-    invoicePaymentAllocation: {
-      findMany: async (args: FindManyArgs = {}) =>
-        query((options.sharesFor ?? []).map((invoiceId) => ({ invoiceId })) as never[], args),
     },
     scopeVariation: {
       count: async () => options.pendingVariations ?? 0,

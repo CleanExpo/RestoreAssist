@@ -623,13 +623,7 @@ describe("POST /api/inspections/[id]/close — close readiness", () => {
     const res = await POST(makeReq(), routeParams);
     expect(res.status).toBe(409);
     expect(paymentFindFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: {
-        reconciled: false,
-        OR: [
-          { invoiceId: { in: [PAID.id, "variation"] } },
-          { allocations: { some: { invoiceId: { in: [PAID.id, "variation"] } } } },
-        ],
-      },
+      where: { invoiceId: { in: [PAID.id, "variation"] }, reconciled: false },
     }));
     const body = await res.json();
     if (access) expect(body.reasons[0]).toMatch(/reconcil/i);
