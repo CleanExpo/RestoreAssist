@@ -164,7 +164,6 @@ export async function saveMailboxConnection(
     accessToken: encryptTokenForStorage(input.accessToken),
     refreshToken: encryptTokenForStorage(input.refreshToken),
     tokenExpiresAt: input.expiresAt,
-    pkceVerifier: null,
     lastError: null,
     lastErrorAt: null,
     connectedByUserId: input.connectedByUserId,
@@ -188,35 +187,42 @@ export async function disconnectMailbox(organizationId: string): Promise<void> {
       accessToken: null,
       refreshToken: null,
       tokenExpiresAt: null,
-      pkceVerifier: null,
       lastError: null,
       lastErrorAt: null,
     },
   });
 }
 
-/** The PKCE verifier for one OAuth round trip, cleared on connect. */
-export async function storeConnectVerifier(
-  organizationId: string,
-  pkceVerifier: string,
-): Promise<void> {
-  const id = requireOrganizationId(organizationId);
-  await prisma.businessEmailSender.upsert({
-    where: { organizationId: id },
-    create: { organizationId: id, pkceVerifier },
-    update: { pkceVerifier },
-  });
+/** True when this business has a working connected mailbox to send through. */
+export async function hasConnectedMailbox(
+  organizationId: string | null | undefined,
+): Promise<boolean> {
+  if (typeof organizationId !== "string" || organizationId.trim() === "") {
+    return false;
+  }
+  let row: { status: string; mode: string } | null = null;
+  try {
+    row = await prisma.businessEmailSender.findUnique({
+      where: { organizationId },
+      select: { status: true, mode: true },
+    });
+  } catch {
+    return false;
+  }
+  return (
+    !!row &&
+    row.status === "CONNECTED" &&
+    (row.mode === "GOOGLE" || row.mode === "MICROSOFT")
+  );
 }
 
-export async function readConnectVerifier(
-  organizationId: string,
-): Promise<string | null> {
-  const row = await prisma.businessEmailSender.findUnique({
-    where: { organizationId: requireOrganizationId(organizationId) },
-    select: { pkceVerifier: true },
-  });
-  return row?.pkceVerifier ?? null;
-}
+/**
+ * The message a send route shows when a mailbox send's outcome is unknown.
+ * The mailbox may already have sent it, so the user is told to check before
+ * sending again rather than being invited to retry.
+ */
+export const MAILBOX_SEND_UNCONFIRMED_MESSAGE =
+  "Your mailbox did not confirm the send. Check your Sent folder before sending again, so the customer doesn't get two copies.";
 
 async function markNeedsReconnect(
   organizationId: string,
@@ -311,6 +317,18 @@ export interface CustomerEmailResult {
   fallbackReason?: string;
 }
 
+function readSenderRow(organizationId: string) {
+  return prisma.businessEmailSender.findUnique({
+    where: { organizationId },
+    select: {
+      ...VIEW_SELECT,
+      accessToken: true,
+      refreshToken: true,
+      tokenExpiresAt: true,
+    },
+  });
+}
+
 export async function sendCustomerEmail(
   input: CustomerEmailInput,
 ): Promise<CustomerEmailResult> {
@@ -320,17 +338,19 @@ export async function sendCustomerEmail(
       ? input.organizationId
       : null;
 
-  const row = orgId
-    ? await prisma.businessEmailSender.findUnique({
-        where: { organizationId: orgId },
-        select: {
-          ...VIEW_SELECT,
-          accessToken: true,
-          refreshToken: true,
-          tokenExpiresAt: true,
-        },
-      })
-    : null;
+  // A settings read that fails must not stop the customer email: it goes out
+  // through the platform sender, with replies to the caller's fallback.
+  let row: Awaited<ReturnType<typeof readSenderRow>> = null;
+  if (orgId) {
+    try {
+      row = await readSenderRow(orgId);
+    } catch (err) {
+      console.error(
+        "[business-sender] could not read business email settings:",
+        err instanceof Error ? err.name : "unknown",
+      );
+    }
+  }
 
   const displayName =
     cleanDisplayName(row?.displayName) ??
@@ -411,27 +431,22 @@ export async function sendCustomerEmail(
   }
 
   // The platform sender: a verified address, the business's name, and replies
-  // going to the business.
-  let platformEmail: string;
+  // going to the business. Without SENDER_EMAIL there is no verified address to
+  // put the name on, so `from` is left to sendTransactionalEmail, which refuses
+  // with its own not_configured error exactly as before.
+  let platformEmail: string | null = null;
   try {
     platformEmail = parseFromAddress(resolveFromAddress()).email;
-  } catch (err) {
-    return {
-      data: null,
-      error: {
-        name: "not_configured",
-        message: err instanceof Error ? err.message : "Email is not set up.",
-      },
-      channel: "platform",
-      fromAddress: null,
-      ...(fallbackReason ? { fallbackReason } : {}),
-    };
+  } catch {
+    platformEmail = null;
   }
-  const from = displayName
-    ? `${displayName} via RestoreAssist <${platformEmail}>`
-    : `RestoreAssist <${platformEmail}>`;
+  const from = platformEmail
+    ? displayName
+      ? `${displayName} via RestoreAssist <${platformEmail}>`
+      : `RestoreAssist <${platformEmail}>`
+    : undefined;
   const sent = await sendTransactionalEmail({
-    from,
+    ...(from ? { from } : {}),
     to: input.to,
     subject: input.subject,
     html: input.html,

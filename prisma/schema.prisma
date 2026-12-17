@@ -1138,7 +1138,6 @@ model BusinessEmailSender {
   accessToken          String?      @db.Text
   refreshToken         String?      @db.Text
   tokenExpiresAt       DateTime?
-  pkceVerifier         String?
   lastError            String?
   lastErrorAt          DateTime?
   connectedByUserId    String?

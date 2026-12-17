@@ -12,7 +12,6 @@ CREATE TABLE "BusinessEmailSender" (
     "accessToken" TEXT,
     "refreshToken" TEXT,
     "tokenExpiresAt" TIMESTAMP(3),
-    "pkceVerifier" TEXT,
     "lastError" TEXT,
     "lastErrorAt" TIMESTAMP(3),
     "connectedByUserId" TEXT,

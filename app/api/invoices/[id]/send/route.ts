@@ -8,8 +8,12 @@ import { withIdempotency } from "@/lib/idempotency";
 import { mintPublicToken } from "@/lib/invoices/public-token";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
-import { sendTransactionalEmail } from "@/lib/email/send-transactional";
-import { getFromEmail, withEmailTimeout } from "@/lib/email";
+import {
+  hasConnectedMailbox,
+  MAILBOX_SEND_UNCONFIRMED_MESSAGE,
+  sendCustomerEmail,
+} from "@/lib/email/business-sender";
+import { withEmailTimeout } from "@/lib/email";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 function isEmailConfigError(message: string): boolean {
@@ -94,7 +98,11 @@ export async function POST(
         });
       }
 
-      if (!isEmailServiceConfigured()) {
+      const organizationId = invoice.user.organizationId ?? null;
+      if (
+        !isEmailServiceConfigured() &&
+        !(await hasConnectedMailbox(organizationId))
+      ) {
         return apiError(request, {
           code: "UPSTREAM_FAILED",
           message:
@@ -128,10 +136,10 @@ export async function POST(
       const replyTo =
         invoice.user.businessEmail || invoice.user.email || undefined;
 
-      // Always send from the verified Mailtrap sender. Using the
-      // technician's personal/business mailbox as `from` fails delivery
-      // unless that domain is verified on the Mailtrap account.
-      const fromAddress = getFromEmail();
+      // Founder 17/12/2026: sendCustomerEmail sends through the business's own
+      // connected mailbox (its Sent folder, its address). Without one it uses
+      // the verified platform sender in the business's name; a technician's
+      // address is never forged as `from` through the platform provider.
 
       const emailHtml = generateInvoiceSentEmail({
         invoiceNumber: invoice.invoiceNumber,
@@ -149,16 +157,27 @@ export async function POST(
 
       try {
         const sent = await withEmailTimeout(
-          sendTransactionalEmail({
-            from: fromAddress,
+          sendCustomerEmail({
+            organizationId,
+            fallbackDisplayName: displayName,
+            fallbackReplyTo: replyTo ?? null,
             to: invoice.customerEmail,
             subject: `Invoice ${invoice.invoiceNumber} from ${displayName}`,
             html: emailHtml,
-            ...(replyTo ? { replyTo } : {}),
           }),
         );
         const emailData = sent.data;
         const emailError = sent.error;
+
+        if (emailError?.name === "mailbox_send_unconfirmed") {
+          return apiError(request, {
+            code: "UPSTREAM_FAILED",
+            message: MAILBOX_SEND_UNCONFIRMED_MESSAGE,
+            status: 503,
+            err: emailError,
+            stage: "send-email",
+          });
+        }
 
         if (emailError) {
           const message = emailError.message || "Email provider rejected the send";
@@ -197,6 +216,7 @@ export async function POST(
               recipientEmail: invoice.customerEmail,
               subject: `Invoice ${invoice.invoiceNumber}`,
               resendEmailId: emailData?.id,
+              channel: sent.channel,
             },
           }),
           prisma.invoiceAuditLog.create({
