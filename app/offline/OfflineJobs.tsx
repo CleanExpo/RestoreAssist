@@ -143,7 +143,7 @@ export function OfflineJobs() {
         {open.inspectionNumber} · {waiting} {waiting === 1 ? "save" : "saves"} waiting to send
       </p>
 
-      <form onSubmit={save} className="space-y-3">
+      <form method="post" onSubmit={save} className="space-y-3">
         <label className="block text-sm text-slate-300">
           Location
           <input name="location" list="offline-job-locations" className={field} />
