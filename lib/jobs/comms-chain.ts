@@ -4,7 +4,7 @@
  * authority form sent to the client.
  *
  * This module only ever CREATES rows; there is no update or delete path, and
- * the database trigger in migration 20261217230000_auto_authority_form refuses
+ * the database trigger in migration 20261217230700_auto_authority_form refuses
  * both. contentSha256 is the SHA-256 of exactly what was sent (the email HTML,
  * the released report bytes), so the record can later prove what the client
  * received. A failed write is logged and never breaks the action it records.
