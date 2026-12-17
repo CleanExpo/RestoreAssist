@@ -5031,7 +5031,12 @@ export function SketchEditorV2({
           scheduleSave();
         }}
         onImportSketch={
-          inspectionId && !readonly ? handleImportSketch : undefined
+          inspectionId && !readonly
+            ? async (file: File) => {
+                // The room count is for the redraw flow; the toolbar only waits.
+                await handleImportSketch(file);
+              }
+            : undefined
         }
         onScanRoom={
           inspectionId && !readonly && !guided && hasNativeRoomPlan
