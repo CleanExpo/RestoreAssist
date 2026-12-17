@@ -174,17 +174,23 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
 
   if (!isOpen) {
     return (
-      <button
-        onClick={() => setIsOpen(true)}
-        className="flex w-full max-w-md items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm text-neutral-500 transition-colors hover:border-neutral-300 focus:outline-none focus:ring-2 focus:ring-brand-harbour-500/30 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-400 dark:hover:border-slate-600 lg:max-w-xl"
-        aria-label="Open search"
-      >
-        <Search size={18} className="flex-shrink-0" />
-        <span className="flex-1 text-left">Search reports, clients...</span>
-        <kbd className="hidden items-center gap-1 rounded border border-neutral-300 bg-neutral-100 px-1.5 py-0.5 text-xs font-medium text-neutral-600 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-400 sm:inline-flex">
-          ⌘K
-        </kbd>
-      </button>
+      // Sized by the room it gets, not by the screen: the sync badge and the
+      // sidebar decide that. Only this closed state is a container, because the
+      // open dialog is position: fixed. (RA-9198)
+      <div className="@container w-full min-w-11 max-w-md lg:max-w-xl">
+        <button
+          onClick={() => setIsOpen(true)}
+          className="flex w-full items-center justify-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-sm text-neutral-500 transition-colors hover:border-neutral-300 focus:outline-none focus:ring-2 focus:ring-brand-harbour-500/30 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-400 dark:hover:border-slate-600"
+          aria-label="Open search"
+        >
+          <Search size={18} className="flex-shrink-0" />
+          <span className="hidden flex-1 text-left @min-[6.5rem]:inline @min-[15rem]:hidden">Search</span>
+          <span className="hidden flex-1 whitespace-nowrap text-left @min-[15rem]:inline">Search reports, clients...</span>
+          <kbd className="hidden items-center gap-1 rounded border border-neutral-300 bg-neutral-100 px-1.5 py-0.5 text-xs font-medium text-neutral-600 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-400 @min-[18rem]:inline-flex">
+            ⌘K
+          </kbd>
+        </button>
+      </div>
     );
   }
 
