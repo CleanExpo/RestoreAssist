@@ -751,7 +751,7 @@ async function processInspectionComplete(
     waterSource: inspection.affectedAreas[0]?.waterSource || "Clean Water",
     affectedAreas: inspection.affectedAreas.map((area: any) => {
       const matchedReading = inspection.moistureReadings.find((r: any) =>
-        readingMatchesArea(r, area),
+        readingMatchesArea(r, area, inspection.affectedAreas),
       );
       return {
         roomZoneId: area.roomZoneId,

@@ -324,6 +324,8 @@ export interface InspectionClassificationInput {
     sketchRoomId?: string | null;
     /** Needed to match a linked reading to an area by the room's name. */
     sketchRoom?: { id?: string; name: string } | null;
+    /** A return-visit reading's permanent point: its room names the area. */
+    point?: { room: string } | null;
   }>;
   environmentalData: ClassificationInput["environmentalData"];
   /** The technician's own choice. Applied only when both fields are set. */
@@ -368,7 +370,7 @@ export function classifyInspection(
       waterSource: area.waterSource,
       affectedSquareFootage: sqmToSqft(area.areaSqm),
       moistureReadings: input.moistureReadings
-        .filter((r) => readingMatchesArea(r, area))
+        .filter((r) => readingMatchesArea(r, area, input.affectedAreas))
         .map((r) => ({
           surfaceType: r.surfaceType,
           moistureLevel: r.moistureLevel,

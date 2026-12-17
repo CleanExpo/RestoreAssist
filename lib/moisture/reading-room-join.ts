@@ -95,9 +95,14 @@ export function locationMatchesRoomName(
     !hasMeasurementContinuation(text, name, index);
 }
 
+/**
+ * Pass every area of the job as `areas`: a monitoring point named exactly as
+ * one of them belongs to that one, so "Master Bedroom" is not also "Bedroom".
+ */
 export function readingMatchesArea(
   reading: ReadingRoomJoinInput,
   area: AreaRoomJoinInput,
+  areas: AreaRoomJoinInput[],
 ): boolean {
   if (reading.isBaseline) return false;
   if (reading.sketchRoomId) {
@@ -108,6 +113,11 @@ export function readingMatchesArea(
     return Boolean(
       roomName && canonicalRoomName(roomName) === canonicalRoomName(area.roomZoneId),
     );
+  }
+  if (reading.point) {
+    const room = canonicalRoomName(reading.point.room);
+    const isNamed = (a: AreaRoomJoinInput) => canonicalRoomName(a.roomZoneId) === room;
+    if (areas.some(isNamed)) return isNamed(area);
   }
   return locationMatchesRoomName(roomText(reading), area.roomZoneId);
 }
@@ -126,7 +136,7 @@ export function linkedReadingAreaMismatch(
     reading.sketchRoomId &&
     !reading.isBaseline &&
     areas.length > 0 &&
-    areas.filter((area) => readingMatchesArea(reading, area)).length !== 1,
+    areas.filter((area) => readingMatchesArea(reading, area, areas)).length !== 1,
   );
 }
 
@@ -140,7 +150,7 @@ export function linkedReadingsAreaConflict(
   for (const reading of readings) {
     if (!reading.sketchRoomId || reading.isBaseline) continue;
     if (linkedReadingAreaMismatch(reading, areas)) return true;
-    const areaIndex = areas.findIndex((area) => readingMatchesArea(reading, area));
+    const areaIndex = areas.findIndex((area) => readingMatchesArea(reading, area, areas));
     const previousRoomId = roomByArea.get(areaIndex);
     if (previousRoomId && previousRoomId !== reading.sketchRoomId) return true;
     roomByArea.set(areaIndex, reading.sketchRoomId);
@@ -156,7 +166,7 @@ export function unlinkedReadingsAreaAmbiguity(
   return readings.some((reading) => {
     if (reading.sketchRoomId || reading.isBaseline) return false;
     const location = roomText(reading);
-    const matches = areas.filter((area) => readingMatchesArea(reading, area));
+    const matches = areas.filter((area) => readingMatchesArea(reading, area, areas));
     if (matches.length > 1) return true;
     if (matches.length === 1) {
       const label = plainRoomName(matches[0].roomZoneId);

@@ -16,8 +16,12 @@ import {
   linkedReadingAreaMismatch,
   linkedReadingsAreaConflict,
   unlinkedReadingsAreaAmbiguity,
-  readingMatchesArea,
+  readingMatchesArea as matchesAmong,
 } from "../reading-room-join";
+
+type Reading = Parameters<typeof matchesAmong>[0];
+type Area = Parameters<typeof matchesAmong>[1];
+const readingMatchesArea = (reading: Reading, area: Area, areas = [area]) => matchesAmong(reading, area, areas);
 
 const livingRoom = { id: "sr-living", name: "Living room" };
 
@@ -327,5 +331,21 @@ describe("RA-7610 — reading ↔ room link", () => {
         expect(linkedReadingsAreaConflict([reading], areas)).toBe(false);
       }
     }
+  });
+
+  it("gives a point named exactly as one area to that area only", () => {
+    const areas = [{ roomZoneId: "Bedroom" }, { roomZoneId: "Master Bedroom" }];
+    const point = { location: "Master Bedroom · north wall", point: { room: "Master Bedroom" } };
+    expect(areas.filter((a) => readingMatchesArea(point, a, areas))).toEqual([areas[1]]);
+    expect(unlinkedReadingsAreaAmbiguity([point], areas)).toBe(false);
+    // Without its own area it is still matched, or flagged, as typed text is.
+    expect(readingMatchesArea(point, areas[0], [areas[0]])).toBe(true);
+    const input = { waterSource: "Clean Water", areaSqm: 12, timeSinceLoss: null };
+    const result = classifyInspection({
+      affectedAreas: areas.map((a) => ({ ...input, ...a })),
+      moistureReadings: [{ ...point, surfaceType: "carpet", moistureLevel: 28, depth: "Surface" }],
+      environmentalData: null,
+    });
+    expect(result.areas.map((a) => a.input.moistureReadings.length)).toEqual([0, 1]);
   });
 });

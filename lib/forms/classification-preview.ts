@@ -26,6 +26,8 @@ export interface ClassificationPreviewInput {
     /** RA-7610: a linked reading is matched to an area by its sketch room. */
     sketchRoomId?: string | null;
     sketchRoom?: { id?: string; name: string } | null;
+    /** A return-visit reading's permanent point: its room names the area. */
+    point?: { room: string } | null;
   }>;
   environmentalData?: {
     ambientTemperature: number;
