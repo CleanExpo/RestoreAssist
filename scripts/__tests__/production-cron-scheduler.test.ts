@@ -95,6 +95,9 @@ describe("dueProductionCrons — each job at its own cadence", () => {
     expect(duePaths("11 20 * * *", at("2026-09-22T20:00:00Z"))).toEqual([
       "cron-watchdog",
     ]);
+    expect(duePaths("11 21 * * *", at("2026-09-22T21:00:00Z"))).toEqual([
+      "invoice-reminders",
+    ]);
   });
 
   it("a manual run (no schedule) behaves like a tick and never fires a daily job", () => {
@@ -126,6 +129,7 @@ describe("dueProductionCrons — each job at its own cadence", () => {
 
     expect(Object.fromEntries([...fires].sort())).toEqual({
       "cron-watchdog": 1,
+      "invoice-reminders": 1,
       "pricing-setup-reminders": 1,
       "retry-failed-webhooks": 48,
       "storage-mirror": 96,
@@ -139,7 +143,7 @@ describe("dueProductionCrons — each job at its own cadence", () => {
 
   it("the workflow schedules are the tick plus one entry per daily hour", () => {
     expect([...productionWorkflowSchedules()].sort()).toEqual(
-      ["7,23,37,53 * * * *", "11 19 * * *", "11 20 * * *", "11 22 * * *", "11 23 * * *"].sort(),
+      ["7,23,37,53 * * * *", "11 19 * * *", "11 20 * * *", "11 21 * * *", "11 22 * * *", "11 23 * * *"].sort(),
     );
   });
 });
@@ -201,6 +205,7 @@ describe("triggerProductionCrons", () => {
     );
     expect(dailyCatchUpCrons(TICK_2200).map((c) => c.path).sort()).toEqual([
       "cron-watchdog",
+      "invoice-reminders",
       "pricing-setup-reminders",
       "winback",
     ]);
@@ -230,8 +235,8 @@ describe("triggerProductionCrons", () => {
       write,
     });
     expect(code).toBe(1);
-    // Five tick jobs plus three daily catch-up checks.
-    expect(fetchImpl).toHaveBeenCalledTimes(8);
+    // Five tick jobs plus four daily catch-up checks.
+    expect(fetchImpl).toHaveBeenCalledTimes(9);
     expect(allOutput(write)).toMatch(/storage-mirror.*HTTP 500/);
   });
 
@@ -288,7 +293,10 @@ describe("triggerProductionCrons", () => {
     const probed = PRODUCTION_ENABLED.filter((c) => c.supportsDryRun).map(
       (c) => `${PRODUCTION_ORIGIN}/api/cron/${c.path}?dryRun=1`,
     );
-    expect(probed).toEqual([`${PRODUCTION_ORIGIN}/api/cron/trial-reminders?dryRun=1`]);
+    expect(probed).toEqual([
+      `${PRODUCTION_ORIGIN}/api/cron/trial-reminders?dryRun=1`,
+      `${PRODUCTION_ORIGIN}/api/cron/invoice-reminders?dryRun=1`,
+    ]);
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(probed);
   });
 
@@ -363,7 +371,7 @@ describe("cron-production.yml contract", () => {
   });
 });
 
-const DAILY_PATHS = ["pricing-setup-reminders", "cron-watchdog", "trial-reminders", "winback"];
+const DAILY_PATHS = ["pricing-setup-reminders", "cron-watchdog", "trial-reminders", "winback", "invoice-reminders"];
 
 describe("RA-8215 — daily slot, hourly catch-up and the manual job input", () => {
   it("a daily slot is the latest HH:00 UTC at or before now", () => {
@@ -382,7 +390,11 @@ describe("RA-8215 — daily slot, hourly catch-up and the manual job input", () 
     );
     // cron-watchdog's slot (20:00) is 7 minutes old: its own line runs it first.
     expect(dailyCatchUpCrons(at("2026-12-11T20:07:00Z")).map((c) => c.path).sort()).toEqual(
-      ["pricing-setup-reminders", "trial-reminders", "winback"],
+      ["invoice-reminders", "pricing-setup-reminders", "trial-reminders", "winback"],
+    );
+    // invoice-reminders' slot (21:00) is 7 minutes old: its own line runs it first.
+    expect(dailyCatchUpCrons(at("2026-12-11T21:07:00Z")).map((c) => c.path)).not.toContain(
+      "invoice-reminders",
     );
     expect(dailyCatchUpCrons(at("2026-12-11T21:07:00Z")).map((c) => c.path)).toContain(
       "cron-watchdog",
