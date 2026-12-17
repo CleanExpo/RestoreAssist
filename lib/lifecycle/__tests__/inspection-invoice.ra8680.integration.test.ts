@@ -20,9 +20,15 @@ vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-const routeAiRequest = vi.fn();
-vi.mock("@/lib/ai/model-router", () => ({
-  routeAiRequest: (...a: unknown[]) => routeAiRequest(...a),
+const callAIProvider = vi.fn();
+vi.mock("@/lib/ai-provider", () => ({
+  getLatestAIIntegration: async () => ({
+    id: "pc_test",
+    name: "Anthropic Claude",
+    apiKey: "sk-ant-synthetic",
+    provider: "anthropic",
+  }),
+  callAIProvider: (...a: unknown[]) => callAIProvider(...a),
 }));
 vi.mock("@/lib/pulse/notify-client-change", () => ({
   notifyClientStepChange: async () => undefined,
@@ -79,19 +85,19 @@ async function close(key: string) {
 }
 
 async function draftAndPrompt() {
-  routeAiRequest.mockClear();
+  callAIProvider.mockClear();
   const result = await buildCloseSummary({
     inspectionId: ids.inspection,
     userId: ids.owner,
   });
   expect(result.ok).toBe(true);
-  expect(routeAiRequest).toHaveBeenCalledTimes(1);
-  return routeAiRequest.mock.calls[0][0].userPrompt as string;
+  expect(callAIProvider).toHaveBeenCalledTimes(1);
+  return callAIProvider.mock.calls[0][1].prompt as string;
 }
 
 describe.skipIf(!HAS_DB)("RA-8680 the job's own invoice, on a database", () => {
   beforeAll(async () => {
-    routeAiRequest.mockResolvedValue({ text: "Job complete." });
+    callAIProvider.mockResolvedValue("Job complete.");
     const account = (name: string) =>
       prisma.user.create({
         data: {
