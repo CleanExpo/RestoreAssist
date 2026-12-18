@@ -1,5 +1,5 @@
 // RA-1136a: Make-Safe first-48h compliance gate
-// ICA Code of Practice §3.1 · AS/NZS 1170.0 · WHS Regulations 2011
+// General Insurance Code of Practice 2020 · AS/NZS 1170.0 · WHS Regulations 2011
 //
 // Pure function — no side effects. Called by the inspection submit route
 // before transitioning status to SUBMITTED/COMPLETED.

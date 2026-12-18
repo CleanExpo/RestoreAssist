@@ -36,6 +36,7 @@ vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 import { prisma } from "@/lib/prisma";
 import { GET } from "../route";
 import { GET as detailGET } from "../[id]/route";
+import { GET as globalSearchGET } from "@/app/api/search/route";
 
 const HAS_DB = !!process.env.DATABASE_URL;
 const S = `ra7582-${Date.now().toString(36)}`;
@@ -136,6 +137,7 @@ describe.skipIf(!HAS_DB)(
       await prisma.inspection.deleteMany({
         where: { inspectionNumber: { startsWith: S } },
       });
+      await prisma.client.deleteMany({ where: { email: { startsWith: S } } });
       await prisma.user.updateMany({
         where: { email: { startsWith: S } },
         data: { organizationId: null },
@@ -213,6 +215,66 @@ describe.skipIf(!HAS_DB)(
       expect(seen).not.toContain(ids.inspOwnerA);
       expect(seen).not.toContain(ids.inspTechA);
       expect(seen).not.toContain(ids.inspSolo);
+    });
+
+    describe("a job linked to a client", () => {
+      const OWN = `Ownsmith${Date.now().toString(36)}`;
+      const FOREIGN = `Foreignsmith${Date.now().toString(36)}`;
+
+      beforeAll(async () => {
+        const client = (name: string, userId: string) =>
+          prisma.client.create({
+            data: { name, email: `${S}-${name}@client.test`, userId },
+          });
+        const own = await client(OWN, ids.ownerA);
+        const foreign = await client(FOREIGN, ids.ownerB);
+        await prisma.inspection.update({
+          where: { id: ids.inspOwnerA },
+          data: { clientId: own.id },
+        });
+        // A bad link: A's job points at B's client.
+        await prisma.inspection.update({
+          where: { id: ids.inspTechA },
+          data: { clientId: foreign.id },
+        });
+      });
+
+      const bothSearches = async (q: string) => {
+        getServerSession.mockResolvedValue({ user: { id: ids.ownerA } });
+        try {
+          const list = await GET(
+            new NextRequest(`http://localhost/api/inspections?limit=100&search=${q}`),
+          );
+          const global = await globalSearchGET(
+            new NextRequest(`http://localhost/api/search?q=${q}`),
+          );
+          expect(list.status).toBe(200);
+          expect(global.status).toBe(200);
+          return { list: await list.json(), global: await global.json() };
+        } finally {
+          getServerSession.mockReset();
+        }
+      };
+
+      it("finds the job and the client by the company's own client name", async () => {
+        const { list, global } = await bothSearches(OWN);
+        expect(list.inspections.map((i: { id: string }) => i.id)).toEqual([ids.inspOwnerA]);
+        expect(global.results.inspections.map((i: { id: string }) => i.id)).toEqual([ids.inspOwnerA]);
+        expect(global.results.clients).toHaveLength(1);
+      });
+
+      it("never matches or returns another company's client through a bad link", async () => {
+        const { list, global } = await bothSearches(FOREIGN);
+        expect(list.inspections).toEqual([]);
+        expect(global.results.inspections).toEqual([]);
+        expect(global.results.clients).toEqual([]);
+
+        getServerSession.mockResolvedValueOnce({ user: { id: ids.ownerA } });
+        const all = await GET(new NextRequest("http://localhost/api/inspections?limit=100"));
+        const body = await all.text();
+        expect(body).toContain(ids.inspTechA);
+        expect(body).not.toContain(FOREIGN);
+      });
     });
   },
 );

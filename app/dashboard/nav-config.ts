@@ -3,6 +3,7 @@ import {
   Plus,
   FileText,
   Users,
+  Settings,
   Receipt,
   CreditCard,
   HelpCircle,
@@ -71,7 +72,7 @@ export function isAdvancedMode(
 }
 
 /**
- * SIMPLE mode — the default. Six plain-language entries, each pointing at a
+ * SIMPLE mode — the default. Plain-language entries, each pointing at a
  * real, existing route under `app/dashboard/**`.
  */
 export const simpleNavItems: NavItem[] = [
@@ -138,6 +139,11 @@ export function fieldAddonsTabVisible(input: {
   return input.role === "ADMIN";
 }
 
+export const SIMPLE_MANAGER_LINKS: NavItem[] = [
+  { icon: Users, label: "Team", href: "/dashboard/team" },
+  { icon: Settings, label: "Settings", href: "/dashboard/settings" },
+];
+
 /**
  * Simple-mode sidebar — optional manager inbox appended by the shell.
  *
@@ -157,6 +163,7 @@ export function buildSimpleNavItems(options?: {
     items.splice(at + 1, 0, FIELD_ADDONS_NAV_ITEM);
   }
   if (options?.isManager) {
+    items.push(...SIMPLE_MANAGER_LINKS);
     // RA-8523: the manager destinations go in once, at the top. They used to
     // be appended here and then prepended again, so the sidebar listed the
     // Completeness inbox twice and React warned about a duplicate key.

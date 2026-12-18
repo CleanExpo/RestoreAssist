@@ -33,6 +33,10 @@ import {
   assertEmbeddingShape,
   parseProvenance,
 } from "@/scripts/lib/ingest-iicrc";
+import {
+  STANDARDS_TEXT_BLOCKED_MESSAGE,
+  STANDARDS_TEXT_TO_AI_PERMITTED,
+} from "@/lib/standards/ai-use-policy";
 // Type-only import: erased at compile time, so it does NOT eagerly load
 // lib/rag/retrieve (which constructs an OpenAI client at module load).
 import type { ChunkResult } from "@/lib/rag/retrieve";
@@ -89,6 +93,13 @@ function verifyIngestAuth(request: NextRequest): NextResponse | null {
 export async function POST(request: NextRequest) {
   const authError = verifyIngestAuth(request);
   if (authError) return authError;
+
+  if (!STANDARDS_TEXT_TO_AI_PERMITTED) {
+    return NextResponse.json(
+      { error: STANDARDS_TEXT_BLOCKED_MESSAGE },
+      { status: 403 },
+    );
+  }
 
   let body: z.infer<typeof BodySchema>;
   try {
@@ -206,6 +217,14 @@ export async function GET(request: NextRequest) {
     const total = byTier.reduce((sum, row) => sum + row.chunks, 0);
 
     if (!query) return NextResponse.json({ total, byTier });
+
+    // A blocked lookup must not read as one that found nothing.
+    if (!STANDARDS_TEXT_TO_AI_PERMITTED) {
+      return NextResponse.json(
+        { error: STANDARDS_TEXT_BLOCKED_MESSAGE },
+        { status: 403 },
+      );
+    }
 
     const { retrieveForCitation, retrieveForReasoning } = await import(
       "@/lib/rag/retrieve"

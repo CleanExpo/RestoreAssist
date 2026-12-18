@@ -1,0 +1,27 @@
+{
+  "id": "office-job-quote",
+  "title": "Prepare a contents quote from an existing job",
+  "persona": "office",
+  "claimType": "contents",
+  "country": "AU",
+  "region": "WA",
+  "steps": [
+    {
+      "action": "Open a contents job with a linked client and choose Quote.",
+      "expected": "The quote contains the recorded client name, phone, email and address."
+    },
+    {
+      "action": "Add a packing charge and save the estimate.",
+      "expected": "The saved estimate appears on the originating job."
+    },
+    {
+      "action": "Open the estimate from the job and check its client details.",
+      "expected": "The packing charge is intact and the estimate links to the original client and job."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-office.md",
+    "finding": 9
+  },
+  "status": "capability"
+}

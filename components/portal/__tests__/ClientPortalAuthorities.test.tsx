@@ -28,6 +28,22 @@ function fetchWith(authorities: unknown[]) {
 }
 
 describe("ClientPortalAuthorities", () => {
+  it.each(["HTTP", "network"])("offers a call and retry after a %s failure", async (failure) => {
+    const fetch = fetchWith([authority]);
+    if (failure === "HTTP") fetch.mockResolvedValueOnce({ ok: false });
+    else fetch.mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", fetch);
+    render(<ClientPortalAuthorities token="tok" businessPhone="+61 7 5555 1234" />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "We couldn't load your approvals just now.",
+    );
+    expect(screen.getByRole("link", { name: "Or call +61 7 5555 1234" }))
+      .toHaveAttribute("href", "tel:+61755551234");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(authority.name)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("lists pending authorities for the token", async () => {
     vi.stubGlobal("fetch", fetchWith([authority]));
     render(<ClientPortalAuthorities token="tok" />);
