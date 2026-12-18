@@ -39,6 +39,8 @@ interface Form {
   payId: string;
   instructions: string;
   remindersEnabled: boolean;
+  pushPaymentsToXero: boolean;
+  xeroPaymentAccountCode: string;
 }
 
 const EMPTY: Form = {
@@ -49,6 +51,8 @@ const EMPTY: Form = {
   payId: "",
   instructions: "",
   remindersEnabled: false,
+  pushPaymentsToXero: false,
+  xeroPaymentAccountCode: "",
 };
 
 export default function PaymentSettingsPage() {
@@ -77,6 +81,8 @@ export default function PaymentSettingsPage() {
             payId: s.payId ?? "",
             instructions: s.instructions ?? "",
             remindersEnabled: Boolean(s.remindersEnabled),
+            pushPaymentsToXero: Boolean(s.pushPaymentsToXero),
+            xeroPaymentAccountCode: s.xeroPaymentAccountCode ?? "",
           });
         }
       })
@@ -108,6 +114,7 @@ export default function PaymentSettingsPage() {
           bankAccountNumber: form.bankAccountNumber || null,
           payId: form.payId || null,
           instructions: form.instructions || null,
+          xeroPaymentAccountCode: form.xeroPaymentAccountCode || null,
         }),
       });
       const body = await r.json();
@@ -234,6 +241,40 @@ export default function PaymentSettingsPage() {
                     </span>
                   </span>
                 </label>
+              </div>
+
+              <div className="space-y-3 rounded-lg border border-slate-200 dark:border-slate-700 p-4">
+                <label className="flex items-start gap-2 text-sm">
+                  <Checkbox
+                    checked={form.pushPaymentsToXero}
+                    onCheckedChange={(c) =>
+                      setForm((f) => ({ ...f, pushPaymentsToXero: c === true }))
+                    }
+                  />
+                  <span>
+                    <span className="font-medium">Send payments to Xero</span>
+                    <span className="block text-slate-600 dark:text-slate-400">
+                      Payments you record here, and card payments your clients
+                      make online, are added to the matching invoice in Xero.
+                      Only payments recorded after you switch this on are sent,
+                      so nothing you have already entered in Xero is doubled.
+                      Needs the Bookkeeping add-on and a Xero connection.
+                    </span>
+                  </span>
+                </label>
+                {form.pushPaymentsToXero && (
+                  <div className="space-y-1 max-w-xs">
+                    <Label htmlFor="pay-xero-acct">Xero bank account code</Label>
+                    <Input
+                      id="pay-xero-acct"
+                      placeholder="For example 090"
+                      value={form.xeroPaymentAccountCode}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, xeroPaymentAccountCode: e.target.value }))
+                      }
+                    />
+                  </div>
+                )}
               </div>
 
               {canEdit && (

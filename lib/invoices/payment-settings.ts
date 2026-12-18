@@ -29,6 +29,10 @@ export interface PaymentSettingsInput {
   instructions: string | null;
   /** Automatic reminders for unpaid invoices; off unless switched on. */
   remindersEnabled: boolean;
+  /** Send payments recorded here to Xero (Bookkeeping add-on). */
+  pushPaymentsToXero: boolean;
+  /** Xero bank account code payments are received into. */
+  xeroPaymentAccountCode: string | null;
 }
 
 export type ValidationResult =
@@ -88,7 +92,21 @@ export function validatePaymentSettings(body: unknown): ValidationResult {
     payId: text(b.payId),
     instructions: text(b.instructions, MAX_TEXT),
     remindersEnabled: b.remindersEnabled === true,
+    pushPaymentsToXero: b.pushPaymentsToXero === true,
+    xeroPaymentAccountCode: text(b.xeroPaymentAccountCode, 10),
   };
+  if (
+    value.xeroPaymentAccountCode !== null &&
+    !/^[A-Za-z0-9.-]{1,10}$/.test(value.xeroPaymentAccountCode)
+  ) {
+    return { ok: false, error: "A Xero account code is up to 10 letters or digits" };
+  }
+  if (value.pushPaymentsToXero && !value.xeroPaymentAccountCode) {
+    return {
+      ok: false,
+      error: "Sending payments to Xero needs the Xero bank account code they are paid into",
+    };
+  }
   if (
     methods.includes("BANK_TRANSFER") &&
     !value.bankAccountNumber &&
@@ -111,6 +129,9 @@ export const PAYMENT_SETTINGS_SELECT = {
   payId: true,
   instructions: true,
   remindersEnabled: true,
+  pushPaymentsToXero: true,
+  pushPaymentsFrom: true,
+  xeroPaymentAccountCode: true,
 } as const;
 
 /** The business owner whose settings apply to this user's invoices. */

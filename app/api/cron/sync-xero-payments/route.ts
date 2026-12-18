@@ -6,6 +6,7 @@ import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
+import { pushPaymentsToXero } from "@/lib/integrations/xero/payment-push";
 import { WebhookReclaimError } from "@/lib/jobs/webhook-reclaim";
 import { ownerMayDispatchIntegrationWork } from "@/lib/integrations/subscription-guard";
 
@@ -68,6 +69,8 @@ async function syncXeroPaymentsOnce() {
     invoicesPolled: 0,
     invoicesMarkedPaid: 0,
     invoicesMarkedPartiallyPaid: 0,
+    paymentsPushed: 0,
+    paymentPushErrors: 0,
     integrationErrors: 0,
     invoiceErrors: 0,
   };
@@ -131,6 +134,21 @@ async function syncXeroPaymentsOnce() {
         continue;
       }
       const accessToken = credResult.data;
+
+      // CRM audit fix 2: send payments recorded in RestoreAssist to Xero
+      // first, so the poll below reads Xero's updated balance. Off unless the
+      // business switched it on with the Bookkeeping add-on active.
+      try {
+        const pushed = await pushPaymentsToXero(
+          { id: integration.id, userId: integration.userId, workspaceId: integration.workspaceId, tenantId: integration.tenantId },
+          accessToken,
+        );
+        stats.paymentsPushed += pushed.sent;
+        stats.paymentPushErrors += pushed.failed;
+      } catch (pushErr) {
+        stats.paymentPushErrors++;
+        console.error("[Xero Payment Sync] payment push failed:", pushErr);
+      }
 
       // Find local invoices that are AUTHORISED (sent to Xero) but not yet PAID,
       // limited to 50 per integration to stay within cron time budget

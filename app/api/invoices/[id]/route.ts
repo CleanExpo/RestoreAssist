@@ -83,6 +83,8 @@ export async function GET(
             stripeChargeId: true,
             externalPaymentId: true,
             externalProvider: true,
+            externalPushStatus: true,
+            externalPushError: true,
             webhookEventId: true,
             reconciled: true,
             reconciledAt: true,

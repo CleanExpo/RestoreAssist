@@ -60,6 +60,8 @@ interface Payment {
   paymentDate: string;
   reference?: string;
   notes?: string;
+  externalPushStatus?: string | null;
+  externalPushError?: string | null;
 }
 
 interface AuditLog {
@@ -932,6 +934,14 @@ export default function InvoiceDetailPage({
                           {payment.paymentMethod.replace(/_/g, " ")}
                           {payment.reference && ` • ${payment.reference}`}
                         </div>
+                        {payment.externalPushStatus === "SENT" && (
+                          <div className="text-xs text-slate-500">Sent to Xero</div>
+                        )}
+                        {payment.externalPushStatus === "FAILED" && (
+                          <div className="text-xs text-red-600 dark:text-red-400">
+                            Not yet in Xero: {payment.externalPushError ?? "unknown error"}. RestoreAssist tries again automatically, up to 5 times.
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className="text-sm text-slate-600 dark:text-slate-400">
