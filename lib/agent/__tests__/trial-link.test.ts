@@ -46,14 +46,27 @@ describe("trial link", () => {
       new NextRequest("https://restoreassist.app/start?ref=a&token=no"),
     );
     expect(started.status).toBe(307);
-    expect(started.headers.get("location")).toBe(
-      "https://restoreassist.app/signup?ref=a",
-    );
+    expect(started.headers.get("location")).toBe("/signup?ref=a");
     expect(started.headers.get("set-cookie") ?? "").toContain("ra_ft=");
 
     const alias = trialAlias(new NextRequest("https://restoreassist.app/trial"));
     expect(alias.status).toBe(307);
-    expect(alias.headers.get("location")).toBe("https://restoreassist.app/signup");
+    expect(alias.headers.get("location")).toBe("/signup");
+  });
+
+  it("never builds the Location from the request origin", () => {
+    // Behind the production listener the request URL carries the listener
+    // address, not the public host. A Location built from that origin sent
+    // browsers to https://0.0.0.0:3000/signup.
+    for (const handler of [startTrial, trialAlias]) {
+      const response = handler(
+        new NextRequest("https://0.0.0.0:3000/start?ref=partner&utm_source=assistant"),
+      );
+      expect(response.status).toBe(307);
+      const location = response.headers.get("location") ?? "";
+      expect(location).toBe("/signup?ref=partner&utm_source=assistant");
+      expect(location).not.toMatch(/0\.0\.0\.0|^https?:/);
+    }
   });
 
   it("strips control characters and very long values", () => {

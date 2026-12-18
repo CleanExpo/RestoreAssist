@@ -268,6 +268,8 @@ const LEGACY_EXACT = new Set([
   "/sign",
   "/signup",
   "/setup",
+  "/api",
+  "/invite",
 ]);
 const LEGACY_PREFIXES = [
   "/dashboard/",
@@ -279,9 +281,20 @@ const LEGACY_PREFIXES = [
   "/api/",
 ];
 
+/**
+ * Next's matcher also runs the proxy for the data forms of a matched page:
+ * "/" answers as /index and /index.json, and "/dashboard" as /dashboard.json.
+ * They are the same page, so they take the same gates.
+ */
+function matcherPagePath(pathname: string): string {
+  const page = pathname.endsWith(".json") ? pathname.slice(0, -".json".length) : pathname;
+  return page === "/index" ? "/" : page;
+}
+
 export function isLegacyProxyPath(pathname: string): boolean {
-  if (LEGACY_EXACT.has(pathname)) return true;
-  return LEGACY_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  const page = matcherPagePath(pathname);
+  if (LEGACY_EXACT.has(page)) return true;
+  return LEGACY_PREFIXES.some((prefix) => page.startsWith(prefix));
 }
 
 /** HTML for a URL that can also be markdown must vary on Accept. */
@@ -364,24 +377,17 @@ export async function proxy(req: NextRequest) {
     return NextResponse.redirect(url, 307);
   }
 
-  // Agents that ask for text/markdown get a document (or a markdown 404)
-  // instead of the HTML shell. This runs after the host and iOS checks and
-  // before the gates, and only when the client prefers markdown.
-  const markdown = markdownResponse(req);
-  if (markdown) return markdown;
-
   // The catch-all matcher below exists so an unknown path can answer a
   // markdown 404. It must not extend the login or setup gates to pages
   // they did not previously see.
-  if (!isLegacyProxyPath(pathname)) {
-    return continueHtml();
-  }
+  const gated = isLegacyProxyPath(pathname);
 
   // ── Setup wizard gate — FIRST check, flag-guarded (Phase 6, Task 18) ────────
   // Safety lever: read env at request time so the flag can be toggled without
   // redeploying. If the flag is off, this entire block is completely inert.
   const SETUP_WIZARD_ENABLED = process.env.SETUP_WIZARD_ENABLED === "true";
   if (
+    gated &&
     SETUP_WIZARD_ENABLED &&
     !shouldBypassSetupGate(pathname, req.method.toUpperCase())
   ) {
@@ -397,6 +403,15 @@ export async function proxy(req: NextRequest) {
       return NextResponse.redirect(url, 307);
     }
   }
+
+  // Agents that ask for text/markdown get a document (or a markdown 404)
+  // instead of the HTML shell. This runs after the setup gate, so an owner
+  // who has not finished setup is sent to /setup whatever the client accepts,
+  // and before the remaining gates, which only guard paths markdown never
+  // answers.
+  const markdown = markdownResponse(req);
+  if (markdown) return markdown;
+  if (!gated) return continueHtml();
 
   // ── /api/* mutations — apply default IP rate-limit (RA-1540) ────────────────
   if (

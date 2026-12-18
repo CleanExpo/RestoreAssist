@@ -8,7 +8,11 @@ import { absoluteTrialUrl, TRIAL_QUERY_KEYS } from "@/lib/agent/trial-link";
 
 /**
  * Public read-only MCP server. The tools return product facts only.
- * This module reads no environment variables, no database and no secrets.
+ * This module reads no database and no secrets. The catalogue and brand
+ * modules it imports read five non-secret product settings at import time
+ * (a price id and the company contact details); lib/agent/__tests__/
+ * public-mcp.test.ts lists them and fails on any other read or on a setting
+ * value appearing in a reply.
  */
 
 export const MCP_PROTOCOL_VERSIONS = [
@@ -189,8 +193,25 @@ function callTool(name: string, args: Record<string, unknown>): Record<string, u
       );
     }
     default:
-      return toolError(`Unknown tool: ${name}`);
+      return toolError(`Unknown tool: ${echo(name)}`);
   }
+}
+
+const MAX_ECHO_LENGTH = 100;
+const MAX_ID_LENGTH = 256;
+
+/** A caller-supplied name shown back in an error is cut so a reply stays small. */
+function echo(value: string): string {
+  return value.length > MAX_ECHO_LENGTH ? `${value.slice(0, MAX_ECHO_LENGTH)}...` : value;
+}
+
+function isCopyableId(id: unknown): boolean {
+  return (
+    id === undefined ||
+    id === null ||
+    (typeof id === "string" && id.length <= MAX_ID_LENGTH) ||
+    (typeof id === "number" && Number.isFinite(id))
+  );
 }
 
 /**
@@ -207,6 +228,12 @@ export function dispatchPublicMcp(message: unknown): McpDispatch {
   }
 
   const record = message as Record<string, unknown>;
+  // The id is copied into the reply. Only a string or a finite number may be
+  // copied: an object or a deeply nested array can pass the size cap and then
+  // overflow the stack when the reply is serialised.
+  if (!isCopyableId(record.id)) {
+    return rpcError(null, -32600, "Invalid request id.");
+  }
   if (record.jsonrpc !== "2.0" || typeof record.method !== "string") {
     return rpcError(record.id, -32600, "Invalid request.");
   }
@@ -242,12 +269,12 @@ export function dispatchPublicMcp(message: unknown): McpDispatch {
         return rpcError(id, -32602, "tools/call requires a tool name.");
       }
       if (!TOOL_NAMES.has(name)) {
-        return rpcResult(id, toolError(`Unknown tool: ${name}`));
+        return rpcResult(id, toolError(`Unknown tool: ${echo(name)}`));
       }
       return rpcResult(id, callTool(name, argumentRecord(params.arguments)));
     }
     default:
-      return rpcError(id, -32601, `Method not found: ${method}`);
+      return rpcError(id, -32601, `Method not found: ${echo(method)}`);
   }
 }
 
