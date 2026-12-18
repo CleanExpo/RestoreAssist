@@ -44,7 +44,12 @@ beforeEach(() => {
   mockGetServerSession.mockResolvedValue({
     user: { id: "user-m", role: "MANAGER" },
   });
-  mockListInbox.mockResolvedValue([{ inspectionId: "insp-1" }]);
+  mockListInbox.mockResolvedValue({
+    rows: [{ inspectionId: "insp-1" }],
+    checked: 50,
+    totalActive: 63,
+    skipped: 0,
+  });
 });
 
 describe("GET /api/operations/completeness-inbox role (RA-8065)", () => {
@@ -79,6 +84,13 @@ describe("GET /api/operations/completeness-inbox role (RA-8065)", () => {
       const res = await get();
       expect(res.status).toBe(200);
       expect(mockListInbox).toHaveBeenCalledTimes(1);
+      // RA-9200: the rows stay under `data`, with what was checked beside them.
+      expect(await res.json()).toEqual({
+        data: [{ inspectionId: "insp-1" }],
+        checked: 50,
+        totalActive: 63,
+        skipped: 0,
+      });
     },
   );
 });

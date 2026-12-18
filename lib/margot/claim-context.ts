@@ -21,6 +21,25 @@ export type ClaimContext = {
   completenessHint: string | null;
 };
 
+/** The readings a claim is judged on: not struck out, and at most 200 a job. */
+export const CLAIM_READINGS = {
+  where: { invalidatedAt: null },
+  take: 200,
+} as const;
+
+/**
+ * Whether a job has a baseline, and how many monitoring points. The one rule
+ * for both: one job read here, or many at once in the completeness inbox.
+ */
+export function moistureFacts(
+  readings: readonly { isBaseline: boolean; isMonitoringPoint: boolean }[],
+): Pick<ClaimContext, "baselineCaptured" | "monitoringPointCount"> {
+  return {
+    baselineCaptured: readings.some((r) => r.isBaseline),
+    monitoringPointCount: readings.filter((r) => r.isMonitoringPoint).length,
+  };
+}
+
 export async function loadClaimContext(
   prisma: Pick<
     PrismaClient,
@@ -42,7 +61,7 @@ export async function loadClaimContext(
   if (!inspection) return null;
 
   const readings = await prisma.moistureReading.findMany({
-    where: { inspectionId: args.inspectionId, invalidatedAt: null },
+    where: { inspectionId: args.inspectionId, ...CLAIM_READINGS.where },
     select: {
       id: true,
       location: true,
@@ -55,7 +74,7 @@ export async function loadClaimContext(
       recordedAt: true,
       createdAt: true,
     },
-    take: 200,
+    take: CLAIM_READINGS.take,
   });
 
   const latest = latestMonitoringReadingsForDryingGoal(readings);
@@ -69,8 +88,7 @@ export async function loadClaimContext(
         references,
       ).status !== "dry",
   ).length;
-  const baselineCaptured = readings.some((r) => r.isBaseline);
-  const monitoringPointCount = readings.filter((r) => r.isMonitoringPoint).length;
+  const { baselineCaptured, monitoringPointCount } = moistureFacts(readings);
 
   const wdc = await prisma.waterDamageClassification.findUnique({
     where: { inspectionId: args.inspectionId },

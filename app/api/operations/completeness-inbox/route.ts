@@ -30,11 +30,11 @@ export async function GET(request: NextRequest) {
       where: { id: session.user.id },
       select: { organizationId: true },
     });
-    const rows = await listCompletenessInboxForOwner(prisma, {
+    const { rows, ...coverage } = await listCompletenessInboxForOwner(prisma, {
       userId: session.user.id,
       organizationId: caller?.organizationId,
     });
-    return NextResponse.json({ data: rows });
+    return NextResponse.json({ data: rows, ...coverage });
   } catch (error) {
     return fromException(request, error, { stage: "completeness-inbox-get" });
   }
