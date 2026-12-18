@@ -42,8 +42,9 @@ beforeEach(() => {
   responses["/api/clients"] = () => json({ clients: [{ id: "c-a", name: "Synthetic Client" }] });
   responses["/api/inspections"] = () => json({ inspections: [] });
   responses["/api/invoices"] = () => json({ invoices: [invoice] });
-  responses["/api/operations/completeness-inbox"] = () => json({ data: [] });
-  responses["/api/dashboard/home-counts"] = () => json({ activeJobs: 0, openReports: 1, awaitingPayment: 1, clients: 1 });
+  responses["/api/operations/completeness-inbox"] = () => json({ data: [], checked: 0, totalActive: 0, skipped: 0 });
+  responses["/api/operations/appointments-calendar"] = () => json({ data: [] });
+  responses["/api/dashboard/home-counts"] = () => json({ activeJobs: 0, openReports: 1, awaitingPayment: 1, clients: 1, mayViewMoney: true });
   // RA-8665: the home page shows the add-on packs; an empty catalogue keeps
   // their own load state out of these resource tests.
   responses["/api/addons/catalog"] = () => json({ addons: [], owned: [] });
@@ -74,9 +75,9 @@ describe("dashboard resource failures and account separation", () => {
     render(<DashboardPage />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Clients: Something went wrong on our side. Try again in a moment. Error ID: synthetic-error-1");
     expect(screen.getAllByText(report.title).length).toBeGreaterThan(0);
-    expect(screen.getByText(invoice.invoiceNumber)).toBeInTheDocument();
+    expect(await screen.findByText(invoice.invoiceNumber)).toBeInTheDocument();
     // The figure has its own source, so a failed list page does not take it away.
-    expect(screen.getByRole("link", { name: /Clients.*People on file/ })).toHaveTextContent("1");
+    expect(screen.getByText("1 report still in draft or review.")).toBeInTheDocument();
     expect(screen.queryByText("Start the first job")).not.toBeInTheDocument();
     const count = fetchMock.mock.calls.length;
     responses["/api/clients"] = () => json({ clients: [] });
@@ -97,10 +98,15 @@ describe("dashboard resource failures and account separation", () => {
   it("never reports no records when every request fails", async () => {
     for (const resource of resources) responses[`/api/${resource}`] = () => failure();
     responses["/api/dashboard/home-counts"] = () => failure();
+    for (const source of ["completeness-inbox", "appointments-calendar"]) {
+      responses[`/api/operations/${source}`] = () => failure();
+    }
     render(<DashboardPage />);
-    await screen.findByRole("alert");
-    // Four chips in the header and four pipeline steps.
-    expect(screen.getAllByText("Unavailable")).toHaveLength(8);
+    await screen.findAllByRole("alert");
+    // Today's three sources each say so, in place of the eight figures that
+    // read "Unavailable" (RA-9200).
+    await waitFor(() => expect(screen.getAllByText(/^Could not check/)).toHaveLength(3));
+    expect(screen.queryByText("Nothing needs you right now")).not.toBeInTheDocument();
     expect(screen.queryByText("Start the first job")).not.toBeInTheDocument();
     expect(screen.queryByText("Nothing waiting")).not.toBeInTheDocument();
     expect(screen.queryByText("No reports yet")).not.toBeInTheDocument();
@@ -109,7 +115,7 @@ describe("dashboard resource failures and account separation", () => {
 
   it("shows empty states only for successfully loaded empty resources", async () => {
     for (const resource of resources) responses[`/api/${resource}`] = () => json({ [resource]: [] });
-    responses["/api/dashboard/home-counts"] = () => json({ activeJobs: 0, openReports: 0, awaitingPayment: 0, clients: 0 });
+    responses["/api/dashboard/home-counts"] = () => json({ activeJobs: 0, openReports: 0, awaitingPayment: 0, clients: 0, mayViewMoney: true });
     render(<DashboardPage />);
     expect(await screen.findByRole("heading", { name: "Start the first job" })).toBeInTheDocument();
     expect(screen.getByText("No reports yet")).toBeInTheDocument();

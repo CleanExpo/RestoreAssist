@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "next-auth";
 
@@ -38,9 +38,10 @@ beforeEach(() => {
     json({ clients: [{ id: "c", name: "Client", createdAt: "2026-10-01T00:00:00Z" }] });
   responses["/api/inspections"] = () => json({ inspections: [] });
   responses["/api/invoices"] = () => json({ invoices: [{ id: "i", invoiceNumber: "INV-1", status: "SENT" }] });
-  responses["/api/operations/completeness-inbox"] = () => json({ data: [] });
+  responses["/api/operations/completeness-inbox"] = () => json({ data: [], checked: 0, totalActive: 0, skipped: 0 });
+  responses["/api/operations/appointments-calendar"] = () => json({ data: [] });
   responses["/api/dashboard/home-counts"] = () =>
-    json({ activeJobs: 125, openReports: 245, awaitingPayment: 325, clients: 425 });
+    json({ activeJobs: 125, openReports: 245, awaitingPayment: 325, clients: 425, mayViewMoney: true });
   // RA-8665: the home page shows the add-on packs; an empty catalogue keeps
   // their own load state out of these resource tests.
   responses["/api/addons/catalog"] = () => json({ addons: [], owned: [] });
@@ -54,20 +55,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const pipelineValue = (name: RegExp) => screen.getByRole("link", { name });
-
 describe("home figures (RA-8146)", () => {
   it("shows server totals, not the length of a capped list", async () => {
     render(<DashboardPage />);
-    await waitFor(() =>
-      expect(pipelineValue(/Clients.*People on file/)).toHaveTextContent("425"),
-    );
-    expect(pipelineValue(/Inspect.*Jobs still open/)).toHaveTextContent("125");
-    expect(pipelineValue(/Report.*Drafts and reviews/)).toHaveTextContent("245");
-    expect(pipelineValue(/Invoice.*Waiting on payment/)).toHaveTextContent("325");
-    const hero = screen.getByText("Active jobs").parentElement as HTMLElement;
-    expect(within(hero).getByText("125")).toBeInTheDocument();
+    // RA-9200: Today states the totals once, in words, in place of the header
+    // chips and the pipeline strip that repeated them.
+    expect(await screen.findByText("125 inspections not closed.")).toBeInTheDocument();
     expect(screen.getByText("Jobs still on site")).toBeInTheDocument();
+    expect(screen.getByText("245 reports still in draft or review.")).toBeInTheDocument();
+    expect(screen.getByText("325 invoices not paid.")).toBeInTheDocument();
   });
 
   it("shows a failed counts read as unavailable, never as 0, and says so", async () => {
@@ -75,25 +71,18 @@ describe("home figures (RA-8146)", () => {
       json({ error: { code: "INTERNAL", message: "Internal server error", eventId: "e1" } }, 500);
     render(<DashboardPage />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong on our side");
-    for (const label of ["Active jobs", "Open reports", "Awaiting payment", "Clients"]) {
-      const chip = screen
-        .getAllByText(label)
-        .map((el) => el.parentElement as HTMLElement)
-        .find((el) => el.textContent?.includes("Unavailable"));
-      expect(chip, label).toBeDefined();
-      expect(chip?.textContent).not.toMatch(/\b0\b/);
-    }
-    expect(pipelineValue(/Clients.*People on file/)).toHaveTextContent("Unavailable");
-    expect(pipelineValue(/Clients.*People on file/)).not.toHaveTextContent(/\b[01]\b/);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not check open jobs and reports");
+    expect(screen.getByTestId("today-counts")).not.toHaveTextContent(/\b[01]\b|No open jobs/);
+    // RA-9200: nothing says this person may see money, so none shows.
+    expect(screen.queryByText(/not paid/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Unpaid invoices")).not.toBeInTheDocument();
   });
 
   it("does not take a malformed counts response for a real figure", async () => {
     responses["/api/dashboard/home-counts"] = () => json({ activeJobs: "lots" });
     render(<DashboardPage />);
-    await screen.findAllByText("Report");
-    await waitFor(() =>
-      expect(pipelineValue(/Inspect.*Jobs still open/)).toHaveTextContent("Unavailable"),
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not check open jobs and reports");
+    expect(screen.queryByText(/not closed/)).not.toBeInTheDocument();
   });
 });
 
@@ -108,12 +97,10 @@ describe("home page for a technician (RA-8494)", () => {
 
   it("shows the job figures with no failure banner and no money sections", async () => {
     render(<DashboardPage />);
-    await waitFor(() =>
-      expect(pipelineValue(/Clients.*People on file/)).toHaveTextContent("425"),
-    );
-    expect(pipelineValue(/Inspect.*Jobs still open/)).toHaveTextContent("125");
+    expect(await screen.findByText("125 inspections not closed.")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.queryByText("Awaiting payment")).not.toBeInTheDocument();
+    expect(screen.queryByText(/not paid/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Money outstanding")).not.toBeInTheDocument();
     expect(screen.queryByText("Unpaid invoices")).not.toBeInTheDocument();
   });
 });
