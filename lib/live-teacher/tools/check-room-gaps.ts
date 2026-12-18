@@ -38,6 +38,12 @@ export type RoomGapField =
 
 export interface RoomGap {
   field: RoomGapField;
+  /**
+   * The Finishing Engine bank question this gap answers "no" to
+   * (lib/finishing-engine/question-bank.ts). One brain: what Margot asks on
+   * site is the same check the finisher runs.
+   */
+  questionId: string;
   severity: "warn" | "block";
   /** Short phrase Margot can say aloud, e.g. "the flooring type". */
   ask: string;
@@ -75,6 +81,17 @@ export interface RoomWalkInput {
   }>;
 }
 
+/** Each gap field -> the bank question it fails (question bank v0). */
+export const ROOM_GAP_QUESTION_IDS: Readonly<Record<RoomGapField, string>> =
+  Object.freeze({
+    moistureReading: "ROO-01",
+    readingUnit: "REC-04",
+    readingMeter: "REC-05",
+    flooringMaterial: "ROO-02",
+    roomArea: "ROO-03",
+    waterCategory: "ROO-04",
+  });
+
 const MOISTURE_CLAUSE = S500_FIELD_MAP.moistureContent.clauseRef;
 const CATEGORY_CLAUSE = S500_FIELD_MAP.waterCategory.clauseRef;
 
@@ -89,6 +106,7 @@ export function gapsForRoom(room: RoomWalkInput): RoomGap[] {
   if (room.readings.length === 0) {
     gaps.push({
       field: "moistureReading",
+      questionId: ROOM_GAP_QUESTION_IDS.moistureReading,
       severity: "block",
       ask: "a moisture reading",
       clauseRef: MOISTURE_CLAUSE,
@@ -97,14 +115,18 @@ export function gapsForRoom(room: RoomWalkInput): RoomGap[] {
     if (room.readings.some((r) => blank(r.unit))) {
       gaps.push({
         field: "readingUnit",
+        questionId: ROOM_GAP_QUESTION_IDS.readingUnit,
         severity: "warn",
         ask: "the units on the reading",
         clauseRef: MOISTURE_CLAUSE,
       });
     }
-    if (room.readings.some((r) => blank(r.deviceVendor) && blank(r.deviceModel))) {
+    if (
+      room.readings.some((r) => blank(r.deviceVendor) && blank(r.deviceModel))
+    ) {
       gaps.push({
         field: "readingMeter",
+        questionId: ROOM_GAP_QUESTION_IDS.readingMeter,
         severity: "warn",
         ask: "which meter took the reading",
         clauseRef: null,
@@ -115,6 +137,7 @@ export function gapsForRoom(room: RoomWalkInput): RoomGap[] {
   if (blank(room.materialSlug)) {
     gaps.push({
       field: "flooringMaterial",
+      questionId: ROOM_GAP_QUESTION_IDS.flooringMaterial,
       severity: "warn",
       ask: "the flooring type",
       clauseRef: null,
@@ -124,6 +147,7 @@ export function gapsForRoom(room: RoomWalkInput): RoomGap[] {
   if (room.areaM2 == null || room.areaM2 <= 0) {
     gaps.push({
       field: "roomArea",
+      questionId: ROOM_GAP_QUESTION_IDS.roomArea,
       severity: "warn",
       ask: "the affected area measurements",
       clauseRef: null,
@@ -133,6 +157,7 @@ export function gapsForRoom(room: RoomWalkInput): RoomGap[] {
   if (blank(room.waterCategory)) {
     gaps.push({
       field: "waterCategory",
+      questionId: ROOM_GAP_QUESTION_IDS.waterCategory,
       severity: "block",
       ask: "the water category",
       clauseRef: CATEGORY_CLAUSE,
