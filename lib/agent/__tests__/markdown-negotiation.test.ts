@@ -1,11 +1,13 @@
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
 import {
+  isPassthrough,
   KNOWN_APP_ROOTS,
   negotiatePublicMarkdown,
   prefersMarkdown,
+  REWRITE_ROOTS,
 } from "@/lib/agent/markdown-negotiation";
 import { MARKDOWN_PATHS, markdownForPath } from "@/lib/agent/public-markdown";
 
@@ -70,6 +72,15 @@ describe("prefersMarkdown", () => {
     expect(prefersMarkdown("text/markdown;Q=0, text/html")).toBe(false);
     expect(prefersMarkdown("text/markdown;q=0.5, text/*;q=1")).toBe(false);
     expect(prefersMarkdown("text/markdown, */*;q=0.8")).toBe(true);
+    // A comma or semicolon inside a quoted value does not end the range.
+    expect(prefersMarkdown('text/markdown;x="a,b";q=0, text/html')).toBe(false);
+    expect(prefersMarkdown('text/html;x="a;q=0", text/markdown;q=0')).toBe(false);
+    // A range with a parameter this site does not serve is not a match for it.
+    expect(prefersMarkdown("text/markdown;profile=agent, text/html;q=0.5")).toBe(false);
+    expect(prefersMarkdown('text/markdown; charset="UTF-8"')).toBe(true);
+    // A weight that is not between 0 and 1 is not a preference for markdown.
+    expect(prefersMarkdown("text/markdown;q=high, text/html;q=0.5")).toBe(false);
+    expect(prefersMarkdown("text/markdown;q=5, text/html")).toBe(false);
   });
 });
 
@@ -110,9 +121,10 @@ describe("markdown negotiation", () => {
     expect(result?.body.length).toBeGreaterThan(20);
   });
 
-  // A public page with no child route in app/ has no page below it, so a path
-  // below it is missing. The tree decides, so a new child page fails here.
-  it("answers a markdown 404 below a public page only when no such route exists", () => {
+  // A root with no child route in app/ has nothing below it, so a path below it
+  // is missing. The tree decides for every root, page or rewrite alike, so a
+  // new route, or a new child of an old one, fails here until it is listed.
+  it("answers a markdown 404 below a root only when no such route exists", () => {
     const hasChildRoute = (dir: string): boolean =>
       readdirSync(dir).some((name) => {
         const child = join(dir, name);
@@ -121,22 +133,22 @@ describe("markdown negotiation", () => {
           readdirSync(child).some((file) => /^(page|route)\.tsx?$/.test(file)) || hasChildRoute(child)
         );
       });
-    let leaves = 0;
-    for (const page of MARKDOWN_PATHS) {
-      if (page === "/") continue;
+    const appDir = join(process.cwd(), "app");
+    const counts = { missing: 0, owned: 0 };
+    for (const root of [...KNOWN_APP_ROOTS, ...REWRITE_ROOTS]) {
       const reply = negotiatePublicMarkdown({
         method: "GET",
         accept: "text/markdown",
-        pathname: `${page}/no-such-page`,
+        pathname: `/${root}/no-such-page`,
       });
-      if (hasChildRoute(join(process.cwd(), "app", page))) {
-        expect(reply, page).toBeNull();
-      } else {
-        expect(reply?.status, page).toBe(404);
-        leaves += 1;
-      }
+      const dir = join(appDir, root);
+      const owned =
+        isPassthrough(`/${root}`) || (!REWRITE_ROOTS.has(root) && existsSync(dir) && hasChildRoute(dir));
+      expect(reply?.status ?? "owned", root).toBe(owned ? "owned" : 404);
+      counts[owned ? "owned" : "missing"] += 1;
     }
-    expect(leaves).toBeGreaterThan(5);
+    expect(counts.missing).toBeGreaterThan(15);
+    expect(counts.owned).toBeGreaterThan(10);
   });
 
   it("cuts a long missing path before showing it", () => {

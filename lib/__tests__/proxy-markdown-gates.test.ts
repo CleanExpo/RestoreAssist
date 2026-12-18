@@ -177,6 +177,20 @@ describe("proxy gates after the markdown catch-all", () => {
     }
   });
 
+  it("varies on Accept only where the answer can be markdown", async () => {
+    vi.mocked(getToken).mockResolvedValue({
+      sub: "a", role: "OWNER", subscriptionStatus: "ACTIVE", setupCompletedAt: "2026-01-01T00:00:00Z",
+    } as never);
+    for (const path of ["/", "/pricing", "/signup", "/no-such-page"]) {
+      expect((await proxy(request(path))).headers.get("vary"), path).toBe("Accept");
+    }
+    for (const path of ["/dashboard", "/reports/r1/view?token=t", "/api/reports", "/sign/x", "/setup"]) {
+      const reply = await proxy(request(path));
+      expect(reply.status, path).toBe(200);
+      expect(reply.headers.get("vary"), path).toBeNull();
+    }
+  });
+
   it("sends the iOS shell from the data forms of the home and sign-up pages to /login", async () => {
     for (const path of ["/index.json", "/signup.json"]) {
       const reply = await proxy(request(path, { "user-agent": `Mozilla ${IOS_SHELL_UA_TOKEN}` }));

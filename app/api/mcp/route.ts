@@ -145,7 +145,20 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     );
   }
 
-  const raw = await readBodyWithinLimit(req, MAX_BODY_BYTES);
+  let raw: Uint8Array | null;
+  try {
+    raw = await readBodyWithinLimit(req, MAX_BODY_BYTES);
+  } catch {
+    // An upload that was cut off. There is no message to answer.
+    return json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "The request body could not be read." },
+      },
+      400,
+    );
+  }
   if (raw === null) {
     return json(
       { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request body is too large." } },
@@ -166,7 +179,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return rpcReply(
       format,
       { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error." } },
-      200,
+      400,
       budget,
     );
   }

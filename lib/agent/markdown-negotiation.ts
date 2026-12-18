@@ -70,7 +70,7 @@ export const KNOWN_APP_ROOTS = new Set([
  * Public campaign URLs rewritten to static HTML in next.config.mjs.
  * They are not app directories, so they are not part of KNOWN_APP_ROOTS.
  */
-const REWRITE_ROOTS = new Set([
+export const REWRITE_ROOTS = new Set([
   "30-in-30",
   "cost-calculator",
   "features-gallery",
@@ -78,23 +78,22 @@ const REWRITE_ROOTS = new Set([
 ]);
 
 /**
- * Public pages with no route below them in app/, so /faq/no-such-page is a
- * missing page and not something the app owns. /help is not here: its articles
- * are child pages. The negotiation test checks this set against app/.
+ * Roots outside PASSTHROUGH_PREFIXES that have routes below them in app/. A
+ * path below any other root is missing, whether the root is a page or a
+ * campaign rewrite. The negotiation test checks this set against app/.
  */
-const LEAF_PAGE_ROOTS = new Set([
-  "about",
-  "contact",
-  "faq",
-  "features",
-  "how-it-works",
-  "mcp",
-  "pricing",
-  "signup",
-  "solutions",
-  "start",
-  "support",
-  "trial",
+const ROOTS_WITH_CHILD_ROUTES = new Set([
+  ".well-known",
+  "blog",
+  "contractors",
+  "dev",
+  "help",
+  "job-file-audit",
+  "landing",
+  "onboarding",
+  "pilot",
+  "pulse",
+  "resources",
 ]);
 
 /**
@@ -132,16 +131,17 @@ export const MARKDOWN_RESPONSE_HEADERS: Record<string, string> = {
 export function prefersMarkdown(accept: string | null): boolean {
   if (!accept) return false;
   const items = parseAccept(accept);
-  const markdown = items.find((item) => item.type === "text/markdown");
-  if (!markdown || markdown.q <= 0) return false;
-  return markdown.q >= qualityFor(items, "text/html");
+  if (!items.some((item) => item.type === "text/markdown")) return false;
+  const markdown = qualityFor(items, "text/markdown");
+  return markdown > 0 && markdown >= qualityFor(items, "text/html");
 }
 
 function firstSegment(pathname: string): string {
   return normalisePublicPath(pathname).split("/").filter(Boolean)[0] ?? "";
 }
 
-function isPassthrough(pathname: string): boolean {
+/** True for a path that is never answered with markdown, whatever the client accepts. */
+export function isPassthrough(pathname: string): boolean {
   const path = normalisePublicPath(pathname);
   return PASSTHROUGH_PREFIXES.some(
     (prefix) => path === prefix || path.startsWith(`${prefix}/`),
@@ -174,9 +174,8 @@ export function negotiatePublicMarkdown(input: {
   }
 
   const root = firstSegment(path);
-  // Pages with a document were answered above, so a leaf root here is a child path.
-  const appOwns = KNOWN_APP_ROOTS.has(root) && !LEAF_PAGE_ROOTS.has(root);
-  if (root && (appOwns || REWRITE_ROOTS.has(root))) return null;
+  const known = KNOWN_APP_ROOTS.has(root) || REWRITE_ROOTS.has(root);
+  if (known && (path === `/${root}` || ROOTS_WITH_CHILD_ROUTES.has(root))) return null;
 
   return {
     status: 404,

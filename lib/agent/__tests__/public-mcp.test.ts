@@ -19,6 +19,71 @@ function resultOf(body: unknown): Record<string, unknown> {
 }
 
 describe("public MCP tools", () => {
+  const CLIENT = { capabilities: {}, clientInfo: { name: "test", version: "0" } };
+
+  it("refuses initialize without the fields both listed revisions require", () => {
+    const good = { protocolVersion: "2025-11-25", ...CLIENT };
+    const code = (params: unknown) =>
+      (dispatchPublicMcp({ jsonrpc: "2.0", id: 1, method: "initialize", params }).body as {
+        error?: { code: number };
+      }).error?.code;
+    expect(code(good)).toBeUndefined();
+    expect(code(undefined)).toBe(-32602);
+    for (const key of ["protocolVersion", "capabilities", "clientInfo"]) {
+      for (const bad of [undefined, null, 5, []]) {
+        expect(code({ ...good, [key]: bad }), `${key} ${JSON.stringify(bad)}`).toBe(-32602);
+      }
+    }
+    for (const clientInfo of [{ name: "a" }, { version: "1" }, { name: 1, version: "1" }]) {
+      expect(code({ ...good, clientInfo }), JSON.stringify(clientInfo)).toBe(-32602);
+    }
+  });
+
+  // A message with no id is a notification whatever its method is called, and
+  // one with a result or an error is a response. Neither may be answered.
+  it("answers no body to any notification or response, and 400 to what is none of the three", () => {
+    for (const message of [
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", method: "tools/list" },
+      { jsonrpc: "2.0", method: "initialize", params: {} },
+      { jsonrpc: "2.0", id: 1, result: {} },
+      { jsonrpc: "2.0", id: "a", error: { code: -1, message: "x" } },
+    ]) {
+      expect(dispatchPublicMcp(message), JSON.stringify(message)).toEqual({ status: 202, body: null });
+    }
+    for (const message of [
+      {}, 5, null, [], { jsonrpc: "2.0" }, { jsonrpc: "2.0", id: 1 }, { method: "ping", id: 1 },
+      { jsonrpc: "2.0", id: null, method: "ping" }, { jsonrpc: "2.0", id: [1], method: "ping" },
+    ]) {
+      const reply = dispatchPublicMcp(message);
+      expect(reply.status, JSON.stringify(message)).toBe(400);
+      expect((reply.body as { error: { code: number } }).error.code).toBe(-32600);
+    }
+  });
+
+  // Limits from modelcontextprotocol/ext-server-card schema.json (v1).
+  it("publishes a server card inside the limits of the schema it names", () => {
+    expect(MCP_SERVER_CARD.$schema).toMatch(/\/v1\/server-card\.schema\.json$/);
+    expect(MCP_SERVER_CARD.name).toMatch(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/);
+    for (const text of [MCP_SERVER_CARD.description, MCP_SERVER_CARD.title]) {
+      expect(text.length).toBeGreaterThan(0);
+      expect(text.length).toBeLessThanOrEqual(100);
+    }
+    expect(MCP_SERVER_CARD.remotes[0].type).toBe("streamable-http");
+  });
+
+  it("lets a browser client on another origin read the server card", async () => {
+    const { GET, OPTIONS } = await import("@/app/.well-known/mcp/server-card.json/route");
+    const reply = GET();
+    expect(reply.headers.get("content-type")).toContain("application/mcp-server-card+json");
+    expect(await reply.json()).toEqual(JSON.parse(JSON.stringify(MCP_SERVER_CARD)));
+    for (const headers of [reply.headers, OPTIONS().headers]) {
+      expect(headers.get("access-control-allow-origin")).toBe("*");
+      expect(headers.get("access-control-allow-methods")).toContain("GET");
+      expect(headers.get("access-control-allow-headers")).toBe("Content-Type, If-None-Match");
+    }
+  });
+
   it("answers initialize", () => {
     const result = resultOf({
       jsonrpc: "2.0",
@@ -49,7 +114,7 @@ describe("public MCP tools", () => {
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
-        params: { protocolVersion: version },
+        params: { protocolVersion: version, ...CLIENT },
       });
       expect(result.protocolVersion).toBe(version);
       if (String(version) >= "2026-07-28") expect(answersDiscover, version).toBe(true);
@@ -77,9 +142,11 @@ describe("public MCP tools", () => {
       jsonrpc: "2.0",
       id: "a",
       method: "initialize",
-      params: { protocolVersion: "1999-01-01" },
+      params: { protocolVersion: "1999-01-01", ...CLIENT },
     });
     expect(result.protocolVersion).toBe(MCP_DEFAULT_PROTOCOL);
+    // The spec asks for the latest revision the server supports.
+    expect(result.protocolVersion).toBe([...MCP_PROTOCOL_VERSIONS].sort().at(-1));
   });
 
   it("lists only the public read-only tools", () => {
@@ -291,7 +358,7 @@ describe("public MCP tools", () => {
       const fresh = await import("@/lib/agent/public-mcp");
       let id = 0;
       const requests: Record<string, unknown>[] = [
-        { method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {} } },
+        { method: "initialize", params: { protocolVersion: "2025-06-18", ...CLIENT } },
         { method: "tools/list" },
         { method: "ping" },
         ...fresh.publicMcpToolNames().map((name) => ({

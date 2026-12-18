@@ -1,4 +1,4 @@
-import { negotiatePublicMarkdown } from "@/lib/agent/markdown-negotiation";
+import { isPassthrough, negotiatePublicMarkdown } from "@/lib/agent/markdown-negotiation";
 import { TRIAL_SEAT_ENDED_MESSAGE } from "@/lib/billing/trial-seat-copy";
 import { NextResponse, type NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
@@ -309,8 +309,9 @@ export function isLegacyProxyPath(pathname: string): boolean {
 }
 
 /** HTML for a URL that can also be markdown must vary on Accept. */
-function continueHtml(): NextResponse {
+function continueHtml(pathname: string): NextResponse {
   const response = NextResponse.next();
+  if (isPassthrough(pathname)) return response;
   const existing = response.headers.get("Vary");
   const parts = (existing ?? "")
     .split(",")
@@ -422,7 +423,7 @@ export async function proxy(req: NextRequest) {
   // answers (PASSTHROUGH_PREFIXES).
   const markdown = markdownResponse(req, pathname);
   if (markdown) return markdown;
-  if (!gated) return continueHtml();
+  if (!gated) return continueHtml(pathname);
 
   // ── /api/* mutations — apply default IP rate-limit (RA-1540) ────────────────
   if (
@@ -550,7 +551,7 @@ export async function proxy(req: NextRequest) {
     }
   }
 
-  return continueHtml();
+  return continueHtml(pathname);
 }
 
 export const config = {

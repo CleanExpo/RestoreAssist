@@ -86,6 +86,25 @@ describe("POST /api/mcp", () => {
     expect(response.status).toBe(413);
   });
 
+  it("answers 400 when the request body cannot be read", async () => {
+    const { POST } = await import("../route");
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("upload aborted"));
+      },
+    });
+    const response = await POST(
+      new NextRequest("https://restoreassist.app/api/mcp", {
+        method: "POST",
+        headers: { accept: "application/json", "x-forwarded-for": "203.0.113.17" },
+        body,
+        duplex: "half",
+      } as never),
+    );
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.code).toBe(-32600);
+  });
+
   it("answers a body that is not valid UTF-8 with a parse error", async () => {
     const { POST } = await import("../route");
     const bytes = new TextEncoder().encode('{"jsonrpc":"2.0","id":"?","method":"ping"}');
@@ -188,6 +207,9 @@ describe("POST /api/mcp", () => {
     ["text/event-stream;q=0", null],
     ["*/*;q=0", null],
     ["application/jsonp", null],
+    ['application/json;x="a,b";q=0, text/event-stream', "text/event-stream"],
+    ["application/json; charset=utf-8", "application/json"],
+    ["application/json;q=high, text/event-stream;q=0.1", "text/event-stream"],
     ["text/html", null],
   ])("answers Accept %s in a format the caller accepts", async (accept, expected) => {
     const response = await post({ jsonrpc: "2.0", id: 1, method: "ping" }, accept);
@@ -226,7 +248,20 @@ describe("POST /api/mcp", () => {
             "mcp-protocol-version": version,
             "x-forwarded-for": "203.0.113.13",
           },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method,
+            ...(method === "initialize"
+              ? {
+                  params: {
+                    protocolVersion: version,
+                    capabilities: {},
+                    clientInfo: { name: "test", version: "0" },
+                  },
+                }
+              : {}),
+          }),
         }),
       );
     for (const method of ["server/discover", "tools/list", "tools/call"]) {
@@ -271,7 +306,7 @@ describe("POST /api/mcp", () => {
         body: "{not json",
       }),
     );
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(400);
     expect((await response.json()).error.code).toBe(-32700);
   });
 

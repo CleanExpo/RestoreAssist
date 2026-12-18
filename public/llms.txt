@@ -103,8 +103,11 @@ a user's behalf. Prefer these structured tools over scraping HTML.
   - email (string, required) — business email
   - message (string, required) — describe the question, current CRM situation, or trial request
 
-### request_signup
-- Method: GET https://restoreassist.app/start (redirects to /signup)
+## Start a free trial
+
+An ordinary link, not a WebMCP action.
+
+- Link: https://restoreassist.app/start (redirects a browser to /signup)
 - Purpose: Start a free trial. Sign-up creates the account and grants the trial. Optional ref and UTM query keys are kept.
 
 ## Information for AI Agents
