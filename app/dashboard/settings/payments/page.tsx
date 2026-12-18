@@ -10,6 +10,7 @@
  * business's own Stripe account.
  */
 
+import { apiErrorMessage } from "@/lib/api-error-message";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,13 @@ import {
   OFFERABLE_METHODS,
   type OfferableMethod,
 } from "@/lib/invoices/payment-methods";
-import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  EMPTY_TERMS,
+  PaymentTermsFields,
+  termsFromApi,
+  termsToApi,
+  type TermsValue,
+} from "@/components/invoices/PaymentTermsFields";
 
 interface Form {
   acceptedMethods: OfferableMethod[];
@@ -39,6 +46,7 @@ interface Form {
   payId: string;
   instructions: string;
   remindersEnabled: boolean;
+  terms: TermsValue;
 }
 
 const EMPTY: Form = {
@@ -49,6 +57,7 @@ const EMPTY: Form = {
   payId: "",
   instructions: "",
   remindersEnabled: false,
+  terms: EMPTY_TERMS,
 };
 
 export default function PaymentSettingsPage() {
@@ -77,6 +86,7 @@ export default function PaymentSettingsPage() {
             payId: s.payId ?? "",
             instructions: s.instructions ?? "",
             remindersEnabled: Boolean(s.remindersEnabled),
+            terms: termsFromApi(s),
           });
         }
       })
@@ -103,6 +113,8 @@ export default function PaymentSettingsPage() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           ...form,
+          terms: undefined,
+          ...termsToApi(form.terms),
           bankAccountName: form.bankAccountName || null,
           bankBsb: form.bankBsb || null,
           bankAccountNumber: form.bankAccountNumber || null,
@@ -213,6 +225,20 @@ export default function PaymentSettingsPage() {
                   onChange={(e) =>
                     setForm((f) => ({ ...f, instructions: e.target.value }))
                   }
+                />
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-slate-200 dark:border-slate-700 p-4">
+                <p className="font-medium text-sm">When clients pay you</p>
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  Your default. You can set different terms on each client
+                  (a homeowner, a commercial client, or an insurer you have an
+                  agreement with) and on a single job.
+                </p>
+                <PaymentTermsFields
+                  id="biz-terms"
+                  value={form.terms}
+                  onChange={(terms) => setForm((f) => ({ ...f, terms }))}
                 />
               </div>
 

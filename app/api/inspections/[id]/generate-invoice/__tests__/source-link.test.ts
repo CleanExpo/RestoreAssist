@@ -5,6 +5,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/auth/redact-money");
 import { NextRequest } from "next/server";
 
+// Payment terms (founder ruling 17/12/2026): stood in so each test sets them.
+const loadJobTerms = vi.hoisted(() => vi.fn());
+const loadDeductibleDeposit = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/invoices/job-billing-terms", () => ({
+  loadJobTerms: (...a: unknown[]) => loadJobTerms(...a),
+  loadDeductibleDeposit: (...a: unknown[]) => loadDeductibleDeposit(...a),
+}));
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 // RA-8066: whose invoices count for a job is proven on a database in
@@ -130,6 +137,14 @@ import { dollarsToCents, lineSubtotalCents } from "@/lib/invoices/calc";
 const mockSession = getServerSession as unknown as ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  loadJobTerms.mockResolvedValue({
+    type: "NET_DAYS",
+    depositPercent: null,
+    netDays: 30,
+    note: null,
+    source: "default",
+  });
+  loadDeductibleDeposit.mockResolvedValue(null);
   vi.clearAllMocks();
   mockSession.mockResolvedValue({
     user: { id: "u_1", email: "tech@test.com" },
@@ -293,6 +308,110 @@ describe("inspection generate-invoice source link", () => {
         previousValue: "APPROVED",
         newValue: "LOCKED",
       }),
+    });
+  });
+
+  it("founder ruling 17/12/2026: the due date and terms follow the job's terms, and a deposit already invoiced is deducted", async () => {
+    inspectionFindFirst.mockResolvedValue({
+      id: "insp_1",
+      status: "SUBMITTED",
+      signedAt: new Date("2026-08-09T00:00:00.000Z"),
+      reportId: "report_1",
+      inspectionNumber: "INS-100",
+      propertyAddress: "1 Test St",
+      report: {
+        id: "report_1",
+        userId: "u_1",
+        title: "Test report",
+        propertyAddress: "1 Test St",
+        clientId: "client_1",
+        client: {
+          id: "client_1",
+          userId: "u_1",
+          name: "Test Client",
+          email: "client@test.com",
+          phone: null,
+          address: "1 Test St",
+        },
+      },
+    });
+    estimateFindFirst.mockResolvedValue({
+      id: "estimate_1",
+      version: 1,
+      overheads: 0,
+      profit: 0,
+      contingency: 0,
+      escalation: 0,
+      termsType: "DEPOSIT",
+      depositPercent: 50,
+      netDays: 7,
+      termsNote: null,
+      lineItems: [
+        {
+          id: "estimate_line_1",
+          code: null,
+          category: "Water",
+          description: "Extract",
+          qty: 2,
+          unit: "item",
+          rate: 50,
+          subtotal: 100,
+          isPassThrough: false,
+          taxType: "OUTPUT",
+          xeroAccountCode: null,
+        },
+      ],
+    });
+    loadJobTerms.mockResolvedValue({
+      type: "DEPOSIT",
+      depositPercent: 50,
+      netDays: 7,
+      note: null,
+      source: "job",
+    });
+    loadDeductibleDeposit.mockResolvedValue({
+      invoiceNumber: "RA-2026-0007",
+      status: "PAID",
+      subtotalExGST: 5000,
+      gstAmount: 500,
+      totalIncGST: 5500,
+    });
+    txInvoiceCreate.mockResolvedValue({
+      id: "inv_1",
+      invoiceNumber: "RA-2026-0008",
+      totalIncGST: 5500,
+      lineItems: [{ id: "li1" }, { id: "li2" }],
+    });
+
+    const before = Date.now();
+    const res = await POST(
+      new NextRequest("http://localhost/api/x", { method: "POST" }),
+      { params: Promise.resolve({ id: "insp_1" }) },
+    );
+    expect(res.status).toBe(201);
+    expect(loadJobTerms).toHaveBeenCalledWith(
+      expect.objectContaining({ jobOwnerId: "u_1", clientId: "client_1" }),
+    );
+    const data = txInvoiceCreate.mock.calls[0][0].data;
+    const days = Math.round(
+      (data.dueDate.getTime() - data.invoiceDate.getTime()) / 86_400_000,
+    );
+    expect(days).toBe(7);
+    expect(data.invoiceDate.getTime()).toBeGreaterThanOrEqual(before);
+    expect(data.terms).toBe(
+      "A 50% deposit is due on acceptance, before work starts. The balance is due 7 days from the final invoice.",
+    );
+    // $100 + $10 GST, less the $50 + $5 deposit.
+    expect(data.subtotalExGST).toBe(5000);
+    expect(data.gstAmount).toBe(500);
+    expect(data.totalIncGST).toBe(5500);
+    expect(data.amountDue).toBe(5500);
+    const lines = data.lineItems.create;
+    expect(lines[lines.length - 1]).toMatchObject({
+      description: "Less deposit invoiced (RA-2026-0007)",
+      subtotal: -5000,
+      gstAmount: -500,
+      total: -5500,
     });
   });
 

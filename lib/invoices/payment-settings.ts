@@ -12,6 +12,7 @@
 import { prisma } from "@/lib/prisma";
 import { getOrganizationOwner } from "@/lib/organization-credits";
 
+import { validateTerms } from "./payment-terms";
 import {
   METHOD_LABELS,
   OFFERABLE_METHODS,
@@ -29,6 +30,11 @@ export interface PaymentSettingsInput {
   instructions: string | null;
   /** Automatic reminders for unpaid invoices; off unless switched on. */
   remindersEnabled: boolean;
+  /** Default payment terms (null = 30 days from invoice). See payment-terms.ts. */
+  termsType: string | null;
+  depositPercent: number | null;
+  netDays: number | null;
+  termsNote: string | null;
 }
 
 export type ValidationResult =
@@ -80,7 +86,13 @@ export function validatePaymentSettings(body: unknown): ValidationResult {
   if (acct !== null && !/^\d{5,16}$/.test(acct)) {
     return { ok: false, error: "An account number is 5 to 16 digits" };
   }
+  const terms = validateTerms(b, true);
+  if (!terms.ok) return { ok: false, error: terms.error };
   const value: PaymentSettingsInput = {
+    termsType: terms.value.termsType,
+    depositPercent: terms.value.depositPercent,
+    netDays: terms.value.netDays,
+    termsNote: terms.value.termsNote ?? null,
     acceptedMethods: methods,
     bankAccountName: text(b.bankAccountName),
     bankBsb: bsb,
@@ -111,6 +123,10 @@ export const PAYMENT_SETTINGS_SELECT = {
   payId: true,
   instructions: true,
   remindersEnabled: true,
+  termsType: true,
+  depositPercent: true,
+  netDays: true,
+  termsNote: true,
 } as const;
 
 /** The business owner whose settings apply to this user's invoices. */
