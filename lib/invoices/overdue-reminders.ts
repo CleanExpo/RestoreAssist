@@ -32,6 +32,7 @@ import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
 import { getFromEmail, withEmailTimeout } from "@/lib/email";
 import type { CronJobResult } from "@/lib/cron/runner";
+import { readEnv } from "@/lib/env";
 
 export type ReminderStage =
   | "BEFORE_DUE"
@@ -226,7 +227,7 @@ export async function sendInvoiceReminders(
 
     const businessName =
       fresh.user.businessName || fresh.user.name || "RestoreAssist";
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://restoreassist.app";
+    const appUrl = readEnv("NEXT_PUBLIC_APP_URL") || "https://restoreassist.app";
     const base = {
       invoiceNumber: fresh.invoiceNumber,
       dueDate: fresh.dueDate,

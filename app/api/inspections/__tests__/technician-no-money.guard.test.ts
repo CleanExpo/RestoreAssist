@@ -149,6 +149,7 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/admin/usage/route.ts": "ADMIN only (verifyAdminFromDb); platform AI usage cost",
   "api/cron/sync-invoices/route.ts": "CRON_SECRET only; answers job counts",
   "api/cron/sync-xero-payments/route.ts": "CRON_SECRET only; writes payment state, answers counts",
+  "api/cron/invoice-reminders/route.ts": "CRON_SECRET only; emails the business's own clients, answers counts",
   "api/inspections/[id]/submit/route.ts": "writes the cost estimate; the answer carries no money",
   "api/integrations/metrics/route.ts": "counts of synced payments, no amount",
   "api/integrations/nir-sync/route.ts": "pushes totals to the accounting system; answers status and counts",
