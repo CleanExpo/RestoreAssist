@@ -3,8 +3,7 @@ name: Nexus release receipt (CI)
 # Posts the `nexus/release-receipt` commit status from CI, so a receipt no longer
 # needs a manual gate run on Phill's MacBook (UNI-3575). Codex reviews the PR's
 # diff against its base; the receipt is success only when Codex returns PASS
-# with zero P0/P1 findings, other than those git data confirms are in files the
-# PR does not change (fail-closed, scripts/ci/nexus-receipt/verdict.mjs).
+# with zero P0/P1 findings (fail-closed, scripts/ci/nexus-receipt/verdict.mjs).
 # Type-check, lint and tests stay in pr-checks.yml and are required separately.
 #
 # SECURITY: this job holds a Codex credential, so it must never run PR code.
@@ -90,8 +89,6 @@ jobs:
         run: |
           echo "CODEX_HOME=$RUNNER_TEMP/codex" >> "$GITHUB_ENV"
           echo "CODEX_EXIT=not-run" >> "$GITHUB_ENV"
-          echo "TRACKED_FILES=$RUNNER_TEMP/tracked-files" >> "$GITHUB_ENV"
-          echo "CHANGED_FILES=$RUNNER_TEMP/changed-files" >> "$GITHUB_ENV"
 
       - name: Check a Codex credential is configured
         id: cred
@@ -183,16 +180,11 @@ jobs:
       # all be denied, and reading the checkout and running git must work.
       # Byte counts only; nothing is printed. A breach, a failed control or a
       # probe that could not run fails this step, and the review does not run.
-      # The two git listings are what the verdict step trusts about the diff
-      # (RA-9206). They are written here, before the model runs and outside the
-      # checkout it can see; if either fails, so does this step.
       - name: Sandbox preflight
         id: preflight
         if: steps.cred.outputs.mode != 'none'
         run: |
           git -C pr fetch --no-tags origin "$BASE_REF"
-          git -C pr ls-tree -r -z HEAD > "$TRACKED_FILES"
-          git -C pr diff --name-only --no-renames -z "origin/$BASE_REF...HEAD" > "$CHANGED_FILES"
           node trusted/scripts/ci/nexus-receipt/sandbox.mjs preflight --checkout pr --codex-home "$CODEX_HOME" --base "$BASE_REF"
 
       # Runs only after a clean preflight. The owner builds the command, cuts

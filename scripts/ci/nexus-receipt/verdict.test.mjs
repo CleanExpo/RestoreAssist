@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   decide,
-  diffScope,
   renderComment,
   COMMENT_MARKER,
   credentialStrings,
@@ -66,142 +65,22 @@ test('any P0 or P1 fails even when the verdict says PASS', () => {
   }
 });
 
-// --- P0/P1 outside the diff (RA-9206) ----------------------------------------
-// The listings the workflow writes: every tracked file, and what the PR changes.
-const entry = (path, mode = '100644', type = 'blob') => `${mode} ${type} ${'a'.repeat(40)}\t${path}\0`;
-const CHANGED = ['lib/price.ts', 'app/b/route.ts', 'docs/removed.md'];
-const changedZ = CHANGED.map((p) => `${p}\0`).join('');
-const trackedZ = [
-  entry('lib/old.ts'), entry('bin/run.sh', '100755'), entry('app/a/[id]/route.ts'), entry('price.ts'),
-  entry('lib/price.ts'), entry('app/b/route.ts'),
-  entry('lib/link.ts', '120000'), entry('vendor/sub', '160000', 'commit'),
-].join('');
-const SCOPE = diffScope(trackedZ, changedZ);
-const old = (over = {}) => ({
-  severity: 'P1', title: 'wrong total', file: 'lib/old.ts', introducedByDiff: false,
-  evidence: 'lib/old.ts:12 a zero quantity gives a wrong total', ...over,
-});
-const BLOCKED = {
-  state: 'failure',
-  description: 'BLOCK reviewer=codex 1 P0/P1 finding(s); finding text withheld',
-};
-
-test('a P0 or P1 git data confirms is outside the diff does not block, and is never silent', () => {
-  for (const f of [
-    old(), old({ severity: 'P0' }),
-    old({ file: 'bin/run.sh', evidence: 'See bin/run.sh:3. An empty argument deletes the folder' }),
-    old({ file: 'app/a/[id]/route.ts', evidence: '(app/a/[id]/route.ts:9) returns another tenant' }),
+test('nothing the model says about where a P0 or P1 came from excuses it (RA-9206)', () => {
+  // The last two are the spellings that got past a check of the model's text.
+  for (const evidence of [
+    'lib/old.ts:12 was already wrong before this pull request',
+    'lib/old.ts:1junk wrong invoice total',
+    'lib/old.ts:1 caused by "caf\\303\\251.ts":4',
   ]) {
-    const raw = verdict('PASS', [f, finding('P3')]);
-    assert.deepEqual(decide(raw, RAN, SCOPE), {
-      state: 'success',
-      description: 'PASS reviewer=codex ci findings=2 (1 P0/P1 outside this diff)',
-    }, f.evidence);
-    const body = renderComment(raw, SHA, RUN_URL, RAN, SCOPE).split('\n');
-    assert.ok(body.includes(`| ${f.severity} | 1 |`));
-    assert.ok(body.includes(
-      '1 of the P0/P1 findings are in files this pull request does not change. They did not block it, and they still need fixing.'
-    ));
-  }
-});
-
-test('a P0 or P1 the git data does not confirm as outside the diff still blocks', () => {
-  const cases = {
-    'the model says the diff introduced it': old({ introducedByDiff: true }),
-    'the cited file is changed': old({ file: 'lib/price.ts', evidence: 'lib/price.ts:1 x' }),
-    'the cited file is removed': old({ file: 'docs/removed.md', evidence: 'docs/removed.md:1 x' }),
-    'no such file': old({ file: 'lib/none.ts', evidence: 'lib/none.ts:1 x' }),
-    'file carries a line number': old({ file: 'lib/old.ts:12' }),
-    'file is ./ relative': old({ file: './lib/old.ts' }),
-    'file climbs out and back': old({ file: 'lib/../lib/old.ts' }),
-    'file is another case': old({ file: 'lib/Old.ts', evidence: 'lib/Old.ts:1 x' }),
-    'file is a link': old({ file: 'lib/link.ts', evidence: 'lib/link.ts:1 x' }),
-    'file is a submodule': old({ file: 'vendor/sub', evidence: 'vendor/sub:1 x' }),
-    'evidence cites no line': old({ evidence: 'lib/old.ts is wrong' }),
-    'evidence cites line 0': old({ evidence: 'lib/old.ts:0 x' }),
-    'evidence cites another file': old({ evidence: 'bin/run.sh:3 x' }),
-    'evidence cites a longer path': old({ file: 'price.ts', evidence: 'src/price.ts:3 x' }),
-    'evidence names a changed file': old({ evidence: 'lib/old.ts:12 now gets null from lib/price.ts' }),
-    'evidence names a changed file by its last part': old({ evidence: 'lib/old.ts:12 see PRICE.TS:4' }),
-    'title names a changed file': old({ title: 'price.ts drops the check' }),
-    'a changed file shares the cited name': old({
-      file: 'price.ts', evidence: 'price.ts:3 is called by lib/price.ts',
-    }),
-    'part of the finding was redacted': old({ evidence: 'lib/old.ts:12 called by [REDACTED]' }),
-  };
-  for (const [name, f] of Object.entries(cases)) {
     for (const v of ['PASS', 'BLOCK']) {
       for (const severity of ['P0', 'P1']) {
-        assert.deepEqual(decide(verdict(v, [{ ...f, severity }]), RAN, SCOPE), BLOCKED, `${name}, ${v} ${severity}`);
+        const raw = verdict(v, [{ ...finding(severity), file: 'lib/old.ts', introducedByDiff: false, evidence }]);
+        assert.deepEqual(decide(raw, RAN), {
+          state: 'failure',
+          description: 'BLOCK reviewer=codex 1 P0/P1 finding(s); finding text withheld',
+        }, `${v} ${severity} ${evidence}`);
       }
     }
-  }
-});
-
-test('a changed file whose name extends the cited one is still seen', () => {
-  const scope = diffScope(entry('lib/old.ts') + entry('lib/old.ts.tmpl'), 'lib/old.ts.tmpl\0');
-  assert.equal(decide(verdict('PASS', [old()]), RAN, scope).state, 'success');
-  const f = old({ evidence: 'lib/old.ts:12 is built from lib/old.ts.tmpl' });
-  assert.deepEqual(decide(verdict('PASS', [f]), RAN, scope), BLOCKED);
-});
-
-test('missing, cut-off or unreadable git listings excuse nothing', () => {
-  const bad = {
-    'no listings': [undefined, undefined], 'both empty': ['', ''],
-    'no tracked list': ['', changedZ], 'no changed list': [trackedZ, ''],
-    'changed list cut off': [trackedZ, changedZ.slice(0, -1)],
-    'tracked list cut off': [trackedZ.slice(0, -1), changedZ],
-    'empty changed entry': [trackedZ, `${changedZ}\0`],
-    'tracked list is names only': ['lib/old.ts\0', changedZ],
-  };
-  for (const [name, [tracked, changed]] of Object.entries(bad)) {
-    assert.equal(diffScope(tracked, changed), null, name);
-    assert.deepEqual(decide(verdict('PASS', [old()]), RAN, diffScope(tracked, changed)), BLOCKED, name);
-  }
-  assert.deepEqual(decide(verdict('PASS', [old()]), RAN), BLOCKED, 'scope left out');
-  assert.equal(decide(verdict('PASS', [old()]), RAN, SCOPE).state, 'success', 'the control');
-});
-
-test('an excused finding never carries a blocking one, or a BLOCK verdict, through', () => {
-  assert.deepEqual(decide(verdict('PASS', [old(), finding('P1')]), RAN, SCOPE), BLOCKED);
-  assert.deepEqual(decide(verdict('BLOCK', [old()]), RAN, SCOPE), {
-    state: 'failure', description: 'Codex verdict was BLOCK',
-  });
-  assert.equal(decide(verdict('PASS', [old()]), '1', SCOPE).state, 'failure');
-});
-
-test('CLI: the listings git writes decide, and without them the same verdict blocks', () => {
-  // A real repository, the exact commands the workflow runs, the real entry point.
-  const dir = mkdtempSync(join(tmpdir(), 'scope-'));
-  const git = (...a) => {
-    const r = spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8' });
-    assert.equal(r.status, 0, r.stderr);
-    return r.stdout;
-  };
-  git('init', '-q', '-b', 'main');
-  for (const f of ['old.ts', 'moved.ts', 'edited.ts']) writeFileSync(join(dir, f), `${f}\n`);
-  git('add', '.');
-  git('commit', '-qm', 'base');
-  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  git('mv', 'moved.ts', 'naïve name.ts');
-  writeFileSync(join(dir, 'edited.ts'), 'edited\n');
-  git('commit', '-qam', 'head');
-  const at = (n, text) => { writeFileSync(join(dir, n), text); return join(dir, n); };
-  const env = {
-    CODEX_EXIT: '0',
-    TRACKED_FILES: at('tracked', git('ls-tree', '-r', '-z', 'HEAD')),
-    CHANGED_FILES: at('changed', git('diff', '--name-only', '--no-renames', '-z', 'origin/main...HEAD')),
-  };
-  const on = (file) => at('v.json', verdict('PASS', [old({ file, evidence: `${file}:1 x` })]));
-  const ok = run([on('old.ts')], env);
-  assert.equal(ok.stdout, 'success|PASS reviewer=codex ci findings=1 (1 P0/P1 outside this diff)\n');
-  assert.match(run(['--comment', on('old.ts'), SHA, RUN_URL], env).stdout, /Release receipt: PASS/);
-  for (const file of ['edited.ts', 'moved.ts', 'naïve name.ts']) {
-    assert.equal(run([on(file)], env).stdout, `failure|${BLOCKED.description}\n`, file);
-  }
-  for (const gone of ['TRACKED_FILES', 'CHANGED_FILES']) {
-    const r = run([on('old.ts')], { ...env, [gone]: join(dir, 'absent') });
-    assert.equal(r.stdout, `failure|${BLOCKED.description}\n`, gone);
   }
 });
 

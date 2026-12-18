@@ -5,11 +5,7 @@
 // TWO RULES THIS FILE EXISTS TO KEEP (UNI-3575 review, 28/11/2026)
 //
 // 1. Absent evidence is a failure. Success needs a Codex exit code that is
-//    exactly the text "0", and a schema-valid PASS with zero P0/P1 findings,
-//    other than findings outsideDiff() confirms are outside the pull request.
-//    That confirmation uses git data the runner wrote before the model started
-//    (RA-9206). The model's own introducedByDiff never excuses anything alone,
-//    and missing, cut-off or unreadable git data excuses nothing.
+//    exactly the text "0", and a schema-valid PASS with zero P0/P1 findings.
 //    Nothing on that path has a default: a missing, empty or malformed exit
 //    code, a missing file and an unreadable verdict all fail. Do not add
 //    `= '0'` or `?? '0'` anywhere here; "nobody recorded it" is not "it passed".
@@ -20,15 +16,14 @@
 //    cannot make that text safe (a token split into spaced chunks walked past
 //    one), so none of it is copied out. What is published is built only from:
 //      - the fixed wording in this file;
-//      - how many findings there are at each severity, and how many P0/P1 were
-//        confirmed outside the diff, each capped at COUNT_CAP;
+//      - how many findings there are at each severity, capped at COUNT_CAP;
 //      - the Codex exit code, when it is one to three digits;
 //      - the head commit, when it is 40 lower-case hex characters;
 //      - the run link, when it is this shape: an Actions run on github.com.
 //    No finding title, file name or summary leaves the runner. To read them,
 //    run the release-gate review locally on the same commit.
 //    Known limit: the outcome and the capped counts are still chosen by the
-//    model, so a review run can signal about 22 bits. That is accepted; it is
+//    model, so a review run can signal about 18 bits. That is accepted; it is
 //    the smallest channel that still says how badly a PR is blocked.
 //
 // scrub() and --mask stay as a second layer for the verdict file on disk and
@@ -37,8 +32,7 @@
 // Usage (via verdict.mjs):
 //   verdict.mjs <verdict.json>
 //     Prints `success|<description>` or `failure|<description>`; exit 0 / 1.
-//     Reads CODEX_EXIT, which must be exactly "0" for a success, and the two
-//     git listings named by TRACKED_FILES and CHANGED_FILES (see diffScope).
+//     Reads CODEX_EXIT, which must be exactly "0" for a success.
 //   verdict.mjs --comment <verdict.json> <sha> <runUrl>
 //     Prints the PR comment body.
 //   verdict.mjs --scrub <file> [auth.json]
@@ -56,7 +50,6 @@ const BLOCKING = new Set(['P0', 'P1']);
 // An unbroken run this long is not prose or a path segment; scrub() treats it
 // as a possible encoded credential.
 const LONG_TOKEN = /[A-Za-z0-9+=_-]{32,}/g;
-const REDACTED = '[REDACTED]';
 
 // --- what may be published -------------------------------------------------
 const COUNT_CAP = 20;
@@ -88,8 +81,8 @@ export function credentialStrings(authRaw, extra = []) {
 
 export function scrubString(s, secrets) {
   let out = String(s);
-  for (const secret of secrets) out = out.split(secret).join(REDACTED);
-  return out.replace(LONG_TOKEN, REDACTED);
+  for (const secret of secrets) out = out.split(secret).join('[REDACTED]');
+  return out.replace(LONG_TOKEN, '[REDACTED]');
 }
 
 // Second layer only, for the file on disk. Scrubs decoded JSON values when the
@@ -137,63 +130,9 @@ export function schemaError(v) {
   return null;
 }
 
-// --- what the runner knows about the diff (RA-9206) --------------------------
-// `git -z` output ends every entry with NUL, so text that does not end with one
-// is empty or was cut off, and proves nothing.
-function zEntries(text) {
-  if (typeof text !== 'string' || !text.endsWith('\0')) return null;
-  return text.slice(0, -1).split('\0');
-}
-
-/**
- * What the pull request does and does not touch, from two git listings the
- * workflow writes before the model runs:
- *   tracked: `git ls-tree -r -z HEAD`
- *   changed: `git diff --name-only --no-renames -z origin/<base>...HEAD`
- * Returns { untouched, changedNames }, or null when either listing is unproven.
- * Only ordinary files can be untouched: a link's or submodule's content can
- * change without its own entry changing.
- */
-export function diffScope(tracked, changed) {
-  const tree = zEntries(tracked);
-  const diff = zEntries(changed);
-  if (!tree || !diff || diff.includes('')) return null;
-  const touched = new Set(diff);
-  const untouched = new Set();
-  for (const line of tree) {
-    const m = /^(\d{6}) (\w+) [0-9a-f]{40,64}\t([^]+)$/.exec(line);
-    if (!m) return null;
-    if (/^100(644|755)$/.test(m[1]) && m[2] === 'blob' && !touched.has(m[3])) untouched.add(m[3]);
-  }
-  return { untouched, changedNames: diff.map((p) => p.split('/').pop().toLowerCase()) };
-}
-
-/**
- * True only when a P0/P1 is CONFIRMED to lie outside the diff. Every doubt is a
- * false, and a false blocks. All of these must hold:
- *   - the runner's listings were read (scope is not null);
- *   - the model itself says the diff did not introduce the problem;
- *   - the cited file is, exactly, an ordinary tracked file the diff leaves alone;
- *   - the evidence cites a line in that file;
- *   - the finding names no file the diff changes, and nothing in it was redacted,
- *     so a cause the model saw inside the diff is never excused.
- * Known limit: a model that wrongly says "not introduced" about an untouched
- * file, and names no changed file, is believed. Code cannot judge cause.
- */
-function outsideDiff(f, scope) {
-  if (!scope || f.introducedByDiff !== false || !scope.untouched.has(f.file)) return false;
-  const text = `${f.title}\n${f.evidence}`;
-  if (text.includes(REDACTED)) return false;
-  // The cited path as a whole, never as a piece of a longer path.
-  const own = `(?<![\\w./@-])${f.file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`;
-  if (!new RegExp(`${own}:[1-9]\\d*`).test(f.evidence)) return false;
-  const rest = text.replace(new RegExp(`${own}(?![\\w/-]|\\.\\w)`, 'g'), ' ').toLowerCase();
-  return !scope.changedNames.some((name) => rest.includes(name));
-}
-
 // The single place a verdict is judged. `counts` is set only when the review
 // ran to the end and wrote a schema-valid verdict; it holds numbers, never text.
-function assess(raw, codexExit, scope) {
+function assess(raw, codexExit) {
   if (codexExit !== EXIT_OK) {
     const printable = typeof codexExit === 'string' && PRINTABLE_EXIT.test(codexExit);
     return {
@@ -214,35 +153,34 @@ function assess(raw, codexExit, scope) {
   if (err) return { state: 'failure', description: `Codex verdict invalid: ${err}`, counts: null };
   const counts = Object.fromEntries(SEVERITY_ORDER.map((s) => [s, 0]));
   for (const f of v.findings) counts[f.severity] += 1;
-  const serious = v.findings.filter((f) => BLOCKING.has(f.severity));
-  const outside = serious.filter((f) => outsideDiff(f, scope)).length;
-  const blocking = serious.length - outside;
+  // Every reported P0/P1 blocks (RA-9206). Nothing the model writes about where
+  // a problem came from, in introducedByDiff or in its evidence, excuses one:
+  // no data the runner holds can confirm a cause. introducedByDiff is only a
+  // note for whoever reads the verdict.
+  const blocking = SEVERITY_ORDER.filter((s) => BLOCKING.has(s)).reduce(
+    (n, s) => n + counts[s],
+    0
+  );
   if (blocking > 0) {
     return {
       state: 'failure',
       description: `BLOCK reviewer=codex ${shownCount(blocking)} P0/P1 finding(s); finding text withheld`,
       counts,
-      outside,
     };
   }
   if (v.verdict !== 'PASS') {
-    return { state: 'failure', description: 'Codex verdict was BLOCK', counts, outside };
+    return { state: 'failure', description: 'Codex verdict was BLOCK', counts };
   }
   return {
     state: 'success',
-    // An excused P0/P1 is never silent: the status says how many there were.
-    description:
-      `PASS reviewer=codex ci findings=${shownCount(v.findings.length)}` +
-      (outside > 0 ? ` (${shownCount(outside)} P0/P1 outside this diff)` : ''),
+    description: `PASS reviewer=codex ci findings=${shownCount(v.findings.length)}`,
     counts,
-    outside,
   };
 }
 
 // codexExit has no default on purpose (rule 1): leaving it out is a failure.
-// Leaving scope out excuses nothing: every P0/P1 blocks.
-export function decide(raw, codexExit, scope) {
-  const { state, description } = assess(raw, codexExit, scope);
+export function decide(raw, codexExit) {
+  const { state, description } = assess(raw, codexExit);
   return { state, description };
 }
 
@@ -250,8 +188,8 @@ export const COMMENT_MARKER = '<!-- nexus-release-receipt -->';
 
 // The PR comment. Fixed wording and counts only (rule 2): it tells the reader
 // how many findings block the PR, not what they say.
-export function renderComment(raw, sha, runUrl, codexExit, scope) {
-  const { state, description, counts, outside } = assess(raw, codexExit, scope);
+export function renderComment(raw, sha, runUrl, codexExit) {
+  const { state, description, counts } = assess(raw, codexExit);
   const commit =
     typeof sha === 'string' && FULL_SHA.test(sha)
       ? `\`${sha.slice(0, 12)}\``
@@ -267,12 +205,6 @@ export function renderComment(raw, sha, runUrl, codexExit, scope) {
   if (counts) {
     lines.push('', '| Severity | Findings |', '| --- | --- |');
     for (const s of SEVERITY_ORDER) lines.push(`| ${s} | ${shownCount(counts[s])} |`);
-  }
-  if (outside > 0) {
-    lines.push(
-      '',
-      `${shownCount(outside)} of the P0/P1 findings are in files this pull request does not change. They did not block it, and they still need fixing.`
-    );
   }
   if (state !== 'success') {
     lines.push(
@@ -313,13 +245,12 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   }
   // No default (rule 1): an unset CODEX_EXIT stays undefined and fails.
   const codexExit = env.CODEX_EXIT;
-  const scope = diffScope(readOrEmpty(env.TRACKED_FILES), readOrEmpty(env.CHANGED_FILES));
   if (first === '--comment') {
     const [file, sha, runUrl] = rest;
-    process.stdout.write(renderComment(readOrEmpty(file), sha, runUrl, codexExit, scope) + '\n');
+    process.stdout.write(renderComment(readOrEmpty(file), sha, runUrl, codexExit) + '\n');
     return 0;
   }
-  const { state, description } = decide(readOrEmpty(first), codexExit, scope);
+  const { state, description } = decide(readOrEmpty(first), codexExit);
   process.stdout.write(`${state}|${description}\n`);
   return state === 'success' ? 0 : 1;
 }

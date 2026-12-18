@@ -55,21 +55,6 @@ const RECEIPT_STEPS = [
 const OWNER = 'node trusted/scripts/ci/nexus-receipt/sandbox.mjs';
 const REVIEW_IF = "steps.cred.outputs.mode != 'none' && steps.preflight.outcome == 'success'";
 const ALWAYS_IF = "always() && steps.cred.outputs.mode != 'none'";
-// What the verdict step trusts about the diff (RA-9206). Both steps are held to
-// their exact text: the listings must come from git, be complete, and exist
-// before the model starts.
-const SET_PATHS = [
-  'echo "CODEX_HOME=$RUNNER_TEMP/codex" >> "$GITHUB_ENV"',
-  'echo "CODEX_EXIT=not-run" >> "$GITHUB_ENV"',
-  'echo "TRACKED_FILES=$RUNNER_TEMP/tracked-files" >> "$GITHUB_ENV"',
-  'echo "CHANGED_FILES=$RUNNER_TEMP/changed-files" >> "$GITHUB_ENV"',
-].join('\n');
-const PREFLIGHT = [
-  'git -C pr fetch --no-tags origin "$BASE_REF"',
-  'git -C pr ls-tree -r -z HEAD > "$TRACKED_FILES"',
-  'git -C pr diff --name-only --no-renames -z "origin/$BASE_REF...HEAD" > "$CHANGED_FILES"',
-  `${OWNER} preflight --checkout pr --codex-home "$CODEX_HOME" --base "$BASE_REF"`,
-].join('\n');
 // Text that must not appear anywhere in the workflow. `codex exec` belongs to
 // the owner alone; the flags would undo the profile or widen what it sees.
 const FORBIDDEN_TEXT = [
@@ -106,12 +91,6 @@ export function sandboxProblems(yamlText, wf) {
   if (pre.id !== 'preflight' || !run('Sandbox preflight').includes(`${OWNER} preflight --checkout pr --codex-home "$CODEX_HOME"`))
     problems.push('the preflight is missing, has another id, or does not test the real layout');
   if (pre['continue-on-error'] !== undefined) problems.push('the preflight may fail quietly');
-  if (run('Set paths').trim() !== SET_PATHS) problems.push('the paths are not set exactly as reviewed');
-  if (run('Sandbox preflight').trim() !== PREFLIGHT)
-    problems.push('the git listings and preflight are not exactly the reviewed commands');
-  const overridden = steps.filter((s) => /\b(TRACKED_FILES|CHANGED_FILES)\b/.test(JSON.stringify(s)))
-    .map((s) => s.name).filter((n) => n !== 'Set paths' && n !== 'Sandbox preflight');
-  if (overridden.length) problems.push(`the git listings are touched by: ${overridden.join(', ')}`);
   const review = step('Codex review of the diff');
   if (review.if !== REVIEW_IF) problems.push('the review does not wait for a clean preflight');
   if (!run('Codex review of the diff').includes(`${OWNER} review --checkout pr --base "$BASE_REF"`))
@@ -331,15 +310,6 @@ test('each way of loosening the review sandbox is caught (RA-8676)', () => {
       '      - name: Scrub credentials from the verdict', `${preflightBlock}      - name: Scrub credentials from the verdict`),
     'preflight may fail quietly': mutate(good, '        id: preflight\n',
       '        id: preflight\n        continue-on-error: true\n'),
-    'changed-file list missing': mutate(good,
-      '          git -C pr diff --name-only --no-renames -z "origin/$BASE_REF...HEAD" > "$CHANGED_FILES"\n', ''),
-    'changed-file list may fail quietly': mutate(good, '> "$CHANGED_FILES"', '> "$CHANGED_FILES" || true'),
-    'renames hidden from the changed-file list': mutate(good, ' --no-renames', ''),
-    'changed-file list path moved into the checkout': mutate(good,
-      'CHANGED_FILES=$RUNNER_TEMP/changed-files', 'CHANGED_FILES=pr/changed-files'),
-    'changed-file list swapped at the verdict': mutate(good,
-      '      - name: Post receipt\n        if: always() && steps.cred.outputs.mode != \'none\'\n        env:\n',
-      '      - name: Post receipt\n        if: always() && steps.cred.outputs.mode != \'none\'\n        env:\n          CHANGED_FILES: pr/list\n'),
     'review no longer waits for the preflight': mutate(good, ` && steps.preflight.outcome == 'success'`, ''),
     'review flag widens the sandbox': mutate(good, reviewRun, `${reviewRun} --add-dir /`),
     'sandbox switched off by flag': mutate(good, reviewRun, `${reviewRun} --dangerously-bypass-approvals-and-sandbox`),
