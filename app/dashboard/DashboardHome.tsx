@@ -311,14 +311,6 @@ function DashboardContent({
   );
 
   const {
-    loading: clientsLoading,
-    error: clientsError,
-    refetch: refetchClients,
-  } = useFetchWithError<{
-    clients: Array<{ id: string; name: string; createdAt: string }>;
-  }>("/api/clients");
-
-  const {
     data: inspectionsRaw,
     loading: inspectionsLoading,
     error: inspectionsError,
@@ -387,7 +379,7 @@ function DashboardContent({
         (a, b) =>
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       )
-      .slice(0, 4);
+      .slice(0, 3);
 
     const listsLoaded = Boolean(reportsRaw && inspectionsRaw);
     const hasAnyWork =
@@ -405,12 +397,6 @@ function DashboardContent({
           error: reportsError,
           loading: reportsLoading,
           retry: refetchReports,
-        },
-        {
-          label: "Clients",
-          error: clientsError,
-          loading: clientsLoading,
-          retry: refetchClients,
         },
         {
           label: "Inspections",
@@ -431,15 +417,12 @@ function DashboardContent({
     inspectionsRaw,
     invoicesRaw,
     reportsLoading,
-    clientsLoading,
     inspectionsLoading,
     invoicesLoading,
     reportsError,
-    clientsError,
     inspectionsError,
     invoicesError,
     refetchReports,
-    refetchClients,
     refetchInspections,
     refetchInvoices,
   ]);

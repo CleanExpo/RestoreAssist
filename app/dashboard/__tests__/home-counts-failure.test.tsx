@@ -34,8 +34,6 @@ beforeEach(() => {
   // The lists hold a capped page; each holds one row here.
   responses["/api/reports"] = () =>
     json({ reports: [{ id: "r", title: "Report", status: "DRAFT", createdAt: "2026-10-01T00:00:00Z" }] });
-  responses["/api/clients"] = () =>
-    json({ clients: [{ id: "c", name: "Client", createdAt: "2026-10-01T00:00:00Z" }] });
   responses["/api/inspections"] = () => json({ inspections: [] });
   responses["/api/invoices"] = () => json({ invoices: [{ id: "i", invoiceNumber: "INV-1", status: "SENT" }] });
   responses["/api/operations/completeness-inbox"] = () => json({ data: [], checked: 0, totalActive: 0, skipped: 0 });

@@ -26,7 +26,7 @@ const responses: Record<string, () => Response | Promise<Response>> = {};
 let fetchMock: ReturnType<typeof vi.fn>;
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const failure = (status = 500) => json({ error: { code: "INTERNAL", message: "Internal server error", eventId: "synthetic-error-1" } }, status);
-const resources = ["reports", "clients", "inspections", "invoices"];
+const resources = ["reports", "inspections", "invoices"];
 function hasResourceRequests() {
   return fetchMock.mock.calls.some(([url]) => resources.some((resource) => String(url).startsWith(`/api/${resource}`)));
 }
@@ -39,7 +39,6 @@ beforeEach(() => {
   for (const key of Object.keys(responses)) delete responses[key];
   responses["/api/workspace/status"] = () => json({ hasWorkspace: true, status: "READY", ready: true, workspaceId: "workspace-a" });
   responses["/api/reports"] = () => json({ reports: [report] });
-  responses["/api/clients"] = () => json({ clients: [{ id: "c-a", name: "Synthetic Client" }] });
   responses["/api/inspections"] = () => json({ inspections: [] });
   responses["/api/invoices"] = () => json({ invoices: [invoice] });
   responses["/api/operations/completeness-inbox"] = () => json({ data: [], checked: 0, totalActive: 0, skipped: 0 });
@@ -70,20 +69,20 @@ describe("dashboard resource failures and account separation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry workspace" }));
     expect(auth.update).toHaveBeenCalledOnce();
   });
-  it("preserves successful reports and invoices when clients return a 500, with correlation and targeted retry", async () => {
-    responses["/api/clients"] = () => failure();
+  it("preserves successful reports and invoices when inspections return a 500, with correlation and targeted retry", async () => {
+    responses["/api/inspections"] = () => failure();
     render(<DashboardPage />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Clients: Something went wrong on our side. Try again in a moment. Error ID: synthetic-error-1");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Inspections: Something went wrong on our side. Try again in a moment. Error ID: synthetic-error-1");
     expect(screen.getAllByText(report.title).length).toBeGreaterThan(0);
     expect(await screen.findByText(invoice.invoiceNumber)).toBeInTheDocument();
     // The figure has its own source, so a failed list page does not take it away.
     expect(screen.getByText("1 report still in draft or review.")).toBeInTheDocument();
     expect(screen.queryByText("Start the first job")).not.toBeInTheDocument();
     const count = fetchMock.mock.calls.length;
-    responses["/api/clients"] = () => json({ clients: [] });
-    fireEvent.click(screen.getByRole("button", { name: "Retry clients" }));
+    responses["/api/inspections"] = () => json({ inspections: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Retry inspections" }));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
-    expect(fetchMock.mock.calls.slice(count).map(([url]) => url)).toEqual(["/api/clients"]);
+    expect(fetchMock.mock.calls.slice(count).map(([url]) => url)).toEqual(["/api/inspections?limit=20&sort=recent"]);
   });
 
   it.each(resources)("identifies a failed %s resource without showing a false empty state", async (resource) => {
@@ -195,9 +194,9 @@ describe("dashboard resource failures and account separation", () => {
   });
 
   it("preserves successful resources when a sibling response is interrupted or returns HTML", async () => {
-    responses["/api/clients"] = () => new Response("<html>Sign in</html>", { status: 200 });
+    responses["/api/inspections"] = () => new Response("<html>Sign in</html>", { status: 200 });
     render(<DashboardPage />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Clients: The server returned an unreadable response.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Inspections: The server returned an unreadable response.");
     expect(screen.getAllByText(report.title).length).toBeGreaterThan(0);
   });
 });

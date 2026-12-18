@@ -83,7 +83,6 @@ beforeEach(() => {
   Object.assign(responses, {
     "/api/workspace/status": () => json({ hasWorkspace: true, status: "READY", ready: true, workspaceId: "w", workspaceName: "Example Restoration" }),
     "/api/reports": () => json({ reports: [{ id: "r", title: "Old report", clientName: "Jordan", status: "COMPLETED", createdAt: "2026-10-01T00:00:00Z" }] }),
-    "/api/clients": () => json({ clients: [] }),
     "/api/inspections": () => json({ inspections: [] }),
     "/api/invoices": () => json({ invoices: [] }),
     "/api/addons/catalog": () => json({ addons: [], owned: [] }),
@@ -222,7 +221,7 @@ describe("never claiming more than was read", () => {
   it("says how many jobs it checked when it did not check them all", async () => {
     responses[INBOX] = inbox([], 50, 63);
     render(<DashboardPage />);
-    expect(await screen.findByText("Checked 50 of 63 jobs for missing details.")).toBeInTheDocument();
+    expect(await screen.findByText("Checked 50 of 63 jobs.")).toBeInTheDocument();
     expect(screen.queryByText(EMPTY)).not.toBeInTheDocument();
   });
 

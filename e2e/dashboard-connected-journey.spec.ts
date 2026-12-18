@@ -177,6 +177,33 @@ test.describe("Home page opens on what to do next", () => {
     }
   });
 
+  for (const account of ["with work", "with nothing yet"]) {
+    for (const [width, height] of [[390, 844], [1280, 900]]) {
+      test(`nothing moves as Today loads, ${account}, ${width}x${height}`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await loginAs(page, "ADMIN", {
+          email: account === "with work" ? seed.owner.email : `e2e-empty-${randomUUID()}@home-seed.test`,
+        });
+        let answer = () => {};
+        const held = new Promise<void>((resolve) => { answer = resolve; });
+        for (const path of ["operations/appointments-calendar", "operations/completeness-inbox", "dashboard/home-counts"]) {
+          await page.route(`**/api/${path}*`, async (route) => {
+            await held;
+            await route.continue();
+          });
+        }
+        await page.goto("/dashboard");
+        const today = page.getByRole("region", { name: "Today" });
+        await expect(today.locator('[aria-busy="true"]')).toHaveCount(3, { timeout: 20_000 });
+        const size = async () => Math.round((await today.boundingBox())!.height);
+        const loading = await size();
+        answer();
+        await expectHomeReady(page);
+        expect(await size()).toBe(loading);
+      });
+    }
+  }
+
   for (const { width, height, heightBefore } of [
     { width: 390, height: 844, heightBefore: 9145 },
     { width: 1280, height: 900, heightBefore: 4581 },
@@ -212,6 +239,14 @@ test.describe("Home page opens on what to do next", () => {
       }));
       expect(size.height).toBeLessThanOrEqual(heightBefore * 0.4);
       expect(size.overflow).toEqual([0, 0]);
+      // Nor may anything poke out of the card itself, which is inside the screen.
+      const pastTheEdge = await today.evaluate((card) => {
+        const edge = card.getBoundingClientRect().right - parseFloat(getComputedStyle(card).paddingRight);
+        return [...card.querySelectorAll("a, button, p, li")]
+          .filter((el) => el.getBoundingClientRect().right > edge + 1)
+          .map((el) => el.textContent);
+      });
+      expect(pastTheEdge).toEqual([]);
     });
   }
 });

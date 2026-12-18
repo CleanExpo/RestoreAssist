@@ -6,8 +6,8 @@
  * loads the sources and draws them.
  *
  * Each source loads, times out and retries on its own, so a slow or failed one
- * never hides the others. Each has its own space with a fixed least height, so
- * nothing moves under a thumb when an answer arrives.
+ * never hides the others. Each has its own space, sized below for the most it
+ * shows, so nothing moves under a thumb when an answer arrives.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -83,12 +83,26 @@ function Bar({ className }: { className: string }) {
   );
 }
 
+/**
+ * A job with missing details needs three lines, a count two. Text that would
+ * need more is cut short, so a row never grows past its place.
+ */
+const GAP_ROW = "h-20";
+const COUNT_ROW = "h-14";
+/** Two jobs and the line under them, then one row for each count. */
+const GAPS_SPACE = "min-h-[13rem]";
+const COUNTS_SPACE = "min-h-[10.75rem]";
+const COUNTS_SPACE_STAFF = "min-h-[8.5rem]";
+/** The same with their heading, for the all clear. */
+const CLEAR_SPACE = "min-h-[25rem]";
+const CLEAR_SPACE_STAFF = "min-h-[9.75rem]";
+
 /** Rows the size of the ones they stand in for. */
-function RowsLoading({ rows }: { rows: number }) {
+function RowsLoading({ rows, size }: { rows: number; size: string }) {
   return (
     <>
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="flex h-16 flex-col justify-center gap-2">
+        <div key={i} className={cn("flex flex-col justify-center gap-2", size)}>
           <Bar className="h-4 w-3/4" />
           <Bar className="h-3 w-1/2" />
         </div>
@@ -137,24 +151,26 @@ function NeedRow({
   href,
   action,
   primary,
+  size,
 }: {
   title: string;
   why: string;
   href: string;
   action: string;
   primary: boolean;
+  size: string;
 }) {
   return (
     <li className="border-t border-brand-mist first:border-t-0 dark:border-white/10">
       <Link
         href={href}
-        className="flex min-h-16 items-center justify-between gap-3 py-2"
+        className={cn("flex items-center justify-between gap-3", size)}
       >
         <span className="min-w-0">
-          <span className={cn("block text-sm font-medium", strong)}>
+          <span className={cn("block truncate text-sm font-medium", strong)}>
             {title}
           </span>
-          <span className={cn("mt-0.5 block", quiet)}>{why}</span>
+          <span className={cn("mt-0.5 line-clamp-2", quiet)}>{why}</span>
         </span>
         <span
           className={cn(
@@ -173,21 +189,14 @@ function NeedRow({
 
 /** What the read covered, in one line under the jobs with missing details. */
 function CoverageLine({ inbox }: { inbox: Inbox }) {
-  const { checked, totalActive, skipped } = inbox;
-  const jobs = `job${totalActive === 1 ? "" : "s"}`;
-  let line: string;
-  if (!checkedEveryJob(inbox)) {
-    line = `Checked ${checked} of ${totalActive} ${jobs} for missing details.${
-      skipped > 0 ? ` ${skipped} could not be read.` : ""
-    }`;
-  } else if (inbox.data.length === 0) {
-    line =
-      totalActive === 0
+  const { checked, totalActive } = inbox;
+  const said = `Checked ${checked} of ${totalActive} job${totalActive === 1 ? "" : "s"}.`;
+  const line =
+    inbox.data.length > 0 || !checkedEveryJob(inbox)
+      ? said
+      : totalActive === 0
         ? "No active jobs to check for missing details."
-        : `No missing details. Checked ${checked} of ${totalActive} ${jobs}.`;
-  } else {
-    line = `Checked ${checked} of ${totalActive} ${jobs}.`;
-  }
+        : `No missing details. ${said}`;
   const more = inbox.data.length > GAPS_SHOWN || !checkedEveryJob(inbox);
   return (
     <div className="flex min-h-11 flex-wrap items-center gap-x-4">
@@ -195,8 +204,8 @@ function CoverageLine({ inbox }: { inbox: Inbox }) {
       {more ? (
         <Link href={INBOX_PAGE} className={textLink}>
           {inbox.data.length > GAPS_SHOWN
-            ? `See all ${inbox.data.length} jobs with missing details`
-            : "Open the missing details list"}
+            ? `See all ${inbox.data.length}`
+            : "Open the list"}
         </Link>
       ) : null}
     </div>
@@ -284,14 +293,14 @@ export function Today({
       data-testid="home-today"
       className="rounded-2xl border border-brand-mist bg-white p-4 shadow-sm sm:p-6 dark:border-white/10 dark:bg-brand-surface"
     >
-      <p className={cn("min-h-5", quiet)}>
+      <p className={cn("min-h-5 truncate", quiet)}>
         {firstName ? `Good to see you, ${firstName}` : "Good to see you"}
         {workspaceLoading ? (
           <span role="status">{" · "}Loading workspace details</span>
         ) : workspaceName ? (
           <>
             {" · "}
-            <span className="break-words">{workspaceName}</span>
+            {workspaceName}
           </>
         ) : null}
       </p>
@@ -314,93 +323,93 @@ export function Today({
         </p>
       </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2 lg:gap-10">
-        {allClear ? (
-          <div className="min-h-[21rem] lg:col-span-2 lg:min-h-[14rem]">
-            <h2 className={cn("text-lg font-semibold", strong)}>
-              {hasAnyWork === false
-                ? start.title
-                : "Nothing needs you right now"}
-            </h2>
-            <p className={cn("mb-4 mt-1", quiet)}>{start.why}</p>
-            <Link href={start.href} className={primaryButton}>
-              {start.label}
-            </Link>
-          </div>
-        ) : (
-          <>
-            <div
-              aria-busy={visits.state === "loading"}
-              data-testid="today-visit"
-              className="min-h-[11.5rem] lg:min-h-[14rem]"
-            >
-              <h2 className={smallHeading}>Next visit</h2>
-              {visits.state === "loading" ? (
-                <div className="mt-2 space-y-3">
-                  <Bar className="h-7 w-2/3" />
-                  <Bar className="h-5 w-full" />
-                  <Bar className="h-12 w-full rounded-xl sm:w-32" />
+      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-10">
+        <div
+          aria-busy={visits.state === "loading"}
+          data-testid="today-visit"
+          className="min-h-[11.5rem] lg:min-h-[14rem]"
+        >
+          <h2 className={smallHeading}>Next visit</h2>
+          {visits.state === "loading" ? (
+            <div className="mt-2 space-y-3">
+              <Bar className="h-7 w-2/3" />
+              <Bar className="h-5 w-full" />
+              <Bar className="h-12 w-full rounded-xl sm:w-32" />
+            </div>
+          ) : visits.state !== "ready" ? (
+            <CouldNotCheck
+              what="today's visits"
+              error={visitsRead.error}
+              onRetry={visitsRead.refetch}
+            />
+          ) : visit ? (
+            <>
+              <p
+                className={cn(
+                  "mt-1 text-xl font-semibold tabular-nums",
+                  strong,
+                )}
+              >
+                <time dateTime={visit.startsAt}>{clock(visit.startsAt)}</time>
+                {" to "}
+                <time dateTime={visit.endsAt}>{clock(visit.endsAt)}</time>
+              </p>
+              <p className={cn("mt-1 text-base", strong)}>
+                {visit.propertyAddress || visit.inspectionNumber || "Job"}
+              </p>
+              <p className={quiet}>
+                {now && new Date(visit.startsAt) <= now
+                  ? `${visit.title}, under way`
+                  : visit.title}
+              </p>
+              <Link
+                href={`/dashboard/inspections/${visit.inspectionId}`}
+                className={cn(primaryButton, "mt-3 w-full sm:w-auto")}
+              >
+                Open job
+              </Link>
+            </>
+          ) : (
+            <>
+              <p className={cn("mt-1 text-base", strong)}>
+                No more visits today.
+              </p>
+              <Link href="/dashboard/inspections/schedule" className={textLink}>
+                Job schedule
+              </Link>
+            </>
+          )}
+        </div>
+
+        <div className="border-t border-brand-mist pt-4 lg:border-l lg:border-t-0 lg:pl-10 lg:pt-0 dark:border-white/10">
+          {allClear ? (
+            <div className={mayUseInbox ? CLEAR_SPACE : CLEAR_SPACE_STAFF}>
+              <h2 className={cn("text-lg font-semibold", strong)}>
+                {hasAnyWork === false
+                  ? start.title
+                  : "Nothing needs you right now"}
+              </h2>
+              <p className={cn("mb-3 mt-1", quiet)}>{start.why}</p>
+              <Link href={start.href} className={primaryButton}>
+                {start.label}
+              </Link>
+              {inbox.state === "ready" && (
+                <div className="mt-4 border-t border-brand-mist pt-2 dark:border-white/10">
+                  <CoverageLine inbox={inbox.data} />
                 </div>
-              ) : visits.state !== "ready" ? (
-                <CouldNotCheck
-                  what="today's visits"
-                  error={visitsRead.error}
-                  onRetry={visitsRead.refetch}
-                />
-              ) : visit ? (
-                <>
-                  <p
-                    className={cn(
-                      "mt-1 text-xl font-semibold tabular-nums",
-                      strong,
-                    )}
-                  >
-                    <time dateTime={visit.startsAt}>
-                      {clock(visit.startsAt)}
-                    </time>
-                    {" to "}
-                    <time dateTime={visit.endsAt}>{clock(visit.endsAt)}</time>
-                  </p>
-                  <p className={cn("mt-1 text-base", strong)}>
-                    {visit.propertyAddress || visit.inspectionNumber || "Job"}
-                  </p>
-                  <p className={quiet}>
-                    {now && new Date(visit.startsAt) <= now
-                      ? `${visit.title}, under way`
-                      : visit.title}
-                  </p>
-                  <Link
-                    href={`/dashboard/inspections/${visit.inspectionId}`}
-                    className={cn(primaryButton, "mt-3 w-full sm:w-auto")}
-                  >
-                    Open job
-                  </Link>
-                </>
-              ) : (
-                <>
-                  <p className={cn("mt-1 text-base", strong)}>
-                    No more visits today.
-                  </p>
-                  <Link
-                    href="/dashboard/inspections/schedule"
-                    className={textLink}
-                  >
-                    Job schedule
-                  </Link>
-                </>
               )}
             </div>
-
-            <div className="border-t border-brand-mist pt-4 lg:border-l lg:border-t-0 lg:pl-10 lg:pt-0 dark:border-white/10">
+          ) : (
+            <>
               <h2 className={smallHeading}>Needs you</h2>
               {inbox.state !== "refused" && (
                 <div
                   aria-busy={inbox.state === "loading"}
                   data-testid="today-gaps"
-                  className="min-h-[8rem]"
+                  className={GAPS_SPACE}
                 >
                   {inbox.state === "loading" ? (
-                    <RowsLoading rows={GAPS_SHOWN} />
+                    <RowsLoading rows={GAPS_SHOWN} size={GAP_ROW} />
                   ) : inbox.state === "failed" ? (
                     <CouldNotCheck
                       what="jobs for missing details"
@@ -415,6 +424,7 @@ export function Today({
                             <NeedRow
                               key={gap.id}
                               {...gap}
+                              size={GAP_ROW}
                               primary={firstNeed === "gap" && i === 0}
                             />
                           ))}
@@ -431,11 +441,11 @@ export function Today({
                 className={cn(
                   inbox.state !== "refused" &&
                     "border-t border-brand-mist dark:border-white/10",
-                  mayUseInbox ? "min-h-[12rem]" : "min-h-[8rem]",
+                  mayUseInbox ? COUNTS_SPACE : COUNTS_SPACE_STAFF,
                 )}
               >
                 {counts.state === "loading" ? (
-                  <RowsLoading rows={mayUseInbox ? 3 : 2} />
+                  <RowsLoading rows={mayUseInbox ? 3 : 2} size={COUNT_ROW} />
                 ) : counts.state !== "ready" ? (
                   <CouldNotCheck
                     what="open jobs and reports"
@@ -447,6 +457,7 @@ export function Today({
                     {lines.map((line, i) => (
                       <NeedRow
                         key={line.href}
+                        size={COUNT_ROW}
                         title={line.title}
                         why={line.why}
                         href={line.href}
@@ -459,9 +470,9 @@ export function Today({
                   <p className={cn("py-3", quiet)}>No open jobs or reports.</p>
                 )}
               </div>
-            </div>
-          </>
-        )}
+            </>
+          )}
+        </div>
       </div>
     </section>
   );

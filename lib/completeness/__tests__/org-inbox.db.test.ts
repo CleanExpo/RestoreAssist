@@ -242,6 +242,19 @@ describe.skipIf(!HAS_DB)("home page data by role on a real database", () => {
     expect((await inbox(seed.staff)).status).toBe(403);
   }, 120_000);
 
+  it("counts and lists only the caller's own business", async () => {
+    const before = await inbox(seed.owner);
+    const other = await seedHomePage(prisma, { tag: `${RUN}-other`, now: new Date() });
+    const after = await inbox(seed.owner);
+    expect(after.json).toEqual(before.json);
+    expect(after.json).toMatchObject({ checked: 5, totalActive: 5 });
+    // The other business does have a job to list, so the check can fail.
+    const theirs = await inbox(other.owner);
+    expect(theirs.json.data.map((r: { inspectionId: string }) => r.inspectionId)).toEqual([
+      other.attentionJobId,
+    ]);
+  }, 240_000);
+
   it("a staff member is given no money, and the owner is", async () => {
     const counts = (p: Person) => as(p, homeCountsRoute, "/api/dashboard/home-counts");
     const invoices = (p: Person) => as(p, invoicesRoute, "/api/invoices?limit=20");
