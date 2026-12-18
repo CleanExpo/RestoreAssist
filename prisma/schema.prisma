@@ -5230,14 +5230,6 @@ model Invoice {
   originalInvoice   Invoice?  @relation("InvoiceVariations", fields: [originalInvoiceId], references: [id], onDelete: SetNull)
   variations        Invoice[] @relation("InvoiceVariations")
 
-  // Insurance excess split: the homeowner's excess invoice points at the
-  // insurer invoice it was split from (at most one per insurer invoice).
-  // payerRole is set on both sides of a split, null otherwise.
-  payerRole             String?
-  excessParentInvoiceId String?  @unique
-  excessParentInvoice   Invoice? @relation("InvoiceExcessSplit", fields: [excessParentInvoiceId], references: [id], onDelete: SetNull)
-  excessInvoice         Invoice? @relation("InvoiceExcessSplit")
-
   // Recurring invoice template
   recurringInvoiceId String?
   recurringInvoice   RecurringInvoice? @relation(fields: [recurringInvoiceId], references: [id], onDelete: SetNull)
