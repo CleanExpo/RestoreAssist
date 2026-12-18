@@ -67,6 +67,7 @@ describe("prefersMarkdown", () => {
     // q=0 means "not acceptable", even when HTML is refused too.
     expect(prefersMarkdown("text/markdown;q=0, text/html")).toBe(false);
     expect(prefersMarkdown("text/markdown;q=0, text/html;q=0")).toBe(false);
+    expect(prefersMarkdown("text/markdown;Q=0, text/html")).toBe(false);
     expect(prefersMarkdown("text/markdown;q=0.5, text/*;q=1")).toBe(false);
     expect(prefersMarkdown("text/markdown, */*;q=0.8")).toBe(true);
   });
@@ -107,6 +108,54 @@ describe("markdown negotiation", () => {
     expect(result?.headers["Content-Type"]).toContain("text/markdown");
     expect(result?.body).toContain("https://restoreassist.app/llms.txt");
     expect(result?.body.length).toBeGreaterThan(20);
+  });
+
+  // A public page with no child route in app/ has no page below it, so a path
+  // below it is missing. The tree decides, so a new child page fails here.
+  it("answers a markdown 404 below a public page only when no such route exists", () => {
+    const hasChildRoute = (dir: string): boolean =>
+      readdirSync(dir).some((name) => {
+        const child = join(dir, name);
+        if (name === "__tests__" || !statSync(child).isDirectory()) return false;
+        return (
+          readdirSync(child).some((file) => /^(page|route)\.tsx?$/.test(file)) || hasChildRoute(child)
+        );
+      });
+    let leaves = 0;
+    for (const page of MARKDOWN_PATHS) {
+      if (page === "/") continue;
+      const reply = negotiatePublicMarkdown({
+        method: "GET",
+        accept: "text/markdown",
+        pathname: `${page}/no-such-page`,
+      });
+      if (hasChildRoute(join(process.cwd(), "app", page))) {
+        expect(reply, page).toBeNull();
+      } else {
+        expect(reply?.status, page).toBe(404);
+        leaves += 1;
+      }
+    }
+    expect(leaves).toBeGreaterThan(5);
+  });
+
+  it("cuts a long missing path before showing it", () => {
+    const result = negotiatePublicMarkdown({
+      method: "GET",
+      accept: "text/markdown",
+      pathname: `/${"x".repeat(4096)}`,
+    });
+    expect(result?.status).toBe(404);
+    expect(result?.body.length).toBeLessThan(600);
+  });
+
+  it("never answers a POST, on a page or an unknown path", () => {
+    for (const pathname of ["/pricing", "/no-such-page"]) {
+      expect(
+        negotiatePublicMarkdown({ method: "POST", accept: "text/markdown", pathname }),
+        pathname,
+      ).toBeNull();
+    }
   });
 
   it("lets policies and campaign rewrites keep their HTML", () => {

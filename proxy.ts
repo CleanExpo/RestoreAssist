@@ -94,9 +94,9 @@ function requiresLogin(pathname: string): boolean {
 // path under /reports is matched.
 const PUBLIC_TOKENED_REPORT_VIEW = /^\/reports\/[^/]+\/view\/?$/;
 
-function isPublicTokenedReportView(req: NextRequest): boolean {
+function isPublicTokenedReportView(req: NextRequest, pathname: string): boolean {
   return (
-    PUBLIC_TOKENED_REPORT_VIEW.test(req.nextUrl.pathname) &&
+    PUBLIC_TOKENED_REPORT_VIEW.test(pathname) &&
     (req.nextUrl.searchParams.get("token") ?? "") !== ""
   );
 }
@@ -125,6 +125,13 @@ const SETUP_GATE_BYPASS = [
   "/sitemap",
   "/robots",
 ];
+
+// The public MCP endpoint. It reads no session and returns product facts only,
+// so the account gates (setup, preview, offline replay, ended seat) do not apply
+// to it, whatever cookie the caller happens to send. Matched exactly: anything
+// else under /api/ keeps every gate. The host check and the baseline rate limit
+// run before this exemption and still apply.
+const PUBLIC_MCP_PATH = "/api/mcp";
 
 // Pages the setup wizard itself links out to. Each traces to one control on
 // /setup, and every one of them 307s straight back to /setup without an entry
@@ -204,6 +211,7 @@ function isSetupOAuthRoute(pathname: string, method: string): boolean {
 function shouldBypassSetupGate(pathname: string, method: string): boolean {
   // Exact match for /setup (without trailing slash)
   if (pathname === "/setup") return true;
+  if (pathname === PUBLIC_MCP_PATH) return true;
   // Exact paths: a client unsubscribing has no account here, and a mail
   // client's one-click POST carries no session. Neither can go to /setup.
   if (pathname === "/pulse/unsubscribe" || pathname === "/api/pulse/unsubscribe") {
@@ -284,9 +292,12 @@ const LEGACY_PREFIXES = [
 /**
  * Next's matcher also runs the proxy for the data forms of a matched page:
  * "/" answers as /index and /index.json, and "/dashboard" as /dashboard.json.
- * They are the same page, so they take the same gates.
+ * They are the same page, so proxy() turns every path into its page path once,
+ * before the first gate, and no gate can tell the two forms apart.
  */
 function matcherPagePath(pathname: string): string {
+  // A .json name under /api/ is its own route, not the data form of a page.
+  if (pathname.startsWith("/api/")) return pathname;
   const page = pathname.endsWith(".json") ? pathname.slice(0, -".json".length) : pathname;
   return page === "/index" ? "/" : page;
 }
@@ -312,11 +323,11 @@ function continueHtml(): NextResponse {
   return response;
 }
 
-function markdownResponse(req: NextRequest): NextResponse | null {
+function markdownResponse(req: NextRequest, pathname: string): NextResponse | null {
   const negotiated = negotiatePublicMarkdown({
     method: req.method,
     accept: req.headers.get("accept"),
-    pathname: req.nextUrl.pathname,
+    pathname,
   });
   if (!negotiated) return null;
   return new NextResponse(negotiated.body, {
@@ -326,7 +337,7 @@ function markdownResponse(req: NextRequest): NextResponse | null {
 }
 
 export async function proxy(req: NextRequest) {
-  const { pathname } = req.nextUrl;
+  const pathname = matcherPagePath(req.nextUrl.pathname);
 
   // Compatibility for invitation links issued by the retired signup flow.
   // The public registration endpoint always creates a new ADMIN + organisation,
@@ -408,8 +419,8 @@ export async function proxy(req: NextRequest) {
   // instead of the HTML shell. This runs after the setup gate, so an owner
   // who has not finished setup is sent to /setup whatever the client accepts,
   // and before the remaining gates, which only guard paths markdown never
-  // answers.
-  const markdown = markdownResponse(req);
+  // answers (PASSTHROUGH_PREFIXES).
+  const markdown = markdownResponse(req, pathname);
   if (markdown) return markdown;
   if (!gated) return continueHtml();
 
@@ -429,13 +440,15 @@ export async function proxy(req: NextRequest) {
     // applyRateLimit it calls layers on top.
   }
 
+  if (pathname === PUBLIC_MCP_PATH) return NextResponse.next();
+
   // RA-8667 item 2: while "Preview as customer" is on for this account, nothing
   // starts or changes, whatever a screen does. It refuses before any route runs.
   // The cookie only takes rights away, so it needs no operator check. The paused
   // header makes offline queues hold, not discard, their writes.
   if (
     hasAddonPreviewCookie(req.headers) &&
-    refusedInPreview(req.method, req.nextUrl.pathname)
+    refusedInPreview(req.method, pathname)
   ) {
     const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
     if (token?.sub && addonPreviewCookieIsFor(req.headers, token.sub)) {
@@ -486,7 +499,7 @@ export async function proxy(req: NextRequest) {
   // over-gates the homeowner, which breaks a feature. Folding it into
   // requiresLogin() would instead hand the exemption to whatever that new
   // caller guards. Fail closed.
-  if (requiresLogin(pathname) && !isPublicTokenedReportView(req)) {
+  if (requiresLogin(pathname) && !isPublicTokenedReportView(req, pathname)) {
     const token = await getToken({
       req,
       secret: process.env.NEXTAUTH_SECRET,
@@ -523,7 +536,7 @@ export async function proxy(req: NextRequest) {
   // from the JWT stamped in lib/auth.ts jwt(); no Prisma call.
   if (
     requiresLogin(pathname) &&
-    !isPublicTokenedReportView(req) &&
+    !isPublicTokenedReportView(req, pathname) &&
     !isHardPaywallWhitelisted(pathname)
   ) {
     const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
@@ -571,7 +584,8 @@ export const config = {
     // Markdown negotiation, including a markdown body for unknown paths.
     // /offline stays outside this pattern: the service worker precaches it
     // signed-out, and a gate in front of it serves a bare error instead of
-    // the offline page. Files with an extension are left to the static host.
-    "/((?!_next/static|_next/image|offline|favicon.ico|.*\\..*).*)",
+    // the offline page. Files with an extension are left to the static host,
+    // so a missing /name.ext keeps the static host's own 404.
+    "/((?!_next/static|_next/image|offline(?:/|$)|favicon.ico|.*\\..*).*)",
   ],
 };

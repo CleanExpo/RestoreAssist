@@ -83,6 +83,19 @@ describe("proxy legacy gate coverage", () => {
     expect(disagreements).toEqual([]);
   });
 
+  // The service worker precaches /offline signed out, so the proxy must stay
+  // off it. A path that only starts with the same letters is an ordinary page.
+  it("keeps the proxy off /offline and on a path that only shares its prefix", () => {
+    const runs = (url: string) => unstable_doesMiddlewareMatch({ config, url });
+    expect(runs("/offline")).toBe(false);
+    expect(runs("/offline/x")).toBe(false);
+    for (const url of ["/offline-no-such-page", "/offlinex", "/no-such-page", "/pricing"]) {
+      expect(runs(url), url).toBe(true);
+    }
+    expect(runs("/icon-192.png")).toBe(false);
+    expect(runs("/_next/static/chunk")).toBe(false);
+  });
+
   it("the probe set finds both kinds of path, so the comparison is not vacuous", () => {
     const all = probes();
     expect(all.filter((p) => nextRunsProxyForLegacyEntries(p)).length).toBeGreaterThan(15);

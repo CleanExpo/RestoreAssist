@@ -1,3 +1,4 @@
+import { parseAccept, qualityFor } from "@/lib/agent/accept-header";
 import {
   hasPublicMarkdown,
   markdownForPath,
@@ -77,6 +78,26 @@ const REWRITE_ROOTS = new Set([
 ]);
 
 /**
+ * Public pages with no route below them in app/, so /faq/no-such-page is a
+ * missing page and not something the app owns. /help is not here: its articles
+ * are child pages. The negotiation test checks this set against app/.
+ */
+const LEAF_PAGE_ROOTS = new Set([
+  "about",
+  "contact",
+  "faq",
+  "features",
+  "how-it-works",
+  "mcp",
+  "pricing",
+  "signup",
+  "solutions",
+  "start",
+  "support",
+  "trial",
+]);
+
+/**
  * Paths whose response the app must own: authenticated surfaces, token
  * links, and APIs. Markdown negotiation never replaces them.
  */
@@ -103,55 +124,11 @@ export const MARKDOWN_RESPONSE_HEADERS: Record<string, string> = {
   "Cache-Control": "public, max-age=300",
 };
 
-interface AcceptItem {
-  type: string;
-  q: number;
-}
-
-export function parseAccept(header: string): AcceptItem[] {
-  return header
-    .split(",")
-    .map((part) => {
-      const [typePart, ...params] = part
-        .split(";")
-        .map((piece) => piece.trim())
-        .filter(Boolean);
-      let q = 1;
-      for (const param of params) {
-        const [key, raw] = param.split("=").map((piece) => piece.trim());
-        if (key === "q") {
-          const value = Number(raw);
-          if (!Number.isNaN(value)) q = value;
-        }
-      }
-      return { type: (typePart ?? "").toLowerCase(), q };
-    })
-    .filter((item) => item.type.length > 0);
-}
-
 /**
  * True only when the client explicitly names text/markdown and does not
  * prefer text/html. A browser Accept of text/html plus a wildcard is not
  * a markdown request.
  */
-/** Quality of the most specific range that matches type, including wildcards. */
-function qualityFor(items: AcceptItem[], type: string): number {
-  const major = type.slice(0, type.indexOf("/"));
-  let best = 0;
-  let specificity = 0;
-  for (const item of items) {
-    const spec =
-      item.type === type ? 3 : item.type === `${major}/*` ? 2 : item.type === "*/*" ? 1 : 0;
-    if (spec > specificity) {
-      specificity = spec;
-      best = item.q;
-    } else if (spec === specificity && spec > 0) {
-      best = Math.max(best, item.q);
-    }
-  }
-  return specificity === 0 ? 0 : best;
-}
-
 export function prefersMarkdown(accept: string | null): boolean {
   if (!accept) return false;
   const items = parseAccept(accept);
@@ -197,7 +174,9 @@ export function negotiatePublicMarkdown(input: {
   }
 
   const root = firstSegment(path);
-  if (root && (KNOWN_APP_ROOTS.has(root) || REWRITE_ROOTS.has(root))) return null;
+  // Pages with a document were answered above, so a leaf root here is a child path.
+  const appOwns = KNOWN_APP_ROOTS.has(root) && !LEAF_PAGE_ROOTS.has(root);
+  if (root && (appOwns || REWRITE_ROOTS.has(root))) return null;
 
   return {
     status: 404,

@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   dispatchPublicMcp,
   MCP_DEFAULT_PROTOCOL,
+  MCP_PROTOCOL_VERSIONS,
   publicMcpToolNames,
 } from "@/lib/agent/public-mcp";
+import { MCP_SERVER_CARD } from "@/lib/agent/mcp-server-card";
 import { PRICING_CONFIG } from "@/lib/pricing";
 
 function resultOf(body: unknown): Record<string, unknown> {
@@ -31,6 +33,43 @@ describe("public MCP tools", () => {
     expect(result.protocolVersion).toBe("2025-06-18");
     expect(result.serverInfo).toEqual({ name: "RestoreAssist", version: "1.0.0" });
     expect(String(result.instructions)).toContain("https://restoreassist.app/start");
+  });
+
+  // Each listed version is a promise that the server follows that revision.
+  // From 2026-07-28 on, a server MUST answer server/discover and the initialize
+  // handshake is gone, so a version may be listed only when this server does
+  // what that revision asks.
+  it("lists only revisions it implements, in the handshake and on the server card", () => {
+    expect(MCP_PROTOCOL_VERSIONS).toContain(MCP_DEFAULT_PROTOCOL);
+    expect(MCP_SERVER_CARD.remotes[0].supportedProtocolVersions).toEqual([...MCP_PROTOCOL_VERSIONS]);
+    const discover = dispatchPublicMcp({ jsonrpc: "2.0", id: 1, method: "server/discover" });
+    const answersDiscover = (discover.body as { error?: unknown }).error === undefined;
+    for (const version of MCP_PROTOCOL_VERSIONS) {
+      const result = resultOf({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: version },
+      });
+      expect(result.protocolVersion).toBe(version);
+      if (String(version) >= "2026-07-28") expect(answersDiscover, version).toBe(true);
+    }
+  });
+
+  it("refuses params and arguments that are not objects, and allows them to be left out", () => {
+    const code = (message: Record<string, unknown>) =>
+      (dispatchPublicMcp({ jsonrpc: "2.0", id: 1, ...message }).body as { error?: { code: number } })
+        .error?.code;
+    for (const bad of [5, "x", true, [1]]) {
+      expect(code({ method: "ping", params: bad }), JSON.stringify(bad)).toBe(-32602);
+      expect(code({ method: "initialize", params: bad }), JSON.stringify(bad)).toBe(-32602);
+      expect(
+        code({ method: "tools/call", params: { name: "get_trial_link", arguments: bad } }),
+        JSON.stringify(bad),
+      ).toBe(-32602);
+    }
+    expect(code({ method: "ping" })).toBeUndefined();
+    expect(code({ method: "tools/call", params: { name: "get_trial_link" } })).toBeUndefined();
   });
 
   it("falls back to the default protocol for an unknown version", () => {
@@ -73,31 +112,76 @@ describe("public MCP tools", () => {
     expect(JSON.stringify(result)).not.toMatch(/price_|sk_live|postgres:\/\//);
   });
 
-  it("builds a trial link and ignores arguments that are not campaign keys", () => {
+  it("builds a trial link from the campaign keys", () => {
     const result = resultOf({
       jsonrpc: "2.0",
       id: 4,
       method: "tools/call",
-      params: {
-        name: "get_trial_link",
-        arguments: { ref: "grok", utm_source: "chat", token: "secret" },
-      },
+      params: { name: "get_trial_link", arguments: { ref: "grok", utm_source: "chat" } },
     });
-    const structured = result.structuredContent as { url: string };
-    expect(structured.url).toBe(
+    expect(result.isError).toBeUndefined();
+    expect((result.structuredContent as { url: string }).url).toBe(
       "https://restoreassist.app/start?ref=grok&utm_source=chat",
     );
-    expect(structured.url).not.toContain("secret");
   });
 
-  it("reports an unknown tool as a tool error, not a crash", () => {
-    const result = resultOf({
+  // Every tool publishes a schema, so every tool must hold callers to it. The
+  // loop reads the published list: a new tool is covered without an edit here.
+  it("refuses arguments the published schema does not allow, for every tool", () => {
+    const tools = resultOf({ jsonrpc: "2.0", id: 1, method: "tools/list" }).tools as Array<{
+      name: string;
+      inputSchema: { properties: Record<string, { type: string }>; additionalProperties: boolean };
+    }>;
+    const call = (name: string, args: Record<string, unknown>) =>
+      resultOf({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    let typed = 0;
+    for (const tool of tools) {
+      expect(tool.inputSchema.additionalProperties, tool.name).toBe(false);
+      expect(call(tool.name, {}).isError, tool.name).toBeUndefined();
+      for (const key of ["token", "toString"]) {
+        const refused = call(tool.name, { [key]: "argument-value" });
+        expect(refused.isError, `${tool.name} ${key}`).toBe(true);
+        expect(JSON.stringify(refused)).toContain(key);
+        expect(JSON.stringify(refused)).not.toContain("argument-value");
+      }
+      for (const [key, property] of Object.entries(tool.inputSchema.properties)) {
+        expect(property.type, key).toBe("string");
+        for (const bad of [7, null, { a: 1 }, ["x"], true]) {
+          expect(call(tool.name, { [key]: bad }).isError, `${key} ${JSON.stringify(bad)}`).toBe(true);
+          typed += 1;
+        }
+      }
+      expect(JSON.stringify(call(tool.name, { ["k".repeat(30_000)]: 1 })).length).toBeLessThan(1_000);
+    }
+    expect(typed).toBe(30);
+  });
+
+  it("answers an unknown tool with the invalid-params error", () => {
+    const dispatched = dispatchPublicMcp({
       jsonrpc: "2.0",
       id: 5,
       method: "tools/call",
       params: { name: "list_customers", arguments: {} },
     });
-    expect(result.isError).toBe(true);
+    const body = dispatched.body as { id: unknown; error?: { code: number; message: string } };
+    expect(body.id).toBe(5);
+    expect(body.error?.code).toBe(-32602);
+    expect(body.error?.message).toContain("list_customers");
+  });
+
+  it("states every report pack price in the text, not only in the structured result", () => {
+    const result = resultOf({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "get_pricing" },
+    });
+    const text = (result.content as Array<{ text: string }>)[0].text;
+    const packs = Object.values(PRICING_CONFIG.addons);
+    expect(packs.length).toBeGreaterThan(0);
+    for (const pack of packs) {
+      expect(text).toContain(`${pack.displayName}: $${pack.amount} AUD`);
+    }
   });
 
   it("uses the JSON-RPC codes for an unknown method and a missing tool name", () => {
@@ -107,20 +191,6 @@ describe("public MCP tools", () => {
     expect((noName.body as { error: { code: number } }).error.code).toBe(-32602);
     const numeric = dispatchPublicMcp({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: 5 } });
     expect((numeric.body as { error: { code: number } }).error.code).toBe(-32602);
-  });
-
-  it("keeps only string campaign arguments in the trial link", () => {
-    const result = resultOf({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "get_trial_link",
-        arguments: { ref: { a: 1 }, utm_source: "assistant", utm_medium: 7 },
-      },
-    });
-    const url = (result.structuredContent as { url: string }).url;
-    expect(url).toBe("https://restoreassist.app/start?utm_source=assistant");
   });
 
   it("cuts a long name or method before it is echoed, and refuses a long id", () => {
@@ -156,7 +226,7 @@ describe("public MCP tools", () => {
     expect(dispatched.body).toBeNull();
   });
 
-  it("copies only a string or a finite number into the reply id", () => {
+  it("copies only a string or an exact integer into the reply id", () => {
     let nested: unknown = 0;
     for (let i = 0; i < 6000; i++) nested = [nested];
     const badIds: unknown[] = [
@@ -165,6 +235,9 @@ describe("public MCP tools", () => {
       [1],
       true,
       Number.POSITIVE_INFINITY,
+      1.5,
+      // JSON.parse has already rounded this one, so the caller could not match it.
+      JSON.parse("9007199254740993"),
     ];
     for (const method of ["ping", "tools/list", "tools/call", "nope"]) {
       for (const id of badIds) {
