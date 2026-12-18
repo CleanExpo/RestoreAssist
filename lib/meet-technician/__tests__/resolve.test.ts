@@ -1,15 +1,16 @@
 import {beforeEach,it,expect,vi} from "vitest";
 import {loadMeetTechnicianPage} from "../resolve";
-const {link,user}=vi.hoisted(()=>({link:vi.fn(),user:vi.fn()}));
-vi.mock("@/lib/prisma",()=>({prisma:{meetTechnicianLink:{findUnique:link},user:{findUnique:user}}}));
+const {link,user,owner,organization}=vi.hoisted(()=>({link:vi.fn(),user:vi.fn(),owner:vi.fn(),organization:vi.fn()}));
+vi.mock("@/lib/prisma",()=>({prisma:{meetTechnicianLink:{findUnique:link},user:{findUnique:user},organization:{findUnique:organization}}}));
+vi.mock("@/lib/organization/tenant-organization",()=>({resolveJobOrganization:owner}));
 const now=new Date(100);
 const org={id:"org",ownerId:"owner",name:"Trade",aboutCopy:"Local team",logoUrl:null,phone:null};
-const row={expiresAt:new Date(200),inspection:{technicianId:"tech",user:{organization:org}}};
+const row={expiresAt:new Date(200),inspection:{userId:"creator",createdAt:new Date(1),technicianId:"tech"}};
 const profile={bioApproved:"Live",photoApprovedUrl:"approved.jpg",bioDraft:"DRAFT TEXT",photoPendingUrl:"pending.jpg"};
 const sam={organizationId:"org",name:" Sam Taylor ",technicianPublicProfile:profile};
-beforeEach(()=>{link.mockResolvedValue(row);user.mockResolvedValue(sam)});
+beforeEach(()=>{owner.mockResolvedValue({id:"org"});organization.mockResolvedValue(org);link.mockResolvedValue(row);user.mockResolvedValue(sam)});
 const load=()=>loadMeetTechnicianPage("token",now);
-it.each([null,{...row,expiresAt:now},{...row,revokedAt:now},{...row,inspection:{user:{organization:null}}}])("hides unknown, expired, revoked or unowned links %#",async value=>{
+it.each([null,{...row,expiresAt:now},{...row,revokedAt:now}])("hides unknown, expired or revoked links %#",async value=>{
  link.mockResolvedValue(value);expect(await load()).toBeNull();
 });
 it("only sends the first name and approved fields",async()=>{
@@ -28,6 +29,14 @@ it("allows an owner override with no name",async()=>{
 });
 it("hides both unsafe bios",async()=>{
  user.mockResolvedValue({...sam,technicianPublicProfile:{bioApproved:"ANSI"}});
- link.mockResolvedValue({...row,inspection:{...row.inspection,user:{organization:{...org,aboutCopy:"S 520"}}}});
+ organization.mockResolvedValue({...org,aboutCopy:"S 520"});
  expect(await load()).toMatchObject({business:{bio:null},technician:{bio:null}});
+});
+it("asks which business owned the job when it was made, not where its creator works now",async()=>{
+ await load();
+ expect(owner).toHaveBeenCalledWith("creator",new Date(1));
+ expect(organization.mock.calls.at(-1)?.[0].where).toEqual({id:"org"});
+});
+it("shows nothing when the job's business is not proven",async()=>{
+ owner.mockResolvedValue(null);expect(await load()).toBeNull();
 });

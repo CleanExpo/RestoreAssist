@@ -10,6 +10,7 @@ it("provides only typed facts and forbids invention",()=>{
 });
 it("retries once then refuses unsafe drafts",async()=>{
  call.mockResolvedValue({ok:true,data:{content:[{type:"text",text:"Sam holds IICRC training."}]}});
- expect(await draftTechnicianBio({apiKey:"test",facts})).toBeNull();
+ expect(await draftTechnicianBio({userId:"tech",apiKey:"test",facts})).toBeNull();
  expect(call).toHaveBeenCalledTimes(2);
+ expect(call.mock.calls[0][0].userId).toBe("tech");
 });

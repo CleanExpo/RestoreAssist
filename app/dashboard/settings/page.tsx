@@ -33,7 +33,6 @@ import { Button } from "@/components/ui/button";
 import { SignInAgainButton } from "@/components/dashboard/SignInAgainButton";
 import BillingGate from "@/components/capacitor/BillingGate";
 import { OrganizationLocaleSetting } from "@/components/settings/OrganizationLocaleSetting";
-import { MeetYourTechnicianSetting } from "@/components/settings/MeetYourTechnicianSetting";
 import { OrganizationProfileSetting } from "@/components/settings/OrganizationProfileSetting";
 import { BusinessDetailsSetting } from "@/components/settings/BusinessDetailsSetting";
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
@@ -372,8 +371,6 @@ export default function SettingsPage() {
       <AppearanceSetting />
 
       <OrganizationProfileSetting />
-
-      <MeetYourTechnicianSetting />
 
       <OrganizationLocaleSetting />
 

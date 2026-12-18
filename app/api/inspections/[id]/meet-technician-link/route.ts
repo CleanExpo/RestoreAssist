@@ -7,7 +7,7 @@ import {
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
-import {getMeetTechnicianLink} from "@/lib/meet-technician/link";
+import {getMeetTechnicianLink,NoJobBusinessError} from "@/lib/meet-technician/link";
 export const dynamic = "force-dynamic";
 
 
@@ -38,6 +38,14 @@ export async function POST(
     const data=await getMeetTechnicianLink(id,{createdByUserId:session.user.id});
     return NextResponse.json({data},{status:201});
   } catch (e) {
+    if (e instanceof NoJobBusinessError) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message:
+          "We could not confirm which business owns this job. Check your business profile in Settings.",
+        status: 409,
+      });
+    }
     return fromException(request, e);
   }
 }

@@ -13,11 +13,11 @@ Never name IICRC, S500, S520, ANSI or any S5xx standard. Describe those certific
  };
 }
 
-export async function draftTechnicianBio({apiKey,facts}:{apiKey:string;facts:Facts}):Promise<string|null>{
+export async function draftTechnicianBio({userId,apiKey,facts}:{userId:string;apiKey:string;facts:Facts}):Promise<string|null>{
  const {system,message}=buildBioPrompt(facts);
- const numbers=message.match(/\d+/g) ?? [];
+ const numbers:string[]=message.match(/\d+/g) ?? [];
  for(let attempt=0;attempt<2;attempt++){
- const result=await callAnthropic({userId:"",apiKey,request:{
+ const result=await callAnthropic({userId,apiKey,request:{
  model:"claude-haiku-4-5-20251001",max_tokens:300,system,
  messages:[{role:"user",content:message}]
  }});

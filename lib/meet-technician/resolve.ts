@@ -1,4 +1,5 @@
 import {prisma} from "@/lib/prisma";
+import {resolveJobOrganization} from "@/lib/organization/tenant-organization";
 import {hashMeetToken} from "./link";
 import {firstNameOf} from "./first-name";
 import {containsBannedStandardNames} from "./banned-names";
@@ -18,13 +19,14 @@ export async function loadMeetTechnicianPage(token:string, now=new Date()):Promi
  const link=await prisma.meetTechnicianLink.findUnique({
  where:{tokenHash:hashMeetToken(token)},
  select:{expiresAt:true,revokedAt:true,technicianUserId:true,inspection:{select:{
- userId:true,technicianId:true,user:{select:{organization:{select:{
- id:true,ownerId:true,name:true,tradingName:true,logoUrl:true,aboutCopy:true,phone:true
- }}}}
+ userId:true,createdAt:true,technicianId:true
  }}}
  });
  if(!link || link.revokedAt || link.expiresAt<=now) return null;
- const org=link.inspection.user?.organization;
+ const owner=await resolveJobOrganization(link.inspection.userId,link.inspection.createdAt);
+ const org=owner && await prisma.organization.findUnique({where:{id:owner.id},select:{
+ id:true,ownerId:true,name:true,tradingName:true,logoUrl:true,aboutCopy:true,phone:true
+ }});
  if(!org) return null;
  const id=link.technicianUserId ?? link.inspection.technicianId;
  const user=id ? await prisma.user.findUnique({where:{id},select:{
