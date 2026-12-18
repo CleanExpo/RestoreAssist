@@ -29,6 +29,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { VoiceNoteButton } from "@/components/voice/voice-note-button";
 import { TranscriptStream } from "./TranscriptStream";
+import { LiveVoiceButton } from "./LiveVoiceButton";
 import {
   streamTurn,
   summariseHazardProposal,
@@ -619,6 +620,9 @@ export function VoiceAssistant({
       >
         Walk the rooms
       </Button>
+
+      {/* Live, hands-free voice on the workspace's own Gemini key (earpiece). */}
+      <LiveVoiceButton inspectionId={inspectionId} />
     </Card>
   );
 }
