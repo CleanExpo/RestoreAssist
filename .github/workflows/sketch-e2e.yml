@@ -51,6 +51,7 @@ on:
       - "e2e/inspection-floor-plan-flow.spec.ts"
       - "lib/dashboard/**"
       - "app/dashboard/page.tsx"
+      - "app/dashboard/DashboardHome.tsx"
       - "app/dashboard/nav-config.ts"
       - "app/dashboard/components/**"
       - "config/vitest.config.js"
