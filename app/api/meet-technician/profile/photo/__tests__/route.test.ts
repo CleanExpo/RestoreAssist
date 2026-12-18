@@ -52,6 +52,7 @@ it("deletes the new file when the profile cannot be saved",async()=>{
 it("withdrawing deletes both the waiting and the live photo",async()=>{
  expect((await DELETE(new NextRequest("http://localhost/api/test",{method:"DELETE"}))).status).toBe(200);
  expect(deleteFile.mock.calls.map(c=>c[0]).sort()).toEqual(["technician-photos/live","technician-photos/old"]);
+ expect(profile.updateMany.mock.calls[0][0].data).toMatchObject({photoApprovedUrl:null,photoApprovedOrganizationId:null});
 });
 it("refuses a stored file whose address could not be used to delete it later",async()=>{
  vi.spyOn(console,"error").mockImplementation(()=>{});

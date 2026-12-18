@@ -1037,6 +1037,7 @@ model Organization {
   ownerId            String
   owner              User                @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   members            User[]
+  approvedTechnicianPhotos TechnicianPublicProfile[] @relation("TechnicianPublicProfilePhotoBusiness")
   invites            UserInvite[]
   // Text the Job In (S1)
   inboundJobMessages InboundJobMessage[]
@@ -9558,10 +9559,16 @@ model TechnicianPublicProfile {
   photoApprovedAt    DateTime?
   photoApprovedById  String?
   photoApprovedBy    User?     @relation("TechnicianPublicProfilePhotoApprover", fields: [photoApprovedById], references: [id], onDelete: SetNull)
+  /// The business that approved photoApprovedUrl. The approval counts for that
+  /// business only; null means not approved. Read it through
+  /// lib/meet-technician/photo-approval.ts.
+  photoApprovedOrganizationId String?
+  photoApprovedOrganization   Organization? @relation("TechnicianPublicProfilePhotoBusiness", fields: [photoApprovedOrganizationId], references: [id], onDelete: SetNull)
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
 
   @@index([photoApprovedById])
+  @@index([photoApprovedOrganizationId])
 }
 
 model MeetTechnicianLink {

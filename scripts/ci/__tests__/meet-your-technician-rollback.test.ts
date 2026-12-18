@@ -35,6 +35,25 @@ it("drops exactly the added keys, indexes and tables in one transaction",()=>{
  expect(statements.slice(-2)).toEqual([ledger,"COMMIT"]);
 });
 
+it("the approving-business migration only adds, and its down.sql removes exactly that",()=>{
+ const name="20261219090000_technician_photo_approving_business";
+ const sql=(file:string)=>readFileSync(join(repoRoot,"prisma/migrations",name,file),"utf8").replace(/--[^\n]*/g,"").split(";").map(s=>s.trim()).filter(Boolean);
+ const table='"TechnicianPublicProfile"',column="photoApprovedOrganizationId";
+ expect(sql("migration.sql")).toEqual([
+ "SET lock_timeout = '5s'",
+ `ALTER TABLE ${table} ADD COLUMN "${column}" TEXT`,
+ `CREATE INDEX "TechnicianPublicProfile_${column}_idx" ON ${table}("${column}")`,
+ `ALTER TABLE ${table} ADD CONSTRAINT "TechnicianPublicProfile_${column}_fkey" FOREIGN KEY ("${column}") REFERENCES "Organization"("id") ON DELETE SET NULL ON UPDATE CASCADE`
+ ]);
+ expect(sql("down.sql")).toEqual([
+ "BEGIN","SET LOCAL lock_timeout = '5s'",
+ `ALTER TABLE IF EXISTS ${table} DROP CONSTRAINT IF EXISTS "TechnicianPublicProfile_${column}_fkey"`,
+ `DROP INDEX IF EXISTS "TechnicianPublicProfile_${column}_idx"`,
+ `ALTER TABLE IF EXISTS ${table} DROP COLUMN IF EXISTS "${column}"`,
+ `DELETE FROM "_prisma_migrations" WHERE "migration_name" = '${name}'`,"COMMIT"
+ ]);
+});
+
 describe.skipIf(!process.env.DATABASE_URL)("down.sql on Postgres",()=>{
  const db=new Client({connectionString:process.env.DATABASE_URL});
  beforeAll(async()=>{await db.connect()});

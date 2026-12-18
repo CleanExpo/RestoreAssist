@@ -1,6 +1,7 @@
 import {prisma} from "@/lib/prisma";
 import {resolveJobOrganization} from "@/lib/organization/tenant-organization";
 import {hashMeetToken} from "./link";
+import {approvedPhoto,photoSelect} from "./photo-approval";
 import {firstNameOf} from "./first-name";
 import {containsBannedStandardNames} from "./banned-names";
 
@@ -30,13 +31,13 @@ export async function loadMeetTechnicianPage(token:string, now=new Date()):Promi
  if(!org) return null;
  const id=link.technicianUserId ?? link.inspection.technicianId;
  const user=id ? await prisma.user.findUnique({where:{id},select:{
- name:true,organizationId:true,technicianPublicProfile:{select:{bioApproved:true,photoApprovedUrl:true}}
+ name:true,organizationId:true,technicianPublicProfile:{select:{bioApproved:true,...photoSelect}}
  }}) : null;
  const profile=user?.technicianPublicProfile;
  return {
  business:{name:publicText(org.tradingName ?? org.name) ?? "Our team",logoUrl:org.logoUrl,bio:publicText(org.aboutCopy),phone:publicText(org.phone)},
  technician:user && (user.organizationId===org.id || org.ownerId===id) ? {
- firstName:publicText(firstNameOf(user.name)),photoUrl:profile?.photoApprovedUrl ?? null,bio:publicText(profile?.bioApproved)
+ firstName:publicText(firstNameOf(user.name)),photoUrl:profile?approvedPhoto(profile,org.id):null,bio:publicText(profile?.bioApproved)
  } : null,
  expiresAt:link.expiresAt
  };

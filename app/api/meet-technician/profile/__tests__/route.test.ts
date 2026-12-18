@@ -3,7 +3,7 @@ import {NextRequest,NextResponse} from "next/server";
 vi.mock("next-auth",()=>({getServerSession:async()=>({user:{id:"caller"}})}));
 vi.mock("@/lib/auth",()=>({authOptions:{}}));
 const req=(body:unknown)=>new NextRequest("http://localhost/api/test",{method:"POST",body:JSON.stringify(body)});
-import {POST,PUT} from "../route";
+import {GET,POST,PUT} from "../route";
 const profile=vi.hoisted(()=>({findUnique:vi.fn(),update:vi.fn(),upsert:vi.fn()}));
 vi.mock("@/lib/prisma",()=>({prisma:{technicianPublicProfile:profile,user:{findUnique:async()=>({name:"Sam Taylor"})}}}));
 const {subscription,key,draft}=vi.hoisted(()=>({subscription:vi.fn(),key:vi.fn(),draft:vi.fn()}));
@@ -11,7 +11,8 @@ vi.mock("@/lib/billing/subscription-gate",()=>({requireActiveSubscription:subscr
 vi.mock("@/lib/ai/resolve-workspace-ai-key",()=>({resolveWorkspaceAiKey:key,NoWorkspaceKeyError:class extends Error{}}));
 vi.mock("@/lib/rate-limiter",()=>({applyRateLimit:async()=>null}));
 vi.mock("@/lib/meet-technician/draft-bio",()=>({draftTechnicianBio:draft}));
-beforeEach(()=>{vi.clearAllMocks();subscription.mockResolvedValue(null);key.mockResolvedValue({apiKey:"test",source:"byok"});draft.mockResolvedValue("Sam fixes wet floors.")});
+const business={user:{organizationId:"org",ownedOrganizations:[]}};
+beforeEach(()=>{vi.clearAllMocks();profile.update.mockResolvedValue(business);profile.upsert.mockResolvedValue(business);subscription.mockResolvedValue(null);key.mockResolvedValue({apiKey:"test",source:"byok"});draft.mockResolvedValue("Sam fixes wet floors.")});
 function approve(bioDraft:string){
  profile.findUnique.mockResolvedValue({bioDraft});
  return POST(req({action:"approveBio"}));
@@ -43,4 +44,13 @@ it("does not call AI on a key that is not the business's own",async()=>{
  key.mockResolvedValue({apiKey:"platform"});
  expect((await askForDraft()).status).toBe(402);
  expect(draft).not.toHaveBeenCalled();
+});
+it("tells me a photo only my last business approved is waiting, not live",async()=>{
+ const photos={photoPendingUrl:null,photoApprovedUrl:"one.jpg",photoApprovedAt:"2026-12-01"};
+ const get=async()=>(await (await GET(new NextRequest("http://localhost/api/test"))).json()).data;
+ profile.findUnique.mockResolvedValue({...business,...photos,photoApprovedOrganizationId:"org"});
+ expect(await get()).toMatchObject(photos);
+ profile.findUnique.mockResolvedValue({...business,...photos,photoApprovedOrganizationId:"last"});
+ expect(await get()).toMatchObject({photoPendingUrl:"one.jpg",photoApprovedUrl:null,photoApprovedAt:null});
+ expect(await get()).not.toHaveProperty("user");
 });

@@ -6,7 +6,7 @@ vi.mock("@/lib/organization/tenant-organization",()=>({resolveJobOrganization:ow
 const now=new Date(100);
 const org={id:"org",ownerId:"owner",name:"Trade",aboutCopy:"Local team",logoUrl:null,phone:null};
 const row={expiresAt:new Date(200),inspection:{userId:"creator",createdAt:new Date(1),technicianId:"tech"}};
-const profile={bioApproved:"Live",photoApprovedUrl:"approved.jpg",bioDraft:"DRAFT TEXT",photoPendingUrl:"pending.jpg"};
+const profile={bioApproved:"Live",photoApprovedUrl:"approved.jpg",photoApprovedOrganizationId:"org",bioDraft:"DRAFT TEXT",photoPendingUrl:"pending.jpg"};
 const sam={organizationId:"org",name:" Sam Taylor ",technicianPublicProfile:profile};
 beforeEach(()=>{owner.mockResolvedValue({id:"org"});organization.mockResolvedValue(org);link.mockResolvedValue(row);user.mockResolvedValue(sam)});
 const load=()=>loadMeetTechnicianPage("token",now);

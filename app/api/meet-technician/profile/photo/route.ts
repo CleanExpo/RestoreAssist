@@ -5,6 +5,7 @@ import {uploadImage} from "@/lib/cloudinary";
 import {prisma} from "@/lib/prisma";
 import {apiError} from "@/lib/api-errors";
 import {applyRateLimit} from "@/lib/rate-limiter";
+import {photoSelect} from "@/lib/meet-technician/photo-approval";
 import {PHOTO_FOLDER,queuePhotoDeletion,deletePhotos,discardUnsavedPhoto,photoPublicId} from "@/lib/meet-technician/photo-storage";
 import {withStaff,invalid} from "@/lib/meet-technician/staff";
 
@@ -50,10 +51,10 @@ export function POST(request:NextRequest){
 
 export function DELETE(request:NextRequest){
  return withStaff(request,()=>getServerSession(authOptions),async userId=>{
- const profile=await prisma.technicianPublicProfile.findUnique({where:{userId},select:{photoPendingUrl:true,photoApprovedUrl:true}});
+ const profile=await prisma.technicianPublicProfile.findUnique({where:{userId},select:photoSelect});
  if(profile){
  const deleted=await prisma.$transaction(async tx=>{
- const {count}=await tx.technicianPublicProfile.updateMany({where:{userId,...profile},data:{photoPendingUrl:null,photoApprovedUrl:null,photoApprovedAt:null,photoApprovedById:null}});
+ const {count}=await tx.technicianPublicProfile.updateMany({where:{userId,...profile},data:{photoPendingUrl:null,photoApprovedUrl:null,photoApprovedAt:null,photoApprovedById:null,photoApprovedOrganizationId:null}});
  return count?queuePhotoDeletion(tx,[profile.photoPendingUrl,profile.photoApprovedUrl],"photo_withdrawn"):null;
  });
  if(!deleted) return apiError(request,{status:409,code:"CONFLICT",message:"Your photo changed just now. Please try again."});

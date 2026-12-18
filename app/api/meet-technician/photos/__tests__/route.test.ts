@@ -4,25 +4,28 @@ vi.mock("next-auth",()=>({getServerSession:async()=>({user:{id:"caller"}})}));
 vi.mock("@/lib/auth",()=>({authOptions:{}}));
 const req=(body:unknown)=>new NextRequest("http://localhost/api/test",{method:"POST",body:JSON.stringify(body)});
 import {GET,POST} from "../route";
-const {role,owner,updateMany,findMany,saved,deleteFile,upsert,taskUpdate}=vi.hoisted(()=>({role:vi.fn(),owner:vi.fn(),updateMany:vi.fn(),findMany:vi.fn(),saved:vi.fn(),deleteFile:vi.fn(),upsert:vi.fn(),taskUpdate:vi.fn()}));
+const {person,updateMany,findMany,deleteFile,upsert,taskUpdate}=vi.hoisted(()=>({person:vi.fn(),updateMany:vi.fn(),findMany:vi.fn(),deleteFile:vi.fn(),upsert:vi.fn(),taskUpdate:vi.fn()}));
 const photo=(name:string)=>"https://res.cloudinary.com/demo/image/upload/v1/technician-photos/"+name+".jpg";
-vi.mock("@/lib/organization-credits",()=>({getOrganizationOwner:owner}));
 vi.mock("@/lib/cloudinary",()=>({deleteFile}));
 vi.mock("@/lib/prisma",()=>{
- const prisma={user:{findUnique:role},technicianPublicProfile:{findUnique:saved,updateMany,findMany},mediaCleanupTask:{upsert,update:taskUpdate},
+ const prisma={user:{findUnique:({where}:{where:{id:string}})=>person(where.id)},technicianPublicProfile:{updateMany,findMany},mediaCleanupTask:{upsert,update:taskUpdate},
  $transaction:(run:(tx:unknown)=>unknown)=>run(prisma)};
  return {prisma};
 });
+const photos={photoPendingUrl:photo("new"),photoApprovedUrl:photo("live"),photoApprovedOrganizationId:"org"};
+function people(role="MANAGER",technicianBusiness="org"){
+ person.mockImplementation(async(id:string)=>id==="caller"?{role,organizationId:"org",ownedOrganizations:[]}:{organizationId:technicianBusiness,ownedOrganizations:[],technicianPublicProfile:photos});
+}
 beforeEach(()=>{
- vi.clearAllMocks();upsert.mockResolvedValue({});taskUpdate.mockResolvedValue({});role.mockResolvedValue({role:"MANAGER"});owner.mockResolvedValue("owner");updateMany.mockResolvedValue({count:1});findMany.mockResolvedValue([]);
- saved.mockResolvedValue({photoPendingUrl:photo("new"),photoApprovedUrl:photo("live")});
+ vi.clearAllMocks();upsert.mockResolvedValue({});taskUpdate.mockResolvedValue({});updateMany.mockResolvedValue({count:1});findMany.mockResolvedValue([]);
+ people();
 });
 const review=(action:string,photoPendingUrl:string|undefined=photo("new"))=>POST(req({userId:"tech",action,photoPendingUrl}));
-it("blocks a user",async()=>{role.mockResolvedValue({role:"USER"});expect((await review("approve")).status).toBe(403)});
-it("hides another team's photo",async()=>{owner.mockResolvedValueOnce("other");expect((await review("approve")).status).toBe(404);expect(updateMany).not.toHaveBeenCalled()});
+it("blocks a user",async()=>{people("USER");expect((await review("approve")).status).toBe(403)});
+it("hides another team's photo",async()=>{people("MANAGER","elsewhere");expect((await review("approve")).status).toBe(404);expect(updateMany).not.toHaveBeenCalled()});
 it("moves the reviewed photo to approved",async()=>{
  expect((await review("approve")).status).toBe(200);
- expect(updateMany.mock.calls[0][0]).toMatchObject({where:{userId:"tech",photoPendingUrl:photo("new"),photoApprovedUrl:photo("live")},data:{photoPendingUrl:null,photoApprovedUrl:photo("new"),photoApprovedById:"caller",photoApprovedAt:expect.any(Date)}});
+ expect(updateMany.mock.calls[0][0]).toMatchObject({where:{userId:"tech",photoPendingUrl:photo("new"),photoApprovedUrl:photo("live")},data:{photoPendingUrl:null,photoApprovedUrl:photo("new"),photoApprovedById:"caller",photoApprovedOrganizationId:"org",photoApprovedAt:expect.any(Date)}});
 });
 it("rejects a stale review",async()=>{
  expect((await review("approve",photo("old"))).status).toBe(409);
