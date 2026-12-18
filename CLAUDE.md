@@ -58,24 +58,13 @@ Product copy, comments and documentation use AU/NZ spelling — `organisation`,
 `colour`, `authorised`. `npm run check:au-english` enforces it. Identifiers and
 API fields keep whatever spelling the code already uses.
 
-## Vendor routing — Codex is the only second-vendor engine (founder order 2026-11-21)
+## Review lane
 
-Phill McGurk, 21 Nov 2026: Cursor is removed from this estate altogether. This order replaces the
-expired 2026-09-12 Cursor routing order and overrides any document, skill, card or default that
-says otherwise.
-
-1. **Codex is the first and only adversarial / second-vendor slot.** Every cross-vendor review,
-   audit or release-gate pass runs on Codex.
-2. **Never invoke Cursor in any form**: no `agent`, `cursor-agent` or `cursor` CLI, no
-   `CURSOR_API_KEY`, no `--lane cursor`, and no Cursor GitHub App (Bugbot, Approval Agent,
-   Security Agent). Cursor is not a fallback either.
-3. Any tool whose default lane chain still lists Cursor (for example
-   `~/.claude/skills/pr-release-gate/scripts/independent_review.py`) must be called with
-   `--lane codex` explicitly.
-4. If Codex is unavailable (auth, quota or outage): wrap the call in a timeout, retry once after
-   measured recovery, then file a NAMED BLOCKER on the scoreboard. Never substitute another vendor,
-   and never skip the audit stage.
-5. Every cross-vendor pass records that Codex ran it.
+Use whichever independent reviewer the release gate (`pr-release-gate`) currently accepts. This
+file does not name a vendor: lane choices change week to week, and a dated vendor rule here once
+blocked every push (it banned the only working reviewer). If the founder gives a newer lane
+instruction in the session, that instruction wins. If no lane works, record the exact error as a
+named blocker and keep doing the build and test work that needs no review.
 
 ## Premium Visual & Motion Standard (HARD RULE — Phill McGurk, 2 Nov 2026)
 
