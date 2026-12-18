@@ -19,3 +19,7 @@ CREATE TABLE "BusinessPaymentSettings" (
 CREATE UNIQUE INDEX "BusinessPaymentSettings_userId_key" ON "BusinessPaymentSettings"("userId");
 
 ALTER TABLE "BusinessPaymentSettings" ADD CONSTRAINT "BusinessPaymentSettings_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- Default-deny for the Supabase API roles, as every tenant table has; the app
+-- reaches this table through Prisma as the table owner, scoped by userId.
+ALTER TABLE "BusinessPaymentSettings" ENABLE ROW LEVEL SECURITY;
