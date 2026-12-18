@@ -2,10 +2,41 @@
  * Dashboard connected journey — overview → jobs → job detail → schedule → inbox.
  * @smoke
  */
-import { test, expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@prisma/client";
+import { test, expect, type Page } from "@playwright/test";
+import {
+  HOME_SEED_ATTENTION_ADDRESS,
+  HOME_SEED_VISIT_ADDRESS,
+  seedHomePage,
+  type HomeSeed,
+} from "../tests/helpers/seed-home-page";
 import { AUTH_FILE } from "./auth-paths";
 import { loginAs } from "./_helpers/auth";
 import { seedV1ReferenceClaim } from "./_helpers/v1-reference-claim";
+
+/**
+ * The home page has answered: Today finished every read, none of them failed,
+ * and it says something about the work. A page still loading, or one that could
+ * not check a source, is not a pass.
+ */
+async function expectHomeReady(page: Page) {
+  const today = page.getByRole("region", { name: "Today" });
+  await expect(today).toBeVisible({ timeout: 20_000 });
+  await expect(
+    today
+      .getByText(
+        /not closed\.|draft or review\.|not paid\.|Missing: |Nothing needs you right now|Start the first job/,
+      )
+      .first(),
+  ).toBeVisible({ timeout: 20_000 });
+  await expect(today.locator('[aria-busy="true"]')).toHaveCount(0, {
+    timeout: 20_000,
+  });
+  await expect(today.getByText(/Could not check/)).toHaveCount(0);
+  return today;
+}
 
 test.describe("Dashboard connected navigation @smoke", () => {
   // These two need the storage state e2e/auth.setup.ts writes, and auth.setup
@@ -27,22 +58,13 @@ test.describe("Dashboard connected navigation @smoke", () => {
     page,
   }) => {
     await page.goto("/dashboard");
-    await expect(
-      page.getByRole("heading", {
-        name: /jobs still on site|reports waiting|money outstanding|start the first job|nothing waiting|loading the board|workspace partially/i,
-      }),
-    ).toBeVisible({ timeout: 20_000 });
+    await expectHomeReady(page);
 
-    // The pipeline's Inspect step, not the page's first /inspect/ link: since
-    // the overview redesign (e3513ca06) a "New inspection" quick action comes
-    // first in the DOM and lands on /dashboard/inspections/new, which also
-    // satisfies the URL check below but has no "Inspections" heading.
-    const inspectStep = page
-      .getByRole("region", { name: "Job through invoice" })
-      .getByRole("link", { name: /inspect/i });
-    await expect(inspectStep).toBeVisible();
-    await inspectStep.click();
-    await expect(page).toHaveURL(/\/dashboard\/inspections\/?(\?|$)/);
+    // The jobs list's own link: it is there whether or not any job is open.
+    await page.getByRole("link", { name: "All jobs" }).click();
+    await expect(page).toHaveURL(/\/dashboard\/inspections\/?(\?|$)/, {
+      timeout: 20_000,
+    });
     await expect(
       page.getByRole("heading", { name: /^inspections$/i }),
     ).toBeVisible({ timeout: 15_000 });
@@ -81,9 +103,8 @@ test.describe("Owner dashboard full path @smoke", () => {
     await seedV1ReferenceClaim(page, inspectionId);
 
     await page.goto("/dashboard");
-    await expect(
-      page.getByRole("region", { name: "Job through invoice" }),
-    ).toBeVisible({ timeout: 20_000 });
+    // The seeded job is open, so Today must say so.
+    await expect((await expectHomeReady(page)).getByText(/not closed\./)).toBeVisible();
 
     await page.goto(`/dashboard/inspections/${inspectionId}`);
     await expect(
@@ -121,10 +142,76 @@ test.describe("Owner dashboard full path @smoke", () => {
     ).toBeVisible();
 
     await page.goto("/dashboard");
-    await expect(
-      page.getByRole("heading", {
-        name: /jobs still on site|reports waiting|money outstanding|start the first job|nothing waiting|loading the board/i,
-      }),
-    ).toBeVisible();
+    await expectHomeReady(page);
   });
+});
+
+/**
+ * RA-9200: what to do next is inside the first screen. Measured with the same
+ * committed seed, account and panels (Simple mode, "Simple workspace" showing)
+ * as the page before the change, commit e276b2fcd99e.
+ */
+test.describe("Home page opens on what to do next", () => {
+  test.skip(
+    process.env.ALLOW_TEST_HELPERS !== "true" || !process.env.DATABASE_URL,
+    "Needs ALLOW_TEST_HELPERS=true and the server's own test DATABASE_URL",
+  );
+
+  // The seeded visit is an hour or so away, so run the browser's clock in a
+  // zone where it is now about midday: the visit is then always later today.
+  const offset = 12 - new Date().getUTCHours();
+  test.use({
+    locale: "en-AU",
+    timezoneId: offset === 0 ? "Etc/UTC" : `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}`,
+  });
+
+  let seed: HomeSeed;
+  test.beforeAll(async () => {
+    const db = new PrismaClient({
+      adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
+    });
+    try {
+      seed = await seedHomePage(db, { tag: `e2e-${randomUUID()}`, now: new Date() });
+    } finally {
+      await db.$disconnect();
+    }
+  });
+
+  for (const { width, height, heightBefore } of [
+    { width: 390, height: 844, heightBefore: 9145 },
+    { width: 1280, height: 900, heightBefore: 4581 },
+  ]) {
+    test(`owner at ${width}x${height}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await loginAs(page, "ADMIN", { email: seed.owner.email });
+      await page.goto("/dashboard");
+      const today = await expectHomeReady(page);
+
+      // Before any measuring: an empty or failed page is short too.
+      await expect(today.getByText(HOME_SEED_VISIT_ADDRESS)).toBeVisible();
+      await expect(today.getByText(HOME_SEED_ATTENTION_ADDRESS)).toBeVisible();
+      await expect(page.getByRole("region", { name: "Simple workspace" })).toBeVisible();
+      const addons = page.getByRole("region", { name: "Add-Ons" });
+      await expect(addons.getByRole("listitem").first()).toBeVisible();
+      const jobs = page.getByRole("heading", { name: "Open jobs" }).locator("xpath=../..");
+      await expect(jobs.getByText(HOME_SEED_VISIT_ADDRESS)).toBeVisible();
+      await expect(page.getByText("Overdue")).toBeVisible();
+
+      const top = async (name: string) =>
+        (await page.getByRole("heading", { name, exact: true }).evaluate(
+          (el) => el.getBoundingClientRect().top + window.scrollY,
+        ));
+      expect(await top("Today")).toBeLessThan(844);
+      expect(await top("Add-Ons")).toBeLessThan(1688);
+      const size = await page.evaluate(() => ({
+        height: document.documentElement.scrollHeight,
+        // main scrolls by itself, so the document alone could hide an overflow.
+        overflow: [document.documentElement, document.querySelector("main")!].map(
+          (el) => el.scrollWidth - el.clientWidth,
+        ),
+      }));
+      expect(size.height).toBeLessThanOrEqual(heightBefore * 0.4);
+      expect(size.overflow).toEqual([0, 0]);
+    });
+  }
 });
