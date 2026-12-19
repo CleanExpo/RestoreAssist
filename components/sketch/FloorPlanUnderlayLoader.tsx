@@ -50,7 +50,6 @@ function listingSourceLabel(data: ScrapedPropertyData): string {
   try {
     const host = new URL(data.url).hostname.replace(/^www\./, "").toLowerCase();
     if (host === "domain.com.au") return "Domain";
-    if (host === "realestate.com.au") return "realestate.com.au";
     if (host === "onthehouse.com.au") return "OnTheHouse";
   } catch {
     /* ignore */
@@ -216,7 +215,7 @@ export function FloorPlanUnderlayLoader({
       const q = normalizeScrapeUrl(url);
       if (!q) {
         setError(
-          "Enter a valid https listing URL from realestate.com.au, domain.com.au, or onthehouse.com.au",
+          "Enter a valid https listing URL from domain.com.au or onthehouse.com.au",
         );
         return;
       }
@@ -299,7 +298,7 @@ export function FloorPlanUnderlayLoader({
           address: q,
           postcode: defaultPostcode || undefined,
           inspectionId: inspectionId || undefined,
-          fallbackSources: ["domain", "realestate"],
+          fallbackSources: ["domain"],
         }),
       });
       if (res.status === 402) {
