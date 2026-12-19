@@ -1434,7 +1434,13 @@ function wrapText(
   font: PDFFont,
   fontSize: number,
 ): string[] {
-  const words = text.split(" ");
+  // The font cannot measure a line break or a character it has no glyph for:
+  // it throws, and the whole PDF fails (RA-9211). Break first, then clean.
+  const parts = text.split(/\r\n|\r|\n/);
+  if (parts.length > 1) {
+    return parts.flatMap((part) => wrapText(part, maxWidth, font, fontSize));
+  }
+  const words = sanitizeTextForPDF(text).split(" ");
   const lines: string[] = [];
   let currentLine = "";
 
@@ -1463,10 +1469,14 @@ function wrapText(
 function sanitizeTextForPDF(text: string): string {
   // Replace smart quotes and other problematic characters
   return text
+    // Keep the letter when only its accent or macron has no glyph ("Māori").
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
     .replace(/[\u2018\u2019]/g, "'") // Smart single quotes
     .replace(/[\u201C\u201D]/g, '"') // Smart double quotes
     .replace(/[\u2013\u2014]/g, "-") // En/Em dashes
     .replace(/[\u2026]/g, "...") // Ellipsis
     .replace(/[\u00A0]/g, " ") // Non-breaking space
+    .replace(new RegExp(String.raw`[\x00-\x1F\x7F]`, "g"), " ") // Tabs and other control characters
     .replace(new RegExp(String.raw`[^\x00-\x7F]`, "g"), ""); // Remove non-ASCII
 }

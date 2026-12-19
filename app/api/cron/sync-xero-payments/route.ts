@@ -9,6 +9,7 @@ import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-process
 import { pushPaymentsToXero } from "@/lib/integrations/xero/payment-push";
 import { WebhookReclaimError } from "@/lib/jobs/webhook-reclaim";
 import { ownerMayDispatchIntegrationWork } from "@/lib/integrations/subscription-guard";
+import { partPaymentUpdate } from "@/lib/invoices/external-balance";
 
 const MAX_XERO_INTEGRATIONS_PER_CRON_RUN = 100;
 
@@ -166,6 +167,7 @@ async function syncXeroPaymentsOnce() {
           id: true,
           externalInvoiceId: true,
           status: true,
+          totalIncGST: true,
           amountPaid: true,
           amountDue: true,
         },
@@ -233,24 +235,22 @@ async function syncXeroPaymentsOnce() {
             );
           } else {
             // CRM audit fix 6: a part-payment in Xero left the invoice at SENT
-            // here, so it was chased for the full amount. Carry Xero's figures
-            // and mark it part paid.
+            // here, so it was chased for the full amount. partPaymentUpdate
+            // owns what Xero's figure may change (RA-9211).
             const amountPaid = xeroDollarsToCents(xeroInvoice.AmountPaid);
             const amountDue = xeroDollarsToCents(xeroInvoice.AmountDue);
-            if (
-              amountPaid !== null &&
-              amountPaid > 0 &&
-              amountDue !== null &&
-              amountDue > 0 &&
-              (invoice.status !== "PARTIALLY_PAID" ||
-                invoice.amountPaid !== amountPaid ||
-                invoice.amountDue !== amountDue)
-            ) {
-              await prisma.invoice.update({
-                where: { id: invoice.id, userId: integration.userId, workspaceId: integration.workspaceId, externalInvoiceId: invoice.externalInvoiceId, externalSyncProvider: { in: ["XERO", "xero"] } },
-                data: { status: "PARTIALLY_PAID", amountPaid, amountDue },
+            const change =
+              amountPaid !== null && amountPaid > 0 && amountDue !== null
+                ? partPaymentUpdate(invoice, amountDue)
+                : null;
+            if (change) {
+              // Only over the balance read above: a payment recorded while
+              // Xero was answering wins, and the next run looks again.
+              const written = await prisma.invoice.updateMany({
+                where: { id: invoice.id, userId: integration.userId, workspaceId: integration.workspaceId, externalInvoiceId: invoice.externalInvoiceId, externalSyncProvider: { in: ["XERO", "xero"] }, status: invoice.status, amountPaid: invoice.amountPaid, amountDue: invoice.amountDue },
+                data: change,
               });
-              stats.invoicesMarkedPartiallyPaid++;
+              stats.invoicesMarkedPartiallyPaid += written.count;
             }
           }
         } catch (invoiceErr) {

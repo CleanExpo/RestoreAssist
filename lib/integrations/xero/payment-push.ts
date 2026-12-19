@@ -14,18 +14,38 @@
  *  - Only for invoices that are already in Xero (externalInvoiceId set).
  *  - Payments that came FROM an accounting system (method EXTERNAL) are never
  *    sent back.
- *  - Idempotent: Xero's Idempotency-Key header carries the payment id, and the
- *    row is claimed (PENDING -> SENDING) before the call, so two runs cannot
- *    send the same payment.
- *  - Up to 5 attempts; the last error is kept on the payment row
- *    (externalPushError) and shown on the invoice.
+ *  - The row is claimed (to SENDING) before the call, so two runs cannot send
+ *    the same payment.
+ *  - Never entered twice (RA-9211). A call can time out, or the run can die,
+ *    after Xero took the payment, and Xero keeps an Idempotency-Key for a
+ *    limited time only. So every payment sent carries a mark with its id in
+ *    the Xero reference, and before any second try the invoice's payments in
+ *    Xero are read: one with the mark is adopted, not sent again. When Xero
+ *    cannot be read, nothing is sent.
+ *  - Never abandoned (RA-9211). Xero refuses a payment until the bookkeeper
+ *    approves the invoice there, and refuses a wrong account code until the
+ *    owner corrects it. After MAX_QUICK_ATTEMPTS a payment is tried once a
+ *    day. The last answer is kept on the payment row (externalPushError) and
+ *    shown on the invoice.
  */
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireAddon } from "@/lib/entitlements";
 import { paymentSettingsOwnerId } from "@/lib/invoices/payment-settings";
+import { XERO_REQUEST_TIMEOUT_MS } from "@/lib/integrations/xero/request-timeout";
 
-export const MAX_PUSH_ATTEMPTS = 5;
+/** Tries made on consecutive runs before a payment drops to once a day. */
+export const MAX_QUICK_ATTEMPTS = 5;
+/** A little under a day, so a daily try does not drift later each day. */
+export const SLOW_RETRY_MS = 20 * 60 * 60 * 1000;
+/**
+ * A claim older than this belongs to a run that died. One claim covers one
+ * payment and a handful of Xero calls of XERO_REQUEST_TIMEOUT_MS each.
+ */
+export const STALE_CLAIM_MS = 30 * 60 * 1000;
 const BATCH = 25;
+const XERO_API = "https://api.xero.com/api.xro/2.0";
+const MAX_REFERENCE = 255;
 
 export interface PushIntegration {
   id: string;
@@ -40,8 +60,27 @@ export interface PushStats {
   skipped: number;
 }
 
+interface XeroPayment {
+  PaymentID?: string;
+  Amount?: number;
+  Reference?: string;
+  Status?: string;
+  ValidationErrors?: Array<{ Message?: string }>;
+}
+
 function xeroDate(d: Date): string {
   return new Date(d).toISOString().slice(0, 10);
+}
+
+/** The mark that names one RestoreAssist payment in Xero. */
+export function paymentMark(paymentId: string): string {
+  return `(RA ${paymentId})`;
+}
+
+/** The reference Xero shows; the mark is never the part that is cut. */
+function xeroReference(text: string, paymentId: string): string {
+  const mark = paymentMark(paymentId);
+  return `${text.slice(0, MAX_REFERENCE - mark.length - 1)} ${mark}`;
 }
 
 /** Why a push cannot run for this integration's business, or null if it can. */
@@ -64,6 +103,26 @@ export async function pushBlockedReason(
   return null;
 }
 
+/** Payment rows that may be tried now. Shared by the read and the claim. */
+function dueForPush(now: Date): Prisma.InvoicePaymentWhereInput[] {
+  return [
+    { externalPushStatus: null },
+    { externalPushStatus: "PENDING" },
+    {
+      externalPushStatus: "FAILED",
+      externalPushAttempts: { lt: MAX_QUICK_ATTEMPTS },
+    },
+    {
+      externalPushStatus: "FAILED",
+      updatedAt: { lt: new Date(now.getTime() - SLOW_RETRY_MS) },
+    },
+    {
+      externalPushStatus: "SENDING",
+      updatedAt: { lt: new Date(now.getTime() - STALE_CLAIM_MS) },
+    },
+  ];
+}
+
 export async function pushPaymentsToXero(
   integration: PushIntegration,
   accessToken: string,
@@ -83,13 +142,13 @@ export async function pushPaymentsToXero(
       externalPaymentId: null,
       paymentMethod: { not: "EXTERNAL" },
       createdAt: { gte: settings.pushPaymentsFrom },
-      externalPushAttempts: { lt: MAX_PUSH_ATTEMPTS },
-      OR: [{ externalPushStatus: null }, { externalPushStatus: { in: ["PENDING", "FAILED"] } }],
+      OR: dueForPush(new Date()),
       invoice: {
         userId: integration.userId,
         workspaceId: integration.workspaceId,
         externalInvoiceId: { not: null },
         externalSyncProvider: { in: ["XERO", "xero"] },
+        status: { notIn: ["CANCELLED", "REFUNDED"] },
       },
     },
     select: {
@@ -98,10 +157,12 @@ export async function pushPaymentsToXero(
       paymentDate: true,
       paymentMethod: true,
       reference: true,
+      externalPushStatus: true,
       externalPushAttempts: true,
       invoice: { select: { externalInvoiceId: true, invoiceNumber: true } },
     },
-    orderBy: { createdAt: "asc" },
+    // Fewest tries first: payments Xero keeps refusing never hold up new ones.
+    orderBy: [{ externalPushAttempts: "asc" }, { createdAt: "asc" }],
     take: BATCH,
   });
 
@@ -112,7 +173,7 @@ export async function pushPaymentsToXero(
         id: p.id,
         externalPaymentId: null,
         externalPushAttempts: p.externalPushAttempts,
-        OR: [{ externalPushStatus: null }, { externalPushStatus: { in: ["PENDING", "FAILED"] } }],
+        OR: dueForPush(new Date()),
       },
       data: {
         externalPushStatus: "SENDING",
@@ -124,45 +185,49 @@ export async function pushPaymentsToXero(
       continue;
     }
 
-    const body = {
-      Payments: [
-        {
-          Invoice: { InvoiceID: p.invoice!.externalInvoiceId },
-          Account: { Code: settings.xeroPaymentAccountCode },
-          Date: xeroDate(p.paymentDate),
-          // Xero takes dollars; the row holds cents.
-          Amount: p.amount / 100,
-          Reference: (p.reference || `RestoreAssist ${p.invoice!.invoiceNumber}`).slice(0, 255),
-        },
-      ],
-    };
-
+    const externalInvoiceId = p.invoice!.externalInvoiceId!;
     let paymentId: string | null = null;
     let error: string | null = null;
     try {
-      const res = await fetch("https://api.xero.com/api.xro/2.0/Payments", {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Xero-tenant-id": integration.tenantId,
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          "Idempotency-Key": `restoreassist-payment-${p.id}`,
-        },
-        body: JSON.stringify(body),
-      });
-      const data = (await res.json().catch(() => null)) as {
-        Payments?: Array<{ PaymentID?: string; ValidationErrors?: Array<{ Message?: string }> }>;
-        Message?: string;
-      } | null;
-      const first = data?.Payments?.[0];
-      if (res.ok && first?.PaymentID && !first.ValidationErrors?.length) {
-        paymentId = first.PaymentID;
-      } else {
-        error =
-          first?.ValidationErrors?.map((v) => v.Message).filter(Boolean).join("; ") ||
-          data?.Message ||
-          `Xero answered ${res.status}`;
+      // Anything but a first try may already be in Xero.
+      if (p.externalPushStatus !== null) {
+        paymentId = await findInXero(
+          integration,
+          accessToken,
+          externalInvoiceId,
+          p.id,
+          p.amount,
+        );
+      }
+      if (!paymentId) {
+        const result = await xeroCall(integration, accessToken, "/Payments", {
+          method: "PUT",
+          idempotencyKey: `restoreassist-payment-${p.id}`,
+          body: {
+            Payments: [
+              {
+                Invoice: { InvoiceID: externalInvoiceId },
+                Account: { Code: settings.xeroPaymentAccountCode },
+                Date: xeroDate(p.paymentDate),
+                // Xero takes dollars; the row holds cents.
+                Amount: p.amount / 100,
+                Reference: xeroReference(
+                  p.reference || `RestoreAssist ${p.invoice!.invoiceNumber}`,
+                  p.id,
+                ),
+              },
+            ],
+          },
+        });
+        const first = result.data?.Payments?.[0];
+        if (result.ok && first?.PaymentID && !first.ValidationErrors?.length) {
+          paymentId = first.PaymentID;
+        } else {
+          error =
+            first?.ValidationErrors?.map((v) => v.Message).filter(Boolean).join("; ") ||
+            result.data?.Message ||
+            `Xero answered ${result.status}`;
+        }
       }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -192,4 +257,85 @@ export async function pushPaymentsToXero(
     }
   }
   return stats;
+}
+
+interface XeroAnswer {
+  ok: boolean;
+  status: number;
+  data: {
+    Invoices?: Array<{ Payments?: XeroPayment[] }>;
+    Payments?: XeroPayment[];
+    Message?: string;
+  } | null;
+}
+
+async function xeroCall(
+  integration: PushIntegration,
+  accessToken: string,
+  path: string,
+  send?: { method: "PUT"; idempotencyKey: string; body: unknown },
+): Promise<XeroAnswer> {
+  const res = await fetch(`${XERO_API}${path}`, {
+    ...(send ? { method: send.method, body: JSON.stringify(send.body) } : {}),
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Xero-tenant-id": integration.tenantId,
+      Accept: "application/json",
+      ...(send
+        ? {
+            "Content-Type": "application/json",
+            "Idempotency-Key": send.idempotencyKey,
+          }
+        : {}),
+    },
+    signal: AbortSignal.timeout(XERO_REQUEST_TIMEOUT_MS),
+  });
+  const data = (await res.json().catch(() => null)) as XeroAnswer["data"];
+  return { ok: res.ok, status: res.status, data };
+}
+
+/**
+ * The Xero id of this payment if an earlier try got through, or null when Xero
+ * was read and does not have it. Throws when Xero could not be read, so the
+ * caller does not send on a guess.
+ */
+async function findInXero(
+  integration: PushIntegration,
+  accessToken: string,
+  externalInvoiceId: string,
+  paymentId: string,
+  amountCents: number,
+): Promise<string | null> {
+  const unread = (status: number) =>
+    new Error(`Could not check Xero for an earlier try (Xero answered ${status})`);
+  const answer = await xeroCall(
+    integration,
+    accessToken,
+    `/Invoices/${externalInvoiceId}`,
+  );
+  const invoice = answer.data?.Invoices?.[0];
+  if (!answer.ok || !invoice) throw unread(answer.status);
+
+  for (const listed of invoice.Payments ?? []) {
+    if (!listed.PaymentID) continue;
+    if (
+      typeof listed.Amount === "number" &&
+      Math.round(listed.Amount * 100) !== amountCents
+    ) {
+      continue;
+    }
+    // The invoice may list a payment without its reference, so read it whole.
+    const detail = await xeroCall(
+      integration,
+      accessToken,
+      `/Payments/${listed.PaymentID}`,
+    );
+    const payment = detail.data?.Payments?.[0];
+    if (!detail.ok || !payment) throw unread(detail.status);
+    if (payment.Status === "DELETED") continue;
+    if (payment.Reference?.includes(paymentMark(paymentId))) {
+      return listed.PaymentID;
+    }
+  }
+  return null;
 }

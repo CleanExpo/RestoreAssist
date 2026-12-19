@@ -297,8 +297,8 @@ export default function PublicInvoicePage() {
           <div className="border-t border-slate-100 px-6 py-5 sm:px-8 text-sm text-slate-700">
             <h2 className="font-semibold text-slate-900 mb-2">How to pay</h2>
             <ul className="space-y-1">
-              {invoice.howToPay.map((line) => (
-                <li key={line}>{line}</li>
+              {invoice.howToPay.map((line, i) => (
+                <li key={i}>{line}</li>
               ))}
             </ul>
           </div>

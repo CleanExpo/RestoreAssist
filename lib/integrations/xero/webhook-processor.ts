@@ -26,6 +26,7 @@ import {
 import { queueInvoiceSync } from "@/lib/integrations/sync-queue";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { XERO_REQUEST_TIMEOUT_MS } from "@/lib/integrations/xero/request-timeout";
+import { partPaymentUpdate } from "@/lib/invoices/external-balance";
 import {
   XERO_DRAIN_INVOICE_PAID_TYPES,
   XERO_DRAIN_INVOICE_UPDATE_TYPES,
@@ -46,6 +47,9 @@ export const XERO_WEBHOOK_INTEGRATION_SELECT = {
 } as const;
 
 export const MAX_XERO_WEBHOOK_TENANT_CANDIDATES = MAX_WEBHOOK_CANDIDATES;
+
+/** Reads of an invoice whose balance moves while a Xero payment is applied. */
+const MAX_BALANCE_ATTEMPTS = 3;
 
 /**
  * The queued event's tenant is still this connection's, and the readiness
@@ -402,39 +406,53 @@ async function handlePaymentCreated(
     (xeroPayment?.Invoice?.AmountDue ?? 0) * 100,
   );
 
-  const invoice = await prisma.invoice.findFirst({
-    where: invoiceScope(integration, xeroInvoiceId),
-    select: { id: true, status: true, totalIncGST: true },
-  });
+  // RA-9211: written only over the balance just read, so a payment recorded
+  // here at the same moment is never lost; read again and retry when it moved.
+  for (let attempt = 1; attempt <= MAX_BALANCE_ATTEMPTS; attempt++) {
+    const invoice = await prisma.invoice.findFirst({
+      where: invoiceScope(integration, xeroInvoiceId),
+      select: {
+        id: true,
+        status: true,
+        totalIncGST: true,
+        amountPaid: true,
+        amountDue: true,
+      },
+    });
 
-  if (!invoice || invoice.status === "PAID") {
-    return; // Not found or already paid — idempotent
-  }
+    if (!invoice || invoice.status === "PAID") {
+      return; // Not found or already paid — idempotent
+    }
 
-  const newAmountPaid = Math.max(
-    0,
-    (invoice.totalIncGST ?? 0) - amountDueCents,
-  );
-  const isPaid = amountDueCents === 0;
-
-  await prisma.invoice.update({
-    where: { id: invoice.id, ...invoiceScope(integration, xeroInvoiceId) },
-    data: {
-      amountPaid: newAmountPaid,
-      amountDue: amountDueCents,
-      ...(isPaid
+    const change =
+      amountDueCents === 0
         ? {
-            status: "PAID",
+            status: "PAID" as const,
             paidDate: new Date(payload.eventDateUtc ?? Date.now()),
+            amountPaid: invoice.totalIncGST,
+            amountDue: 0,
           }
-        : newAmountPaid > 0
-          ? // CRM audit fix 6: a part-payment used to leave the status at SENT.
-            { status: "PARTIALLY_PAID" }
-          : {}),
-    },
-  });
+        : partPaymentUpdate(invoice, amountDueCents);
+    if (!change) return;
 
-  console.log(
-    `[Xero Webhook] payment.created → updated invoice ${invoice.id}: amountPaid=${newAmountPaid} amountDue=${amountDueCents}${isPaid ? " (PAID)" : ""}`,
+    const written = await prisma.invoice.updateMany({
+      where: {
+        id: invoice.id,
+        ...invoiceScope(integration, xeroInvoiceId),
+        status: invoice.status,
+        amountPaid: invoice.amountPaid,
+        amountDue: invoice.amountDue,
+      },
+      data: change,
+    });
+    if (written.count === 1) {
+      console.log(
+        `[Xero Webhook] payment.created → updated invoice ${invoice.id}: amountDue=${change.amountDue ?? invoice.amountDue}${change.status ? ` (${change.status})` : ""}`,
+      );
+      return;
+    }
+  }
+  throw new Error(
+    `Invoice balance kept changing while applying Xero payment ${paymentId}`,
   );
 }

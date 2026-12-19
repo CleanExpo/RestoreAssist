@@ -939,7 +939,7 @@ export default function InvoiceDetailPage({
                         )}
                         {payment.externalPushStatus === "FAILED" && (
                           <div className="text-xs text-red-600 dark:text-red-400">
-                            Not yet in Xero: {payment.externalPushError ?? "unknown error"}. RestoreAssist tries again automatically, up to 5 times.
+                            Not yet in Xero: {payment.externalPushError ?? "unknown error"}. RestoreAssist tries again automatically.
                           </div>
                         )}
                       </div>

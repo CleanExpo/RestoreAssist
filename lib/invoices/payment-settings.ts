@@ -10,7 +10,11 @@
  * account; they are not configured here.
  */
 import { prisma } from "@/lib/prisma";
-import { getOrganizationOwner } from "@/lib/organization-credits";
+import { isFinal } from "@/lib/invoice-status";
+import {
+  getOrganizationOwner,
+  getResourceTenantOwner,
+} from "@/lib/organization-credits";
 
 import {
   METHOD_LABELS,
@@ -134,18 +138,39 @@ export const PAYMENT_SETTINGS_SELECT = {
   xeroPaymentAccountCode: true,
 } as const;
 
-/** The business owner whose settings apply to this user's invoices. */
+/**
+ * The business this user works in now: for the settings page only. For an
+ * invoice ask howToPayForInvoice, because its author may have moved business.
+ */
 export async function paymentSettingsOwnerId(userId: string): Promise<string> {
   return (await getOrganizationOwner(userId)) ?? userId;
 }
 
-/** Read the settings that apply to invoices raised by `userId`, or null. */
-export async function loadPaymentSettingsFor(userId: string) {
-  const ownerId = await paymentSettingsOwnerId(userId);
-  return prisma.businessPaymentSettings.findUnique({
+/**
+ * The "How to pay" lines for one invoice; the only way an invoice may read a
+ * business's bank details (RA-9211).
+ *
+ * The business is the one that raised the invoice (getResourceTenantOwner,
+ * RA-7893), not the one its author works in today: bank details of the wrong
+ * business would send the client's money to it. When the business cannot be
+ * proven nothing is printed. Nothing is printed either once no money is
+ * wanted: paid, cancelled, written off or refunded.
+ */
+export async function howToPayForInvoice(invoice: {
+  userId: string;
+  createdAt: Date;
+  invoiceNumber: string;
+  status: string;
+  amountDue: number;
+}): Promise<string[]> {
+  if (invoice.amountDue <= 0 || isFinal(invoice.status)) return [];
+  const ownerId = await getResourceTenantOwner(invoice.userId, invoice.createdAt);
+  if (!ownerId) return [];
+  const settings = await prisma.businessPaymentSettings.findUnique({
     where: { userId: ownerId },
     select: PAYMENT_SETTINGS_SELECT,
   });
+  return howToPayLines(settings, invoice.invoiceNumber);
 }
 
 function formatBsb(bsb: string): string {
@@ -183,6 +208,13 @@ export function howToPayLines(
   if (others.length > 0) {
     lines.push(`Also accepted: ${others.map((m) => METHOD_LABELS[m]).join(", ")}`);
   }
-  if (settings.instructions) lines.push(settings.instructions);
+  if (settings.instructions) {
+    lines.push(
+      ...settings.instructions
+        .split(/\r\n|\r|\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    );
+  }
   return lines;
 }

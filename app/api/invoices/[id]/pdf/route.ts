@@ -3,10 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateInvoicePDF } from "@/lib/invoices/pdf-generator";
-import {
-  howToPayLines,
-  loadPaymentSettingsFor,
-} from "@/lib/invoices/payment-settings";
+import { howToPayForInvoice } from "@/lib/invoices/payment-settings";
 import { uploadPDFToCloudinary } from "@/lib/cloudinary";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
@@ -133,10 +130,7 @@ export async function GET(
       lineItems: invoice.lineItems,
       payments: invoice.payments,
       businessInfo,
-      howToPay: howToPayLines(
-        await loadPaymentSettingsFor(invoice.userId),
-        invoice.invoiceNumber,
-      ),
+      howToPay: await howToPayForInvoice(invoice),
     });
 
     // Upload PDF to Cloudinary and save URL

@@ -17,17 +17,28 @@
  *  - Paid, part-paid-to-zero, cancelled, written-off and refunded invoices are
  *    never chased: the invoice is read again just before each send.
  *  - The business's licence must be ACTIVE, TRIAL or PAST_DUE.
+ *  - The business is the one that raised the invoice (getResourceTenantOwner),
+ *    not the one its author works in today (RA-9211).
+ *  - Only invoices of businesses with reminders on are read, page by page to
+ *    the end, so other businesses' unpaid invoices can never crowd them out,
+ *    and one invoice that fails does not stop the rest (RA-9211).
+ *  - Days are calendar days in Australia/Sydney. The job runs at 21:00 UTC,
+ *    which is already the next morning there, so the server's day would tell
+ *    a client "due today" the day after (RA-9211).
  *  - Sent from the platform's verified sender with the business's name and its
  *    email as reply-to, exactly as the invoice itself was sent.
  */
 import { prisma } from "@/lib/prisma";
-import { OUTSTANDING_STATUSES, startOfDay } from "@/lib/invoice-status";
+import { OUTSTANDING_STATUSES } from "@/lib/invoice-status";
+import { DEFAULT_TIME_ZONE, wallClockAt } from "@/lib/calendar/zoned-time";
 import {
   generateOverdueReminderEmail,
   generateUpcomingPaymentReminderEmail,
 } from "@/lib/invoices/email-templates";
-import { getEffectiveSubscription } from "@/lib/organization-credits";
-import { paymentSettingsOwnerId } from "@/lib/invoices/payment-settings";
+import {
+  getEffectiveSubscription,
+  getResourceTenantOwner,
+} from "@/lib/organization-credits";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
 import { getFromEmail, withEmailTimeout } from "@/lib/email";
@@ -46,11 +57,15 @@ const BATCH = 200;
 /** Licence states that may still chase their own clients. */
 const SENDING_LICENCES = new Set(["ACTIVE", "TRIAL", "PAST_DUE"]);
 
+/** The calendar day of an instant in Sydney, as a day count. */
+function dayNumber(instant: Date): number {
+  const { year, month, day } = wallClockAt(instant, DEFAULT_TIME_ZONE);
+  return Date.UTC(year, month - 1, day) / DAY_MS;
+}
+
 /** Whole days from today to the due date: positive before, negative after. */
 export function daysUntilDue(dueDate: Date, now: Date): number {
-  return Math.round(
-    (startOfDay(new Date(dueDate)).getTime() - startOfDay(now).getTime()) / DAY_MS,
-  );
+  return dayNumber(new Date(dueDate)) - dayNumber(now);
 }
 
 /** The reminder an invoice is due for today, or null. */
@@ -74,6 +89,53 @@ export interface ReminderRunOptions {
   dryRun?: boolean;
 }
 
+interface ReminderCandidate {
+  id: string;
+  userId: string;
+  createdAt: Date;
+  dueDate: Date;
+  publicTokenExpiresAt: Date | null;
+}
+
+/** One page of unpaid invoices raised by people in the given businesses. */
+function readPage(
+  ownerIds: string[],
+  now: Date,
+  after: string | undefined,
+): Promise<ReminderCandidate[]> {
+  return prisma.invoice.findMany({
+    where: {
+      // Not a Prisma cursor: the last row may have been paid since, and the
+      // cursor's skip would then pass over a row that still needs a reminder.
+      ...(after ? { id: { gt: after } } : {}),
+      user: {
+        OR: [
+          { id: { in: ownerIds } },
+          { organization: { ownerId: { in: ownerIds } } },
+        ],
+      },
+      status: { in: [...OUTSTANDING_STATUSES] },
+      amountDue: { gt: 0 },
+      // From 3 days ahead back to 45 days overdue: every stage, bounded.
+      dueDate: {
+        gte: new Date(now.getTime() - 46 * DAY_MS),
+        lt: new Date(now.getTime() + 5 * DAY_MS),
+      },
+      customerEmail: { not: "" },
+      publicToken: { not: null },
+    },
+    select: {
+      id: true,
+      userId: true,
+      createdAt: true,
+      dueDate: true,
+      publicTokenExpiresAt: true,
+    },
+    orderBy: { id: "asc" },
+    take: BATCH,
+  });
+}
+
 export async function sendInvoiceReminders(
   options: ReminderRunOptions = {},
 ): Promise<CronJobResult> {
@@ -83,6 +145,7 @@ export async function sendInvoiceReminders(
     sent: 0,
     failed: 0,
     wouldSend: 0,
+    errors: 0,
     skippedNotEnabled: 0,
     skippedLicence: 0,
     skippedAlreadySent: 0,
@@ -93,68 +156,58 @@ export async function sendInvoiceReminders(
     return { itemsProcessed: 0, metadata: { ...stats, reason: "email not configured" } };
   }
 
-  const today = startOfDay(now);
-  const invoices = await prisma.invoice.findMany({
-    where: {
-      status: { in: [...OUTSTANDING_STATUSES] },
-      amountDue: { gt: 0 },
-      // From 3 days ahead back to 45 days overdue: every stage, bounded.
-      dueDate: {
-        gte: new Date(today.getTime() - 45 * DAY_MS),
-        lt: new Date(today.getTime() + 4 * DAY_MS),
-      },
-      customerEmail: { not: "" },
-      publicToken: { not: null },
-    },
-    select: {
-      id: true,
-      userId: true,
-      invoiceNumber: true,
-      dueDate: true,
-      customerEmail: true,
-      publicTokenExpiresAt: true,
-    },
-    orderBy: { dueDate: "asc" },
-    take: BATCH,
+  const switchedOn = await prisma.businessPaymentSettings.findMany({
+    where: { remindersEnabled: true },
+    select: { userId: true },
   });
-  stats.candidates = invoices.length;
+  const owners = new Set(switchedOn.map((s) => s.userId));
+  if (owners.size === 0) return { itemsProcessed: 0, metadata: stats };
+  const ownerIds = [...owners];
 
-  const ownerCache = new Map<string, { enabled: boolean; licensed: boolean }>();
-  async function ownerAllows(userId: string) {
-    const cached = ownerCache.get(userId);
-    if (cached) return cached;
-    const ownerId = await paymentSettingsOwnerId(userId);
-    const settings = await prisma.businessPaymentSettings.findUnique({
-      where: { userId: ownerId },
-      select: { remindersEnabled: true },
-    });
-    const sub = settings?.remindersEnabled
-      ? await getEffectiveSubscription(userId)
-      : null;
-    const verdict = {
-      enabled: Boolean(settings?.remindersEnabled),
-      licensed: SENDING_LICENCES.has(sub?.subscriptionStatus ?? ""),
-    };
-    ownerCache.set(userId, verdict);
-    return verdict;
+  const licences = new Map<string, boolean>();
+  async function isLicensed(ownerId: string): Promise<boolean> {
+    const known = licences.get(ownerId);
+    if (known !== undefined) return known;
+    const sub = await getEffectiveSubscription(ownerId);
+    const licensed = SENDING_LICENCES.has(sub?.subscriptionStatus ?? "");
+    licences.set(ownerId, licensed);
+    return licensed;
   }
 
-  for (const inv of invoices) {
-    const stage = stageFor(daysUntilDue(inv.dueDate, now));
-    if (!stage) continue;
-
-    const owner = await ownerAllows(inv.userId);
-    if (!owner.enabled) {
-      stats.skippedNotEnabled++;
-      continue;
+  let after: string | undefined;
+  for (;;) {
+    const page = await readPage(ownerIds, now, after);
+    stats.candidates += page.length;
+    for (const inv of page) {
+      try {
+        await remind(inv);
+      } catch (e) {
+        stats.errors++;
+        console.error(`[invoice-reminders] invoice ${inv.id} failed:`, e);
+      }
     }
-    if (!owner.licensed) {
+    if (page.length < BATCH) break;
+    after = page[page.length - 1].id;
+  }
+
+  return { itemsProcessed: stats.sent, metadata: stats };
+
+  async function remind(inv: ReminderCandidate): Promise<void> {
+    const stage = stageFor(daysUntilDue(inv.dueDate, now));
+    if (!stage) return;
+
+    const ownerId = await getResourceTenantOwner(inv.userId, inv.createdAt);
+    if (!ownerId || !owners.has(ownerId)) {
+      stats.skippedNotEnabled++;
+      return;
+    }
+    if (!(await isLicensed(ownerId))) {
       stats.skippedLicence++;
-      continue;
+      return;
     }
     if (inv.publicTokenExpiresAt && inv.publicTokenExpiresAt <= now) {
       stats.skippedNoLink++;
-      continue;
+      return;
     }
 
     if (options.dryRun) {
@@ -164,7 +217,7 @@ export async function sendInvoiceReminders(
       });
       if (existing) stats.skippedAlreadySent++;
       else stats.wouldSend++;
-      continue;
+      return;
     }
 
     // Claim before sending: the unique (invoiceId, reminderType) makes this
@@ -175,7 +228,7 @@ export async function sendInvoiceReminders(
         data: {
           invoiceId: inv.id,
           reminderType: stage,
-          scheduledFor: today,
+          scheduledFor: now,
           status: "PENDING",
         },
         select: { id: true },
@@ -184,7 +237,7 @@ export async function sendInvoiceReminders(
     } catch (e) {
       if (isUniqueViolation(e)) {
         stats.skippedAlreadySent++;
-        continue;
+        return;
       }
       throw e;
     }
@@ -222,7 +275,7 @@ export async function sendInvoiceReminders(
         where: { id: claimId },
         data: { status: "CANCELLED" },
       });
-      continue;
+      return;
     }
 
     const businessName =
@@ -276,6 +329,4 @@ export async function sendInvoiceReminders(
     if (ok) stats.sent++;
     else stats.failed++;
   }
-
-  return { itemsProcessed: stats.sent, metadata: stats };
 }

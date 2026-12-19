@@ -3,7 +3,7 @@ import { verifyCronAuth, runCronJob } from "@/lib/cron";
 import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { sendInvoiceReminders } from "@/lib/invoices/overdue-reminders";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 function isDryRun(request: NextRequest): boolean {

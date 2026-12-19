@@ -7,17 +7,17 @@ vi.mock("@/lib/rate-limiter", () => ({
   applyRateLimit: vi.fn().mockResolvedValue(null),
 }));
 
-const { invoiceFindFirst, invoiceUpdateMany, invoiceFindUnique, loadSettings } =
+const { invoiceFindFirst, invoiceUpdateMany, invoiceFindUnique, howToPay } =
   vi.hoisted(() => ({
     invoiceFindFirst: vi.fn(),
     invoiceUpdateMany: vi.fn(),
     invoiceFindUnique: vi.fn(),
-    loadSettings: vi.fn(),
+    howToPay: vi.fn(),
   }));
 
 vi.mock("@/lib/invoices/payment-settings", async (orig) => ({
   ...(await orig<typeof import("@/lib/invoices/payment-settings")>()),
-  loadPaymentSettingsFor: loadSettings,
+  howToPayForInvoice: howToPay,
 }));
 
 vi.mock("@/lib/prisma", () => ({
@@ -32,11 +32,19 @@ vi.mock("@/lib/prisma", () => ({
 
 import { GET } from "../route";
 
+const payee = {
+  userId: "owner_secret_id",
+  createdAt: new Date("2026-11-01T00:00:00Z"),
+  invoiceNumber: "RA-2026-0002",
+  status: "SENT",
+  amountDue: 11000,
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   invoiceUpdateMany.mockResolvedValue({ count: 0 });
-  invoiceFindUnique.mockResolvedValue({ userId: "owner_secret_id" });
-  loadSettings.mockResolvedValue(null);
+  invoiceFindUnique.mockResolvedValue(payee);
+  howToPay.mockResolvedValue([]);
 });
 
 function req(token: string) {
@@ -159,20 +167,13 @@ describe("GET /api/invoices/public/[token]", () => {
       user: null,
       lineItems: [],
     });
-    loadSettings.mockResolvedValue({
-      acceptedMethods: ["BANK_TRANSFER"],
-      bankAccountName: "Restore Co",
-      bankBsb: "064000",
-      bankAccountNumber: "12345678",
-      payId: null,
-      instructions: null,
-    });
+    howToPay.mockResolvedValue(["BSB: 064-000", "Reference: RA-2026-0002"]);
 
     const res = await GET(req(minted.token), {
       params: Promise.resolve({ token: minted.token }),
     });
     const json = await res.json();
-    expect(loadSettings).toHaveBeenCalledWith("owner_secret_id");
+    expect(howToPay).toHaveBeenCalledWith(payee);
     expect(json.invoice.howToPay).toContain("BSB: 064-000");
     expect(json.invoice.howToPay).toContain("Reference: RA-2026-0002");
     expect(JSON.stringify(json)).not.toContain("owner_secret_id");

@@ -1,7 +1,8 @@
 /**
  * CRM audit fix 2 (17/12/2026): payments recorded in RestoreAssist go to Xero.
  * Off until switched on, Bookkeeping add-on only, only payments recorded after
- * switch-on, never another business's payments, never twice.
+ * switch-on, never another business's payments, never twice, never abandoned
+ * (RA-9211).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -27,7 +28,7 @@ vi.mock("@/lib/prisma", () => ({
 vi.mock("@/lib/invoices/payment-settings", () => ({ paymentSettingsOwnerId: m.owner }));
 vi.mock("@/lib/entitlements", () => ({ requireAddon: m.addon }));
 
-import { pushPaymentsToXero } from "../payment-push";
+import { MAX_QUICK_ATTEMPTS, SLOW_RETRY_MS, STALE_CLAIM_MS, paymentMark, pushPaymentsToXero } from "../payment-push";
 
 const integ = { id: "integ-a", userId: "owner_a", workspaceId: "ws_a", tenantId: "tenant-a" };
 const FROM = new Date("2026-12-17T00:00:00Z");
@@ -37,6 +38,7 @@ const payment = {
   paymentDate: new Date("2026-12-18T00:00:00Z"),
   paymentMethod: "BANK_TRANSFER",
   reference: "EFT 123",
+  externalPushStatus: null as string | null,
   externalPushAttempts: 0,
   invoice: { externalInvoiceId: "xero-inv-1", invoiceNumber: "INV-1" },
 };
@@ -74,7 +76,7 @@ describe("pushPaymentsToXero", () => {
       Account: { Code: "090" },
       Date: "2026-12-18",
       Amount: 550.25,
-      Reference: "EFT 123",
+      Reference: "EFT 123 (RA pay_1)",
     });
     expect(m.paymentUpdate).toHaveBeenCalledWith({
       where: { id: "pay_1" },
@@ -134,5 +136,96 @@ describe("pushPaymentsToXero", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("socket hang up")));
     await pushPaymentsToXero(integ, "tok");
     expect(m.paymentUpdate.mock.calls[0][0].data).toMatchObject({ externalPushStatus: "FAILED", externalPushError: "socket hang up" });
+  });
+});
+
+describe("never entered twice in Xero (RA-9211)", () => {
+  /** A Xero that answers each path from a table, and records the calls. */
+  function xero(routes: Record<string, { status?: number; body: unknown }>) {
+    const f = vi.fn(async (url: string, init?: RequestInit) => {
+      const key = `${init?.method ?? "GET"} ${String(url).split("/api.xro/2.0")[1]}`;
+      const hit = routes[key];
+      if (!hit) throw new Error(`unexpected call ${key}`);
+      const status = hit.status ?? 200;
+      return { ok: status < 300, status, json: async () => hit.body };
+    });
+    vi.stubGlobal("fetch", f);
+    return f;
+  }
+  const retry = { ...payment, externalPushStatus: "FAILED", externalPushAttempts: 1 };
+  const puts = (f: ReturnType<typeof xero>) => f.mock.calls.filter(([, i]) => i?.method === "PUT");
+
+  it("adopts a payment Xero took although its answer was lost", async () => {
+    m.paymentFindMany.mockResolvedValue([retry]);
+    const f = xero({
+      "GET /Invoices/xero-inv-1": { body: { Invoices: [{ Payments: [{ PaymentID: "xp_9", Amount: 550.25 }] }] } },
+      "GET /Payments/xp_9": { body: { Payments: [{ PaymentID: "xp_9", Reference: `EFT 123 ${paymentMark("pay_1")}`, Status: "AUTHORISED" }] } },
+    });
+    const r = await pushPaymentsToXero(integ, "tok");
+    expect(puts(f)).toHaveLength(0);
+    expect(m.paymentUpdate.mock.calls[0][0].data).toMatchObject({ externalPaymentId: "xp_9", externalPushStatus: "SENT" });
+    expect(r.sent).toBe(1);
+  });
+
+  it("sends again when Xero does not have it, even beside one of the same amount", async () => {
+    m.paymentFindMany.mockResolvedValue([retry]);
+    const f = xero({
+      "GET /Invoices/xero-inv-1": { body: { Invoices: [{ Payments: [{ PaymentID: "xp_other", Amount: 550.25 }] }] } },
+      "GET /Payments/xp_other": { body: { Payments: [{ PaymentID: "xp_other", Reference: "typed by the bookkeeper" }] } },
+      "PUT /Payments": { body: { Payments: [{ PaymentID: "xp_new" }] } },
+    });
+    await pushPaymentsToXero(integ, "tok");
+    expect(puts(f)).toHaveLength(1);
+    expect(m.paymentUpdate.mock.calls[0][0].data).toMatchObject({ externalPaymentId: "xp_new" });
+  });
+
+  it.each([
+    ["the invoice cannot be read", { "GET /Invoices/xero-inv-1": { status: 503, body: {} } }],
+    ["a payment on it cannot be read", {
+      "GET /Invoices/xero-inv-1": { body: { Invoices: [{ Payments: [{ PaymentID: "xp_9", Amount: 550.25 }] }] } },
+      "GET /Payments/xp_9": { status: 500, body: null },
+    }],
+  ])("sends nothing on a second try when %s", async (_l, routes) => {
+    m.paymentFindMany.mockResolvedValue([retry]);
+    const f = xero(routes);
+    const r = await pushPaymentsToXero(integ, "tok");
+    expect(puts(f)).toHaveLength(0);
+    expect(m.paymentUpdate.mock.calls[0][0].data.externalPushStatus).toBe("FAILED");
+    expect(r.failed).toBe(1);
+  });
+
+  it("keeps the mark when a long reference has to be cut", async () => {
+    m.paymentFindMany.mockResolvedValue([{ ...payment, reference: "R".repeat(400) }]);
+    const f = xeroAnswers({ Payments: [{ PaymentID: "xp_1" }] });
+    await pushPaymentsToXero(integ, "tok");
+    const reference = JSON.parse(f.mock.calls[0][1].body).Payments[0].Reference as string;
+    expect(reference).toHaveLength(255);
+    expect(reference.endsWith(paymentMark("pay_1"))).toBe(true);
+  });
+
+  it("gives every call to Xero a time limit", async () => {
+    const f = xeroAnswers({ Payments: [{ PaymentID: "xp_1" }] });
+    await pushPaymentsToXero(integ, "tok");
+    expect(f.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+  });
+});
+
+describe("never abandoned (RA-9211)", () => {
+  it("picks up refused payments daily and claims left by a run that died", async () => {
+    xeroAnswers({ Payments: [{ PaymentID: "xp_1" }] });
+    const before = Date.now();
+    await pushPaymentsToXero(integ, "tok");
+    const or = m.paymentFindMany.mock.calls[0][0].where.OR as Array<Record<string, unknown>>;
+    const age = (c: Record<string, unknown>) => before - (c.updatedAt as { lt: Date }).lt.getTime();
+
+    expect(or).toContainEqual({ externalPushStatus: "FAILED", externalPushAttempts: { lt: MAX_QUICK_ATTEMPTS } });
+    const daily = or.find((c) => c.externalPushStatus === "FAILED" && c.updatedAt)!;
+    expect(age(daily) / 1000).toBeCloseTo(SLOW_RETRY_MS / 1000, -1);
+    const stale = or.find((c) => c.externalPushStatus === "SENDING")!;
+    expect(age(stale) / 1000).toBeCloseTo(STALE_CLAIM_MS / 1000, -1);
+    // The claim repeats the rule, so two runs cannot both take a stale row.
+    const claim = m.paymentUpdateMany.mock.calls[0][0].where;
+    expect(claim.externalPushAttempts).toBe(0);
+    expect(claim.OR).toHaveLength(or.length);
   });
 });
