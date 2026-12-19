@@ -15,6 +15,7 @@ import {
   resolveInvoiceReach,
 } from "@/lib/auth/assert-tenancy";
 import { InvoiceStatus } from "@prisma/client";
+import { overdueInvoiceWhere } from "@/lib/invoice-status";
 import {
   enumEqualityOrIn,
   parseEnumList,
@@ -74,7 +75,16 @@ export async function GET(request: NextRequest) {
           status: 400,
         });
       }
-      where.status = enumEqualityOrIn(parsed.values);
+      // CRM audit fix 4: nothing writes the stored OVERDUE status, so asking
+      // for it alone returned nothing. Overdue is derived from the due date.
+      if (parsed.values.includes(InvoiceStatus.OVERDUE)) {
+        const others = parsed.values.filter((v) => v !== InvoiceStatus.OVERDUE);
+        const anyOf: object[] = [overdueInvoiceWhere()];
+        if (others.length > 0) anyOf.push({ status: enumEqualityOrIn(others) });
+        where.AND = [...(where.AND ?? []), { OR: anyOf }];
+      } else {
+        where.status = enumEqualityOrIn(parsed.values);
+      }
     }
 
     if (search) {

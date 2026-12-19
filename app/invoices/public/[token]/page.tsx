@@ -38,6 +38,7 @@ interface PublicInvoice {
   // transformer in the API route ensure it never reaches the client;
   // it is therefore not on this type.
   terms?: string | null;
+  howToPay?: string[];
   footer?: string | null;
   expiresAt?: string | null;
   contractor?: {
@@ -291,6 +292,17 @@ export default function PublicInvoicePage() {
             )}
           </div>
         </div>
+
+        {invoice.howToPay && invoice.howToPay.length > 0 && (
+          <div className="border-t border-slate-100 px-6 py-5 sm:px-8 text-sm text-slate-700">
+            <h2 className="font-semibold text-slate-900 mb-2">How to pay</h2>
+            <ul className="space-y-1">
+              {invoice.howToPay.map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {(invoice.terms || invoice.footer) && (
           <div className="border-t border-slate-100 px-6 py-5 sm:px-8 space-y-2 text-xs text-slate-500">

@@ -30,6 +30,7 @@ vi.mock("@/lib/prisma", () => ({
     invoice: {
       findFirst: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
     integration: {
       findUnique: vi.fn(),
@@ -63,6 +64,7 @@ const mockFindFirstInvoice = prisma.invoice.findFirst as ReturnType<
   typeof vi.fn
 >;
 const mockUpdateInvoice = prisma.invoice.update as ReturnType<typeof vi.fn>;
+const mockUpdateManyInvoice = prisma.invoice.updateMany as ReturnType<typeof vi.fn>;
 const mockFindUniqueIntegration = prisma.integration.findUnique as ReturnType<
   typeof vi.fn
 >;
@@ -78,6 +80,7 @@ beforeEach(() => {
   vi.spyOn(global, "fetch").mockRejectedValue(new Error("External network prohibited in synthetic webhook tests"));
   mockFindUniqueIntegration.mockResolvedValue(binding);
   vi.mocked(prisma.webhookEvent.updateMany).mockResolvedValue({ count: 1 });
+  mockUpdateManyInvoice.mockResolvedValue({ count: 1 });
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -254,6 +257,7 @@ describe("processXeroWebhookBatch — invoice.paid", () => {
 
     expect(result.processed).toBe(1);
     expect(mockUpdateInvoice).not.toHaveBeenCalled();
+    expect(mockUpdateManyInvoice).not.toHaveBeenCalled();
   });
 });
 
@@ -306,7 +310,7 @@ describe("processXeroWebhookBatch — payment.created", () => {
       expect.any(Object),
     );
     expect(result.processed).toBe(1);
-    expect(mockUpdateInvoice).toHaveBeenCalledWith(
+    expect(mockUpdateManyInvoice).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ id: "local-inv-pc-1", userId: "u-1", workspaceId: "workspace-1", externalSyncProvider: { in: ["XERO", "xero"] } }),
         data: expect.objectContaining({
@@ -318,6 +322,151 @@ describe("processXeroWebhookBatch — payment.created", () => {
     );
 
     fetchSpy.mockRestore();
+  });
+
+  it("marks a part-paid invoice PARTIALLY_PAID, not left at SENT (CRM audit fix 6)", async () => {
+    mockFindManyEvents.mockResolvedValue([
+      {
+        id: "evt-pc-part",
+        provider: "XERO",
+        status: "PENDING",
+        eventType: "payment.created",
+        integrationId: "integ-1",
+        payload: { tenantId: "tenant-abc",
+          resourceId: "xero-payment-part",
+          resourceType: "PAYMENT",
+        },
+        integration: { id: "integ-1" },
+      },
+    ]);
+    mockFindUniqueIntegration.mockResolvedValue(binding);
+    mockFindFirstInvoice.mockResolvedValue({
+      id: "local-inv-part",
+      status: "SENT",
+      totalIncGST: 110000,
+      amountPaid: 0,
+      amountDue: 110000,
+    });
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          Payments: [
+            { Amount: 400, Invoice: { InvoiceID: "xero-inv-part", AmountDue: 700 } },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    await processXeroWebhookBatch(10);
+
+    expect(mockUpdateManyInvoice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: "PARTIALLY_PAID",
+          amountPaid: 40000,
+          amountDue: 70000,
+        }),
+      }),
+    );
+    fetchSpy.mockRestore();
+  });
+
+  // RA-9211: sending a payment to Xero makes Xero send this webhook back, so
+  // it must never undo what was recorded here.
+  describe("a part payment never undoes what is recorded here", () => {
+    function partPaymentEvent(amountDue: number) {
+      mockFindManyEvents.mockResolvedValue([
+        {
+          id: "evt-pc-keep",
+          provider: "XERO",
+          status: "PENDING",
+          eventType: "payment.created",
+          integrationId: "integ-1",
+          payload: { tenantId: "tenant-abc", resourceId: "xero-payment-keep", resourceType: "PAYMENT" },
+          integration: { id: "integ-1" },
+        },
+      ]);
+      vi.spyOn(global, "fetch").mockImplementation(async () =>
+        new Response(
+          JSON.stringify({ Payments: [{ Amount: 200, Invoice: { InvoiceID: "xero-inv-keep", AmountDue: amountDue } }] }),
+          { status: 200 },
+        ),
+      );
+    }
+    const local = { id: "local-keep", status: "PARTIALLY_PAID", totalIncGST: 110000, amountPaid: 60000, amountDue: 50000 };
+
+    it("keeps a cash payment Xero does not hold", async () => {
+      partPaymentEvent(900);
+      mockFindFirstInvoice.mockResolvedValue(local);
+      const result = await processXeroWebhookBatch(10);
+      expect(result.processed).toBe(1);
+      expect(mockUpdateInvoice).not.toHaveBeenCalled();
+      expect(mockUpdateManyInvoice).not.toHaveBeenCalled();
+    });
+
+    it.each(["CANCELLED", "REFUNDED", "WRITTEN_OFF", "DRAFT"])(
+      "leaves a %s invoice alone, status and figures",
+      async (status) => {
+        partPaymentEvent(900);
+        mockFindFirstInvoice.mockResolvedValue({ ...local, status, amountPaid: 0, amountDue: 110000 });
+        await processXeroWebhookBatch(10);
+        expect(mockUpdateInvoice).not.toHaveBeenCalled();
+        expect(mockUpdateManyInvoice).not.toHaveBeenCalled();
+      },
+    );
+
+    it("reads the invoice when the payment does not say what is owing", async () => {
+      partPaymentEvent(0);
+      vi.spyOn(global, "fetch").mockImplementation(async (url) =>
+        new Response(
+          JSON.stringify(
+            String(url).endsWith("/Invoices/xero-inv-keep")
+              ? { Invoices: [{ AmountDue: 300 }] }
+              : { Payments: [{ Amount: 200, Invoice: { InvoiceID: "xero-inv-keep" } }] },
+          ),
+          { status: 200 },
+        ),
+      );
+      mockFindFirstInvoice.mockResolvedValue(local);
+      const result = await processXeroWebhookBatch(10);
+      expect(result.processed).toBe(1);
+      expect(mockUpdateManyInvoice.mock.calls[0][0].data).toEqual({ amountPaid: 80000, amountDue: 30000 });
+    });
+
+    it("never marks an invoice paid because the amount owing is missing", async () => {
+      partPaymentEvent(0);
+      vi.spyOn(global, "fetch").mockImplementation(async (url) =>
+        new Response(
+          JSON.stringify(
+            String(url).includes("/Invoices/")
+              ? { Invoices: [{}] }
+              : { Payments: [{ Amount: 200, Invoice: { InvoiceID: "xero-inv-keep" } }] },
+          ),
+          { status: 200 },
+        ),
+      );
+      mockFindFirstInvoice.mockResolvedValue(local);
+      const result = await processXeroWebhookBatch(10);
+      expect(result.failed).toBe(1);
+      expect(mockUpdateInvoice).not.toHaveBeenCalled();
+      expect(mockUpdateManyInvoice).not.toHaveBeenCalled();
+    });
+
+    it("reads the invoice again when a payment is recorded at the same moment", async () => {
+      partPaymentEvent(300);
+      mockFindFirstInvoice
+        .mockResolvedValueOnce(local)
+        .mockResolvedValueOnce({ ...local, amountPaid: 90000, amountDue: 20000 });
+      mockUpdateManyInvoice.mockResolvedValueOnce({ count: 0 });
+      const result = await processXeroWebhookBatch(10);
+      expect(result.processed).toBe(1);
+      // First write lost the race; the second read shows less owing than Xero.
+      expect(mockUpdateManyInvoice).toHaveBeenCalledTimes(1);
+      expect(mockUpdateManyInvoice.mock.calls[0][0].where).toMatchObject({
+        status: "PARTIALLY_PAID", amountPaid: 60000, amountDue: 50000,
+      });
+    });
   });
 
   it("skips gracefully when PaymentID has no linked invoice", async () => {
@@ -355,6 +504,7 @@ describe("processXeroWebhookBatch — payment.created", () => {
 
     expect(result.processed).toBe(1);
     expect(mockUpdateInvoice).not.toHaveBeenCalled();
+    expect(mockUpdateManyInvoice).not.toHaveBeenCalled();
 
     fetchSpy.mockRestore();
   });
@@ -465,6 +615,7 @@ describe("Xero webhook dispatch isolation", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(mockFindFirstInvoice).not.toHaveBeenCalled();
     expect(mockUpdateInvoice).not.toHaveBeenCalled();
+    expect(mockUpdateManyInvoice).not.toHaveBeenCalled();
     expect(mockQueueInvoiceSync).not.toHaveBeenCalled();
   });
 
@@ -491,7 +642,8 @@ describe("Xero webhook dispatch isolation", () => {
     if (eventType === "invoice.updated") {
       expect(mockQueueInvoiceSync).toHaveBeenCalledWith("correct-invoice", "XERO", "NORMAL");
     } else {
-      expect(mockUpdateInvoice).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: "correct-invoice" }) }));
+      const write = eventType === "payment.created" ? mockUpdateManyInvoice : mockUpdateInvoice;
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: "correct-invoice" }) }));
     }
   });
 
@@ -509,6 +661,7 @@ describe("Xero webhook dispatch isolation", () => {
     expect(await processXeroWebhookBatch()).toEqual({ processed: 0, failed: 0, skipped: 1 });
     expect(mockFindUniqueIntegration).not.toHaveBeenCalled();
     expect(mockUpdateInvoice).not.toHaveBeenCalled();
+    expect(mockUpdateManyInvoice).not.toHaveBeenCalled();
   });
 });
 
@@ -521,6 +674,7 @@ describe("Xero webhook legacy identity compatibility", () => {
     expect(await processXeroWebhookBatch()).toEqual({ processed: 0, failed: 1, skipped: 0 });
     expect(getValidXeroAccessToken).not.toHaveBeenCalled();
     expect(mockUpdateInvoice).not.toHaveBeenCalled();
+    expect(mockUpdateManyInvoice).not.toHaveBeenCalled();
   });
 
   it("accepts an explicitly legacy lowercase xero invoice without loosening owner/workspace scope", async () => {

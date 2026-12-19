@@ -6,8 +6,10 @@ import { gateScheduledCall } from "@/lib/cron/cron-slots";
 import { runCronJob } from "@/lib/cron/runner";
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { processXeroWebhookBatch } from "@/lib/integrations/xero/webhook-processor";
+import { pushPaymentsToXero } from "@/lib/integrations/xero/payment-push";
 import { WebhookReclaimError } from "@/lib/jobs/webhook-reclaim";
 import { ownerMayDispatchIntegrationWork } from "@/lib/integrations/subscription-guard";
+import { partPaymentUpdate } from "@/lib/invoices/external-balance";
 
 const MAX_XERO_INTEGRATIONS_PER_CRON_RUN = 100;
 
@@ -67,6 +69,9 @@ async function syncXeroPaymentsOnce() {
     webhookEventsSkipped: 0,
     invoicesPolled: 0,
     invoicesMarkedPaid: 0,
+    invoicesMarkedPartiallyPaid: 0,
+    paymentsPushed: 0,
+    paymentPushErrors: 0,
     integrationErrors: 0,
     invoiceErrors: 0,
   };
@@ -131,19 +136,40 @@ async function syncXeroPaymentsOnce() {
       }
       const accessToken = credResult.data;
 
+      // CRM audit fix 2: send payments recorded in RestoreAssist to Xero
+      // first, so the poll below reads Xero's updated balance. Off unless the
+      // business switched it on with the Bookkeeping add-on active.
+      try {
+        const pushed = await pushPaymentsToXero(
+          { id: integration.id, userId: integration.userId, workspaceId: integration.workspaceId, tenantId: integration.tenantId },
+          accessToken,
+        );
+        stats.paymentsPushed += pushed.sent;
+        stats.paymentPushErrors += pushed.failed;
+      } catch (pushErr) {
+        stats.paymentPushErrors++;
+        console.error("[Xero Payment Sync] payment push failed:", pushErr);
+      }
+
       // Find local invoices that are AUTHORISED (sent to Xero) but not yet PAID,
       // limited to 50 per integration to stay within cron time budget
       const pendingInvoices = await prisma.invoice.findMany({
         where: {
           userId: integration.userId,
           workspaceId: integration.workspaceId,
-          status: { in: ["SENT", "OVERDUE", "PARTIALLY_PAID"] },
+          // VIEWED too: a client opening the invoice link moves it off SENT,
+          // and it was then never polled again (CRM audit, 17/12/2026).
+          status: { in: ["SENT", "VIEWED", "OVERDUE", "PARTIALLY_PAID"] },
           externalInvoiceId: { not: null },
           externalSyncProvider: { in: ["XERO", "xero"] },
         },
         select: {
           id: true,
           externalInvoiceId: true,
+          status: true,
+          totalIncGST: true,
+          amountPaid: true,
+          amountDue: true,
         },
         take: 50,
         orderBy: { updatedAt: "asc" }, // oldest-first: most likely to be paid
@@ -186,6 +212,11 @@ async function syncXeroPaymentsOnce() {
           }
           const xeroInvoice = data.Invoices[0];
 
+          // A voided or deleted invoice also owes 0 in Xero, but nobody paid it.
+          if (xeroInvoice.Status === "VOIDED" || xeroInvoice.Status === "DELETED") {
+            continue;
+          }
+
           // Xero status PAID or AmountDue === 0 means fully settled
           if (xeroInvoice.Status === "PAID" || xeroInvoice.AmountDue === 0) {
             // RA-7645: carry Xero's own figures (dollars) as cents. Not
@@ -207,6 +238,29 @@ async function syncXeroPaymentsOnce() {
             console.log(
               `[Xero Payment Sync] Polled PAID → invoice ${invoice.id} (Xero ${invoice.externalInvoiceId})`,
             );
+          } else {
+            // CRM audit fix 6: a part-payment in Xero left the invoice at SENT
+            // here, so it was chased for the full amount. partPaymentUpdate
+            // owns what Xero's figure may change (RA-9211).
+            // Paid or credited, not merely a lower balance: Xero can round a
+            // total a cent below ours, and that is not a payment.
+            const settled =
+              (xeroDollarsToCents(xeroInvoice.AmountPaid) ?? 0) +
+              (xeroDollarsToCents(xeroInvoice.AmountCredited) ?? 0);
+            const amountDue = xeroDollarsToCents(xeroInvoice.AmountDue);
+            const change =
+              settled > 0 && amountDue !== null
+                ? partPaymentUpdate(invoice, amountDue)
+                : null;
+            if (change) {
+              // Only over the balance read above: a payment recorded while
+              // Xero was answering wins, and the next run looks again.
+              const written = await prisma.invoice.updateMany({
+                where: { id: invoice.id, userId: integration.userId, workspaceId: integration.workspaceId, externalInvoiceId: invoice.externalInvoiceId, externalSyncProvider: { in: ["XERO", "xero"] }, status: invoice.status, amountPaid: invoice.amountPaid, amountDue: invoice.amountDue },
+                data: change,
+              });
+              stats.invoicesMarkedPartiallyPaid += written.count;
+            }
           }
         } catch (invoiceErr) {
           stats.invoiceErrors++;

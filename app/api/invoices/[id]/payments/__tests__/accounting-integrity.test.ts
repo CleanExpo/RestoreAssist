@@ -195,4 +195,30 @@ describe("POST /api/invoices/[id]/payments — accounting integrity", () => {
     expect(tx.invoicePayment.create).not.toHaveBeenCalled();
     expect(tx.invoicePaymentAllocation.create).not.toHaveBeenCalled();
   });
+
+  it.each(["DRAFT", "CANCELLED", "WRITTEN_OFF", "REFUNDED"])(
+    "refuses a payment on a %s invoice, whatever it still shows as owing (RA-9211)",
+    async (status) => {
+      tx.invoice.findUnique.mockResolvedValueOnce({ ...invoice(0, 10_000), status });
+
+      const response = await POST(request(4_000), params);
+
+      expect(response.status).toBe(400);
+      expect(tx.invoice.updateMany).not.toHaveBeenCalled();
+      expect(tx.invoicePayment.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a payment date that is not a date (RA-9211)", async () => {
+    const response = await POST(
+      new NextRequest("http://localhost/api/invoices/invoice_1/payments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amount: 4_000, paymentMethod: "CASH", paymentDate: "not-a-date" }),
+      }),
+      params,
+    );
+    expect(response.status).toBe(400);
+    expect(transaction).not.toHaveBeenCalled();
+  });
 });

@@ -44,6 +44,8 @@ model Session {
 
 model User {
   id                           String         @id @default(cuid())
+  /// Founder ruling 17/12/2026: how this business takes payment from its clients.
+  businessPaymentSettings      BusinessPaymentSettings?
   name                         String?
   email                        String         @unique
   emailVerified                DateTime?
@@ -5351,6 +5353,13 @@ model InvoicePayment {
   externalProvider  IntegrationProvider? // Which system this came from
   webhookEventId    String? // Link to WebhookEvent that created this
 
+  // Payment sent from RestoreAssist to the accounting system (CRM audit fix 2).
+  // Null status: never queued. PENDING, SENT or FAILED otherwise.
+  externalPushStatus   String?
+  externalPushAttempts Int       @default(0)
+  externalPushError    String?   @db.Text
+  externalPushedAt     DateTime?
+
   // Bank reconciliation
   reconciled   Boolean   @default(false)
   reconciledAt DateTime?
@@ -5681,6 +5690,7 @@ model PaymentReminder {
 
   createdAt DateTime @default(now())
 
+  @@unique([invoiceId, reminderType])
   @@index([status, scheduledFor])
   @@index([invoiceId])
 }
@@ -5756,6 +5766,42 @@ enum InvoiceStatus {
   CANCELLED // Cancelled before sending
   WRITTEN_OFF // Bad debt
   REFUNDED // Fully refunded
+}
+
+/// How a business takes payment from its clients (founder ruling, Phill McGurk,
+/// 17/12/2026: "the client has the ability to set how they take payment").
+/// One row per business, keyed by the business owner's user id (the same owner
+/// getOrganizationOwner() resolves). Shown on the invoice PDF and the public
+/// invoice page. Card payments online still need the PAYMENTS add-on and the
+/// business's own Stripe account; everything here is in every licence.
+model BusinessPaymentSettings {
+  id                String          @id @default(cuid())
+  userId            String          @unique
+  user              User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Methods the business accepts, in the order shown to the client.
+  acceptedMethods   PaymentMethod[] @default([BANK_TRANSFER])
+  bankAccountName   String?
+  /// Australian BSB (6 digits). Null for New Zealand, whose bank account
+  /// number carries the bank and branch.
+  bankBsb           String?
+  bankAccountNumber String?
+  payId             String?
+  /// Plain-text extra instructions, shown to the client as written.
+  instructions      String?         @db.Text
+  /// Send clients automatic reminders for unpaid invoices (3 days before due,
+  /// on the due date, then 7, 14 and 30 days overdue). Off until the owner
+  /// switches it on.
+  remindersEnabled  Boolean         @default(false)
+  /// Send payments recorded in RestoreAssist to Xero (Bookkeeping add-on).
+  /// Off until switched on; only payments recorded on or after
+  /// pushPaymentsFrom are sent, so payments the bookkeeper already entered
+  /// in Xero by hand are never doubled.
+  pushPaymentsToXero     Boolean   @default(false)
+  pushPaymentsFrom       DateTime?
+  /// Xero bank account code the payments are received into (for example 090).
+  xeroPaymentAccountCode String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
 }
 
 enum PaymentMethod {

@@ -15,12 +15,17 @@ const getValidXeroAccessToken = vi.fn();
 const integrationFindMany = vi.fn();
 const invoiceFindMany = vi.fn();
 const invoiceUpdate = vi.fn();
+const invoiceUpdateMany = vi.fn();
 const cronJobRunFindFirst = vi.fn();
 const cronJobRunCreate = vi.fn();
 const cronJobRunUpdate = vi.fn();
 
 vi.mock("@/lib/integrations/xero/webhook-processor", () => ({
   processXeroWebhookBatch: (...a: unknown[]) => processXeroWebhookBatch(...a),
+}));
+const pushPaymentsToXero = vi.fn();
+vi.mock("@/lib/integrations/xero/payment-push", () => ({
+  pushPaymentsToXero: (...a: unknown[]) => pushPaymentsToXero(...a),
 }));
 vi.mock("@/lib/services/xero/credentials", () => ({
   getValidXeroAccessToken: (...a: unknown[]) => getValidXeroAccessToken(...a),
@@ -40,6 +45,7 @@ vi.mock("@/lib/prisma", () => ({
     invoice: {
       findMany: (...a: unknown[]) => invoiceFindMany(...a),
       update: (...a: unknown[]) => invoiceUpdate(...a),
+      updateMany: (...a: unknown[]) => invoiceUpdateMany(...a),
     },
     cronJobRun: {
       findFirst: (...a: unknown[]) => cronJobRunFindFirst(...a),
@@ -90,6 +96,8 @@ beforeEach(() => {
   ]);
   invoiceFindMany.mockResolvedValue([{ id: "inv-1", externalInvoiceId: "xero-inv-1" }]);
   invoiceUpdate.mockResolvedValue({});
+  invoiceUpdateMany.mockResolvedValue({ count: 1 });
+  pushPaymentsToXero.mockResolvedValue({ sent: 0, failed: 0, skipped: 0 });
 });
 
 afterEach(() => {
@@ -131,12 +139,104 @@ describe("GET /api/cron/sync-xero-payments — polled payment amounts", () => {
     expect(data.amountDue).toBe(0);
   });
 
+  it("marks a part-paid invoice PARTIALLY_PAID with Xero's figures (CRM audit fix 6)", async () => {
+    invoiceFindMany.mockResolvedValue([
+      { id: "inv-1", externalInvoiceId: "xero-inv-1", status: "SENT", totalIncGST: 100000, amountPaid: 0, amountDue: 100000 },
+    ]);
+    xeroReturns({ Status: "AUTHORISED", AmountPaid: 400, AmountDue: 600 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdateMany).toHaveBeenCalledWith({
+      // Written only over the balance that was read (RA-9211).
+      where: { id: "inv-1", userId: "user-1", workspaceId: null, externalInvoiceId: "xero-inv-1", externalSyncProvider: { in: ["XERO", "xero"] }, status: "SENT", amountPaid: 0, amountDue: 100000 },
+      data: { status: "PARTIALLY_PAID", amountPaid: 40000, amountDue: 60000 },
+    });
+  });
+
+  it("keeps a payment recorded here that Xero does not hold (RA-9211)", async () => {
+    // $1,000 invoice, $500 cash recorded here, only $200 known to Xero.
+    invoiceFindMany.mockResolvedValue([
+      { id: "inv-1", externalInvoiceId: "xero-inv-1", status: "PARTIALLY_PAID", totalIncGST: 100000, amountPaid: 50000, amountDue: 50000 },
+    ]);
+    xeroReturns({ Status: "AUTHORISED", AmountPaid: 200, AmountDue: 800 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdate).not.toHaveBeenCalled();
+    expect(invoiceUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("keeps paid plus owing equal to the total when Xero holds a credit note (RA-9211)", async () => {
+    // $1,000 invoice: $250 credit note and $400 paid in Xero, $350 owing.
+    invoiceFindMany.mockResolvedValue([
+      { id: "inv-1", externalInvoiceId: "xero-inv-1", status: "SENT", totalIncGST: 100000, amountPaid: 0, amountDue: 100000 },
+    ]);
+    xeroReturns({ Status: "AUTHORISED", AmountPaid: 400, AmountCredited: 250, AmountDue: 350 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdateMany.mock.calls[0][0].data).toEqual({
+      status: "PARTIALLY_PAID", amountPaid: 65000, amountDue: 35000,
+    });
+  });
+
+  it("leaves a part-paid invoice alone when nothing changed", async () => {
+    invoiceFindMany.mockResolvedValue([
+      { id: "inv-1", externalInvoiceId: "xero-inv-1", status: "PARTIALLY_PAID", totalIncGST: 100000, amountPaid: 40000, amountDue: 60000 },
+    ]);
+    xeroReturns({ Status: "AUTHORISED", AmountPaid: 400, AmountDue: 600 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdate).not.toHaveBeenCalled();
+    expect(invoiceUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("applies a credit note when nothing has been paid yet (RA-9211)", async () => {
+    invoiceFindMany.mockResolvedValue([
+      { id: "inv-1", externalInvoiceId: "xero-inv-1", status: "SENT", totalIncGST: 100000, amountPaid: 0, amountDue: 100000 },
+    ]);
+    xeroReturns({ Status: "AUTHORISED", AmountPaid: 0, AmountCredited: 250, AmountDue: 750 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdateMany.mock.calls[0][0].data).toMatchObject({ amountDue: 75000 });
+  });
+
+  it("does not take a cent of rounding for a payment (RA-9211)", async () => {
+    invoiceFindMany.mockResolvedValue([
+      { id: "inv-1", externalInvoiceId: "xero-inv-1", status: "SENT", totalIncGST: 100000, amountPaid: 0, amountDue: 100000 },
+    ]);
+    xeroReturns({ Status: "AUTHORISED", AmountPaid: 0, AmountCredited: 0, AmountDue: 999.99 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it.each(["VOIDED", "DELETED"])("does not mark an invoice paid because Xero shows it %s (RA-9211)", async (Status) => {
+    xeroReturns({ Status, AmountPaid: 0, AmountDue: 0 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdate).not.toHaveBeenCalled();
+    expect(invoiceUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it("polls invoices the client has viewed, not only sent ones", async () => {
+    await GET(authorisedRequest());
+    const status = invoiceFindMany.mock.calls[0][0].where.status;
+    expect(status.in).toContain("VIEWED");
+  });
+
   it("does not touch an invoice Xero still shows as unpaid", async () => {
     xeroReturns({ Status: "AUTHORISED", AmountPaid: 0, AmountDue: 500 });
 
     await GET(authorisedRequest());
 
     expect(invoiceUpdate).not.toHaveBeenCalled();
+    expect(invoiceUpdateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -150,6 +250,7 @@ it("uses exact personal workspace scope and does not treat a malformed response 
   await GET(authorisedRequest());
   expect(invoiceFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ workspaceId: null, userId: "user-1", externalSyncProvider: { in: ["XERO", "xero"] } }) }));
   expect(invoiceUpdate).not.toHaveBeenCalled();
+  expect(invoiceUpdateMany).not.toHaveBeenCalled();
 });
 
 // RA-8446: the readiness owner (getOAuthReadiness), not status === CONNECTED, picks the rows.
@@ -184,3 +285,25 @@ describe("readiness comes from the owner", () => {
     expect(invoiceFindMany).toHaveBeenCalled();
   });
 });
+
+describe("payments recorded in RestoreAssist go to Xero (CRM audit fix 2)", () => {
+  it("pushes for each ready integration with its own scope and token, before polling", async () => {
+    await GET(authorisedRequest());
+    expect(pushPaymentsToXero).toHaveBeenCalledWith(
+      { id: "integ-1", userId: "user-1", workspaceId: null, tenantId: "tenant-1" },
+      "xero-token",
+    );
+    expect(pushPaymentsToXero.mock.invocationCallOrder[0]).toBeLessThan(
+      invoiceFindMany.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("a push failure does not stop the poll", async () => {
+    pushPaymentsToXero.mockRejectedValue(new Error("Xero down"));
+    xeroReturns({ Status: "PAID", AmountPaid: 10, AmountDue: 0 });
+    const res = await GET(authorisedRequest());
+    expect(res.status).toBe(200);
+    expect(invoiceUpdate).toHaveBeenCalled();
+  });
+});
+

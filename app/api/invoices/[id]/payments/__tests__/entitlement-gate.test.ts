@@ -1,5 +1,7 @@
 /**
- * RA-6920 B4 — PAYMENTS add-on gate on manual/bank-deposit payment recording.
+ * Payment recording on every licence (founder ruling, Phill McGurk, 17/12/2026).
+ * RA-6920 B4 once gated this route on the PAYMENTS add-on; the add-on now
+ * covers online card collection only, so these tests prove the gate is gone.
  *
  * The invoice payments route is gated by requireAddon(PAYMENTS): a workspace
  * with an ACTIVE FeatureEntitlement is allowed through; everyone else gets a
@@ -77,8 +79,8 @@ function makeParams(): { params: Promise<{ id: string }> } {
   return { params: Promise.resolve({ id: "inv_1" }) };
 }
 
-describe("RA-6920 B4 — PAYMENTS add-on gate", () => {
-  it("returns 402 when the workspace is not entitled to the add-on", async () => {
+describe("Founder ruling 17/12/2026 — every licence records payments", () => {
+  it("records a payment without the PAYMENTS add-on", async () => {
     mockRequireAddon.mockResolvedValue({
       allowed: false,
       reason: "NOT_ENTITLED",
@@ -88,38 +90,7 @@ describe("RA-6920 B4 — PAYMENTS add-on gate", () => {
         { status: 402 },
       ),
     });
-
-    const res = await POST(
-      makePost({ amount: 1000, paymentMethod: "BANK_TRANSFER" }),
-      makeParams(),
-    );
-
-    expect(res.status).toBe(402);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "PAYMENTS");
-    // The invoice lookup must never be reached for a gated request.
-    expect(mockFindUnique).not.toHaveBeenCalled();
-  });
-
-  it("returns 401 before checking the add-on when unauthenticated", async () => {
-    mockSession.mockResolvedValueOnce(null);
-
-    const res = await POST(
-      makePost({ amount: 1000, paymentMethod: "BANK_TRANSFER" }),
-      makeParams(),
-    );
-
-    expect(res.status).toBe(401);
-    expect(mockRequireAddon).not.toHaveBeenCalled();
-  });
-
-  it("passes the gate for an entitled workspace and proceeds to the handler", async () => {
-    mockRequireAddon.mockResolvedValue({
-      allowed: true,
-      sku: "PAYMENTS",
-      workspaceId: "ws_1",
-    });
-    // Invoice not found → the handler proceeds past the gate and returns its
-    // own 404, proving the 402 gate was cleared.
+    // Invoice not found → the handler ran past any gate to its own 404.
     mockFindUnique.mockResolvedValue(null);
 
     const res = await POST(
@@ -128,12 +99,34 @@ describe("RA-6920 B4 — PAYMENTS add-on gate", () => {
     );
 
     expect(res.status).toBe(404);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "PAYMENTS");
+    expect(mockRequireAddon).not.toHaveBeenCalled();
+  });
+
+  it("refuses a hand-typed online card or accounting payment", async () => {
+    for (const paymentMethod of ["STRIPE", "EXTERNAL"]) {
+      const res = await POST(
+        makePost({ amount: 1000, paymentMethod }),
+        makeParams(),
+      );
+      expect(res.status).toBe(400);
+    }
+    expect(mockFindUnique).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 when unauthenticated", async () => {
+    mockSession.mockResolvedValueOnce(null);
+
+    const res = await POST(
+      makePost({ amount: 1000, paymentMethod: "BANK_TRANSFER" }),
+      makeParams(),
+    );
+
+    expect(res.status).toBe(401);
   });
 });
 
 describe("RA-8494 — a technician never reaches payments", () => {
-  it("refuses a technician inside a business before the add-on or the invoice is read", async () => {
+  it("refuses a technician inside a business before the invoice is read", async () => {
     userFindUnique.mockResolvedValue({
       id: "u_test",
       role: "USER",
@@ -190,6 +183,6 @@ describe("RA-7893 — PAYMENTS on an invoice from the technician's previous orga
     );
 
     expect(transaction).not.toHaveBeenCalled();
-    expect(res.status).toBe(402);
+    expect(res.status).toBe(403);
   });
 });

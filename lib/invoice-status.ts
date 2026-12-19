@@ -40,6 +40,52 @@ export const OUTSTANDING_STATUSES: readonly InvoiceStatus[] = [
 export type OutstandingStatus = (typeof OUTSTANDING_STATUSES)[number];
 
 /**
+ * Issued, still standing and with money owing: the one rule for "may a payment
+ * be recorded" and "print how to pay". A draft, cancelled, written-off or
+ * refunded invoice is not, whatever figure it still carries (RA-9211).
+ */
+export function isAwaitingPayment(invoice: {
+  status: string;
+  amountDue: number;
+}): boolean {
+  return (
+    invoice.amountDue > 0 &&
+    (OUTSTANDING_STATUSES as readonly string[]).includes(invoice.status)
+  );
+}
+
+/**
+ * Start of the current day, in the server's clock. The one definition of
+ * "past due" shared by the invoice list's Overdue filter and the analytics
+ * overdue total, so the two can never disagree.
+ */
+export function startOfDay(now: Date = new Date()): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+/**
+ * Prisma `where` for an invoice that is overdue: still owing money, in an
+ * outstanding status, and due before today. Nothing in the product writes the
+ * stored OVERDUE status (CRM audit 17/12/2026, fix 4), so "overdue" is derived
+ * from the due date here, matching `getEffectiveStatus` below; a row that does
+ * carry OVERDUE still matches.
+ */
+export function overdueInvoiceWhere(now: Date = new Date()) {
+  return {
+    OR: [
+      { status: "OVERDUE" as const, amountDue: { gt: 0 } },
+      {
+        status: {
+          in: OUTSTANDING_STATUSES.filter((s) => s !== "OVERDUE"),
+        },
+        dueDate: { lt: startOfDay(now) },
+        amountDue: { gt: 0 },
+      },
+    ],
+  };
+}
+
+/**
  * Statuses of an invoice that has been issued to the customer and still
  * stands: sent, and anything that can only follow sending. An invoice leaves
  * SENT as soon as the customer opens it (VIEWED) or pays (PARTIALLY_PAID,
