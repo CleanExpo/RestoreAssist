@@ -754,7 +754,8 @@ describe("who can reach a key that RestoreAssist pays for", () => {
       "lib/services/ai/import-sketch-from-image.ts": ["sketch-reader-fallback"],
       // Model router and hosted client: existing paths, not changed here.
       "lib/ai/adjuster-agent.ts": ["restoreassist-ai-client"],
-      "lib/ai/contents-manifest.ts": ["model-router"],
+      // lib/ai/contents-manifest.ts no longer imports the router: its caller
+      // passes the workspace dispatcher (budget enforced, usage logged).
       "lib/ai/index.ts": ["model-router", "restoreassist-ai-client"],
       "lib/ai/lifecycle/on-close.ts": ["model-router"],
       "lib/ai/model-router.ts": ["gemma-client", "restoreassist-ai-client"],

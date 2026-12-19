@@ -10,6 +10,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { modelRejectsSamplingParams } from "@/lib/anthropic-models";
+import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
 
 // ═══ BYOK Allowlist (mirror of mobile/constants/byok.ts) ═══════════
 
@@ -18,6 +19,11 @@ export const BYOK_ALLOWED_MODELS = [
   "claude-sonnet-4-6",
   "claude-sonnet-5",
   "claude-opus-4-8",
+  // Claude 5.5 family (IDs/prices verified against platform.claude.com docs, 16/12/2026)
+  "claude-fable-5-2",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-haiku-5-5",
   "gemini-3.1-pro",
   "gemini-3.1-flash",
   "gpt-5.4",
@@ -313,15 +319,20 @@ async function callGoogle(req: ByokRequest): Promise<ByokResponse> {
         .join("") ?? "";
 
     const usageMeta = json.usageMetadata;
+    const hasUsage =
+      typeof usageMeta?.promptTokenCount === "number" ||
+      typeof usageMeta?.candidatesTokenCount === "number";
 
     return {
       text,
       model: req.model,
       provider: "google",
-      usage: usageMeta
+      usage: hasUsage
         ? {
             inputTokens: usageMeta.promptTokenCount ?? 0,
-            outputTokens: usageMeta.candidatesTokenCount ?? 0,
+            // Thinking tokens are reported apart from the answer but billed
+            // as output, so both count.
+            outputTokens: (usageMeta.candidatesTokenCount ?? 0) + (usageMeta.thoughtsTokenCount ?? 0),
           }
         : undefined,
       durationMs: Date.now() - start,
@@ -632,23 +643,6 @@ export function estimateVisionCost(
   const tokensPerImage = 1500;
   const inputTokens = imageCount * tokensPerImage + 500; // +500 for system/user prompt
 
-  const rates: Record<ProviderFamily, { input: number; output: number }> = {
-    anthropic: { input: 15.0 / 1_000_000, output: 75.0 / 1_000_000 }, // Claude Opus pricing
-    google: { input: 1.25 / 1_000_000, output: 5.0 / 1_000_000 }, // Gemini Pro pricing
-    openai: { input: 5.0 / 1_000_000, output: 15.0 / 1_000_000 }, // GPT-5.4 pricing
-  };
-
-  // Sonnet/Flash/Mini are cheaper
-  const cheaperModels: AllowedModel[] = [
-    "claude-sonnet-4-6",
-    "gemini-3.1-flash",
-    "gpt-5.4-mini",
-  ];
-  const provider = getProviderFamily(model);
-  const rate = rates[provider];
-  const discount = cheaperModels.includes(model) ? 0.2 : 1.0;
-
-  return (
-    (inputTokens * rate.input + estimatedOutputTokens * rate.output) * discount
-  );
+  // Each model's own rates, from the one table usage logs and budgets use.
+  return estimateModelCostUsd(model, inputTokens, estimatedOutputTokens);
 }

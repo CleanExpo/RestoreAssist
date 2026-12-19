@@ -44,13 +44,14 @@ import {
   type AiTaskClass,
   type AiTaskPolicy,
 } from "./task-policy";
+import { modelRejectsSamplingParams } from "@/lib/anthropic-models";
 
 // ─── Provider Mapping ────────────────────────────────────────────────────────
 
 /**
  * Map a BYOK model name to its ProviderConnection AiProvider enum value.
  */
-function modelToConnectionProvider(model: AllowedModel): ConnectionAiProvider {
+export function modelToConnectionProvider(model: AllowedModel): "ANTHROPIC" | "GOOGLE" | "OPENAI" {
   if (model.startsWith("claude-")) return "ANTHROPIC";
   if (model.startsWith("gemini-")) return "GOOGLE";
   if (model.startsWith("gpt-")) return "OPENAI";
@@ -104,6 +105,51 @@ function estimateInputTokensFromText(...parts: (string | undefined)[]): number {
 }
 
 /**
+ * Upper-bound image cost per image when dimensions are unknown. Claude 4.7+
+ * and 5.x use the high-resolution tier (up to 4,784 visual tokens). GPT-5.4
+ * at detail "high" allows 2,500 patches at 1.2 tokens each. Earlier Claude
+ * models cap near 1,600, and Gemini 3 defaults to 1,120.
+ * https://platform.claude.com/docs/en/build-with-claude/vision
+ * https://developers.openai.com/api/docs/guides/images-vision
+ * https://ai.google.dev/gemini-api/docs/media-resolution
+ */
+export function estimateImageTokens(model: string, imageCount: number): number {
+  if (imageCount <= 0) return 0;
+  const perImage =
+    model.startsWith("claude-") && modelRejectsSamplingParams(model)
+      ? 4784
+      : model.startsWith("gpt-")
+        ? 3000
+        : 1600;
+  return perImage * imageCount;
+}
+
+/**
+ * Pre-call token estimate for the budget guard: prompt text, images, and the
+ * output limit the request actually asks for (falling back to the task
+ * policy). Under-estimating here lets a call past the daily budget, and can
+ * keep a long Haiku 5.5 prompt in the cheaper pricing tier.
+ */
+export function estimatePreCallTokens(
+  req: {
+    systemPrompt?: string;
+    userPrompt?: string;
+    visionInputs?: unknown[];
+    maxTokens?: number;
+  },
+  model: string,
+  policyMaxOutputTokens: number | undefined,
+): { inputTokens: number; outputTokens: number } {
+  return {
+    inputTokens:
+      estimateInputTokensFromText(req.systemPrompt, req.userPrompt) +
+      estimateImageTokens(model, req.visionInputs?.length ?? 0),
+    // 4096 matches the BYOK client's own default output limit.
+    outputTokens: req.maxTokens ?? policyMaxOutputTokens ?? 4096,
+  };
+}
+
+/**
  * Central budget enforcement, run BEFORE dispatch/logging at every workspace
  * chokepoint. Throws BudgetExceededError when a call must be blocked.
  *
@@ -142,6 +188,7 @@ async function enforceBudget(args: {
       : "check_unavailable";
     throw new BudgetExceededError({
       message: result.error,
+      estimatedCostUsd,
       budgetUsd: result.budgetUsd,
       spentTodayUsd: result.spentTodayUsd,
       remainingUsd: result.remainingUsd,
@@ -197,16 +244,16 @@ export async function workspaceByokDispatch(
     ? getAiTaskPolicy(taskType as AiTaskClass) ?? null
     : null;
   const preCallLogProvider = connectionProviderToLogProvider(provider);
-  const estInputTokens = estimateInputTokensFromText(
-    req.systemPrompt,
-    req.userPrompt,
+  const preCall = estimatePreCallTokens(
+    req,
+    req.model,
+    policy?.maxOutputTokens,
   );
-  const estOutputTokens = policy?.maxOutputTokens ?? 1024;
   const preCallEstimateUsd = estimateCostUsd(
     preCallLogProvider,
     req.model,
-    estInputTokens,
-    estOutputTokens,
+    preCall.inputTokens,
+    preCall.outputTokens,
   );
   await enforceBudget({
     workspaceId,
@@ -220,7 +267,8 @@ export async function workspaceByokDispatch(
   let dispatchError: unknown;
 
   try {
-    response = await byokDispatch({ ...byokFields, apiKey });
+    // Ask for exactly the output limit the budget check priced.
+    response = await byokDispatch({ ...byokFields, apiKey, maxTokens: preCall.outputTokens });
   } catch (err) {
     dispatchError = err;
   }
@@ -232,12 +280,12 @@ export async function workspaceByokDispatch(
   const inputTokens = response?.usage?.inputTokens ?? 0;
   const outputTokens = response?.usage?.outputTokens ?? 0;
   const logProvider = connectionProviderToLogProvider(provider);
-  const estimatedCostUsd = estimateCostUsd(
-    logProvider,
-    req.model,
-    inputTokens,
-    outputTokens,
-  );
+  // A successful call that reports no usage still cost money: count the
+  // pre-call estimate rather than zero so the daily budget stays honest.
+  const estimatedCostUsd =
+    success && !response?.usage
+      ? preCallEstimateUsd
+      : estimateCostUsd(logProvider, req.model, inputTokens, outputTokens);
 
   logAiUsage({
     workspaceId,
@@ -347,16 +395,16 @@ export async function workspaceRouteAiRequest(
   } catch {
     preCallLogProvider = "GEMMA";
   }
-  const estInputTokens = estimateInputTokensFromText(
-    req.systemPrompt,
-    req.userPrompt,
+  const preCall = estimatePreCallTokens(
+    req,
+    config.byokModel,
+    policy?.maxOutputTokens,
   );
-  const estOutputTokens = policy?.maxOutputTokens ?? 1024;
   const preCallEstimateUsd = estimateCostUsd(
     preCallLogProvider,
     config.byokModel,
-    estInputTokens,
-    estOutputTokens,
+    preCall.inputTokens,
+    preCall.outputTokens,
   );
   await enforceBudget({
     workspaceId,
@@ -369,7 +417,8 @@ export async function workspaceRouteAiRequest(
   let routeError: unknown;
 
   try {
-    response = await routeAiRequest(req, config);
+    // Ask for exactly the output limit the budget check priced.
+    response = await routeAiRequest({ ...req, maxTokens: preCall.outputTokens }, config);
   } catch (err) {
     routeError = err;
   }
@@ -392,7 +441,9 @@ export async function workspaceRouteAiRequest(
   const outputTokens = response?.usage?.outputTokens ?? 0;
   const estimatedCostUsd =
     response?.estimatedCostUsd ??
-    estimateCostUsd(logProvider, modelUsed, inputTokens, outputTokens);
+    (success && !response?.usage
+      ? preCallEstimateUsd
+      : estimateCostUsd(logProvider, modelUsed, inputTokens, outputTokens));
 
   logAiUsage({
     workspaceId,
@@ -417,5 +468,6 @@ export async function workspaceRouteAiRequest(
     throw routeError;
   }
 
-  return response!;
+  // The cost that was logged against the budget, so callers can show it.
+  return { ...response!, estimatedCostUsd };
 }

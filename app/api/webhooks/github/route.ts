@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { NotificationType } from "@prisma/client";
 import { recordWebhookFailure } from "@/lib/webhook-audit";
 import { apiError } from "@/lib/api-errors";
+import { firstText } from "@/lib/ai/first-text-block";
 
 function verifySignature(
   payload: string,
@@ -86,7 +87,7 @@ Rules:
 
   try {
     const text =
-      response.content[0].type === "text" ? response.content[0].text : "";
+      firstText(response);
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
       return JSON.parse(jsonMatch[0]);
