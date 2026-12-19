@@ -48,7 +48,7 @@ export async function GET(request: NextRequest) {
     // Tenant ADMIN is every self-registered owner (RA-7592).
     const auth = await verifyAdminFromDb(session);
     if (auth.response) return auth.response;
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     // Get current date for this month's reports

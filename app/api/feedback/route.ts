@@ -107,7 +107,7 @@ export async function GET(request: NextRequest) {
       });
       if (dbUser?.role === "ADMIN") {
         const orgId = dbUser.organizationId;
-        if (isPlatformSupportOperator(session.user.id)) {
+        if (await isPlatformSupportOperator(session.user.id)) {
           inboxWhere = {};
         } else if (typeof orgId === "string" && orgId.length > 0) {
           // A non-empty string only: an undefined that reached Prisma would be

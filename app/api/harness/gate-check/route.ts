@@ -53,7 +53,7 @@ export async function POST(request: NextRequest) {
 
     // RA-8908: role ADMIN is every self-registered business owner, so only the
     // platform support allow-list may spend here.
-    const operator = verifyPlatformSupportOperator(
+    const operator = await verifyPlatformSupportOperator(
       await verifyAdminFromDb(session),
     );
     if (operator.response) return operator.response;
@@ -118,7 +118,7 @@ export async function GET(request: NextRequest) {
     // RA-8043c: GateCheck rows have no owner column and every subscriber's
     // POST writes into them, so the list is platform-wide. Only platform
     // support may read it until rows carry an owner.
-    const operator = verifyPlatformSupportOperator(
+    const operator = await verifyPlatformSupportOperator(
       await verifyAdminFromDb(session),
     );
     if (operator.response) return operator.response;

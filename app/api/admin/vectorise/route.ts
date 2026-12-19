@@ -46,7 +46,7 @@ interface HistoricalJobRow {
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
-  const auth = verifyPlatformSupportOperator(await verifyAdminFromDb(session));
+  const auth = await verifyPlatformSupportOperator(await verifyAdminFromDb(session));
   if (auth.response) return auth.response;
 
   const user = auth.user!;
