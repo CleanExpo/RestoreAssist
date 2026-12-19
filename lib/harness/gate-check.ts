@@ -15,6 +15,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { prisma } from "@/lib/prisma";
+import { firstText } from "@/lib/ai/first-text-block";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -143,7 +144,7 @@ async function evaluateOutput(
   });
 
   const rawResponse =
-    message.content[0].type === "text" ? message.content[0].text : "";
+    firstText(message);
 
   // Strip markdown fences if present
   const cleaned = rawResponse

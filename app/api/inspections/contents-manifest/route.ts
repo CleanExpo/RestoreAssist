@@ -11,13 +11,33 @@ import type {
   VisionInput,
   VisionMediaType,
 } from "@/lib/ai/byok-client";
-import { resolveWorkspaceRouterConfig } from "@/lib/ai/workspace-byok-dispatch";
+import {
+  resolveWorkspaceRouterConfig,
+  workspaceRouteAiRequest,
+} from "@/lib/ai/workspace-byok-dispatch";
+import { BudgetExceededError } from "@/lib/ai/budget-guard";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { BYOK_ALLOWED_MODELS } from "@/lib/ai/byok-client";
 import { visionManifestToDraft } from "@/lib/ai/contents-manifest-draft-bridge";
 import { apiError, fromException } from "@/lib/api-errors";
 
 const CONTENTS_MANIFEST_FAILURE_ERROR = "Contents manifest generation failed";
+
+function budgetRefusalMessage(err: BudgetExceededError): string {
+  if (err.reason === "per_call_cap") {
+    return "This photo set is too large for one AI request. Try fewer photos at a time.";
+  }
+  if (err.remainingUsd <= 0) {
+    return "Today's AI budget is used up. It resets at 10 am Brisbane time (11 am in Sydney and Melbourne during daylight saving), or you can raise the budget in Workspace Settings \u2192 AI Providers.";
+  }
+
+  const cost = err.estimatedCostUsd;
+  const remaining = err.remainingUsd;
+  // Keep sub-cent differences visible for small requests.
+  const digits = remaining < 0.01 || cost?.toFixed(2) === remaining.toFixed(2) ? 6 : 2;
+  const estimate = cost == null ? "" : ` (estimated $${cost.toFixed(digits)})`;
+  return `This request${estimate} is more than the $${remaining.toFixed(digits)} left today. Try fewer photos.`;
+}
 
 /**
  * [RA-405] Contents Manifest API
@@ -187,11 +207,21 @@ export async function POST(request: NextRequest) {
       knownDamageType: body.context?.knownDamageType,
     };
 
+    const member = await prisma.workspaceMember.findFirst({
+      where: { workspaceId: workspace.id, userId: session.user.id, status: "ACTIVE" },
+      select: { id: true },
+    });
+
     const manifest = await generateContentsManifest(
       body.inspectionId,
       photos,
-      routerConfig,
       context,
+      // Through the workspace chokepoint: daily budget enforced, usage logged.
+      (req) =>
+        workspaceRouteAiRequest(workspace.id, req, {
+          memberId: member?.id,
+          preferredModel: body.model as AllowedModel,
+        }),
     );
 
     // Persist into the durable Contents Manifest draft so /contents and
@@ -213,6 +243,24 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (err) {
+    if (err instanceof BudgetExceededError) {
+      return err.reason === "check_unavailable"
+        ? apiError(request, {
+            code: "GOVERNOR_UNAVAILABLE",
+            message:
+              "The AI budget check is unavailable right now. Try again in a few minutes.",
+            status: 503,
+            err,
+            stage: "budget",
+          })
+        : apiError(request, {
+            code: "RATE_LIMITED",
+            message: budgetRefusalMessage(err),
+            status: 429,
+            err,
+            stage: "budget",
+          });
+    }
     return apiError(request, {
       code: "INTERNAL",
       message: CONTENTS_MANIFEST_FAILURE_ERROR,

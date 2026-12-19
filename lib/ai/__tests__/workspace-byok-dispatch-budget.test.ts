@@ -32,7 +32,7 @@ vi.mock("../../usage/log-usage", async (importOriginal) => {
   };
 });
 
-import { workspaceByokDispatch } from "../workspace-byok-dispatch";
+import { workspaceByokDispatch, workspaceRouteAiRequest } from "../workspace-byok-dispatch";
 
 beforeEach(() => {
   getProviderApiKey.mockReset();
@@ -157,5 +157,91 @@ describe("workspaceByokDispatch — central budget enforcement", () => {
     expect(checkWorkspaceBudget).toHaveBeenCalledTimes(1);
     expect(byokDispatch).toHaveBeenCalledTimes(1);
     expect(logAiUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the provider for exactly the output limit the budget check priced", async () => {
+    getProviderApiKey.mockResolvedValue("sk-live");
+    checkWorkspaceBudget.mockResolvedValue({ ok: true, budgetUsd: 50, spentTodayUsd: 1, remainingUsd: 49 });
+    byokDispatch.mockResolvedValue({
+      text: "ok",
+      model: "claude-sonnet-4-6",
+      provider: "anthropic",
+      usage: { inputTokens: 10, outputTokens: 5 },
+    });
+    await workspaceByokDispatch({ ...BASE_REQ, taskType: "fast_classification" });
+    const sent = byokDispatch.mock.calls[0][0] as { maxTokens?: number };
+    const { estimatePreCallTokens } = await import("../workspace-byok-dispatch");
+    const { getAiTaskPolicy } = await import("../task-policy");
+    const priced = estimatePreCallTokens(
+      BASE_REQ,
+      BASE_REQ.model,
+      getAiTaskPolicy("fast_classification" as never)?.maxOutputTokens,
+    ).outputTokens;
+    expect(sent.maxTokens).toBe(priced);
+    expect(sent.maxTokens).not.toBe(4096);
+  });
+});
+
+describe("workspaceRouteAiRequest", () => {
+  it("returns the cost it logged against the budget, so the manifest can show it", async () => {
+    getProviderApiKey.mockResolvedValue("sk-live");
+    checkWorkspaceBudget.mockResolvedValue({ ok: true, budgetUsd: 50, spentTodayUsd: 1, remainingUsd: 49 });
+    byokDispatch.mockResolvedValue({
+      text: "ok",
+      model: "claude-sonnet-4-6",
+      provider: "anthropic",
+      usage: { inputTokens: 1_000_000, outputTokens: 0 },
+    });
+    const res = await workspaceRouteAiRequest(
+      "ws_1",
+      { taskType: "contents_manifest", systemPrompt: "s", userPrompt: "u" } as never,
+      { preferredModel: "claude-sonnet-4-6" },
+    );
+    expect(res.estimatedCostUsd).toBeCloseTo(3, 6);
+    expect(logAiUsage.mock.calls[0][0]).toMatchObject({ estimatedCostUsd: res.estimatedCostUsd });
+  });
+});
+
+describe("estimatePreCallTokens", () => {
+  it("counts images, using the high-resolution tier for Claude 5.x", async () => {
+    const { estimatePreCallTokens } = await import("../workspace-byok-dispatch");
+    const req = {
+      systemPrompt: "",
+      userPrompt: "x".repeat(400),
+      visionInputs: [{}, {}],
+    };
+    expect(estimatePreCallTokens(req, "claude-haiku-5-5", 1024).inputTokens).toBe(
+      100 + 2 * 4784,
+    );
+    expect(estimatePreCallTokens(req, "claude-sonnet-4-6", 1024).inputTokens).toBe(
+      100 + 2 * 1600,
+    );
+  });
+
+  it("counts GPT-5.4 images at OpenAI's high-detail limit, not the 1,600 default", async () => {
+    const { estimatePreCallTokens } = await import("../workspace-byok-dispatch");
+    const images = [{}, {}];
+
+    // 2,500 patches x 1.2, for the `detail: "high"` the BYOK client sends.
+    for (const model of ["gpt-5.4", "gpt-5.4-mini"]) {
+      expect(
+        estimatePreCallTokens({ visionInputs: images }, model, undefined)
+          .inputTokens,
+      ).toBe(2 * 3000);
+    }
+    // Gemini 3 defaults to 1,120 per image, inside the shared default.
+    expect(
+      estimatePreCallTokens({ visionInputs: images }, "gemini-3.1-pro", undefined)
+        .inputTokens,
+    ).toBe(2 * 1600);
+  });
+
+  it("uses the output limit the request asks for, falling back to the policy", async () => {
+    const { estimatePreCallTokens } = await import("../workspace-byok-dispatch");
+    expect(
+      estimatePreCallTokens({ maxTokens: 8192 }, "claude-opus-5-5", 1024).outputTokens,
+    ).toBe(8192);
+    expect(estimatePreCallTokens({}, "claude-opus-5-5", 2048).outputTokens).toBe(2048);
+    expect(estimatePreCallTokens({}, "claude-opus-5-5", undefined).outputTokens).toBe(4096);
   });
 });
