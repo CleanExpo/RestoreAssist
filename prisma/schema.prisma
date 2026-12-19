@@ -237,6 +237,7 @@ model User {
 
   // Invoice relationships
   invoices          Invoice[]          @relation("UserInvoices")
+  insurerIssuedInvoices InsurerIssuedInvoice[]
   invoiceTemplates  InvoiceTemplate[]  @relation("UserInvoiceTemplates")
   invoicePayments   InvoicePayment[]   @relation("UserInvoicePayments")
   creditNotes       CreditNote[]       @relation("UserCreditNotes")
@@ -406,6 +407,14 @@ model Client {
   // Pulse kill switch (Inspection.pulseEnabled). Additive + defaulted.
   pulseOptOut Boolean @default(false)
 
+  /// Agentic onboarding phase 1 (17/12/2026): the kind of client this is, picked
+  /// at setup (private, commercial, insurer...), and the price list their jobs use.
+  /// Another build adds payment terms per client type; whichever lands second
+  /// adopts the other's field rather than keeping two.
+  clientKind    ClientKind?
+  costLibraryId String?
+  costLibrary   CostLibrary? @relation("ClientCostLibrary", fields: [costLibraryId], references: [id], onDelete: SetNull)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   userId    String
@@ -423,6 +432,7 @@ model Client {
 
   // Invoice relationships
   invoices          Invoice[]          @relation("ClientInvoices")
+  insurerIssuedInvoices InsurerIssuedInvoice[]
   recurringInvoices RecurringInvoice[] @relation("ClientRecurringInvoices")
   inspections       Inspection[]       @relation("InspectionClient")
   // RA-8011: sales pipeline. A lead is owned by its client and is deleted with it.
@@ -433,6 +443,7 @@ model Client {
   @@index([userId, name])
   @@index([userId, createdAt])
   @@index([workspaceId])
+  @@index([costLibraryId])
 }
 
 /// RA-8011: a sales lead in the CRM pipeline.
@@ -1248,6 +1259,14 @@ model NativeAuthNonce {
   @@index([provider, expiresAt])
 }
 
+/// Agentic onboarding phase 1: how a business classes a client at setup.
+enum ClientKind {
+  PRIVATE
+  COMMERCIAL
+  INSURER
+  OTHER
+}
+
 enum ClientStatus {
   ACTIVE
   INACTIVE
@@ -1436,6 +1455,13 @@ model CostLibrary {
   user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   items       CostItem[]
 
+  /// Agentic onboarding phase 1 (17/12/2026): obligations read from an imported
+  /// contract (payment terms, evidence, report rules), each with its source
+  /// quote. Reviewed by the owner before save; informational until phase 2.
+  contractRequirements Json?
+  /// Clients priced from this list (a contract's rates).
+  clients Client[] @relation("ClientCostLibrary")
+
   // RA-413: workspace scoping
   workspaceId String?
   workspace   Workspace? @relation("CostLibraryWorkspace", fields: [workspaceId], references: [id], onDelete: SetNull)
@@ -1455,6 +1481,13 @@ model CostItem {
   updatedAt   DateTime    @updatedAt
   libraryId   String
   library     CostLibrary @relation(fields: [libraryId], references: [id], onDelete: Cascade)
+
+  /// Agentic onboarding phase 1: the source's own line code, how the source
+  /// stated GST ("exclusive" | "gst_free"; rate is always before GST), and where
+  /// the line came from ("Rates!12", "p.3"). All nullable: hand-made lines leave them empty.
+  code         String?
+  gstTreatment String?
+  sourceRef    String?
 
   // Back-reference: line items that were sourced from or promoted to this catalog entry
   estimateLineItems EstimateLineItem[]
@@ -9534,4 +9567,39 @@ model InboundJobMessage {
 
   @@index([organizationId, userId, status, createdAt])
   @@index([inspectionId])
+}
+
+/// An invoice the restorer RECEIVED from an insurer client (a recipient-created
+/// tax invoice, RCTI): under some insurer agreements the insurer issues the tax
+/// invoice for the restorer's supply. Optional, only for clients whose
+/// clientKind is INSURER (founder ruling 17/12/2026). Recording one means the
+/// restorer must not also issue their own tax invoice for the same supply.
+/// Money in cents.
+model InsurerIssuedInvoice {
+  id        String   @id @default(cuid())
+  /// A tax record: no delete may take it along (RA-9215). NoAction refuses to
+  /// delete a user who still holds any, so account closing must hand them to the
+  /// retention owner first. SetNull keeps one whose client is gone.
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: NoAction)
+  clientId  String?
+  client    Client?  @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  /// Who issued it, kept for when the client is gone.
+  insurerName String
+  /// The job this covers, when the restorer links one.
+  reportId  String?
+  /// The insurer's own number for the RCTI.
+  rctiNumber    String @db.VarChar(100)
+  issueDate     DateTime
+  subtotalExGST Int
+  gstAmount     Int
+  totalIncGST   Int
+  /// Set when the restorer had already issued their own tax invoice for this
+  /// job and recorded the RCTI anyway: why.
+  overrideReason String? @db.VarChar(500)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, clientId, rctiNumber])
+  @@index([userId, reportId])
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import InsurerIssuedInvoicesPanel from "@/components/clients/InsurerIssuedInvoicesPanel";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ClientTimeline } from "@/components/clients/ClientTimeline";
@@ -45,6 +46,8 @@ interface LinkedInspection {
   inspectionNumber: string;
   propertyAddress: string;
   status: string;
+  /** Set at onboarding (#2923): PRIVATE | COMMERCIAL | INSURER | OTHER. */
+  clientKind?: string | null;
   createdAt: string;
   submittedAt: string | null;
 }
@@ -59,6 +62,8 @@ interface Client {
   contactPerson?: string;
   notes?: string;
   status: string;
+  // Who the client is; INSURER shows the insurer-issued invoices panel.
+  clientKind?: "PRIVATE" | "COMMERCIAL" | "INSURER" | "OTHER" | null;
   createdAt: string;
   updatedAt: string;
   // Dollars invoiced (not drafts or cancelled), across `invoicedCount` invoices.
@@ -743,6 +748,9 @@ export default function ClientDetailPage() {
           </div>
         )}
       </div>
+      {client.clientKind === "INSURER" && client.totalRevenue !== null && (
+        <InsurerIssuedInvoicesPanel clientId={client.id} />
+      )}
     </div>
   );
 }

@@ -13,6 +13,7 @@ import {
   Edit,
   RefreshCw,
   AlertTriangle,
+  FileSpreadsheet,
 } from "lucide-react";
 import { useSession } from "next-auth/react";
 import toast from "react-hot-toast";
@@ -389,6 +390,25 @@ export default function SettingsPage() {
             <p className="font-medium text-slate-900 dark:text-white">Connections</p>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
               AI providers, email and cloud backup
+            </p>
+          </div>
+        </div>
+        <span className="text-sm text-brand-harbour-700 dark:text-brand-harbour-400 shrink-0">Open →</span>
+      </a>
+
+      {/* Agentic onboarding phase 1 — import a schedule of rates or contract */}
+      <a
+        href="/dashboard/settings/import-pricing"
+        className="flex items-center justify-between gap-4 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-100/40 dark:bg-slate-800/40 px-5 py-4 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 transition-colors"
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="rounded-lg bg-brand-harbour-500/15 p-2 shrink-0">
+            <FileSpreadsheet className="w-5 h-5 text-brand-harbour-700 dark:text-brand-harbour-400" />
+          </div>
+          <div className="min-w-0">
+            <p className="font-medium text-slate-900 dark:text-white">Import your pricing and contracts</p>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+              Bring in a rates spreadsheet or contract, check it, and save it as a price list
             </p>
           </div>
         </div>

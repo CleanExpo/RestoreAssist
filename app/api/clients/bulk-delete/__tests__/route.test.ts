@@ -16,6 +16,7 @@ vi.mock("@/lib/rate-limiter", () => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     client: { findMany: vi.fn(), deleteMany: vi.fn() },
+    insurerIssuedInvoice: { findFirst: vi.fn(async () => null) },
   },
 }));
 
