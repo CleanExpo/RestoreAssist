@@ -160,6 +160,7 @@ describe("production cron schedule (RA-7645)", () => {
       [
         "cron-watchdog",
         "pricing-setup-reminders",
+        "readings-due",
         "retry-failed-webhooks",
         "storage-mirror",
         "storage-mirror-recovery",

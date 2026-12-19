@@ -28,6 +28,8 @@ name: Cron — Production scheduled jobs
 on:
   schedule:
     - cron: "7,23,37,53 * * * *"
+    # daily@02 readings-due
+    - cron: "11 2 * * *"
     # daily@19 pricing-setup-reminders
     - cron: "11 19 * * *"
     # daily@20 cron-watchdog
@@ -48,12 +50,13 @@ on:
         default: none
         options:
           - none
+          - readings-due
           - pricing-setup-reminders
           - cron-watchdog
           - trial-reminders
           - winback
       probe_production:
-        description: "With dry_run: call only the routes that honour ?dryRun=1 (trial-reminders), to prove the secret reaches the live host"
+        description: "With dry_run: call only the routes that honour ?dryRun=1 (trial-reminders, readings-due), to prove the secret reaches the live host"
         type: boolean
         default: false
 

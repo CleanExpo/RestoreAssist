@@ -82,6 +82,7 @@ describe("backupDueCrons away from a quarter-hour boundary", () => {
       "trial-reminders",
       "winback",
       "pricing-setup-reminders",
+      "readings-due",
       "sync-xero-payments",
       "storage-mirror",
       "storage-mirror-recovery",
@@ -92,6 +93,7 @@ describe("backupDueCrons away from a quarter-hour boundary", () => {
   // own hour; the claim then runs it once in that slot.
   it("offers a daily job from its own hour, not two hours later", () => {
     expect(due("19:02")).toContain("pricing-setup-reminders");
+    expect(due("02:05")).toContain("readings-due");
     expect(due("20:01")).toContain("cron-watchdog");
     expect(due("22:03")).toContain("trial-reminders");
     expect(due("23:04")).toContain("winback");

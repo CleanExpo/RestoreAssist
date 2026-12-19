@@ -188,3 +188,16 @@ export const PULSE_DIGEST_INSPECTION_STATUSES = [
   "SCOPED",
   "ESTIMATED",
 ] as const;
+
+/**
+ * States in which the readings-due cron nudges a technician for drying
+ * readings: submitted and still being worked. A DRAFT has no site visit yet;
+ * IN_BILLING and every finished state need no more readings.
+ */
+export const READINGS_DUE_INSPECTION_STATUSES = [
+  "SUBMITTED",
+  "PROCESSING",
+  "CLASSIFIED",
+  "SCOPED",
+  "ESTIMATED",
+] as const;
