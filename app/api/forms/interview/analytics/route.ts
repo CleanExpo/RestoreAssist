@@ -107,7 +107,7 @@ export async function GET(request: NextRequest) {
     }
 
     const platform =
-      user.role === "ADMIN" && isPlatformSupportOperator(user.id);
+      user.role === "ADMIN" && (await isPlatformSupportOperator(user.id));
 
     // Get user-specific analytics
     if (userId) {

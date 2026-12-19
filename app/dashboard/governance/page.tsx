@@ -32,7 +32,7 @@ interface Props {
  */
 export default async function GovernancePage({ searchParams }: Props) {
   const user = await requireAdminPage();
-  if (!isAllowlistedPlatformSupportOperator(user.id)) notFound();
+  if (!(await isAllowlistedPlatformSupportOperator(user.id))) notFound();
 
   const params = await searchParams;
   const requestedMonth = parseYearMonth(params.month);
