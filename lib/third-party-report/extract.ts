@@ -15,7 +15,8 @@ import type { AnthropicReason } from "@/lib/services/ai/anthropic-gateway";
 import { ok, fail, type ServiceResult } from "@/lib/services/_shared/result";
 import { LAB_FIELDS, parseExtraction, type ParsedExtraction } from "./schema";
 import { firstTextBlock } from "@/lib/ai/first-text-block";
-import { estimateTextTokens, PDF_PAGE_HOLD_TOKENS } from "@/lib/ai/call-cost";
+import { estimateTextTokens, PDF_PAGE_TEXT_HOLD_TOKENS } from "@/lib/ai/call-cost";
+import { estimateImageTokens } from "@/lib/ai/workspace-byok-dispatch";
 import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
 
 export type ExtractLabReason = AnthropicReason | "PARSE_FAILED" | "TIMEOUT";
@@ -101,7 +102,9 @@ export interface ExtractLabReportResult extends ParsedExtraction {
 export function labReadHoldUsd(pageCount: number): number {
   return estimateModelCostUsd(
     LAB_EXTRACT_MODEL,
-    pageCount * PDF_PAGE_HOLD_TOKENS + estimateTextTokens(LAB_EXTRACT_SYSTEM_PROMPT, USER_INSTRUCTIONS),
+    pageCount * PDF_PAGE_TEXT_HOLD_TOKENS +
+      estimateImageTokens(LAB_EXTRACT_MODEL, pageCount) +
+      estimateTextTokens(LAB_EXTRACT_SYSTEM_PROMPT, USER_INSTRUCTIONS),
     MAX_TOKENS,
   );
 }

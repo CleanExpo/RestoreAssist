@@ -11,13 +11,13 @@ export function estimateTextTokens(...parts: (string | undefined)[]): number {
 }
 
 /**
- * What to hold for one PDF page: the top of the published typical range for
- * its text (1,500 to 3,000 tokens) plus its image, at most 1,568. An estimate,
- * not a limit: an unusually dense page can count more, and the real usage
- * replaces it when the read finishes.
+ * What to hold for the text of one PDF page: the top of the published typical
+ * range (1,500 to 3,000 tokens). Each page is also read as an image, which
+ * estimateImageTokens() counts. An estimate, not a limit: an unusually dense
+ * page can count more, and the real usage replaces it when the read finishes.
  * https://platform.claude.com/docs/en/build-with-claude/pdf-support
  */
-export const PDF_PAGE_HOLD_TOKENS = 3000 + 1568;
+export const PDF_PAGE_TEXT_HOLD_TOKENS = 3000;
 
 /** Bad request, bad key, no permission, not found, too large, throttled, overloaded. */
 const UNBILLED_STATUSES: readonly number[] = [400, 401, 403, 404, 413, 429, 529];

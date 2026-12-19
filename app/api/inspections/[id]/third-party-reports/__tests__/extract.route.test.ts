@@ -221,15 +221,15 @@ describe("POST third-party-reports/extract", () => {
       (m.checkWorkspaceBudget.mock.calls.at(-1)?.[0] as { estimatedCostUsd: number }).estimatedCostUsd;
     await POST(req(PDF), ctx);
     const twoPages = held();
-    // claude-sonnet-4-6 at $3/$15 per MTok: 2 pages of up to 4,568 tokens
-    // (3,000 text + 1,568 image) and the 4,096-token output cap.
-    expect(twoPages).toBeGreaterThan((2 * 4568 * 3 + 4096 * 15) / 1_000_000);
+    // claude-sonnet-4-6 at $3/$15 per MTok: 2 pages of up to 4,600 tokens
+    // (3,000 text + 1,600 image) and the 4,096-token output cap.
+    expect(twoPages).toBeGreaterThan((2 * 4600 * 3 + 4096 * 15) / 1_000_000);
 
     const doc = await PDFDocument.create();
     for (let i = 0; i < 40; i++) doc.addPage();
     m.extractLabReport.mockResolvedValue({ ok: false, reason: "TIMEOUT" });
     await POST(req(Buffer.from(await doc.save())), ctx);
-    expect(held() - twoPages).toBeCloseTo((38 * 4568 * 3) / 1_000_000, 6);
+    expect(held() - twoPages).toBeCloseTo((38 * 4600 * 3) / 1_000_000, 6);
     // A timeout may have been billed: the whole hold stays counted.
     expect(m.logAiUsage).toHaveBeenLastCalledWith(
       expect.objectContaining({ estimatedCostUsd: held() }),
