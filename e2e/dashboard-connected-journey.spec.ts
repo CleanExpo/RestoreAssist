@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import {
   HOME_SEED_ATTENTION_ADDRESS,
   HOME_SEED_VISIT_ADDRESS,
@@ -36,6 +36,25 @@ async function expectHomeReady(page: Page) {
   });
   await expect(today.getByText(/Could not check/)).toHaveCount(0);
   return today;
+}
+
+/**
+ * The Today card's height, and where the named parts sit inside it, all read in
+ * one browser call. Separate reads let a notice that appears above the card in
+ * between look like a part moving (RA-9222).
+ */
+async function todayLayout(today: Locator, names: string[]) {
+  return today.evaluate((card, names) => {
+    const frame = card.getBoundingClientRect();
+    const parts: Record<string, { x: number; y: number; width: number }> = {};
+    for (const name of names) {
+      const part = card.querySelector(`[data-testid="today-${name}"]`);
+      if (!part) throw new Error(`Today has no "${name}" part`);
+      const box = part.getBoundingClientRect();
+      parts[name] = { x: box.x - frame.x, y: box.y - frame.y, width: box.width };
+    }
+    return { height: frame.height, parts };
+  }, names);
 }
 
 test.describe("Dashboard connected navigation @smoke", () => {
@@ -199,13 +218,8 @@ test.describe("Home page opens on what to do next", () => {
         // not move another, nor the page below. The page frame's notices sit
         // above the card and load on their own.
         const places = async () => {
-          const card = (await today.boundingBox())!;
-          const boxes: number[] = [Math.round(card.height)];
-          for (const part of ["visit", "gaps", "counts"]) {
-            const box = (await today.getByTestId(`today-${part}`).boundingBox())!;
-            boxes.push(Math.round(box.x - card.x), Math.round(box.y - card.y));
-          }
-          return boxes;
+          const { height, parts } = await todayLayout(today, ["visit", "gaps", "counts"]);
+          return [height, ...Object.values(parts).flatMap(({ x, y }) => [x, y])].map(Math.round);
         };
         const loading = await places();
         answer();
@@ -293,8 +307,7 @@ test.describe("Home page opens on what to do next", () => {
     await page.goto("/dashboard");
     const today = await expectHomeReady(page);
     await expect(today.getByTestId("today-gaps")).toHaveCount(0);
-    const visit = (await today.getByTestId("today-visit").boundingBox())!;
-    const counts = (await today.getByTestId("today-counts").boundingBox())!;
+    const { visit, counts } = (await todayLayout(today, ["visit", "counts"])).parts;
     expect(counts.x).toBeGreaterThan(visit.x + visit.width);
     expect(counts.y).toBe(visit.y);
     await expect(today.getByText(HOME_SEED_VISIT_ADDRESS)).toBeVisible();
