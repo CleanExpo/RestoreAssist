@@ -30,8 +30,15 @@ const events = vi.hoisted(
     >(),
 );
 
+const tenantOwner = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/organization-credits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/organization-credits")>()),
+  getResourceTenantOwner: tenantOwner,
+}));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    invoice: tx.invoice,
     stripeWebhookEvent: {
       create: vi.fn(async ({ data }: { data: { stripeEventId: string; status: string } }) => {
         if (events.has(data.stripeEventId)) {
@@ -64,7 +71,7 @@ vi.mock("@/lib/prisma", () => ({
         },
       ),
     },
-    workspace: { updateMany: vi.fn() },
+    workspace: { updateMany: vi.fn(), findUnique: vi.fn() },
     $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
   },
 }));
@@ -218,12 +225,18 @@ describe("Connect payment_intent.succeeded account binding", () => {
     expect(events.get("evt_acct_A")?.status).toBe("SKIPPED");
   });
 
-  it("an invoice with no workspace is never paid by a Connect event", async () => {
+  it.each([
+    ["nobody holds the account", null, "owner_A"],
+    ["the account is another business's", { ownerId: "owner_B" }, "owner_A"],
+    ["the invoice's business cannot be proven", { ownerId: "owner_A" }, null],
+  ])("an invoice with no workspace is not paid when %s", async (_why, holder, owner) => {
     tx.invoice.findUnique.mockResolvedValue({
       ...firmAInvoice,
       workspaceId: null,
       workspace: null,
     });
+    vi.mocked(prisma.workspace.findUnique).mockResolvedValue(holder as never);
+    tenantOwner.mockResolvedValue(owner);
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(event("acct_A") as never);
     const res = await POST(req());
     expect(res.status).toBe(200);

@@ -14,6 +14,7 @@ import { canSeeMoney } from "@/lib/auth/redact-money";
 import { createNotification } from "@/lib/notifications";
 import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
+import { unlinkedInvoiceOwnerId, unlinkedInvoiceOwnsAccount } from "./invoice-business";
 
 interface AlertedInvoice {
   id: string;
@@ -55,7 +56,19 @@ async function notify(
   }
 }
 
-const peopleOf = (invoice: AlertedInvoice) => [invoice.userId, invoice.workspace?.ownerId];
+/**
+ * Who hears about an invoice: whoever made it and the owner of its business.
+ * A failed owner lookup still tells its maker.
+ */
+async function peopleOf(invoice: AlertedInvoice): Promise<(string | null)[]> {
+  if (invoice.workspace) return [invoice.userId, invoice.workspace.ownerId];
+  try {
+    return [invoice.userId, await unlinkedInvoiceOwnerId(invoice.id)];
+  } catch (error) {
+    reportError(error, { stage: "invoice-payment-alert:owner" });
+    return [invoice.userId];
+  }
+}
 
 /** A payment page for this invoice is out of date and could not be closed. */
 export async function raiseCheckoutNotClosed(
@@ -76,7 +89,7 @@ export async function raiseCheckoutNotClosed(
       description: message,
       metadata: { sessionId, why },
     });
-    await notify(peopleOf(invoice), key, {
+    await notify(await peopleOf(invoice), key, {
       title: "Online payment page still open",
       message,
       type: "WARNING",
@@ -124,6 +137,7 @@ export async function raiseUnrecordedPayment(
         id: true,
         userId: true,
         invoiceNumber: true,
+        createdAt: true,
         workspace: { select: { ownerId: true, stripeConnectAccountId: true } },
       },
     });
@@ -132,7 +146,9 @@ export async function raiseUnrecordedPayment(
       invoice !== null &&
       (!onOwnAccount ||
         (connectedAccountId !== null &&
-          (invoice.workspace?.stripeConnectAccountId === connectedAccountId ||
+          ((invoice.workspace
+            ? invoice.workspace.stripeConnectAccountId === connectedAccountId
+            : await unlinkedInvoiceOwnsAccount(invoice, connectedAccountId)) ||
             (await openedOn(invoice.id, connectedAccountId)))));
 
     const money = `$${(payment.amount_received / 100).toFixed(2)} ${payment.currency.toUpperCase()}`;
@@ -141,6 +157,13 @@ export async function raiseUnrecordedPayment(
       : "The money is in RestoreAssist's Stripe account, not yours. Contact support to have it sorted out.";
     const key = `payment-not-recorded:${payment.id}`;
     const title = "Payment received but not recorded";
+
+    const holder = connectedAccountId
+      ? await prisma.workspace.findUnique({
+          where: { stripeConnectAccountId: connectedAccountId },
+          select: { ownerId: true },
+        })
+      : null;
 
     if (invoice && trusted) {
       const message = `A customer paid ${money} online for invoice ${invoice.invoiceNumber}, but the invoice could not take it (it was changed, closed or already paid). ${where} Stripe payment ${payment.id}.`;
@@ -156,7 +179,8 @@ export async function raiseUnrecordedPayment(
           connectedAccountId: connectedAccountId ?? null,
         },
       });
-      await notify(peopleOf(invoice), key, {
+      // The account's holder has the money, even if the maker has since moved.
+      await notify([...(await peopleOf(invoice)), holder?.ownerId], key, {
         title,
         message,
         type: "ERROR",
@@ -165,12 +189,6 @@ export async function raiseUnrecordedPayment(
       return;
     }
 
-    const holder = connectedAccountId
-      ? await prisma.workspace.findUnique({
-          where: { stripeConnectAccountId: connectedAccountId },
-          select: { ownerId: true },
-        })
-      : null;
     await notify([onOwnAccount ? holder?.ownerId : payeeId], key, {
       title,
       message: `A customer paid ${money} online, but no invoice of yours could take it. The invoice may have been deleted. ${where} Stripe payment ${payment.id}.`,

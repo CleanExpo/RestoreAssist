@@ -7,8 +7,9 @@
  *
  * P1-MNY-01 adds one rule, applied only when `connectedAccountId` is given (the
  * Connect webhook passes `event.account`): the invoice is paid only if the
- * money landed in the connected account of the invoice's OWN workspace. Any
- * other account — or an invoice with no workspace or no connected account —
+ * money landed in the connected account of the invoice's OWN business (its
+ * workspace, or for an unlinked invoice, see invoice-business.ts). Any other
+ * account — or an invoice whose business is unproven or not connected —
  * leaves the invoice unpaid and writes a `stripe_connect_account_mismatch`
  * audit row on it, committed in the same transaction.
  *
@@ -21,6 +22,7 @@
  * days, and by itself a FAILED row is seen by nobody in the business.
  */
 import type Stripe from "stripe";
+import { unlinkedInvoiceOwnsAccount } from "@/lib/invoices/invoice-business";
 import { prisma } from "@/lib/prisma";
 import { isChargeable } from "@/lib/invoices/chargeable";
 import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
@@ -131,6 +133,19 @@ export async function reconcileInvoicePaymentIntent(
     );
   }
 
+  // An invoice with no workspace: is this account its own business's? Asked
+  // before the transaction, which must not wait on a second connection.
+  let ownsUnlinked = false;
+  if (options.connectedAccountId) {
+    const origin = await prisma.invoice.findUnique({
+      where: { id: invoiceId },
+      select: { workspaceId: true, userId: true, createdAt: true },
+    });
+    if (origin && !origin.workspaceId) {
+      ownsUnlinked = await unlinkedInvoiceOwnsAccount(origin, options.connectedAccountId);
+    }
+  }
+
   let paymentResult:
     | { kind: "recorded" }
     | { kind: "already-recorded" }
@@ -165,12 +180,10 @@ export async function reconcileInvoicePaymentIntent(
           if (isConnect) {
             const expectedAccount =
               invoice.workspace?.stripeConnectAccountId ?? null;
-            if (
-              !options.connectedAccountId ||
-              !invoice.workspaceId ||
-              !expectedAccount ||
-              expectedAccount !== options.connectedAccountId
-            ) {
+            const isOwnAccount = invoice.workspaceId
+              ? expectedAccount === options.connectedAccountId
+              : ownsUnlinked;
+            if (!options.connectedAccountId || !isOwnAccount) {
               await tx.invoiceAuditLog.create({
                 data: {
                   invoiceId,

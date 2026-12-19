@@ -120,7 +120,7 @@ export async function POST(
       }
 
       // P1-MNY-01: the money must go to the firm. Only the invoice's own
-      // workspace counts, and it needs the PAYMENTS add-on and a connected
+      // business counts, and it needs the PAYMENTS add-on and a connected
       // Stripe account with charges enabled.
       const onlinePayment = await getInvoiceOnlinePayment(invoice);
       if (!onlinePayment.available) {

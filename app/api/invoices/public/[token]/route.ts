@@ -152,7 +152,7 @@ export async function GET(
       try {
         const owner = await prisma.invoice.findUnique({
           where: { id: dto.id },
-          select: { workspaceId: true },
+          select: { workspaceId: true, userId: true, createdAt: true },
         });
         online = owner ? (await getInvoiceOnlinePayment(owner)).available : false;
       } catch (err) {

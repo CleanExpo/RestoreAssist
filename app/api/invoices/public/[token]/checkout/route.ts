@@ -6,7 +6,7 @@
  * and the money goes to the restorer's own Stripe account.
  *
  * Same rules as the signed-in checkout (app/api/invoices/[id]/checkout):
- *   - off unless online payment is available for the invoice's own workspace
+ *   - off unless online payment is available for the invoice's own business
  *     (flag on, PAYMENTS add-on, connected Stripe account, charges enabled);
  *   - direct charge on the restorer's connected account, no application fee;
  *   - metadata.userId is the invoice owner, so the existing Stripe webhook
@@ -59,6 +59,7 @@ export async function POST(
         id: true,
         userId: true,
         workspaceId: true,
+        createdAt: true,
         status: true,
         totalIncGST: true,
         amountPaid: true,

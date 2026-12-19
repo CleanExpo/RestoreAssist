@@ -6,18 +6,19 @@
  * decides whether the page shows Pay Online). Preconditions, in order:
  *
  *   1. the INVOICE_ONLINE_PAYMENT_ENABLED flag is on;
- *   2. the invoice belongs to a workspace (the firm);
+ *   2. the invoice belongs to a business with a workspace (the firm);
  *   3. that workspace has an ACTIVE PAYMENTS add-on;
  *   4. that workspace has connected its own Stripe account;
  *   5. Stripe reports charges enabled on that account (kept current by the
  *      Connect webhook's account.updated and the onboarding return route).
  *
- * The workspace is always the INVOICE's workspace, never one taken from the
- * request. Any lookup error reads as unavailable (fail closed).
+ * The workspace is always the INVOICE's business (see invoice-business.ts),
+ * never one taken from the request. Any lookup error reads as unavailable (fail closed).
  */
 import { prisma } from "@/lib/prisma";
 import { requireAddonForWorkspace } from "@/lib/entitlements/require-addon";
 import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
+import { invoicePaymentWorkspaceId, type InvoiceOrigin } from "./invoice-business";
 import { isInvoiceOnlinePaymentEnabled } from "./online-payment";
 
 export type OnlinePaymentUnavailableReason =
@@ -50,16 +51,17 @@ export const ONLINE_PAYMENT_REASON_MESSAGES: Record<
     "Online payment could not be checked right now. Record the payment against the invoice instead.",
 };
 
-export async function getInvoiceOnlinePayment(invoice: {
-  workspaceId: string | null;
-}): Promise<InvoiceOnlinePayment> {
+export async function getInvoiceOnlinePayment(
+  invoice: InvoiceOrigin,
+): Promise<InvoiceOnlinePayment> {
   if (!isInvoiceOnlinePaymentEnabled()) {
     return { available: false, reason: "FLAG_OFF" };
   }
-  const workspaceId = invoice.workspaceId;
-  if (!workspaceId) return { available: false, reason: "NO_WORKSPACE" };
 
   try {
+    const workspaceId = await invoicePaymentWorkspaceId(invoice);
+    if (!workspaceId) return { available: false, reason: "NO_WORKSPACE" };
+
     const addon = await requireAddonForWorkspace(workspaceId, PAYMENTS_SKU);
     if (!addon.allowed) return { available: false, reason: "NO_ADDON" };
 
