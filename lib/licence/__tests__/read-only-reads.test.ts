@@ -5,9 +5,9 @@
  *   2. it asks for a plan, so saved records are locked away.
  *
  * Part 1 follows every GET handler through the functions it names and fails on
- * a save that is neither refused nor given a reason here. It follows named
- * imports only. It does not follow dynamic or namespace
- * imports, and it does not see emails or plain web requests.
+ * a save, a use of an AI key, or an import written inside a function, that is
+ * neither refused nor given a reason here. It follows named imports. It does
+ * not see plain web requests.
  */
 import { generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -25,8 +25,12 @@ const h = vi.hoisted(() => ({
     xeroSyncStatus: { findMany: vi.fn() },
     securityEvent: { findFirst: vi.fn() },
     userInvite: { findFirst: vi.fn() },
+    report: { findUnique: vi.fn() },
   },
   stripeCustomer: vi.fn(),
+  aiKey: vi.fn(),
+  standards: vi.fn(),
+  forensicPdf: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: h.prisma }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
@@ -38,6 +42,16 @@ vi.mock("@/lib/auth/get-api-session", () => ({
   getApiSession: vi.fn(async () => ({ user: { id: "owner_1", email: "owner@example.com" } })),
 }));
 vi.mock("@/lib/form-templates/can-manage", () => ({ canManageFormTemplates: vi.fn(async () => true) }));
+vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: vi.fn(async () => null) }));
+vi.mock("@/lib/ai/resolve-workspace-ai-key", () => {
+  class NoWorkspaceKeyError extends Error {}
+  return { NoWorkspaceKeyError, resolveWorkspaceAiKey: h.aiKey };
+});
+vi.mock("@/lib/standards-retrieval", () => ({
+  retrieveRelevantStandards: h.standards,
+  buildStandardsContextPrompt: () => "standards",
+}));
+vi.mock("@/lib/generate-forensic-report-pdf", () => ({ generateForensicReportPDF: h.forensicPdf }));
 vi.mock("@/lib/services/integrations/select-oauth", () => ({
   selectOAuthIntegration: vi.fn(async () => ({ ok: true, data: { id: "int_1" } })),
 }));
@@ -47,6 +61,8 @@ import { GET as listJobs } from "@/app/api/integrations/oauth/[provider]/jobs/ro
 import { GET as syncStatus } from "@/app/api/integrations/xero/sync-status/route";
 import { GET as formTemplates } from "@/app/api/form-templates/route";
 import { GET as profile } from "@/app/api/user/profile/route";
+import { GET as forensicPdf } from "@/app/api/reports/[id]/generate-forensic-pdf/route";
+import { NoWorkspaceKeyError } from "@/lib/ai/resolve-workspace-ai-key";
 import {
   isAllowedWhenReadOnly,
   LICENCE_PREFIX,
@@ -61,6 +77,7 @@ const ROOT = process.cwd();
 // ── 1. Saves a GET can reach ────────────────────────────────────────────────
 
 const SAVE = /^(create|createMany|createManyAndReturn|update|updateMany|updateManyAndReturn|upsert|delete|deleteMany)$/;
+const AI_KEY = /^(resolveWorkspaceAiKey|resolveAgentAiKey|resolveOwnEmbeddingKey|resolveWorkspaceElevenLabsKey|getAnthropicApiKey)$/;
 
 interface Source {
   named: Map<string, ts.Node>;
@@ -107,7 +124,11 @@ function source(file: string): Source {
   return known;
 }
 
-/** Every save reachable from one function, as "file#function". */
+/**
+ * Every save reachable from one function, as "file#function". A use of an AI
+ * key is "file#function uses AI", and an import this search cannot follow is
+ * "file#function imports <module>".
+ */
 function savesFrom(file: string, name: string): Set<string> {
   const saves = new Set<string>();
   const seen = new Set<string>();
@@ -132,6 +153,12 @@ function savesFrom(file: string, name: string): Set<string> {
         SAVE.test(x.expression.name.text) &&
         ts.isPropertyAccessExpression(x.expression.expression)
       ) saves.add(key);
+      if (ts.isCallExpression(x) && ts.isIdentifier(x.expression) && AI_KEY.test(x.expression.text)) {
+        saves.add(`${key} uses AI`);
+      }
+      if (ts.isCallExpression(x) && x.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        saves.add(`${key} imports ${x.arguments[0]?.getText().slice(1, -1)}`);
+      }
       if (ts.isIdentifier(x) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x)) {
         const via = src.imports.get(x.text);
         if (via) queue.push(via);
@@ -153,22 +180,30 @@ function routeFiles(dir: string): string[] {
 }
 
 const RECORD = "records that something was opened, signed in to, limited or has expired; adds no work";
+const COPY = "keeps the address of the file it has just exported; adds no work";
 const SETUP = "gives the signed-in owner the workspace the dashboard needs to open at all";
 const STATUS = "copies a state the other service already holds, or marks a connection as broken";
 const STAFF = "RestoreAssist's own tooling, not used on a client's copy";
 const SKIPPED = "skipped by the function itself once the licence has ended (tested below)";
 const TESTED = "only tests a connection that already exists, which may renew its sign-in";
 const PLAN = "needs a current plan, which an ended licence does not give";
+const PICTURE = "loads a picture-resizing library; changes nothing stored";
 
 /** Why a save a GET can reach is not new work. Keyed by the function that saves. */
 const REASONS: Record<string, string> = {
   "app/api/admin/publish/google-play/route.ts#GET": STAFF,
+  "app/api/admin/rag/probe/route.ts#GET imports @/lib/rag/retrieve": STAFF,
+  "app/api/analytics/narrative/route.ts#GET uses AI": PLAN,
   "app/api/auth/handoff/initiate/route.ts#GET": RECORD,
   "app/api/billing/connect/return/route.ts#GET": STATUS,
   "app/api/form-templates/route.ts#GET": SKIPPED,
-  "app/api/invoices/[id]/pdf/route.ts#GET": RECORD,
+  "app/api/inspections/[id]/report/route.ts#shrinkForPdf imports sharp": PICTURE,
+  "app/api/inspections/[id]/similar-jobs/route.ts#GET uses AI": PLAN,
+  "app/api/invoices/[id]/pdf/route.ts#GET": COPY,
   "app/api/invoices/public/[token]/route.ts#GET": RECORD,
-  "app/api/reports/[id]/export-excel/route.ts#GET": RECORD,
+  "app/api/reports/[id]/export-excel/route.ts#GET": COPY,
+  "app/api/reports/[id]/generate-forensic-pdf/route.ts#GET imports @/lib/standards-retrieval": SKIPPED,
+  "app/api/reports/[id]/generate-forensic-pdf/route.ts#GET uses AI": SKIPPED,
   "app/api/subscription/route.ts#GET": STATUS,
   "app/api/user/profile/route.ts#GET": SKIPPED,
   "lib/agents/registry.ts#syncToDatabase": "lists the built-in assistants the app ships with",
@@ -177,6 +212,7 @@ const REASONS: Record<string, string> = {
   "lib/auth.ts#encryptingPrismaAdapter": RECORD,
   "lib/billing/fulfill-recurring-addon.ts#applyRecurringAddonSubscription": STATUS,
   "lib/billing/stripe-connect.ts#syncConnectAccountStatus": STATUS,
+  "lib/connections/status.ts#defaultDatabaseProbe imports @/lib/prisma": "only checks that the database answers",
   "lib/forms/analytics/interview-analytics-service.ts#InterviewAnalyticsService":
     "the page calls only its get functions; the save is in trackSessionCompletion",
   "lib/integrations/base-client.ts#BaseIntegrationClient": TESTED,
@@ -195,7 +231,9 @@ const REASONS: Record<string, string> = {
   "lib/report-share/access.ts#lookupReportShareAccess": RECORD,
   "lib/security-audit.ts#logSecurityEvent": RECORD,
   "lib/services/ai/anthropic-gateway.ts#callAnthropic": PLAN,
+  "lib/services/ai/anthropic-gateway.ts#callAnthropic uses AI": PLAN,
   "lib/services/xero/binding.ts#updateXeroBinding": STATUS,
+  "lib/storage/compression.ts#compressImage imports sharp": PICTURE,
   "lib/trial-handling.ts#checkAndUpdateTrialStatus": "ends a trial; never starts one",
   "lib/workspace/provider-connections.ts#validateProviderKey": STATUS,
   "lib/workspace/provision.ts#ensureOwnerMembership": SETUP,
@@ -343,6 +381,37 @@ describe("records already brought in", () => {
   it.each(reads)("%s still need a plan on the shared deployment", async (_name, read) => {
     shared();
     expect([402, 403]).toContain((await read()).status);
+  });
+});
+
+describe("the forensic PDF", () => {
+  const open = () =>
+    forensicPdf(get("/api/reports/rep_1/generate-forensic-pdf"), { params: Promise.resolve({ id: "rep_1" }) });
+
+  beforeEach(() => {
+    h.prisma.report.findUnique.mockResolvedValue({ id: "rep_1", userId: "owner_1", hazardType: "Water", inspection: null });
+    h.forensicPdf.mockResolvedValue(new Uint8Array([1]));
+    h.standards.mockResolvedValue([]);
+    h.aiKey.mockResolvedValue({ apiKey: "test-only" });
+  });
+
+  it("opens from saved data, with no AI and no AI key, once the licence has ended", async () => {
+    ended();
+    h.aiKey.mockRejectedValue(new (NoWorkspaceKeyError as unknown as new (m: string) => Error)("no key"));
+    expect((await open()).status).toBe(200);
+    expect(h.aiKey).not.toHaveBeenCalled();
+    expect(h.standards).not.toHaveBeenCalled();
+    expect(h.forensicPdf).toHaveBeenCalledTimes(1);
+  });
+
+  it("still looks up the standards on the shared deployment", async () => {
+    shared();
+    h.prisma.user.findUnique.mockResolvedValue({
+      id: "owner_1", role: "ADMIN", organization: null, subscriptionStatus: "ACTIVE", subscriptionPlan: "Monthly Plan",
+      subscriptionEndsAt: null, trialEndsAt: null, lifetimeAccess: true,
+    });
+    expect((await open()).status).toBe(200);
+    expect(h.standards).toHaveBeenCalledTimes(1);
   });
 });
 
