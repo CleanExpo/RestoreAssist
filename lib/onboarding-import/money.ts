@@ -34,7 +34,7 @@ const MAY_FOLLOW = [
   /^[ \t]*\n/,
   // Punctuation that ends the price, then words.
   /^[.,;:)\]]+(\s+[a-z($]|\s*$|[ \t]*\n)/i,
-  new RegExp(`^\\s*[/(+]?\\s*(${UNIT}|${TAX})(?![a-z0-9])`, "i"),
+  new RegExp(`^\\s*[/([+]?\\s*(${UNIT}|${TAX})(?![a-z0-9])`, "i"),
   /^\s*\/\s*[a-z]/i,
   // Another price in the next column. The owner is told the line has two.
   /^\s+\$/,

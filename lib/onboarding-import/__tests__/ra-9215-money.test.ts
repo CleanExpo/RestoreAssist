@@ -46,6 +46,22 @@ describe("a spreadsheet cell", () => {
   });
 });
 
+describe("a CSV row with more columns than its headings", () => {
+  const read = (csv: string) => gridToProposal([{ sheet: "CSV", rows: parseCsv(csv) }], "r.csv", "csv").rows;
+  it.each([
+    "Description,Unit,Rate\nAir mover,day,1,234.50\n",
+    "Description,Rate,Unit,Notes\nAir mover,1,234.50,day,hired\n",
+    "Description,Rate,Unit\nHose, 20,95,each\n",
+  ])("has no price proposed, because a comma may have split it: %s", (csv) => {
+    const [r] = read(csv);
+    expect(r.amount).toBeNull();
+    expect(r.warnings.join(" ")).toMatch(/more columns than the headings/);
+  });
+  it("leaves quoted prices and empty end columns alone", () => {
+    expect(read('Description,Unit,Rate\nAir mover,day,"1,234.50",,\n')[0].amount).toBe(1234.5);
+  });
+});
+
 describe("a quoted line in a PDF", () => {
   it.each([
     ["Call-out $1,5", 15],
@@ -109,6 +125,7 @@ describe("a quoted line in a PDF", () => {
     ["Air mover $42.50/day, $60.00 after hours", 60],
     ["D-02 Dehumidifier, each, 125", 125],
     ["Equipment $1,250.00", 1250],
+    ["Call-out $40.00 [inc GST]", 40],
   ])("%s states %s", (quote, amount) => expect(pricesStated(quote, quote).prices.includes(amount)).toBe(true));
 
   it.each([

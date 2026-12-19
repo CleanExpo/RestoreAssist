@@ -178,6 +178,8 @@ function readGst(cell: string | undefined, amountHeader: string | undefined): Pr
   return fromCell ?? fromHeader ?? "unknown";
 }
 
+const lastFilled = (row: string[]) => row.findLastIndex((v) => (v ?? "").trim() !== "");
+
 /** "After hours rate", or "column E" when the column has no heading. */
 function columnName(header: string[], c: number): string {
   const letters = (n: number): string =>
@@ -240,8 +242,11 @@ export function gridToProposal(
         continue;
       }
       const warnings: string[] = [];
-      const amount = rawAmount ? readAmount(rawAmount) : null;
-      if (amount === null) warnings.push(rawAmount ? `We can't be sure what price "${rawAmount}" is, so none is proposed` : "No price in the file");
+      // A comma inside an unquoted CSV cell moves every later cell along: "1,234.50" arrives as 1.
+      const shifted = fileKind === "csv" && lastFilled(row) > lastFilled(rows[headerRow]);
+      const amount = rawAmount && !shifted ? readAmount(rawAmount) : null;
+      if (shifted) warnings.push("This row has more columns than the headings, so we can't be sure which is the price");
+      else if (amount === null) warnings.push(rawAmount ? `We can't be sure what price "${rawAmount}" is, so none is proposed` : "No price in the file");
       if (!unit) warnings.push("No unit in the file");
       const gst = readGst(cols.gst !== undefined ? row[cols.gst] : undefined, cols.amountHeader);
       if (gst === "unknown") warnings.push("The file doesn't say whether this price includes GST");

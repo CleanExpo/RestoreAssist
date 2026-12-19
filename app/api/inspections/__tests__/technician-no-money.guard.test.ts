@@ -105,6 +105,8 @@ const MONEY_MODELS = [
   // owner call passed this guard.
   "costLibrary",
   "costItem",
+  // RA-9215: an insurer's invoice holds what the business was paid.
+  "insurerIssuedInvoice",
 ];
 
 /**
@@ -614,7 +616,7 @@ describe("RA-8494 static guard: every money handler is classified", () => {
 
   // RA-8602: pins the two price-list models, so dropping either from
   // MONEY_MODELS fails here instead of passing silently.
-  it.each(["costLibrary", "costItem"])(
+  it.each(["costLibrary", "costItem", "insurerIssuedInvoice"])(
     "planted: a route changing a price list (%s) with no owner call is caught",
     (model) => {
       const planted = {
