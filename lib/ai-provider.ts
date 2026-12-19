@@ -495,7 +495,7 @@ export async function callAIProvider(
 
     case "gemini": {
       const genAI = new GoogleGenerativeAI(integration.apiKey);
-      const model = genAI.getGenerativeModel({ model: "gemini-pro" });
+      const model = genAI.getGenerativeModel({ model: "gemini-3.8-flash" });
 
       let fullPrompt = prompt;
       if (system) {
