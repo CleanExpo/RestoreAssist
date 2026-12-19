@@ -9,8 +9,8 @@
  *     copyrighted; `lib/standards/copyright-guard.ts` exists because of it.
  *  2. An entry with no source or no `verifiedAt` fails the build. Correctness
  *     here is a cadence, not a snapshot -- silica changed twice in 2024, lead
- *     blood-level triggers in 2025, and exposure standards become limits in
- *     December 2026.
+ *     blood-level triggers in 2025, and Australia's exposure standards became
+ *     workplace exposure limits (WEL list) on 1 December 2026.
  */
 import { ASBESTOS_ENTRIES } from "./asbestos";
 import { BUILDING_CODE_ENTRIES } from "./building-code";
