@@ -1,3 +1,4 @@
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -191,6 +192,8 @@ export async function POST(req: NextRequest) {
         const inspection = await prisma.inspection.findFirst({
           where: { id: inspectionId, userId },
           select: {
+            propertyCountry: true,
+            user: { select: { organization: { select: { country: true } } } },
             inspectionNumber: true,
             propertyAddress: true,
             technicianName: true,
@@ -240,6 +243,7 @@ export async function POST(req: NextRequest) {
           case "report_ready":
             subject = `Report ready — ${inspection.inspectionNumber}`;
             html = reportReadyEmail({
+              country: standardsWordingCountry(inspection.propertyCountry, inspection.user?.organization?.country),
               inspectionNumber: inspection.inspectionNumber,
               address: inspection.propertyAddress,
               reportUrl: `${baseUrl}/dashboard/inspections/${inspectionId}/report`,

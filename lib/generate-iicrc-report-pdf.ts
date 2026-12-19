@@ -59,8 +59,9 @@ import {
   resolveClaimProfile,
 } from "@/lib/claims/claim-profiles";
 import {
-  standardCite,
-  standardDesignation,
+  currentS500Citations,
+  customerStandardCite,
+  customerStandardDesignation,
   type StandardKey,
 } from "@/lib/nir-standards-mapping";
 import { readEquipmentDeploymentLog } from "@/lib/reports/stored-equipment-pricing";
@@ -130,6 +131,7 @@ export interface IICRCReportData {
   /** Opaque: only stored-equipment-pricing.ts reads inside it. */
   equipmentSelection?: unknown;
   scopeAreas?: any;
+  country?: string | null;
   /** RA-7686: the job's claim type and mould sampling record, for Section 6A. */
   claimType?: string | null;
   mouldAssessment?: MouldLabAssessment | null;
@@ -170,16 +172,16 @@ const C_LIGHT = rgb(0.94, 0.96, 0.98);
 const C_WHITE = rgb(1, 1, 1);
 
 const WATER_CATEGORIES: Record<string, string> = {
-  "1": "Category 1 — Clean Water (S500:2021 §10.4.1)",
-  "2": "Category 2 — Significantly Contaminated (S500:2021 §10.4.1)",
-  "3": "Category 3 — Grossly Contaminated (S500:2021 §10.4.1)",
+  "1": "Category 1 — Clean Water (AS-IICRC S500:2025 §10.4.1)",
+  "2": "Category 2 — Significantly Contaminated (AS-IICRC S500:2025 §10.4.1)",
+  "3": "Category 3 — Grossly Contaminated (AS-IICRC S500:2025 §10.4.1)",
 };
 
 const DAMAGE_CLASSES: Record<string, string> = {
-  "1": "Class 1 — Least Amount of Water Absorption (S500:2021 §10.4.3)",
-  "2": "Class 2 — Significant Amount of Absorption (S500:2021 §10.4.3)",
-  "3": "Class 3 — Greatest Amount of Absorption (S500:2021 §10.4.3)",
-  "4": "Class 4 — Specialty Drying Situations (S500:2021 §10.4.3)",
+  "1": "Class 1 — Least Amount of Water Absorption (AS-IICRC S500:2025 §10.4.3)",
+  "2": "Class 2 — Significant Amount of Absorption (AS-IICRC S500:2025 §10.4.3)",
+  "3": "Class 3 — Greatest Amount of Absorption (AS-IICRC S500:2025 §10.4.3)",
+  "4": "Class 4 — Specialty Drying Situations (AS-IICRC S500:2025 §10.4.3)",
 };
 
 // ─── Table cells ──────────────────────────────────────────────────────────────
@@ -426,17 +428,17 @@ export function fmtCurrency(n: number | null | undefined): string {
 
 // ─── Header + Footer ──────────────────────────────────────────────────────────
 
-/** Page header strap, e.g. "Inspection Report | Aligned to IICRC S500:2021". */
-export function reportPdfHeaderStrap(std: StandardKey | null): string {
+/** Page header strap, e.g. "Inspection Report | Aligned to AS-IICRC S500:2025". */
+export function reportPdfHeaderStrap(std: StandardKey | null, country?: string | null): string {
   return std
-    ? `Inspection Report | Aligned to IICRC ${standardCite(std)}`
+    ? `Inspection Report | Aligned to ${customerStandardCite(std, country)}`
     : "Inspection Report";
 }
 
-/** Page footer line, e.g. "References ANSI/IICRC S500-2021 | Alignment, not certification". */
-export function reportPdfFooterLine(std: StandardKey | null): string {
+/** Page footer line, e.g. "References AS-IICRC S500:2025 | Alignment, not certification". */
+export function reportPdfFooterLine(std: StandardKey | null, country?: string | null): string {
   return std
-    ? `References ${standardDesignation(std)} | Alignment, not certification`
+    ? `References ${customerStandardDesignation(std, country)} | Alignment, not certification`
     : "Restoration inspection report";
 }
 
@@ -446,6 +448,7 @@ function drawPageHeader(
   pageNum: number,
   accent: ReturnType<typeof rgb> = C_NAVY,
   std: StandardKey | null = "S500",
+  country?: string | null,
 ) {
   const p = w.page;
   p.drawRectangle({
@@ -462,7 +465,7 @@ function drawPageHeader(
     font: w.bold,
     color: C_WHITE,
   });
-  p.drawText(reportPdfHeaderStrap(std), {
+  p.drawText(reportPdfHeaderStrap(std, country), {
     x: MARGIN + 105,
     y: A4_H - 22,
     size: 8,
@@ -482,11 +485,12 @@ function drawPageFooter(
   w: PDFWriter,
   accent: ReturnType<typeof rgb> = C_NAVY,
   std: StandardKey | null = "S500",
+  country?: string | null,
 ) {
   const p = w.page;
   p.drawRectangle({ x: 0, y: 0, width: A4_W, height: 28, color: accent });
   p.drawText(
-    reportPdfFooterLine(std),
+    reportPdfFooterLine(std, country),
     {
       x: MARGIN,
       y: 10,
@@ -558,6 +562,8 @@ export async function generateIICRCReportPDF(
   const w = new PDFWriter(doc, bold, regular);
   w.newPage();
 
+  const { country } = data;
+  const water = customerStandardDesignation("S500", country);
   const reportNum =
     data.reportNumber ?? `RA-${data.id.slice(0, 8).toUpperCase()}`;
   // RA-8899: the claim profile decides the title and Section 2. A profile
@@ -578,8 +584,8 @@ export async function generateIICRCReportPDF(
   let pageNum = 1;
 
   // ── SECTION 1: Property & Claim Details ─────────────────────────────────────
-  drawPageHeader(w, reportNum, pageNum, themeRgb, pdfStandard);
-  drawPageFooter(w, themeRgb, pdfStandard);
+  drawPageHeader(w, reportNum, pageNum, themeRgb, pdfStandard, country);
+  drawPageFooter(w, themeRgb, pdfStandard, country);
   if (clientLogoImage) {
     // Render the logo inside the header band — top-right, height-capped
     // to the band so it never bleeds into the page body.
@@ -640,15 +646,15 @@ export async function generateIICRCReportPDF(
   // ── SECTION 2: Water Damage Classification ───────────────────────────────────
   if (waterClassification) {
     w.sectionHeader(
-      "SECTION 2 — WATER DAMAGE CLASSIFICATION (S500:2021 §10.4)",
+      `SECTION 2 — WATER DAMAGE CLASSIFICATION (${water} §10.4)`,
     );
     w.gap(4);
 
     const catLabel = data.waterCategory
-      ? (WATER_CATEGORIES[data.waterCategory] ?? `Category ${data.waterCategory}`)
+      ? (currentS500Citations(WATER_CATEGORIES[data.waterCategory], country) ?? `Category ${data.waterCategory}`)
       : "Not determined";
     const classLabel = data.waterClass
-      ? (DAMAGE_CLASSES[data.waterClass] ?? `Class ${data.waterClass}`)
+      ? (currentS500Citations(DAMAGE_CLASSES[data.waterClass], country) ?? `Class ${data.waterClass}`)
       : "Not determined";
 
     // Category badge
@@ -710,7 +716,7 @@ export async function generateIICRCReportPDF(
     w.gap(4);
     w.kv("Claim Type:", claimProfile.shortLabel);
     if (pdfStandard)
-      w.kv("Standard:", `References ${standardDesignation(pdfStandard)}`);
+      w.kv("Reference standard:", customerStandardDesignation(pdfStandard, country));
     if (data.affectedArea != null)
       w.kv("Total Affected Area:", `${data.affectedArea} m²`);
     w.gap(8);
@@ -751,7 +757,7 @@ export async function generateIICRCReportPDF(
     w.gap(8);
   }
 
-  // ── SECTION 4: Moisture Readings (S500:2021 §10) ──────────────────────────────
+  // ── SECTION 4: Moisture Readings (AS-IICRC S500:2025 §10) ──────────────────────────────
   const moistureArr = Array.isArray(data.moistureReadings)
     ? data.moistureReadings
     : data.moistureReadings && typeof data.moistureReadings === "object"
@@ -761,10 +767,10 @@ export async function generateIICRCReportPDF(
   // RA-8899: Sections 4 to 6 are S500 water sections; a non-water claim
   // profile does not print them, whatever is stored.
   if (waterClassification && moistureArr.length > 0) {
-    w.sectionHeader("SECTION 4 — MOISTURE READINGS (S500:2021 §10)");
+    w.sectionHeader(`SECTION 4 — MOISTURE READINGS (${water} §10)`);
     w.gap(2);
     w.text(
-      "Moisture content measured per IICRC S500:2021 §10 using calibrated moisture meter equipment.",
+      `Moisture content measured using calibrated moisture meter equipment. Reference standard: ${water} §10.`,
       {
         size: 8,
         color: C_MUTED,
@@ -831,12 +837,12 @@ export async function generateIICRCReportPDF(
     w.gap(8);
   }
 
-  // ── SECTION 5: Equipment Deployment Log (S500:2021 §6) ─────────────────────
+  // ── SECTION 5: Equipment Deployment Log (AS-IICRC S500:2025 §6) ─────────────────────
   // RA-8281 B1 round 13: read by the one reader of the stored value.
   const eqArr = readEquipmentDeploymentLog(data.equipmentSelection);
 
   if (waterClassification && eqArr.length > 0) {
-    w.sectionHeader("SECTION 5 — EQUIPMENT DEPLOYMENT LOG (S500:2021 §6)");
+    w.sectionHeader(`SECTION 5 — EQUIPMENT DEPLOYMENT LOG (${water} §6)`);
     w.gap(4);
     const eCols = [
       "Equipment Type",
@@ -864,13 +870,13 @@ export async function generateIICRCReportPDF(
     w.gap(8);
   }
 
-  // ── SECTION 6: Psychrometric Data (S500:2021 §5) ────────────────────────────
+  // ── SECTION 6: Psychrometric Data (AS-IICRC S500:2025 §5) ────────────────────────────
   const psychArr = Array.isArray(data.psychrometricReadings)
     ? data.psychrometricReadings
     : (data.psychrometricAssessment?.readings ?? []);
 
   if (waterClassification && psychArr.length > 0) {
-    w.sectionHeader("SECTION 6 — PSYCHROMETRIC CONDITIONS (S500:2021 §5)");
+    w.sectionHeader(`SECTION 6 — PSYCHROMETRIC CONDITIONS (${water} §5)`);
     w.gap(4);
     const pCols = [
       "Location",
@@ -986,8 +992,8 @@ export async function generateIICRCReportPDF(
     // New page for the narrative — it may be long
     w.newPage();
     pageNum++;
-    drawPageHeader(w, reportNum, pageNum, themeRgb, pdfStandard);
-    drawPageFooter(w, themeRgb, pdfStandard);
+    drawPageHeader(w, reportNum, pageNum, themeRgb, pdfStandard, country);
+    drawPageFooter(w, themeRgb, pdfStandard, country);
     w.y = A4_H - 60;
 
     w.sectionHeader("SECTION 7 — PROFESSIONAL INSPECTION REPORT NARRATIVE");
@@ -1147,17 +1153,17 @@ export async function generateIICRCReportPDF(
   // ── SECTION 10: Signed Declaration ───────────────────────────────────────────
   w.ensureSpace(100);
   w.sectionHeader("SECTION 10 — PROFESSIONAL DECLARATION");
+  const standardsOf = country === "NZ" ? "New Zealand" : "Australian";
   w.gap(6);
   w.text(
     waterClassification
       ? "I declare that the information contained in this report is accurate and complete to the best of my " +
-          "knowledge, and that all restoration work has been, or will be, carried out in accordance with the " +
-          "IICRC S500:2021 Standard and Reference Guide for Professional Water Damage Restoration and applicable " +
-          "Australian standards. This report has been prepared for insurance claims purposes."
+          "knowledge, and that all restoration work has been, or will be, carried out with reference to " +
+          `${water} and applicable ${standardsOf} standards. This report has been prepared for insurance claims purposes.`
       : "I declare that the information contained in this report is accurate and complete to the best of my " +
           "knowledge, and that all restoration work has been, or will be, carried out with reference to " +
-          `${pdfStandard ? standardDesignation(pdfStandard) : "the applicable IICRC standard"} and applicable ` +
-          "Australian standards. This report has been prepared for insurance claims purposes.",
+          `${pdfStandard ? customerStandardDesignation(pdfStandard, country) : "the applicable IICRC standard"} and applicable ` +
+          `${standardsOf} standards. This report has been prepared for insurance claims purposes.`,
     { size: 9, maxWidth: COL_W },
   );
   w.gap(16);

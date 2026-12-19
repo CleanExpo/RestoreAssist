@@ -1,3 +1,4 @@
+import { transformNirToGuidewireClaim } from "@/lib/nir-guidewire-integration";
 import { describe, expect, it, vi } from "vitest";
 
 // The route module pulls in next-auth/prisma/idempotency at import time.
@@ -36,6 +37,52 @@ function makeInspection(overrides: Record<string, unknown> = {}) {
 }
 
 describe("Guidewire photo manifest", () => {
+  it.each([
+    ["NZ", "AU", "IICRC S500"],
+    [null, "NZ", "IICRC S500"],
+    ["AU", "NZ", "IICRC S500"],
+    [null, null, "AS-IICRC S500:2025"],
+  ])("prints the wording for property %s, organisation %s and preserves evidence", (propertyCountry, country, standard) => {
+    const justification = "Original assessment used ANSI/IICRC S500:2021";
+    const inspection = makeInspection({
+      propertyCountry,
+      user: { organization: { country } },
+      classifications: [{ standardReference: "ANSI/IICRC S500:2021 §7.1" }],
+      scopeItems: [{ justification }],
+      photos: [{ id: "p1" }],
+    });
+    const { scopeLineItems, ...generated } = buildNirReportOutput(inspection, "Tech", "user_1");
+    expect(scopeLineItems[0].standardsJustification).toBe(justification);
+    expect(generated.lossClassification.clauseRefs).toEqual([`${standard} §7.1`]);
+    expect(generated.standardsCitations[0].clauseRef).toBe(`${standard} §7.1`);
+    expect(generated.photoManifest.photos[0].standardRef).toBe(`${standard} §9.2.5`);
+    if (standard === "IICRC S500") {
+      expect(JSON.stringify(generated)).not.toMatch(/AS-IICRC|S500[:-]\d{4}/);
+    }
+  });
+
+  it("tells the insurer when work is needed, and never claims compliance", () => {
+    const nir = buildNirReportOutput(
+      makeInspection({ classifications: [{ standardReference: "IICRC S500 §7.1" }] }),
+      "Tech",
+      "user_1",
+    );
+    const text = (complianceStatus: "COMPLIANT" | "NON_COMPLIANT") =>
+      JSON.stringify(
+        transformNirToGuidewireClaim(
+          {
+            ...nir,
+            standardsCitations: nir.standardsCitations.map((c) => ({ ...c, complianceStatus })),
+          },
+          "POL-1",
+          "waterdamage",
+        ),
+      );
+    expect(nir.standardsCitations.length).toBeGreaterThan(0);
+    expect(text("NON_COMPLIANT")).toContain("(NON_COMPLIANT)");
+    expect(text("COMPLIANT")).not.toContain("COMPLIANT");
+  });
+
   it("exports real GPS coordinates and category from damageCategory", () => {
     const inspection = makeInspection({
       photos: [
@@ -65,9 +112,9 @@ describe("Guidewire photo manifest", () => {
     expect(photo.photoId).toBe("photo_1");
     expect(photo.sequenceNumber).toBe(1);
     expect(photo.capturedAt).toBe("2026-01-01T10:30:00.000Z");
-    // Citation consistency: the insurer payload cites the S500:2021 edition, not
+    // Citation consistency: the insurer payload cites AS-IICRC S500:2025, not
     // the legacy year-less "IICRC S500 §12.2" form (CLAUDE.md rule #12, RA-6793).
-    expect(photo.standardRef).toBe("IICRC S500:2021 §12.2");
+    expect(photo.standardRef).toBe("AS-IICRC S500:2025 §9.2.5");
   });
 
   it("does not stamp capture time with now when timestamp is missing (RA-7880)", () => {

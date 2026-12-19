@@ -1,4 +1,7 @@
 "use client";
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
+import { useOrganizationGst } from "@/hooks/use-organization-gst";
+import { customerStandardDesignation } from "@/lib/nir-standards-mapping";
 import { claimProfileById, generateReportNumber } from "@/lib/claims/claim-profiles";
 
 import { useState, useEffect } from "react";
@@ -33,6 +36,17 @@ export default function IICRCReportBuilder({
   initialData,
   isEditMode = false,
 }: IICRCReportBuilderProps) {
+  const { treatment } = useOrganizationGst();
+  const water = customerStandardDesignation(
+    "S500",
+    standardsWordingCountry(
+      initialData?.inspection?.propertyCountry,
+      initialData?.propertyCountry,
+      initialData?.standardCountry,
+      initialData?.user?.organization?.country,
+      treatment.country,
+    ),
+  );
   const [currentStep, setCurrentStep] = useState(1);
   const [clients, setClients] = useState<any[]>([]);
   const [_loading, _setLoading] = useState(false);
@@ -1352,8 +1366,7 @@ export default function IICRCReportBuilder({
                 </h3>
               </div>
               <p className="text-success">
-                This report has been generated following ANSI/IICRC S500: 2021
-                Standard for Professional Water Damage Restoration procedures.
+                Reference standard: {water}
               </p>
             </div>
 
@@ -1465,8 +1478,7 @@ export default function IICRCReportBuilder({
           IICRC S500 Report Builder
         </h1>
         <p className="text-slate-400">
-          Professional water damage restoration report following ANSI/IICRC
-          S500: 2021 standards
+          Professional water damage restoration report. Reference standard: {water}
         </p>
       </div>
 

@@ -1,9 +1,11 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { customerStandardDesignation } from "@/lib/nir-standards-mapping";
+import { useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import {
   RESTORATION_INVOICE_TYPES,
+  templateLineKey,
   getRestorationInvoiceTypeById,
   type RestorationInvoiceTypeLineItem,
 } from "@/lib/restoration-invoice-types";
@@ -100,7 +102,7 @@ const defaultFormData: RestorationInvoiceFormData = {
   lineItems: [],
   excessAmt: "0.00",
   cert: {
-    standardApplied: "ANSI/IICRC S500:2021",
+    standardApplied: customerStandardDesignation("S500"),
     technicianCert: "[IICRC WRT #]",
     preLossMoisture: "[Readings / Baseline]",
     postDryMoisture: "[Readings / Confirmation]",
@@ -123,6 +125,7 @@ export default function RestorationInvoiceForm({
   documentId,
   reportId,
   initialSeed,
+  country = initialSeed?.country,
   initialSavedData,
   suggestedInvoiceNumber: _suggestedInvoiceNumber,
   defaultInvDate: _defaultInvDate,
@@ -130,7 +133,9 @@ export default function RestorationInvoiceForm({
 }: {
   documentId?: string;
   reportId?: string | null;
+  country?: string | null;
   initialSeed?: {
+    country?: string | null;
     profile?: {
       companyName?: string;
       businessAddress?: string;
@@ -159,6 +164,7 @@ export default function RestorationInvoiceForm({
   defaultInvDate?: string;
   defaultDueDate?: string;
 }) {
+  const water = customerStandardDesignation("S500", country);
   const router = useRouter();
   const [saving, setSaving] = useState(false);
   const [data, setData] = useState<RestorationInvoiceFormData>(() => {
@@ -198,17 +204,31 @@ export default function RestorationInvoiceForm({
       base.invNum = initialSeed.suggestedInvoiceNumber;
     if (initialSeed?.defaultInvDate) base.invDate = initialSeed.defaultInvDate;
     if (initialSeed?.defaultDueDate) base.dueDate = initialSeed.defaultDueDate;
-    if (!initialSavedData && base.lineItems.length === 0) {
-      const typeConfig = getRestorationInvoiceTypeById(base.invoiceTypeId);
-      base.lineItems = typeConfig ? [...typeConfig.defaultLineItems] : [];
+    const config = getRestorationInvoiceTypeById(base.invoiceTypeId, country);
+    if (config) {
+      base.cert = { ...base.cert, standardApplied: config.standardApplied };
+      if (!initialSavedData) {
+        base.lineItems = config.defaultLineItems;
+      } else {
+        // Only update unchanged template descriptions on saved invoices.
+        const original = RESTORATION_INVOICE_TYPES.find((t) => t.id === base.invoiceTypeId);
+        base.lineItems = base.lineItems.map((item) => {
+          const index = original?.defaultLineItems.findIndex(
+            (line) => templateLineKey(line.description) === templateLineKey(item.description),
+          ) ?? -1;
+          return index < 0
+            ? item
+            : { ...item, description: config.defaultLineItems[index].description };
+        });
+      }
     }
     return base;
   });
 
-  const typeConfig = getRestorationInvoiceTypeById(data.invoiceTypeId);
+  const typeConfig = getRestorationInvoiceTypeById(data.invoiceTypeId, country);
 
   const setInvoiceType = useCallback((id: string) => {
-    const config = getRestorationInvoiceTypeById(id);
+    const config = getRestorationInvoiceTypeById(id, country);
     setData((prev) => ({
       ...prev,
       invoiceTypeId: id,
@@ -220,15 +240,7 @@ export default function RestorationInvoiceForm({
         standardApplied: config?.standardApplied ?? prev.cert.standardApplied,
       },
     }));
-  }, []);
-
-  useEffect(() => {
-    if (!typeConfig) return;
-    setData((prev) => ({
-      ...prev,
-      cert: { ...prev.cert, standardApplied: typeConfig.standardApplied },
-    }));
-  }, [typeConfig]);
+  }, [country]);
 
   const update = useCallback((updates: Partial<RestorationInvoiceFormData>) => {
     setData((prev) => ({ ...prev, ...updates }));
@@ -843,7 +855,7 @@ export default function RestorationInvoiceForm({
             following a covered insured event. This right is consistent with:
             Insurance Contracts Act 1984 (Cth) §§13, 54, 57; ACCC Northern
             Australia Insurance Inquiry Recommendation 20.2; General Insurance
-            Code of Practice (2020); AFCA Approach; ANSI/IICRC S500:2021 (and
+            Code of Practice (2020); AFCA Approach; {water} (and
             applicable IICRC Standards).
           </p>
           <p>
@@ -862,7 +874,7 @@ export default function RestorationInvoiceForm({
           </h4>
           <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
             {[
-              { label: "Standard Applied", key: "standardApplied" as const },
+              { label: "Reference Standard", key: "standardApplied" as const },
               { label: "Technician Cert #", key: "technicianCert" as const },
               { label: "Pre-Loss Moisture", key: "preLossMoisture" as const },
               { label: "Post-Dry Moisture", key: "postDryMoisture" as const },
@@ -971,8 +983,7 @@ export default function RestorationInvoiceForm({
             </li>
             <li>
               I am satisfied that the works have been completed to a
-              professional standard in accordance with the applicable
-              IICRC/Australian Standard.
+              professional standard.
             </li>
           </ol>
           <div className="mt-4 grid grid-cols-2 gap-6">
@@ -1026,7 +1037,7 @@ export default function RestorationInvoiceForm({
             <strong>Applicable Legislation &amp; Standards:</strong> Insurance
             Contracts Act 1984 (Cth) §§13, 54, 57 · Competition and Consumer Act
             2010 (Cth) Sch 2 §§100–101 · General Insurance Code of Practice
-            (2020) · ANSI/IICRC S500:2021 · QBCC Act 1991 (Qld)
+            (2020) · {water} · QBCC Act 1991 (Qld)
           </p>
         </div>
       </div>
