@@ -16,6 +16,8 @@ export type HelpAudience = "tradie" | "admin" | "client";
 export type HelpFrontmatter = {
   title: string;
   slug: string;
+  /** Search and share description: a sentence copied from the article itself. */
+  metaDescription: string;
   category: HelpCategory;
   order: number;
   audience: HelpAudience[];
