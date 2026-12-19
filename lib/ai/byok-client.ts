@@ -18,8 +18,8 @@ export const BYOK_ALLOWED_MODELS = [
   "claude-sonnet-4-6",
   "claude-sonnet-5",
   "claude-opus-4-8",
-  "gemini-3.1-pro",
-  "gemini-3.1-flash",
+  "gemini-3.1-pro-preview",
+  "gemini-3.8-flash",
   "gpt-5.4",
   "gpt-5.4-mini",
 ] as const;
@@ -641,7 +641,7 @@ export function estimateVisionCost(
   // Sonnet/Flash/Mini are cheaper
   const cheaperModels: AllowedModel[] = [
     "claude-sonnet-4-6",
-    "gemini-3.1-flash",
+    "gemini-3.8-flash",
     "gpt-5.4-mini",
   ];
   const provider = getProviderFamily(model);

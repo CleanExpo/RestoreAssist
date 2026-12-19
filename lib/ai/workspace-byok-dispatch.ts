@@ -294,7 +294,7 @@ export async function resolveWorkspaceRouterConfig(
   }> = [
     { provider: "ANTHROPIC", model: "claude-sonnet-4-6" },
     { provider: "OPENAI", model: "gpt-5.4-mini" },
-    { provider: "GOOGLE", model: "gemini-3.1-flash" },
+    { provider: "GOOGLE", model: "gemini-3.8-flash" },
   ];
 
   for (const { provider, model } of fallbacks) {
