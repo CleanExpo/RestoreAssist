@@ -3,6 +3,7 @@ import { cookies, headers } from "next/headers";
 import {
   FIRST_TOUCH_COOKIE,
   attributionForRequest,
+  siteHostFromHeaders,
 } from "@/lib/analytics/attribution";
 import { recordPublicFunnelEvent } from "@/lib/analytics/record-signup-funnel";
 import {
@@ -32,7 +33,6 @@ export default async function SignupPage({
     if (typeof value === "string") params.set(key, value);
   }
   const headerList = await headers();
-  const host = headerList.get("x-forwarded-host") ?? headerList.get("host") ?? "restoreassist.app";
   if (takeSignupViewSlot(clientIpFromHeaders(headerList))) {
     await Promise.race([
       recordPublicFunnelEvent({
@@ -41,7 +41,7 @@ export default async function SignupPage({
           cookie: (await cookies()).get(FIRST_TOUCH_COOKIE)?.value,
           searchParams: params,
           referrer: headerList.get("referer"),
-          siteHost: host.split(":")[0] ?? host,
+          siteHost: siteHostFromHeaders(headerList),
           landing: "/signup",
         }),
       }),

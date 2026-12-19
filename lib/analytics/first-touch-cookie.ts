@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   FIRST_TOUCH_COOKIE,
   firstTouchFromUrl,
+  siteHostFromHeaders,
 } from "@/lib/analytics/attribution";
 
 const NINETY_DAYS = 60 * 60 * 24 * 90;
@@ -19,7 +20,7 @@ export function stampFirstTouchCookie(
   const touch = firstTouchFromUrl({
     searchParams: req.nextUrl.searchParams,
     referrer: req.headers.get("referer"),
-    siteHost: req.nextUrl.hostname,
+    siteHost: siteHostFromHeaders(req.headers),
     landing: "/signup",
   });
   if (!touch) return response;

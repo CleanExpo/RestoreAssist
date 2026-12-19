@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   FIRST_TOUCH_COOKIE,
   attributionForRequest,
+  siteHostFromHeaders,
 } from "@/lib/analytics/attribution";
 import { recordPublicFunnelEvent } from "@/lib/analytics/record-signup-funnel";
 import {
@@ -52,7 +53,7 @@ export async function POST(request: NextRequest) {
         cookie: request.cookies.get(FIRST_TOUCH_COOKIE)?.value,
         searchParams: request.nextUrl.searchParams,
         referrer: request.headers.get("referer"),
-        siteHost: request.nextUrl.hostname,
+        siteHost: siteHostFromHeaders(request.headers),
         landing: "/signup",
       }),
     }),

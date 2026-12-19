@@ -80,6 +80,19 @@ function cleanTouchValue(value: string | null | undefined): string | undefined {
   return clean || undefined;
 }
 
+/**
+ * The public hostname this request came in on. Taken from the headers, not the
+ * request URL: behind the production listener that URL carries the listener
+ * address (0.0.0.0), so our own pages would look like an outside source.
+ */
+export function siteHostFromHeaders(headers: Pick<Headers, "get">): string {
+  const host =
+    headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    headers.get("host")?.trim() ||
+    "restoreassist.app";
+  return host.split(":")[0] || host;
+}
+
 /** Hostname of an external referrer. Same-site and unparseable values are dropped. */
 export function externalReferrerHost(
   referrer: string | null | undefined,
