@@ -1,3 +1,4 @@
+import { isPassthrough, negotiatePublicMarkdown } from "@/lib/agent/markdown-negotiation";
 import { TRIAL_SEAT_ENDED_MESSAGE } from "@/lib/billing/trial-seat-copy";
 import { NextResponse, type NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
@@ -93,9 +94,9 @@ function requiresLogin(pathname: string): boolean {
 // path under /reports is matched.
 const PUBLIC_TOKENED_REPORT_VIEW = /^\/reports\/[^/]+\/view\/?$/;
 
-function isPublicTokenedReportView(req: NextRequest): boolean {
+function isPublicTokenedReportView(req: NextRequest, pathname: string): boolean {
   return (
-    PUBLIC_TOKENED_REPORT_VIEW.test(req.nextUrl.pathname) &&
+    PUBLIC_TOKENED_REPORT_VIEW.test(pathname) &&
     (req.nextUrl.searchParams.get("token") ?? "") !== ""
   );
 }
@@ -124,6 +125,13 @@ const SETUP_GATE_BYPASS = [
   "/sitemap",
   "/robots",
 ];
+
+// The public MCP endpoint. It reads no session and returns product facts only,
+// so the account gates (setup, preview, offline replay, ended seat) do not apply
+// to it, whatever cookie the caller happens to send. Matched exactly: anything
+// else under /api/ keeps every gate. The host check and the baseline rate limit
+// run before this exemption and still apply.
+const PUBLIC_MCP_PATH = "/api/mcp";
 
 // Pages the setup wizard itself links out to. Each traces to one control on
 // /setup, and every one of them 307s straight back to /setup without an entry
@@ -203,6 +211,7 @@ function isSetupOAuthRoute(pathname: string, method: string): boolean {
 function shouldBypassSetupGate(pathname: string, method: string): boolean {
   // Exact match for /setup (without trailing slash)
   if (pathname === "/setup") return true;
+  if (pathname === PUBLIC_MCP_PATH) return true;
   // Exact paths: a client unsubscribing has no account here, and a mail
   // client's one-click POST carries no session. Neither can go to /setup.
   if (pathname === "/pulse/unsubscribe" || pathname === "/api/pulse/unsubscribe") {
@@ -254,8 +263,88 @@ function shouldHardPaywall(token: {
   return shouldLockDashboardForSubscription(token);
 }
 
+/**
+ * Paths the proxy gated before the agent-readiness catch-all was added.
+ * Every other path returns next() immediately, so the setup wizard and the
+ * login gate do not start applying to marketing pages.
+ */
+const LEGACY_EXACT = new Set([
+  "/",
+  "/dashboard",
+  "/reports",
+  "/compliance",
+  "/sign",
+  "/signup",
+  "/setup",
+  "/api",
+  "/invite",
+]);
+const LEGACY_PREFIXES = [
+  "/dashboard/",
+  "/reports/",
+  "/compliance/",
+  "/sign/",
+  "/invite/",
+  "/setup/",
+  "/api/",
+];
+
+/**
+ * Next's matcher also runs the proxy for the data forms of a matched page:
+ * /_next/data/<build>/dashboard.json, /dashboard.json, /dashboard.rsc and
+ * /dashboard.segments/<segment>.segment.rsc are all /dashboard, and "/" answers
+ * as /index. proxy() turns every path into its page path once, before the first
+ * gate, so no gate can tell the forms apart. The last .rsc is optional because
+ * Next drops it before calling the proxy. proxy-legacy-coverage.test.ts pins
+ * this list to Next's own, and fails if an upgrade adds a form.
+ */
+const PAGE_FORM =
+  /^(?:\/_next\/data\/[^/]+)?(\/.*?)(?:\.json|\.rsc|\.segments\/.+\.segment(?:\.rsc)?)?$/;
+
+function matcherPagePath(pathname: string): string {
+  // A .json name under /api/ is its own route, not the data form of a page.
+  if (pathname.startsWith("/api/")) return pathname;
+  const page = PAGE_FORM.exec(pathname)?.[1] ?? pathname;
+  return page === "/index" ? "/" : page;
+}
+
+export function isLegacyProxyPath(pathname: string): boolean {
+  const page = matcherPagePath(pathname);
+  if (LEGACY_EXACT.has(page)) return true;
+  return LEGACY_PREFIXES.some((prefix) => page.startsWith(prefix));
+}
+
+/** HTML for a URL that can also be markdown must vary on Accept. */
+function continueHtml(pathname: string): NextResponse {
+  const response = NextResponse.next();
+  if (isPassthrough(pathname)) return response;
+  const existing = response.headers.get("Vary");
+  const parts = (existing ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (!parts.some((part) => part.toLowerCase() === "accept")) {
+    parts.push("Accept");
+  }
+  response.headers.set("Vary", parts.join(", "));
+  return response;
+}
+
+function markdownResponse(req: NextRequest, pathname: string): NextResponse | null {
+  const negotiated = negotiatePublicMarkdown({
+    method: req.method,
+    accept: req.headers.get("accept"),
+    pathname,
+  });
+  if (!negotiated) return null;
+  return new NextResponse(negotiated.body, {
+    status: negotiated.status,
+    headers: negotiated.headers,
+  });
+}
+
 export async function proxy(req: NextRequest) {
-  const { pathname } = req.nextUrl;
+  const pathname = matcherPagePath(req.nextUrl.pathname);
 
   // Compatibility for invitation links issued by the retired signup flow.
   // The public registration endpoint always creates a new ADMIN + organisation,
@@ -294,7 +383,10 @@ export async function proxy(req: NextRequest) {
   // launches at "/", and must not land on the marketing home with its
   // "Start free" links or on the web sign-up. Invite links above still pass.
   if (
-    (pathname === "/" || pathname === "/signup") &&
+    (pathname === "/" ||
+      pathname === "/signup" ||
+      pathname === "/start" ||
+      pathname === "/trial") &&
     isIosShellUserAgent(req.headers.get("user-agent"))
   ) {
     const url = req.nextUrl.clone();
@@ -303,11 +395,17 @@ export async function proxy(req: NextRequest) {
     return NextResponse.redirect(url, 307);
   }
 
+  // The catch-all matcher below exists so an unknown path can answer a
+  // markdown 404. It must not extend the login or setup gates to pages
+  // they did not previously see.
+  const gated = isLegacyProxyPath(pathname);
+
   // ── Setup wizard gate — FIRST check, flag-guarded (Phase 6, Task 18) ────────
   // Safety lever: read env at request time so the flag can be toggled without
   // redeploying. If the flag is off, this entire block is completely inert.
   const SETUP_WIZARD_ENABLED = process.env.SETUP_WIZARD_ENABLED === "true";
   if (
+    gated &&
     SETUP_WIZARD_ENABLED &&
     !shouldBypassSetupGate(pathname, req.method.toUpperCase())
   ) {
@@ -323,6 +421,15 @@ export async function proxy(req: NextRequest) {
       return NextResponse.redirect(url, 307);
     }
   }
+
+  // Agents that ask for text/markdown get a document (or a markdown 404)
+  // instead of the HTML shell. This runs after the setup gate, so an owner
+  // who has not finished setup is sent to /setup whatever the client accepts,
+  // and before the remaining gates, which only guard paths markdown never
+  // answers (PASSTHROUGH_PREFIXES).
+  const markdown = markdownResponse(req, pathname);
+  if (markdown) return markdown;
+  if (!gated) return continueHtml(pathname);
 
   // ── /api/* mutations — apply default IP rate-limit (RA-1540) ────────────────
   if (
@@ -340,13 +447,15 @@ export async function proxy(req: NextRequest) {
     // applyRateLimit it calls layers on top.
   }
 
+  if (pathname === PUBLIC_MCP_PATH) return NextResponse.next();
+
   // RA-8667 item 2: while "Preview as customer" is on for this account, nothing
   // starts or changes, whatever a screen does. It refuses before any route runs.
   // The cookie only takes rights away, so it needs no operator check. The paused
   // header makes offline queues hold, not discard, their writes.
   if (
     hasAddonPreviewCookie(req.headers) &&
-    refusedInPreview(req.method, req.nextUrl.pathname)
+    refusedInPreview(req.method, pathname)
   ) {
     const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
     if (token?.sub && addonPreviewCookieIsFor(req.headers, token.sub)) {
@@ -397,7 +506,7 @@ export async function proxy(req: NextRequest) {
   // over-gates the homeowner, which breaks a feature. Folding it into
   // requiresLogin() would instead hand the exemption to whatever that new
   // caller guards. Fail closed.
-  if (requiresLogin(pathname) && !isPublicTokenedReportView(req)) {
+  if (requiresLogin(pathname) && !isPublicTokenedReportView(req, pathname)) {
     const token = await getToken({
       req,
       secret: process.env.NEXTAUTH_SECRET,
@@ -434,7 +543,7 @@ export async function proxy(req: NextRequest) {
   // from the JWT stamped in lib/auth.ts jwt(); no Prisma call.
   if (
     requiresLogin(pathname) &&
-    !isPublicTokenedReportView(req) &&
+    !isPublicTokenedReportView(req, pathname) &&
     !isHardPaywallWhitelisted(pathname)
   ) {
     const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET, cookieName: sessionCookieName() });
@@ -448,7 +557,7 @@ export async function proxy(req: NextRequest) {
     }
   }
 
-  return NextResponse.next();
+  return continueHtml(pathname);
 }
 
 export const config = {
@@ -479,5 +588,11 @@ export const config = {
     // RA-1540 — baseline rate-limit on all /api/*. The middleware itself
     // filters to mutation methods; GETs pass through without overhead.
     "/api/:path*",
+    // Markdown negotiation, including a markdown body for unknown paths.
+    // /offline stays outside this pattern: the service worker precaches it
+    // signed-out, and a gate in front of it serves a bare error instead of
+    // the offline page. Files with an extension are left to the static host,
+    // so a missing /name.ext keeps the static host's own 404.
+    "/((?!_next/static|_next/image|offline(?:/|$)|favicon.ico|.*\\..*).*)",
   ],
 };
