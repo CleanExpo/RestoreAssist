@@ -100,7 +100,7 @@ const defaultFormData: RestorationInvoiceFormData = {
   lineItems: [],
   excessAmt: "0.00",
   cert: {
-    standardApplied: "ANSI/IICRC S500:2021",
+    standardApplied: "AS-IICRC S500:2025",
     technicianCert: "[IICRC WRT #]",
     preLossMoisture: "[Readings / Baseline]",
     postDryMoisture: "[Readings / Confirmation]",
@@ -843,7 +843,7 @@ export default function RestorationInvoiceForm({
             following a covered insured event. This right is consistent with:
             Insurance Contracts Act 1984 (Cth) §§13, 54, 57; ACCC Northern
             Australia Insurance Inquiry Recommendation 20.2; General Insurance
-            Code of Practice (2020); AFCA Approach; ANSI/IICRC S500:2021 (and
+            Code of Practice (2020); AFCA Approach; AS-IICRC S500:2025 (and
             applicable IICRC Standards).
           </p>
           <p>
@@ -862,7 +862,7 @@ export default function RestorationInvoiceForm({
           </h4>
           <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
             {[
-              { label: "Standard Applied", key: "standardApplied" as const },
+              { label: "Reference Standard", key: "standardApplied" as const },
               { label: "Technician Cert #", key: "technicianCert" as const },
               { label: "Pre-Loss Moisture", key: "preLossMoisture" as const },
               { label: "Post-Dry Moisture", key: "postDryMoisture" as const },
@@ -971,8 +971,7 @@ export default function RestorationInvoiceForm({
             </li>
             <li>
               I am satisfied that the works have been completed to a
-              professional standard in accordance with the applicable
-              IICRC/Australian Standard.
+              professional standard.
             </li>
           </ol>
           <div className="mt-4 grid grid-cols-2 gap-6">
@@ -1026,7 +1025,7 @@ export default function RestorationInvoiceForm({
             <strong>Applicable Legislation &amp; Standards:</strong> Insurance
             Contracts Act 1984 (Cth) §§13, 54, 57 · Competition and Consumer Act
             2010 (Cth) Sch 2 §§100–101 · General Insurance Code of Practice
-            (2020) · ANSI/IICRC S500:2021 · QBCC Act 1991 (Qld)
+            (2020) · AS-IICRC S500:2025 · QBCC Act 1991 (Qld)
           </p>
         </div>
       </div>

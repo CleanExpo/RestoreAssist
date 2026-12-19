@@ -106,7 +106,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
           category: "2",
           class: "2",
           justification: "Synthetic fixture",
-          standardReference: "S500:2021",
+          standardReference: "S500:2025",
         },
       });
       // Stored exactly as the scope-items POST stores a technician's item.

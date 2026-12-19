@@ -90,13 +90,13 @@ beforeEach(() => {
     goalAchieved: false,
     materialTargets: { Drywall: 20 },
     startedAt: new Date("2026-10-08T00:00:00Z"),
-    iicrcReference: "IICRC S500:2021 §11.4",
+    iicrcReference: "IICRC S500:2025 §11.4",
   });
   m.txUpdateMany.mockResolvedValue({ count: 1 });
   m.txFindUnique.mockImplementation(async () => ({
     goalAchievedAt: new Date("2026-10-11T00:00:00Z"),
     totalDryingDays: 3,
-    iicrcReference: "IICRC S500:2021 §11.4",
+    iicrcReference: "IICRC S500:2025 §11.4",
     signedOffBy: m.txUpdateMany.mock.calls[0]?.[0]?.data?.signedOffBy ?? null,
   }));
 });

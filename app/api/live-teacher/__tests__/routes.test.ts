@@ -368,8 +368,8 @@ describe("POST /api/live-teacher/turn", () => {
       .mockResolvedValueOnce({ id: "utt-user-1" }) // user turn
       .mockResolvedValueOnce({ id: "utt-asst-1" }); // assistant turn
     mockInvokeClaudeCloud.mockResolvedValue({
-      content: "Category 2 water. [S500:2021 §10.4.1]",
-      clauseRefs: ["[S500:2021 §10.4.1]"],
+      content: "Category 2 water. [S500:2025 §10.4.1]",
+      clauseRefs: ["[S500:2025 §10.4.1]"],
       confidence: 86,
       toolCalls: [],
       inputTokens: 10,
@@ -419,8 +419,8 @@ describe("POST /api/live-teacher/turn", () => {
       .mockResolvedValueOnce({ id: "utt-user-1" })
       .mockResolvedValueOnce({ id: "utt-asst-1" });
     mockInvokeClaudeCloud.mockResolvedValue({
-      content: "Two gaps remain. [S500:2021 §9.2.5]",
-      clauseRefs: ["[S500:2021 §9.2.5]"],
+      content: "Two gaps remain. [S500:2025 §9.2.5]",
+      clauseRefs: ["[S500:2025 §9.2.5]"],
       confidence: 80,
       toolCalls: [],
       inputTokens: 10,
@@ -474,8 +474,8 @@ describe("POST /api/live-teacher/turn", () => {
       .mockResolvedValueOnce({ id: "utt-user-6" }) // retry @6 succeeds
       .mockResolvedValueOnce({ id: "utt-asst-7" }); // assistant @7 succeeds
     mockInvokeClaudeCloud.mockResolvedValue({
-      content: "Category 2 water. [S500:2021 §10.4.1]",
-      clauseRefs: ["[S500:2021 §10.4.1]"],
+      content: "Category 2 water. [S500:2025 §10.4.1]",
+      clauseRefs: ["[S500:2025 §10.4.1]"],
       confidence: 86,
       toolCalls: [],
       inputTokens: 10,
@@ -535,8 +535,8 @@ describe("POST /api/live-teacher/turn", () => {
       .mockResolvedValueOnce({ id: "utt-asst-1" });
     mockToolCallCreate.mockResolvedValue({ id: "tc-1" });
     mockInvokeClaudeCloud.mockResolvedValue({
-      content: "Logged 45% MC in the bathroom. [S500:2021 §10.5]",
-      clauseRefs: ["[S500:2021 §10.5]"],
+      content: "Logged 45% MC in the bathroom. [S500:2025 §10.5]",
+      clauseRefs: ["[S500:2025 §10.5]"],
       confidence: 88,
       toolCalls: [
         {

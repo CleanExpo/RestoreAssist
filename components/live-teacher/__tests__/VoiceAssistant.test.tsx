@@ -143,7 +143,7 @@ describe("VoiceAssistant", () => {
       return Promise.resolve(
         streamResponse([
           `data: ${JSON.stringify({ type: "token", content: "This is Category 2 water." })}\n\n`,
-          `data: ${JSON.stringify({ type: "done", utteranceId: "u1", clauseRefs: ["S500:2021 §10.5"], confidence: 0.83 })}\n\n`,
+          `data: ${JSON.stringify({ type: "done", utteranceId: "u1", clauseRefs: ["S500:2025 §10.5"], confidence: 0.83 })}\n\n`,
         ]),
       );
     });
@@ -155,7 +155,7 @@ describe("VoiceAssistant", () => {
     await waitFor(() =>
       expect(screen.getByText("This is Category 2 water.")).toBeInTheDocument(),
     );
-    expect(screen.getByText("S500:2021 §10.5")).toBeInTheDocument();
+    expect(screen.getByText("S500:2025 §10.5")).toBeInTheDocument();
     expect(screen.getByText("Confidence 83%")).toBeInTheDocument();
 
     // session created, then a turn with the right body
@@ -202,7 +202,7 @@ describe("VoiceAssistant", () => {
       if (url === "/api/live-teacher/session") return Promise.resolve(sessionOk);
       return Promise.resolve(
         streamResponse([
-          `data: ${JSON.stringify({ type: "tool_call", id: "g1", toolName: "check_report_gaps", ok: true, result: { gaps: [{ field: "photos", severity: "warn", description: "No photos captured for this inspection" }, { field: "iicrcClassification", severity: "block", description: "IICRC S500:2021 water category and class not yet determined" }] } })}\n\n`,
+          `data: ${JSON.stringify({ type: "tool_call", id: "g1", toolName: "check_report_gaps", ok: true, result: { gaps: [{ field: "photos", severity: "warn", description: "No photos captured for this inspection" }, { field: "iicrcClassification", severity: "block", description: "IICRC S500:2025 water category and class not yet determined" }] } })}\n\n`,
           `data: ${JSON.stringify({ type: "token", content: "You still need photos and a classification." })}\n\n`,
           `data: ${JSON.stringify({ type: "done", utteranceId: "u1", clauseRefs: [], confidence: 0.9 })}\n\n`,
         ]),
@@ -223,7 +223,7 @@ describe("VoiceAssistant", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "IICRC S500:2021 water category and class not yet determined",
+        "IICRC S500:2025 water category and class not yet determined",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Blocker")).toBeInTheDocument();

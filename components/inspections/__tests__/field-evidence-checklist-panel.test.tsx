@@ -28,7 +28,7 @@ const CHECKLIST_WITH_GAPS: FieldEvidenceChecklist = {
         capturedCount: 0,
         status: "missing",
         averageQaScore: null,
-        s500Ref: "S500:2021 §10.2",
+        s500Ref: "S500:2025 §10.2",
       },
       {
         evidenceClass: "PHOTO_EQUIPMENT",
@@ -40,7 +40,7 @@ const CHECKLIST_WITH_GAPS: FieldEvidenceChecklist = {
         capturedCount: 1,
         status: "weak",
         averageQaScore: 55,
-        s500Ref: "S500:2021 §11.1",
+        s500Ref: "S500:2025 §11.1",
       },
     ],
     recommended: [
@@ -54,7 +54,7 @@ const CHECKLIST_WITH_GAPS: FieldEvidenceChecklist = {
         capturedCount: 0,
         status: "missing",
         averageQaScore: null,
-        s500Ref: "S500:2021 §7.3",
+        s500Ref: "S500:2025 §7.3",
       },
     ],
   },
@@ -82,7 +82,7 @@ const CHECKLIST_COMPLETE: FieldEvidenceChecklist = {
         capturedCount: 3,
         status: "present",
         averageQaScore: 90,
-        s500Ref: "S500:2021 §10.2",
+        s500Ref: "S500:2025 §10.2",
       },
     ],
     recommended: [],
@@ -259,7 +259,7 @@ describe("FieldEvidenceChecklistPanel", () => {
     mockFetchOk(CHECKLIST_WITH_GAPS);
     render(<FieldEvidenceChecklistPanel inspectionId="insp-1" />);
 
-    const reference = await screen.findByText("S500:2021 §10.2");
+    const reference = await screen.findByText("S500:2025 §10.2");
     expect(reference).not.toHaveClass("truncate");
     expect(reference).toHaveClass("break-words");
   });
