@@ -10,6 +10,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { resolveClientMatchScope } from "@/lib/auth/assert-tenancy";
+import { lockClientWrites } from "@/lib/clients/client-write-lock";
+import { clientsHoldingEmail, usableClient } from "@/lib/clients/match-client-for-intake";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import {
   PROVIDER_CONFIG,
@@ -214,6 +217,8 @@ export async function POST(
       take: clientIds.length,
     });
 
+    const scope = await resolveClientMatchScope(session.user.id);
+
     // Import to contacts
     const imported: string[] = [];
     const errors: Array<{ id: string; error: string }> = [];
@@ -254,48 +259,72 @@ export async function POST(
           email = existingPlaceholder?.email ?? invalidPlaceholder;
         }
 
-        // Email is unique for the user across all workspaces. Refuse a
-        // same-email row owned by another workspace before any update; the
-        // scoped upsert below also protects a collision created after this read.
-        const sameEmail = await prisma.client.findFirst({
-          where: { userId: session.user.id, email },
-          select: { workspaceId: true },
-        });
-        if (sameEmail && sameEmail.workspaceId !== workspaceId) {
-          throw new Error("Client email belongs to another workspace");
-        }
+        // One transaction under the lock every client screen takes, so a failed
+        // import changes nothing and the same person is never saved twice.
+        await prisma.$transaction(async (tx) => {
+          await lockClientWrites(tx, session.user.id);
+          // The same matching as jobs and reports: any capitalisation, never a
+          // sample, another workspace's client or one a former business keeps.
+          // A made-up address for a contact with no email is matched exactly, below.
+          const held = trimmedEmail ? await clientsHoldingEmail(tx, session.user.id, email) : [];
+          if (held.length > 1) throw new Error("More than one client has this email");
+          const [existing] = held;
+          if (existing && !usableClient(existing, { ...scope, workspaceId })) {
+            throw new Error("Client email belongs to another workspace");
+          }
+          if (existing && !existing.asTyped) {
+            throw new Error("This client's email is stored incorrectly in Clients");
+          }
+          const storedEmail = existing?.email ?? email;
+          // Added by hand, from a job or from a report: it has no workspace
+          // yet, so it joins the one importing it.
+          if (existing && workspaceId && !existing.workspaceId) {
+            // Unless another connection brought it in: then it stays with that one.
+            const importedElsewhere = await tx.externalClient.findFirst({
+              where: { contactId: existing.id, integrationId: { not: integration.id } },
+              select: { id: true },
+            });
+            if (importedElsewhere) {
+              throw new Error("Client was imported by another connection");
+            }
+            await tx.client.update({
+              where: { id: existing.id, userId: session.user.id },
+              data: { workspaceId },
+            });
+          }
 
-        // Find-or-create so re-syncing the same external contact (by email)
-        // links back to the same Client rather than duplicating it. When the
-        // upsert adopts a pre-existing Client the user created, preserve their
-        // curated phone/address: `?? undefined` tells Prisma "don't change"
-        // rather than writing NULL over their data (matches the preserve-
-        // existing convention in app/api/reports/initial-entry/route.ts).
-        // `name` is always supplied (ExternalClient.name is required).
-        const client = await prisma.client.upsert({
-          // The global (userId, email) key can point at another workspace.
-          // Include the source scope so that collision fails closed instead
-          // of updating that other workspace's contact.
-          where: { userId_email: { userId: session.user.id, email }, workspaceId },
-          update: {
-            name: externalClient.name,
-            phone: externalClient.phone ?? undefined,
-            address: externalClient.address ?? undefined,
-          },
-          create: {
-            userId: session.user.id,
-            workspaceId,
-            name: externalClient.name,
-            email,
-            phone: externalClient.phone,
-            address: externalClient.address,
-          },
-        });
+          // Find-or-create so re-syncing the same external contact (by email)
+          // links back to the same Client rather than duplicating it. When the
+          // upsert adopts a pre-existing Client the user created, preserve their
+          // curated phone/address: `?? undefined` tells Prisma "don't change"
+          // rather than writing NULL over their data (matches the preserve-
+          // existing convention in app/api/reports/initial-entry/route.ts).
+          // `name` is always supplied (ExternalClient.name is required).
+          const client = await tx.client.upsert({
+            // The global (userId, email) key can point at another workspace.
+            // Include the source scope so that collision fails closed instead
+            // of updating that other workspace's contact.
+            where: { userId_email: { userId: session.user.id, email: storedEmail }, workspaceId },
+            update: {
+              name: externalClient.name,
+              phone: externalClient.phone ?? undefined,
+              address: externalClient.address ?? undefined,
+            },
+            create: {
+              userId: session.user.id,
+              workspaceId,
+              name: externalClient.name,
+              email,
+              phone: externalClient.phone,
+              address: externalClient.address,
+            },
+          });
 
-        // Link external client to the client record
-        await prisma.externalClient.update({
-          where: { id: externalClient.id, integrationId: integration.id },
-          data: { contactId: client.id },
+          // Link external client to the client record
+          await tx.externalClient.update({
+            where: { id: externalClient.id, integrationId: integration.id },
+            data: { contactId: client.id },
+          });
         });
 
         imported.push(externalClient.externalId);

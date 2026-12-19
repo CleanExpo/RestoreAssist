@@ -90,6 +90,7 @@ export async function dispatchReviewAskNotification(
       pulseEnabled: true,
       report: {
         select: {
+          clientContactDetails: true,
           client: {
             select: { id: true, email: true, pulseOptOut: true },
           },
@@ -123,6 +124,7 @@ export async function dispatchReviewAskNotification(
   const resolved = resolveClientRecipient({
     reportClient: job.report?.client,
     inspectionClient: job.client,
+    reportContactDetails: job.report?.clientContactDetails,
   });
   const client = resolved?.client ?? null;
   const recipient = resolved?.email ?? "";

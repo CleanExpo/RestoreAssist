@@ -13,7 +13,7 @@ let userId = "";
 let firstId = "";
 
 const run = (input: Parameters<typeof matchClientForReport>[2]) =>
-  prisma.$transaction((tx) => matchClientForReport(tx, userId, input));
+  prisma.$transaction((tx) => matchClientForReport(tx, userId, input, { workspaceId: null }));
 
 describe.skipIf(!HAS_DB)("client matching for a new report (WP-02)", () => {
   beforeAll(async () => {

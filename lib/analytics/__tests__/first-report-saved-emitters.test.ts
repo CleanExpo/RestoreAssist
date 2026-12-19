@@ -109,6 +109,7 @@ vi.mock("next-auth", () => ({
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/auth/get-api-session", () => ({ getApiSession: vi.fn() }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
+  resolveClientMatchScope: async () => ({ workspaceId: null }),
   resolveInspectionWrite: vi.fn(async (_s: unknown, id: string) => ({
     ok: true,
     data: { inspectionManyWhere: { id } },

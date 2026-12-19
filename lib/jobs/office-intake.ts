@@ -7,6 +7,7 @@
  */
 import { ClaimType, JobClientType } from "@prisma/client";
 import { sanitizeForPostgresText } from "@/lib/sanitize";
+import { lowerPlainEmail } from "@/lib/validation/email";
 
 export const JOB_CLIENT_TYPES = Object.values(JobClientType) as JobClientType[];
 export const INTAKE_CLAIM_TYPES = Object.values(ClaimType) as ClaimType[];
@@ -74,8 +75,16 @@ export function parseOfficeIntake(body: unknown): ParseResult {
     }
   }
 
-  const insuredEmail = text(b.insuredEmail, 254);
-  if (insuredEmail && !EMAIL.test(insuredEmail)) {
+  // Checked as typed: cutting or cleaning an email could turn it into a
+  // different client's. An unusual address never stops the job being saved;
+  // matchClientForIntake decides whether it is safe to make a client from.
+  const insuredEmail = typeof b.insuredEmail === "string" ? b.insuredEmail.trim() : null;
+  if (
+    insuredEmail &&
+    (insuredEmail.length > 254 ||
+      !EMAIL.test(insuredEmail) ||
+      sanitizeForPostgresText(insuredEmail) !== insuredEmail)
+  ) {
     fields.insuredEmail = "Enter a valid email address";
   }
 
@@ -91,7 +100,7 @@ export function parseOfficeIntake(body: unknown): ParseResult {
       clientType: clientType as JobClientType,
       insuredName,
       insuredPhone,
-      insuredEmail: insuredEmail ? insuredEmail.toLowerCase() : null,
+      insuredEmail: insuredEmail ? lowerPlainEmail(insuredEmail) : null,
       claimType: claimType as ClaimType,
       officeNotes: text(b.officeNotes, 5000),
     },

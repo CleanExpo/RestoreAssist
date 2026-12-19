@@ -24,3 +24,11 @@ export function parseEmail(value: unknown): string | null {
   if (!trimmed) return null;
   return emailSchema.safeParse(trimmed).success ? trimmed : null;
 }
+
+/**
+ * Trimmed, with only A-Z lowercased. toLowerCase() also turns some foreign
+ * letters into plain ones, which would name somebody else's mailbox.
+ */
+export function lowerPlainEmail(email: string): string {
+  return email.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}

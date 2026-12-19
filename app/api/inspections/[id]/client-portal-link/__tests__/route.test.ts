@@ -108,7 +108,7 @@ describe("POST /api/inspections/[id]/client-portal-link", () => {
     expect(p.auditLog.create).not.toHaveBeenCalled();
   });
 
-  it("uses inspection.client when report has no client (P3 spine)", async () => {
+  it("sends no link while the report has no client, because the portal would not open", async () => {
     p.inspection.findUnique.mockResolvedValueOnce({
       ...job,
       user: { businessName: null, organization: null },
@@ -117,10 +117,9 @@ describe("POST /api/inspections/[id]/client-portal-link", () => {
       report: { client: null },
     });
     const res = await POST(req(), params);
-    expect(res.status).toBe(200);
-    expect(mEmail).toHaveBeenCalledWith(
-      expect.objectContaining({ to: "spine@restoreassist.com.au" }),
-    );
+    expect(res.status).toBe(422);
+    expect(mEmail).not.toHaveBeenCalled();
+    expect(p.clientPortalAccount.create).not.toHaveBeenCalled();
   });
 
   it("uses the original tenant's name and phone for the invite", async () => {

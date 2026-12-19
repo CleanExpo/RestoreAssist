@@ -51,6 +51,7 @@ export function ClientPortalLinkButton({
       emailServiceConfigured: false,
       clientHasEmail: false,
       clientEmail: null,
+      portalClientReady: false,
     },
   );
   const canSend = checklist.every((item) => item.ok);
