@@ -312,7 +312,6 @@ export function resetLicenceCache(): void {
 const READ_ONLY_ALLOWED_PREFIXES = [
   "/api/auth/",
   "/api/licence",
-  "/api/export",
   "/api/health",
 ];
 
@@ -329,6 +328,7 @@ const READ_ONLY_ALLOWED_PREFIXES = [
  * fails when an export is missing here.
  */
 export const READ_ONLY_ALLOWED_ROUTES: readonly string[] = [
+  "POST /api/analytics/export",
   "POST /api/inspections/[id]/dispute-pack",
   "POST /api/inspections/[id]/sketches/pdf",
   "POST /api/inspections/[id]/sketches/scope-export",
@@ -348,7 +348,6 @@ const READ_ONLY_ALLOWED_PATTERNS = READ_ONLY_ALLOWED_ROUTES.map(
 export function isAllowedWhenReadOnly(method: string, pathname: string): boolean {
   const m = method.toUpperCase();
   if (m === "GET" || m === "HEAD" || m === "OPTIONS") return true;
-  if (/\/export(\/|$|-)/.test(pathname)) return true;
   if (READ_ONLY_ALLOWED_PATTERNS.some((p) => p.test(`${m} ${pathname}`))) return true;
   return READ_ONLY_ALLOWED_PREFIXES.some((p) => pathname.startsWith(p));
 }

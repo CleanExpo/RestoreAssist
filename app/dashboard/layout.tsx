@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 
 import { AccountScope } from "@/components/addons/account-scope";
 import { AddonPreviewControl } from "@/components/addons/AddonPreviewControl";
+import { LicenceBanner } from "@/components/licence/LicenceBanner";
 import { ShellPlatformProvider } from "@/components/capacitor/ShellPlatformProvider";
 import { authOptions } from "@/lib/auth";
 import { isAllowlistedPlatformSupportOperator } from "@/lib/auth/assert-tenancy";
@@ -60,6 +61,8 @@ export default async function DashboardLayout({
     <ShellPlatformProvider isIosShell={isIosShell}>
       <DashboardShell
         isPlatformOperator={isPlatformOperator}
+        isSelfHosted={isLicenceEnforcedNow()}
+        licenceNotice={<LicenceBanner />}
         accountBar={
           isPlatformOperator && !isIosShell ? (
             <AccountScope>

@@ -1,3 +1,4 @@
+import { effectivePlan } from "@/lib/billing/effective-plan";
 import { NextRequest, NextResponse } from "next/server";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
@@ -131,7 +132,7 @@ export async function GET(request: NextRequest) {
     // Check if user is on trial (free user)
     const isTrial =
       effectiveSub?.subscriptionStatus === "TRIAL" ||
-      user.subscriptionStatus === "TRIAL";
+      effectivePlan(user).subscriptionStatus === "TRIAL";
 
     // RA-6792: Reconcile first-run surfaces. The canonical first action that
     // reaches first value is "create an inspection → generate a report"

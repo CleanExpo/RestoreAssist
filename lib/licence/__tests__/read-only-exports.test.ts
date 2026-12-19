@@ -130,6 +130,42 @@ describe("read-only mode never blocks an export", () => {
   });
 });
 
+describe("an export is never refused for want of a plan", () => {
+  const all = routeFiles(join(APP, "api")).map((file) => ({
+    path: `/${relative(APP, file).split(sep).slice(0, -1).join("/")}`,
+    source: readFileSync(file, "utf8"),
+  }));
+  /** Takes a file, but the request itself is new work. */
+  const NEW_WORK = new Set([
+    "/api/claims/analyze-batch",
+    "/api/elevenlabs/sfx",
+    "/api/elevenlabs/voice",
+    "/api/reports/upload",
+    "/api/reports/parse-pdf",
+    "/api/live-teacher/turn",
+    "/api/margot/voice",
+    "/api/inspections/[id]/generate-scope",
+  ]);
+  const gated = /\b(hasActiveSubscription|requireActiveSubscription|isEffectivePlanCurrent|requirePaidBasePlan)\(/;
+
+  it("every route that answers a file uses mayExport, or no plan check", () => {
+    const files = all.filter((r) => FILE_REPLY.test(r.source) || EXPORT_NAME.test(r.path));
+    expect(files.length).toBeGreaterThan(20);
+    const wrong = files.filter((r) => gated.test(r.source) && !NEW_WORK.has(r.path)).map((r) => r.path);
+    expect(wrong, "call mayExport (lib/billing/subscription-gate.ts) instead").toEqual([]);
+  });
+
+  it("the three plan-checked exports call it", () => {
+    for (const path of [
+      "/api/reports/[id]/download",
+      "/api/reports/[id]/generate-forensic-pdf",
+      "/api/reports/bulk-export-zip",
+    ]) {
+      expect(all.find((r) => r.path === path)?.source, path).toContain("await mayExport(");
+    }
+  });
+});
+
 describe("read-only mode lets the verified Stripe webhooks through", () => {
   const WEBHOOKS = ["/api/webhooks/stripe", "/api/webhooks/stripe-connect"];
 

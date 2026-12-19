@@ -114,7 +114,7 @@ describe("POST /api/elevenlabs/sfx — workspace BYOK (RA-6920)", () => {
     const res = await sfxPost(makeReq({ description: "rain on a tin roof" }));
 
     expect(res.status).toBe(402);
-    expect(requireAddon).toHaveBeenCalledWith("user-1", "VOICE");
+    expect(requireAddon).toHaveBeenCalledWith("user-1", "VOICE", { access: "new_work" });
     // Neither the subscription gate nor the BYOK key resolver should be
     // reached for a workspace that isn't entitled to the add-on.
     expect(requireActiveSubscription).not.toHaveBeenCalled();
@@ -132,7 +132,7 @@ describe("POST /api/elevenlabs/sfx — workspace BYOK (RA-6920)", () => {
     const res = await sfxPost(makeReq({ description: "gentle whoosh" }));
 
     expect(res.status).toBe(200);
-    expect(requireAddon).toHaveBeenCalledWith("user-1", "VOICE");
+    expect(requireAddon).toHaveBeenCalledWith("user-1", "VOICE", { access: "new_work" });
     expect(generateSFX).toHaveBeenCalledTimes(1);
   });
 

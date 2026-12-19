@@ -74,14 +74,14 @@ afterEach(() => {
 describe("self-hosted add-on gate", () => {
   it("denies an add-on the licence does not carry, even with an entitlement row", async () => {
     selfHosted(issue(base), new Date("2026-12-20T00:00:00Z"));
-    const gate = await requireAddonForWorkspace("ws_1", "VOICE");
+    const gate = await requireAddonForWorkspace("ws_1", "VOICE", { access: "new_work" });
     expect(gate.allowed).toBe(false);
     if (!gate.allowed) expect(gate.response.status).toBe(402);
   });
 
   it("allows an add-on the licence carries", async () => {
     selfHosted(issue(base), new Date("2026-12-20T00:00:00Z"));
-    const gate = await requireAddonForWorkspace("ws_1", "BOOKKEEPING");
+    const gate = await requireAddonForWorkspace("ws_1", "BOOKKEEPING", { access: "new_work" });
     expect(gate.allowed).toBe(true);
   });
 
@@ -92,34 +92,34 @@ describe("self-hosted add-on gate", () => {
       JSON.stringify({ ...base, addons: [...base.addons!, { sku: "VOICE", expiresAt: "2099-01-01T00:00:00.000Z" }] }),
     ).toString("base64url");
     selfHosted(`${prefix}.${forged}.${sig}`, new Date("2026-12-20T00:00:00Z"));
-    expect((await requireAddonForWorkspace("ws_1", "VOICE")).allowed).toBe(false);
-    expect((await requireAddonForWorkspace("ws_1", "BOOKKEEPING")).allowed).toBe(false);
+    expect((await requireAddonForWorkspace("ws_1", "VOICE", { access: "new_work" })).allowed).toBe(false);
+    expect((await requireAddonForWorkspace("ws_1", "BOOKKEEPING", { access: "new_work" })).allowed).toBe(false);
   });
 
   it("keeps a lapsed add-on usable during grace, then read-only after it", async () => {
     selfHosted(issue(base), new Date(addonExpiry + (GRACE_DAYS - 1) * DAY));
-    expect((await requireAddonForWorkspace("ws_1", "BOOKKEEPING")).allowed).toBe(true);
+    expect((await requireAddonForWorkspace("ws_1", "BOOKKEEPING", { access: "new_work" })).allowed).toBe(true);
 
     resetLicenceCache();
     selfHosted(issue(base), new Date(addonExpiry + (GRACE_DAYS + 1) * DAY));
     // New work under the add-on is refused...
-    const write = await requireAddonForWorkspace("ws_1", "BOOKKEEPING");
+    const write = await requireAddonForWorkspace("ws_1", "BOOKKEEPING", { access: "new_work" });
     expect(write.allowed).toBe(false);
     if (!write.allowed) expect(write.response.status).toBe(402);
     // ...but what it already holds can still be opened and exported.
-    expect((await requireAddonForWorkspace("ws_1", "BOOKKEEPING", { access: "read" })).allowed).toBe(true);
+    expect((await requireAddonForWorkspace("ws_1", "BOOKKEEPING", { access: "pack_content" })).allowed).toBe(true);
   });
 
   it("never grants a read of an add-on the licence never carried", async () => {
     selfHosted(issue(base), new Date("2026-12-20T00:00:00Z"));
-    expect((await requireAddonForWorkspace("ws_1", "VOICE", { access: "read" })).allowed).toBe(false);
+    expect((await requireAddonForWorkspace("ws_1", "VOICE", { access: "pack_content" })).allowed).toBe(false);
   });
 
   it("shared deployment still reads the entitlement row", async () => {
     setLicenceStatusOptionsForTest({ selfHosted: "false" });
-    expect((await requireAddonForWorkspace("ws_1", "VOICE")).allowed).toBe(true);
+    expect((await requireAddonForWorkspace("ws_1", "VOICE", { access: "new_work" })).allowed).toBe(true);
     mockEntitlement.mockResolvedValue({ id: "fe_1", active: false });
-    expect((await requireAddonForWorkspace("ws_1", "VOICE")).allowed).toBe(false);
+    expect((await requireAddonForWorkspace("ws_1", "VOICE", { access: "new_work" })).allowed).toBe(false);
   });
 });
 

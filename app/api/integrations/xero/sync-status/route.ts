@@ -9,6 +9,7 @@
  *   ?state=queued|syncing|synced|failed|dead_letter
  *   ?entityType=invoice|credit_note|payment|contact|transition
  */
+import { effectivePlan } from "@/lib/billing/effective-plan";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -46,9 +47,8 @@ export async function GET(request: NextRequest) {
     where: { id: session.user.id },
     select: { subscriptionStatus: true, lifetimeAccess: true },
   });
-  const status = user?.subscriptionStatus;
-  const isPaid =
-    user?.lifetimeAccess === true || status === "TRIAL" || status === "ACTIVE";
+  const status = effectivePlan(user).subscriptionStatus;
+  const isPaid = status === "TRIAL" || status === "ACTIVE";
   if (!isPaid) {
     return apiError(request, {
       code: "PAYMENT_REQUIRED",

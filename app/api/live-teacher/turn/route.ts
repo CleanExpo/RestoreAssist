@@ -142,7 +142,7 @@ export async function POST(request: NextRequest) {
   // apart from the BYOK 402 — see the Gate union in VoiceAssistant.tsx. Existing
   // users were grandfathered by scripts/grandfather-ai-copilot-addon.ts, merged
   // ahead of this gate.
-  const addonGate = await requireAddon(session.user.id, AI_COPILOT_SKU);
+  const addonGate = await requireAddon(session.user.id, AI_COPILOT_SKU, { access: "new_work" });
   if (!addonGate.allowed) return addonGate.response;
 
   // RA-6963 (BYOK, P1) — Live Teacher is a customer AI workload; resolve the

@@ -63,7 +63,7 @@ describe("RA-6920 B1 — SERVICE_CRM add-on gate on /api/ascora/connect", () => 
     const res = await POST(makePost({ apiKey: "k" }));
 
     expect(res.status).toBe(402);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM", { access: "new_work" });
     // Fail fast — never reaches the Ascora API call or the upsert.
     expect(global.fetch).not.toHaveBeenCalled();
     expect(mockUpsert).not.toHaveBeenCalled();
@@ -92,7 +92,7 @@ describe("RA-6920 B1 — SERVICE_CRM add-on gate on /api/ascora/connect", () => 
     );
 
     expect(res.status).toBe(200);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM", { access: "new_work" });
     expect(mockUpsert).toHaveBeenCalled();
   });
 });

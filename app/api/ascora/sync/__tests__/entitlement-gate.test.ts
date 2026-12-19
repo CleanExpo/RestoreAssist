@@ -55,7 +55,7 @@ describe("RA-6920 B1 — SERVICE_CRM add-on gate on /api/ascora/sync", () => {
     const res = await POST(makePost());
 
     expect(res.status).toBe(402);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM", { access: "new_work" });
     expect(mockFindUnique).not.toHaveBeenCalled();
   });
 
@@ -71,7 +71,7 @@ describe("RA-6920 B1 — SERVICE_CRM add-on gate on /api/ascora/sync", () => {
 
     const res = await POST(makePost());
 
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "SERVICE_CRM", { access: "new_work" });
     expect(res.status).toBe(404);
     const body = await res.json();
     expect(body.error.code).not.toBe("ADDON_REQUIRED");

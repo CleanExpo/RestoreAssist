@@ -138,13 +138,16 @@ describe("read-only gate", () => {
   it("always lets reads, sign-in and exports through", () => {
     expect(isAllowedWhenReadOnly("GET", "/api/inspections")).toBe(true);
     expect(isAllowedWhenReadOnly("POST", "/api/auth/callback/credentials")).toBe(true);
-    expect(isAllowedWhenReadOnly("POST", "/api/inspections/abc/export")).toBe(true);
-    expect(isAllowedWhenReadOnly("POST", "/api/export-data")).toBe(true);
+    expect(isAllowedWhenReadOnly("GET", "/api/reports/abc/export-excel")).toBe(true);
+    expect(isAllowedWhenReadOnly("POST", "/api/analytics/export")).toBe(true);
   });
 
   it("refuses new work once read-only", () => {
     expect(isAllowedWhenReadOnly("POST", "/api/inspections")).toBe(false);
     expect(isAllowedWhenReadOnly("DELETE", "/api/inspections/abc")).toBe(false);
+    // "export" in an address opens nothing by itself: each route is listed.
+    expect(isAllowedWhenReadOnly("POST", "/api/inspections/abc/export")).toBe(false);
+    expect(isAllowedWhenReadOnly("DELETE", "/api/export/settings")).toBe(false);
   });
 
   it("proxy returns 403 for a write on an unlicensed self-hosted copy, and nothing on the shared deployment", async () => {

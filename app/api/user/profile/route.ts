@@ -1,3 +1,4 @@
+import { effectivePlan } from "@/lib/billing/effective-plan";
 import { NextRequest, NextResponse } from "next/server";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { validateCsrf } from "@/lib/csrf";
@@ -239,18 +240,8 @@ export async function GET(request: NextRequest) {
       : null;
 
     // Effective source: owner row for team members, else the user's own row.
-    // Mirror getEffectiveSubscription's lifetimeAccess overrides exactly.
-    const effSource = isTeamMember ? owner : user;
-    const effLifetime = !!effSource?.lifetimeAccess;
-    const effStatus = effLifetime
-      ? "ACTIVE"
-      : (effSource?.subscriptionStatus ?? null);
-    const effPlan = effLifetime
-      ? "Lifetime"
-      : (effSource?.subscriptionPlan ?? null);
-    const effCredits = effLifetime
-      ? 999999
-      : (effSource?.creditsRemaining ?? null);
+    // The same mapping getEffectiveSubscription uses.
+    const eff = effectivePlan(isTeamMember ? owner : user);
 
     // For Managers/Technicians, use Admin's business information; else own.
     const businessInfo =
@@ -272,12 +263,14 @@ export async function GET(request: NextRequest) {
             businessEmail: user.businessEmail,
           };
 
-    const subscriptionStatus = effStatus || user.subscriptionStatus;
-    const subscriptionPlan = effPlan || user.subscriptionPlan;
+    // On a client's own server the stored columns are never shown.
+    const subscriptionStatus =
+      eff.subscriptionStatus || (eff.onLicence ? null : user.subscriptionStatus);
+    const subscriptionPlan = eff.subscriptionPlan || user.subscriptionPlan;
     // The 15-day trial is CAPPED at the granted credit count, not unlimited.
     // Always surface the real remaining balance for trial users so the
     // dashboard copy matches the enforced report cap.
-    const creditsRemaining = effCredits ?? user.creditsRemaining;
+    const creditsRemaining = eff.creditsRemaining ?? user.creditsRemaining;
 
     // Get report limits for active subscribers (use owner's account for team members)
     let reportLimits = null;
@@ -299,7 +292,8 @@ export async function GET(request: NextRequest) {
       trialStatus = await getTrialStatus(user.id);
     }
 
-    const isLifetime = subscriptionPlan === "Lifetime";
+    // Neither a lifetime account nor a licence has trial or billing dates.
+    const noPlanDates = subscriptionPlan === "Lifetime" || eff.onLicence;
     return NextResponse.json({
       profile: {
         ...user,
@@ -309,9 +303,8 @@ export async function GET(request: NextRequest) {
           : subscriptionStatus,
         subscriptionPlan: subscriptionPlan,
         creditsRemaining: creditsRemaining,
-        // Lifetime: no trial or billing dates
-        trialEndsAt: isLifetime ? null : user.trialEndsAt?.toISOString(),
-        nextBillingDate: isLifetime
+        trialEndsAt: noPlanDates ? null : user.trialEndsAt?.toISOString(),
+        nextBillingDate: noPlanDates
           ? null
           : user.nextBillingDate?.toISOString(),
         // Override with Admin's business info for team members
@@ -335,10 +328,10 @@ export async function GET(request: NextRequest) {
         // reportLimits.baseLimit is 0 — and a team member gets the owner's
         // plan. Null when there is no active plan.
         planReportAllowance:
-          subscriptionStatus === "ACTIVE"
+          subscriptionStatus === "ACTIVE" && !eff.onLicence
             ? resolveBaseReportLimit(subscriptionPlan)
             : null,
-        trialStatus: isLifetime
+        trialStatus: noPlanDates
           ? null
           : trialStatus
             ? {

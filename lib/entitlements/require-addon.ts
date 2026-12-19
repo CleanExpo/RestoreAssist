@@ -8,7 +8,7 @@
  * key gate (`resolveWorkspaceAiKey` → `NoWorkspaceKeyError` → 402), so route
  * handlers can enforce it with the repo's standard idiom:
  *
- *   const gate = await requireAddon(session.user.id, "VOICE");
+ *   const gate = await requireAddon(session.user.id, "VOICE", { access: "new_work" });
  *   if (!gate.allowed) return gate.response;
  *
  * SCOPE (RA-6922): this PR only adds the model, guard, migration and tests.
@@ -167,11 +167,12 @@ export async function getReadyWorkspaceOwnedBy(
 export async function isAddonEntitledForUser(
   userId: string,
   sku: string,
+  options: AddonGateOptions,
 ): Promise<boolean> {
   try {
     const workspace = await getEntitlementWorkspaceForUser(userId);
     if (!workspace) return false;
-    const gate = await requireAddonForWorkspace(workspace.id, sku);
+    const gate = await requireAddonForWorkspace(workspace.id, sku, options);
     return gate.allowed;
   } catch {
     return false;
@@ -188,12 +189,14 @@ export async function isAddonEntitledForResource(
   creatorId: string,
   resourceCreatedAt: Date,
   sku: string,
+  options: AddonGateOptions,
 ): Promise<boolean> {
   try {
     const gate = await requireAddonForResource(
       creatorId,
       resourceCreatedAt,
       sku,
+      options,
     );
     return gate.allowed;
   } catch {
@@ -212,7 +215,7 @@ export async function requireAddonForResource(
   creatorId: string,
   resourceCreatedAt: Date,
   sku: string,
-  options: AddonGateOptions = {},
+  options: AddonGateOptions,
 ): Promise<AddonGateResult> {
   if (!isAddonSku(sku)) {
     return {
@@ -248,7 +251,7 @@ export async function requireAddonForResource(
 export async function requireAddon(
   userId: string,
   sku: string,
-  options: AddonGateOptions = {},
+  options: AddonGateOptions,
 ): Promise<AddonGateResult> {
   if (!isAddonSku(sku)) {
     return {
@@ -298,17 +301,23 @@ export async function requireAddon(
  */
 export interface AddonGateOptions {
   /**
-   * "read" for opening or exporting what an add-on already holds; "write"
-   * (default) for anything new. Only a self-hosted add-on that has lapsed past
-   * grace treats them differently: reads stay open so data is never locked away.
+   * What the check guards. Required, so a new caller has to decide. The three
+   * differ only on a client's own server, once an add-on or the licence has
+   * ended beyond grace:
+   *   new_work       anything created, sent, synced or paid for: refused
+   *   pack_content   material the add-on itself supplies (the homeowner
+   *                  education articles): open if the licence ever carried it
+   *   saved_records  the business's own records, opened or exported: open for
+   *                  any reason the licence is read-only, including a missing
+   *                  or unreadable licence, so data is never locked away
    */
-  access?: "read" | "write";
+  access: "new_work" | "pack_content" | "saved_records";
 }
 
 export async function requireAddonForWorkspace(
   workspaceId: string,
   sku: string,
-  options: AddonGateOptions = {},
+  options: AddonGateOptions,
 ): Promise<AddonGateResult> {
   if (!isAddonSku(sku)) {
     return {
@@ -327,7 +336,9 @@ export async function requireAddonForWorkspace(
     const licenceStatus = getLicenceStatus();
     const access = licenceAddonAccess(licenceStatus, sku, licenceNow());
     const allowed =
-      access === "active" || (access === "read_only" && options.access === "read");
+      access === "active" ||
+      (access === "read_only" && options.access !== "new_work") ||
+      (!licenceStatus.writable && options.access === "saved_records");
     if (!allowed) {
       return {
         allowed: false,
@@ -375,7 +386,7 @@ export async function requireAddonOrThrow(
   userId: string,
   sku: string,
 ): Promise<{ sku: AddonSku; workspaceId: string }> {
-  const result = await requireAddon(userId, sku);
+  const result = await requireAddon(userId, sku, { access: "new_work" });
   if (!result.allowed) {
     throw new AddonNotEntitledError(result.reason, result.sku);
   }

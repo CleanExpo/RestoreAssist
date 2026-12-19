@@ -116,6 +116,9 @@ describe("GET /api/addons/catalog on a self-hosted copy", () => {
     });
     const json = await (await GET(req())).json();
     expect(json.owned).toEqual([]);
+    expect(json.access.BOOKKEEPING).toMatchObject({ action: "none" });
+    expect(json.access.BOOKKEEPING.reason).toContain("has ended");
+    expect(json.access.VOICE.reason).toContain("Not part of your RestoreAssist licence");
   });
 
   it("keeps reading entitlement rows on the shared deployment", async () => {

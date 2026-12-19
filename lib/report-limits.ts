@@ -12,13 +12,15 @@ import {
   trialExpiredRefusal,
 } from "@/lib/billing/trial-expired-pay-route";
 import { hasTrialFullPlan } from "@/lib/billing/trial-full-plan";
+import { effectivePlan, UNLIMITED_CREDITS } from "@/lib/billing/effective-plan";
 import type { WorkspaceAiKeySource } from "@/lib/ai/resolve-workspace-ai-key";
 
 /**
  * What a report charge did. `charged: false` means a business on its current
  * trial had no credits left and the report went ahead uncharged (trial full
  * plan, founder ruling 30/11/2026). A refund is owed only for a charge that
- * was made: pass this back to refundCreditsAndTrackUsage.
+ * was made: pass this back to refundCreditsAndTrackUsage. On a client's own
+ * server every report is `charged: false`: the licence carries no report quota.
  *
  * `counter` records which owner counter the charge moved: a trial credit, a
  * paid monthly slot, or neither. The refund reverses exactly that counter, so
@@ -138,6 +140,20 @@ export async function getUserReportLimits(
     throw new Error("User not found");
   }
 
+  const plan = effectivePlan(user);
+  // A client's own server: the licence has no report quota, so nothing is
+  // counted or reset. A read-only licence has no reports available.
+  if (plan.onLicence) {
+    const writable = plan.subscriptionStatus === "ACTIVE";
+    return {
+      baseLimit: 0,
+      addonReports: 0,
+      monthlyReportsUsed: 0,
+      availableReports: writable ? UNLIMITED_CREDITS : 0,
+      hasUnlimited: writable,
+    };
+  }
+
   // Check if monthly usage needs to be reset
   const now = new Date();
   const shouldReset =
@@ -163,12 +179,12 @@ export async function getUserReportLimits(
     user.monthlyResetDate = nextReset;
   }
 
-  // RA-7747 — mirror getEffectiveSubscription's lifetimeAccess overrides
-  // exactly. Lifetime buyers are normally stored with a CANCELED/null status;
-  // reading the raw status gave them a 0 allowance after canCreateReport had
-  // already treated them as ACTIVE.
-  const effStatus = user.lifetimeAccess ? "ACTIVE" : user.subscriptionStatus;
-  const effPlan = user.lifetimeAccess ? "Lifetime" : user.subscriptionPlan;
+  // RA-7747 — the same mapping getEffectiveSubscription uses. Lifetime buyers
+  // are normally stored with a CANCELED/null status; reading the raw status
+  // gave them a 0 allowance after canCreateReport had already treated them as
+  // ACTIVE.
+  const effStatus = plan.subscriptionStatus;
+  const effPlan = plan.subscriptionPlan;
 
   // For trial users, use credits system
   if (effStatus === "TRIAL") {
@@ -407,6 +423,9 @@ export async function incrementReportUsage(userId: string): Promise<void> {
     throw new Error("User not found");
   }
 
+  // A client's own server has no monthly cap to count towards.
+  if (effectivePlan(user).onLicence) return;
+
   // Only increment for active subscribers (trial users use credits)
   if (user.subscriptionStatus === "ACTIVE") {
     // RA-1313 — race-safe reset-or-increment. Previous read-then-update was
@@ -497,11 +516,21 @@ export async function deductCreditsAndTrackUsage(
 
   let charged = true;
   let counter: ReportChargeCounter = null;
+  // A client's own server: the licence decides, and no counter moves. Only the
+  // usage tracking below runs. A read-only licence refuses here too, for work
+  // that did not come through the proxy.
+  const licencePlan = effectivePlan(admin);
+  if (licencePlan.onLicence) {
+    if (licencePlan.subscriptionStatus !== "ACTIVE") {
+      throw new Error("INSUFFICIENT_CREDITS");
+    }
+    charged = false;
+  }
   // Handle trial users - atomically check-and-deduct credits from admin.
   // Using updateMany with creditsRemaining >= 1 as a WHERE condition makes the
   // check and deduct a single atomic operation, preventing the TOCTOU race where
   // two concurrent requests both read balance > 0 and both succeed.
-  if (admin.subscriptionStatus === "TRIAL") {
+  else if (admin.subscriptionStatus === "TRIAL") {
     const result = await db.user.updateMany({
       where: { id: adminId, creditsRemaining: { gte: 1 } },
       data: {
@@ -705,7 +734,9 @@ export async function refundCreditsAndTrackUsage(
   const refundCounter: ReportChargeCounter =
     charge.counter !== undefined
       ? charge.counter
-      : admin.subscriptionStatus === "TRIAL"
+      : effectivePlan(admin).onLicence
+        ? null // a client's own server charges no counter
+        : admin.subscriptionStatus === "TRIAL"
         ? charge.charged
           ? "trial"
           : null

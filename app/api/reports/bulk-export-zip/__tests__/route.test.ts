@@ -32,9 +32,9 @@ const resolveReportFinancialReach = vi.fn();
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   resolveReportFinancialReach: (...a: unknown[]) => resolveReportFinancialReach(...a),
 }));
-const hasActiveSubscription = vi.fn();
+const mayExport = vi.fn();
 vi.mock("@/lib/billing/subscription-gate", () => ({
-  hasActiveSubscription: (...a: unknown[]) => hasActiveSubscription(...a),
+  mayExport: (...a: unknown[]) => mayExport(...a),
 }));
 const applyRateLimit = vi.fn();
 vi.mock("@/lib/rate-limiter", () => ({
@@ -104,7 +104,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   getServerSession.mockResolvedValue({ user: { id: "u1" } });
   resolveReportFinancialReach.mockResolvedValue({ ok: true, data: REACH });
-  hasActiveSubscription.mockResolvedValue(true);
+  mayExport.mockResolvedValue(true);
   applyRateLimit.mockResolvedValue(null);
   reportFindMany.mockResolvedValue([row(1)]);
   renderReportPdf.mockImplementation(async (id: string) => pdfOf(id));
@@ -157,29 +157,17 @@ describe("criterion 3: the download route's checks, before any rendering", () =>
     const res = await POST(post({ ids: ["r1"] }));
     expect(res.status).toBe(403);
     expect(await res.text()).toContain("Only an owner or manager can see prices");
-    expect(hasActiveSubscription).not.toHaveBeenCalled();
+    expect(mayExport).not.toHaveBeenCalled();
     expectNothingRead();
   });
 
-  // Founder ruling 17/12/2026: a self-hosted copy has a licence, not a plan on
-  // the shared deployment, and exporting works even when the licence is unpaid.
-  it("a self-hosted copy exports without a shared-hosting plan", async () => {
-    vi.stubEnv("SELF_HOSTED", "true");
-    try {
-      hasActiveSubscription.mockResolvedValue(false);
-      const res = await POST(post({ ids: ["r1"] }));
-      expect(res.status).toBe(200);
-      expect(res.headers.get("Content-Type")).toBe("application/zip");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("no active subscription: 402", async () => {
-    hasActiveSubscription.mockResolvedValue(false);
+  // Who may export, own servers included, is mayExport's rule
+  // (lib/billing/__tests__/own-server-plan.test.ts).
+  it("mayExport refuses: 402", async () => {
+    mayExport.mockResolvedValue(false);
     const res = await POST(post({ ids: ["r1"] }));
     expect(res.status).toBe(402);
-    expect(hasActiveSubscription).toHaveBeenCalledWith("u1");
+    expect(mayExport).toHaveBeenCalledWith("u1");
     expectNothingRead();
   });
 
@@ -332,7 +320,7 @@ describe("criterion 5: 25 reports in one request, on the route's own limit", () 
   });
 
   it("a refused caller does not spend the limit", async () => {
-    hasActiveSubscription.mockResolvedValue(false);
+    mayExport.mockResolvedValue(false);
     await POST(post({ ids: ["r1"] }));
     expect(applyRateLimit).not.toHaveBeenCalled();
   });

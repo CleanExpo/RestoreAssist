@@ -37,6 +37,8 @@ import {
   addonAccess,
   addonFeatureLive,
   holdingFor,
+  LICENCE_ADDON_ENDED_REASON,
+  LICENCE_ADDON_REASON,
   type AddonAccess,
   type AddonHolding,
   type AddonHoldingRow,
@@ -173,6 +175,19 @@ export async function GET(req: NextRequest) {
     };
     const access: Record<string, AddonAccess> = {};
     for (const a of addons) {
+      // A client's own server: add-ons come with the licence, never from this
+      // page's checkout, and one that has ended says so.
+      if (licenceStatus && !licenceOwns(a.sku)) {
+        const ended =
+          licenceAddonAccess(licenceStatus, a.sku, licenceNow()) === "read_only";
+        access[a.sku] = {
+          label: "optional_paid",
+          holding: "none",
+          action: "none",
+          reason: ended ? LICENCE_ADDON_ENDED_REASON : LICENCE_ADDON_REASON,
+        };
+        continue;
+      }
       access[a.sku] = addonAccess({
         perSeat: a.perSeat,
         holding: holding(a.sku),

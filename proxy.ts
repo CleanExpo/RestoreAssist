@@ -5,6 +5,7 @@ import { sessionCookieName } from "@/lib/auth/session-cookie";
 import { applyRateLimitEdge } from "@/lib/rate-limiter-edge";
 import { isIosShellUserAgent } from "@/lib/capacitor";
 import { licenceReadOnlyResponse } from "@/lib/licence/proxy-gate";
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 import {
   ADDON_PREVIEW_REFUSAL,
   addonPreviewCookieIsFor,
@@ -252,6 +253,9 @@ function shouldHardPaywall(token: {
   trialEndsAt?: string | null;
   lifetimeAccess?: boolean | null;
 }): boolean {
+  // A client's own server has a licence, not a plan to be behind on: an ended
+  // licence is read-only, never a locked dashboard.
+  if (isLicenceEnforcedNow()) return false;
   return shouldLockDashboardForSubscription(token);
 }
 

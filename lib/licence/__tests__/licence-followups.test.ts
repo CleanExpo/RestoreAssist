@@ -178,39 +178,58 @@ describe("1. technician seats come from the licence", () => {
 describe("3. reads and exports of a lapsed add-on stay open", () => {
   it("lets requireAddon read a lapsed add-on and refuses new work", async () => {
     selfHosted(issue(base), ADDON_LAPSED);
-    expect((await requireAddon("owner_1", "BOOKKEEPING", { access: "read" })).allowed).toBe(true);
-    expect((await requireAddon("owner_1", "BOOKKEEPING")).allowed).toBe(false);
+    expect((await requireAddon("owner_1", "BOOKKEEPING", { access: "pack_content" })).allowed).toBe(true);
+    expect((await requireAddon("owner_1", "BOOKKEEPING", { access: "new_work" })).allowed).toBe(false);
   });
 
   it("still refuses reads of an add-on the licence never carried", async () => {
     selfHosted(issue(base), IN_TERM);
-    expect((await requireAddon("owner_1", "VOICE", { access: "read" })).allowed).toBe(false);
+    expect((await requireAddon("owner_1", "VOICE", { access: "pack_content" })).allowed).toBe(false);
+  });
+
+  it.each([
+    ["ended past grace", (): string => issue(base), AFTER_LICENCE],
+    ["missing", (): string => "", IN_TERM],
+    ["changed", (): string => `${issue(base)}x`, IN_TERM],
+  ])("never locks away the business's own records (licence %s)", async (_name, licence, now) => {
+    selfHosted(licence(), now);
+    expect((await requireAddon("owner_1", "VOICE", { access: "saved_records" })).allowed).toBe(true);
+    expect((await requireAddon("owner_1", "VOICE", { access: "pack_content" })).allowed).toBe(false);
+    expect((await requireAddon("owner_1", "VOICE", { access: "new_work" })).allowed).toBe(false);
+  });
+
+  it("keeps paid pack material closed on a copy with no licence", async () => {
+    selfHosted("", IN_TERM);
+    expect((await requireAddon("owner_1", "BOOKKEEPING", { access: "pack_content" })).allowed).toBe(false);
   });
 
   /**
-   * Static guard: an export route behind an add-on gate must ask for read access,
-   * or a lapsed self-hosted add-on would lock its data away.
+   * What every add-on check guards, by file. The type checker makes a caller
+   * choose; this makes a new or changed choice visible in review.
    */
-  it("every export route behind an add-on gate asks for read access", () => {
-    const root = join(process.cwd(), "app", "api");
-    const offenders: string[] = [];
+  it("every add-on check says what it guards, and only the homeowner pages ask for less than new work", () => {
+    const found: Record<string, string[]> = {};
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
         const full = join(dir, name);
         if (statSync(full).isDirectory()) {
           if (name !== "__tests__") walk(full);
-          continue;
-        }
-        if (!/route\.tsx?$/.test(name) || !/export/i.test(full.slice(root.length))) continue;
-        const src = readFileSync(full, "utf8");
-        const calls = src.match(/requireAddon(?:ForWorkspace|ForResource)?\([^)]*\)/g) ?? [];
-        for (const call of calls) {
-          if (!/access:\s*["']read["']/.test(call)) offenders.push(`${full}: ${call}`);
+        } else if (/\.tsx?$/.test(name) && !full.endsWith(join("entitlements", "require-addon.ts"))) {
+          const src = readFileSync(full, "utf8");
+          if (!/(requireAddon\w*|isAddonEntitled\w*)\(/.test(src)) continue;
+          const file = full.slice(process.cwd().length + 1).split("\\").join("/");
+          found[file] = [...src.matchAll(/access: "(new_work|pack_content|saved_records)"/g)].map((m) => m[1]);
         }
       }
     };
-    walk(root);
-    expect(offenders).toEqual([]);
+    walk(join(process.cwd(), "app"));
+    walk(join(process.cwd(), "lib"));
+    expect(Object.keys(found).length).toBeGreaterThan(12);
+    const lessThanNewWork = Object.entries(found).filter(([, kinds]) => kinds.some((k) => k !== "new_work"));
+    expect(Object.fromEntries(lessThanNewWork)).toEqual({
+      "app/portal/[token]/page.tsx": ["pack_content"],
+      "app/portal/[token]/learn/page.tsx": ["pack_content"],
+    });
   });
 });
 

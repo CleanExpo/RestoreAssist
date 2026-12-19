@@ -11,7 +11,7 @@ import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
 } from "@/lib/ai/resolve-workspace-ai-key";
-import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
+import { mayExport } from "@/lib/billing/subscription-gate";
 
 /**
  * GET /api/reports/[id]/generate-forensic-pdf
@@ -102,7 +102,7 @@ export async function GET(
       });
     }
 
-    if (!(await hasActiveSubscription(session.user.id))) {
+    if (!(await mayExport(session.user.id))) {
       return apiError(request, {
         code: "FORBIDDEN",
         message: "Active subscription required",

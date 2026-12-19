@@ -109,7 +109,7 @@ export async function POST(request: NextRequest) {
     // RA-6920 B1: connecting a service CRM (Ascora) is gated by the recurring
     // SERVICE_CRM add-on. Existing users who connected before this gate
     // shipped are grandfathered (scripts/backfill-grandfather-service-crm-addon.ts).
-    const addonGate = await requireAddon(session.user.id, SERVICE_CRM_SKU);
+    const addonGate = await requireAddon(session.user.id, SERVICE_CRM_SKU, { access: "new_work" });
     if (!addonGate.allowed) return addonGate.response;
 
     const parsed = await request.json().catch(() => null);
