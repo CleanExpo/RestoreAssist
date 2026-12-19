@@ -25,7 +25,7 @@ const HEADER_SYNONYMS: Record<
   code: /^(item\s*)?(code|item\s*no\.?|line\s*code|sku|ref(erence)?|item\s*#)$/i,
   description: /^(description|item|details|service|task|line\s*item|item\s*description|name)$/i,
   unit: /^(unit|uom|units?\s*of\s*measure|per)$/i,
-  amount: /^(rate|price|unit\s*(price|rate|cost)|amount|cost|charge|sell(\s*price)?)(\s*\((ex|inc|incl)\.?\s*gst\))?(\s*(ex|inc|incl)\.?\s*gst)?(\s*\$)?$/i,
+  amount: /^(rate|price|unit\s*(price|rate|cost)|amount|cost|charge|sell(\s*price)?)(\s*\(?(ex(cl(uding|usive)?)?|inc(l(uding|usive)?)?)\.?\s*(of\s*)?gst\)?)?(\s*\(?\$\)?)?$/i,
   gst: /^(gst|tax|gst\s*(code|treatment|applies)|tax\s*code)$/i,
   category: /^(category|group|section|trade|type)$/i,
 };
@@ -113,6 +113,12 @@ export function detectColumns(rows: string[][]): { headerRow: number; cols: Colu
         }
       }
     });
+    // "Item | Description": the item column holds numbers, not the wording.
+    const named = rows[r].findIndex((h) => /^(item\s*)?description$/i.test(h.trim()));
+    if (named >= 0 && cols.description !== undefined && cols.description !== named) {
+      cols.code ??= cols.description;
+      cols.description = named;
+    }
     if (cols.description !== undefined && cols.amount !== undefined) return { headerRow: r, cols };
   }
   return null;
@@ -125,15 +131,26 @@ export function readAmount(raw: string): number | null {
   return parseCostItemRate(cleaned);
 }
 
+/**
+ * What a piece of text says about GST, from a closed list of wordings. Anything
+ * else is undecided. Matching fragments instead read "Exempt" as "ex GST" and
+ * "GST on Income" as "inc GST" (RA-9215).
+ */
+function gstWording(text: string): Exclude<ProposedGstTreatment, "unknown"> | null {
+  const t = text.toLowerCase().replace(/[().]/g, " ").replace(/\s+/g, " ").trim();
+  if (/^(no|n|0|0%|nil|none|(gst |tax )?(free|exempt)|no gst|fre)$/.test(t)) return "gst_free";
+  if (/^(gst )?inc(l|luded|luding|lusive)?( of)?( ?gst)?$/.test(t)) return "inclusive";
+  if (/^((gst )?ex(cl|cluded|cluding|clusive)?( of)?( ?gst)?|(plus|\+) ?gst)$/.test(t)) return "exclusive";
+  return null;
+}
+
+/** "Yes" or "10%" says a line is taxed, not whether its price includes the tax, so the price heading decides. */
 function readGst(cell: string | undefined, amountHeader: string | undefined): ProposedGstTreatment {
-  const c = (cell ?? "").trim().toLowerCase();
-  if (/free|^no$|^n$|^0%?$/.test(c)) return "gst_free";
-  if (/inc/.test(c)) return "inclusive";
-  if (/ex|^yes$|^y$|^gst$|10%|15%/.test(c)) return "exclusive";
-  const h = (amountHeader ?? "").toLowerCase();
-  if (/inc\.?\s*gst|incl/.test(h)) return "inclusive";
-  if (/ex\.?\s*gst/.test(h)) return "exclusive";
-  return "unknown";
+  const wording = /\b(ex|inc)[a-z]*\.?\s*(of\s*)?gst\b/i.exec(amountHeader ?? "");
+  const fromHeader = wording ? gstWording(wording[0]) : null;
+  const fromCell = gstWording(cell ?? "");
+  if (fromCell && fromCell !== "gst_free" && fromHeader && fromCell !== fromHeader) return "unknown";
+  return fromCell ?? fromHeader ?? "unknown";
 }
 
 export function gridToProposal(
@@ -142,18 +159,21 @@ export function gridToProposal(
   fileKind: "csv" | "xlsx",
 ): ImportProposal {
   const out: ProposedRateRow[] = [];
+  const unread: string[] = [];
   let skipped = 0;
   for (const { sheet, rows } of grid) {
     const found = detectColumns(rows);
     if (!found) {
-      skipped += rows.length;
+      if (rows.some((r) => r.some((v) => (v ?? "").trim()))) {
+        unread.push(`"${sheet}" has no description and price columns we recognise, so nothing was read from it.`);
+      }
       continue;
     }
     const { headerRow, cols } = found;
     let section = "Uncategorised";
     for (let r = headerRow + 1; r < rows.length; r++) {
       if (out.length >= MAX_IMPORT_ROWS) {
-        skipped += rows.length - r;
+        unread.push(`We read the first ${MAX_IMPORT_ROWS} lines. The rest of "${sheet}" was not read.`);
         break;
       }
       const row = rows[r];
@@ -198,5 +218,5 @@ export function gridToProposal(
       });
     }
   }
-  return { fileName, fileKind, rows: out, requirements: [], skippedRows: skipped, usedAi: false };
+  return { fileName, fileKind, rows: out, requirements: [], skippedRows: skipped, unread, usedAi: false };
 }

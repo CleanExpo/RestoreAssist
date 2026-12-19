@@ -42,8 +42,12 @@ export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: str
   useEffect(load, [load]);
 
   const save = async () => {
-    setSaving(true);
     setError(null);
+    if (!form.amount.trim()) {
+      setError("Enter the amount before GST");
+      return;
+    }
+    setSaving(true);
     try {
       const dollars = Number(form.amount);
       const r = await fetch(url, {
@@ -59,7 +63,7 @@ export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: str
       });
       const b = await r.json().catch(() => null);
       if (!r.ok) {
-        if (r.status === 409 && String(b?.error ?? "").includes("already issued tax invoice")) {
+        if (r.status === 409 && b?.error?.fields?.overrideReason) {
           setNeedsReason(true);
         }
         throw new Error(apiErrorMessage(b) ?? "Could not save");

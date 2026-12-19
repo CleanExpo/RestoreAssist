@@ -72,6 +72,7 @@ export default function ImportPricingPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
   const [rows, setRows] = useState<EditRow[]>([]);
+  const [unread, setUnread] = useState<string[]>([]);
   const [requirements, setRequirements] = useState<ProposedRequirement[]>([]);
   const [libraryName, setLibraryName] = useState("");
   const [clientId, setClientId] = useState("");
@@ -85,13 +86,16 @@ export default function ImportPricingPage() {
     setBusy(true);
     setMessage(null);
     setRowErrors([]);
+    setRows([]);
+    setRequirements([]);
+    setUnread([]);
     try {
       const form = new FormData();
       form.append("file", file);
       const res = await fetch("/api/onboarding/import-pricing/preview", { method: "POST", body: form });
-      const json = await res.json();
-      if (!res.ok) {
-        setMessage(json?.error?.message ?? "That file couldn't be read.");
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json) {
+        setMessage(json?.error?.message ?? "That file couldn't be read. Nothing was saved.");
         return;
       }
       const proposal: ImportProposal = json.data.proposal;
@@ -111,11 +115,14 @@ export default function ImportPricingPage() {
         })),
       );
       setRequirements(proposal.requirements);
+      setUnread(proposal.unread);
       setXeroConnected(Boolean(json.data.xero?.connected));
       setXero(json.data.xero?.suggestions ?? []);
       setMessage(
         `Read ${proposal.rows.length} lines${proposal.skippedRows ? `, skipped ${proposal.skippedRows} headings, blanks or totals` : ""}. Nothing is saved until you press Save.`,
       );
+    } catch {
+      setMessage("That file couldn't be sent. Check your connection and try again. Nothing was saved.");
     } finally {
       setBusy(false);
     }
@@ -194,6 +201,16 @@ export default function ImportPricingPage() {
             }}
           />
           {message && <p className="mt-3 text-sm text-slate-700 dark:text-slate-300" role="status">{message}</p>}
+          {unread.length > 0 && (
+            <div role="alert" className="mt-3 text-sm text-amber-700 dark:text-amber-400">
+              <p className="font-medium">Some of the file was not read</p>
+              <ul className="list-disc pl-5">
+                {unread.map((u) => (
+                  <li key={u}>{u}</li>
+                ))}
+              </ul>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -260,18 +277,18 @@ export default function ImportPricingPage() {
                             onChange={(e) => edit(i, { include: e.target.checked })}
                           />
                         </TableCell>
-                        <TableCell><Input value={r.code} onChange={(e) => edit(i, { code: e.target.value })} /></TableCell>
+                        <TableCell><Input aria-label={`Code for row ${i + 1}`} className="min-w-24" value={r.code} onChange={(e) => edit(i, { code: e.target.value })} /></TableCell>
                         <TableCell>
-                          <Input value={r.description} onChange={(e) => edit(i, { description: e.target.value })} />
+                          <Input aria-label={`Description for row ${i + 1}`} className="min-w-56" value={r.description} onChange={(e) => edit(i, { description: e.target.value })} />
                           {(err || r.warnings.length > 0) && (
-                            <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                            <p className="mt-1 whitespace-normal text-xs text-amber-700 dark:text-amber-400">
                               {err ? err.reason : r.warnings.join(". ")}
                             </p>
                           )}
                         </TableCell>
-                        <TableCell><Input value={r.unit} onChange={(e) => edit(i, { unit: e.target.value })} /></TableCell>
+                        <TableCell><Input aria-label={`Unit for row ${i + 1}`} className="min-w-20" value={r.unit} onChange={(e) => edit(i, { unit: e.target.value })} /></TableCell>
                         <TableCell>
-                          <Input inputMode="decimal" value={r.amount} onChange={(e) => edit(i, { amount: e.target.value })} />
+                          <Input aria-label={`Price for row ${i + 1}`} className="min-w-24" inputMode="decimal" value={r.amount} onChange={(e) => edit(i, { amount: e.target.value })} />
                         </TableCell>
                         <TableCell>
                           <select
@@ -285,7 +302,7 @@ export default function ImportPricingPage() {
                             ))}
                           </select>
                         </TableCell>
-                        <TableCell><Input value={r.category} onChange={(e) => edit(i, { category: e.target.value })} /></TableCell>
+                        <TableCell><Input aria-label={`Category for row ${i + 1}`} className="min-w-28" value={r.category} onChange={(e) => edit(i, { category: e.target.value })} /></TableCell>
                         <TableCell className="text-xs text-slate-500">{r.sourceRef}</TableCell>
                       </TableRow>
                     );

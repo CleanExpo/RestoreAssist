@@ -28,8 +28,12 @@ import {
   MAX_IMPORT_BYTES,
   NeedsAiKeyError,
   readUploadedFile,
+  UnreadableFileError,
 } from "@/lib/onboarding-import/read-file";
 import type { AskModel } from "@/lib/onboarding-import/pdf";
+
+// A long contract takes several AI calls, one after another.
+export const maxDuration = 300;
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -75,7 +79,7 @@ export async function POST(request: NextRequest) {
               systemPrompt,
               userPrompt,
               temperature: 0,
-              maxTokens: 4_000,
+              maxTokens: 8_000,
               taskType: "workflow_automation",
             })
           ).text;
@@ -88,6 +92,9 @@ export async function POST(request: NextRequest) {
     } catch (err) {
       if (err instanceof NeedsAiKeyError) {
         return apiError(request, { code: "PAYMENT_REQUIRED", message: err.message, status: 402 });
+      }
+      if (err instanceof UnreadableFileError) {
+        return apiError(request, { code: "VALIDATION", message: err.message, status: 422, err: err.cause, stage: "onboarding.import-pricing.read-pdf" });
       }
       throw err;
     }

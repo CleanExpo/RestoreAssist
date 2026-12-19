@@ -52,6 +52,12 @@ export interface ImportProposal {
   requirements: ProposedRequirement[];
   /** Rows the reader skipped (blank, headings, totals), counted for honesty. */
   skippedRows: number;
+  /**
+   * Plain-English notes on parts of the file that could NOT be read (pages,
+   * worksheets). Kept apart from `skippedRows` so a failed read never looks
+   * like a heading that was rightly passed over (RA-9215).
+   */
+  unread: string[];
   /** True when the AI read the file (PDF); false for a spreadsheet read by rules. */
   usedAi: boolean;
 }

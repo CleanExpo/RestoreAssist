@@ -2,9 +2,9 @@
  * Turns an uploaded file into a proposal. Spreadsheets are read by rules;
  * PDFs need the business's own AI key (passed in as `ask`). Saves nothing.
  */
-import { extractTextFromPDF } from "@/lib/file-extraction";
 import { gridToProposal, parseCsv, readXlsx } from "./spreadsheet";
 import { pdfTextToProposal, type AskModel } from "./pdf";
+import { readPdfPages } from "./pdf-pages";
 import type { ImportProposal } from "./types";
 
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
@@ -35,8 +35,10 @@ export async function readUploadedFile(
   if (kind === "csv") return gridToProposal([{ sheet: "CSV", rows: parseCsv(buffer.toString("utf8")) }], fileName, "csv");
   if (kind === "xlsx") return gridToProposal(await readXlsx(buffer), fileName, "xlsx");
   if (!ask) throw new NeedsAiKeyError();
-  const text = await extractTextFromPDF(buffer);
-  return pdfTextToProposal(text, fileName, ask);
+  // pdf.ts tells pages apart by form feeds.
+  const pages = await readPdfPages(buffer);
+  return pdfTextToProposal(pages.join("\f"), fileName, ask);
 }
 
 export { sourceRefOf } from "./types";
+export { UnreadableFileError } from "./pdf-pages";

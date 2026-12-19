@@ -16,8 +16,15 @@ import type {
 } from "./types";
 import { MAX_IMPORT_ROWS } from "./spreadsheet";
 
-/** Keeps the request inside one AI call; longer contracts are read in pages. */
-export const MAX_PDF_CHARS_PER_CALL = 24_000;
+/**
+ * Keeps the ANSWER inside one AI call. A page of rates comes back longer than
+ * it went in, so this is set by the reply limit, not by what the AI can read.
+ */
+export const MAX_PDF_CHARS_PER_CALL = 6_000;
+/** A part this small that still can't be read is reported, not split again. */
+const MIN_SPLIT_CHARS = 1_000;
+/** Most AI calls one file may make on the business's own key. */
+export const MAX_PDF_CALLS = 60;
 
 export const PDF_EXTRACTION_SYSTEM_PROMPT = `You read an Australian or New Zealand restoration business's contract or schedule of rates.
 Return ONLY JSON: {"rows":[{"code":string|null,"description":string,"unit":string,"amount":number|null,"gst":"exclusive"|"inclusive"|"gst_free"|"unknown","category":string,"page":number|null,"quote":string}],"requirements":[{"kind":"payment_terms"|"evidence"|"report"|"other","text":string,"page":number|null,"quote":string}]}
@@ -34,42 +41,92 @@ export function splitPages(text: string): string[] {
   return pages.length > 1 ? pages : [text];
 }
 
-/** Groups pages into chunks under the per-call limit, keeping page numbers. */
-export function chunkPages(pages: string[]): { firstPage: number; text: string }[] {
-  const chunks: { firstPage: number; text: string }[] = [];
-  let current = "";
-  let first = 1;
+/** Cuts text into parts of at most `max` characters, at a line end where there is one. */
+function cutText(text: string, max: number): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    const window = rest.slice(0, max);
+    const cut = Math.max(window.lastIndexOf("\n"), 0) || Math.max(window.lastIndexOf(" "), 0) || max;
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  parts.push(rest);
+  return parts;
+}
+
+type Piece = { page: number; text: string };
+type Chunk = { firstPage: number; text: string; pieces: Piece[] };
+
+const toChunk = (pieces: Piece[]): Chunk => ({
+  firstPage: pieces[0].page,
+  text: pieces.map((p) => `\n[[page ${p.page}]]\n${p.text}`).join(""),
+  pieces,
+});
+
+/** Groups pages into chunks under the per-call limit, keeping page numbers. A long page is cut, never shortened. */
+export function chunkPages(pages: string[]): Chunk[] {
+  const chunks: Chunk[] = [];
+  let current: Piece[] = [];
+  let size = 0;
   pages.forEach((p, i) => {
-    const tagged = `\n[[page ${i + 1}]]\n${p}`;
-    if (current && current.length + tagged.length > MAX_PDF_CHARS_PER_CALL) {
-      chunks.push({ firstPage: first, text: current });
-      current = "";
-      first = i + 1;
+    for (const text of cutText(p, MAX_PDF_CHARS_PER_CALL)) {
+      if (current.length && size + text.length > MAX_PDF_CHARS_PER_CALL) {
+        chunks.push(toChunk(current));
+        current = [];
+        size = 0;
+      }
+      current.push({ page: i + 1, text });
+      size += text.length;
     }
-    current += tagged.slice(0, MAX_PDF_CHARS_PER_CALL);
   });
-  if (current) chunks.push({ firstPage: first, text: current });
+  if (current.length) chunks.push(toChunk(current));
   return chunks;
 }
 
-const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
-
-/** The price as it might be written: 1234.5 → "1234.50", "1,234.50", "1234.5". */
-function amountSpellings(n: number): string[] {
-  const fixed = n.toFixed(2);
-  const withCommas = Number(fixed).toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const plain = String(n);
-  return Array.from(new Set([fixed, withCommas, plain, fixed.replace(/\.00$/, ""), withCommas.replace(/\.00$/, "")]));
+/** Two halves of a chunk whose answer didn't fit, or null when it is already small. */
+function splitChunk(chunk: Chunk): Chunk[] | null {
+  const total = chunk.pieces.reduce((n, p) => n + p.text.length, 0);
+  if (total <= MIN_SPLIT_CHARS) return null;
+  if (chunk.pieces.length > 1) {
+    const mid = Math.ceil(chunk.pieces.length / 2);
+    return [toChunk(chunk.pieces.slice(0, mid)), toChunk(chunk.pieces.slice(mid))];
+  }
+  const { page, text } = chunk.pieces[0];
+  return cutText(text, Math.ceil(total / 2)).map((t) => toChunk([{ page, text: t }]));
 }
+
+function pageLabel(chunks: Chunk[]): string {
+  const pages = chunks.flatMap((c) => c.pieces.map((p) => p.page));
+  const from = Math.min(...pages);
+  const to = Math.max(...pages);
+  return from === to ? `page ${from}` : `pages ${from} to ${to}`;
+}
+
+const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
 export function quoteIsInDocument(quote: string, documentText: string): boolean {
   const q = norm(quote);
   return q.length >= 3 && norm(documentText).includes(q);
 }
 
+/**
+ * The amounts a quote states, as whole numbers rather than runs of digits: "5"
+ * is not a price in "$150.00" (RA-9215). Dollar amounts win; without any, the
+ * figures written with cents; without those, any number standing on its own, so
+ * a line code ("D-02") is never taken for a price.
+ */
+function amountsInQuote(quote: string): number[] {
+  const read = (re: RegExp) => Array.from(quote.matchAll(re), (m) => Number(m[1].replace(/,/g, "")));
+  const dollars = read(/\$\s*(\d[\d,]*(?:\.\d+)?)/g);
+  if (dollars.length) return dollars;
+  const withCents = read(/(?<![\w.,-])(\d[\d,]*\.\d{2})(?![\w]|\.\d)/g);
+  if (withCents.length) return withCents;
+  return read(/(?<![\w.,-])(\d[\d,]*(?:\.\d+)?)(?![\w]|\.\d)/g);
+}
+
 export function amountIsInQuote(amount: number, quote: string): boolean {
-  const q = quote.replace(/\s+/g, "");
-  return amountSpellings(amount).some((s) => q.includes(s));
+  return amountsInQuote(quote).includes(amount);
 }
 
 const GST_VALUES: ProposedGstTreatment[] = ["exclusive", "inclusive", "gst_free", "unknown"];
@@ -88,6 +145,7 @@ export function verifyAiRows(
   const rows: ProposedRateRow[] = [];
   const requirements: ProposedRequirement[] = [];
   let dropped = 0;
+  const mentionsTax = /\bgst\b|\btax/i.test(documentText);
   for (const r of Array.isArray(obj.rows) ? obj.rows : []) {
     if (!r || typeof r !== "object") {
       dropped++;
@@ -108,7 +166,11 @@ export function verifyAiRows(
       amount = null;
     }
     if (amount === null && !warnings.length) warnings.push("No price found for this line");
-    const gst = GST_VALUES.includes(rec.gst as ProposedGstTreatment) ? (rec.gst as ProposedGstTreatment) : "unknown";
+    // The AI can't report GST wording from a document that has none.
+    const gst =
+      mentionsTax && GST_VALUES.includes(rec.gst as ProposedGstTreatment)
+        ? (rec.gst as ProposedGstTreatment)
+        : "unknown";
     if (gst === "unknown") warnings.push("The document doesn't say whether this price includes GST");
     const unit = str(rec.unit);
     if (!unit) warnings.push("No unit in the document");
@@ -163,22 +225,46 @@ export async function pdfTextToProposal(
 ): Promise<ImportProposal> {
   const rows: ProposedRateRow[] = [];
   const requirements: ProposedRequirement[] = [];
-  let skipped = 0;
-  for (const chunk of chunkPages(splitPages(documentText))) {
+  const unread: string[] = [];
+  let unmatched = 0;
+  let calls = 0;
+  const queue = chunkPages(splitPages(documentText));
+  while (queue.length > 0) {
+    if (rows.length >= MAX_IMPORT_ROWS || calls >= MAX_PDF_CALLS) {
+      unread.push(`The file is too long to read in one go. We stopped before ${pageLabel(queue)}.`);
+      break;
+    }
+    const chunk = queue.shift()!;
+    calls++;
     const answer = await ask(
       PDF_EXTRACTION_SYSTEM_PROMPT,
       `Document "${fileName}" (pages are marked [[page N]]):\n${chunk.text}`,
     );
     const parsed = parseModelJson(answer);
-    if (parsed === null) {
-      skipped++;
+    if (!parsed || !Array.isArray((parsed as { rows?: unknown }).rows)) {
+      // Usually a long answer cut off part-way: ask again for less at a time.
+      const halves = splitChunk(chunk);
+      if (halves) queue.unshift(...halves);
+      else unread.push(`Part of ${pageLabel([chunk])} couldn't be read. Check it against the file.`);
       continue;
     }
     const v = verifyAiRows(parsed, documentText);
     rows.push(...v.rows);
     requirements.push(...v.requirements);
-    skipped += v.dropped;
-    if (rows.length >= MAX_IMPORT_ROWS) break;
+    unmatched += v.dropped;
   }
-  return { fileName, fileKind: "pdf", rows: rows.slice(0, MAX_IMPORT_ROWS), requirements, skippedRows: skipped, usedAi: true };
+  if (unmatched > 0) {
+    unread.push(
+      `${unmatched} ${unmatched === 1 ? "line" : "lines"} didn't match the wording of the file and ${unmatched === 1 ? "was" : "were"} left out. Check the list against the file.`,
+    );
+  }
+  return {
+    fileName,
+    fileKind: "pdf",
+    rows: rows.slice(0, MAX_IMPORT_ROWS),
+    requirements,
+    skippedRows: 0, // headings and blanks never come back from the AI
+    unread: Array.from(new Set(unread)),
+    usedAi: true,
+  };
 }

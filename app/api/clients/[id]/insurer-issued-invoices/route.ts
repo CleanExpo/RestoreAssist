@@ -128,6 +128,8 @@ export async function POST(request: NextRequest, { params }: Params) {
           code: "CONFLICT",
           message: `You already issued tax invoice ${own.invoiceNumber} for this job. Two tax invoices for the same work can double the GST. Cancel or credit yours, or record why both stand.`,
           status: 409,
+          // The panel opens its reason box on this field, not on the wording.
+          fields: { overrideReason: "Say why both tax invoices stand" },
         });
       }
     }

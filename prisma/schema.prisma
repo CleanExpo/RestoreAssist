@@ -9580,7 +9580,8 @@ model InsurerIssuedInvoice {
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   clientId  String
-  client    Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  /// NoAction: deleting a client must not delete its tax invoices (RA-9215).
+  client    Client   @relation(fields: [clientId], references: [id], onDelete: NoAction)
   /// The job this covers, when the restorer links one.
   reportId  String?
   /// The insurer's own number for the RCTI.

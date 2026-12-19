@@ -59,6 +59,19 @@ export async function DELETE(request: NextRequest) {
       });
     }
 
+    // RA-9215: an insurer's tax invoice is a record the business must keep.
+    const insurerInvoice = await prisma.insurerIssuedInvoice.findFirst({
+      where: { userId: session.user.id, clientId: { in: ids } },
+      select: { id: true },
+    });
+    if (insurerInvoice) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: "One or more of these clients has recorded insurer invoices. Nothing was deleted. Please archive instead.",
+        status: 409,
+      });
+    }
+
     await prisma.client.deleteMany({
       where: {
         id: { in: ids },
