@@ -139,6 +139,12 @@ export const REVIEWED_ROUTE_GATES: ReadonlyMap<string, string> = new Map([
     "app/api/claims/google-drive-token/route.ts",
     "f4d91e80a55bb53aa44b0060c2e5b21fd255163a14f423a09544447844c82f2d",
   ],
+  [
+    // A client's own copy has no account here: verifiedLicence() checks the
+    // signed licence, and a report without one is refused with 403 (RA-9214).
+    "app/api/self-host/beacon/route.ts",
+    "afa0d2b7d5d4f1b1347ee58d7c5b1b3aee00a9ce0ffceb0d13292cf24d2a6382",
+  ],
 ]);
 
 export function reviewedContentHash(content: string): string {

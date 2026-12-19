@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { auditApiRoute } from "../lib/audit-api-routes";
 import {
   auditRouteSafety,
   compareRawAdminBaseline,
@@ -109,6 +110,22 @@ describe("route-safety signed-licence beacon capability", () => {
     expect(auditRouteSafety(BEACON_PATH, mutated)).toEqual([
       expect.objectContaining({ class: "mutation-no-auth" }),
     ]);
+  });
+});
+
+// The "API route audit" in pr-checks.yml keeps its own reviewed list, pinned to
+// the route's exact bytes. Both scans must know the route, or CI refuses it.
+describe("API route audit of the signed-licence beacon", () => {
+  const needsAuth = (file: string, content: string) =>
+    auditApiRoute(file, content).some((f) => f.rule === "api-auth-required");
+
+  it("accepts only the reviewed bytes, at this path", () => {
+    expect(needsAuth(BEACON_PATH, beaconSource)).toBe(false);
+    expect(needsAuth("app/api/self-host/other/route.ts", beaconSource)).toBe(true);
+
+    const unguarded = beaconSource.replace("if (!licence) {", "if (false) {");
+    expect(unguarded).not.toBe(beaconSource);
+    expect(needsAuth(BEACON_PATH, unguarded)).toBe(true);
   });
 });
 

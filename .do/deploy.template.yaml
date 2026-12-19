@@ -14,8 +14,8 @@
 #   - db:       a managed PostgreSQL database owned by the client
 #
 # Status (17/12/2026): validated as YAML only; not yet deployed anywhere.
-# docs/self-host/AUDIT.md lists what still needs code changes before a client
-# copy works without Google sign-in and Stripe (phase 2).
+# A client copy still needs code changes before it works without Google sign-in
+# and Stripe (phase 2, RA-9214).
 spec:
   name: restoreassist
   region: syd
