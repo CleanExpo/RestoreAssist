@@ -218,6 +218,24 @@ describe("estimatePreCallTokens", () => {
     );
   });
 
+  it("counts GPT-5.4 images at OpenAI's high-detail limit, not the 1,600 default", async () => {
+    const { estimatePreCallTokens } = await import("../workspace-byok-dispatch");
+    const images = [{}, {}];
+
+    // 2,500 patches x 1.2, for the `detail: "high"` the BYOK client sends.
+    for (const model of ["gpt-5.4", "gpt-5.4-mini"]) {
+      expect(
+        estimatePreCallTokens({ visionInputs: images }, model, undefined)
+          .inputTokens,
+      ).toBe(2 * 3000);
+    }
+    // Gemini 3 defaults to 1,120 per image, inside the shared default.
+    expect(
+      estimatePreCallTokens({ visionInputs: images }, "gemini-3.1-pro", undefined)
+        .inputTokens,
+    ).toBe(2 * 1600);
+  });
+
   it("uses the output limit the request asks for, falling back to the policy", async () => {
     const { estimatePreCallTokens } = await import("../workspace-byok-dispatch");
     expect(

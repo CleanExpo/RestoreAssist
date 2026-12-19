@@ -106,16 +106,21 @@ function estimateInputTokensFromText(...parts: (string | undefined)[]): number {
 
 /**
  * Upper-bound image cost per image when dimensions are unknown. Claude 4.7+
- * and 5.x use the high-resolution tier (up to 4,784 visual tokens); earlier
- * Claude models and other providers cap near 1,600.
+ * and 5.x use the high-resolution tier (up to 4,784 visual tokens). GPT-5.4
+ * at detail "high" allows 2,500 patches at 1.2 tokens each. Earlier Claude
+ * models cap near 1,600, and Gemini 3 defaults to 1,120.
  * https://platform.claude.com/docs/en/build-with-claude/vision
+ * https://developers.openai.com/api/docs/guides/images-vision
+ * https://ai.google.dev/gemini-api/docs/media-resolution
  */
 export function estimateImageTokens(model: string, imageCount: number): number {
   if (imageCount <= 0) return 0;
   const perImage =
     model.startsWith("claude-") && modelRejectsSamplingParams(model)
       ? 4784
-      : 1600;
+      : model.startsWith("gpt-")
+        ? 3000
+        : 1600;
   return perImage * imageCount;
 }
 
