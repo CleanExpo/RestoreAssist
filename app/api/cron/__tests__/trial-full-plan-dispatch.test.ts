@@ -54,7 +54,13 @@ vi.mock("@/lib/prisma", () => ({
     invoice: {
       findMany: (...a: unknown[]) => h.invoiceFindMany(...a),
       update: (...a: unknown[]) => h.invoiceUpdate(...a),
+      // RA-8807: the settle owner re-reads the invoice under a row lock and
+      // writes the payment row with it.
+      findFirst: async () => ({ status: "SENT", amountPaid: 0, currency: "AUD", userId: "paid" }),
     },
+    invoicePayment: { create: async () => ({ id: "payment-row" }) },
+    invoiceAuditLog: { create: async () => ({}) },
+    $queryRaw: async () => [],
     cronJobRun: {
       findFirst: async () => null,
       create: async () => ({ id: "run_1" }),
