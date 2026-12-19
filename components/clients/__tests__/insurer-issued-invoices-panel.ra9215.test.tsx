@@ -69,6 +69,22 @@ describe("insurer-issued invoices panel", () => {
     expect(screen.queryByLabelText("Why both tax invoices stand")).toBeNull();
   });
 
+  it("sends the GST the insurer printed, including none, and leaves it out when blank", async () => {
+    answer = () => Response.json({ data: { id: "r1" } }, { status: 201 });
+    render(<InsurerIssuedInvoicesPanel clientId="c1" />);
+    fill("1000");
+    fireEvent.change(screen.getByLabelText(/GST on the invoice/), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Record insurer invoice" }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(JSON.parse(posts()[0][1].body).gstAmount).toBe(0);
+
+    await waitFor(() => expect(screen.getByLabelText(/Amount before GST/)).toHaveValue(""));
+    fill("1000");
+    fireEvent.click(screen.getByRole("button", { name: "Record insurer invoice" }));
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(JSON.parse(posts()[1][1].body).gstAmount).toBeNull();
+  });
+
   it("does not send a blank amount as a $0 tax invoice", async () => {
     answer = () => Response.json({ data: { id: "r1" } }, { status: 201 });
     render(<InsurerIssuedInvoicesPanel clientId="c1" />);

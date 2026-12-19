@@ -173,6 +173,9 @@ export default function ImportPricingPage() {
         `Saved "${json.data.library.name}" with ${json.data.savedLines} lines${json.data.xeroCodesSaved ? ` and ${json.data.xeroCodesSaved} Xero codes` : ""}.`,
       );
       setRows([]);
+    } catch {
+      // The save may have gone through and only the answer been lost.
+      setMessage("We couldn't confirm the save. Check your connection and press Save again. A list that is already saved won't be saved twice.");
     } finally {
       setBusy(false);
     }

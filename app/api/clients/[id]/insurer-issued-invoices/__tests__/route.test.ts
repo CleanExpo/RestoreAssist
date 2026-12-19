@@ -45,7 +45,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   getServerSession.mockResolvedValue({ user: { id: "owner_a" } });
   assertMoneyViewer.mockResolvedValue({ ok: true, data: true });
-  clientFindFirst.mockResolvedValue({ id: "cli_ins", clientKind: "INSURER" });
+  clientFindFirst.mockResolvedValue({ id: "cli_ins", name: "Acme Insurance", clientKind: "INSURER" });
   reportFindFirst.mockResolvedValue({ id: "rep_1" });
   invoiceFindFirst.mockResolvedValue(null);
   rctiCreate.mockResolvedValue({ id: "r1", rctiNumber: "RCTI-77", totalIncGST: 110000 });
@@ -59,6 +59,7 @@ describe("insurer-issued invoices", () => {
     expect(rctiCreate.mock.calls[0][0].data).toMatchObject({
       userId: "owner_a",
       clientId: "cli_ins",
+      insurerName: "Acme Insurance",
       rctiNumber: "RCTI-77",
       subtotalExGST: 100000,
       gstAmount: 10000,

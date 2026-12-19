@@ -16,7 +16,8 @@
  *   2. Write a security audit log entry BEFORE the delete — after the
  *      cascade the user.id is gone.
  *   3. Reassign statutory records (Invoice, Report, Estimate,
- *      RestorationDocument, CreditNote, InvoicePayment) onto the dedicated
+ *      RestorationDocument, CreditNote, InvoicePayment,
+ *      InsurerIssuedInvoice) onto the dedicated
  *      PII-free retention owner, then prisma.user.delete — all inside one
  *      transaction (see the delete block for the full rationale).
  */
@@ -167,6 +168,9 @@ export async function POST(request: NextRequest) {
       //     amounts on those tax invoices (TAA s.262A); destroying them would
       //     leave a retained invoice showing amountPaid with nothing to
       //     explain it.
+      //   - InsurerIssuedInvoice — tax invoices an insurer issued for this
+      //     business's work (RCTI). The database refuses the user delete while
+      //     any are left.
       //   - CreditNote — GST adjustment / refund tax documents.
       //   - Report — restoration & building-defect reports, up to 10yr.
       //   - Estimate — the priced estimates behind the invoices.
@@ -210,6 +214,7 @@ export async function POST(request: NextRequest) {
         await tx.restorationDocument.updateMany(reassignToRetentionOwner);
         await tx.creditNote.updateMany(reassignToRetentionOwner);
         await tx.invoicePayment.updateMany(reassignToRetentionOwner);
+        await tx.insurerIssuedInvoice.updateMany(reassignToRetentionOwner);
         // Fire walkthrough records hang off the technician's voice sessions.
         // Re-homing the sessions means a technician closing their account
         // never erases a walkthrough on someone else's job. The records still

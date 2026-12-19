@@ -28,6 +28,7 @@ export interface ProposedRateRow {
   /** The source's own line code (e.g. "DRY-101"), if it has one. */
   code: string | null;
   description: string;
+  /** Blank when the source gives none: the owner fills it in before saving. */
   unit: string;
   /** Price as written in the source, or null when it couldn't be read. Never guessed. */
   amount: number | null;

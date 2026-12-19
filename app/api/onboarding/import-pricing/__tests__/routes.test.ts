@@ -85,6 +85,9 @@ vi.mock("@/lib/ai/workspace-byok-dispatch", () => ({
   workspaceByokDispatch: ai.dispatch,
 }));
 
+const plan = vi.hoisted(() => ({ active: true }));
+vi.mock("@/lib/billing/subscription-gate", () => ({ hasActiveSubscription: vi.fn(async () => plan.active) }));
+
 import { getServerSession } from "next-auth";
 import { POST as preview } from "../preview/route";
 import { POST as confirm } from "../confirm/route";
@@ -120,6 +123,7 @@ beforeEach(() => {
   );
   xeroState.connected = true;
   ai.config = null;
+  plan.active = true;
 });
 
 describe("preview", () => {
@@ -139,6 +143,21 @@ describe("preview", () => {
     const res = await preview(previewReq("contract.pdf", "%PDF-1.4", "application/pdf"));
     expect(res.status).toBe(402);
     expect(ai.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a PDF on a lapsed plan before any AI call, but still reads a spreadsheet", async () => {
+    ai.config = { byokModel: "m", byokApiKey: "k" };
+    plan.active = false;
+    const res = await preview(previewReq("contract.pdf", "%PDF-1.4", "application/pdf"));
+    expect(res.status).toBe(402);
+    expect((await res.json()).error.message).toMatch(/subscription/i);
+    expect(ai.dispatch).not.toHaveBeenCalled();
+    expect((await preview(previewReq("r.csv", "Description,Rate\nAir mover,40\n", "text/csv"))).status).toBe(200);
+  });
+
+  it("refuses a damaged workbook in plain words, not as a server error", async () => {
+    const res = await preview(previewReq("rates.xlsx", "not a workbook", ""));
+    expect(res.status).toBe(422);
   });
 
   it("refuses other file types", async () => {
@@ -163,6 +182,18 @@ describe("confirm", () => {
     expect(db.transaction).not.toHaveBeenCalled();
     expect(db.libCreate).not.toHaveBeenCalled();
     expect(db.clientUpdate).not.toHaveBeenCalled();
+  });
+
+  it("keeps only well-formed contract requirements", async () => {
+    const good = { kind: "evidence", text: "Ten photos a room", source: { kind: "pdf", page: 2, quote: "ten photos" } };
+    await confirm(confirmReq({
+      libraryName: "A", rows: ROWS,
+      requirements: [{ ...good, extra: "x" }, "junk", { kind: "evidence" }, { ...good, kind: "nonsense", source: null }],
+    }));
+    expect(db.libCreate.mock.calls[0][0].data.contractRequirements).toEqual([
+      good,
+      { kind: "other", text: "Ten photos a room", source: { kind: "pdf", page: null, quote: "" } },
+    ]);
   });
 
   it("does not write Xero codes unless the owner confirmed them", async () => {

@@ -9,7 +9,7 @@
  */
 import type { GstTreatment } from "@/lib/gst-rules";
 import { parseCostItemRate } from "@/lib/pricing/cost-item-rate-rule";
-import type { ProposedGstTreatment } from "./types";
+import type { ProposedGstTreatment, ProposedRequirement } from "./types";
 import { MAX_IMPORT_ROWS } from "./spreadsheet";
 
 export interface ReviewedRow {
@@ -56,6 +56,29 @@ export function parseReviewedRows(raw: unknown): ReviewedRow[] | null {
       category: text(o.category, 80) || "Uncategorised",
       sourceRef: text(o.sourceRef, 200),
     };
+  });
+}
+
+const REQUIREMENT_KINDS: ProposedRequirement["kind"][] = ["payment_terms", "evidence", "report", "other"];
+
+/** Contract terms kept with the price list. Only a PDF has any. Anything without wording is left out. */
+export function parseRequirements(raw: unknown): ProposedRequirement[] {
+  return (Array.isArray(raw) ? raw : []).slice(0, 200).flatMap((r) => {
+    const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
+    const wording = text(o.text, 1_000);
+    if (!wording) return [];
+    const from = (o.source && typeof o.source === "object" ? o.source : {}) as Record<string, unknown>;
+    return [
+      {
+        kind: REQUIREMENT_KINDS.find((k) => k === o.kind) ?? "other",
+        text: wording,
+        source: {
+          kind: "pdf" as const,
+          page: Number.isInteger(from.page) ? (from.page as number) : null,
+          quote: text(from.quote, 1_000),
+        },
+      },
+    ];
   });
 }
 

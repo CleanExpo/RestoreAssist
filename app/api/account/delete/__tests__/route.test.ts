@@ -36,6 +36,7 @@ const STATUTORY_REASSIGNED_DELEGATES = [
   "restorationDocument",
   "creditNote",
   "invoicePayment",
+  "insurerIssuedInvoice",
   // Fire walkthrough records (VoiceCopilotObservation) cascade from the
   // technician's session, so the session is re-homed and a technician leaving
   // never erases a walkthrough on another user's inspection. They are kept for
@@ -82,6 +83,7 @@ const prismaMock = vi.hoisted(() => {
     restorationDocument: { updateMany: ReturnType<typeof vi.fn> };
     creditNote: { updateMany: ReturnType<typeof vi.fn> };
     invoicePayment: { updateMany: ReturnType<typeof vi.fn> };
+    insurerIssuedInvoice: { updateMany: ReturnType<typeof vi.fn> };
     voiceCopilotSession: { updateMany: ReturnType<typeof vi.fn> };
     securityEvent: { create: ReturnType<typeof vi.fn> };
     authorityFormInstance: { findMany: ReturnType<typeof vi.fn> };
@@ -98,6 +100,7 @@ const prismaMock = vi.hoisted(() => {
     restorationDocument: { updateMany: vi.fn() },
     creditNote: { updateMany: vi.fn() },
     invoicePayment: { updateMany: vi.fn() },
+    insurerIssuedInvoice: { updateMany: vi.fn() },
     voiceCopilotSession: { updateMany: vi.fn() },
     securityEvent: { create: vi.fn() },
     authorityFormInstance: { findMany: vi.fn(async () => []) },

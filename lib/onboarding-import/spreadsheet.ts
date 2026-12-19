@@ -209,7 +209,7 @@ export function gridToProposal(
       out.push({
         code: cols.code !== undefined ? (row[cols.code] ?? "").trim() || null : null,
         description: description || "(no description)",
-        unit: unit || "each",
+        unit,
         amount,
         gst,
         category,

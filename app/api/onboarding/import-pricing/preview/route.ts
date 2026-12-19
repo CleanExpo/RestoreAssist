@@ -16,6 +16,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import { hasActiveSubscription } from "@/lib/billing/subscription-gate";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import {
   resolveWorkspaceRouterConfig,
@@ -67,6 +68,13 @@ export async function POST(request: NextRequest) {
 
     let ask: AskModel | null = null;
     if (kind === "pdf") {
+      if (!(await hasActiveSubscription(userId))) {
+        return apiError(request, {
+          code: "PAYMENT_REQUIRED",
+          message: "Reading a PDF needs a current subscription. You can still upload a spreadsheet.",
+          status: 402,
+        });
+      }
       const workspace = await getWorkspaceForUser(userId);
       const config = workspace ? await resolveWorkspaceRouterConfig(workspace.id) : null;
       if (workspace && config) {
@@ -94,7 +102,7 @@ export async function POST(request: NextRequest) {
         return apiError(request, { code: "PAYMENT_REQUIRED", message: err.message, status: 402 });
       }
       if (err instanceof UnreadableFileError) {
-        return apiError(request, { code: "VALIDATION", message: err.message, status: 422, err: err.cause, stage: "onboarding.import-pricing.read-pdf" });
+        return apiError(request, { code: "VALIDATION", message: err.message, status: 422, err: err.cause, stage: "onboarding.import-pricing.read-file" });
       }
       throw err;
     }

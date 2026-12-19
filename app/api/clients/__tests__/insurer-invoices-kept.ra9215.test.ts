@@ -1,10 +1,8 @@
 /**
  * RA-9215: an insurer's tax invoice is a financial record the business must
- * keep. Deleting a client must not delete it, through either delete route or
- * the database itself.
+ * keep. Neither client delete route may remove a client that has one. The
+ * database side is in lib/invoices/__tests__/insurer-issued-kept.ra9215.pglite.test.ts.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -76,18 +74,5 @@ describe("a client with insurer-issued invoices", () => {
     expect((await bulk()).status).toBe(200);
     expect(db.clientDelete).toHaveBeenCalledTimes(1);
     expect(db.clientDeleteMany).toHaveBeenCalledTimes(1);
-  });
-
-  it("is also protected by the database, in the migration and the schema", () => {
-    const root = process.cwd();
-    const sql = readFileSync(
-      join(root, "prisma/migrations/20261217234500_insurer_issued_invoices/migration.sql"),
-      "utf8",
-    );
-    expect(sql).toMatch(/"InsurerIssuedInvoice_clientId_fkey"[^;]*ON DELETE NO ACTION/);
-    const model = readFileSync(join(root, "prisma/schema.prisma"), "utf8")
-      .split("model InsurerIssuedInvoice {")[1]
-      .split("\n}")[0];
-    expect(model).toMatch(/client\s+Client\s+@relation\([^)]*onDelete: NoAction/);
   });
 });

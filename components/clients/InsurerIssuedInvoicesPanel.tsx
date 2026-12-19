@@ -21,12 +21,20 @@ interface Row {
   overrideReason: string | null;
 }
 
+const EMPTY = { rctiNumber: "", issueDate: "", amount: "", gst: "", reportId: "", overrideReason: "" };
+
+/** Dollars as typed, in whole cents; -1 (which the server refuses) when it isn't a number. */
+function toCents(typed: string): number {
+  const dollars = Number(typed);
+  return Number.isFinite(dollars) ? Math.round(dollars * 100) : -1;
+}
+
 export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: string }) {
   const { treatment } = useOrganizationGst();
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({ rctiNumber: "", issueDate: "", amount: "", reportId: "", overrideReason: "" });
+  const [form, setForm] = useState(EMPTY);
   const [needsReason, setNeedsReason] = useState(false);
   const url = `/api/clients/${clientId}/insurer-issued-invoices`;
 
@@ -49,14 +57,14 @@ export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: str
     }
     setSaving(true);
     try {
-      const dollars = Number(form.amount);
       const r = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           rctiNumber: form.rctiNumber,
           issueDate: form.issueDate,
-          subtotalExGST: Number.isFinite(dollars) ? Math.round(dollars * 100) : -1,
+          subtotalExGST: toCents(form.amount),
+          gstAmount: form.gst.trim() ? toCents(form.gst) : null,
           reportId: form.reportId || null,
           overrideReason: form.overrideReason || null,
         }),
@@ -68,7 +76,7 @@ export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: str
         }
         throw new Error(apiErrorMessage(b) ?? "Could not save");
       }
-      setForm({ rctiNumber: "", issueDate: "", amount: "", reportId: "", overrideReason: "" });
+      setForm(EMPTY);
       setNeedsReason(false);
       load();
     } catch (e) {
@@ -109,6 +117,10 @@ export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: str
         <div className="space-y-1">
           <Label htmlFor="rcti-amount">Amount before GST ({treatment.currency})</Label>
           <Input id="rcti-amount" inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="rcti-gst">GST on the invoice (blank to work it out, 0 if GST-free)</Label>
+          <Input id="rcti-gst" inputMode="decimal" value={form.gst} onChange={(e) => setForm({ ...form, gst: e.target.value })} />
         </div>
         <div className="space-y-1">
           <Label htmlFor="rcti-report">Job (report ID, optional)</Label>

@@ -38,6 +38,7 @@ import {
 } from "@/lib/integrations/xero/account-code-resolver";
 import {
   buildCostItemDrafts,
+  parseRequirements,
   parseReviewedRows,
 } from "@/lib/onboarding-import/confirm";
 import { CLIENT_KINDS, type ClientKindValue } from "@/lib/onboarding-import/types";
@@ -162,7 +163,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      const requirements = Array.isArray(body.requirements) ? body.requirements.slice(0, 200) : [];
+      const requirements = parseRequirements(body.requirements);
       const fileName = text(body.fileName, 200);
 
       const library = await prisma.$transaction(async (tx) => {
@@ -173,7 +174,7 @@ export async function POST(request: NextRequest) {
             description: fileName ? `Imported from ${fileName}` : "Imported price list",
             userId,
             workspaceId: workspace?.id ?? null,
-            contractRequirements: requirements.length ? (requirements as object[]) : undefined,
+            contractRequirements: requirements.length ? (requirements as unknown as object[]) : undefined,
           },
           select: { id: true, name: true },
         });

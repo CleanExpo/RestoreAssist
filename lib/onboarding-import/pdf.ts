@@ -129,7 +129,50 @@ export function amountIsInQuote(amount: number, quote: string): boolean {
   return amountsInQuote(quote).includes(amount);
 }
 
-const GST_VALUES: ProposedGstTreatment[] = ["exclusive", "inclusive", "gst_free", "unknown"];
+type StatedGst = Exclude<ProposedGstTreatment, "unknown">;
+
+/**
+ * GST wordings, read in this order. Each is taken out once read, so "not
+ * including GST" is never also "including GST".
+ */
+const GST_WORDINGS: [StatedGst, RegExp][] = [
+  ["gst_free", /\bgst[ -]?(free|exempt)\b|\bno gst\b|\bexempt from gst\b/g],
+  [
+    "exclusive",
+    /\bnot includ\w* (of )?(the )?gst\b|\bgst (is |are )?(not includ\w*|exclu\w*|extra|additional)\b|\b(ex|excl|exclu\w*)\b\.?\s*(of )?(the )?gst\b|\bbefore gst\b|(\bplus|\+) ?gst\b/g,
+  ],
+  ["inclusive", /\b(inc|incl|inclu\w*)\b\.?\s*(of )?(the )?gst\b|\bgst (is |are )?(inc|incl|included|inclusive)\b/g],
+];
+
+/** Every GST treatment a piece of text states. Mentioning GST or tax states nothing. */
+function gstStatedIn(text: string): StatedGst[] {
+  let rest = norm(text);
+  return GST_WORDINGS.flatMap(([value, wording]) => {
+    const left = rest.replace(wording, " ; ");
+    const stated = left !== rest;
+    rest = left;
+    return stated ? [value] : [];
+  });
+}
+
+/**
+ * The document decides GST, and the AI has to agree; otherwise the owner does
+ * (RA-9215). Wording on the line itself wins. Failing that, the document's only
+ * wording applies to every price, except "GST free", which describes one line.
+ */
+function gstOf(ai: unknown, quote: string, inDocument: StatedGst[]): { gst: ProposedGstTreatment; warning?: string } {
+  const onLine = gstStatedIn(quote);
+  const choices = onLine.length ? onLine : inDocument;
+  const settled = choices.length === 1 && (onLine.length === 1 || choices[0] !== "gst_free");
+  if (settled && ai === choices[0]) return { gst: choices[0] };
+  return {
+    gst: "unknown",
+    warning: choices.length
+      ? "We couldn't confirm how the document treats GST on this price"
+      : "The document doesn't say whether this price includes GST",
+  };
+}
+
 const REQ_KINDS: ProposedRequirement["kind"][] = ["payment_terms", "evidence", "report", "other"];
 
 function str(v: unknown): string {
@@ -145,7 +188,7 @@ export function verifyAiRows(
   const rows: ProposedRateRow[] = [];
   const requirements: ProposedRequirement[] = [];
   let dropped = 0;
-  const mentionsTax = /\bgst\b|\btax/i.test(documentText);
+  const gstInDocument = gstStatedIn(documentText);
   for (const r of Array.isArray(obj.rows) ? obj.rows : []) {
     if (!r || typeof r !== "object") {
       dropped++;
@@ -166,19 +209,15 @@ export function verifyAiRows(
       amount = null;
     }
     if (amount === null && !warnings.length) warnings.push("No price found for this line");
-    // The AI can't report GST wording from a document that has none.
-    const gst =
-      mentionsTax && GST_VALUES.includes(rec.gst as ProposedGstTreatment)
-        ? (rec.gst as ProposedGstTreatment)
-        : "unknown";
-    if (gst === "unknown") warnings.push("The document doesn't say whether this price includes GST");
+    const { gst, warning } = gstOf(rec.gst, quote, gstInDocument);
+    if (warning) warnings.push(warning);
     const unit = str(rec.unit);
     if (!unit) warnings.push("No unit in the document");
     const page = typeof rec.page === "number" && Number.isInteger(rec.page) ? rec.page : null;
     rows.push({
       code: str(rec.code) || null,
       description,
-      unit: unit || "each",
+      unit,
       amount,
       gst,
       category: str(rec.category) || "Uncategorised",

@@ -41,7 +41,7 @@ async function gate(request: NextRequest) {
 async function insurerClient(request: NextRequest, id: string, userId: string) {
   const client = await prisma.client.findFirst({
     where: { id, userId },
-    select: { id: true, clientKind: true },
+    select: { id: true, name: true, clientKind: true },
   });
   if (!client) {
     return {
@@ -139,6 +139,7 @@ export async function POST(request: NextRequest, { params }: Params) {
         data: {
           userId: g.userId,
           clientId: id,
+          insurerName: c.client.name,
           reportId: v.reportId,
           rctiNumber: v.rctiNumber,
           issueDate: v.issueDate,

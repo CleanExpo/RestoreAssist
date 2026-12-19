@@ -4,7 +4,8 @@
 CREATE TABLE "InsurerIssuedInvoice" (
     "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
-    "clientId" TEXT NOT NULL,
+    "clientId" TEXT,
+    "insurerName" TEXT NOT NULL,
     "reportId" TEXT,
     "rctiNumber" VARCHAR(100) NOT NULL,
     "issueDate" TIMESTAMP(3) NOT NULL,
@@ -21,10 +22,11 @@ CREATE TABLE "InsurerIssuedInvoice" (
 CREATE UNIQUE INDEX "InsurerIssuedInvoice_userId_clientId_rctiNumber_key" ON "InsurerIssuedInvoice"("userId", "clientId", "rctiNumber");
 CREATE INDEX "InsurerIssuedInvoice_userId_reportId_idx" ON "InsurerIssuedInvoice"("userId", "reportId");
 
-ALTER TABLE "InsurerIssuedInvoice" ADD CONSTRAINT "InsurerIssuedInvoice_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
--- NO ACTION, not CASCADE: deleting a client must not delete tax invoices. Checked at the
--- end of the statement, so removing the whole account (User cascades to both) still works.
-ALTER TABLE "InsurerIssuedInvoice" ADD CONSTRAINT "InsurerIssuedInvoice_clientId_fkey" FOREIGN KEY ("clientId") REFERENCES "Client"("id") ON DELETE NO ACTION ON UPDATE CASCADE;
+-- Tax records: no delete may take them along. A user who still holds any cannot be
+-- deleted (account closing hands them to the retention owner first), and one whose
+-- client is deleted stays, with the insurer's name on it.
+ALTER TABLE "InsurerIssuedInvoice" ADD CONSTRAINT "InsurerIssuedInvoice_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE NO ACTION ON UPDATE CASCADE;
+ALTER TABLE "InsurerIssuedInvoice" ADD CONSTRAINT "InsurerIssuedInvoice_clientId_fkey" FOREIGN KEY ("clientId") REFERENCES "Client"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- Server-only, like the other money ledgers: RLS on with no client policy, so
 -- only the application's server connection (which scopes by userId) reads it.
