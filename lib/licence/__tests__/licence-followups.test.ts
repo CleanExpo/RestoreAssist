@@ -193,10 +193,11 @@ describe("3. reads and exports of a lapsed add-on stay open", () => {
     ["ended past grace", (): string => issue(base), AFTER_LICENCE],
     ["missing", (): string => "", IN_TERM],
     ["changed", (): string => `${issue(base)}x`, IN_TERM],
-  ])("never locks away the business's own records (licence %s)", async (_name, licence, now) => {
+  ])("lists what a connection brought in, and nothing new (licence %s)", async (_name, licence, now) => {
     selfHosted(licence(), now);
-    expect((await requireAddon("owner_1", "VOICE", { access: "saved_records" })).allowed).toBe(true);
-    expect((await requireAddon("owner_1", "VOICE", { access: "pack_content" })).allowed).toBe(false);
+    expect((await checkIntegrationAccess("owner_1", "XERO", "saved_records")).isAllowed).toBe(true);
+    expect((await checkIntegrationAccess("owner_1", "XERO", "new_work")).isAllowed).toBe(false);
+    expect((await checkIntegrationAccess("owner_1", "XERO")).isAllowed).toBe(false);
     expect((await requireAddon("owner_1", "VOICE", { access: "new_work" })).allowed).toBe(false);
   });
 
@@ -220,7 +221,7 @@ describe("3. reads and exports of a lapsed add-on stay open", () => {
           const src = readFileSync(full, "utf8");
           if (!/(requireAddon\w*|isAddonEntitled\w*)\(/.test(src)) continue;
           const file = full.slice(process.cwd().length + 1).split("\\").join("/");
-          found[file] = [...src.matchAll(/access: "(new_work|pack_content|saved_records)"/g)].map((m) => m[1]);
+          found[file] = [...src.matchAll(/access: "(new_work|pack_content)"/g)].map((m) => m[1]);
         }
       }
     };

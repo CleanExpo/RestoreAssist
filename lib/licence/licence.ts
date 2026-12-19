@@ -77,6 +77,8 @@ function b64urlDecode(s: string): Buffer {
 function isAddonList(v: unknown): v is LicenceAddon[] | undefined {
   if (v === undefined) return true;
   if (!Array.isArray(v)) return false;
+  // Two entries for one add-on could disagree about its end date.
+  if (new Set(v.map((a) => (a as LicenceAddon | null)?.sku)).size !== v.length) return false;
   return v.every(
     (a) =>
       !!a &&
@@ -97,11 +99,12 @@ function isPayload(v: unknown): v is LicencePayload {
     p.licenceId.length > 0 &&
     typeof p.businessName === "string" &&
     typeof p.seats === "number" &&
-    Number.isInteger(p.seats) &&
+    Number.isSafeInteger(p.seats) &&
     p.seats > 0 &&
     typeof p.expiresAt === "string" &&
     !Number.isNaN(Date.parse(p.expiresAt)) &&
-    typeof p.plan === "string"
+    typeof p.plan === "string" &&
+    p.plan.length > 0
   );
 }
 
@@ -307,7 +310,7 @@ export function resetLicenceCache(): void {
 
 /**
  * Requests that stay allowed in read-only mode: every read except the
- * scheduled jobs below, plus sign-in,
+ * scheduled jobs and READ_ONLY_REFUSED_READS below, plus sign-in,
  * exports and the licence itself, so data is never locked away.
  */
 const READ_ONLY_ALLOWED_PREFIXES = [
@@ -363,12 +366,32 @@ export const READ_ONLY_ALLOWED_CRONS: readonly string[] = [
 ];
 const CRON_PREFIX = "/api/cron/";
 
+/**
+ * Addresses that answer a GET only to start or finish connecting another
+ * service. That is new work, so they are refused in read-only mode; what an
+ * existing connection already brought in stays readable.
+ * lib/licence/__tests__/read-only-reads.test.ts follows every GET and fails on
+ * one that saves something and is neither listed here nor explained there.
+ */
+export const READ_ONLY_REFUSED_READS: readonly string[] = [
+  "/api/integrations/oauth/[provider]/callback",
+  "/api/oauth/google-drive/callback",
+  "/api/oauth/google-drive/start",
+  "/api/oauth/microsoft-onedrive/callback",
+  "/api/oauth/microsoft-onedrive/start",
+];
+const READ_ONLY_REFUSED_PATTERNS = READ_ONLY_REFUSED_READS.map(
+  (path) => new RegExp(`^${path.replace(/\[[^\]]+\]/g, "[^/]+")}/?$`),
+);
+
 export function isAllowedWhenReadOnly(method: string, pathname: string): boolean {
   if (pathname.startsWith(CRON_PREFIX)) {
     return READ_ONLY_ALLOWED_CRONS.includes(pathname.slice(CRON_PREFIX.length).replace(/\/$/, ""));
   }
   const m = method.toUpperCase();
-  if (m === "GET" || m === "HEAD" || m === "OPTIONS") return true;
+  if (m === "GET" || m === "HEAD" || m === "OPTIONS") {
+    return !READ_ONLY_REFUSED_PATTERNS.some((p) => p.test(pathname));
+  }
   if (READ_ONLY_ALLOWED_PATTERNS.some((p) => p.test(`${m} ${pathname}`))) return true;
   return READ_ONLY_ALLOWED_PREFIXES.some((p) => pathname.startsWith(p));
 }

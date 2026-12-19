@@ -15,6 +15,7 @@ import {
 } from "@/lib/trial-handling";
 import { sanitizeString, isValidABN } from "@/lib/sanitize";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import { getLicenceStatus, isLicenceEnforcedNow } from "@/lib/licence/licence";
 
 // Free-trial grant — sourced from PRICING_CONFIG (the SSOT) so the profile
 // auto-create path grants the same 15-day / 30-credit trial as email/register,
@@ -93,17 +94,29 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      // Create Stripe customer for new user
+      const licence = getLicenceStatus();
+      if (!licence.writable) {
+        return apiError(request, {
+          code: "FORBIDDEN",
+          message: licence.message,
+          status: 403,
+        });
+      }
+
+      // Create Stripe customer for new user. Nobody buys a plan on a client's
+      // own server, so none is made there.
       let stripeCustomerId = null;
       try {
-        const stripeCustomer = await stripe.customers.create({
-          email: session.user.email!,
-          name: session.user.name || undefined,
-          metadata: {
-            userId: session.user.id,
-          },
-        });
-        stripeCustomerId = stripeCustomer.id;
+        if (!isLicenceEnforcedNow()) {
+          const stripeCustomer = await stripe.customers.create({
+            email: session.user.email!,
+            name: session.user.name || undefined,
+            metadata: {
+              userId: session.user.id,
+            },
+          });
+          stripeCustomerId = stripeCustomer.id;
+        }
       } catch (stripeError) {
         console.error("Error creating Stripe customer:", stripeError);
         // Continue without Stripe customer ID - user can still use the app

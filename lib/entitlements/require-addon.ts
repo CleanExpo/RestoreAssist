@@ -301,17 +301,15 @@ export async function requireAddon(
  */
 export interface AddonGateOptions {
   /**
-   * What the check guards. Required, so a new caller has to decide. The three
+   * What the check guards. Required, so a new caller has to decide. The two
    * differ only on a client's own server, once an add-on or the licence has
    * ended beyond grace:
    *   new_work       anything created, sent, synced or paid for: refused
    *   pack_content   material the add-on itself supplies (the homeowner
    *                  education articles): open if the licence ever carried it
-   *   saved_records  the business's own records, opened or exported: open for
-   *                  any reason the licence is read-only, including a missing
-   *                  or unreadable licence, so data is never locked away
+   * The business's own records are never behind an add-on check.
    */
-  access: "new_work" | "pack_content" | "saved_records";
+  access: "new_work" | "pack_content";
 }
 
 export async function requireAddonForWorkspace(
@@ -333,12 +331,10 @@ export async function requireAddonForWorkspace(
   // not read, because on a client's own server those are editable by the client.
   // The shared deployment never takes this branch.
   if (isLicenceEnforcedNow()) {
-    const licenceStatus = getLicenceStatus();
-    const access = licenceAddonAccess(licenceStatus, sku, licenceNow());
+    const access = licenceAddonAccess(getLicenceStatus(), sku, licenceNow());
     const allowed =
       access === "active" ||
-      (access === "read_only" && options.access !== "new_work") ||
-      (!licenceStatus.writable && options.access === "saved_records");
+      (access === "read_only" && options.access !== "new_work");
     if (!allowed) {
       return {
         allowed: false,

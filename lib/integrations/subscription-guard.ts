@@ -21,9 +21,9 @@ import { getLicenceStatus, isLicenceEnforcedNow } from "@/lib/licence/licence";
  * by the client. Per-add-on gates (bookkeeping, Service CRM) stay separate and
  * read the licence's add-ons themselves.
  */
-function licenceIntegrationAccess(userId: string): SubscriptionCheckResult {
+function licenceIntegrationAccess(userId: string, access: IntegrationAccessKind): SubscriptionCheckResult {
   const status = getLicenceStatus();
-  if (status.writable) {
+  if (status.writable || access === "saved_records") {
     return {
       isAllowed: true,
       userId,
@@ -82,6 +82,13 @@ export async function businessOwnerHasPaidHistory(userId: string): Promise<boole
   return ownerHasPaidHistory(owner);
 }
 
+/**
+ * What the check guards. The two differ only on a client's own server:
+ *   new_work       connect, sync, import or send: needs a licence in force
+ *   saved_records  list what a connection already brought in: always open
+ */
+export type IntegrationAccessKind = "new_work" | "saved_records";
+
 export interface SubscriptionCheckResult {
   isAllowed: boolean;
   userId: string;
@@ -101,11 +108,13 @@ export interface SubscriptionCheckResult {
  * @param userId - The authenticated user ID to check
  * @param provider - Provider being accessed; omitted calls cannot use the
  *   Founding Trial exception.
+ * @param access - What the check guards; the stricter new_work unless said.
  * @returns SubscriptionCheckResult with access decision and details
  */
 export async function checkIntegrationAccess(
   userId: string,
   provider?: string,
+  access: IntegrationAccessKind = "new_work",
 ): Promise<SubscriptionCheckResult> {
   if (isLicenceEnforcedNow()) {
     const exists = await prisma.user.findUnique({
@@ -121,7 +130,7 @@ export async function checkIntegrationAccess(
         error: "User not found",
       };
     }
-    return licenceIntegrationAccess(userId);
+    return licenceIntegrationAccess(userId, access);
   }
 
   // Bypass subscription check in development mode

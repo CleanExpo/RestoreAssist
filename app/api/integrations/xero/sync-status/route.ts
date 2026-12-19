@@ -10,6 +10,7 @@
  *   ?entityType=invoice|credit_note|payment|contact|transition
  */
 import { effectivePlan } from "@/lib/billing/effective-plan";
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -42,14 +43,15 @@ export async function GET(request: NextRequest) {
   }
 
   // Subscription gate (rule #8) — sync-status is part of the paid integration
-  // surface. Allow TRIAL / ACTIVE / LIFETIME.
+  // surface. Allow TRIAL / ACTIVE / LIFETIME. On a client's own server these are
+  // the business's saved records, which stay open whatever the licence says.
   const user = await prisma.user.findUnique({
     where: { id: session.user.id },
     select: { subscriptionStatus: true, lifetimeAccess: true },
   });
   const status = effectivePlan(user).subscriptionStatus;
   const isPaid = status === "TRIAL" || status === "ACTIVE";
-  if (!isPaid) {
+  if (!isPaid && !isLicenceEnforcedNow()) {
     return apiError(request, {
       code: "PAYMENT_REQUIRED",
       message: "Subscription required",

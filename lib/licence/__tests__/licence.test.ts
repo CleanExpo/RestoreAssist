@@ -87,6 +87,19 @@ describe("evaluateLicence", () => {
     expect(s.message).toMatch(/not configured/);
   });
 
+  it.each([
+    ["an empty plan", { plan: "" }],
+    ["a seat count too large to be exact", { seats: Number.MAX_SAFE_INTEGER + 2 }],
+    ["one add-on listed twice", {
+      addons: [
+        { sku: "BOOKKEEPING", expiresAt: "2027-01-01T00:00:00.000Z" },
+        { sku: "BOOKKEEPING", expiresAt: "2020-01-01T00:00:00.000Z" },
+      ],
+    }],
+  ])("rejects a signed licence with %s", (_name, change) => {
+    expect(evaluateLicence(issue({ ...payload, ...change }), publicKey, new Date(expiry - DAY)).state).toBe("read_only");
+  });
+
   it("rejects malformed input without throwing", () => {
     for (const bad of ["RA1", "RA2.a.b", "RA1.!!!.???", "x.y.z.w"]) {
       expect(evaluateLicence(bad, publicKey).state).toBe("read_only");

@@ -38,7 +38,11 @@ export async function GET(
     }
 
     // Check subscription status - external integrations require paid subscription
-    const subscriptionCheck = await checkIntegrationAccess(session.user.id, (await params).provider);
+    const subscriptionCheck = await checkIntegrationAccess(
+      session.user.id,
+      (await params).provider,
+      "saved_records",
+    );
     if (!subscriptionCheck.isAllowed) {
       return NextResponse.json(
         createSubscriptionRequiredResponse(subscriptionCheck),
