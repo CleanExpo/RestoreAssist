@@ -5,16 +5,18 @@
  * invoice still exists, a row in its history. Nothing is ever refunded here;
  * that is the business's decision.
  *
- * Nothing in this file throws. It runs after staff work has been saved and
- * inside webhook error handling, and must not undo either.
+ * raiseCheckoutNotClosed never throws: it runs after staff work has been saved
+ * and must not undo it. raiseUnrecordedPayment throws when the notice could not
+ * be saved, so the webhook answers with a failure and Stripe sends the payment
+ * again; otherwise nobody would know the money had arrived.
  */
 import type { Prisma } from "@prisma/client";
 import type Stripe from "stripe";
 import { canSeeMoney } from "@/lib/auth/redact-money";
-import { createNotification } from "@/lib/notifications";
+import { tryCreateNotification } from "@/lib/notifications";
 import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
-import { unlinkedInvoiceOwnerId, unlinkedInvoiceOwnsAccount } from "./invoice-business";
+import { unlinkedInvoiceOwnerId, unlinkedInvoiceOwnsAccount, worksFor } from "./invoice-business";
 
 interface AlertedInvoice {
   id: string;
@@ -36,17 +38,25 @@ async function recordOnce(
   }
 }
 
-/** Notifies those of `userIds` who may see prices. `key` makes it once each. */
+/**
+ * Notifies those of `userIds` who may see prices. `key` makes it once each.
+ * Throws when a notice could not be saved. Having nobody to tell is reported
+ * and is not a failure, because trying again would not change it.
+ */
 async function notify(
   userIds: (string | null | undefined)[],
   key: string,
   notice: { title: string; message: string; type: "WARNING" | "ERROR"; link: string },
 ): Promise<void> {
   let told = 0;
+  let failed = 0;
   for (const userId of new Set(userIds)) {
     if (!userId || !(await canSeeMoney({ user: { id: userId } }))) continue;
-    await createNotification({ userId, ...notice, onceId: `${key}:${userId}` });
-    told++;
+    if (await tryCreateNotification({ userId, ...notice, onceId: `${key}:${userId}` })) told++;
+    else failed++;
+  }
+  if (failed > 0) {
+    throw new Error(`The business could not be told: ${notice.title}`);
   }
   if (told === 0) {
     reportError(new Error(`No one in the business could be told: ${notice.title}`), {
@@ -57,17 +67,14 @@ async function notify(
 }
 
 /**
- * Who hears about an invoice: whoever made it and the owner of its business.
- * A failed owner lookup still tells its maker.
+ * Who hears about an invoice: the owner of its business, and whoever made it
+ * while they still work there. Someone who has moved to another business must
+ * not hear about their old one's customers.
  */
-async function peopleOf(invoice: AlertedInvoice): Promise<(string | null)[]> {
-  if (invoice.workspace) return [invoice.userId, invoice.workspace.ownerId];
-  try {
-    return [invoice.userId, await unlinkedInvoiceOwnerId(invoice.id)];
-  } catch (error) {
-    reportError(error, { stage: "invoice-payment-alert:owner" });
-    return [invoice.userId];
-  }
+async function peopleOf(invoice: AlertedInvoice): Promise<string[]> {
+  const ownerId = invoice.workspace?.ownerId ?? (await unlinkedInvoiceOwnerId(invoice.id));
+  if (!ownerId) return [];
+  return (await worksFor(invoice.userId, ownerId)) ? [ownerId, invoice.userId] : [ownerId];
 }
 
 /** A payment page for this invoice is out of date and could not be closed. */
@@ -122,6 +129,8 @@ async function openedOn(invoiceId: string, stripeAccountId: string): Promise<boo
  * holds a connected account can write any metadata, so the invoice's business
  * is told only when the account is its own or one this app opened a checkout
  * on. Otherwise the account's own business is told, without the invoice.
+ *
+ * Throws when the notice could not be saved (see the top of this file).
  */
 export async function raiseUnrecordedPayment(
   payment: Stripe.PaymentIntent,
@@ -197,5 +206,6 @@ export async function raiseUnrecordedPayment(
     });
   } catch (error) {
     reportError(error, { stage: "invoice-payment-alert:unrecorded" });
+    throw new Error(`The business could not be told about payment ${payment.id}`, { cause: error });
   }
 }

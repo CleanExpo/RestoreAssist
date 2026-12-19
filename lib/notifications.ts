@@ -25,6 +25,16 @@ interface CreateNotificationInput {
 export async function createNotification(
   input: CreateNotificationInput,
 ): Promise<void> {
+  await tryCreateNotification(input);
+}
+
+/**
+ * The same, for a caller that must know whether the notice exists. Never
+ * throws: true when it was written now or before, false when it was not.
+ */
+export async function tryCreateNotification(
+  input: CreateNotificationInput,
+): Promise<boolean> {
   try {
     await prisma.notification.create({
       data: {
@@ -36,12 +46,14 @@ export async function createNotification(
         link: input.link,
       },
     });
+    return true;
   } catch (err) {
     if (input.onceId && (err as { code?: string } | null)?.code === "P2002") {
-      return; // already written
+      return true; // already written
     }
     // Don't throw — notification creation should never break the primary operation
     console.error("[Notifications] Failed to create notification:", err);
+    return false;
   }
 }
 

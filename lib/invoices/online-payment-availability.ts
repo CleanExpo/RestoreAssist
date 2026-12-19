@@ -40,7 +40,7 @@ export const ONLINE_PAYMENT_REASON_MESSAGES: Record<
   FLAG_OFF:
     "Online payment for invoices is not available yet. Record the payment against the invoice instead.",
   NO_WORKSPACE:
-    "This invoice is not linked to a business workspace, so it cannot be paid online. Record the payment against the invoice instead.",
+    "We could not confirm which business this invoice belongs to, so it cannot be paid online. Record the payment against the invoice instead.",
   NO_ADDON:
     "Online payment needs the Payments Collection add-on. Record the payment against the invoice instead.",
   NOT_CONNECTED:

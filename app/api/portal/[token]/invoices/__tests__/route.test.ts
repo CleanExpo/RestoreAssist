@@ -34,6 +34,7 @@ const call = (token = CURRENT_TOKEN) =>
   });
 const future = new Date(Date.now() + 86_400_000);
 const invoice = {
+  customerEmail: "home@example.test",
   invoiceNumber: "INV-1",
   amountDue: 110_000,
   currency: "AUD",
@@ -58,7 +59,9 @@ beforeEach(() => {
       : null,
   );
   p.inspection.findFirst.mockResolvedValue({ id: "insp_1" });
-  p.inspection.findUnique.mockResolvedValue({ report: { id: "rep_1" } });
+  p.inspection.findUnique.mockResolvedValue({
+    report: { id: "rep_1", client: { email: "Home@example.test" } },
+  });
   p.invoice.findMany.mockResolvedValue([invoice]);
 });
 
@@ -83,6 +86,28 @@ describe("GET /api/portal/[token]/invoices", () => {
     expect(args.where.amountDue).toEqual({ gt: 0 });
     expect([...args.where.status.in].sort()).toEqual(["OVERDUE", "PARTIALLY_PAID", "SENT", "VIEWED"]);
     expect(args.take).toBeGreaterThan(0);
+  });
+
+  // One job can be billed to several payers: the insurer, and the homeowner's excess.
+  it("never lists an invoice addressed to someone else on the same job", async () => {
+    p.invoice.findMany.mockResolvedValue([
+      { ...invoice, invoiceNumber: "INV-INSURER", customerEmail: "claims@insurer.test" },
+      invoice,
+      // The database match treats "_" as any character, so the route checks again.
+      { ...invoice, invoiceNumber: "INV-NEAR", customerEmail: "homeXexample.test" },
+    ]);
+    const listed = (await (await call()).json()).invoices;
+    expect(listed.map((i: { invoiceNumber: string }) => i.invoiceNumber)).toEqual(["INV-1"]);
+    expect(p.invoice.findMany.mock.calls[0][0].where.customerEmail).toEqual({
+      equals: "Home@example.test",
+      mode: "insensitive",
+    });
+  });
+
+  it.each([null, "", "  "])("lists nothing when the client has no email (%j)", async (email) => {
+    p.inspection.findUnique.mockResolvedValue({ report: { id: "rep_1", client: { email } } });
+    expect((await (await call()).json()).invoices).toEqual([]);
+    expect(p.invoice.findMany).not.toHaveBeenCalled();
   });
 
   it("returns 401 for an unknown token without reading invoices", async () => {

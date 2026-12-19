@@ -152,4 +152,16 @@ describe("platform webhook with Connect invoice payments on", () => {
     expect(notice.message).toContain("INV-0001");
     expect(notice.message).toContain("RestoreAssist's Stripe account");
   });
+
+  it("flag on: answers 500 when the business could not be told, so Stripe sends it again", async () => {
+    process.env.INVOICE_ONLINE_PAYMENT_ENABLED = "true";
+    vi.mocked(prisma.notification.create).mockRejectedValueOnce(new Error("database unavailable"));
+    const res = await POST(req());
+    expect(res.status).toBe(500);
+    const written = vi
+      .mocked(prisma.stripeWebhookEvent.updateMany)
+      .mock.calls.map((c) => (c[0] as { data: { status?: string } }).data.status);
+    expect(written).toContain("FAILED");
+    expect(written).not.toContain("SKIPPED");
+  });
 });

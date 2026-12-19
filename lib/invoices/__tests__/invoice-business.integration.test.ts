@@ -243,7 +243,7 @@ describe.skipIf(!process.env.DATABASE_URL)("card payment of an invoice with no w
       where: { message: { contains: pi.id } },
       select: { userId: true },
     });
-    expect(told.map((n) => n.userId)).toContain(a.owner);
-    expect(told.map((n) => n.userId)).not.toContain(b.owner);
+    // Not its maker either: they now work for the other business.
+    expect(told.map((n) => n.userId)).toEqual([a.owner]);
   });
 });

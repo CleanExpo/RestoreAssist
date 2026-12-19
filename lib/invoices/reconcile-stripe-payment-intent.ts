@@ -377,7 +377,9 @@ export async function reconcileInvoicePaymentIntent(
       const code = (error as { code?: string })?.code;
       if (code === "P2034" && attempt < 3) continue;
       if (error instanceof UnrecordablePaymentError) {
-        await raiseUnrecordedPayment(paymentIntent, options.connectedAccountId);
+        // Already reported if it fails. The refusal below is the reason to
+        // keep, and it makes Stripe send the payment again either way.
+        await raiseUnrecordedPayment(paymentIntent, options.connectedAccountId).catch(() => {});
       }
       throw error;
     }
@@ -389,6 +391,8 @@ export async function reconcileInvoicePaymentIntent(
       invoiceId,
       paymentIntentId: paymentIntent.id,
     });
+    // First: if the business cannot be told, this throws and Stripe retries.
+    await raiseUnrecordedPayment(paymentIntent, options.connectedAccountId);
     await prisma.stripeWebhookEvent.updateMany({
       where: { stripeEventId: event.id },
       data: {
@@ -397,7 +401,6 @@ export async function reconcileInvoicePaymentIntent(
         errorMessage: `Invoice ${invoiceId} was not found`,
       },
     });
-    await raiseUnrecordedPayment(paymentIntent, options.connectedAccountId);
     return { kind: "orphan", invoiceId };
   }
 

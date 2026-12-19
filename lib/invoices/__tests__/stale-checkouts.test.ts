@@ -13,6 +13,8 @@ const w = vi.hoisted(() => ({
   sessions: new Map<string, Record<string, any>>(),
   stripeDown: false,
   dbDown: false,
+  noticesDown: false,
+  worksFor: {} as Record<string, string>,
   blind: new Set<string>(),
   recorded: new Set<string>(),
   accountOwner: {} as Record<string, string>,
@@ -74,7 +76,16 @@ vi.mock("@/lib/prisma", () => {
           (r) => r.action === where.action && (!where.createdAt?.gt || r.createdAt > where.createdAt.gt),
         ),
     },
-    notification: { create: insert(w.notices) },
+    notification: {
+      create: async (args: { data: Loose }) => {
+        if (w.noticesDown) throw new Error("notification table unavailable");
+        return insert(w.notices)(args);
+      },
+    },
+    user: {
+      findUnique: async ({ where }: any) =>
+        w.worksFor[where.id] ? { organization: { ownerId: w.worksFor[where.id] } } : null,
+    },
     invoicePayment: {
       findUnique: async ({ where }: any) =>
         w.recorded.has(where.stripePaymentIntentId) ? { id: "pay" } : null,
@@ -118,7 +129,8 @@ beforeEach(() => {
   w.sessions.clear();
   w.blind.clear();
   w.recorded.clear();
-  w.stripeDown = w.dbDown = false;
+  w.stripeDown = w.dbDown = w.noticesDown = false;
+  w.worksFor = { u_staff: "u_owner" };
   w.accountOwner = { acct_firm: "u_owner" };
   w.invoice = {
     id: "inv_1",
@@ -213,6 +225,23 @@ describe("closeStaleCheckouts", () => {
     await closeStaleCheckouts("inv_1");
     expect(told()).toEqual(["u_owner"]);
   });
+
+  it("does not send the notice to its maker once they work for another business", async () => {
+    addSession("cs_1", 11_000);
+    w.worksFor.u_staff = "u_other";
+    w.invoice!.status = "CANCELLED";
+    w.stripeDown = true;
+    await closeStaleCheckouts("inv_1");
+    expect(told()).toEqual(["u_owner"]);
+  });
+
+  it("never throws when the notice cannot be saved", async () => {
+    addSession("cs_1", 11_000);
+    w.invoice!.status = "CANCELLED";
+    w.stripeDown = w.noticesDown = true;
+    await expect(closeStaleCheckouts("inv_1")).resolves.toBeUndefined();
+    expect(raised()).toHaveLength(1);
+  });
 });
 
 describe("a payment that cannot be recorded reaches the business", () => {
@@ -272,5 +301,39 @@ describe("a payment that cannot be recorded reaches the business", () => {
     expect(told()).toEqual(["u_other"]);
     expect(w.notices[0].link).not.toContain("inv_1");
     expect(w.notices[0].message).not.toContain("INV-0001");
+  });
+
+  it("is not told to its maker once they work for another business", async () => {
+    w.worksFor.u_staff = "u_other";
+    w.invoice!.status = "CANCELLED";
+    await expect(pay("acct_firm")).rejects.toThrow(/does not match invoice/);
+    expect(told()).toEqual(["u_owner"]);
+  });
+
+  // These two outcomes are otherwise answered 200, and Stripe would not send
+  // the payment again: a lost notice would leave nobody knowing of the money.
+  it.each([
+    ["the invoice is gone", "acct_firm", () => void (w.invoice = null)],
+    ["the account is not the invoice's", "acct_other", () => void (w.accountOwner.acct_other = "u_other")],
+  ])("when %s and the notice cannot be saved: fails, so Stripe sends it again", async (_n, account, set) => {
+    set();
+    w.noticesDown = true;
+    await expect(pay(account)).rejects.toThrow(/could not be told/);
+    w.noticesDown = false;
+    await pay(account);
+    expect(w.notices).toHaveLength(1);
+  });
+
+  it("keeps the reason a payment was refused when the notice cannot be saved", async () => {
+    w.invoice!.status = "CANCELLED";
+    w.noticesDown = true;
+    await expect(pay("acct_firm")).rejects.toThrow(/does not match invoice/);
+  });
+
+  it("does not ask Stripe to keep retrying when there is nobody to tell", async () => {
+    w.invoice = null;
+    w.accountOwner = {};
+    expect((await pay("acct_firm")).kind).toBe("orphan");
+    expect(console.error).toHaveBeenCalled();
   });
 });

@@ -8,6 +8,12 @@
  * money and have an unexpired public link are listed; nothing else about
  * them is returned.
  *
+ * Only invoices addressed to this job's client are listed. One job can be
+ * billed to several payers (the insurer, and the homeowner's excess), and an
+ * invoice's page shows its payer's name, email and address. The address on the
+ * invoice decides, not its clientId: a hand-made invoice can carry the job's
+ * client and be addressed to someone else.
+ *
  * The link is checked the way every other portal route checks it: the account
  * links clients are sent today first, the older signed links second. Staff who
  * may not see prices and open the link while signed in get an empty list
@@ -63,20 +69,23 @@ export async function GET(
 
     const inspection = await prisma.inspection.findUnique({
       where: { id: resolved.inspectionId },
-      select: { report: { select: { id: true } } },
+      select: { report: { select: { id: true, client: { select: { email: true } } } } },
     });
     const reportId = inspection?.report?.id;
-    if (!reportId) return NextResponse.json({ invoices: [] });
+    const clientEmail = inspection?.report?.client?.email;
+    if (!reportId || !clientEmail?.trim()) return NextResponse.json({ invoices: [] });
 
     const rows = await prisma.invoice.findMany({
       where: {
         reportId,
+        customerEmail: { equals: clientEmail, mode: "insensitive" },
         status: { in: [...OUTSTANDING_STATUSES] },
         amountDue: { gt: 0 },
         publicToken: { not: null },
       },
       select: {
         invoiceNumber: true,
+        customerEmail: true,
         amountDue: true,
         currency: true,
         publicToken: true,
@@ -87,6 +96,8 @@ export async function GET(
     });
 
     const invoices: PortalInvoiceItem[] = rows
+      // Again here: the database's case-blind match reads "_" as any character.
+      .filter((r) => r.customerEmail.toLowerCase() === clientEmail.toLowerCase())
       .filter((r) => isPublicTokenValid(r, r.publicToken).valid)
       .map((r) => ({
         invoiceNumber: r.invoiceNumber,

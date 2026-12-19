@@ -47,6 +47,16 @@ export async function unlinkedInvoiceOwnsAccount(
   );
 }
 
+/** Is this person in `ownerId`'s business today, as its owner or a member? */
+export async function worksFor(userId: string, ownerId: string): Promise<boolean> {
+  if (userId === ownerId) return true;
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { organization: { select: { ownerId: true } } },
+  });
+  return user?.organization?.ownerId === ownerId;
+}
+
 /** The owner to tell about an unlinked invoice, or null when unproven. */
 export async function unlinkedInvoiceOwnerId(invoiceId: string): Promise<string | null> {
   const invoice = await prisma.invoice.findUnique({
