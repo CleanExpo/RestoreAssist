@@ -318,8 +318,8 @@ export default function SignupForm() {
                   3. Optional: Setup Business Profile
                 </p>
                 <p className="text-slate-600">
-                  Add your business details to personalize your reports
-                  (available after upgrade).
+                  Add your business details to personalise your reports. Takes
+                  about 3 minutes.
                 </p>
               </div>
 
@@ -328,8 +328,7 @@ export default function SignupForm() {
                   4. Optional: Configure Pricing
                 </p>
                 <p className="text-slate-600">
-                  Set your company's rates for accurate cost estimates
-                  (available after upgrade).
+                  Set your company's rates for accurate cost estimates.
                 </p>
               </div>
 
@@ -516,6 +515,7 @@ export default function SignupForm() {
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full pl-10 pr-12 py-3 bg-white border border-slate-200 rounded-xl text-brand-navy placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-harbour/25 focus:border-brand-harbour transition-all duration-300"
                   placeholder="Create a password"
+                  aria-describedby="password-hint"
                   required
                 />
                 <button
@@ -527,6 +527,19 @@ export default function SignupForm() {
                   {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
                 </button>
               </div>
+              <p id="password-hint" className="mt-2 text-sm text-slate-600">
+                At least 12 characters. A short sentence works well.{" "}
+                <span
+                  aria-live="polite"
+                  className={
+                    password.length >= 12 ? "font-medium text-green-700" : undefined
+                  }
+                >
+                  {password.length >= 12
+                    ? `${password.length} characters — minimum met`
+                    : `${password.length} of 12 characters`}
+                </span>
+              </p>
             </div>
 
             {/* Error Message */}
