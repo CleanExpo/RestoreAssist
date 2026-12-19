@@ -71,6 +71,12 @@ vi.mock("@/lib/prisma", () => ({
     affectedArea: { count: vi.fn(async () => 0) },
     scopeItem: { count: vi.fn(async () => 0) },
     moistureReading: {
+      findMany: vi.fn(
+        async ({ where }: { where: Record<string, unknown> }) =>
+          rows()
+            .filter((r) => matches(r, where))
+            .map((r) => ({ ...r, unit: null, isBaseline: false, sketchRoom: null })),
+      ),
       count: vi.fn(
         async ({ where }: { where: Record<string, unknown> }) =>
           rows().filter((r) => matches(r, where)).length,
@@ -148,5 +154,20 @@ describe("RA-8476 portal hides voided readings", () => {
     const { progressChecks } = await res.json();
     expect(progressChecks.completedCheckCount).toBe(1);
     expect(progressChecks.latestCheckDate).toBe(KEPT.toISOString());
+  });
+
+  it("the day-by-day drying view uses only live readings and never a raw value", async () => {
+    const res = await portalGet(
+      new NextRequest("http://localhost/api/portal/tok"),
+      params,
+    );
+    const body = await res.json();
+    // Only the 2 November reading is live; the voided 3 November day must not appear.
+    expect(body.dryingProgress).toHaveLength(1);
+    expect(body.dryingProgress[0].days.map((d: { date: string }) => d.date)).toEqual([
+      "2026-11-02",
+    ]);
+    // No raw moisture number reaches the homeowner (0.5 or the voided 99).
+    expect(JSON.stringify(body.dryingProgress)).not.toMatch(/0\.5|99/);
   });
 });

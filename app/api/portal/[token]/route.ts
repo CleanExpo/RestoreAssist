@@ -7,6 +7,7 @@ import {
   MAX_PORTAL_AFFECTED_AREAS,
   PORTAL_AFFECTED_AREAS_INCLUDE,
 } from "@/lib/portal/portal-affected-areas";
+import { loadPortalDryingProgress } from "@/lib/portal/drying-progress";
 
 const MAX_PORTAL_SCOPE_ITEMS = 200;
 
@@ -41,6 +42,7 @@ export async function GET(
       latestMoisture,
       affectedAreaCount,
       scopeItemCount,
+      dryingProgress,
     ] = await Promise.all([
       prisma.inspection.findUnique({
         where: { id: inspectionId },
@@ -72,6 +74,8 @@ export async function GET(
       prisma.scopeItem.count({
         where: { inspectionId, isSelected: true },
       }),
+      // Day-by-day drying per room; voided readings excluded, bounded.
+      loadPortalDryingProgress(inspectionId),
     ]);
 
     if (!inspection) {
@@ -116,6 +120,7 @@ export async function GET(
             ? "Your technician is recording drying progress."
             : "No drying progress checks have been recorded yet.",
       },
+      dryingProgress,
       reportReady: inspection.report?.status === "COMPLETED",
     };
 
