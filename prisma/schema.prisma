@@ -2410,6 +2410,10 @@ model Inspection {
   voiceCopilotSessions VoiceCopilotSession[] @relation("InspectionVoiceCopilotSessions")
   inboundJobMessages   InboundJobMessage[]
 
+  // Address-to-layout: the building outline (not surveyed) and homeowner plans.
+  propertyOutline       InspectionPropertyOutline?
+  clientPlanSubmissions ClientPlanSubmission[]
+
   // AI Assistant Tier (Phase 5 - Property Data Integration)
   propertyYearBuilt        Int? // Exact year built
   propertyWallMaterial     String? // "Brick", "Timber", "Concrete", "Brick Veneer"
@@ -6406,6 +6410,7 @@ model Workspace {
 
   // RA-2966: Scraping provider BYOK (Apify, Bright Data, Zyte, Firecrawl)
   scrapingProviderConnections ScrapingProviderConnection[] @relation("WorkspaceScrapingProviderConnections")
+  propertyDataConnections     PropertyDataConnection[]     @relation("WorkspacePropertyDataConnections")
 
   // RA-416: media assets
   mediaAssets MediaAsset[] @relation("WorkspaceMediaAssets")
@@ -9535,3 +9540,84 @@ model InboundJobMessage {
   @@index([organizationId, userId, status, createdAt])
   @@index([inspectionId])
 }
+
+// ─── Address to layout (17/12/2026) ──────────────────────────────────────────
+// Free by default: OpenStreetMap building outlines (ODbL). Optional sources a
+// business may add with its OWN key: LINZ NZ Building Outlines (free key,
+// CC BY 4.0) and Geoscape Buildings (paid by the business). RestoreAssist never
+// pays for a lookup and never calls a keyed source without the business's key.
+enum PropertyDataProvider {
+  GEOSCAPE
+  LINZ
+}
+
+// Per-workspace BYOK store for property-data keys. Separate from
+// ScrapingProviderConnection so a property key can never be picked up by the
+// listing-scrape dispatcher.
+model PropertyDataConnection {
+  id                   String                   @id @default(cuid())
+  workspaceId          String
+  workspace            Workspace                @relation("WorkspacePropertyDataConnections", fields: [workspaceId], references: [id], onDelete: Cascade)
+  provider             PropertyDataProvider
+  status               ProviderConnectionStatus @default(ACTIVE)
+  encryptedCredentials String                   @db.Text // AES-256-GCM encrypted JSON { apiKey }
+  createdByUserId      String?
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+
+  @@unique([workspaceId, provider])
+  @@index([workspaceId])
+}
+
+// The building outline found for a job's address: a labelled starting point,
+// never a survey. One row per inspection; a new lookup replaces it.
+model InspectionPropertyOutline {
+  id               String     @id @default(cuid())
+  inspectionId     String     @unique
+  inspection       Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  source           String // osm | linz | geoscape
+  sourceFeatureId  String?
+  attribution      String     @db.Text
+  licence          String
+  label            String     @db.Text
+  // Outer ring as [[longitude, latitude], ...] (WGS84).
+  outlineLonLat    Json
+  // Same ring in metres east/north of the outline's centroid, for the sketch.
+  outlineMetres    Json
+  footprintAreaM2  Float?
+  estimatedFloors  Int?
+  roofHeightM      Float?
+  eaveHeightM      Float?
+  roofShape        String?
+  queryLatitude    Float
+  queryLongitude   Float
+  geocodedBy       String // device | nominatim | geoscape
+  retrievedAt      DateTime
+  lookedUpByUserId String
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+}
+
+// A floor plan the homeowner uploads through their portal link. Quarantined
+// here until staff choose to use it; consent is recorded verbatim.
+model ClientPlanSubmission {
+  id                 String     @id @default(cuid())
+  inspectionId       String
+  inspection         Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  portalAccountId    String
+  storagePath        String
+  contentSha256      String
+  mimeType           String
+  sizeBytes          Int
+  consentVersion     String
+  consentStatement   String     @db.Text
+  consentGivenByName String
+  consentGivenAt     DateTime
+  usedAt             DateTime?
+  usedByUserId       String?
+  underlayReferenceId String?
+  createdAt          DateTime   @default(now())
+
+  @@index([inspectionId])
+}
+

@@ -8,7 +8,7 @@
  *   postcode?: string,
  *   inspectionId?: string,
  *   url?: string,              // direct listing URL (preferred)
- *   fallbackSources?: string[] // e.g. ["domain","realestate"]
+ *   fallbackSources?: string[] // e.g. ["domain"]
  * }
  *
  * Returns:
@@ -33,8 +33,6 @@ import {
   parseOnTheHouseSearchResults,
   parseDomainComAuHTML,
   parseDomainComAuSearchResults,
-  parseRealestateComAuHTML,
-  parseRealestateComAuSearchResults,
 } from "@/lib/property-data-parser";
 import { fetchHtmlViaWorkspaceProvider } from "@/lib/scraping/dispatch";
 import { resolveApifyToken } from "@/lib/scraping/providers/apify";
@@ -54,7 +52,6 @@ import {
 
 const OTH_BASE = "https://www.onthehouse.com.au";
 const DOMAIN_BASE = "https://www.domain.com.au";
-const REA_BASE = "https://www.realestate.com.au";
 const TIMEOUT_MS = 15_000;
 const MAX_CANDIDATES = SCRAPE_LIMITS.MAX_CANDIDATES;
 
@@ -216,7 +213,7 @@ export async function POST(req: NextRequest) {
   const addonGate = await requireAddon(userId, FLOORPLAN_UNDERLAY_SKU);
   if (!addonGate.allowed) return addonGate.response;
 
-  // RA-1281: throttle outbound scraping (REA / Domain / OnTheHouse).
+  // RA-1281: throttle outbound scraping (Domain / OnTheHouse).
   const rateLimited = await applyRateLimit(req, {
     windowMs: 60_000,
     maxRequests: 6,
@@ -267,15 +264,13 @@ export async function POST(req: NextRequest) {
     const fallbackSources = sanitizeFallbackSources(body.fallbackSources);
     const useDomainFallback =
       fallbackSources.includes("domain") || fallbackSources.length === 0;
-    const useReaFallback =
-      fallbackSources.includes("realestate") || fallbackSources.length === 0;
 
     const directUrl = body.url ? normalizeScrapeUrl(body.url) : null;
     if (body.url && !directUrl) {
       return apiError(req, {
         code: "VALIDATION",
         message:
-          "url must be a valid https listing on realestate.com.au, domain.com.au, or onthehouse.com.au",
+          "url must be a valid https listing on domain.com.au or onthehouse.com.au",
         status: 400,
       });
     }
@@ -367,20 +362,6 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      if (
-        candidates.length < MAX_CANDIDATES &&
-        useReaFallback &&
-        (!preferDomain || candidates.length === 0)
-      ) {
-        const reaSearchUrl = `${REA_BASE}/buy/list-1?keywords=${encodeURIComponent(searchQuery)}`;
-        const { html: reaHtml, status: reaStatus } =
-          await fetchHtmlViaWorkspaceProvider(reaSearchUrl, userId, fetchHtml);
-        recordStatus(reaStatus);
-        if (reaStatus === 200 && reaHtml) {
-          pushUnique(parseRealestateComAuSearchResults(reaHtml, REA_BASE));
-        }
-      }
-
       if (candidates.length === 0) {
         if (blockedStatuses.length > 0) {
           return apiError(req, {
@@ -393,7 +374,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           {
             error:
-              "No property found on OnTheHouse, domain.com.au, or realestate.com.au.",
+              "No property found on OnTheHouse or domain.com.au.",
             data: null,
             candidates: [],
           },
@@ -433,9 +414,7 @@ export async function POST(req: NextRequest) {
     const rawData =
       hostLabel === "domain"
         ? parseDomainComAuHTML(propertyHtml, propertyUrl)
-        : hostLabel === "realestate"
-          ? parseRealestateComAuHTML(propertyHtml, propertyUrl)
-          : parseOnTheHouseHTML(propertyHtml, propertyUrl);
+        : parseOnTheHouseHTML(propertyHtml, propertyUrl);
     const data = sanitizeScrapedPropertyMedia(rawData);
 
     return NextResponse.json({
