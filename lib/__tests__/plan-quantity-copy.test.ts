@@ -61,7 +61,7 @@ const CLAIM = /(?:free plan|free trial|trial)([^"'`\n]{0,60}?)\b(\d{1,3})\b([^"'
  * were found by running it, not by imagining them — worth keeping named so the
  * next person widening the regex knows what it has to keep excluding.
  *
- *  - A standard version read as a count: "a fully S500:2021-mapped report"
+ *  - A standard version read as a count: "a fully S500:2025-mapped report"
  *    matched "2021". Bounded the count to 1-3 digits and reject a preceding
  *    colon or hyphen.
  *  - A runtime value read as a literal: "${data?.creditsRemaining ?? 0} report"

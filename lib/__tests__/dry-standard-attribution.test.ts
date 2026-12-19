@@ -90,9 +90,9 @@ describe("line rule (positive and negative controls)", () => {
 
   it("built-output rule catches a bare section beside threshold wording", () => {
     expect(citesStandardForMoistureGoal("psychrometric logs, target thresholds per §11.4.")).toBe(true);
-    expect(citesStandardForMoistureGoal("Drying target is EMC for the material. IICRC S500:2021 §7.5.")).toBe(true);
+    expect(citesStandardForMoistureGoal("Drying target is EMC for the material. IICRC S500:2025 §7.5.")).toBe(true);
     expect(citesStandardForMoistureGoal("Confirm whether removal area exceeds 10 m² bonded threshold")).toBe(false);
-    expect(citesStandardForMoistureGoal("Water category determination → cite S500:2021 §3")).toBe(false);
+    expect(citesStandardForMoistureGoal("Water category determination → cite S500:2025 §3")).toBe(false);
   });
 });
 

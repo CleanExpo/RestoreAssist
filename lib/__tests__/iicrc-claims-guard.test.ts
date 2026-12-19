@@ -4,15 +4,15 @@
  * docs/compliance/IICRC-STANDARDS-LICENSING.md §4 allows RestoreAssist to
  * CITE a standard (designation, edition, section number, short title — C1).
  * It does not allow the product to claim CONFORMITY ("IICRC compliant",
- * "S500:2021 compliant report") without naming the assessment that
+ * "S500:2025 compliant report") without naming the assessment that
  * established it (C6), or to imply the IICRC approves, certifies or partners
  * with RestoreAssist. AI persona prompts must not tell the model it holds an
  * IICRC certification either: the model is not a certified person, and the
  * persona leaks into customer-facing output.
  *
  * This guard reads every customer-facing text surface and fails on those
- * phrases. Citation wording ("cites IICRC S500:2021 §10.4.1",
- * "structured on S500:2021") does not match. A technician's own certification
+ * phrases. Citation wording ("cites IICRC S500:2025 §10.4.1",
+ * "structured on S500:2025") does not match. A technician's own certification
  * ("IICRC certified technician", "IICRC certification number") does not
  * match either: it describes a person, not RestoreAssist.
  */
@@ -125,7 +125,7 @@ const BANNED: ReadonlyArray<{ id: string; re: RegExp }> = [
   },
   { id: "iicrc-endorsement", re: /IICRC[- ](approved|endorsed|partner)/i },
   {
-    // Promises of conformity in either word order: "IICRC S500:2021 compliance
+    // Promises of conformity in either word order: "IICRC S500:2025 compliance
     // guaranteed", "guaranteed S500 compliance", "verified IICRC compliant".
     id: "compliance-guarantee",
     re: /(guarantee[ds]?|assured|certified|verified)[^\n.]{0,30}(IICRC|S[1-7]\d0)[^\n.]{0,30}complian|(IICRC|S[1-7]\d0)[^\n.]{0,40}complian(t|ce)[^\n.]{0,15}(guaranteed|assured|certified|verified)/i,
@@ -175,28 +175,28 @@ describe("IICRC claims guard (RA-8297)", () => {
 
   it("each banned pattern matches its intended phrase", () => {
     const samples: Record<string, string> = {
-      "iicrc-compliant": "IICRC S500:2021 Compliant Inspection Report",
-      "standard-compliant": "Log S500:2021-compliant moisture data",
-      "compliant-with-iicrc": "Compliant with IICRC S500:2021",
+      "iicrc-compliant": "IICRC S500:2025 Compliant Inspection Report",
+      "standard-compliant": "Log S500:2025-compliant moisture data",
+      "compliant-with-iicrc": "Compliant with IICRC S500:2025",
       "conformity-verb":
-        "RestoreAssist produces reports in compliance with IICRC S500:2021.",
+        "RestoreAssist produces reports in compliance with IICRC S500:2025.",
       "compliance-watertight":
-        "keeps your IICRC S500:2021 compliance watertight",
+        "keeps your IICRC S500:2025 compliance watertight",
       "section-compliant": "Drying Goal: ACHIEVED — IICRC S500 §11.4 compliant",
-      "persona-certified": "You are an IICRC S500:2021 certified specialist",
+      "persona-certified": "You are an IICRC S500:2025 certified specialist",
       "persona-certified-prefix":
-        "You are a certified IICRC S500:2021 specialist",
+        "You are a certified IICRC S500:2025 specialist",
       "iicrc-endorsement": "IICRC-approved software",
-      "compliance-guarantee": "IICRC S500:2021 compliance guaranteed.",
+      "compliance-guarantee": "IICRC S500:2025 compliance guaranteed.",
     };
     for (const { id, re } of BANNED) {
       expect(re.test(samples[id]), id).toBe(true);
     }
     // Citation wording must stay allowed.
     const allowed = [
-      "Inspection Report (cites ANSI/IICRC S500:2021)",
-      "Cites IICRC S500:2021",
-      "Reports are structured on S500:2021 sections",
+      "Inspection Report (cites AS-IICRC S500:2025)",
+      "Cites IICRC S500:2025",
+      "Reports are structured on S500:2025 sections",
       "IICRC certified technician",
       "You are an experienced water damage restoration assessor who cites IICRC standards by section number.",
       "Compliance Checklists cite IICRC S500, S520, and Australian standards for every job.",
@@ -215,19 +215,19 @@ describe("IICRC claims guard (RA-8297)", () => {
     // by at least one pattern. Founder pass rule, 20/11/2026.
     const required = [
       "IICRC compliant",
-      "S500:2021 compliant",
-      "compliant with IICRC S500:2021",
-      "compliance with IICRC S500:2021",
-      "in compliance with IICRC S500:2021",
+      "S500:2025 compliant",
+      "compliant with IICRC S500:2025",
+      "compliance with IICRC S500:2025",
+      "in compliance with IICRC S500:2025",
       "in strict compliance with IICRC S500 standards",
-      "compliant IICRC S500:2021",
-      "compliance IICRC S500:2021",
+      "compliant IICRC S500:2025",
+      "compliance IICRC S500:2025",
       "complies with IICRC S500",
       "conforms to ANSI/IICRC S500",
       "in conformity with IICRC S520",
       "meets IICRC S500",
       "adheres to the IICRC S500",
-      "IICRC S500:2021 compliance guaranteed",
+      "IICRC S500:2025 compliance guaranteed",
       "IICRC-approved software",
     ];
     for (const phrase of required) {

@@ -214,7 +214,7 @@ const StepReport = () => (
         </div>
       </div>
       <div style={{fontSize:14,color:'#1C2E47',fontFamily:'Inter',lineHeight:1.6}}>
-        <strong>Standard Reference:</strong> IICRC S500-2021, Section 12.3.1<br/>
+        <strong>Standard Reference:</strong> IICRC S500-2025, Section 12.3.1<br/>
         <strong>Category:</strong> Category 3 — Grossly Contaminated Water<br/>
         <strong>Technician:</strong> Phill McGurk (Cert. #RE-2847)
       </div>

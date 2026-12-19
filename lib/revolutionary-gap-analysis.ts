@@ -188,7 +188,7 @@ const REQUIRED_REPORT_SECTIONS = [
  */
 const ALL_STANDARDS_TO_CHECK = [
   // IICRC Standards
-  "ANSI/IICRC S500:2021",
+  "AS-IICRC S500:2025",
   "IICRC S500 Standard",
   "ANSI/IICRC S520",
   "IICRC S520 Standard",
