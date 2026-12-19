@@ -16,6 +16,7 @@
 
 import {
   byokDispatch,
+  BYOK_ALLOWED_MODELS,
   type ByokRequest,
   type ByokResponse,
   type AllowedModel,
@@ -28,6 +29,7 @@ import {
 } from "./model-router";
 import {
   logAiUsage,
+  settleAiUsage,
   estimateCostUsd,
   type AiProvider as LogAiProvider,
 } from "../usage/log-usage";
@@ -36,7 +38,7 @@ import {
   type AiProvider as ConnectionAiProvider,
 } from "../workspace/provider-connections";
 import {
-  checkWorkspaceBudget,
+  reserveWorkspaceBudget,
   BudgetExceededError,
 } from "./budget-guard";
 import {
@@ -162,7 +164,11 @@ async function enforceBudget(args: {
   workspaceId: string;
   policy: AiTaskPolicy | null;
   estimatedCostUsd: number;
-}): Promise<void> {
+  provider: LogAiProvider;
+  model: string;
+  taskType: string;
+  memberId?: string;
+}): Promise<string | null> {
   const { workspaceId, policy, estimatedCostUsd } = args;
 
   // Per-call cap (policy-driven).
@@ -178,10 +184,18 @@ async function enforceBudget(args: {
 
   // Daily workspace budget. Skip only when a policy explicitly opts out.
   if (policy && policy.requiresBudgetCheck === false) {
-    return;
+    return null;
   }
 
-  const result = await checkWorkspaceBudget({ workspaceId, estimatedCostUsd });
+  // Check and reserve in one locked step (see reserveWorkspaceBudget).
+  const result = await reserveWorkspaceBudget({
+    workspaceId,
+    estimatedCostUsd,
+    provider: args.provider,
+    model: args.model,
+    taskType: args.taskType,
+    memberId: args.memberId,
+  });
   if (!result.ok) {
     const reason = /budget exceeded/i.test(result.error)
       ? "over_budget"
@@ -195,6 +209,31 @@ async function enforceBudget(args: {
       reason,
     });
   }
+  return result.reservationId;
+}
+
+/**
+ * What a finished call counts against the budget. Refusals a provider does
+ * not bill (bad key, rate limit, prompt too long) count nothing; a timeout or
+ * unknown failure may have been billed, so it keeps the reserved estimate.
+ */
+function settledCostUsd(args: {
+  success: boolean;
+  hasUsage: boolean;
+  actualUsd: number;
+  reservedUsd: number;
+  errorType?: string;
+}): number {
+  if (args.success) return args.hasUsage ? args.actualUsd : args.reservedUsd;
+  if (args.hasUsage) return args.actualUsd;
+  if (
+    args.errorType === "auth" ||
+    args.errorType === "rate_limit" ||
+    args.errorType === "context_length"
+  ) {
+    return 0;
+  }
+  return args.reservedUsd;
 }
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -240,6 +279,28 @@ export async function workspaceByokDispatch(
   }
 
   // 1b. Central budget enforcement (before dispatch and before logging).
+  // A model outside the allowlist is refused here, before anything is
+  // reserved, with the same message byokDispatch gives. The refusal is still
+  // logged (at $0: no provider was called) so it shows in usage.
+  if (!(BYOK_ALLOWED_MODELS as readonly string[]).includes(req.model)) {
+    logAiUsage({
+      workspaceId,
+      memberId,
+      provider: connectionProviderToLogProvider(provider),
+      model: req.model,
+      taskType: taskType ?? "unknown",
+      inputTokens: 0,
+      outputTokens: 0,
+      estimatedCostUsd: 0,
+      latencyMs: 0,
+      success: false,
+      errorType: "model_not_allowed",
+      metadata: { workspaceId },
+    });
+    throw new Error(
+      `Model "${req.model}" is not in the BYOK allowlist. Allowed: ${BYOK_ALLOWED_MODELS.join(", ")}`,
+    );
+  }
   const policy = taskType
     ? getAiTaskPolicy(taskType as AiTaskClass) ?? null
     : null;
@@ -255,10 +316,14 @@ export async function workspaceByokDispatch(
     preCall.inputTokens,
     preCall.outputTokens,
   );
-  await enforceBudget({
+  const reservationId = await enforceBudget({
     workspaceId,
     policy,
     estimatedCostUsd: preCallEstimateUsd,
+    provider: preCallLogProvider,
+    model: req.model,
+    taskType: taskType ?? "unknown",
+    memberId,
   });
 
   // 2. Dispatch via the primitive (allowlist enforced inside)
@@ -280,14 +345,16 @@ export async function workspaceByokDispatch(
   const inputTokens = response?.usage?.inputTokens ?? 0;
   const outputTokens = response?.usage?.outputTokens ?? 0;
   const logProvider = connectionProviderToLogProvider(provider);
-  // A successful call that reports no usage still cost money: count the
-  // pre-call estimate rather than zero so the daily budget stays honest.
-  const estimatedCostUsd =
-    success && !response?.usage
-      ? preCallEstimateUsd
-      : estimateCostUsd(logProvider, req.model, inputTokens, outputTokens);
+  const errorType = dispatchError ? classifyError(dispatchError) : undefined;
+  const estimatedCostUsd = settledCostUsd({
+    success,
+    hasUsage: Boolean(response?.usage),
+    actualUsd: estimateCostUsd(logProvider, req.model, inputTokens, outputTokens),
+    reservedUsd: preCallEstimateUsd,
+    errorType,
+  });
 
-  logAiUsage({
+  const usage = {
     workspaceId,
     memberId,
     provider: logProvider,
@@ -298,9 +365,11 @@ export async function workspaceByokDispatch(
     estimatedCostUsd,
     latencyMs,
     success,
-    errorType: dispatchError ? classifyError(dispatchError) : undefined,
+    errorType,
     metadata: { workspaceId },
-  });
+  };
+  if (reservationId) settleAiUsage(reservationId, usage);
+  else logAiUsage(usage);
 
   // 4. Re-throw on failure
   if (dispatchError) {
@@ -406,10 +475,14 @@ export async function workspaceRouteAiRequest(
     preCall.inputTokens,
     preCall.outputTokens,
   );
-  await enforceBudget({
+  const reservationId = await enforceBudget({
     workspaceId,
     policy,
     estimatedCostUsd: preCallEstimateUsd,
+    provider: preCallLogProvider,
+    model: config.byokModel,
+    taskType: req.taskType,
+    memberId: options?.memberId,
   });
 
   const start = Date.now();
@@ -439,13 +512,20 @@ export async function workspaceRouteAiRequest(
 
   const inputTokens = response?.usage?.inputTokens ?? 0;
   const outputTokens = response?.usage?.outputTokens ?? 0;
-  const estimatedCostUsd =
-    response?.estimatedCostUsd ??
-    (success && !response?.usage
-      ? preCallEstimateUsd
-      : estimateCostUsd(logProvider, modelUsed, inputTokens, outputTokens));
+  const errorType = routeError ? classifyError(routeError) : undefined;
+  const estimatedCostUsd = settledCostUsd({
+    success,
+    // Only reported token usage proves the real cost. A tier that returns a
+    // cost without usage (computed from absent counts as $0) keeps the hold.
+    hasUsage: Boolean(response?.usage),
+    actualUsd:
+      response?.estimatedCostUsd ??
+      estimateCostUsd(logProvider, modelUsed, inputTokens, outputTokens),
+    reservedUsd: preCallEstimateUsd,
+    errorType,
+  });
 
-  logAiUsage({
+  const usage = {
     workspaceId,
     memberId: options?.memberId,
     provider: logProvider,
@@ -456,13 +536,15 @@ export async function workspaceRouteAiRequest(
     estimatedCostUsd,
     latencyMs,
     success,
-    errorType: routeError ? classifyError(routeError) : undefined,
+    errorType,
     metadata: {
       workspaceId,
       tier: response?.tier,
       fellBack: response?.fellBack,
     },
-  });
+  };
+  if (reservationId) settleAiUsage(reservationId, usage);
+  else logAiUsage(usage);
 
   if (routeError) {
     throw routeError;

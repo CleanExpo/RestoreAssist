@@ -72,3 +72,40 @@ export function logAiUsage(input: AiUsageLogInput): void {
       });
   });
 }
+
+/**
+ * Replace a budget reservation (see reserveWorkspaceBudget) with the call's
+ * real usage. Fire-and-forget like logAiUsage. If the update fails, the
+ * reservation keeps its estimated cost, so the daily cap still counts it.
+ */
+export function settleAiUsage(
+  reservationId: string,
+  input: AiUsageLogInput,
+): void {
+  setImmediate(() => {
+    prisma.aiUsageLog
+      .update({
+        where: { id: reservationId },
+        data: {
+          provider: input.provider,
+          model: input.model,
+          inputTokens: input.inputTokens,
+          outputTokens: input.outputTokens,
+          estimatedCostUsd: input.estimatedCostUsd,
+          latencyMs: input.latencyMs,
+          success: input.success,
+          errorType: input.errorType ?? null,
+          metadata: {
+            ...(input.metadata ?? {}),
+            reservation: "settled",
+          } as any,
+        },
+      })
+      .catch((err: unknown) => {
+        console.error(
+          "[settleAiUsage] Failed to settle reservation; estimate stays counted:",
+          err,
+        );
+      });
+  });
+}

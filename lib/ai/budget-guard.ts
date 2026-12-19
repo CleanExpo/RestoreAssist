@@ -32,7 +32,9 @@
  * error is surfaced via Vercel runtime logs.
  */
 
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import type { AiProvider } from "@/lib/usage/log-usage";
 
 const DEFAULT_DAILY_BUDGET_USD = 50;
 
@@ -89,7 +91,17 @@ export class BudgetExceededError extends Error {
   }
 }
 
+type BudgetDb = Pick<typeof prisma, "workspace" | "aiUsageLog">;
+
+/** Read-only budget check. Prefer reserveWorkspaceBudget before an AI call. */
 export async function checkWorkspaceBudget(
+  args: CheckWorkspaceBudgetArgs,
+): Promise<BudgetCheckResult> {
+  return evaluateWorkspaceBudget(prisma, args);
+}
+
+async function evaluateWorkspaceBudget(
+  db: BudgetDb,
   args: CheckWorkspaceBudgetArgs,
 ): Promise<BudgetCheckResult> {
   // Read budget — caller override wins, then per-workspace, then env default.
@@ -102,7 +114,7 @@ export async function checkWorkspaceBudget(
   } else {
     let workspaceBudget: number | null = null;
     try {
-      const ws = await prisma.workspace.findUnique({
+      const ws = await db.workspace.findUnique({
         where: { id: args.workspaceId },
         select: { aiDailyBudgetUsd: true },
       });
@@ -128,7 +140,7 @@ export async function checkWorkspaceBudget(
   const startOfDay = startOfTodayUTC();
   let spentTodayUsd = 0;
   try {
-    const aggregate = await prisma.aiUsageLog.aggregate({
+    const aggregate = await db.aiUsageLog.aggregate({
       _sum: { estimatedCostUsd: true },
       where: {
         workspaceId: args.workspaceId,
@@ -170,6 +182,81 @@ export async function checkWorkspaceBudget(
     spentTodayUsd,
     remainingUsd,
   };
+}
+
+// ─── Reservations ────────────────────────────────────────────────────────────
+
+export interface ReserveWorkspaceBudgetArgs extends CheckWorkspaceBudgetArgs {
+  provider: AiProvider;
+  model: string;
+  taskType: string;
+  memberId?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export type ReserveWorkspaceBudgetResult =
+  | (Extract<BudgetCheckResult, { ok: true }> & { reservationId: string })
+  | Extract<BudgetCheckResult, { ok: false }>;
+
+const UNAVAILABLE =
+  "AI budget check unavailable (datastore error); request blocked to prevent uncapped spend";
+
+/**
+ * Check the daily budget AND reserve the estimated cost in one step.
+ *
+ * Runs under a per-workspace transaction lock, so two requests arriving
+ * together can't both pass the same check: the second waits, then sees the
+ * first one's reservation in today's total. The reservation is a usage row at
+ * the estimated cost; settleAiUsage() replaces it with the real figures after
+ * the call. If settling never happens (crash, failed write), the estimate
+ * stays counted: the cap errs on the side of overcounting, never
+ * undercounting.
+ */
+export async function reserveWorkspaceBudget(
+  args: ReserveWorkspaceBudgetArgs,
+): Promise<ReserveWorkspaceBudgetResult> {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${args.workspaceId}))`;
+      const result = await evaluateWorkspaceBudget(tx, args);
+      if (!result.ok) return result;
+      const row = await tx.aiUsageLog.create({
+        data: {
+          // Stamped now, after the lock: a default would use the
+          // transaction's start time, which can fall in the previous UTC day
+          // when the lock wait crosses midnight.
+          createdAt: new Date(),
+          workspaceId: args.workspaceId,
+          memberId: args.memberId ?? null,
+          provider: args.provider,
+          model: args.model,
+          taskType: args.taskType,
+          inputTokens: 0,
+          outputTokens: 0,
+          estimatedCostUsd: Math.max(0, args.estimatedCostUsd),
+          latencyMs: 0,
+          success: true,
+          metadata: {
+            ...(args.metadata ?? {}),
+            reservation: "pending",
+            reservedUsd: Math.max(0, args.estimatedCostUsd),
+          } as Prisma.InputJsonValue,
+        },
+        select: { id: true },
+      });
+      return { ...result, reservationId: row.id };
+    });
+  } catch (err) {
+    console.error("[ai.budget-guard] reservation failed", err);
+    const envBudget = parseEnvBudget();
+    return {
+      ok: false,
+      error: UNAVAILABLE,
+      budgetUsd: envBudget,
+      spentTodayUsd: envBudget,
+      remainingUsd: 0,
+    };
+  }
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────

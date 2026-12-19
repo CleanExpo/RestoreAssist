@@ -77,10 +77,16 @@ vi.mock("@/lib/workspace/provider-connections", () => ({
 }));
 vi.mock("@/lib/ai/budget-guard", () => ({
   checkWorkspaceBudget: (...a: unknown[]) => checkWorkspaceBudget(...a),
+  // The read reserves (check + hold); the same spy decides the outcome.
+  reserveWorkspaceBudget: async (...a: unknown[]) => {
+    const r = await checkWorkspaceBudget(...a);
+    return r?.ok ? { ...r, reservationId: "res_1" } : r;
+  },
 }));
 vi.mock("@/lib/usage/log-usage", () => ({
   estimateCostUsd: () => 0.01,
   logAiUsage: (...a: unknown[]) => logAiUsage(...a),
+  settleAiUsage: (_id: string, usage: unknown) => logAiUsage(usage),
 }));
 vi.mock("@/lib/services/ai/import-sketch-from-image", () => ({
   importSketchFromImage: (...a: unknown[]) => importSketchFromImage(...a),
@@ -213,7 +219,7 @@ beforeEach(() => {
   applyRateLimit.mockReset().mockResolvedValue(null);
   checkWorkspaceBudget.mockReset().mockResolvedValue({ ok: true });
   getWorkspaceForUser.mockReset().mockResolvedValue(null);
-  resolveWorkspaceAiKey.mockReset().mockResolvedValue({ apiKey: "sk-test" });
+  resolveWorkspaceAiKey.mockReset().mockResolvedValue({ apiKey: "sk-test", workspaceId: "ws_1" });
   logAiUsage.mockReset();
   download.mockReset().mockResolvedValue({
     data: new Blob([STORED]),
