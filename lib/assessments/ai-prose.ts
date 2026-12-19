@@ -22,14 +22,26 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { resolveWorkspaceAiKey } from "@/lib/ai/resolve-workspace-ai-key";
-import { checkWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { reserveWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { settleAiUsage } from "@/lib/usage/log-usage";
+import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
+import { estimateTextTokens, refusedWithoutBilling, retryUnbilledRefusals } from "@/lib/ai/call-cost";
 import type { ReportSection, AssessmentDomain } from "./types";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
 const PROSE_MODEL = "claude-haiku-4-5-20251001";
-// Estimate the worst-case spend per assessment generation. Used by the
-// budget-guard pre-check; the real spend is recorded after the call.
-const PROSE_COST_ESTIMATE_USD = 0.01;
+const PROSE_MAX_OUTPUT_TOKENS = 400;
+// The least held per section on Haiku 4.5 ($1/$5 per MTok): ~2,000 input
+// tokens and the output cap. The real cost replaces it when the call finishes.
+const PROSE_SECTION_ESTIMATE_USD = 0.004;
+
+/** What to hold for one section: more than the usual when it is long. */
+function sectionHoldUsd(systemPrompt: string, userPrompt: string): number {
+  return Math.max(
+    PROSE_SECTION_ESTIMATE_USD,
+    estimateModelCostUsd(PROSE_MODEL, estimateTextTokens(systemPrompt, userPrompt), PROSE_MAX_OUTPUT_TOKENS),
+  );
+}
 
 export interface EnhanceProseArgs {
   domain: AssessmentDomain;
@@ -122,30 +134,15 @@ export async function enhanceReportProse(
 ): Promise<EnhanceProseResult> {
   const original = args.sections;
 
-  // 1. Budget check (skipped for legacy null workspace).
-  if (args.workspaceId && !args.pilotAccounting) {
-    const budget = await checkWorkspaceBudget({
-      workspaceId: args.workspaceId,
-      estimatedCostUsd: PROSE_COST_ESTIMATE_USD,
-    });
-    if (!budget.ok) {
-      return {
-        sections: original,
-        enhanced: false,
-        degradedReason: `BUDGET_EXCEEDED: ${apiErrorMessage(budget.error)}`,
-        costUsd: null,
-        latencyMs: null,
-        modelUsed: null,
-      };
-    }
-  }
-
-  // 2. Resolve the workspace's own BYOK Anthropic key (RA-6963, P1). Never the
+  // 1. Resolve the workspace's own BYOK Anthropic key (RA-6963, P1). Never the
   // platform ANTHROPIC_API_KEY. No key (NoWorkspaceKeyError) degrades to the
   // original sections, exactly as before — no HTTP change.
   let apiKey: string;
+  let keyWorkspaceId: string;
   try {
-    apiKey = (await resolveWorkspaceAiKey(args.userId, "ANTHROPIC")).apiKey;
+    const resolved = await resolveWorkspaceAiKey(args.userId, "ANTHROPIC");
+    apiKey = resolved.apiKey;
+    keyWorkspaceId = resolved.workspaceId;
   } catch {
     return {
       sections: original,
@@ -157,29 +154,62 @@ export async function enhanceReportProse(
     };
   }
 
-  const client = new Anthropic({ apiKey });
+  // 2. Reserve the most these rewrites can cost against the workspace that
+  // owns the key (it pays), so the daily budget can't be overrun. Skipped for
+  // pilot accounting and when there is nothing to rewrite.
+  const startedAt = Date.now();
   const tone = DOMAIN_TONE[args.domain] ?? "restoration assessor";
   const systemPrompt = `You are a ${tone}. ${SYSTEM_PROMPT_BASE}`;
+  const calls = original.map((section) => {
+    const userPrompt = `Rewrite this report section per the rules. Input:\n\n${buildUserPayload(section)}`;
+    return { section, userPrompt, holdUsd: sectionHoldUsd(systemPrompt, userPrompt) };
+  });
+  let reservationId: string | null = null;
+  if (!args.pilotAccounting && original.length > 0) {
+    const budget = await reserveWorkspaceBudget({
+      workspaceId: keyWorkspaceId,
+      estimatedCostUsd: calls.reduce((sum, c) => sum + c.holdUsd, 0),
+      provider: "ANTHROPIC",
+      model: PROSE_MODEL,
+      taskType: "assessment_prose",
+    });
+    if (!budget.ok) {
+      return {
+        sections: original,
+        enhanced: false,
+        degradedReason: `BUDGET_EXCEEDED: ${apiErrorMessage(budget.error)}`,
+        costUsd: null,
+        latencyMs: null,
+        modelUsed: null,
+      };
+    }
+    reservationId = budget.reservationId;
+  }
+
+  // One attempt per hold: retryUnbilledRefusals repeats only unbilled refusals.
+  const client = new Anthropic({ apiKey, maxRetries: 0 });
 
   const start = Date.now();
   const enhanced: ReportSection[] = [];
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let allOk = true;
+  // Sections whose call failed in a way that may still have been billed.
+  let uncertainUsd = 0;
 
-  for (const section of original) {
+  for (const { section, userPrompt, holdUsd } of calls) {
     try {
-      const message = await client.messages.create({
+      const message = await retryUnbilledRefusals(() => client.messages.create({
         model: PROSE_MODEL,
-        max_tokens: 400,
+        max_tokens: PROSE_MAX_OUTPUT_TOKENS,
         system: systemPrompt,
         messages: [
           {
             role: "user",
-            content: `Rewrite this report section per the rules. Input:\n\n${buildUserPayload(section)}`,
+            content: userPrompt,
           },
         ],
-      });
+      }));
       totalInputTokens += message.usage.input_tokens ?? 0;
       totalOutputTokens += message.usage.output_tokens ?? 0;
       const textBlock = message.content.find((b) => b.type === "text");
@@ -194,6 +224,7 @@ export async function enhanceReportProse(
         allOk = false;
       }
     } catch (err) {
+      if (!refusedWithoutBilling(err)) uncertainUsd += holdUsd;
       console.error("[ai-prose] section enhancement failed", err);
       enhanced.push(section);
       allOk = false;
@@ -204,6 +235,22 @@ export async function enhanceReportProse(
   // Haiku 4.5 pricing: $1/MTok input, $5/MTok output (Apr 2026 reference).
   const costUsd =
     (totalInputTokens / 1_000_000) * 1 + (totalOutputTokens / 1_000_000) * 5;
+  // Real usage replaces the reserved estimate, plus the estimate for any
+  // section that failed in a way that may still have been billed.
+  if (reservationId) {
+    settleAiUsage(reservationId, {
+      workspaceId: keyWorkspaceId,
+      provider: "ANTHROPIC",
+      model: PROSE_MODEL,
+      taskType: "assessment_prose",
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      estimatedCostUsd: costUsd + uncertainUsd,
+      latencyMs: Date.now() - startedAt,
+      success: allOk,
+      errorType: allOk ? undefined : "PARTIAL_PARSE_FAIL",
+    });
+  }
 
   return {
     sections: enhanced,

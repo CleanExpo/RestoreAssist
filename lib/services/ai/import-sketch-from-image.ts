@@ -178,7 +178,7 @@ async function readSketch(args: {
     ...(args.baseURL ? { baseURL: args.baseURL } : {}),
     ...(args.timeoutMs
       ? { requestOptions: { timeout: args.timeoutMs, maxRetries: 0 } }
-      : {}),
+      : { retryUnbilledOnly: true }),
     request: {
       model: args.model,
       max_tokens: 2048,

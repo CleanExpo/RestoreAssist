@@ -50,7 +50,11 @@ vi.mock("@/lib/billing/subscription-gate", () => ({
 }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: m.applyRateLimit }));
 vi.mock("@/lib/ai/budget-guard", () => ({
-  checkWorkspaceBudget: m.checkWorkspaceBudget,
+  // The route reserves (check + hold); the same spy decides the outcome.
+  reserveWorkspaceBudget: async (...a: unknown[]) => {
+    const r = await m.checkWorkspaceBudget(...a);
+    return r?.ok ? { ...r, reservationId: "res_1" } : r;
+  },
 }));
 vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
   resolveWorkspaceAiKey: m.resolveKey,
@@ -58,6 +62,8 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
 }));
 vi.mock("@/lib/usage/log-usage", () => ({
   logAiUsage: m.logAiUsage,
+  // Settling records the same usage on the reserved row.
+  settleAiUsage: (_id: string, usage: unknown) => m.logAiUsage(usage),
   estimateCostUsd: () => 0.01,
 }));
 vi.mock("@/lib/third-party-report/extract", async (orig) => ({
@@ -66,6 +72,7 @@ vi.mock("@/lib/third-party-report/extract", async (orig) => ({
 }));
 
 import { POST } from "../extract/route";
+import { labReadHoldUsd } from "@/lib/third-party-report/extract";
 
 let PDF: Buffer;
 beforeAll(async () => {
@@ -207,6 +214,26 @@ describe("POST third-party-reports/extract", () => {
     const res = await POST(req(PDF), ctx);
     expect(res.status).toBe(429);
     expect(m.extractLabReport).not.toHaveBeenCalled();
+  });
+
+  it("holds the output cap plus every page, so more for a longer report", async () => {
+    const held = () =>
+      (m.checkWorkspaceBudget.mock.calls.at(-1)?.[0] as { estimatedCostUsd: number }).estimatedCostUsd;
+    await POST(req(PDF), ctx);
+    const twoPages = held();
+    // claude-sonnet-4-6 at $3/$15 per MTok: 2 pages of up to 4,568 tokens
+    // (3,000 text + 1,568 image) and the 4,096-token output cap.
+    expect(twoPages).toBeGreaterThan((2 * 4568 * 3 + 4096 * 15) / 1_000_000);
+
+    const doc = await PDFDocument.create();
+    for (let i = 0; i < 40; i++) doc.addPage();
+    m.extractLabReport.mockResolvedValue({ ok: false, reason: "TIMEOUT" });
+    await POST(req(Buffer.from(await doc.save())), ctx);
+    expect(held() - twoPages).toBeCloseTo((38 * 4568 * 3) / 1_000_000, 6);
+    // A timeout may have been billed: the whole hold stays counted.
+    expect(m.logAiUsage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ estimatedCostUsd: held() }),
+    );
   });
 
   it("402 when the workspace has no AI key", async () => {
@@ -362,7 +389,7 @@ describe("POST third-party-reports/extract", () => {
     m.extractLabReport.mockResolvedValue({ ok: false, reason: "API_ERROR" });
     await POST(req(PDF), ctx);
     expect(m.logAiUsage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ success: false, estimatedCostUsd: 0.05 }),
+      expect.objectContaining({ success: false, estimatedCostUsd: labReadHoldUsd(2) }),
     );
     m.extractLabReport.mockResolvedValue({ ok: false, reason: "KEY_INVALID" });
     await POST(req(PDF), ctx);
@@ -375,7 +402,19 @@ describe("POST third-party-reports/extract", () => {
     m.extractLabReport.mockResolvedValue({ ok: false, reason: "TIMEOUT" });
     await POST(req(PDF), ctx);
     expect(m.logAiUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ success: false, estimatedCostUsd: 0.05 }),
+      expect.objectContaining({ success: false, estimatedCostUsd: labReadHoldUsd(2) }),
+    );
+  });
+
+  it.each([
+    [400, 0],
+    [413, 0],
+    [500, labReadHoldUsd(2)],
+  ])("an API_ERROR the provider answered with %i counts $%d", async (status, counted) => {
+    m.extractLabReport.mockResolvedValue({ ok: false, reason: "API_ERROR", cause: { status } });
+    await POST(req(PDF), ctx);
+    expect(m.logAiUsage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ success: false, estimatedCostUsd: counted }),
     );
   });
 

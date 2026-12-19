@@ -22,6 +22,7 @@ import type { MessageCreateParams } from "@anthropic-ai/sdk/resources/messages";
 import type { MessageStreamParams } from "@anthropic-ai/sdk/resources/messages/messages";
 import type { MessageStream } from "@anthropic-ai/sdk/lib/MessageStream";
 import { getAnthropicApiKey } from "@/lib/ai-provider";
+import { retryUnbilledRefusals } from "@/lib/ai/call-cost";
 import {
   tryClaudeModels,
   type ModelConfig,
@@ -48,6 +49,9 @@ export interface AnthropicGatewayRequest {
   request: MessageCreateParams;
   /** SDK per-call limits. Omit to keep the SDK defaults. */
   requestOptions?: { timeout?: number; maxRetries?: number };
+  /** For a call under a budget hold: retry only refusals that are never
+   *  billed (429, 529), not the timeouts and server errors the SDK repeats. */
+  retryUnbilledOnly?: boolean;
 }
 
 export async function callAnthropic(
@@ -78,7 +82,11 @@ export async function callAnthropic(
   );
 
   try {
-    const message = args.requestOptions
+    const message = args.retryUnbilledOnly
+      ? await retryUnbilledRefusals(() =>
+          client.messages.create(args.request, { ...args.requestOptions, maxRetries: 0 }),
+        )
+      : args.requestOptions
       ? await client.messages.create(args.request, args.requestOptions)
       : await client.messages.create(args.request);
     return ok(message as Anthropic.Message);

@@ -63,11 +63,19 @@ vi.mock("@/lib/workspace/provider-connections", () => ({
 
 vi.mock("@/lib/ai/budget-guard", () => ({
   checkWorkspaceBudget: (...a: unknown[]) => checkWorkspaceBudget(...a),
+  // The read reserves (check + hold) right before calling the model; the
+  // same spy decides, and a pass carries a reservation id.
+  reserveWorkspaceBudget: async (...a: unknown[]) => {
+    const r = await checkWorkspaceBudget(...a);
+    return r?.ok ? { ...r, reservationId: "res_1" } : r;
+  },
 }));
 
 vi.mock("@/lib/usage/log-usage", () => ({
   estimateCostUsd: () => 0.01,
   logAiUsage: (...a: unknown[]) => logAiUsage(...a),
+  // Settling records the same usage on the reserved row.
+  settleAiUsage: (_id: string, usage: unknown) => logAiUsage(usage),
 }));
 
 vi.mock("@/lib/services/ai/import-sketch-from-image", () => ({
@@ -111,7 +119,7 @@ beforeEach(() => {
   claimSketchFindFirst.mockReset().mockResolvedValue(null);
   claimSketchUpdate.mockReset();
   claimSketchCreate.mockReset().mockResolvedValue({ id: "s_new" });
-  resolveWorkspaceAiKey.mockReset().mockResolvedValue({ apiKey: "sk-test" });
+  resolveWorkspaceAiKey.mockReset().mockResolvedValue({ apiKey: "sk-test", workspaceId: "ws_1" });
 });
 
 describe("POST /api/inspections/[id]/sketches/import-from-image", () => {
@@ -344,6 +352,40 @@ describe("POST /api/inspections/[id]/sketches/import-from-image", () => {
         model: "abliterated-model-large-flash",
       });
       expect(body.primaryFailure?.reason).toBe("MODEL_OVERLOADED");
+    });
+
+    it("holds the budget of the workspace that owns the key, at the most a read can cost", async () => {
+      getWorkspaceForUser.mockResolvedValue({ id: "ws_mine" });
+      resolveWorkspaceAiKey.mockResolvedValueOnce({ apiKey: "sk-org", workspaceId: "ws_org_owner" });
+      importSketchFromImage.mockResolvedValueOnce({
+        ok: false,
+        reason: "KEY_INVALID",
+        detail: "401",
+      });
+      vi.spyOn(console, "error").mockImplementation(() => {});
+
+      await POST(makeRequest(jpeg()), ctx());
+
+      expect(checkWorkspaceBudget).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "ws_org_owner", estimatedCostUsd: 0.04 }),
+      );
+      // A rejected key was never billed, so the hold is released at $0.
+      expect(logAiUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "ws_org_owner", estimatedCostUsd: 0, errorType: "KEY_INVALID" }),
+      );
+    });
+
+    it.each([
+      [400, 0],
+      [413, 0],
+      [500, 0.04],
+    ])("a read the provider answered with %i counts $%d", async (status, counted) => {
+      importSketchFromImage.mockResolvedValueOnce({ ok: false, reason: "API_ERROR", cause: { status } });
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      await POST(makeRequest(jpeg()), ctx());
+      expect(logAiUsage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ success: false, estimatedCostUsd: counted }),
+      );
     });
 
     it("a backup read returns ai-suggested rooms and logs only the primary failure under ANTHROPIC", async () => {

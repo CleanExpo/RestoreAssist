@@ -7,7 +7,8 @@ vi.mock("../../workspace/provider-connections", () => ({
 }));
 
 const byokDispatch = vi.fn();
-vi.mock("../byok-client", () => ({
+vi.mock("../byok-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../byok-client")>()),
   byokDispatch: (...args: unknown[]) => byokDispatch(...args),
 }));
 
@@ -19,6 +20,12 @@ vi.mock("../budget-guard", async (importOriginal) => {
     ...actual,
     checkWorkspaceBudget: (...args: unknown[]) =>
       checkWorkspaceBudget(...args),
+    // The dispatchers reserve (check + hold) in one step; the same spy
+    // decides the outcome, and a pass carries a reservation id.
+    reserveWorkspaceBudget: async (...args: unknown[]) => {
+      const r = await checkWorkspaceBudget(...args);
+      return r?.ok ? { ...r, reservationId: "res_1" } : r;
+    },
   };
 });
 
@@ -29,6 +36,8 @@ vi.mock("../../usage/log-usage", async (importOriginal) => {
   return {
     ...actual,
     logAiUsage: (...args: unknown[]) => logAiUsage(...args),
+    // Settling a reservation records the same usage on the reserved row.
+    settleAiUsage: (_id: string, usage: unknown) => logAiUsage(usage),
   };
 });
 
@@ -243,5 +252,29 @@ describe("estimatePreCallTokens", () => {
     ).toBe(8192);
     expect(estimatePreCallTokens({}, "claude-opus-5-5", 2048).outputTokens).toBe(2048);
     expect(estimatePreCallTokens({}, "claude-opus-5-5", undefined).outputTokens).toBe(4096);
+  });
+});
+
+describe("workspaceByokDispatch — what a failed call counts", () => {
+  const okBudget = { ok: true, budgetUsd: 50, spentTodayUsd: 0, remainingUsd: 50 };
+
+  it("counts nothing for a refusal the provider doesn't bill (bad key)", async () => {
+    getProviderApiKey.mockResolvedValue("sk-live");
+    checkWorkspaceBudget.mockResolvedValue(okBudget);
+    byokDispatch.mockRejectedValue(Object.assign(new Error("401 invalid x-api-key"), { status: 401 }));
+    await expect(workspaceByokDispatch(BASE_REQ)).rejects.toThrow();
+    expect(logAiUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ success: false, errorType: "auth", estimatedCostUsd: 0 }),
+    );
+  });
+
+  it("keeps the reserved estimate for a timeout, which may have been billed", async () => {
+    getProviderApiKey.mockResolvedValue("sk-live");
+    checkWorkspaceBudget.mockResolvedValue(okBudget);
+    byokDispatch.mockRejectedValue(new Error("request timeout"));
+    await expect(workspaceByokDispatch(BASE_REQ)).rejects.toThrow();
+    const logged = logAiUsage.mock.calls.at(-1)?.[0] as { errorType: string; estimatedCostUsd: number };
+    expect(logged.errorType).toBe("timeout");
+    expect(logged.estimatedCostUsd).toBeGreaterThan(0);
   });
 });
