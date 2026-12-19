@@ -55,7 +55,7 @@ function SpinnerMark({ size = 14, className }: { size?: number; className?: stri
   );
 }
 
-type Provider = 'ANTHROPIC' | 'OPENAI' | 'OPENROUTER' | 'META';
+type Provider = 'ANTHROPIC' | 'OPENAI' | 'GOOGLE' | 'OPENROUTER' | 'META';
 
 const PROVIDER_META: Record<Provider, { label: string; placeholder: string }> = {
   ANTHROPIC: {
@@ -65,6 +65,13 @@ const PROVIDER_META: Record<Provider, { label: string; placeholder: string }> = 
   OPENAI: {
     label: 'OpenAI (GPT)',
     placeholder: 'sk-proj-…',
+  },
+  // Founder ruling 17/12/2026: a Gemini API key (the same key Google AI
+  // Studio and Antigravity use) runs Margot direct to Google, including live
+  // voice, billed to the client's own Google account.
+  GOOGLE: {
+    label: 'Google Gemini',
+    placeholder: 'AIza…',
   },
   META: {
     label: 'Meta (Llama)',

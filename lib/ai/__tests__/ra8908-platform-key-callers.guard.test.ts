@@ -648,6 +648,7 @@ describe("who can reach a key that RestoreAssist pays for", () => {
       "lib/gap-analysis.ts": [anthropic],
       "lib/harness/gate-check.ts": [anthropic],
       "lib/live-teacher/claude-cloud.ts": [anthropic],
+      "lib/live-teacher/openrouter-cloud.ts": [openai],
       "lib/margot-image-gen.ts": ["@google/genai: GoogleGenAI"],
       "lib/pilot-tester/judge.ts": [anthropic],
       "lib/rag/embed.ts": [openai],
@@ -688,6 +689,9 @@ describe("who can reach a key that RestoreAssist pays for", () => {
       "lib/gap-analysis.ts": ["Anthropic { apiKey: anthropicApiKey }"],
       "lib/live-teacher/claude-cloud.ts": [
         "Anthropic { apiKey: input.apiKey }",
+      ],
+      "lib/live-teacher/openrouter-cloud.ts": [
+        "OpenAI { apiKey: input.apiKey, ...(endpoint.headers ? { defaultHeaders: endpoint.headers } : {}) }",
       ],
       "lib/rag/embed.ts": ["OpenAI { apiKey }"],
       "lib/revolutionary-gap-analysis.ts": [

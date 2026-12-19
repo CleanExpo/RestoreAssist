@@ -21,7 +21,7 @@ vi.mock("@/lib/voice-note-queue", () => ({
   VOICE_NOTES_DRAINED_EVENT: "ra-voice-notes-drained",
 }));
 
-import { VoiceAssistant } from "../VoiceAssistant";
+import { ROOM_WALK_UTTERANCE, VoiceAssistant } from "../VoiceAssistant";
 
 // RA-7051: minimal MediaRecorder + getUserMedia stand-ins (same idiom as
 // components/voice/__tests__/voice-note-button.test.tsx) so the Whisper
@@ -135,6 +135,38 @@ describe("VoiceAssistant", () => {
       target: { value: "What category is this?" },
     });
     expect(screen.getByRole("button", { name: "Ask" })).toBeEnabled();
+  });
+
+  it("Walk the rooms asks Margot for the next room in one tap, keeping the typed draft", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url === "/api/live-teacher/session") return Promise.resolve(sessionOk);
+      return Promise.resolve(
+        streamResponse([
+          `data: ${JSON.stringify({ type: "token", content: "Bedroom 1: I still need the flooring type." })}\n\n`,
+          `data: ${JSON.stringify({ type: "done", utteranceId: "u1", clauseRefs: [], confidence: 0.8 })}\n\n`,
+        ]),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<VoiceAssistant inspectionId="insp1" />);
+    fireEvent.change(screen.getByLabelText("Ask the Live Teacher"), {
+      target: { value: "half-typed note" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Walk the rooms" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Bedroom 1: I still need the flooring type."),
+      ).toBeInTheDocument(),
+    );
+    const turnCall = fetchMock.mock.calls.find(
+      (c) => c[0] === "/api/live-teacher/turn",
+    );
+    const body = JSON.parse((turnCall![1] as RequestInit).body as string);
+    expect(body).toEqual({ sessionId: "s1", utterance: ROOM_WALK_UTTERANCE });
+    // The tech's own draft is not wiped by the one-tap walk.
+    expect(screen.getByLabelText("Ask the Live Teacher")).toHaveValue("half-typed note");
   });
 
   it("opens a session, streams a grounded answer, and shows citations + confidence", async () => {
@@ -423,7 +455,7 @@ describe("VoiceAssistant", () => {
       expect(screen.getByRole("button", { name: "View plans" })).toBeInTheDocument(),
     );
     expect(
-      screen.queryByRole("button", { name: "Add Anthropic key" }),
+      screen.queryByRole("button", { name: "Add an AI key" }),
     ).not.toBeInTheDocument();
   });
 
@@ -443,7 +475,7 @@ describe("VoiceAssistant", () => {
 
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Add Anthropic key" }),
+        screen.getByRole("button", { name: "Add an AI key" }),
       ).toBeInTheDocument(),
     );
   });
