@@ -24,6 +24,9 @@ vi.mock("@/lib/idempotency", () => ({
   withIdempotency: (_req: unknown, _userId: string, fn: () => unknown) => fn(),
 }));
 
+const { businessOf } = vi.hoisted(() => ({ businessOf: vi.fn() }));
+vi.mock("@/lib/invoices/invoice-business", () => ({ invoicePaymentWorkspaceId: businessOf }));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     invoice: { findUnique: vi.fn() },
@@ -74,6 +77,7 @@ beforeEach(() => {
   mockSession.mockResolvedValue({ user: { id: "u_1" } });
   sessionsCreate.mockResolvedValue({ id: "cs_test", url: "https://x.test" });
   p.invoice.findUnique.mockResolvedValue({ ...baseInvoice });
+  businessOf.mockImplementation(async (i: { workspaceId: string | null }) => i.workspaceId);
   p.featureEntitlement.findUnique.mockResolvedValue({ id: "fe_1", active: true });
   p.workspace.findUnique.mockResolvedValue({
     id: "ws_A",
@@ -102,8 +106,17 @@ describe("P1-MNY-01 checkout gating", () => {
     expect(sessionsCreate).toHaveBeenCalledTimes(1);
   });
 
-  it("refuses an invoice with no workspace", async () => {
+  it("an invoice with no workspace: charges its maker's business when that is proven", async () => {
     p.invoice.findUnique.mockResolvedValue({ ...baseInvoice, workspaceId: null });
+    businessOf.mockResolvedValue("ws_A");
+    expect((await call()).status).toBe(200);
+    expect(sessionsCreate).toHaveBeenCalledTimes(1);
+    expect(sessionsCreate.mock.calls[0][1]).toMatchObject({ stripeAccount: "acct_A" });
+  });
+
+  it("an invoice with no workspace: refuses when no business is proven", async () => {
+    p.invoice.findUnique.mockResolvedValue({ ...baseInvoice, workspaceId: null });
+    businessOf.mockResolvedValue(null);
     await expectRefused();
   });
 

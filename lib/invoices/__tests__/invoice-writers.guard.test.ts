@@ -2,6 +2,10 @@
  * Every place that changes what an invoice owes must close its stale Stripe
  * sessions (closeStaleCheckouts). This reads the source, so a new writer that
  * forgets fails here without anyone listing it.
+ *
+ * It proves the close is there, not that it runs. A server that stops after the
+ * write never reaches it: left-open-checkouts.ts covers that, and is proven by
+ * behaviour in stale-checkouts.test.ts.
  */
 import { readFileSync, readdirSync } from "fs";
 import { join, resolve } from "path";

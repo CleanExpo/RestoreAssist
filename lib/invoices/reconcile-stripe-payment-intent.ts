@@ -424,6 +424,10 @@ export async function reconcileInvoicePaymentIntent(
     );
   }
 
+  // Also when it was already recorded: the delivery that recorded it may have
+  // stopped before it got here.
+  await closeStaleCheckouts(invoiceId);
+
   // Punch-list P1 #21 — fire-and-forget invoice-paid subscriber.
   // Notifies the tradie + writes AuditLog. Deliberately does NOT
   // advance Inspection.status (SP-A §5.3 editability invariant —
@@ -432,7 +436,6 @@ export async function reconcileInvoicePaymentIntent(
   // the webhook's 200 to Stripe. The subscriber catches internally
   // and returns a result; .catch here is a defense-in-depth net.
   if (paymentResult.kind === "recorded") {
-    await closeStaleCheckouts(invoiceId);
     void onInvoicePaid(invoiceId).catch((err) => {
       console.error(
         "[stripe-webhook] onInvoicePaid subscriber threw (non-fatal):",

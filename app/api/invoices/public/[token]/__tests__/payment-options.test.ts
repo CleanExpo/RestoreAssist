@@ -23,6 +23,7 @@ vi.mock("@/lib/invoices/online-payment-availability", () => ({
 import { GET } from "../route";
 
 const minted = mintPublicToken();
+const origin = { workspaceId: null, userId: "u_1", createdAt: new Date("2026-12-01T00:00:00Z") };
 const row = (over: Record<string, unknown> = {}) => ({
   id: "inv_1",
   invoiceNumber: "INV-1",
@@ -56,7 +57,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   delete process.env.FINANCE_PARTNER_URL;
   updateMany.mockResolvedValue({ count: 0 });
-  findUnique.mockResolvedValue({ workspaceId: "ws_A" });
+  findUnique.mockResolvedValue(origin);
   onlinePayment.mockResolvedValue({ available: true, workspaceId: "ws_A", stripeAccountId: "acct_firm" });
 });
 
@@ -65,7 +66,9 @@ describe("public invoice payment options", () => {
     findFirst.mockResolvedValue(row());
     const json = await (await call()).json();
     expect(json.payment).toEqual({ online: true, financeUrl: null });
-    expect(onlinePayment).toHaveBeenCalledWith({ workspaceId: "ws_A" });
+    // The maker and date decide whose invoice it is when it has no workspace.
+    expect(onlinePayment).toHaveBeenCalledWith(origin);
+    expect(findUnique.mock.calls[0][0].select).toEqual({ workspaceId: true, userId: true, createdAt: true });
   });
 
   it("offers the finance link only when this server sets a partner and $2,750+ is owing", async () => {

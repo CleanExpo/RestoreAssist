@@ -47,6 +47,9 @@ vi.mock("@/lib/services/xero/credentials", () => ({
     .mockResolvedValue({ ok: true, data: "test-token" }),
 }));
 
+const closeStaleCheckouts = vi.hoisted(() => vi.fn(async (_invoiceId: string) => {}));
+vi.mock("@/lib/invoices/checkout-session", () => ({ closeStaleCheckouts }));
+
 import { getValidXeroAccessToken } from "@/lib/services/xero/credentials";
 import { prisma } from "@/lib/prisma";
 import { queueInvoiceSync } from "@/lib/integrations/sync-queue";
@@ -254,6 +257,8 @@ describe("processXeroWebhookBatch — invoice.paid", () => {
 
     expect(result.processed).toBe(1);
     expect(mockUpdateInvoice).not.toHaveBeenCalled();
+    // The run that marked it paid may have stopped before closing its page.
+    expect(closeStaleCheckouts).toHaveBeenCalledWith("local-inv-3");
   });
 });
 
@@ -318,6 +323,19 @@ describe("processXeroWebhookBatch — payment.created", () => {
     );
 
     fetchSpy.mockRestore();
+  });
+
+  it("closes the payment page of an invoice an earlier run already marked paid", async () => {
+    mockFindManyEvents.mockResolvedValue([pendingEvent("payment.created")]);
+    mockFindFirstInvoice.mockResolvedValue({ id: "local-paid", status: "PAID", totalIncGST: 110000 });
+    vi.spyOn(global, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ Payments: [{ Invoice: { InvoiceID: "xero-inv", AmountDue: 0 } }] })),
+    );
+
+    await processXeroWebhookBatch(10);
+
+    expect(mockUpdateInvoice).not.toHaveBeenCalled();
+    expect(closeStaleCheckouts).toHaveBeenCalledWith("local-paid");
   });
 
   it("skips gracefully when PaymentID has no linked invoice", async () => {

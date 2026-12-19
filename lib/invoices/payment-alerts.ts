@@ -16,7 +16,7 @@ import { canSeeMoney } from "@/lib/auth/redact-money";
 import { tryCreateNotification } from "@/lib/notifications";
 import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
-import { unlinkedInvoiceOwnerId, unlinkedInvoiceOwnsAccount, worksFor } from "./invoice-business";
+import { invoiceOwnerId, unlinkedInvoiceOwnsAccount, worksFor } from "./invoice-business";
 
 interface AlertedInvoice {
   id: string;
@@ -68,11 +68,10 @@ async function notify(
 
 /**
  * Who hears about an invoice: the owner of its business, and whoever made it
- * while they still work there. Someone who has moved to another business must
- * not hear about their old one's customers.
+ * while they still work there.
  */
 async function peopleOf(invoice: AlertedInvoice): Promise<string[]> {
-  const ownerId = invoice.workspace?.ownerId ?? (await unlinkedInvoiceOwnerId(invoice.id));
+  const ownerId = await invoiceOwnerId(invoice);
   if (!ownerId) return [];
   return (await worksFor(invoice.userId, ownerId)) ? [ownerId, invoice.userId] : [ownerId];
 }

@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { LOOK_BACK_MS } from "../left-open-checkouts";
 
 type Row = { id: string; action: string; createdAt: Date; metadata: Record<string, unknown> };
 type Session = Record<string, unknown> & { id: string; status: string; account: string };
@@ -281,6 +282,8 @@ describe("a session is short-lived and never outlasts its balance", () => {
       const left = (open()[0].expires_at as number) - Date.now() / 1000;
       expect(left).toBeGreaterThan(30 * 60);
       expect(left).toBeLessThanOrEqual(32 * 60);
+      // The scheduled check must look back further than a page can last.
+      expect(left * 1000).toBeLessThan(LOOK_BACK_MS);
     }
   });
 

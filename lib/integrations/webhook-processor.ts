@@ -574,14 +574,13 @@ async function recordInvoiceAllocation(
       return created;
     });
   } catch (err: any) {
-    if (err.code === "P2002") {
-      console.log(
-        `[Webhook Processor] Payment already exists: ${externalPaymentId}`,
-      );
-      return;
-    }
-    throw err;
+    if (err.code !== "P2002") throw err;
+    payment = null; // Another delivery of this event recorded it first.
   }
+
+  // Also when it was already recorded: the run that recorded it may have
+  // stopped before it got here.
+  await closeStaleCheckouts(invoice.id);
 
   if (!payment) {
     console.log(
@@ -589,8 +588,6 @@ async function recordInvoiceAllocation(
     );
     return;
   }
-
-  await closeStaleCheckouts(invoice.id);
 
   console.log(
     `[Webhook Processor] Created payment ${payment.id} for invoice ${invoice.id} from ${event.provider}`,

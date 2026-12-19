@@ -311,7 +311,9 @@ async function handleInvoicePaid(
   }
 
   if (invoice.status === "PAID") {
-    // Already marked paid — idempotent skip
+    // Already marked paid — idempotent skip. The run that marked it may have
+    // stopped before it closed the payment page.
+    await closeStaleCheckouts(invoice.id);
     return;
   }
 
@@ -410,8 +412,10 @@ async function handlePaymentCreated(
     select: { id: true, status: true, totalIncGST: true },
   });
 
-  if (!invoice || invoice.status === "PAID") {
-    return; // Not found or already paid — idempotent
+  if (!invoice) return;
+  if (invoice.status === "PAID") {
+    await closeStaleCheckouts(invoice.id); // As in handleInvoicePaid.
+    return;
   }
 
   const newAmountPaid = Math.max(

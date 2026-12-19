@@ -57,11 +57,33 @@ export async function worksFor(userId: string, ownerId: string): Promise<boolean
   return user?.organization?.ownerId === ownerId;
 }
 
-/** The owner to tell about an unlinked invoice, or null when unproven. */
-export async function unlinkedInvoiceOwnerId(invoiceId: string): Promise<string | null> {
-  const invoice = await prisma.invoice.findUnique({
-    where: { id: invoiceId },
+/**
+ * The owner of an invoice's business, or null when it cannot be proven. Anyone
+ * else told about the invoice must work for them now (worksFor): someone who has
+ * moved to another business must not hear about their old one's customers.
+ */
+export async function invoiceOwnerId(invoice: {
+  id: string;
+  workspace: { ownerId: string } | null;
+}): Promise<string | null> {
+  if (invoice.workspace) return invoice.workspace.ownerId;
+  const origin = await prisma.invoice.findUnique({
+    where: { id: invoice.id },
     select: { userId: true, createdAt: true },
   });
-  return invoice ? getResourceTenantOwner(invoice.userId, invoice.createdAt) : null;
+  return origin ? getResourceTenantOwner(origin.userId, origin.createdAt) : null;
+}
+
+/**
+ * Who in an invoice's business to tell about it: whoever made it, while they
+ * still work there, otherwise the owner. Null when no business can be proven.
+ */
+export async function invoiceContactId(invoice: {
+  id: string;
+  userId: string;
+  workspace: { ownerId: string } | null;
+}): Promise<string | null> {
+  const ownerId = await invoiceOwnerId(invoice);
+  if (!ownerId) return null;
+  return (await worksFor(invoice.userId, ownerId)) ? invoice.userId : ownerId;
 }

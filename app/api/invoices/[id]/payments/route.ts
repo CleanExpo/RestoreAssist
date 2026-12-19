@@ -315,6 +315,9 @@ export async function POST(
         });
       }
       if (result.kind === "over-allocation") {
+        // This can be the retry of a payment that was saved just before the
+        // server stopped, with the page for the old balance still open.
+        await closeStaleCheckouts(id);
         return apiError(request, {
           code: "VALIDATION",
           message: "Payment amount exceeds amount due",

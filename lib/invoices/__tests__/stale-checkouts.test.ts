@@ -14,6 +14,7 @@ const w = vi.hoisted(() => ({
   stripeDown: false,
   dbDown: false,
   noticesDown: false,
+  resent: false,
   worksFor: {} as Record<string, string>,
   blind: new Set<string>(),
   recorded: new Set<string>(),
@@ -71,10 +72,12 @@ vi.mock("@/lib/prisma", () => {
     },
     invoiceAuditLog: {
       create: insert(w.rows),
-      findMany: async ({ where }: any) =>
-        w.rows.filter(
+      findMany: async ({ where }: any) => {
+        if (w.dbDown) throw new Error("database unavailable");
+        return w.rows.filter(
           (r) => r.action === where.action && (!where.createdAt?.gt || r.createdAt > where.createdAt.gt),
-        ),
+        );
+      },
     },
     notification: {
       create: async (args: { data: Loose }) => {
@@ -88,13 +91,17 @@ vi.mock("@/lib/prisma", () => {
     },
     invoicePayment: {
       findUnique: async ({ where }: any) =>
-        w.recorded.has(where.stripePaymentIntentId) ? { id: "pay" } : null,
+        w.recorded.has(where.stripePaymentIntentId)
+          ? w.resent
+            ? { id: "pay", invoiceId: "inv_1", amount: 11_000, currency: "AUD", stripeChargeId: "ch_1", reconciled: true }
+            : { id: "pay" }
+          : null,
       create: async ({ data }: any) => {
         w.recorded.add(data.stripePaymentIntentId);
         return { id: "pay" };
       },
     },
-    invoicePaymentAllocation: { create: async () => ({}) },
+    invoicePaymentAllocation: { create: async () => ({}), findUnique: async () => ({ allocatedAmount: 11_000 }) },
     workspace: {
       findUnique: async ({ where }: any) => {
         const ownerId = w.accountOwner[where.stripeConnectAccountId];
@@ -108,14 +115,16 @@ vi.mock("@/lib/prisma", () => {
 });
 
 import { closeStaleCheckouts } from "../checkout-session";
+import { closeLeftOpenCheckouts } from "../left-open-checkouts";
 import { reconcileInvoicePaymentIntent } from "../reconcile-stripe-payment-intent";
 
 const addSession = (id: string, amount: number, over: Loose = {}) => {
   w.sessions.set(id, { id, status: "open", account: "acct_firm", amount_total: amount, payment_intent: null, ...over });
   w.rows.push({
     id: `al_${id}`,
+    invoiceId: "inv_1",
     action: "checkout_created",
-    createdAt: new Date(),
+    createdAt: over.openedAt ?? new Date(),
     metadata: { sessionId: id, amount, connectedAccountId: over.account ?? "acct_firm" },
   });
 };
@@ -129,7 +138,7 @@ beforeEach(() => {
   w.sessions.clear();
   w.blind.clear();
   w.recorded.clear();
-  w.stripeDown = w.dbDown = w.noticesDown = false;
+  w.stripeDown = w.dbDown = w.noticesDown = w.resent = false;
   w.worksFor = { u_staff: "u_owner" };
   w.accountOwner = { acct_firm: "u_owner" };
   w.invoice = {
@@ -244,6 +253,50 @@ describe("closeStaleCheckouts", () => {
   });
 });
 
+/**
+ * A writer saves its change, then closes the payment page. If the server stops
+ * between the two, nothing retries the close, so the scheduled check must.
+ */
+describe("closeLeftOpenCheckouts", () => {
+  const saved = (change: Loose) => Object.assign(w.invoice!, change);
+
+  it.each([
+    ["paid", { status: "PAID", amountPaid: 11_000, amountDue: 0 }],
+    ["cancelled", { status: "CANCELLED" }],
+    ["part paid", { status: "PARTIALLY_PAID", amountPaid: 4_000, amountDue: 7_000 }],
+  ])("closes the page a stopped writer left open on an invoice now %s", async (_n, change) => {
+    addSession("cs_1", 11_000);
+    saved(change);
+    expect(await closeLeftOpenCheckouts()).toBe(1);
+    expect(w.sessions.get("cs_1")!.status).toBe("expired");
+    expect(w.notices).toEqual([]);
+  });
+
+  it("leaves a page that still matches what is owing, without asking Stripe", async () => {
+    addSession("cs_1", 11_000);
+    await closeLeftOpenCheckouts();
+    expect(w.sessions.get("cs_1")!.status).toBe("open");
+    expect(w.calls).toEqual([]);
+  });
+
+  it("looks back past the longest a page can stay open, and no further", async () => {
+    const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+    addSession("cs_oldest", 11_000, { openedAt: minutesAgo(31) });
+    saved({ status: "CANCELLED" });
+    expect(await closeLeftOpenCheckouts()).toBe(1);
+    expect(w.sessions.get("cs_oldest")!.status).toBe("expired");
+
+    w.rows.length = 0;
+    addSession("cs_gone", 11_000, { openedAt: minutesAgo(60) });
+    expect(await closeLeftOpenCheckouts()).toBe(0);
+  });
+
+  it("fails when it cannot look, so the job is recorded as failed", async () => {
+    w.dbDown = true;
+    await expect(closeLeftOpenCheckouts()).rejects.toThrow(/database unavailable/);
+  });
+});
+
 describe("a payment that cannot be recorded reaches the business", () => {
   const pay = (account: string) =>
     reconcileInvoicePaymentIntent(
@@ -281,6 +334,14 @@ describe("a payment that cannot be recorded reaches the business", () => {
     expect((await pay("acct_firm")).kind).toBe("recorded");
     expect(w.notices).toEqual([]);
     expect(w.sessions.get("cs_other")!.status).toBe("expired");
+  });
+
+  it("a payment Stripe sends again still closes a page its first delivery left open", async () => {
+    await pay("acct_firm");
+    addSession("cs_left", 11_000);
+    w.resent = true;
+    expect((await pay("acct_firm")).kind).toBe("already-recorded");
+    expect(w.sessions.get("cs_left")!.status).toBe("expired");
   });
 
   it("an invoice deleted since: tells the owner of the account that took the money", async () => {

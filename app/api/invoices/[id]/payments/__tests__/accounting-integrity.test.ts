@@ -214,9 +214,15 @@ describe("POST /api/invoices/[id]/payments — accounting integrity", () => {
   it("rejects an over-allocation before creating ledger rows", async () => {
     tx.invoice.findUnique.mockResolvedValueOnce(invoice(6_000, 4_000));
 
+    checkout.saved = { ...invoice(6_000, 4_000), invoiceNumber: "INV-1", workspace: null };
+    checkout.expire.mockResolvedValue({});
+
     const response = await POST(request(5_000), params);
 
     expect(response.status).toBe(400);
+    // This may be the retry of a payment saved just before the server stopped,
+    // so the page for the old balance is closed here too.
+    expect(checkout.expire).toHaveBeenCalledTimes(1);
     expect(tx.invoice.updateMany).not.toHaveBeenCalled();
     expect(tx.invoicePayment.create).not.toHaveBeenCalled();
     expect(tx.invoicePaymentAllocation.create).not.toHaveBeenCalled();
