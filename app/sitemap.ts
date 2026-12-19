@@ -37,7 +37,8 @@ type Entry = MetadataRoute.Sitemap[number];
  * Also absent, each because a crawler never reaches a page there:
  *   - `/compliance`  the proxy sends it to /login (LOGIN_GATE_PREFIXES in
  *                    proxy.ts), so it answers 307, not 200.
- *   - `/faq`         next.config.mjs redirects it permanently to /help.
+ *   - `/start` and `/trial` redirect to /signup, so the sitemap lists
+ *                    /signup (the page that answers) and not the aliases.
  *   - `/contractors` the directory is filled in by the browser after load, so
  *                    the HTML a crawler gets is a heading and a search box,
  *                    and nothing on the marketing site links to it. It serves
@@ -63,6 +64,8 @@ const STATIC_ROUTES: {
   { path: "/solutions", changeFrequency: "monthly", priority: 0.9 },
   { path: "/how-it-works", changeFrequency: "monthly", priority: 0.8 },
   { path: "/about", changeFrequency: "monthly", priority: 0.7 },
+  { path: "/faq", changeFrequency: "monthly", priority: 0.7 },
+  { path: "/mcp", changeFrequency: "monthly", priority: 0.6 },
   { path: "/contact", changeFrequency: "monthly", priority: 0.7 },
   { path: "/blog", changeFrequency: "weekly", priority: 0.8 },
   { path: "/resources", changeFrequency: "weekly", priority: 0.7 },
