@@ -264,6 +264,35 @@ describe("never claiming more than was read", () => {
   });
 });
 
+describe("a page left open", () => {
+  const show = () => act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+
+  it("reads everything again when it is looked at later, so an old all clear never stays", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 19, 9, 0) });
+    render(<DashboardPage />);
+    await within(today()).findByText(EMPTY);
+
+    vi.setSystemTime(new Date(2026, 11, 19, 9, 2));
+    await show();
+    expect(asked(INBOX)).toHaveLength(1);
+
+    responses[INBOX] = inbox([aGap], 1, 1);
+    vi.setSystemTime(new Date(2026, 11, 19, 10, 0));
+    await show();
+    await within(today()).findByRole("link", { name: /27 Jacaranda Avenue/ });
+    expect(screen.queryByText(EMPTY)).not.toBeInTheDocument();
+    expect([CALENDAR, INBOX, COUNTS].map((path) => asked(path).length)).toEqual([2, 2, 2]);
+  });
+
+  it("reads everything again when the day turns over", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date(2026, 11, 19, 23, 58) });
+    render(<DashboardPage />);
+    await within(today()).findByText(EMPTY);
+    await act(() => vi.advanceTimersByTimeAsync(180_000));
+    expect([CALENDAR, INBOX, COUNTS].map((path) => asked(path).length)).toEqual([2, 2, 2]);
+  });
+});
+
 describe("who sees what", () => {
   const MONEY = /\$\s?\d|invoice|payment|money|\bbill\b|unpaid/i;
 

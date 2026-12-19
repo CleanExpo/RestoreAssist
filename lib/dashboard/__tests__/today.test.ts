@@ -150,6 +150,17 @@ describe("replies that cannot be trusted", () => {
     expect(isInbox({ data: [] })).toBe(false);
     expect(isInbox({ data: [], checked: 0, totalActive: 0, skipped: 0 })).toBe(true);
   });
+  it("a job that does not say what is missing is not a reading", () => {
+    const row = { inspectionId: "i", inspectionNumber: null, propertyAddress: null, blocking: ["s500"], daysIdle: 1 };
+    const reply = (data: unknown[]) => ({ data, checked: 1, totalActive: 1, skipped: 0 });
+    expect(isInbox(reply([row]))).toBe(true);
+    expect(isInbox(reply([{ ...row, blocking: undefined }]))).toBe(false);
+    expect(isInbox(reply([{ ...row, blocking: [] }]))).toBe(false);
+    expect(isInbox(reply([{ ...row, blocking: [null] }]))).toBe(false);
+    expect(isInbox(reply([{ ...row, inspectionId: undefined }]))).toBe(false);
+    expect(isInbox(reply([{ ...row, daysIdle: undefined }]))).toBe(false);
+    expect(isInbox(reply([null]))).toBe(false);
+  });
   it("a visit with no readable time is not a reading", () => {
     expect(isVisitList({ data: [visit({})] })).toBe(true);
     expect(isVisitList({ data: [visit({ endsAt: "soon" })] })).toBe(false);

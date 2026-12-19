@@ -13,7 +13,7 @@
  * screen puts the open work under the visit and what needs you beside them.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { SignInAgainButton } from "@/components/dashboard/SignInAgainButton";
@@ -44,6 +44,8 @@ import { cn } from "@/lib/utils";
 
 /** A source that has not answered by now is shown as "Could not check". */
 export const TODAY_TIMEOUT_MS = 10_000;
+/** A page looked at again after this long reads everything again. */
+export const TODAY_STALE_MS = 5 * 60_000;
 /** More than this and the line under them opens the full list. */
 const GAPS_SHOWN = 2;
 
@@ -273,6 +275,38 @@ export function Today({
     undefined,
     { timeoutMs: TODAY_TIMEOUT_MS },
   );
+
+  // A page left open must not go on saying what was true hours ago.
+  const readAt = useRef(0);
+  const readDay = useRef<number | null>(null);
+  const dayStart = day?.from.getTime() ?? null;
+  const { refetch: readVisits } = visitsRead;
+  const { refetch: readCounts } = countsRead;
+  const { refetch: readInbox } = inboxRead;
+  useEffect(() => {
+    if (dayStart === null || readDay.current === dayStart) return;
+    const turnedOver = readDay.current !== null;
+    readDay.current = dayStart;
+    readAt.current = Date.now();
+    // The visits follow the day by themselves: it is in their address.
+    if (turnedOver) {
+      readCounts();
+      readInbox();
+    }
+  }, [dayStart, readCounts, readInbox]);
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - readAt.current < TODAY_STALE_MS) return;
+      readAt.current = Date.now();
+      setNow(new Date());
+      readVisits();
+      readCounts();
+      readInbox();
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+  }, [readVisits, readCounts, readInbox]);
 
   const visits = toSource(visitsRead, isVisitList, (d) => d.data);
   const counts = toSource(countsRead, isHomeCounts, (d) => d);

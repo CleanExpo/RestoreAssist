@@ -69,11 +69,22 @@ export function isHomeCounts(value: unknown): value is HomeCounts {
   );
 }
 
-/** A reply that does not say what it checked cannot be read as "all clear". */
+const isGap = (row: Partial<InboxGap> | null): boolean =>
+  typeof row?.inspectionId === "string" &&
+  isCount(row.daysIdle) &&
+  Array.isArray(row.blocking) &&
+  row.blocking.length > 0 &&
+  row.blocking.every((item) => typeof item === "string");
+
+/**
+ * A reply that does not say what it checked cannot be read as "all clear", nor
+ * can a job that does not say what is missing.
+ */
 export function isInbox(value: unknown): value is Inbox {
   const inbox = value as Partial<Inbox> | null;
   return (
     Array.isArray(inbox?.data) &&
+    inbox.data.every(isGap) &&
     isCount(inbox?.checked) &&
     isCount(inbox?.totalActive) &&
     isCount(inbox?.skipped)
