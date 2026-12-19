@@ -22,13 +22,13 @@ are $11/month each (Floor Plan Underlay is $9.95/month). 15-day free trial with 
 ## 3. "Is it built for Australia or is it an American product with our spelling?"
 
 Built here, for here. GST at 10%, ABN validation, Australian state building codes, and
-IICRC S500:2021 citations against an actual standards corpus rather than "S500-aligned"
+IICRC S500:2025 citations against an actual standards corpus rather than "S500-aligned"
 as a marketing line. It does not export to Xactimate — that's a deliberate choice, since
 Xactimate penetration is low in AU and we integrate with Ascora and Xero instead.
 
 ## 4. "Will my reports hold up with an insurer?"
 
-The reports cite the specific IICRC S500:2021 clause behind each recommendation rather
+The reports cite the specific IICRC S500:2025 clause behind each recommendation rather
 than asserting compliance generally. That's the part that survives a challenge. Try it on
 a real job during the trial — that's the only test that counts.
 

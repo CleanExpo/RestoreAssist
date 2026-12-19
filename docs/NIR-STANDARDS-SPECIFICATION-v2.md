@@ -135,5 +135,5 @@ See `lib/nir-insurer-engagement.ts`
 
 ---
 
-_Standards version tracking: S500 7th Ed (2021), S520 3rd Ed (2015), S700 2nd Ed (2015), NCC 2022_  
+_Standards version tracking: AS-IICRC S500:2025, S520 3rd Ed (2015), S700 2nd Ed (2015), NCC 2022_
 _Next standards review due: Q2 2026_

@@ -54,7 +54,7 @@ Headline capability areas (each with a public source):
 | AI video walkthrough summary | "AI-powered video summaries", video translation (learn-more) | Voice notes/transcripts exist (`lib/voice`, `VoiceTranscript`), but no field-video summarisation found | **RA partial** (voice, not video) |
 | ROM / on-site budget | The Edge: ROM with production rates (encircle-platform) | `CostEstimate`/`Estimate`/`ScopePricingDatabase` models, `lib/services/ai/generate-scope.ts` labour calcs, cost libraries `app/dashboard/cost-libraries/` | **RA has it** |
 | Job-management / accounting integrations | US-centric (XactAnalysis, VCA) | **Ascora, DR/NRPG, Xero** integrations (`AscoraIntegration`, `DrNrpgIntegration`, `XeroSyncStatus` models, `app/dashboard/integrations/`) | **RA ahead (for AU)** |
-| Australian compliance | Not applicable (US/CA product) | GST 10%, ABN validation, `lib/nir-jurisdictional-matrix.ts`, IICRC S500:2021 citations, NZ moisture gate | **RA ahead** |
+| Australian compliance | Not applicable (US/CA product) | GST 10%, ABN validation, `lib/nir-jurisdictional-matrix.ts`, IICRC S500:2025 citations, NZ moisture gate | **RA ahead** |
 | IICRC/standards RAG substrate | AI is "S500-aligned" (marketing claim) | `IicrcChunk`/`StandardsChunk`/`RegulatorySection` models + pgvector RAG (`lib/ai/rag-context.ts`, `lib/ai/embeddings.ts`); prod RAG populated ~40,717 chunks (per MEMORY) | **RA ahead** |
 | Voice copilot / live teacher | Not advertised | `VoiceCopilotSession`, `LiveTeacherSession`, `components/live-teacher/VoiceAssistant.tsx` | **RA ahead** |
 
