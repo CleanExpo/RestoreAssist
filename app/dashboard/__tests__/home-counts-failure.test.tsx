@@ -44,6 +44,8 @@ beforeEach(() => {
   // RA-8665: the home page shows the add-on packs; an empty catalogue keeps
   // their own load state out of these resource tests.
   responses["/api/addons/catalog"] = () => json({ addons: [], owned: [] });
+  // The evening summary card hides itself on a refusal; these tests are about the counts.
+  responses["/api/owner-summary"] = () => json({ error: "Forbidden" }, 403);
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string) => Promise.resolve(responses[url.split("?")[0]]())),
