@@ -41,9 +41,10 @@ import {
   parseRequirements,
   parseReviewedRows,
 } from "@/lib/onboarding-import/confirm";
+import { IMPORT_LIMITS } from "@/lib/onboarding-import/proposal";
 import { CLIENT_KINDS, type ClientKindValue } from "@/lib/onboarding-import/types";
 
-const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -70,10 +71,18 @@ export async function POST(request: NextRequest) {
         return apiError(request, { code: "VALIDATION", message: "Invalid JSON body", status: 400 });
       }
 
-      const libraryName = text(body.libraryName, 120);
-      if (!libraryName) {
-        return apiError(request, { code: "VALIDATION", message: "Name the price list", status: 400 });
+      // Nothing sent here is cut or ignored: what can't be kept whole is refused (RA-9215).
+      const refuse = (message: string) => apiError(request, { code: "VALIDATION", message, status: 400 });
+      const libraryName = text(body.libraryName);
+      if (!libraryName) return refuse("Name the price list");
+      if (libraryName.length > IMPORT_LIMITS.libraryName) {
+        return refuse(`Shorten the price list name to ${IMPORT_LIMITS.libraryName} characters`);
       }
+      if (Array.isArray(body.rows) && body.rows.length > IMPORT_LIMITS.rows) {
+        return refuse(`A price list holds ${IMPORT_LIMITS.rows.toLocaleString("en-AU")} lines. Save the rest as a second list.`);
+      }
+      const requirements = parseRequirements(body.requirements);
+      if (!requirements) return refuse("The contract terms couldn't be kept whole. Upload the file again.");
       const rows = parseReviewedRows(body.rows);
       if (!rows) {
         return apiError(request, { code: "VALIDATION", message: "No rows to save", status: 400 });
@@ -106,10 +115,13 @@ export async function POST(request: NextRequest) {
 
       // Client link: the client must be one this caller can reach (same rule as
       // the client screens). Checked before any write.
-      const clientId = text(body.clientId, 64) || null;
+      const clientId = text(body.clientId) || null;
       const clientKind = CLIENT_KINDS.includes(body.clientKind as ClientKindValue)
         ? (body.clientKind as ClientKindValue)
         : null;
+      if (body.clientKind && !(clientId && clientKind)) {
+        return refuse("Add the client ID to set a client type, or choose \"Don't change\"");
+      }
       if (clientId) {
         const reach = await resolveClientReach(session);
         if (!reach.ok) {
@@ -135,10 +147,14 @@ export async function POST(request: NextRequest) {
           return apiError(request, { code: "PRECONDITION_FAILED", message: "Connect Xero first", status: 409 });
         }
         xeroIntegrationId = xero.data.id;
-        for (const m of Array.isArray(xeroInput.mappings) ? xeroInput.mappings.slice(0, 100) : []) {
+        const mappings = Array.isArray(xeroInput.mappings) ? xeroInput.mappings : [];
+        if (mappings.length > IMPORT_LIMITS.xeroCategories) {
+          return refuse(`Set up to ${IMPORT_LIMITS.xeroCategories} Xero codes at a time`);
+        }
+        for (const m of mappings) {
           const rec = (m && typeof m === "object" ? m : {}) as Record<string, unknown>;
-          const category = text(rec.category, 80);
-          const accountCode = text(rec.accountCode, 64);
+          const category = text(rec.category);
+          const accountCode = text(rec.accountCode);
           if (!category || !isValidXeroAccountCode(accountCode)) {
             return apiError(request, {
               code: "VALIDATION",
@@ -146,7 +162,7 @@ export async function POST(request: NextRequest) {
               status: 400,
             });
           }
-          xeroMappings.push({ category, accountCode, taxType: text(rec.taxType, 32) || treatment.xeroTaxType });
+          xeroMappings.push({ category, accountCode, taxType: text(rec.taxType) || treatment.xeroTaxType });
         }
       }
 
@@ -163,8 +179,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      const requirements = parseRequirements(body.requirements);
-      const fileName = text(body.fileName, 200);
+      const fileName = text(body.fileName);
 
       const library = await prisma.$transaction(async (tx) => {
         const lib = await tx.costLibrary.create({

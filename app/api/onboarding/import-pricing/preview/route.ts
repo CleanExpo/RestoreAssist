@@ -31,6 +31,7 @@ import {
   readUploadedFile,
   UnreadableFileError,
 } from "@/lib/onboarding-import/read-file";
+import { IMPORT_LIMITS } from "@/lib/onboarding-import/proposal";
 import type { AskModel } from "@/lib/onboarding-import/pdf";
 
 // A long contract takes several AI calls, one after another.
@@ -110,8 +111,10 @@ export async function POST(request: NextRequest) {
     // Xero: propose the current code per category for review. Read only.
     const xero = await selectOAuthIntegration({ prisma, userId, provider: "XERO", requireReady: true });
     let xeroSuggestions: { category: string; accountCode: string; taxType: string }[] = [];
+    const allCategories = Array.from(new Set(proposal.rows.map((r) => r.category)));
+    const categories = allCategories.slice(0, IMPORT_LIMITS.xeroCategories);
+    const withoutCode = allCategories.length - categories.length;
     if (xero.ok) {
-      const categories = Array.from(new Set(proposal.rows.map((r) => r.category))).slice(0, 100);
       xeroSuggestions = await Promise.all(
         categories.map(async (category) => ({
           category,
@@ -121,7 +124,7 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json({
-      data: { proposal, xero: { connected: xero.ok, suggestions: xeroSuggestions } },
+      data: { proposal, xero: { connected: xero.ok, suggestions: xeroSuggestions, withoutCode } },
     });
   } catch (error) {
     return fromException(request, error, { stage: "onboarding.import-pricing.preview" });

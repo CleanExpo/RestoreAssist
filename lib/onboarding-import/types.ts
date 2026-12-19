@@ -51,11 +51,11 @@ export interface ImportProposal {
   fileKind: "csv" | "xlsx" | "pdf";
   rows: ProposedRateRow[];
   requirements: ProposedRequirement[];
-  /** Rows the reader skipped (blank, headings, totals), counted for honesty. */
+  /** Rows the reader skipped (blank, headings), counted for honesty. Totals are named in `unread`. */
   skippedRows: number;
   /**
-   * Plain-English notes on parts of the file that could NOT be read (pages,
-   * worksheets). Kept apart from `skippedRows` so a failed read never looks
+   * Plain-English notes on parts of the file that are NOT in the proposal
+   * (pages, worksheets, columns, lines past a limit). Kept apart from `skippedRows` so a failed read never looks
    * like a heading that was rightly passed over (RA-9215).
    */
   unread: string[];

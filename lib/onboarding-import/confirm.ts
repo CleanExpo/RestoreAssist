@@ -10,7 +10,7 @@
 import type { GstTreatment } from "@/lib/gst-rules";
 import { parseCostItemRate } from "@/lib/pricing/cost-item-rate-rule";
 import type { ProposedGstTreatment, ProposedRequirement } from "./types";
-import { MAX_IMPORT_ROWS } from "./spreadsheet";
+import { IMPORT_LIMITS, requirementFits, toCents } from "./proposal";
 
 export interface ReviewedRow {
   include: boolean;
@@ -35,11 +35,13 @@ export interface CostItemDraft {
   sourceRef: string;
 }
 
-const text = (v: unknown, max: number) =>
-  typeof v === "string" ? v.trim().slice(0, max) : "";
+/** Never cuts. Anything too long is sent back to the owner (RA-9215). */
+const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+
+const FIELD_LIMITS = { description: 500, unit: 40, category: 80, code: 64, sourceRef: 200 } as const;
 
 export function parseReviewedRows(raw: unknown): ReviewedRow[] | null {
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_IMPORT_ROWS) return null;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > IMPORT_LIMITS.rows) return null;
   return raw.map((r) => {
     const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
     const amount = o.amount === null || o.amount === undefined || o.amount === "" ? null : parseCostItemRate(o.amount);
@@ -48,44 +50,43 @@ export function parseReviewedRows(raw: unknown): ReviewedRow[] | null {
       : "unknown";
     return {
       include: o.include !== false,
-      code: text(o.code, 64) || null,
-      description: text(o.description, 500),
-      unit: text(o.unit, 40),
+      code: text(o.code) || null,
+      description: text(o.description),
+      unit: text(o.unit),
       amount,
       gst,
-      category: text(o.category, 80) || "Uncategorised",
-      sourceRef: text(o.sourceRef, 200),
+      category: text(o.category) || "Uncategorised",
+      sourceRef: text(o.sourceRef),
     };
   });
 }
 
 const REQUIREMENT_KINDS: ProposedRequirement["kind"][] = ["payment_terms", "evidence", "report", "other"];
 
-/** Contract terms kept with the price list. Only a PDF has any. Anything without wording is left out. */
-export function parseRequirements(raw: unknown): ProposedRequirement[] {
-  return (Array.isArray(raw) ? raw : []).slice(0, 200).flatMap((r) => {
+/** Contract terms kept with the price list. Only a PDF has any. Null when one can't be kept whole. */
+export function parseRequirements(raw: unknown): ProposedRequirement[] | null {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > IMPORT_LIMITS.requirements) return null;
+  const terms = raw.map((r): ProposedRequirement => {
     const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
-    const wording = text(o.text, 1_000);
-    if (!wording) return [];
     const from = (o.source && typeof o.source === "object" ? o.source : {}) as Record<string, unknown>;
-    return [
-      {
-        kind: REQUIREMENT_KINDS.find((k) => k === o.kind) ?? "other",
-        text: wording,
-        source: {
-          kind: "pdf" as const,
-          page: Number.isInteger(from.page) ? (from.page as number) : null,
-          quote: text(from.quote, 1_000),
-        },
+    return {
+      kind: REQUIREMENT_KINDS.find((k) => k === o.kind) ?? "other",
+      text: text(o.text),
+      source: {
+        kind: "pdf",
+        page: Number.isInteger(from.page) ? (from.page as number) : null,
+        quote: text(from.quote),
       },
-    ];
+    };
   });
+  return terms.every((t) => t.text && requirementFits(t)) ? terms : null;
 }
 
 /** Price before GST, to the cent. */
 export function toExGst(amount: number, gst: "exclusive" | "inclusive" | "gst_free", treatment: GstTreatment): number {
-  if (gst === "inclusive") return Math.round((amount / (1 + treatment.rate)) * 100) / 100;
-  return Math.round(amount * 100) / 100;
+  if (gst === "inclusive") return toCents(amount / (1 + treatment.rate));
+  return toCents(amount);
 }
 
 export function buildCostItemDrafts(
@@ -97,6 +98,13 @@ export function buildCostItemDrafts(
   rows.forEach((r, i) => {
     const row = i + 1;
     if (!r.include) return;
+    const long = (Object.keys(FIELD_LIMITS) as (keyof typeof FIELD_LIMITS)[]).find(
+      (f) => (r[f] ?? "").length > FIELD_LIMITS[f],
+    );
+    if (long) {
+      const name = long === "sourceRef" ? "source" : long;
+      return void errors.push({ row, reason: `Shorten the ${name} to ${FIELD_LIMITS[long]} characters` });
+    }
     if (!r.description) return void errors.push({ row, reason: "Add a description or untick the row" });
     if (!r.unit) return void errors.push({ row, reason: "Add a unit (each, hour, m², day…)" });
     if (r.amount === null) return void errors.push({ row, reason: "Add the price or untick the row" });

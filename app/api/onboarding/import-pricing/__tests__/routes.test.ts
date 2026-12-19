@@ -138,6 +138,15 @@ describe("preview", () => {
     expect(db.transaction).not.toHaveBeenCalled();
   });
 
+  it("says when there are more categories than it proposes Xero codes for", async () => {
+    const lines = Array.from({ length: 103 }, (_, i) => `Item ${i},day,1,Cat ${i}`);
+    const csv = (n: number) => previewReq("r.csv", ["Description,Unit,Rate,Category", ...lines.slice(0, n)].join("\n"), "text/csv");
+    const { xero } = (await (await preview(csv(103))).json()).data;
+    expect(xero.suggestions).toHaveLength(100);
+    expect(xero.withoutCode).toBe(3);
+    expect((await (await preview(csv(100))).json()).data.xero.withoutCode).toBe(0);
+  });
+
   it("refuses a PDF when the business has no AI key of its own", async () => {
     ai.config = null;
     const res = await preview(previewReq("contract.pdf", "%PDF-1.4", "application/pdf"));
@@ -158,6 +167,12 @@ describe("preview", () => {
   it("refuses a damaged workbook in plain words, not as a server error", async () => {
     const res = await preview(previewReq("rates.xlsx", "not a workbook", ""));
     expect(res.status).toBe(422);
+  });
+
+  it("refuses a file over 10 MB and says so", async () => {
+    const res = await preview(previewReq("rates.csv", Buffer.alloc(10 * 1024 * 1024 + 1, "a"), "text/csv"));
+    expect(res.status).toBe(413);
+    expect((await res.json()).error.message).toMatch(/10 MB/);
   });
 
   it("refuses other file types", async () => {
@@ -184,16 +199,33 @@ describe("confirm", () => {
     expect(db.clientUpdate).not.toHaveBeenCalled();
   });
 
-  it("keeps only well-formed contract requirements", async () => {
+  it("keeps contract requirements whole, and refuses a list it can't keep", async () => {
     const good = { kind: "evidence", text: "Ten photos a room", source: { kind: "pdf", page: 2, quote: "ten photos" } };
     await confirm(confirmReq({
       libraryName: "A", rows: ROWS,
-      requirements: [{ ...good, extra: "x" }, "junk", { kind: "evidence" }, { ...good, kind: "nonsense", source: null }],
+      requirements: [{ ...good, extra: "x" }, { ...good, kind: "nonsense", source: null }],
     }));
     expect(db.libCreate.mock.calls[0][0].data.contractRequirements).toEqual([
       good,
       { kind: "other", text: "Ten photos a room", source: { kind: "pdf", page: null, quote: "" } },
     ]);
+    db.transaction.mockClear();
+    const res = await confirm(confirmReq({ libraryName: "A", rows: ROWS, requirements: [good, "junk"] }));
+    expect(res.status).toBe(400);
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+
+  // RA-9215: each of these used to be cut or ignored, and the save reported success.
+  it.each([
+    ["a price list name over 120 characters", { libraryName: "x".repeat(121) }, /120 characters/],
+    ["more than 5,000 lines", { rows: Array.from({ length: 5_001 }, () => ROWS[0]) }, /5,000/],
+    ["more than 100 Xero codes", { xero: { confirm: true, mappings: Array.from({ length: 101 }, (_, i) => ({ category: `C${i}`, accountCode: "250" })) } }, /100/],
+    ["a client type with no client", { clientKind: "INSURER" }, /client/i],
+  ])("refuses %s and writes nothing", async (_what, body, reason) => {
+    const res = await confirm(confirmReq({ libraryName: "A", rows: ROWS, ...body }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toMatch(reason);
+    expect(db.transaction).not.toHaveBeenCalled();
   });
 
   it("does not write Xero codes unless the owner confirmed them", async () => {

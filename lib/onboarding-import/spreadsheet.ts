@@ -8,13 +8,12 @@
  */
 import ExcelJS from "exceljs";
 import { parseCostItemRate } from "@/lib/pricing/cost-item-rate-rule";
+import { finishProposal, UnreadableFileError } from "./proposal";
 import type {
   ImportProposal,
   ProposedGstTreatment,
   ProposedRateRow,
 } from "./types";
-
-export const MAX_IMPORT_ROWS = 5_000;
 
 type Grid = { sheet: string; rows: string[][] }[];
 
@@ -30,7 +29,11 @@ const HEADER_SYNONYMS: Record<
   category: /^(category|group|section|trade|type)$/i,
 };
 
-/** Minimal RFC 4180 CSV reader: quoted fields, escaped quotes, CRLF. */
+/**
+ * Minimal RFC 4180 CSV reader: quoted fields, escaped quotes, CRLF. A quotation
+ * mark opens a quoted field only at its start, so 2" hose is just text. One that
+ * never closes would swallow the rest of the file, so the file is refused.
+ */
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -48,7 +51,7 @@ export function parseCsv(text: string): string[][] {
       } else field += ch;
       continue;
     }
-    if (ch === '"') quoted = true;
+    if (ch === '"' && field === "") quoted = true;
     else if (ch === ",") {
       row.push(field);
       field = "";
@@ -60,6 +63,11 @@ export function parseCsv(text: string): string[][] {
       field = "";
     } else field += ch;
   }
+  if (quoted) {
+    throw new UnreadableFileError(
+      "That CSV has a quotation mark that never closes, so we can't tell where its lines end. Save it again from your spreadsheet and upload that.",
+    );
+  }
   if (field !== "" || row.length > 0) {
     row.push(field);
     rows.push(row);
@@ -70,7 +78,10 @@ export function parseCsv(text: string): string[][] {
 function cellText(value: ExcelJS.CellValue): string {
   if (value === null || value === undefined) return "";
   if (typeof value === "object") {
-    if ("result" in value && value.result !== undefined) return String(value.result);
+    if ("error" in value) return String(value.error);
+    if ("formula" in value || "sharedFormula" in value) {
+      return value.result === undefined ? "formula with no saved result" : cellText(value.result as ExcelJS.CellValue);
+    }
     if ("richText" in value) return value.richText.map((r) => r.text).join("");
     if ("text" in value) return String(value.text);
     if (value instanceof Date) return value.toISOString().slice(0, 10);
@@ -153,6 +164,13 @@ function readGst(cell: string | undefined, amountHeader: string | undefined): Pr
   return fromCell ?? fromHeader ?? "unknown";
 }
 
+/** "After hours rate", or "column E" when the column has no heading. */
+function columnName(header: string[], c: number): string {
+  const letters = (n: number): string =>
+    (n < 26 ? "" : letters(Math.floor(n / 26) - 1)) + String.fromCharCode(65 + (n % 26));
+  return (header[c] ?? "").trim() || `column ${letters(c)}`;
+}
+
 export function gridToProposal(
   grid: Grid,
   fileName: string,
@@ -171,11 +189,21 @@ export function gridToProposal(
     }
     const { headerRow, cols } = found;
     let section = "Uncategorised";
+    const totals: number[] = [];
+    skipped += rows.slice(0, headerRow).filter((line) => line.some((v) => (v ?? "").trim())).length;
+    // Columns that hold something on a line of two or more cells, and aren't read.
+    const read = new Set<unknown>(Object.values(cols));
+    const unused = new Set<number>();
+    for (const line of rows.slice(headerRow + 1)) {
+      const filledIn = line.flatMap((v, c) => ((v ?? "").trim() ? [c] : []));
+      if (filledIn.length < 2) continue;
+      for (const c of filledIn) if (!read.has(c)) unused.add(c);
+    }
+    if (unused.size) {
+      const names = Array.from(unused).sort((a, b) => a - b).map((c) => columnName(rows[headerRow], c));
+      unread.push(`"${sheet}": we didn't read ${names.join(", ")}. Check there for other prices.`);
+    }
     for (let r = headerRow + 1; r < rows.length; r++) {
-      if (out.length >= MAX_IMPORT_ROWS) {
-        unread.push(`We read the first ${MAX_IMPORT_ROWS} lines. The rest of "${sheet}" was not read.`);
-        break;
-      }
       const row = rows[r];
       const description = (row[cols.description!] ?? "").trim();
       const rawAmount = (row[cols.amount!] ?? "").trim();
@@ -192,7 +220,7 @@ export function gridToProposal(
         continue;
       }
       if (filled.some((v) => /^(sub)?total\b/i.test(v))) {
-        skipped++;
+        totals.push(r + 1);
         continue;
       }
       const warnings: string[] = [];
@@ -217,6 +245,10 @@ export function gridToProposal(
         warnings,
       });
     }
+    if (totals.length) {
+      const more = totals.length > 10 ? ` and ${totals.length - 10} more` : "";
+      unread.push(`Lines taken for totals and left out: ${totals.slice(0, 10).map((n) => `${sheet}!${n}`).join(", ")}${more}.`);
+    }
   }
-  return { fileName, fileKind, rows: out, requirements: [], skippedRows: skipped, unread, usedAi: false };
+  return finishProposal({ fileName, fileKind, rows: out, requirements: [], skippedRows: skipped, unread, usedAi: false });
 }

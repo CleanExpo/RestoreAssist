@@ -11,14 +11,7 @@
  */
 import "pdfjs-dist/legacy/build/pdf.worker.mjs";
 import { getDocument, VerbosityLevel } from "pdfjs-dist/legacy/build/pdf.mjs";
-
-/** The file opened, or failed to open, with nothing in it we can read. */
-export class UnreadableFileError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "UnreadableFileError";
-  }
-}
+import { UnreadableFileError } from "./proposal";
 
 export async function readPdfPages(buffer: Buffer): Promise<string[]> {
   const pages: string[] = [];

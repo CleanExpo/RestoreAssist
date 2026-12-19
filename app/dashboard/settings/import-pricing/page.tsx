@@ -79,6 +79,8 @@ export default function ImportPricingPage() {
   const [clientKind, setClientKind] = useState("");
   const [xeroConnected, setXeroConnected] = useState(false);
   const [xero, setXero] = useState<XeroSuggestion[]>([]);
+  const [xeroWithoutCode, setXeroWithoutCode] = useState(0);
+  const [readBy, setReadBy] = useState<"ai" | "cells" | null>(null);
   const [setXeroCodes, setSetXeroCodes] = useState(false);
   const [rowErrors, setRowErrors] = useState<{ row: number; reason: string }[]>([]);
 
@@ -89,6 +91,7 @@ export default function ImportPricingPage() {
     setRows([]);
     setRequirements([]);
     setUnread([]);
+    setReadBy(null);
     try {
       const form = new FormData();
       form.append("file", file);
@@ -118,8 +121,10 @@ export default function ImportPricingPage() {
       setUnread(proposal.unread);
       setXeroConnected(Boolean(json.data.xero?.connected));
       setXero(json.data.xero?.suggestions ?? []);
+      setXeroWithoutCode(json.data.xero?.withoutCode ?? 0);
+      setReadBy(proposal.usedAi ? "ai" : "cells");
       setMessage(
-        `Read ${proposal.rows.length} lines${proposal.skippedRows ? `, skipped ${proposal.skippedRows} headings, blanks or totals` : ""}. Nothing is saved until you press Save.`,
+        `Read ${proposal.rows.length} lines${proposal.skippedRows ? `, skipped ${proposal.skippedRows} headings or blanks` : ""}. Nothing is saved until you press Save.`,
       );
     } catch {
       setMessage("That file couldn't be sent. Check your connection and try again. Nothing was saved.");
@@ -206,13 +211,21 @@ export default function ImportPricingPage() {
           {message && <p className="mt-3 text-sm text-slate-700 dark:text-slate-300" role="status">{message}</p>}
           {unread.length > 0 && (
             <div role="alert" className="mt-3 text-sm text-amber-700 dark:text-amber-400">
-              <p className="font-medium">Some of the file was not read</p>
+              <p className="font-medium">Some of the file is not in this list</p>
               <ul className="list-disc pl-5">
                 {unread.map((u) => (
                   <li key={u}>{u}</li>
                 ))}
               </ul>
             </div>
+          )}
+          {readBy && (
+            <p className="mt-3 text-sm text-slate-700 dark:text-slate-300">
+              {readBy === "ai"
+                ? "AI read this PDF and can miss a line. It can't see text inside pictures or form boxes."
+                : "We read the cells only, not pictures or comments in the spreadsheet."}{" "}
+              Check the list against the file before you save.
+            </p>
           )}
         </CardContent>
       </Card>
@@ -334,6 +347,12 @@ export default function ImportPricingPage() {
                   <input type="checkbox" checked={setXeroCodes} onChange={(e) => setSetXeroCodes(e.target.checked)} />
                   Set these Xero account codes for the categories in this list
                 </label>
+                {xeroWithoutCode > 0 && (
+                  <p className="text-sm text-amber-700 dark:text-amber-400">
+                    These are the first {xero.length} categories. {xeroWithoutCode} more have no code here. Set those in
+                    Settings, Xero mapping.
+                  </p>
+                )}
                 <div className="grid sm:grid-cols-3 gap-2">
                   {xero.map((m, i) => (
                     <label key={m.category} className="text-sm">

@@ -4,7 +4,8 @@
  */
 import { gridToProposal, parseCsv, readXlsx } from "./spreadsheet";
 import { pdfTextToProposal, type AskModel } from "./pdf";
-import { readPdfPages, UnreadableFileError } from "./pdf-pages";
+import { readPdfPages } from "./pdf-pages";
+import { UnreadableFileError } from "./proposal";
 import type { ImportProposal } from "./types";
 
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
@@ -36,7 +37,15 @@ export async function readUploadedFile(
   kind: FileKind,
   ask: AskModel | null,
 ): Promise<ImportProposal> {
-  if (kind === "csv") return gridToProposal([{ sheet: "CSV", rows: parseCsv(buffer.toString("utf8")) }], fileName, "csv");
+  if (kind === "csv") {
+    const csv = buffer.toString("utf8");
+    const proposal = gridToProposal([{ sheet: "CSV", rows: parseCsv(csv) }], fileName, "csv");
+    // Not saved as UTF-8: the lost letters now read as a replacement character.
+    if (csv.includes("\uFFFD")) {
+      proposal.unread.push('Some characters in the file couldn\'t be read. Check the wording, or save it as "CSV UTF-8" and upload it again.');
+    }
+    return proposal;
+  }
   if (kind === "xlsx") {
     const grid = await readXlsx(buffer).catch((cause: unknown) => {
       throw new UnreadableFileError("That spreadsheet couldn't be opened. Check that it isn't damaged or password-protected.", { cause });
