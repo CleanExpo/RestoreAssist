@@ -437,7 +437,7 @@ export async function reportLinkableInTx(
   if (actor.length !== 1 || !report) return false;
   if (report.userId === userId) return true;
   const { role, organizationId } = actor[0];
-  return canLinkColleagueReport(userId, role, organizationId, report.user?.organizationId);
+  return await canLinkColleagueReport(userId, role, organizationId, report.user?.organizationId);
 }
 
 export async function assertReportTenancy(
