@@ -7,7 +7,6 @@ import { apiError, fromException } from "@/lib/api-errors";
 import {
   assertTechnicianSeatAvailable,
   TechnicianSeatLimitReached,
-  TECHNICIAN_SEAT_REQUIRED_MESSAGE,
 } from "@/lib/billing/technician-seats";
 
 function canRemoveMember(role?: string) {
@@ -139,7 +138,7 @@ export async function PATCH(
     if (error instanceof TechnicianSeatLimitReached) {
       return apiError(request, {
         code: "PAYMENT_REQUIRED",
-        message: TECHNICIAN_SEAT_REQUIRED_MESSAGE,
+        message: error.message,
         status: 402,
       });
     }

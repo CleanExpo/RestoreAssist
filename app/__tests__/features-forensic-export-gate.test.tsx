@@ -55,13 +55,15 @@ describe("RA-8546 forensic report export copy matches the server gate", () => {
 
   it("the forensic PDF route is held by the current-plan gate", () => {
     expect(route).toMatch(
-      /import\s*\{[^}]*\bhasActiveSubscription\b[^}]*\}\s*from\s*"@\/lib\/billing\/subscription-gate"/,
+      /import\s*\{[^}]*\bmayExport\b[^}]*\}\s*from\s*"@\/lib\/billing\/subscription-gate"/,
     );
-    expect(route).toMatch(/if\s*\(\s*!\s*\(await hasActiveSubscription\(/);
+    expect(route).toMatch(/if\s*\(\s*!\s*\(await mayExport\(/);
   });
 
   it("the current-plan gate admits a current TRIAL as well as ACTIVE", () => {
     const gate = readFileSync(SUBSCRIPTION_GATE, "utf8");
+    // The export rule is the current-plan gate on the shared deployment.
+    expect(gate).toContain("return isLicenceEnforcedNow() || hasActiveSubscription(userId);");
     expect(gate).toMatch(
       /ALLOWED_SUBSCRIPTION_STATUSES\s*=\s*\[\s*"TRIAL",\s*"ACTIVE"\s*\]/,
     );

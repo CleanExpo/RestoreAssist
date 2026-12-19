@@ -93,7 +93,7 @@ describe("RA-6920 B3 — BOOKKEEPING add-on gate on connect", () => {
     const res = await POST(makeRequest(), ctx("xero"));
 
     expect(res.status).toBe(402);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "BOOKKEEPING");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "BOOKKEEPING", { access: "new_work" });
     // Gated before any Integration row is touched.
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
@@ -140,7 +140,7 @@ describe("RA-6920 B3 — BOOKKEEPING add-on gate on connect", () => {
     const res = await POST(makeRequest(), ctx("xero"));
 
     expect(res.status).toBe(200);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "BOOKKEEPING");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "BOOKKEEPING", { access: "new_work" });
     expect(mockFindFirst).toHaveBeenCalled();
   });
 

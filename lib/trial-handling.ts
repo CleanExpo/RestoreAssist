@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { TRIAL_DAYS, T_MINUS_BANNER_DAYS } from "@/lib/billing/constants";
+import { effectivePlan } from "@/lib/billing/effective-plan";
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 
 export interface TrialStatus {
   isTrialActive: boolean;
@@ -33,6 +35,20 @@ export async function getTrialStatus(
 
   if (!user) {
     return null;
+  }
+
+  // A client's own server has a licence, never a trial.
+  if (isLicenceEnforcedNow()) {
+    return {
+      isTrialActive: false,
+      daysRemaining: 0,
+      trialEndsAt: null,
+      hasTrialExpired: false,
+      creditsRemaining: effectivePlan(user).creditsRemaining ?? 0,
+      showCountdownBanner: false,
+      showHardWall: false,
+      lifetimeAccess: user.lifetimeAccess,
+    };
   }
 
   // Not on trial. EXPIRED is the post-sweep state of an ended trial
@@ -132,6 +148,7 @@ export async function canTrialUserPerformAction(
  * Call this periodically or on user access
  */
 export async function handleExpiredTrials(): Promise<number> {
+  if (isLicenceEnforcedNow()) return 0;
   const now = new Date();
 
   // Find all trial users whose trial has expired
@@ -157,7 +174,7 @@ export async function handleExpiredTrials(): Promise<number> {
 export async function checkAndUpdateTrialStatus(
   userId: string,
 ): Promise<boolean> {
-  if (!userId) {
+  if (!userId || isLicenceEnforcedNow()) {
     return false;
   }
   const user = await prisma.user.findUnique({

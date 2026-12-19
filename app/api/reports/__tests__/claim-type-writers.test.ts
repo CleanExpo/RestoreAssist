@@ -56,6 +56,7 @@ vi.mock("@/lib/idempotency", () => ({
 }));
 vi.mock("@/lib/billing/subscription-gate", () => ({
   hasActiveSubscription: vi.fn().mockResolvedValue(true),
+  mayExport: vi.fn().mockResolvedValue(true),
   requireActiveSubscription: vi.fn().mockResolvedValue(null),
   isEffectivePlanCurrent: vi.fn().mockReturnValue(true),
 }));

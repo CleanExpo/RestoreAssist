@@ -4,6 +4,7 @@ import {
   getOrganizationOwner,
 } from "@/lib/organization-credits";
 import { hasTrialFullPlan } from "@/lib/billing/trial-full-plan";
+import { effectivePlan } from "@/lib/billing/effective-plan";
 
 // In-memory rate limiting store
 // Structure: Map<userId, { count: number, resetTime: number }>
@@ -139,6 +140,15 @@ export async function deductBulkCredits(
   count: number,
   _reason: string,
 ): Promise<{ success: boolean; creditsRemaining: number; charged: number }> {
+  // A client's own server: nothing to deduct, the licence decides.
+  const plan = effectivePlan(null);
+  if (plan.onLicence) {
+    return {
+      success: plan.subscriptionStatus === "ACTIVE",
+      creditsRemaining: plan.creditsRemaining ?? 0,
+      charged: 0,
+    };
+  }
   try {
     // Get the organization owner (Admin) - they own the credits
     const ownerId = await getOrganizationOwner(userId);

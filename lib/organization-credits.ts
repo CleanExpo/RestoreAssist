@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { effectivePlan } from "@/lib/billing/effective-plan";
 import {
   isInDirectAddEra,
   isInstantUnreceiptedInvite,
@@ -77,19 +78,17 @@ export async function getEffectiveSubscription(userId: string): Promise<{
       },
     });
 
-    const status = user?.lifetimeAccess ? "ACTIVE" : user?.subscriptionStatus;
-    const credits = user?.lifetimeAccess ? 999999 : user?.creditsRemaining;
-    const plan = user?.lifetimeAccess ? "Lifetime" : user?.subscriptionPlan;
+    const plan = effectivePlan(user);
 
     return user
       ? {
           id: user.id,
-          subscriptionStatus: status as string | null,
-          creditsRemaining: credits as number | null,
-          subscriptionPlan: plan as string | null,
+          subscriptionStatus: plan.subscriptionStatus,
+          creditsRemaining: plan.creditsRemaining,
+          subscriptionPlan: plan.subscriptionPlan,
           monthlyReportsUsed: user.monthlyReportsUsed,
           monthlyResetDate: user.monthlyResetDate,
-          trialEndsAt: user.trialEndsAt,
+          trialEndsAt: plan.trialEndsAt,
           addonReports: user.addonReports,
         }
       : null;
@@ -111,19 +110,17 @@ export async function getEffectiveSubscription(userId: string): Promise<{
     },
   });
 
-  const status = owner?.lifetimeAccess ? "ACTIVE" : owner?.subscriptionStatus;
-  const credits = owner?.lifetimeAccess ? 999999 : owner?.creditsRemaining;
-  const plan = owner?.lifetimeAccess ? "Lifetime" : owner?.subscriptionPlan;
+  const plan = effectivePlan(owner);
 
   return owner
     ? {
         id: owner.id,
-        subscriptionStatus: status as string | null,
-        creditsRemaining: credits as number | null,
-        subscriptionPlan: plan as string | null,
+        subscriptionStatus: plan.subscriptionStatus,
+        creditsRemaining: plan.creditsRemaining,
+        subscriptionPlan: plan.subscriptionPlan,
         monthlyReportsUsed: owner.monthlyReportsUsed,
         monthlyResetDate: owner.monthlyResetDate,
-        trialEndsAt: owner.trialEndsAt,
+        trialEndsAt: plan.trialEndsAt,
         addonReports: owner.addonReports,
       }
     : null;

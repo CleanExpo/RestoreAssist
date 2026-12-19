@@ -4,6 +4,8 @@ import { getToken } from "next-auth/jwt";
 import { sessionCookieName } from "@/lib/auth/session-cookie";
 import { applyRateLimitEdge } from "@/lib/rate-limiter-edge";
 import { isIosShellUserAgent } from "@/lib/capacitor";
+import { licenceReadOnlyResponse } from "@/lib/licence/proxy-gate";
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 import {
   ADDON_PREVIEW_REFUSAL,
   addonPreviewCookieIsFor,
@@ -251,11 +253,20 @@ function shouldHardPaywall(token: {
   trialEndsAt?: string | null;
   lifetimeAccess?: boolean | null;
 }): boolean {
+  // A client's own server has a licence, not a plan to be behind on: an ended
+  // licence is read-only, never a locked dashboard.
+  if (isLicenceEnforcedNow()) return false;
   return shouldLockDashboardForSubscription(token);
 }
 
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
+
+  // Self-hosted licence (founder ruling 17/12/2026). No-op unless
+  // SELF_HOSTED=true. After the grace period, API writes are refused; reads,
+  // sign-in and exports always pass, so a client's data is never locked away.
+  const licenceBlock = licenceReadOnlyResponse(req.method, pathname);
+  if (licenceBlock) return licenceBlock;
 
   // Compatibility for invitation links issued by the retired signup flow.
   // The public registration endpoint always creates a new ADMIN + organisation,

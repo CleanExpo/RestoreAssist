@@ -343,6 +343,7 @@ describe("dispatchReviewAskNotification — CLIENT_COMMS entitlement gate (RA-69
       "user_1",
       JOB_CREATED_AT,
       "CLIENT_COMMS",
+      { access: "new_work" },
     );
   });
 

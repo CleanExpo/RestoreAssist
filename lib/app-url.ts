@@ -6,11 +6,14 @@
  * http://localhost:3000 links into customer emails (2026-07-03 SHIPIT
  * audit, email-layer defect d).
  */
-const PRODUCTION_APP_URL = "https://restoreassist.app";
+export const PRODUCTION_APP_URL = "https://restoreassist.app";
+
+/** The address this deployment was given, or null when nobody set one. */
+export function getConfiguredAppUrl(): string | null {
+  // Strip trailing slashes so callers can safely append paths.
+  return process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, "") || null;
+}
 
 export function getAppUrl(): string {
-  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (!configured) return PRODUCTION_APP_URL;
-  // Strip trailing slashes so callers can safely append paths.
-  return configured.replace(/\/+$/, "") || PRODUCTION_APP_URL;
+  return getConfiguredAppUrl() ?? PRODUCTION_APP_URL;
 }

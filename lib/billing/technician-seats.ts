@@ -32,6 +32,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { TECHNICIAN_SEATS_SKU } from "./technician-seats-addon";
 import { hasTrialFullPlan } from "./trial-full-plan";
+import { getLicenceStatus, isLicenceEnforcedNow } from "@/lib/licence/licence";
 
 type SeatDb = PrismaClient | Prisma.TransactionClient;
 
@@ -41,9 +42,17 @@ const TRIAL_SEAT_MS = 15 * 24 * 60 * 60 * 1000;
 export const TECHNICIAN_SEAT_REQUIRED_MESSAGE =
   "Every field technician needs a Field Technician Seat, and all of this business's seats are in use. Add a seat on the Add-ons page, then try again.";
 
+/**
+ * Self-hosted copy: seats come from the signed licence, not from the Add-ons
+ * page, so the refusal says where more seats come from.
+ */
+export function licenceSeatLimitMessage(seats: number): string {
+  return `This RestoreAssist licence covers ${seats} field technician seat${seats === 1 ? "" : "s"}, and all of them are in use. To add seats, contact RestoreAssist to update your licence.`;
+}
+
 export class TechnicianSeatLimitReached extends Error {
-  constructor() {
-    super(TECHNICIAN_SEAT_REQUIRED_MESSAGE);
+  constructor(message: string = TECHNICIAN_SEAT_REQUIRED_MESSAGE) {
+    super(message);
     this.name = "TechnicianSeatLimitReached";
   }
 }
@@ -120,6 +129,14 @@ export async function technicianSeatUsage(
   organizationId: string,
   opts: { excludeInviteId?: string } = {},
 ): Promise<TechnicianSeatUsage> {
+  // Self-hosted copy (founder ruling 17/12/2026): the signed licence's `seats`
+  // is the only seat count. Entitlement rows and the trial are not read, because
+  // on a client's own server those are editable by the client. A read-only
+  // licence (lapsed past grace, missing or tampered) carries no seats.
+  if (isLicenceEnforcedNow()) {
+    const used = await countTechnicians(db, organizationId, opts);
+    return { purchased: licenceSeats(), free: 0, used, unlimited: false };
+  }
   const state = await readSeatState(db, organizationId);
   const purchased = state.row?.active ? (state.row.seats ?? 0) : 0;
   const holdsMarker = state.row?.stripePriceId === TRIAL_SEAT_PRICE_ID;
@@ -132,6 +149,22 @@ export async function technicianSeatUsage(
       ? 1
       : 0;
 
+  const used = await countTechnicians(db, organizationId, opts);
+  return { purchased, free, used, unlimited: state.onTrial };
+}
+
+/** Seats the current licence carries; 0 unless it is valid or in grace. */
+function licenceSeats(): number {
+  const status = getLicenceStatus();
+  return status.writable && status.licence ? Math.max(0, status.licence.seats) : 0;
+}
+
+/** Technician members plus live technician invites. */
+async function countTechnicians(
+  db: SeatDb,
+  organizationId: string,
+  opts: { excludeInviteId?: string },
+): Promise<number> {
   const [members, invites] = await Promise.all([
     db.user.count({ where: { organizationId, role: "USER" } }),
     db.userInvite.count({
@@ -144,8 +177,7 @@ export async function technicianSeatUsage(
       },
     }),
   ]);
-
-  return { purchased, free, used: members + invites, unlimited: state.onTrial };
+  return members + invites;
 }
 
 /**
@@ -169,8 +201,15 @@ export async function assertTechnicianSeatAvailable(
     organizationId,
     opts,
   );
-  if (!unlimited && used + 1 > purchased + free) throw new TechnicianSeatLimitReached();
-  if (used + 1 > purchased) await stampTrialSeat(db, organizationId);
+  if (!unlimited && used + 1 > purchased + free) {
+    throw new TechnicianSeatLimitReached(
+      isLicenceEnforcedNow() ? licenceSeatLimitMessage(purchased) : undefined,
+    );
+  }
+  // No trial-seat marker on a self-hosted copy: its seats are the licence's.
+  if (used + 1 > purchased && !isLicenceEnforcedNow()) {
+    await stampTrialSeat(db, organizationId);
+  }
 }
 
 async function stampTrialSeat(db: SeatDb, organizationId: string) {
@@ -196,6 +235,8 @@ export async function isTrialSeatLocked(
   db: SeatDb,
   organizationId: string,
 ): Promise<boolean> {
+  // A self-hosted copy has no trial seat; its limit is enforced at invite time.
+  if (isLicenceEnforcedNow()) return false;
   const state = await readSeatState(db, organizationId);
   return state.row?.stripePriceId === TRIAL_SEAT_PRICE_ID && !state.windowOpen;
 }

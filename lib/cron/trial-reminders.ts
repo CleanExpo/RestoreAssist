@@ -1,3 +1,4 @@
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 import { prisma } from "@/lib/prisma";
 import { sendTrialExpiringEmail } from "@/lib/email";
 import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
@@ -76,6 +77,10 @@ function alreadySentRecently(
 export async function sendTrialReminders(
   options: SendTrialRemindersOptions = {},
 ): Promise<CronJobResult> {
+  // A client's own server has a licence, not a trial or a plan to buy.
+  if (isLicenceEnforcedNow()) {
+    return { itemsProcessed: 0, metadata: { skipped: "own server" } };
+  }
   const dryRun = options.dryRun === true;
   const now = new Date();
   const baseUrl = process.env.NEXTAUTH_URL ?? "https://restoreassist.app";
