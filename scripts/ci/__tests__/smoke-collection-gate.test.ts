@@ -172,10 +172,13 @@ describe("the smoke job has the generated Prisma client the collection step has 
     expect(generate).toBeLessThan(steps.findIndex((s) => s.id === "flows"));
   });
 
-  it("cannot be skipped or have its failure ignored", () => {
-    expect(steps[generate]).toBeDefined();
-    expect(steps[generate]).not.toHaveProperty("if");
-    expect(steps[generate]).not.toHaveProperty("continue-on-error");
+  // The whole step, so nothing can be added to it: no condition, no ignored
+  // failure, no other folder or shell, and no secret (generating needs none).
+  it("is exactly that command, with no condition and no secret", () => {
+    expect(steps[generate]).toEqual({
+      name: "Generate Prisma client",
+      run: "npx --no-install prisma generate",
+    });
   });
 });
 
