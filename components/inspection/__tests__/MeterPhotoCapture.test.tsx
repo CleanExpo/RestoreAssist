@@ -145,6 +145,9 @@ describe("MeterPhotoCapture — moisture photo to logged reading", () => {
       surfaceType: "timber",
       moistureLevel: 18.5,
       source: "ocr",
+      // Finishing Engine PHO-02/PHO-04: what the photo showed is kept.
+      unit: "WME",
+      deviceVendor: "Protimeter",
     });
     expect(saved.notes).toContain("18.5% WME");
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
@@ -221,6 +224,48 @@ describe("MeterPhotoCapture — moisture photo to logged reading", () => {
   });
 });
 
+describe("Finishing Engine checks on the confirm form", () => {
+  it("tells the tech, before saving, what the photo did not show", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, {
+        reading: { ...READING, brand: "unknown", readingUnit: "unknown" },
+      }),
+    );
+    render(<MeterPhotoCapture inspectionId="insp_1" mode="moisture" />);
+    await attachMeterPhoto();
+    clickRead();
+    const panel = await screen.findByRole("status", { name: "Before you save" });
+    const ids = Array.from(panel.querySelectorAll("li")).map((li) =>
+      li.getAttribute("data-question-id"),
+    );
+    // Make/model and units missing; material not yet entered.
+    expect(ids).toEqual(["PHO-02", "PHO-04", "PHO-07"]);
+
+    fireEvent.change(screen.getByPlaceholderText(/concrete, timber/i), {
+      target: { value: "timber" },
+    });
+    await waitFor(() =>
+      expect(panel.querySelector('[data-question-id="PHO-07"]')).toBeNull(),
+    );
+  });
+
+  it("shows nothing to fix when the photo carried everything", async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(200, { reading: { ...READING, model: "Surveymaster" } }),
+    );
+    render(<MeterPhotoCapture inspectionId="insp_1" mode="moisture" />);
+    await attachMeterPhoto();
+    clickRead();
+    await screen.findByText(/Confirm Moisture Reading/i);
+    fireEvent.change(screen.getByPlaceholderText(/concrete, timber/i), {
+      target: { value: "timber" },
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("status", { name: "Before you save" })).toBeNull(),
+    );
+  });
+});
+
 describe("meterReadingToExtraction", () => {
   it("carries the reading, unit, display text and confidence across", () => {
     expect(meterReadingToExtraction(READING)).toEqual({
@@ -231,6 +276,8 @@ describe("meterReadingToExtraction", () => {
       materialType: null,
       rawText: "18.5% WME",
       confidence: "high",
+      deviceVendor: "Protimeter",
+      deviceModel: null,
     });
   });
 
