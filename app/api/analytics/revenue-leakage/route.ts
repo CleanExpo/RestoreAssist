@@ -39,7 +39,7 @@ export async function GET(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
     const auth = await verifyAdminFromDb(session);
-    const gate = auth.response ? auth : verifyPlatformSupportOperator(auth);
+    const gate = auth.response ? auth : await verifyPlatformSupportOperator(auth);
     if (gate.response || !gate.user) {
       const status = gate.response?.status ?? 403;
       return apiError(request, {

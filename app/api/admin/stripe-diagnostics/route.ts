@@ -35,7 +35,7 @@ export async function GET(_request: NextRequest) {
     if (auth.response) return auth.response;
     // Tenant ADMIN is not RestoreAssist staff. Fail closed before any
     // platform Stripe read or env-shape flag is materialised.
-    if (!auth.user || !isPlatformSupportOperator(auth.user.id)) {
+    if (!auth.user || !(await isPlatformSupportOperator(auth.user.id))) {
       return forbidden();
     }
 

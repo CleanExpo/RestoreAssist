@@ -35,7 +35,7 @@ export async function POST(request: NextRequest) {
   if (auth.response) return auth.response;
   // RA-8043c: the evaluation suite runs on the platform AI key with a caller-chosen prompt. Every firm owner is an ADMIN,
   // so the ADMIN check alone let any firm reach it.
-  const operator = verifyPlatformSupportOperator(auth);
+  const operator = await verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
 
   try {

@@ -90,8 +90,12 @@ const MAX_REMOVED_MEMBERS = 50;
  * sufficient authority. Operators must be explicitly allowlisted by stable
  * User.id in server configuration. Missing or empty configuration deliberately
  * fails closed."
+ *
+ * Both forms return a promise, so the rule can come to depend on the database.
+ * Always `await` them: a promise is truthy and would let everyone in
+ * (support-gate-awaited.guard.test.ts).
  */
-export function isPlatformSupportOperator(userId: string): boolean {
+export async function isPlatformSupportOperator(userId: string): Promise<boolean> {
   const allowlist = platformSupportAllowlist();
   if (allowlist.includes(userId)) return true;
   // Local dev only: empty allowlist + explicit opt-in lets Margot/Mission Control
@@ -123,7 +127,9 @@ function platformSupportAllowlist(): string[] {
  * business owner on a reachable development deployment: the staff page gate
  * (`requirePlatformSupportPage`) and the dashboard nav flag.
  */
-export function isAllowlistedPlatformSupportOperator(userId: string): boolean {
+export async function isAllowlistedPlatformSupportOperator(
+  userId: string,
+): Promise<boolean> {
   return platformSupportAllowlist().includes(userId);
 }
 
@@ -179,7 +185,7 @@ async function resolveTenantScope(
 
   // Cross-tenant support is an ADMIN-only allowlist, for reads and writes
   // alike. The allowlist widens an admin's scope; it is not a role of its own.
-  if (user.role === "ADMIN" && isPlatformSupportOperator(sessionUserId)) {
+  if (user.role === "ADMIN" && (await isPlatformSupportOperator(sessionUserId))) {
     if (!singleTenant) return { kind: "platform" };
     // Falls through as the ADMIN of their own organisation. With none, the
     // check below leaves them `self`, never every tenant.
@@ -353,13 +359,13 @@ function ownershipClauses(
  */
 const REPORT_LINK_ROLES: readonly string[] = ["ADMIN", "MANAGER"];
 
-function canLinkColleagueReport(
+async function canLinkColleagueReport(
   userId: string,
   role: string,
   organizationId: string | null,
   reportOrganizationId: string | null | undefined,
-): boolean {
-  if (role === "ADMIN" && isPlatformSupportOperator(userId)) return true;
+): Promise<boolean> {
+  if (role === "ADMIN" && (await isPlatformSupportOperator(userId))) return true;
   if (!REPORT_LINK_ROLES.includes(role)) return false;
   // Compared against a non-null organisationId, so two org-less accounts
   // never match each other.
@@ -397,12 +403,12 @@ export async function assertReportLinkable(
   const reachable =
     report.userId === userId ||
     (actor !== null &&
-      canLinkColleagueReport(
+      (await canLinkColleagueReport(
         userId,
         String(actor.role),
         actor.organizationId,
         report.user?.organizationId,
-      ));
+      )));
   if (!reachable) return { ok: false, status: 404, reason: "Report not found" };
   return { ok: true, data: { id: report.id, userId: report.userId } };
 }

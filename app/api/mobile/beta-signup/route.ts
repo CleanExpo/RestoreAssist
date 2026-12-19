@@ -111,7 +111,7 @@ export async function GET() {
   if (auth.response) return auth.response;
   // RA-8043c: platform-wide beta signup totals are RestoreAssist staff data. Every firm owner is an ADMIN,
   // so the ADMIN check alone let any firm reach it.
-  const operator = verifyPlatformSupportOperator(auth);
+  const operator = await verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
 
   const signups = readSignups();
