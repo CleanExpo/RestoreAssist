@@ -644,8 +644,8 @@ export function estimateManifestCost(
   const rates: Record<string, { input: number; output: number }> = {
     "claude-opus-4-6": { input: 15.0, output: 75.0 },
     "claude-sonnet-4-6": { input: 3.0, output: 15.0 },
-    "gemini-3.1-pro": { input: 1.25, output: 5.0 },
-    "gemini-3.1-flash": { input: 0.15, output: 0.6 },
+    "gemini-3.1-pro-preview": { input: 1.25, output: 5.0 },
+    "gemini-3.8-flash": { input: 0.15, output: 0.6 },
     "gpt-5.4": { input: 5.0, output: 15.0 },
     "gpt-5.4-mini": { input: 0.5, output: 1.5 },
   };
