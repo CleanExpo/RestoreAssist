@@ -167,9 +167,10 @@ describe("RA-7549 Stripe-path CTA honesty (RA-7541 class)", () => {
     const signup = readSrc("app/signup/page.tsx");
     expect(signup).toContain("signupNoJsFallbackText()");
     expect(signup).toContain("href={PUBLIC_TRIAL_PATH}");
-    expect(signup).toContain(
-      "The terms box must be ticked before you can create an account.",
-    );
+    // One line says the terms box is needed, and it goes once the box is ticked.
+    expect(signup.match(/(tick(ed)?\b[^<]*create (an|your) account)/gi)).toEqual([
+      "Tick the box above to create your account",
+    ]);
     expect(publicPackAfterSubscribeNote()).toMatch(/\$99 AUD monthly plan/);
   });
 

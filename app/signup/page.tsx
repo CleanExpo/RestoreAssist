@@ -576,10 +576,6 @@ export default function SignupPage() {
               </span>
             </label>
 
-            <p className="text-sm text-slate-600">
-              The terms box must be ticked before you can create an account.
-            </p>
-
             {/* Submit Button */}
             <motion.button
               type="submit"
