@@ -3,8 +3,8 @@
  *
  * Returns a freshly-drafted close summary for the inspection. Distinct
  * route from /close so each regeneration is observable in the AuditLog
- * as a separate credit-charged event (§5.2 — admins can compare draft
- * vs final).
+ * as a separate event (§5.2 — admins can compare draft vs final). It is
+ * written with the business's own AI key or is the template (RA-9188).
  *
  * Body: none (ignored). The job's invoice is found on the server (RA-8680).
  * Returns: { draft: { text: string, inspectionNumber: string }, source }
@@ -50,7 +50,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const result = await buildCloseSummary({
       inspectionId,
       userId: session.user.id,
-      orgId: tenancy.data.workspaceId,
     });
 
     if (!result.ok) {
