@@ -73,6 +73,7 @@ export const ENV_SCHEMA = {
   OLLAMA_MODEL: { required: false },
   MAILTRAP_API_KEY: { required: false },
   SENDER_EMAIL: { required: false },
+  MAILTRAP_WEBHOOK_SIGNING_SECRET: { required: false },
   CLOUDINARY_CLOUD_NAME: { required: false },
   CLOUDINARY_API_KEY: { required: false },
   CLOUDINARY_API_SECRET: { required: false },

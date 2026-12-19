@@ -12,6 +12,7 @@ import { FeatureHealthCard } from './FeatureHealthCard';
 import { VideoExplainer } from './VideoExplainer';
 import { WelcomeOverview } from './WelcomeOverview';
 import { AiKeyCard } from './AiKeyCard';
+import { BusinessEmailCard } from '@/components/settings/BusinessEmailCard';
 import { AddonCardDeck } from '@/components/addons/AddonCardDeck';
 import { SimpleWalkthrough } from '@/components/addons/SimpleWalkthrough';
 import { WIZARD_STEPS } from '@/lib/setup/wizard-steps';
@@ -319,9 +320,11 @@ export function SetupShell({
       title: 'Integrations',
       required: false,
       complete: false,
-      description: 'Connect the tools you already use and confirm every feature is healthy.',
+      description: 'Send customer email from your own address, connect the tools you already use and confirm every feature is healthy.',
       content: (
         <div className="space-y-6">
+          {/* Founder 17/12/2026: customer email from the business's own address. */}
+          <BusinessEmailCard from="setup" />
           <IntegrationsCard />
           <FeatureHealthCard />
         </div>

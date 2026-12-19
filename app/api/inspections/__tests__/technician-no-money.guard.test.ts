@@ -223,6 +223,7 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/user/profile/route.ts#PUT": "the caller's own profile and plan state; no job money",
   "api/webhooks/stripe-connect/route.ts": "Stripe signature only; no session",
   "api/webhooks/stripe/route.ts": "Stripe signature only; no session",
+  "api/webhooks/mailtrap/route.ts#POST": "Mailtrap signature only; no session; answers event counts",
   // RA-8675: found when the rate-card tables and assessmentGeneration became money models.
   "api/pricing-config/route.ts#PUT": "verifyTenantAdmin: the business owner only (ADMIN read from the database who owns the organisation)",
   "api/setup/pricing/route.ts#PATCH": "verifyTenantAdmin: the business owner only; answers the names of the updated fields",
