@@ -40,6 +40,7 @@ vi.mock("@/lib/prisma", () => ({
     invoice: {
       findFirst: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
     integration: {
       findUnique: vi.fn(),
@@ -103,6 +104,9 @@ const mockFindFirstInvoice = prisma.invoice.findFirst as ReturnType<
   typeof vi.fn
 >;
 const mockUpdateInvoice = prisma.invoice.update as ReturnType<typeof vi.fn>;
+const mockUpdateManyInvoice = prisma.invoice.updateMany as ReturnType<
+  typeof vi.fn
+>;
 const mockFindUniqueIntegration = prisma.integration.findUnique as ReturnType<
   typeof vi.fn
 >;
@@ -207,7 +211,10 @@ describe("processWebhookEvent — XERO payment delegates to the Xero batch", () 
       id: "local-1",
       status: "SENT",
       totalIncGST: 110000, // $1,100 inc GST (cents)
+      amountPaid: 0,
+      amountDue: 110000,
     });
+    mockUpdateManyInvoice.mockResolvedValue({ count: 1 });
 
     // Mock the Xero Payments API — full payment (AmountDue: 0 → PAID).
     const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
@@ -226,10 +233,12 @@ describe("processWebhookEvent — XERO payment delegates to the Xero batch", () 
 
     await processWebhookEvent("evt-xero-1");
 
-    // The batch resolved and wrote the REAL amount onto the invoice.
-    expect(mockUpdateInvoice).toHaveBeenCalledWith(
+    // The batch resolved and wrote the REAL amount onto the invoice, once, and
+    // only over the balance it had just read (RA-9211).
+    expect(mockUpdateManyInvoice).toHaveBeenCalledTimes(1);
+    expect(mockUpdateManyInvoice).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ id: "local-1", userId: "user-x", workspaceId: null, externalSyncProvider: { in: ["XERO", "xero"] }, externalInvoiceId: "xero-inv-1" }),
+        where: expect.objectContaining({ id: "local-1", userId: "user-x", workspaceId: null, externalSyncProvider: { in: ["XERO", "xero"] }, externalInvoiceId: "xero-inv-1", status: "SENT", amountPaid: 0, amountDue: 110000 }),
         data: expect.objectContaining({
           status: "PAID",
           amountPaid: 110000,
