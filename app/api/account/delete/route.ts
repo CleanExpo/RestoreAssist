@@ -34,6 +34,10 @@ import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { lockOpenWorkflowsOfUser } from "@/lib/agents/workflow-lock";
 import {
+  deletePhotos,
+  queuePhotoDeletion,
+} from "@/lib/meet-technician/photo-storage";
+import {
   assertNoSignedFormCascade,
   SignedFormCascadeError,
 } from "@/lib/authority-forms/signed-record-guard";
@@ -185,7 +189,7 @@ export async function POST(request: NextRequest) {
         where: { userId: user.id },
         data: { userId: RETENTION_OWNER_USER_ID },
       };
-      await prisma.$transaction(async (tx) => {
+      const publicPhotos = await prisma.$transaction(async (tx) => {
         // RA-7893: deleting this user cascades any organisation they own and
         // its UserInvites, and sets each member's organizationId to null.
         // Stamp each member's leave date and the organisation they left
@@ -241,8 +245,27 @@ export async function POST(request: NextRequest) {
             data: { status: "CANCELLED", completedAt: closedAt },
           });
         }
+        // The technician's public photos live outside the database. Their
+        // only record goes with the user, so queue their deletion first. The
+        // write locks the row: an upload landing now waits, then finds no
+        // profile and discards its file.
+        await tx.technicianPublicProfile.updateMany({
+          where: { userId: user.id },
+          data: { bioApproved: null },
+        });
+        const photos = await tx.technicianPublicProfile.findUnique({
+          where: { userId: user.id },
+          select: { photoPendingUrl: true, photoApprovedUrl: true },
+        });
+        const queued = await queuePhotoDeletion(
+          tx,
+          [photos?.photoPendingUrl, photos?.photoApprovedUrl],
+          "account_deleted",
+        );
         await tx.user.delete({ where: { id: user.id } });
+        return queued;
       });
+      await deletePhotos(publicPhotos);
 
       return NextResponse.json({ success: true });
     } catch (error) {
