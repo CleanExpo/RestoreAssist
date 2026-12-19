@@ -90,6 +90,7 @@ const STRIPE_CLIENT = /["']@\/lib\/stripe["']|["']stripe["']|\bgetStripe\b/;
 const LIB_CALLERS: readonly string[] = [
   "lib/integrations/webhook-processor.ts",
   "lib/integrations/xero/webhook-processor.ts",
+  "lib/invoices/left-open-checkouts.ts",
   "lib/invoices/reconcile-stripe-payment-intent.ts",
   "lib/v1/reference-claim-fixture.ts",
 ];
