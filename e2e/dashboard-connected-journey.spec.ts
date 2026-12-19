@@ -195,11 +195,22 @@ test.describe("Home page opens on what to do next", () => {
         await page.goto("/dashboard");
         const today = page.getByRole("region", { name: "Today" });
         await expect(today.locator('[aria-busy="true"]')).toHaveCount(3, { timeout: 20_000 });
-        const size = async () => Math.round((await today.boundingBox())!.height);
-        const loading = await size();
+        // Each part's place in the card, and the card's height: one part may
+        // not move another, nor the page below. The page frame's notices sit
+        // above the card and load on their own.
+        const places = async () => {
+          const card = (await today.boundingBox())!;
+          const boxes: number[] = [Math.round(card.height)];
+          for (const part of ["visit", "gaps", "counts"]) {
+            const box = (await today.getByTestId(`today-${part}`).boundingBox())!;
+            boxes.push(Math.round(box.x - card.x), Math.round(box.y - card.y));
+          }
+          return boxes;
+        };
+        const loading = await places();
         answer();
         await expectHomeReady(page);
-        expect(await size()).toBe(loading);
+        expect(await places()).toEqual(loading);
       });
     }
   }
@@ -247,6 +258,84 @@ test.describe("Home page opens on what to do next", () => {
           .map((el) => el.textContent);
       });
       expect(pastTheEdge).toEqual([]);
+
+      // Tabbing follows what is seen: down the page on a phone, down the left
+      // column and then the right on a wide screen.
+      await today.getByRole("link").first().focus();
+      const visited: { text: string; column: number; y: number }[] = [];
+      for (let i = await today.getByRole("link").count(); i > 0; i--) {
+        visited.push(
+          await today.evaluate((card) => {
+            const link = document.activeElement as HTMLElement;
+            if (!card.contains(link)) throw new Error("Tab left the card early");
+            const box = link.getBoundingClientRect();
+            const frame = card.getBoundingClientRect();
+            return {
+              text: link.textContent ?? "",
+              column: box.left > frame.left + frame.width / 2 ? 1 : 0,
+              y: Math.round(box.top + window.scrollY + document.querySelector("main")!.scrollTop),
+            };
+          }),
+        );
+        await page.keyboard.press("Tab");
+      }
+      expect(visited).toEqual(
+        [...visited].sort((a, b) => a.column - b.column || a.y - b.y),
+      );
+      expect(new Set(visited.map((v) => v.text)).size).toBe(visited.length);
+      expect(new Set(visited.map((v) => v.column)).size).toBe(width < 1024 ? 1 : 2);
     });
   }
+
+  test("staff have work in both halves of the card on a wide screen", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await loginAs(page, "USER", { email: seed.staff.email });
+    await page.goto("/dashboard");
+    const today = await expectHomeReady(page);
+    await expect(today.getByTestId("today-gaps")).toHaveCount(0);
+    const visit = (await today.getByTestId("today-visit").boundingBox())!;
+    const counts = (await today.getByTestId("today-counts").boundingBox())!;
+    expect(counts.x).toBeGreaterThan(visit.x + visit.width);
+    expect(counts.y).toBe(visit.y);
+    await expect(today.getByText(HOME_SEED_VISIT_ADDRESS)).toBeVisible();
+    await expect(today.getByText(/inspections not closed/)).toBeVisible();
+  });
+
+  // Last in the file: it changes the seeded job.
+  test("a missing detail's link leads to a screen that fixes it", async ({ page }) => {
+    await loginAs(page, "ADMIN", { email: seed.owner.email });
+    await page.goto("/dashboard");
+    const today = await expectHomeReady(page);
+    const job = `/dashboard/inspections/${seed.attentionJobId}`;
+
+    // The customer cannot be linked on any screen yet, so Classify is offered.
+    const need = today.getByRole("link", { name: new RegExp(HOME_SEED_ATTENTION_ADDRESS) });
+    await expect(need).toContainText("Missing: Customer linked to job");
+    await expect(need).toContainText("Classify");
+    await need.click();
+    await expect(page).toHaveURL(new RegExp(`${job}\\?tab=classification`), { timeout: 30_000 });
+    await expect(page.getByText(/Record IICRC Category/)).toBeVisible({ timeout: 30_000 });
+
+    await page.goto("/dashboard/operations/completeness-inbox");
+    const addBaseline = page.getByRole("link", { name: "Add baseline" });
+    await expect(addBaseline).toHaveCount(1, { timeout: 30_000 });
+    await addBaseline.click();
+    await expect(page).toHaveURL(new RegExp(`${job}/field#readings`), { timeout: 30_000 });
+    const baseline = page.getByRole("button", { name: "Baseline ref" });
+    await expect(baseline).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("button", { name: "Monitoring point" })).toBeVisible();
+
+    // It fixes the item, not only opens a form.
+    await baseline.click();
+    await page.getByRole("button", { name: "Wall - bathroom" }).click();
+    await page.getByRole("button", { name: "9", exact: true }).click();
+    const saved = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/inspections/${seed.attentionJobId}/moisture`) && r.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: /save/i }).click();
+    expect((await saved).ok()).toBe(true);
+    await page.goto("/dashboard/operations/completeness-inbox");
+    await expect(page.getByRole("link", { name: "Classify" }).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("link", { name: "Add baseline" })).toHaveCount(0);
+  });
 });

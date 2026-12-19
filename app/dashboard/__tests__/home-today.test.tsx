@@ -127,6 +127,37 @@ describe("what Today shows", () => {
     expect(screen.queryByText(EMPTY)).not.toBeInTheDocument();
   });
 
+  /** The order the page is read and tabbed through, which is the DOM order. */
+  const slots = () =>
+    [...today().querySelectorAll("[data-testid^='today-']")].map((el) =>
+      el.getAttribute("data-testid"),
+    );
+
+  it("phone: visit, missing details, then the open work", async () => {
+    render(<DashboardPage />);
+    await within(today()).findByText("12 Wattle Street");
+    expect(slots()).toEqual(["today-visit", "today-gaps", "today-counts"]);
+    const heading = (id: string) => within(screen.getByTestId(id)).getByRole("heading");
+    expect(heading("today-gaps")).toHaveTextContent("Needs you");
+    expect(heading("today-counts")).toHaveTextContent("Still open");
+  });
+
+  it("wide screen: down the left column, then the right, with nothing drawn twice", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(min-width: 1024px)",
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    render(<DashboardPage />);
+    await within(today()).findByText("5 inspections not closed.");
+    await within(today()).findByRole("link", { name: /27 Jacaranda Avenue/ });
+    expect(slots()).toEqual(["today-visit", "today-counts", "today-gaps"]);
+    const links = within(today()).getAllByRole("link").map((a) => a.getAttribute("href"));
+    expect(links).toHaveLength(5);
+    expect(new Set(links).size).toBe(5);
+  });
+
   it("comes before the add-ons, the Simple panel and the detail", async () => {
     render(
       <SimpleWorkspaceContext.Provider value={{ switchToAdvanced: vi.fn(), switching: false }}>
