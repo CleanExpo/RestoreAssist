@@ -6,10 +6,15 @@ import { withoutCachedEquipmentMoney } from "@/lib/reports/stored-equipment-pric
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
+import { exportRecordWhere, resolveExportScope } from "@/lib/account/export-scope";
 
 /**
- * Export user data as JSON
- * Includes all reports, clients, and settings
+ * Export user data as JSON.
+ *
+ * Business records (reports, clients, inspections, estimates) are included only
+ * for the business's owner, an ADMIN or a solo account; other members get their
+ * profile, and a removed member gets only what they made outside their
+ * membership window. See `lib/account/export-scope.ts`.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -30,6 +35,10 @@ export async function GET(request: NextRequest) {
     });
     if (rateLimited) return rateLimited;
 
+    const scope = await resolveExportScope(session.user.id);
+    const recordWhere = exportRecordWhere(session.user.id, scope);
+    const none = Promise.resolve([] as never[]);
+
     // Fetch all user data in parallel
     const [user, reports, clients, inspections, estimates] = await Promise.all([
       prisma.user.findUnique({
@@ -48,8 +57,8 @@ export async function GET(request: NextRequest) {
           // Exclude sensitive fields
         },
       }),
-      prisma.report.findMany({
-        where: { userId: session.user.id },
+      recordWhere === null ? none : prisma.report.findMany({
+        where: recordWhere,
         // RA-1333: capped at 1000 to prevent OOM on large accounts.
         // Nested lineItems removed — a full join on 10k reports × estimates
         // × lineItems can produce 100MB+ JSON and OOM the Vercel function.
@@ -75,8 +84,8 @@ export async function GET(request: NextRequest) {
         },
         orderBy: { createdAt: "desc" },
       }),
-      prisma.client.findMany({
-        where: { userId: session.user.id },
+      recordWhere === null ? none : prisma.client.findMany({
+        where: recordWhere,
         take: 10000, // CLAUDE.md rule 4
         select: {
           id: true,
@@ -90,8 +99,8 @@ export async function GET(request: NextRequest) {
           createdAt: true,
         },
       }),
-      prisma.inspection.findMany({
-        where: { userId: session.user.id },
+      recordWhere === null ? none : prisma.inspection.findMany({
+        where: recordWhere,
         take: 10000, // CLAUDE.md rule 4
         include: {
           affectedAreas: true,
@@ -100,8 +109,8 @@ export async function GET(request: NextRequest) {
           photos: true,
         },
       }),
-      prisma.estimate.findMany({
-        where: { userId: session.user.id },
+      recordWhere === null ? none : prisma.estimate.findMany({
+        where: recordWhere,
         take: 10000, // CLAUDE.md rule 4
         include: {
           lineItems: true,
@@ -112,6 +121,7 @@ export async function GET(request: NextRequest) {
     const exportData = {
       exportedAt: new Date().toISOString(),
       exportVersion: "1.0",
+      scope: scope.kind,
       user: {
         ...user,
         // Remove password and sensitive data
