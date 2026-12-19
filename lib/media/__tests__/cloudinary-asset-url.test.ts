@@ -27,10 +27,31 @@ describe("cloudinary-asset-url", () => {
     expect(url).toContain("inspection-photos/org/job/photo");
   });
 
-  it("returns absolute URL as-is when no transform needed", () => {
-    const abs = "https://cdn.example.com/photo.jpg";
+  it("returns an image host URL as-is when no transform is needed", () => {
+    const abs = "https://res.cloudinary.com/demo/image/upload/v1/photo.jpg";
     expect(resolveMediaDeliveryUrl(abs)).toBe(abs);
   });
+
+  it.each([
+    "https://cdn.example.com/photo.jpg",
+    "https://res.cloudinary.com.evil.example/photo.jpg",
+    "https://res.cloudinary.com@evil.example/photo.jpg",
+    "https://someone@res.cloudinary.com/photo.jpg",
+    "https://",
+  ])("refuses an address that is not on the image host: %s", (url) => {
+    expect(resolveMediaDeliveryUrl(url)).toBeNull();
+    expect(resolveMediaDeliveryUrl(url, { width: 480 })).toBeNull();
+  });
+
+  it.each(["v1/a.jpg", "job_photos/a.jpg", "v1/job_photos/a.jpg"])(
+    "keeps the whole stored path when it adds a thumbnail size: %s",
+    (rest) => {
+      const prefix = "https://res.cloudinary.com/demo/image/upload/";
+      expect(resolveMediaDeliveryUrl(`${prefix}${rest}`, { width: 480 })).toBe(
+        `${prefix}w_480,f_auto/${rest}`,
+      );
+    },
+  );
 
   it("injects transforms into Cloudinary upload URLs", () => {
     const out = injectCloudinaryTransform(
