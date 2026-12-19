@@ -13,7 +13,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { isAllowedWhenReadOnly, resetLicenceCache } from "../licence";
+import { isAllowedWhenReadOnly, READ_ONLY_ALLOWED_CRONS, resetLicenceCache } from "../licence";
 import { licenceReadOnlyResponse } from "../proxy-gate";
 
 const APP = join(process.cwd(), "app");
@@ -126,6 +126,34 @@ describe("read-only mode never blocks an export", () => {
       expect(h.source, h.key).not.toMatch(
         /\b(prisma|tx|db)(\s+as\s+any\))?\s*\.\w+\s*\.(create|update|upsert|delete)(Many)?\(/,
       );
+    }
+  });
+});
+
+describe("scheduled jobs in read-only mode", () => {
+  /** Jobs that bring in, send or make something: refused once the licence has ended. */
+  const REFUSED = [
+    "advance-workflows", "backfill-progress", "board-meeting", "brand-ambassador", "cron-watchdog",
+    "dead-letter-review", "design-system-onboarding", "dr-nrpg-liveness", "ingest-standards",
+    "override-governance", "pricing-setup-reminders", "process-emails", "provision-tenant-db",
+    "pulse-digest", "reconcile-stripe", "retry-failed-webhooks", "scout", "sync-ascora-historical",
+    "sync-ascora-labour", "sync-invoices", "sync-qbo-myob-payments", "sync-xero-payments",
+    "trial-reminders", "winback",
+  ];
+
+  it("every job is either housekeeping or refused, and none is in both lists", () => {
+    const jobs = routeFiles(join(APP, "api", "cron")).map((f) =>
+      relative(join(APP, "api", "cron"), f).split(sep).slice(0, -1).join("/"),
+    );
+    expect([...READ_ONLY_ALLOWED_CRONS, ...REFUSED].sort()).toEqual(jobs.sort());
+  });
+
+  it("the gate answers as listed, whatever the method", () => {
+    for (const method of ["GET", "POST"]) {
+      for (const job of REFUSED) expect(isAllowedWhenReadOnly(method, `/api/cron/${job}`), job).toBe(false);
+      for (const job of READ_ONLY_ALLOWED_CRONS) {
+        expect(isAllowedWhenReadOnly(method, `/api/cron/${job}`), job).toBe(true);
+      }
     }
   });
 });

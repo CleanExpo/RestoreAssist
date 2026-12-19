@@ -5,6 +5,7 @@
  * fields are editable by the client on their own server, so they are ignored.
  * Throwaway key pair per run; no real signing key exists in this repository.
  */
+import { ascoraOwnerMayDispatch } from "@/lib/integrations/ascora/dispatch-gate";
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -33,7 +34,7 @@ vi.mock("@/lib/organization-credits", () => ({
   getOrganizationOwner: vi.fn(async () => "owner_1"),
   getResourceTenantOwner: vi.fn(async () => "owner_1"),
 }));
-vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => false }));
+vi.mock("@/lib/integrations/dev-mode", () => ({ isIntegrationDevMode: () => process.env.INTEGRATION_DEV_MODE === "true" }));
 
 import { prisma } from "@/lib/prisma";
 import {
@@ -50,6 +51,7 @@ import {
 } from "@/lib/billing/technician-seats";
 import { requireAddon } from "@/lib/entitlements/require-addon";
 import {
+  businessOwnerHasPaidHistory,
   checkIntegrationAccess,
   decideIntegrationWork,
 } from "@/lib/integrations/subscription-guard";
@@ -262,5 +264,28 @@ describe("4. integration access follows the licence", () => {
       workspaceId: "ws_1",
     });
     expect(decision.allowed).toBe(false);
+  });
+
+  // The owner row in this file is paid, ACTIVE and lifetime on every test.
+  it("paid history from the shared deployment never dispatches Ascora work", async () => {
+    const row = { id: "asc_1", userId: "owner_1" };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    selfHosted(issue(base), IN_TERM);
+    expect(await businessOwnerHasPaidHistory("owner_1")).toBe(false);
+    expect(await ascoraOwnerMayDispatch(row, "test")).toBe(false); // never carried Service CRM
+    selfHosted(issue(base), AFTER_LICENCE);
+    expect(await ascoraOwnerMayDispatch(row, "test")).toBe(false);
+    setLicenceStatusOptionsForTest({ selfHosted: "false" });
+    expect(await ascoraOwnerMayDispatch(row, "test")).toBe(true);
+  });
+
+  it("development mode does not replace the licence", async () => {
+    vi.stubEnv("INTEGRATION_DEV_MODE", "true");
+    try {
+      selfHosted(issue(base), AFTER_LICENCE);
+      expect((await checkIntegrationAccess("owner_1", "XERO")).isAllowed).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

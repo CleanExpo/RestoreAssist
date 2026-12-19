@@ -59,8 +59,11 @@ export function businessOwnerIdOf(user: {
  * The business this user belongs to has paid (ownerHasPaidHistory, judged on
  * the owner businessOwnerIdOf names). A missing user or owner row is false. A
  * failed read throws, so a caller never mistakes it for "never paid".
+ * Always false on a client's own server: the licence is the plan there, and
+ * billing columns copied from the shared deployment pay for nothing.
  */
 export async function businessOwnerHasPaidHistory(userId: string): Promise<boolean> {
+  if (isLicenceEnforcedNow()) return false;
   const select = {
     id: true,
     role: true,
@@ -104,16 +107,6 @@ export async function checkIntegrationAccess(
   userId: string,
   provider?: string,
 ): Promise<SubscriptionCheckResult> {
-  // Bypass subscription check in development mode
-  if (isIntegrationDevMode()) {
-    return {
-      isAllowed: true,
-      userId,
-      subscriptionStatus: "DEV_MODE",
-      subscriptionPlan: "development",
-    };
-  }
-
   if (isLicenceEnforcedNow()) {
     const exists = await prisma.user.findUnique({
       where: { id: userId },
@@ -129,6 +122,16 @@ export async function checkIntegrationAccess(
       };
     }
     return licenceIntegrationAccess(userId);
+  }
+
+  // Bypass subscription check in development mode
+  if (isIntegrationDevMode()) {
+    return {
+      isAllowed: true,
+      userId,
+      subscriptionStatus: "DEV_MODE",
+      subscriptionPlan: "development",
+    };
   }
 
   const select = {

@@ -306,7 +306,8 @@ export function resetLicenceCache(): void {
 }
 
 /**
- * Requests that stay allowed in read-only mode: every read, plus sign-in,
+ * Requests that stay allowed in read-only mode: every read except the
+ * scheduled jobs below, plus sign-in,
  * exports and the licence itself, so data is never locked away.
  */
 const READ_ONLY_ALLOWED_PREFIXES = [
@@ -345,7 +346,27 @@ const READ_ONLY_ALLOWED_PATTERNS = READ_ONLY_ALLOWED_ROUTES.map(
   (route) => new RegExp(`^${route.replace(/\[[^\]]+\]/g, "[^/]+")}$`),
 );
 
+/**
+ * Scheduled jobs that still run in read-only mode: they look after data already
+ * saved. Every other job brings in, sends or makes something, and jobs answer
+ * GET, so each must be named here to pass.
+ */
+export const READ_ONLY_ALLOWED_CRONS: readonly string[] = [
+  "cleanup",
+  "cleanup-expired-files",
+  "google-token-refresh",
+  "media-cleanup",
+  "prune-webhook-events",
+  "storage-mirror",
+  "storage-mirror-recovery",
+  "storage-restore",
+];
+const CRON_PREFIX = "/api/cron/";
+
 export function isAllowedWhenReadOnly(method: string, pathname: string): boolean {
+  if (pathname.startsWith(CRON_PREFIX)) {
+    return READ_ONLY_ALLOWED_CRONS.includes(pathname.slice(CRON_PREFIX.length).replace(/\/$/, ""));
+  }
   const m = method.toUpperCase();
   if (m === "GET" || m === "HEAD" || m === "OPTIONS") return true;
   if (READ_ONLY_ALLOWED_PATTERNS.some((p) => p.test(`${m} ${pathname}`))) return true;
