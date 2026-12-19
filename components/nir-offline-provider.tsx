@@ -129,25 +129,29 @@ export function useNirOffline() {
 
 const STATUS_CONFIG: Record<
   SyncStatus,
-  { label: string; className: string; dot: string }
+  { label: string; shortLabel: string; className: string; dot: string }
 > = {
   SYNCED: {
     label: "Synced",
+    shortLabel: "Synced",
     className: "bg-success-subtle text-success-subtle-foreground border-success-subtle-foreground/30",
     dot: "bg-green-500",
   },
   PENDING_SYNC: {
     label: "Pending sync",
+    shortLabel: "Pending",
     className: "bg-warning-subtle text-warning-subtle-foreground border-warning-subtle-foreground/30",
     dot: "bg-amber-400 animate-pulse",
   },
   SYNC_CONFLICT: {
     label: "Sync conflict",
+    shortLabel: "Conflict",
     className: "bg-destructive-subtle text-destructive-subtle-foreground border-destructive-subtle-foreground/30",
     dot: "bg-red-500",
   },
   OFFLINE: {
     label: "Offline",
+    shortLabel: "Offline",
     className: "bg-slate-100 text-slate-500 border-slate-200",
     dot: "bg-slate-400",
   },
@@ -175,6 +179,7 @@ export function NirSyncStatusBadge() {
       : otherUnsaved.length > 1
         ? `${otherUnsaved.length} drafts not saved`
         : null;
+  const shortDraftLabel = activeDraftFailed ? "Not saved" : `${otherUnsaved.length} not saved`;
   const draftHref =
     !activeDraftFailed && otherUnsaved.length === 1 && otherUnsaved[0].inspectionId
       ? `/dashboard/inspections/new?draft=${encodeURIComponent(otherUnsaved[0].inspectionId)}`
@@ -183,11 +188,11 @@ export function NirSyncStatusBadge() {
   const totalPending = unverifiedOwner ? 0 :
     queueStats.pending + pendingEvidenceUploads + pendingVoiceNotes;
   const config = draftLabel
-    ? { label: draftLabel, className: STATUS_CONFIG.SYNC_CONFLICT.className, dot: STATUS_CONFIG.SYNC_CONFLICT.dot }
+    ? { label: draftLabel, shortLabel: shortDraftLabel, className: STATUS_CONFIG.SYNC_CONFLICT.className, dot: STATUS_CONFIG.SYNC_CONFLICT.dot }
     : statusCheckFailed || (unverifiedOwner && typeof navigator !== "undefined" && navigator.onLine)
-    ? { label: "Sync status unavailable", className: STATUS_CONFIG.PENDING_SYNC.className, dot: STATUS_CONFIG.PENDING_SYNC.dot }
+    ? { label: "Sync status unavailable", shortLabel: "Sync unknown", className: STATUS_CONFIG.PENDING_SYNC.className, dot: STATUS_CONFIG.PENDING_SYNC.dot }
     : queueStats.failed > 0
-      ? { label: "Sync needs attention", className: STATUS_CONFIG.SYNC_CONFLICT.className, dot: STATUS_CONFIG.SYNC_CONFLICT.dot }
+      ? { label: "Sync needs attention", shortLabel: "Sync issue", className: STATUS_CONFIG.SYNC_CONFLICT.className, dot: STATUS_CONFIG.SYNC_CONFLICT.dot }
       : syncStatus === "SYNC_CONFLICT" || queueStats.conflicts > 0
         ? STATUS_CONFIG.SYNC_CONFLICT
         : syncStatus === "OFFLINE"
@@ -196,23 +201,32 @@ export function NirSyncStatusBadge() {
             ? STATUS_CONFIG.PENDING_SYNC
             : STATUS_CONFIG[syncStatus];
 
+  // The header has no room for the full label below desktop width (RA-9198).
+  // Screen readers always get the full one, from the aria-label.
+  const visibleLabel = (
+    <>
+      <span className="lg:hidden">{config.shortLabel}</span>
+      <span className="hidden lg:inline">{config.label}</span>
+    </>
+  );
+
   return (
     <div
       role="status"
       aria-live="polite"
       aria-label={`Sync status: ${config.label}`}
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${config.className}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium ${config.className}`}
     >
       <span
         className={`h-1.5 w-1.5 rounded-full ${config.dot}`}
         aria-hidden="true"
       />
       {draftHref ? (
-        <Link href={draftHref} className="underline underline-offset-2">
-          {config.label}
+        <Link href={draftHref} aria-label={config.label} className="underline underline-offset-2">
+          {visibleLabel}
         </Link>
       ) : (
-        <span>{config.label}</span>
+        visibleLabel
       )}
       {totalPending > 0 && (
         <span className="ml-0.5 tabular-nums">({totalPending})</span>

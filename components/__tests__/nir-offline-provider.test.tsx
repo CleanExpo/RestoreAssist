@@ -82,6 +82,8 @@ describe("NirOfflineProvider refreshStatus resilience", () => {
     // A failed queue read must not claim that writes are synced.
     const badge = await screen.findByRole("status");
     expect(badge).toHaveAttribute("aria-label", "Sync status: Sync status unavailable");
+    // RA-9198: small screens show the short label, and it must not claim it either.
+    expect(screen.getByText("Sync unknown")).toBeInTheDocument();
 
     await waitFor(() =>
       expect(warn).toHaveBeenCalledWith(
