@@ -3,6 +3,7 @@ import { completedDeliveryResponse } from "./delivery-response";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ratesFromSummary } from "@/lib/authority-forms/rates-summary";
 import { generateAuthorityFormPDF } from "@/lib/generate-authority-form-pdf";
 import { sendSignedFormEmail } from "@/lib/email";
 import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
@@ -102,6 +103,7 @@ export async function POST(
         claimReferenceNumber: form.report.claimReferenceNumber,
         formName: form.template.name,
         authorityDescription: form.authorityDescription,
+        rates: ratesFromSummary(form.ratesSummary),
         date: new Date(),
         signatures: form.signatures.map((sig) => ({
           signatoryName: sig.signatoryName,

@@ -8,6 +8,8 @@ import {
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
 import { sanitizeString } from "@/lib/sanitize";
+import { bookingGateForInspection } from "@/lib/authority-forms/booking-gate";
+import { canSeeMoney } from "@/lib/auth/redact-money";
 import { callerCanManageAppointments } from "@/lib/scheduling/can-manage-appointments";
 import { notifyTechnicianOfBooking } from "@/lib/scheduling/appointment-notice";
 import {
@@ -204,6 +206,40 @@ export async function POST(
         });
       }
       assignedUserId = assignee.id;
+    }
+
+    // Founder ruling 17/12/2026: the business's booking rules. While a rule
+    // it switched on is unmet (signed authority form, minimum deposit), the
+    // job is not booked; a permitted role may book anyway with a reason.
+    const gate = await bookingGateForInspection(id, {
+      showAmounts: await canSeeMoney(session),
+    });
+    if (!gate.ready) {
+      const overrideReason =
+        typeof body.overrideReason === "string" ? body.overrideReason.trim() : "";
+      if (!overrideReason) {
+        return NextResponse.json(
+          {
+            error: gate.message,
+            code: "BOOKING_RULES_UNMET",
+            reasons: gate.reasons,
+            canOverride: await gate.callerMayOverride(session!.user!.id),
+            reportId: gate.reportId,
+          },
+          { status: 409 },
+        );
+      }
+      const override = await gate.recordOverride(
+        session!.user!.id,
+        sanitizeString(overrideReason, 500),
+      );
+      if (!override.ok) {
+        return apiError(request, {
+          code: "FORBIDDEN",
+          message: override.message,
+          status: 403,
+        });
+      }
     }
 
     const row = await prisma.jobAppointment.create({

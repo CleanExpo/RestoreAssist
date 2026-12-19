@@ -92,15 +92,17 @@ const GUARDED_WRITERS = [
   "app/api/authority-forms/[id]/route.ts",
   "app/api/authority-forms/[id]/signatures/route.ts",
   "app/api/authority-forms/sign/[token]/route.ts",
-  "app/api/authority-forms/[id]/send-signature-request/route.ts",
+  // Founder ruling 17/12/2026: the issuing logic moved here from the
+  // send-signature-request route so the automatic send uses the same guards.
+  "lib/authority-forms/issue-signing-request.ts",
   // RA-8589: cancel a signing link or correct an unsigned signatory's email.
   "app/api/authority-forms/[id]/signatures/[signatureId]/route.ts",
 ];
 
 /** Writers reviewed and left unguarded, each with its reason. */
 const EXEMPT_WRITERS: Record<string, string> = {
-  "app/api/reports/[id]/authority-forms/route.ts":
-    "creates a new DRAFT form and its empty signature slots; nothing is signed yet",
+  "lib/authority-forms/create-instance.ts":
+    "creates a new DRAFT form and its empty signature slots; nothing is signed yet (moved here from app/api/reports/[id]/authority-forms/route.ts, 17/12/2026)",
   "lib/portal/clear-client-signing-links.ts":
     "clears signing tokens to revoke links; only removes the ability to sign",
 };

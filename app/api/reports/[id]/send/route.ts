@@ -9,6 +9,11 @@ import { assertReportTenancy } from "@/lib/auth/assert-tenancy";
 import { generateInsurerToken } from "@/lib/portal-token";
 import { isDemoOrReservedRecipient } from "@/lib/email/reserved-recipient";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
+import {
+  firstReportReleaseHold,
+  loadRules,
+} from "@/lib/authority-forms/booking-rules";
+import { recordCommsEvent } from "@/lib/jobs/comms-chain";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
 import { sanitiseEmailField } from "@/lib/email/sanitise-header";
 import { escapeHtml, getFromEmail, withEmailTimeout } from "@/lib/email";
@@ -75,6 +80,7 @@ export async function POST(
           reportNumber: true,
           clientName: true,
           propertyAddress: true,
+          workspaceId: true,
           client: { select: { name: true, email: true } },
           inspection: {
             select: {
@@ -146,6 +152,21 @@ export async function POST(
         return apiError(request, {
           code: "CONFLICT",
           message: FIELD_EVIDENCE_SEND_REFUSAL_MESSAGE,
+          status: 409,
+        });
+      }
+
+      // Founder ruling 17/12/2026: the business decides when the client gets
+      // the report (no condition, deposit paid, or paid in full). The
+      // business keeps the report either way; only this send waits.
+      const releaseHold = await firstReportReleaseHold(
+        report.id,
+        await loadRules(report.workspaceId),
+      );
+      if (releaseHold) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message: releaseHold,
           status: 409,
         });
       }
@@ -235,6 +256,22 @@ export async function POST(
           stage: "record-report-sent",
         });
       }
+
+      await recordCommsEvent({
+        reportId: report.id,
+        workspaceId: report.workspaceId,
+        kind: "REPORT_RELEASED",
+        channel: "EMAIL",
+        actorUserId: userId,
+        summary: `Report ${reportLabel} emailed to the client`,
+        content: buildReportEmailHtml({
+          clientName,
+          businessName,
+          propertyAddress: report.propertyAddress,
+          reportLabel,
+          reportUrl,
+        }),
+      });
 
       return NextResponse.json({
         success: true,

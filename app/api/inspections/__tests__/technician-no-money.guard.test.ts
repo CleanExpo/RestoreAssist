@@ -202,6 +202,7 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/portal/reports/route.ts": "client JWT (requireClientAuth); status fields only",
   "api/reports/[id]/acknowledge-ownership/route.ts#POST": "answers the acknowledged flag and ownership fields",
   "api/reports/[id]/authority-forms/route.ts": "authority forms and signatures have no money columns",
+  "api/reports/[id]/authority-forms/auto/route.ts#PATCH": "sets the job's skipAutoAuthorityForm flag; answers that flag only",
   "api/reports/[id]/authority-forms/suggestions/route.ts#GET": "answers form categories and scope item ids; no totals",
   "api/reports/[id]/equipment/route.ts#POST": "prices server-side; answers { success, message }",
   "api/reports/[id]/generate-forensic-pdf/route.ts#GET": "the forensic PDF draws no price (lib/generate-forensic-report-pdf.ts); named limit if the generator changes",
