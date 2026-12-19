@@ -97,8 +97,8 @@ const GAPS_SPACE = "min-h-[13.25rem]";
 const COUNTS_SPACE = "min-h-[11.875rem]";
 const COUNTS_SPACE_STAFF = "min-h-[9.75rem]";
 
-/** Tailwind's lg, where the card has two columns. */
-const TWO_COLUMNS = "(min-width: 1024px)";
+/** Tailwind's lg, where the card has two columns. In rem, as Tailwind has it. */
+const TWO_COLUMNS = "(min-width: 64rem)";
 
 /**
  * Whether the card shows two columns. CSS alone places the parts; this only

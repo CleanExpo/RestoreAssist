@@ -144,7 +144,7 @@ describe("what Today shows", () => {
 
   it("wide screen: down the left column, then the right, with nothing drawn twice", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === "(min-width: 1024px)",
+      matches: query === "(min-width: 64rem)",
       media: query,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
