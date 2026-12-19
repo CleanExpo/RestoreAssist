@@ -4,6 +4,7 @@
 
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
+import { html, setSafeHtml, type SafeHtml } from "@/lib/html/safe-html";
 
 export interface InspectionReportData {
   inspection: {
@@ -57,7 +58,7 @@ export async function exportInspectionPdf(
     "z-index:-9999",
     "font-family:Arial,Helvetica,sans-serif",
   ].join(";");
-  container.innerHTML = buildReportHtml(data);
+  setSafeHtml(container, buildReportHtml(data));
   document.body.appendChild(container);
 
   try {
@@ -101,18 +102,12 @@ export async function exportInspectionPdf(
   }
 }
 
-// RA-8515: stored text is kept as typed (an address can hold "&" or "<"), so
-// it is escaped here, where it becomes HTML.
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
-}
+/** A table cell or field: text is escaped, markup must come from an html template. */
+type Cell = string | SafeHtml;
 
-export function buildReportHtml(data: InspectionReportData): string {
+const NOTHING = html``;
+
+export function buildReportHtml(data: InspectionReportData): SafeHtml {
   const { inspection, areas, moistureReadings, scopeItems } = data;
 
   const fmt = (d: string) =>
@@ -143,32 +138,26 @@ export function buildReportHtml(data: InspectionReportData): string {
 
   // ── Section helpers ────────────────────────────────────────────────────────
 
-  const sectionHeading = (title: string): string =>
-    `<div style="background:#0e7490;color:#fff;padding:8px 16px;font-size:12px;font-weight:700;letter-spacing:1px;text-transform:uppercase;margin-bottom:0;">${title}</div>`;
+  const sectionHeading = (title: string): SafeHtml =>
+    html`<div style="background:#0e7490;color:#fff;padding:8px 16px;font-size:12px;font-weight:700;letter-spacing:1px;text-transform:uppercase;margin-bottom:0;">${title}</div>`;
 
-  const table = (head: string[], rows: string[][]): string => {
-    const thCells = head
-      .map(
-        (h) =>
-          `<th style="padding:6px 10px;text-align:left;font-size:10px;color:#374151;font-weight:700;border-bottom:1px solid #e5e7eb;background:#f9fafb;">${h}</th>`,
-      )
-      .join("");
-    const bodyRows = rows
-      .map((row) => {
-        const cells = row
-          .map(
-            (c) =>
-              `<td style="padding:6px 10px;font-size:10px;color:#111827;border-bottom:1px solid #f3f4f6;">${c}</td>`,
-          )
-          .join("");
-        return `<tr>${cells}</tr>`;
-      })
-      .join("");
-    return `<table style="width:100%;border-collapse:collapse;margin-bottom:16px;"><thead><tr>${thCells}</tr></thead><tbody>${bodyRows}</tbody></table>`;
+  const table = (head: string[], rows: Cell[][]): SafeHtml => {
+    const thCells = head.map(
+      (h) =>
+        html`<th style="padding:6px 10px;text-align:left;font-size:10px;color:#374151;font-weight:700;border-bottom:1px solid #e5e7eb;background:#f9fafb;">${h}</th>`,
+    );
+    const bodyRows = rows.map((row) => {
+      const cells = row.map(
+        (c) =>
+          html`<td style="padding:6px 10px;font-size:10px;color:#111827;border-bottom:1px solid #f3f4f6;">${c}</td>`,
+      );
+      return html`<tr>${cells}</tr>`;
+    });
+    return html`<table style="width:100%;border-collapse:collapse;margin-bottom:16px;"><thead><tr>${thCells}</tr></thead><tbody>${bodyRows}</tbody></table>`;
   };
 
   // ── 1. Header ───────────────────────────────────────────────────────────────
-  const header = `
+  const header = html`
 <div style="background:#0e7490;color:#fff;padding:24px 32px 20px;display:flex;justify-content:space-between;align-items:flex-start;">
   <div>
     <div style="font-size:22px;font-weight:800;letter-spacing:-0.5px;margin-bottom:2px;">RestoreAssist</div>
@@ -181,15 +170,15 @@ export function buildReportHtml(data: InspectionReportData): string {
         ? fmt(inspection.inspectionDate)
         : "Attendance not recorded"
     }</div>
-    <div>${escapeHtml(inspection.propertyAddress)}</div>
-    ${inspection.technician ? `<div>Technician: ${inspection.technician.name}${inspection.technician.licenceNumber ? ` (Lic: ${inspection.technician.licenceNumber})` : ""}</div>` : ""}
+    <div>${inspection.propertyAddress}</div>
+    ${inspection.technician ? html`<div>Technician: ${inspection.technician.name}${inspection.technician.licenceNumber ? ` (Lic: ${inspection.technician.licenceNumber})` : ""}</div>` : NOTHING}
   </div>
 </div>`;
 
   // ── 2. Job Summary ──────────────────────────────────────────────────────────
-  const statusBadge = `<span style="display:inline-block;background:${statusColour(inspection.status)};color:#fff;padding:2px 8px;border-radius:10px;font-size:9px;font-weight:700;letter-spacing:0.5px;">${inspection.status}</span>`;
+  const statusBadge = html`<span style="display:inline-block;background:${statusColour(inspection.status)};color:#fff;padding:2px 8px;border-radius:10px;font-size:9px;font-weight:700;letter-spacing:0.5px;">${inspection.status}</span>`;
 
-  const summaryItems: [string, string][] = [
+  const summaryItems: [string, Cell][] = [
     ["Status", statusBadge],
     ...(inspection.damageCategory
       ? [
@@ -215,25 +204,23 @@ export function buildReportHtml(data: InspectionReportData): string {
       : []),
   ];
 
-  const summaryGrid = summaryItems
-    .map(
-      ([label, value]) =>
-        `<div style="padding:10px 12px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:4px;">
+  const summaryGrid = summaryItems.map(
+    ([label, value]) =>
+      html`<div style="padding:10px 12px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:4px;">
       <div style="font-size:9px;color:#6b7280;text-transform:uppercase;font-weight:700;margin-bottom:3px;">${label}</div>
       <div style="font-size:11px;color:#111827;font-weight:600;">${value}</div>
     </div>`,
-    )
-    .join("");
+  );
 
-  const jobSummaryHtml = `
+  const jobSummaryHtml = html`
 ${sectionHeading("Job Summary")}
 <div style="padding:16px 16px 8px;display:grid;grid-template-columns:repeat(4,1fr);gap:8px;">
   ${summaryGrid}
 </div>
-${inspection.notes ? `<div style="padding:0 16px 16px;font-size:10px;color:#374151;"><strong>Notes:</strong> ${escapeHtml(inspection.notes)}</div>` : ""}`;
+${inspection.notes ? html`<div style="padding:0 16px 16px;font-size:10px;color:#374151;"><strong>Notes:</strong> ${inspection.notes}</div>` : NOTHING}`;
 
   // ── 3. Affected Areas ───────────────────────────────────────────────────────
-  let areasHtml = "";
+  let areasHtml = NOTHING;
   if (areas && areas.length > 0) {
     const rows = areas.map((a) => [
       a.roomName,
@@ -241,7 +228,7 @@ ${inspection.notes ? `<div style="padding:0 16px 16px;font-size:10px;color:#3741
       a.damageCategory,
       a.areaM2 != null ? `${a.areaM2} m²` : "—",
     ]);
-    areasHtml = `
+    areasHtml = html`
 ${sectionHeading("Affected Areas")}
 <div style="padding:12px 16px 4px;">
   ${table(["Room / Zone", "Material", "Category", "Area (m²)"], rows)}
@@ -249,7 +236,7 @@ ${sectionHeading("Affected Areas")}
   }
 
   // ── 4. Moisture Readings ────────────────────────────────────────────────────
-  let moistureHtml = "";
+  let moistureHtml = NOTHING;
   if (moistureReadings && moistureReadings.length > 0) {
     const cappedReadings = moistureReadings.slice(0, 20);
     const moistureStatusColour = (s?: string): string => {
@@ -266,10 +253,10 @@ ${sectionHeading("Affected Areas")}
       r.material,
       `${r.moistureContent}%`,
       r.status
-        ? `<span style="color:${moistureStatusColour(r.status)};font-weight:600;">${r.status}</span>`
+        ? html`<span style="color:${moistureStatusColour(r.status)};font-weight:600;">${r.status}</span>`
         : "—",
     ]);
-    moistureHtml = `
+    moistureHtml = html`
 ${sectionHeading("Moisture Readings" + (moistureReadings.length > 20 ? ` (showing 20 of ${moistureReadings.length})` : ""))}
 <div style="padding:12px 16px 4px;">
   ${table(["Date", "Location", "Material", "Moisture %", "Status"], rows)}
@@ -283,18 +270,17 @@ ${sectionHeading("Moisture Readings" + (moistureReadings.length > 20 ? ` (showin
       i.itemType !== "dehumidifier" &&
       i.itemType !== "air_mover",
   );
-  let scopeHtml = "";
+  let scopeHtml = NOTHING;
   if (workItems.length > 0) {
     const rows = workItems.map((item) => [
-      item.description +
-        (item.iicrcReference
-          ? ` <span style="color:#0e7490;font-size:9px;">[${item.iicrcReference}]</span>`
-          : ""),
+      item.iicrcReference
+        ? html`${item.description} <span style="color:#0e7490;font-size:9px;">[${item.iicrcReference}]</span>`
+        : item.description,
       item.quantity != null
         ? `${item.quantity}${item.unit ? " " + item.unit : ""}`
         : "—",
     ]);
-    scopeHtml = `
+    scopeHtml = html`
 ${sectionHeading("Scope of Works")}
 <div style="padding:12px 16px 4px;">
   ${table(["Description", "Quantity"], rows)}
@@ -308,7 +294,7 @@ ${sectionHeading("Scope of Works")}
       i.itemType === "dehumidifier" ||
       i.itemType === "air_mover",
   );
-  let equipmentHtml = "";
+  let equipmentHtml = NOTHING;
   if (equipmentItems.length > 0) {
     const rows = equipmentItems.map((item) => [
       item.description,
@@ -317,7 +303,7 @@ ${sectionHeading("Scope of Works")}
         ? `${item.quantity}${item.unit ? " " + item.unit : ""}`
         : "—",
     ]);
-    equipmentHtml = `
+    equipmentHtml = html`
 ${sectionHeading("Equipment Summary")}
 <div style="padding:12px 16px 4px;">
   ${table(["Equipment", "Type", "Quantity"], rows)}
@@ -332,7 +318,7 @@ ${sectionHeading("Equipment Summary")}
   });
   const techName = inspection.technician?.name ?? "___________________________";
 
-  const signOffHtml = `
+  const signOffHtml = html`
 ${sectionHeading("Technician Sign-off")}
 <div style="padding:16px 16px 24px;display:grid;grid-template-columns:1fr 1fr;gap:24px;">
   <div>
@@ -357,7 +343,7 @@ ${sectionHeading("Technician Sign-off")}
 </div>`;
 
   // ── Assemble ────────────────────────────────────────────────────────────────
-  return `
+  return html`
 <div style="width:794px;background:#ffffff;padding:0;margin:0;font-family:Arial,Helvetica,sans-serif;">
   ${header}
   <div style="padding:0;">

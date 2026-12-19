@@ -3,8 +3,14 @@ name: Cron — Production scheduled jobs
 # RA-7645 / D-027 (supersedes the trial-only workflow from RA-7597 / D-024).
 # Vercel cron hits the sandbox DB only. DigitalOcean App Platform has no
 # scheduler, and the production release contract forbids adding `jobs` to
-# .do/app.yaml. GitHub Actions is the live-host scheduler: every run GETs the
-# due routes on https://restoreassist.app/api/cron/<path> with CRON_SECRET.
+# .do/app.yaml. Every run GETs the due routes on
+# https://restoreassist.app/api/cron/<path> with CRON_SECRET.
+#
+# D-033: this workflow is now the BACKUP caller. The live app runs the same
+# jobs itself every five minutes (lib/cron/scheduler-backup.ts), because in
+# December 2026 GitHub started only a few of these runs a day. Whichever caller
+# reaches a slot first runs it; the other is answered "skipped". Keep this
+# workflow: it is what still runs the jobs if the app's scheduler fails.
 #
 # What runs, and how often, lives in lib/cron/production-schedule.ts. The
 # quarter-hour tick carries the 15-minute, 30-minute and hourly jobs; each
@@ -12,23 +18,40 @@ name: Cron — Production scheduled jobs
 # nor repeat it. app/api/cron/cron-watchdog/__tests__/coverage.test.ts fails
 # if these lines and the manifest disagree.
 
+#
+# RA-8215: every minute is off the hour, where GitHub drops the most scheduled
+# runs. The first tick of each hour also asks each daily job whose slot is an
+# hour old to run; the route runs it only if nothing ran it this slot, so a
+# dropped daily line heals within the hour and never runs twice. A manual run
+# can name one daily job with the `job` input.
+
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "7,23,37,53 * * * *"
     # daily@19 pricing-setup-reminders
-    - cron: "0 19 * * *"
+    - cron: "11 19 * * *"
     # daily@20 cron-watchdog
-    - cron: "0 20 * * *"
+    - cron: "11 20 * * *"
     # daily@22 trial-reminders
-    - cron: "0 22 * * *"
+    - cron: "11 22 * * *"
     # daily@23 winback
-    - cron: "0 23 * * *"
+    - cron: "11 23 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
         description: "Print what would run and call nothing (see probe_production)"
         type: boolean
         default: true
+      job:
+        description: "Fire one daily job instead of a tick. It runs only if it has not run in today's slot."
+        type: choice
+        default: none
+        options:
+          - none
+          - pricing-setup-reminders
+          - cron-watchdog
+          - trial-reminders
+          - winback
       probe_production:
         description: "With dry_run: call only the routes that honour ?dryRun=1 (trial-reminders), to prove the secret reaches the live host"
         type: boolean
@@ -69,7 +92,7 @@ jobs:
       # repo's pinned Node 22 strips the types. The runner's default Node
       # cannot, so do not drop this step.
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
 
@@ -86,5 +109,7 @@ jobs:
           # Do not use the `inputs` context — it is undefined on schedule
           # and fails the run with "Unrecognized named-value: inputs".
           DRY_RUN: ${{ github.event.inputs.dry_run }}
+          # Empty on schedule; "none" or one daily job on a manual run.
+          CRON_JOB: ${{ github.event.inputs.job }}
           PROBE_PRODUCTION: ${{ github.event.inputs.probe_production }}
         run: node scripts/ci/trigger-production-crons.mjs

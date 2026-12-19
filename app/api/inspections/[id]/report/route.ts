@@ -27,6 +27,10 @@ import {
   workspaceBusiness,
 } from "@/lib/reports/workspace-business";
 import type { SketchFloor } from "@/lib/generate-sketch-pdf";
+import {
+  reportReadingCells,
+  toNirEnvironmentalData,
+} from "@/lib/inspections/latest-environmental-reading";
 
 // Dynamic import for ExcelJS to handle cases where it's not installed
 let ExcelJS: typeof import("exceljs") | null = null;
@@ -92,9 +96,8 @@ export async function GET(
     const inspection = await prisma.inspection.findFirst({
       where: { id },
       include: {
-        // Fields consumed via NirEnvironmentalData cast + Excel handler.
-        // (Note: cast type uses *Celsius suffixed names that don't match DB
-        // columns — pre-existing issue, not in scope for this refactor.)
+        // A time series (EnvironmentalData[]). Mapped to the report's
+        // NirEnvironmentalData by toNirEnvironmentalData below (RA-9123).
         environmentalData: {
           select: {
             id: true,
@@ -103,6 +106,7 @@ export async function GET(
             dewPoint: true,
             airCirculation: true,
             recordedAt: true,
+            createdAt: true,
           },
         },
         moistureReadings: {
@@ -253,6 +257,9 @@ export async function GET(
     // This single cast is the only place `any` escapes — the rest of the file is typed.
     const shaped = {
       ...inspection,
+      // RA-9123: stored rows use other names and arrive as an array; the cast
+      // below cannot see that, so map them here, once.
+      environmentalData: toNirEnvironmentalData(inspection.environmentalData),
       report: inspection.report && {
         ...inspection.report,
         user: workspaceBusiness(inspection.report.user),
@@ -292,15 +299,7 @@ function generateJSONReport(
     completedAt: inspection.completedAt,
     updatedAt: inspection.updatedAt,
     technicianName: inspection.technicianName,
-    environmentalData: inspection.environmentalData
-      ? {
-          ambientTemperatureCelsius:
-            inspection.environmentalData.ambientTemperatureCelsius,
-          humidityPercent: inspection.environmentalData.humidityPercent,
-          dewPointCelsius:
-            inspection.environmentalData.dewPointCelsius ?? undefined,
-        }
-      : null,
+    environmentalData: inspection.environmentalData ?? null,
     moistureReadings: inspection.moistureReadings,
     affectedAreas: inspection.affectedAreas,
     classifications: inspection.classifications as any,
@@ -936,15 +935,7 @@ async function generateExcelReport(inspection: NirReportInspectionData) {
     completedAt: inspection.completedAt,
     updatedAt: inspection.updatedAt,
     technicianName: inspection.technicianName,
-    environmentalData: inspection.environmentalData
-      ? {
-          ambientTemperatureCelsius:
-            inspection.environmentalData.ambientTemperatureCelsius,
-          humidityPercent: inspection.environmentalData.humidityPercent,
-          dewPointCelsius:
-            inspection.environmentalData.dewPointCelsius ?? undefined,
-        }
-      : null,
+    environmentalData: inspection.environmentalData ?? null,
     moistureReadings: inspection.moistureReadings,
     affectedAreas: inspection.affectedAreas,
     classifications: inspection.classifications as any,
@@ -1049,21 +1040,16 @@ async function generateExcelReport(inspection: NirReportInspectionData) {
     const env = inspection.environmentalData;
     envSheet.addRow({
       parameter: "Ambient Temperature",
-      value: env.ambientTemperatureCelsius,
-      unit: "°C",
+      ...reportReadingCells(env.ambientTemperatureCelsius, "°C"),
     });
     envSheet.addRow({
       parameter: "Relative Humidity",
-      value: env.humidityPercent,
-      unit: "%",
+      ...reportReadingCells(env.humidityPercent, "%"),
     });
-    if (env.dewPointCelsius != null) {
-      envSheet.addRow({
-        parameter: "Dew Point",
-        value: env.dewPointCelsius,
-        unit: "°C",
-      });
-    }
+    envSheet.addRow({
+      parameter: "Dew Point",
+      ...reportReadingCells(env.dewPointCelsius, "°C"),
+    });
     if (env.airCirculation != null) {
       envSheet.addRow({
         parameter: "Air Circulation",

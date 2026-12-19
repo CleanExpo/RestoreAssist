@@ -23,11 +23,17 @@ export default function GlobalError({
       void fetch("/api/observability/client-error", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        // Allow-list, not scrub: this file may not import the scrubber
+        // (lib/observability.ts), and a message or stack can carry a URL
+        // secret in any shape. The digest ties this report to the server log
+        // line for the same error. The path is withheld for the same reason.
         body: JSON.stringify({
-          message: error.message,
+          message: "Root layout error (message withheld; see digest)",
           name: error.name,
-          stack: error.stack,
-          url: typeof window !== "undefined" ? window.location.href : undefined,
+          url:
+            typeof window !== "undefined"
+              ? window.location.origin + "/[path-withheld]"
+              : undefined,
           userAgent:
             typeof navigator !== "undefined" ? navigator.userAgent : undefined,
           boundary: "GlobalError",

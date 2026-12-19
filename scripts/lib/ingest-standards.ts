@@ -21,6 +21,10 @@ import { PrismaClient } from "@prisma/client";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import {
+  STANDARDS_TEXT_BLOCKED_MESSAGE,
+  STANDARDS_TEXT_TO_AI_PERMITTED,
+} from "../../lib/standards/ai-use-policy";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -151,6 +155,10 @@ export async function upsertChunk(
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 async function run(): Promise<number> {
+  if (!STANDARDS_TEXT_TO_AI_PERMITTED) {
+    console.error(STANDARDS_TEXT_BLOCKED_MESSAGE);
+    return 1;
+  }
   const corpusPath = path.resolve(
     path.dirname(new URL(import.meta.url).pathname),
     "..",

@@ -229,7 +229,8 @@ function renderReportSections(
     });
     if (section.citations && section.citations.length > 0) {
       const citeText = section.citations
-        .map((c) => `${c.standard} ${c.section}`)
+        // A citation with no section prints the standard alone, no stray space.
+        .map((c) => [c.standard, c.section].filter(Boolean).join(" "))
         .join("  *  ");
       drawWrappedText(ctx, citeText, meta, title, {
         size: 8,

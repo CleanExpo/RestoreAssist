@@ -16,7 +16,8 @@
  *   {
  *     attestationType: AttestationType,
  *     contentSummary: string,        // exact prose the user read on screen
- *     consentAcknowledged: true       // must be literally true
+ *     consentAcknowledged: true,      // must be literally true
+ *     transitionId?: string           // RA-8805: the claim step being signed
  *   }
  *
  * Response: { consentToken: string, expiresAt: string, contentHash: string }
@@ -28,7 +29,7 @@ import { authOptions } from "@/lib/auth";
 import { applyRateLimit, getClientIp } from "@/lib/rate-limiter";
 import { validateCsrf } from "@/lib/csrf";
 import { prisma } from "@/lib/prisma";
-import { canAttest } from "@/lib/progress/permissions";
+import { authoriseAttestation } from "@/lib/progress/attest-authority";
 import { computeContentHash } from "@/lib/progress/signature";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveProgressAuthority } from "../_authority";
@@ -77,6 +78,7 @@ export async function POST(
     attestationType?: string;
     contentSummary?: string;
     consentAcknowledged?: unknown;
+    transitionId?: string | null;
   };
   try {
     const parsedBody: unknown = await request.json();
@@ -95,6 +97,7 @@ export async function POST(
       attestationType?: string;
       contentSummary?: string;
       consentAcknowledged?: unknown;
+      transitionId?: string | null;
     };
   } catch {
     return apiError(request, {
@@ -130,6 +133,17 @@ export async function POST(
       status: 400,
     });
   }
+  if (
+    body.transitionId !== undefined &&
+    body.transitionId !== null &&
+    typeof body.transitionId !== "string"
+  ) {
+    return apiError(request, {
+      code: "VALIDATION",
+      message: "transitionId must be a string",
+      status: 400,
+    });
+  }
 
   const authority = await resolveProgressAuthority(session, reportId);
   if (!authority.ok) {
@@ -154,11 +168,25 @@ export async function POST(
       status: 404,
     });
   }
-  if (!canAttest(authority.role, cp.currentState)) {
+  // RA-8805: the same owner the attest route calls. The pad sends the id of
+  // the step being signed, so the check is made against that step and not
+  // against the stage the claim has already moved to.
+  let allowed;
+  try {
+    allowed = await authoriseAttestation(prisma, {
+      role: authority.role,
+      claimProgressId: cp.id,
+      currentState: cp.currentState,
+      transitionId: body.transitionId,
+    });
+  } catch (err) {
+    return fromException(request, err, { stage: "pre-attest-authority" });
+  }
+  if (!allowed.ok) {
     return apiError(request, {
-      code: "FORBIDDEN",
-      message: `Role ${authority.role} cannot attest in state ${cp.currentState}`,
-      status: 403,
+      code: allowed.status === 403 ? "FORBIDDEN" : "VALIDATION",
+      message: allowed.message,
+      status: allowed.status,
     });
   }
 

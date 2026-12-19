@@ -120,11 +120,14 @@ const ARRAY_METHODS = new Set([
 
 /**
  * Non-env members of the Node `process` object that included roots actually
- * call. `cwd`, `exit`, `execPath`, and `exitCode` are the whole set at this
- * head. `platform`, `argv`, and `nextTick` are not listed because nothing
- * scanned reads them. `typeof process` is a type query, not a read.
+ * call. `cwd`, `exit`, `execPath`, `exitCode`, and `on` are the whole set at
+ * this head (`on` registers the process error handlers in lib/observability.ts
+ * and reads no env name). `platform`, `argv`, and `nextTick` are not listed
+ * because nothing scanned reads them. `typeof process` is a type query, not a
+ * read. Passing `process` itself as a value stays unresolved: an alias could
+ * read env under any name.
  */
-const PROCESS_MEMBERS = new Set(["cwd", "exit", "execPath", "exitCode"]);
+const PROCESS_MEMBERS = new Set(["cwd", "exit", "execPath", "exitCode", "on"]);
 
 type ScanResult = {
   names: string[];
@@ -1285,11 +1288,22 @@ describe("runtime env names are documented in .env.example (RA-7477)", () => {
         "process.exit(1)",
         "process.execPath",
         "process.exitCode = 0",
+        "process.on('unhandledRejection', () => {})",
         "typeof process !== 'undefined' && process.env.AFTER_TYPEOF",
       ].join("\n"),
     );
     expect(result.unresolved).toEqual([]);
     expect(result.names).toEqual(["AFTER_TYPEOF"]);
+  });
+
+  it("still fails closed when process itself is passed as a value", () => {
+    const result = scanSourceText(
+      "lib/alias.ts",
+      "export function install(proc = process as unknown as { on: unknown }) { return proc; }",
+    );
+    expect(result.names).toEqual([]);
+    expect(result.unresolved.length).toBeGreaterThan(0);
+    expect(result.unresolved.every((line) => line.startsWith("lib/alias.ts:1:"))).toBe(true);
   });
 
   it("treats cjs, jsx, mts, and cts as source, including their tests", () => {

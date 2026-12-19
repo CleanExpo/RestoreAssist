@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import {
   BOARD_STAGES,
   LOST_REASONS,
@@ -82,7 +82,9 @@ export function LeadCard({ lead, reloads, onMove, onReload }: Props) {
   // A new copy of the lead, or a reload the person asked for, starts a fresh
   // choice: nothing read before it (jobs, history, a failed-move message) is
   // kept, so the card never shows something the reload has made stale.
-  useEffect(() => {
+  // A layout effect runs before the person can touch the new card. A passive
+  // effect runs a moment later and wiped a choice made in between (RA-9098).
+  useLayoutEffect(() => {
     setTarget("");
     setJobId("");
     setJobs({ kind: "idle" });

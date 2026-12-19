@@ -1,7 +1,7 @@
 /**
  * Sprint G: Inspection Intelligence — Evidence Types
  * 17 evidence classes with chain-of-custody metadata
- * Evidence tracking aligned to IICRC S500:2021
+ * Evidence tracking aligned to IICRC S500
  */
 
 /** 17 evidence classes covering all restoration inspection documentation */
@@ -46,18 +46,6 @@ export const EVIDENCE_CLASS_LABELS: Record<EvidenceClass, string> = {
   VOICE_MEMO: "Voice Memo",
   THIRD_PARTY_REPORT: "Third-Party Report",
   COMPLIANCE_CERTIFICATE: "Compliance Certificate",
-};
-
-/** IICRC S500:2021 section references for evidence classes */
-export const EVIDENCE_S500_REFS: Partial<Record<EvidenceClass, string>> = {
-  MOISTURE_READING: "S500 §10.2 — Moisture assessment and monitoring",
-  THERMAL_IMAGE: "S500 §10.2.4 — Infrared thermography",
-  AMBIENT_ENVIRONMENTAL: "S500 §7.3 — Environmental conditions documentation",
-  PHOTO_DAMAGE: "S500 §12.1 — Initial damage documentation",
-  PHOTO_PROGRESS: "S500 §12.4 — Progress monitoring documentation",
-  PHOTO_COMPLETION: "S500 §12.6 — Completion verification",
-  EQUIPMENT_LOG: "S500 §11.1 — Equipment deployment records",
-  COMPLIANCE_CERTIFICATE: "S500 §3 — Qualification and certification",
 };
 
 /** Workflow step statuses */

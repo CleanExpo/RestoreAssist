@@ -86,7 +86,7 @@ describe("FIRE_SMOKE workflow wording", () => {
     const GUIDANCE_WATER =
       /S500|psychromet|dew point|moisture|drying|dehumidif|air.?mover|grains/i;
     const leaks = getWorkflowTemplate("FIRE_SMOKE").steps.flatMap((step) => {
-      const g = getStepGuidance(step.stepKey);
+      const g = getStepGuidance(step.stepKey, "FIRE_SMOKE");
       const text = [
         ...g.subSteps.flatMap((x) => [x.label, x.detail ?? ""]),
         ...g.confirmingQuestions.map((q) => q.question),
@@ -100,7 +100,7 @@ describe("FIRE_SMOKE workflow wording", () => {
   });
 
   it("gives the site-conditions step real guidance", () => {
-    expect(getStepGuidance("site_conditions").subSteps.length).toBeGreaterThan(
+    expect(getStepGuidance("site_conditions", "FIRE_SMOKE").subSteps.length).toBeGreaterThan(
       0,
     );
   });

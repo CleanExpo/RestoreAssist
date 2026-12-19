@@ -6,6 +6,11 @@ import { sanitizeString } from "@/lib/sanitize";
 import { z } from "zod";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  COST_ITEM_RATE_RULE,
+  parseCostItemRate,
+} from "@/lib/pricing/cost-item-rate-rule";
 
 /**
  * POST /api/cost-libraries/promote
@@ -22,7 +27,14 @@ import { apiError, fromException } from "@/lib/api-errors";
 const promoteSchema = z.object({
   category: z.string().min(1).max(100),
   description: z.string().min(1).max(500),
-  rate: z.number().nonnegative(),
+  rate: z.unknown().transform((value, ctx) => {
+    const rate = parseCostItemRate(value);
+    if (rate === null) {
+      ctx.addIssue({ code: "custom", message: COST_ITEM_RATE_RULE });
+      return z.NEVER;
+    }
+    return rate;
+  }),
   unit: z.string().min(1).max(50),
   libraryId: z.string().optional(),
 });
@@ -34,6 +46,17 @@ export async function POST(request: NextRequest) {
       code: "UNAUTHORIZED",
       message: "Unauthorized",
       status: 401,
+    });
+  }
+
+  // RA-8602: a cost library is a price list. Only an owner or manager
+  // may change it; checked before any query.
+  const priceGate = await assertMoneyViewer(session);
+  if (!priceGate.ok) {
+    return apiError(request, {
+      code: priceGate.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      message: priceGate.reason,
+      status: priceGate.status,
     });
   }
   const userId = session.user.id;
@@ -66,16 +89,32 @@ export async function POST(request: NextRequest) {
       const unit = sanitizeString(parsed.data.unit);
       const { rate, libraryId } = parsed.data;
 
-      // Resolve target library: explicit libraryId, else user's default, else create one
-      let library = libraryId
-        ? await prisma.costLibrary.findFirst({
-            where: { id: libraryId, userId: userId },
-            select: { id: true },
-          })
-        : await prisma.costLibrary.findFirst({
-            where: { userId: userId, isDefault: true },
-            select: { id: true },
+      // RA-9101: a named library must be the caller's own. When it is not
+      // found, answer 404 and never fall back to another library, or the
+      // item lands somewhere the caller did not ask for.
+      if (libraryId !== undefined) {
+        const named = await prisma.costLibrary.findFirst({
+          where: { id: libraryId, userId: userId },
+          select: { id: true },
+        });
+        if (!named) {
+          return apiError(request, {
+            code: "NOT_FOUND",
+            message: "Cost library not found",
+            status: 404,
           });
+        }
+      }
+
+      // Target library: the named one, else the user's default, else any of
+      // theirs, else a new default.
+      let library =
+        libraryId !== undefined
+          ? { id: libraryId }
+          : await prisma.costLibrary.findFirst({
+              where: { userId: userId, isDefault: true },
+              select: { id: true },
+            });
 
       if (!library) {
         library = await prisma.costLibrary.findFirst({

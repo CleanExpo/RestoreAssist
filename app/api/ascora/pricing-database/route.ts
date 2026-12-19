@@ -8,7 +8,7 @@
  *   ?minAcceptance=0.8     — only return items with acceptanceRate >= threshold
  *   ?limit=50              — max results (default 50, max 200)
  *
- * POST /api/ascora/pricing-database/[partNumber]/accept
+ * POST /api/ascora/pricing-database
  * Record an insurer acceptance/rejection for a line item.
  * Increments acceptedCount or rejectedCount and recomputes acceptanceRate.
  */
@@ -18,27 +18,38 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
-import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  verifyAdminFromDb,
+  verifyPlatformSupportOperator,
+} from "@/lib/admin-auth";
 
 /**
- * RA-8602: every row here is a price (average, median, min, max) and the
- * acceptance counts feed pricing, so both handlers are owner-or-manager only.
- * Checked before any query, so a technician learns nothing.
+ * RA-7664 (interim): this table has no business column, so every row mixes
+ * every business's Ascora prices. Until it is scoped per business, both
+ * handlers answer only a RestoreAssist platform operator (DB-verified ADMIN on
+ * PLATFORM_SUPPORT_USER_IDS). Checked before any query; every refusal is
+ * logged as [api-refusal] with stage "operator-gate".
  */
-async function refuseNonMoneyViewer(request: NextRequest) {
+async function refuseNonOperator(request: NextRequest) {
   const session = await getServerSession(authOptions);
-  const gate = await assertMoneyViewer(session);
-  if (gate.ok) return null;
+  const auth = await verifyAdminFromDb(session);
+  const gate = auth.response ? auth : verifyPlatformSupportOperator(auth);
+  if (!gate.response) return null;
+  const status = gate.response.status;
   return apiError(request, {
-    code: gate.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
-    message: gate.reason,
-    status: gate.status,
+    code: status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+    message:
+      status === 401
+        ? "Unauthorized"
+        : "The shared price list is limited to RestoreAssist staff",
+    status,
+    stage: "operator-gate",
   });
 }
 
 export async function GET(request: NextRequest) {
   try {
-    const refused = await refuseNonMoneyViewer(request);
+    const refused = await refuseNonOperator(request);
     if (refused) return refused;
 
     const { searchParams } = new URL(request.url);
@@ -111,7 +122,7 @@ export async function GET(request: NextRequest) {
  */
 export async function POST(request: NextRequest) {
   try {
-    const refused = await refuseNonMoneyViewer(request);
+    const refused = await refuseNonOperator(request);
     if (refused) return refused;
 
     const parsed = await request.json().catch(() => null);

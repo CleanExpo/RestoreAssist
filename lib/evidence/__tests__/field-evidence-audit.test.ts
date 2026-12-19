@@ -492,6 +492,44 @@ describe("auditInspectionById", () => {
     expect(result.claimType).toBe("FIRE_SMOKE");
   });
 
+  // RA-9008: a biohazard claim type has no template of its own, so the
+  // workflow's job type decides the checklist, and with it the report-send
+  // gate. A trauma workflow must be audited on the trauma list, not water.
+  it("audits a biohazard job with a trauma workflow against the trauma list", async () => {
+    p.inspection.findUnique.mockResolvedValue({
+      id: "insp-1",
+      claimType: "BIOHAZARD",
+      inspectionWorkflow: { jobType: "TRAUMA_BIOHAZARD" },
+    });
+
+    const result = await auditInspectionById("insp-1");
+
+    expect(result.claimType).toBe("TRAUMA_BIOHAZARD");
+    const gaps = Object.keys(result.gapsByEvidenceClass).sort();
+    expect(gaps).toEqual(
+      expect.arrayContaining([
+        "AUTHORITY_FORM",
+        "PHOTO_COMPLETION",
+        "PHOTO_DAMAGE",
+        "SCOPE_DOCUMENT",
+      ]),
+    );
+    expect(gaps).not.toContain("MOISTURE_READING");
+    expect(gaps).not.toContain("AMBIENT_ENVIRONMENTAL");
+  });
+
+  it("still audits a water claim as water, whatever workflow was started", async () => {
+    p.inspection.findUnique.mockResolvedValue({
+      id: "insp-1",
+      claimType: "WATER",
+      inspectionWorkflow: { jobType: "TRAUMA_BIOHAZARD" },
+    });
+
+    const result = await auditInspectionById("insp-1");
+
+    expect(result.claimType).toBe("WATER_DAMAGE");
+  });
+
   it("says the job type is unknown, as its own error, when neither is set", async () => {
     p.inspection.findUnique.mockResolvedValue({
       id: "insp-1",

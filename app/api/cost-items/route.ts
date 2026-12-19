@@ -4,7 +4,12 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sanitizeString } from "@/lib/sanitize";
 import { withIdempotency } from "@/lib/idempotency";
+import {
+  COST_ITEM_RATE_RULE,
+  parseCostItemRate,
+} from "@/lib/pricing/cost-item-rate-rule";
 import { apiError, fromException } from "@/lib/api-errors";
+import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -14,6 +19,17 @@ export async function POST(request: NextRequest) {
       code: "UNAUTHORIZED",
       message: "Unauthorized",
       status: 401,
+    });
+  }
+
+  // RA-8602: a cost library is a price list. Only an owner or manager
+  // may change it; checked before any query.
+  const priceGate = await assertMoneyViewer(session);
+  if (!priceGate.ok) {
+    return apiError(request, {
+      code: priceGate.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      message: priceGate.reason,
+      status: priceGate.status,
     });
   }
   const userId = session.user.id;
@@ -54,11 +70,11 @@ export async function POST(request: NextRequest) {
           status: 400,
         });
       }
-      const parsedRate = parseFloat(rate);
-      if (!isFinite(parsedRate) || parsedRate < 0 || parsedRate > 1_000_000) {
+      const parsedRate = parseCostItemRate(rate);
+      if (parsedRate === null) {
         return apiError(request, {
           code: "VALIDATION",
-          message: "Rate must be a non-negative number up to 1,000,000",
+          message: COST_ITEM_RATE_RULE,
           status: 400,
         });
       }

@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { sendWinbackEmail } from "@/lib/email";
 import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
+import { dailyRunSlot } from "./production-schedule";
 import type { CronJobResult } from "./runner";
 
 /**
@@ -26,12 +27,19 @@ export async function sendWinback(): Promise<CronJobResult> {
   const baseUrl = process.env.NEXTAUTH_URL ?? "https://restoreassist.app";
   const resubscribeUrl = `${baseUrl}/dashboard/pricing?utm_source=winback&utm_campaign=d30`;
 
-  // Target: expired exactly DAYS_SINCE_EXPIRED days ago, ±12h window
-  const target = new Date(
-    now.getTime() - DAYS_SINCE_EXPIRED * 24 * 60 * 60 * 1000,
+  // Target: expired exactly DAYS_SINCE_EXPIRED days ago, ±12h window.
+  // RA-8215: the window opens at the daily slot, not at `now`, so a run that
+  // starts late (a dropped schedule line caught up by the hourly tick) still
+  // meets the previous run's window with no gap. The overlap is harmless:
+  // the email ledger key is per user and expiry.
+  const dayMs = 24 * 60 * 60 * 1000;
+  const halfWindowMs = (WINDOW_HOURS / 2) * 60 * 60 * 1000;
+  const slot = dailyRunSlot("winback", now);
+  const target = new Date(now.getTime() - DAYS_SINCE_EXPIRED * dayMs);
+  const from = new Date(
+    slot.getTime() - DAYS_SINCE_EXPIRED * dayMs - halfWindowMs,
   );
-  const from = new Date(target.getTime() - (WINDOW_HOURS / 2) * 60 * 60 * 1000);
-  const to = new Date(target.getTime() + (WINDOW_HOURS / 2) * 60 * 60 * 1000);
+  const to = new Date(target.getTime() + halfWindowMs);
 
   const candidates = await prisma.user.findMany({
     where: {

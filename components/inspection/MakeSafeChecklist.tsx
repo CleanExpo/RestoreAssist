@@ -1,7 +1,7 @@
 "use client";
 
 // RA-1136a: Make-Safe first-48h compliance checklist component
-// ICA Code of Practice §3.1 · AS/NZS 1170.0 · WHS Regulations 2011
+// General Insurance Code of Practice 2020 · AS/NZS 1170.0 · WHS Regulations 2011
 //
 // Brand: navy header (brand-navy) · harbour accents (brand-cta) · shadcn/ui primitives only
 
@@ -332,7 +332,7 @@ const MakeSafeChecklistForInspection = forwardRef<
             Stabilisation (Make-Safe) Checklist
           </h2>
           <p className="text-xs text-white/70 mt-0.5">
-            ICA Code of Practice §3.1 · AS/NZS 1170.0 · WHS Regulations 2011
+            General Insurance Code of Practice 2020 · AS/NZS 1170.0 · WHS Regulations 2011
           </p>
         </div>
         <Badge

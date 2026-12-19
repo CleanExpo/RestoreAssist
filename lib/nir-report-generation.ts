@@ -23,6 +23,7 @@ import {
 import { resolveAreaSqm } from "./units";
 import { reportStandardsFooterLine } from "./nir-standards-mapping";
 import { stateFromPostcode } from "@/lib/anz/postcode-state";
+import { formatReportReading } from "@/lib/inspections/latest-environmental-reading";
 
 // ─── SHARED TYPED INTERFACE ───────────────────────────────────────────────────
 //
@@ -37,8 +38,8 @@ import { stateFromPostcode } from "@/lib/anz/postcode-state";
 
 export interface NirEnvironmentalData {
   /** Celsius — required for drying target calculation (S500 §12.4) */
-  ambientTemperatureCelsius: number;
-  humidityPercent: number;
+  ambientTemperatureCelsius: number | null;
+  humidityPercent: number | null;
   dewPointCelsius?: number | null;
   airCirculation?: boolean | null;
 }
@@ -294,11 +295,18 @@ export async function generateNIRPDF(
   if (inspection.environmentalData) {
     const env = inspection.environmentalData;
     section("Environmental Conditions  (IICRC S500 §12.4)");
-    text(`Ambient temperature: ${env.ambientTemperatureCelsius}°C`, 11);
-    text(`Relative humidity:   ${env.humidityPercent}%`, 11);
-    if (env.dewPointCelsius != null) {
-      text(`Dew point:           ${env.dewPointCelsius}°C`, 11);
-    }
+    text(
+      `Ambient temperature: ${formatReportReading(env.ambientTemperatureCelsius, "°C")}`,
+      11,
+    );
+    text(
+      `Relative humidity:   ${formatReportReading(env.humidityPercent, "%")}`,
+      11,
+    );
+    text(
+      `Dew point:           ${formatReportReading(env.dewPointCelsius, "°C")}`,
+      11,
+    );
     if (env.airCirculation != null) {
       text(`Air circulation:     ${env.airCirculation ? "Yes" : "No"}`, 11);
     }
@@ -427,16 +435,7 @@ export async function generateNIRPDF(
     completedAt: inspection.completedAt,
     updatedAt: inspection.updatedAt,
     technicianName: inspection.technicianName,
-    environmentalData: inspection.environmentalData
-      ? {
-          ambientTemperatureCelsius:
-            inspection.environmentalData.ambientTemperatureCelsius,
-          humidityPercent: inspection.environmentalData.humidityPercent,
-          // null → undefined: EnvironmentalDataForChecklist.dewPointCelsius is number | undefined
-          dewPointCelsius:
-            inspection.environmentalData.dewPointCelsius ?? undefined,
-        }
-      : null,
+    environmentalData: inspection.environmentalData ?? null,
     moistureReadings: inspection.moistureReadings,
     affectedAreas: inspection.affectedAreas,
     // Map null fields → undefined to satisfy ClassificationForChecklist / ScopeItemForChecklist

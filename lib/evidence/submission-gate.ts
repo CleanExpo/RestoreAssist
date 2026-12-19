@@ -11,9 +11,9 @@
 
 import { prisma } from "@/lib/prisma";
 import { getWorkflowTemplate, JOB_TYPES, type JobType } from "@/lib/evidence";
+import { formatStepRefs } from "./workflow-definitions";
 import {
   EVIDENCE_CLASS_LABELS,
-  EVIDENCE_S500_REFS,
   type EvidenceClass as RequiredEvidenceClass,
 } from "@/lib/types/evidence";
 import type { EvidenceClass } from "@prisma/client";
@@ -97,8 +97,9 @@ export async function validateSubmission(
           requirements.push({
             evidenceClass: cls,
             minCount: 1,
+            // RA-9020: the step's own clauses, with no edition named.
             guidance:
-              EVIDENCE_S500_REFS[cls] ??
+              formatStepRefs(claimType, step.stepKey, null) ??
               `Required evidence: ${EVIDENCE_CLASS_LABELS[cls]}`,
           });
         }

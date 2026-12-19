@@ -1075,7 +1075,9 @@ const MONEY_ROUTES: MoneyRoute[] = [
   { name: "analytics export POST", load: () => import("../../analytics/export/route"), method: "POST", path: "/api/analytics/export", body: { format: "csv" } },
   { name: "price calculator POST", load: () => import("../../calculate/route"), method: "POST", path: "/api/calculate", body: {} },
   { name: "estimate status PATCH", load: () => import("../../estimates/[id]/status/route"), method: "PATCH", path: "/api/estimates/est_1/status", params: { id: "est_1" }, body: { status: "APPROVED" } },
-  { name: "revenue leakage GET", load: () => import("../../analytics/revenue-leakage/route"), method: "GET", path: "/api/analytics/revenue-leakage" },
+  // RA-7664: revenue leakage left this list. It is now operator-only (its
+  // refusal is the operator gate, not the money rule); covered by
+  // app/api/analytics/revenue-leakage/__tests__/operator-only.test.ts.
   { name: "report scope PDF GET", load: () => import("../../reports/[id]/download-scope/route"), method: "GET", path: "/api/reports/rep_1/download-scope", params: { id: "rep_1" } },
   { name: "report inspection PDF GET", load: () => import("../../reports/[id]/download-inspection-report/route"), method: "GET", path: "/api/reports/rep_1/download-inspection-report", params: { id: "rep_1" } },
   { name: "report enhanced PDF GET", load: () => import("../../reports/[id]/download-enhanced/route"), method: "GET", path: "/api/reports/rep_1/download-enhanced", params: { id: "rep_1" } },

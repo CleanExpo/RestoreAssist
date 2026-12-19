@@ -50,6 +50,42 @@ const VERDICT_BY_CODE = {
 };
 
 /**
+ * RA-9118. Production's health text is untrusted input, so every piece of it
+ * that reaches a reason goes through here: at most 120 characters (counted as
+ * Unicode characters, so a character is never split), and every CR or LF
+ * becomes a space, so a log line stays one line. Only the first 121
+ * characters are read, whatever the input's size.
+ */
+const UNTRUSTED_TEXT_LIMIT = 120;
+function clip(text) {
+  let out = "";
+  let count = 0;
+  let prev = "";
+  for (const ch of text) {
+    const crlf = ch === "\n" && prev === "\r"; // one break, one space
+    prev = ch;
+    if (crlf) continue;
+    if (count === UNTRUSTED_TEXT_LIMIT) return `${out}...`;
+    out += ch === "\r" || ch === "\n" ? " " : ch;
+    count += 1;
+  }
+  return out;
+}
+
+/**
+ * RA-9118. A string status is quoted (clipped); anything else is named by its
+ * type and never serialised, because JSON.stringify recurses and a deeply
+ * nested value overflows the stack, so the gate would throw and write no
+ * failure at all.
+ */
+function describeStatus(status) {
+  if (typeof status === "string") return JSON.stringify(clip(status));
+  if (status === null || status === undefined) return "null";
+  if (Array.isArray(status)) return "an array";
+  return typeof status === "object" ? "an object" : `a ${typeof status}`;
+}
+
+/**
  * Compare a parsed health response with the repo's expected ledger.
  * Returns { code, verdict, reason, repoCount, appliedCount[, aheadBy] }; never
  * includes a fingerprint. verdict is "pass", "ahead", "drift" or "unchecked".
@@ -82,10 +118,10 @@ function compareLedgerCodes(httpStatus, payload, expected, allowAhead) {
     };
   }
   if (payload.status !== "ok" || httpStatus !== 200) {
-    const detail = typeof payload.error === "string" ? `: ${payload.error}` : "";
+    const detail = typeof payload.error === "string" ? `: ${clip(payload.error)}` : "";
     return {
       code: EXIT.DRIFT,
-      reason: `health reports ${JSON.stringify(payload.status ?? null)} (HTTP ${httpStatus})${detail}`,
+      reason: `health reports ${describeStatus(payload.status)} (HTTP ${httpStatus})${detail}`,
       repoCount,
       appliedCount,
     };

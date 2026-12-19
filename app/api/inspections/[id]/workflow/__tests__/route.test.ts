@@ -215,7 +215,10 @@ describe("workflow routes: a body that is not a JSON object is a 400", () => {
 // that governs the job's country. Old step rows keep the text copied when the
 // workflow started, so the GET returns the live wording beside them.
 describe("GET /api/inspections/[id]/workflow — standards guide (RA-9007)", () => {
-  async function guideFor(propertyCountry: string | null) {
+  async function guideFor(
+    propertyCountry: string | null,
+    jobType = "WATER_DAMAGE",
+  ) {
     vi.mocked(assertInspectionReadable).mockResolvedValue({
       ok: true,
       data: {},
@@ -231,7 +234,7 @@ describe("GET /api/inspections/[id]/workflow — standards guide (RA-9007)", () 
     );
     pg.inspectionWorkflow.findUnique.mockResolvedValue({
       id: "wf_1",
-      jobType: "WATER_DAMAGE",
+      jobType,
       steps: [],
     });
     pg.evidenceItem.findMany.mockResolvedValue([]);
@@ -273,5 +276,56 @@ describe("GET /api/inspections/[id]/workflow — standards guide (RA-9007)", () 
   it("returns the live step wording, with no hand-typed edition", async () => {
     const guide = await guideFor("AU");
     expect(guide.equipment_deployment.stepDescription).not.toMatch(/S500/);
+  });
+
+  it("returns the S540 checks for a trauma and biohazard job (RA-9008)", async () => {
+    const guide = await guideFor("AU", "TRAUMA_BIOHAZARD");
+    const release = guide.site_arrival.checks.find(
+      (c: { checkKey: string }) => c.checkKey === "scene_released",
+    );
+    expect(release.citation).toBe("ANSI/IICRC S540-2023 §A.1");
+    expect(guide.completion_verification.stepDescription).not.toMatch(
+      /moisture/i,
+    );
+  });
+
+  it("still answers, with no guide and one warning, when the guide fails (RA-9008)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const pg = prisma as unknown as {
+      inspection: { findFirst: ReturnType<typeof vi.fn> };
+    };
+    // The guide's country read fails; the workflow itself still loads.
+    pg.inspection.findFirst.mockRejectedValueOnce(new Error("db down"));
+    try {
+      vi.mocked(assertInspectionReadable).mockResolvedValue({
+        ok: true,
+        data: {},
+      } as never);
+      const pw = prisma as unknown as {
+        inspectionWorkflow: { findUnique: ReturnType<typeof vi.fn> };
+        evidenceItem: { findMany: ReturnType<typeof vi.fn> };
+        exceptionReason: { findMany: ReturnType<typeof vi.fn> };
+      };
+      pw.inspectionWorkflow.findUnique.mockResolvedValue({
+        id: "wf_1",
+        jobType: "TRAUMA_BIOHAZARD",
+        steps: [],
+      });
+      pw.evidenceItem.findMany.mockResolvedValue([]);
+      pw.exceptionReason.findMany.mockResolvedValue([]);
+      const res = await GET(
+        new NextRequest("http://localhost/api/inspections/insp_1/workflow"),
+        { params: Promise.resolve({ id: "insp_1" }) },
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.workflow.standardsGuide).toBeNull();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toBe(
+        "[workflow-guide] standards guide failed",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

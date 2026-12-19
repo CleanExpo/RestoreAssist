@@ -27,6 +27,20 @@ describe("renderReviewAskEmail", () => {
     "https://g.page/r/acme-restoration/review",
   );
 
+  it("offers direct contact in both formats, with a phone when available", () => {
+    const withPhone = renderReviewAskEmail(
+      "Acme", "1", "https://example.com", undefined, "07 5555 1234",
+    );
+    for (const body of [withPhone.html, withPhone.text]) {
+      expect(body).toContain("Call Acme on 07 5555 1234.");
+      expect(body).not.toMatch(/do not reply/i);
+    }
+    for (const body of [rendered.html, rendered.text]) {
+      expect(body).toContain("Questions about your job? Contact the business directly.");
+      expect(body).not.toMatch(/do not reply/i);
+    }
+  });
+
   it("carries the templateKey", () => {
     expect(rendered.templateKey).toBe("pulse-review-ask");
   });

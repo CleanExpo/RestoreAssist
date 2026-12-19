@@ -10,12 +10,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  formatCostItemRate,
+  type CostItemRate,
+} from "@/lib/pricing/cost-item-rate";
 
 export interface LibraryPickItem {
   id: string;
   category: string;
   description: string;
-  rate: number;
+  // RA-8602: null when the caller may not see prices (the search route
+  // passes its reply through moneySafe).
+  // RA-9101: read only through lib/pricing/cost-item-rate.
+  rate: CostItemRate;
   unit: string;
 }
 
@@ -142,7 +149,7 @@ export function LineItemLibraryPicker({ onPick, disabled }: Props) {
                     </div>
                     <div className="text-right shrink-0">
                       <div className="text-sm font-semibold text-brand-harbour-300">
-                        ${it.rate.toFixed(2)}
+                        {formatCostItemRate(it.rate)}
                       </div>
                       <div className="text-xs text-slate-500">
                         per {it.unit}
