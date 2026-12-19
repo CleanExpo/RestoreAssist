@@ -17,6 +17,12 @@ describe("validateRcti", () => {
     expect(gst({ gstAmount: 1001 })).toBe(1001); // the insurer rounded by line
   });
 
+  it("refuses a reason it can't keep whole", () => {
+    const reason = (n: number) => validateRcti({ ...BASE, overrideReason: "r".repeat(n) }, "AU");
+    expect(reason(500)).toMatchObject({ ok: true, value: { overrideReason: "r".repeat(500) } });
+    expect(reason(501)).toMatchObject({ ok: false, error: expect.stringContaining("500 characters") });
+  });
+
   it("refuses more GST than the rate allows", () => {
     expect(gst({ gstAmount: 1500 })).toMatch(/GST/);
   });

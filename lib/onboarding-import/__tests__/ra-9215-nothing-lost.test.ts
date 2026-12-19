@@ -29,6 +29,9 @@ const readAll = (lines: string[]) =>
     }),
   );
 const csv = (text: string) => gridToProposal([{ sheet: "CSV", rows: parseCsv(text) }], "r.csv", "csv");
+/** Shown for every PDF, whatever the AI returned. */
+const checkPages = (pages: string) =>
+  `AI read this PDF, and it can miss lines and prices. This list may be incomplete. Check every price on ${pages} against the file.`;
 const told = (p: { unread: string[] }) => p.unread.join(" | ");
 
 async function realPdf(pages: string[][]): Promise<Buffer> {
@@ -58,7 +61,7 @@ describe("the 5,000-line limit", () => {
   it("says nothing about a PDF that fits exactly", async () => {
     const p = await readAll(rateLines(LIMIT));
     expect(p.rows).toHaveLength(LIMIT);
-    expect(p.unread).toEqual([]);
+    expect(p.unread).toEqual([checkPages("page 1")]);
   }, SLOW);
 
   it("counts and places the lines left out of a spreadsheet, across worksheets", () => {
@@ -74,32 +77,37 @@ describe("a PDF", () => {
   const A = "D-01 Air mover per day $42.50";
   const B = "D-02 Dehumidifier per day $125.00";
 
-  it("says which prices the AI missed", async () => {
-    const p = await pdfTextToProposal(`${A}\f${B}`, "c.pdf", answer([row("D-01", 42.5, A)]));
-    expect(told(p)).toMatch(/1 price .*\$125\.00.*page 2/);
-  });
+  const CALL_OUT = "Call-out $95.00";
+  const TWO = "Air mover $42.50 Dehumidifier $125.00";
+  const term = { kind: "other", text: "Call-out fee", page: 1, quote: CALL_OUT };
 
-  it("finds a missed price beside one that was read, and one with no dollar sign", async () => {
-    const beside = await pdfTextToProposal(`${A} ${B}`, "c.pdf", answer([row("D-01", 42.5, A)]));
-    expect(told(beside)).toContain("$125.00");
-    const bare = "D-03 Blower per day 60.00";
-    expect(told(await pdfTextToProposal(`${A}\n${bare}`, "c.pdf", answer([row("D-01", 42.5, A)])))).toContain("60.00");
-  });
-
-  it("does not take a clause number for a price, and counts a price kept in a contract term", async () => {
-    const doc = `3.10 Insurance of $20,000,000 is held\n${A}`;
-    const term = { kind: "other", text: "Hold insurance", page: 1, quote: "Insurance of $20,000,000 is held" };
-    expect((await pdfTextToProposal(doc, "c.pdf", answer([row("D-01", 42.5, A)], [term]))).unread).toEqual([]);
-  });
-
-  it("names pages nothing was taken from", async () => {
-    const p = await pdfTextToProposal(`${A}\fCall-out, each, 95\fGeneral terms\f${B}`, "c.pdf", answer([row("D-01", 42.5, A), row("D-02", 125, B)]));
-    expect(told(p)).toMatch(/pages 2 to 3/);
+  // We can't prove what the AI missed, so no list ever looks checked (RA-9215).
+  it.each([
+    ["misses the second of two lines that are the same", `${A}\n${A}`, answer([row("D-01", 42.5, A)]), "page 1"],
+    ["returns a price only as a contract term", `${A}\n${CALL_OUT}`, answer([row("D-01", 42.5, A)], [term]), "page 1"],
+    ["returns one of two prices on a line", TWO, answer([row("D-01", 42.5, TWO)]), "page 1"],
+    ["misses a whole page", `${A}\f${B}`, answer([row("D-01", 42.5, A)]), "pages 1 to 2"],
+    ["returns everything", `${A}\n${B}`, answer([row("D-01", 42.5, A), row("D-02", 125, B)]), "page 1"],
+    ["returns nothing", A, answer([]), "page 1"],
+  ])("says the list may be incomplete and where to check when the AI %s", async (_case, doc, ask, pages) => {
+    expect((await pdfTextToProposal(doc, "c.pdf", ask)).unread).toEqual([checkPages(pages)]);
   });
 
   it("names a page with no readable text when others have some", async () => {
     const p = await readUploadedFile(await realPdf([[A], [], [B]]), "part-scan.pdf", "pdf", answer([row("D-01", 42.5, A), row("D-02", 125, B)]));
     expect(told(p)).toMatch(/no readable text.*page 2/i);
+    expect(p.unread).toContain(checkPages("pages 1, 3"));
+  });
+
+  it("takes no price from a quote that cuts a number short", async () => {
+    const doc = "Air mover $150.00 per day";
+    for (const [amount, quote] of [[15, "Air mover $15"], [150, "Air mover $150"], [50, "50.00 per day"]] as const) {
+      const p = await pdfTextToProposal(doc, "c.pdf", answer([row("D-01", amount, quote)]));
+      expect(p.rows).toEqual([]);
+      expect(told(p)).toMatch(/1 line.*left out/);
+    }
+    const whole = await pdfTextToProposal(`${doc}\f1,150.00`, "c.pdf", answer([row("D-01", 150, "$150.00 per day")]));
+    expect(whole.rows.map((r) => r.amount)).toEqual([150]);
   });
 
   it("says where it stopped when the file needs too many AI calls", async () => {
@@ -140,10 +148,16 @@ describe("a spreadsheet", () => {
     expect(csv("Description,Unit,Rate,Notes\nAir mover,day,40,\n").unread).toEqual([]);
   });
 
-  it("names the lines it took for totals", () => {
-    const p = csv("Description,Unit,Rate\nAir mover,day,40\nTotal loss clean,each,500\n");
-    expect(p.rows).toHaveLength(1);
-    expect(told(p)).toMatch(/totals.*CSV!3/);
+  it("names the lines it took for totals, and keeps a priced line that only starts with the word", () => {
+    const p = csv("Description,Unit,Rate\nAir mover,day,40\nTotal loss clean,each,500\nTotal,,540\n");
+    expect(p.rows.map((r) => r.description)).toEqual(["Air mover", "Total loss clean"]);
+    expect(told(p)).toMatch(/totals.*CSV!4/);
+  });
+
+  it("proposes no price for a figure whose commas aren't thousands", () => {
+    const p = csv('Description,Unit,Rate\nA,day,"1.234,50"\nB,day,"1,5"\nC,day,"1,234.50"\n');
+    expect(p.rows.map((r) => r.amount)).toEqual([null, null, 1234.5]);
+    expect(p.rows[0].warnings.join(" ")).toContain("1.234,50");
   });
 
   it("keeps a quotation mark inside a cell, and refuses one that never closes", async () => {
@@ -172,8 +186,8 @@ describe("a spreadsheet", () => {
 
   it("warns before a price is rounded to the cent", () => {
     const p = csv("Description,Unit,Rate\nAir mover,day,0.125\nDehumidifier,day,42.50\n");
-    expect(p.rows[0].warnings.join(" ")).toMatch(/0\.125.*\$0\.13/);
-    expect(p.rows[1].warnings.join(" ")).not.toMatch(/saved as/);
+    expect(p.rows[0].warnings.join(" ")).toMatch(/0\.125.*rounded to \$0\.13/);
+    expect(p.rows[1].warnings.join(" ")).not.toMatch(/rounded/);
   });
 
   it("counts the lines above the headings as skipped", () => {

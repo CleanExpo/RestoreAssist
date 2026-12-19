@@ -53,7 +53,7 @@ describe("a real PDF", () => {
     });
     expect(p.rows.map((r) => r.amount)).toEqual([42.5, 125]);
     expect(prompts.join("\n")).toMatch(/\[\[page 2\]\]\s*D-02/);
-    expect(p.unread).toEqual([]);
+    expect(p.unread).toEqual([expect.stringContaining("Check every price on pages 1 to 2")]);
   });
 
   it("with no readable text is refused in plain words", async () => {
@@ -84,13 +84,13 @@ describe("nothing in a PDF is dropped in silence", () => {
       return here.length > 25 ? full.slice(0, 900) : full; // the model ran out of room
     });
     expect(p.rows).toHaveLength(80);
-    expect(p.unread).toEqual([]);
+    expect(p.unread).toEqual([expect.stringContaining("Check every price on page 1 ")]);
   });
 
   it("names the pages it could not read instead of counting them as headings", async () => {
     const p = await pdfTextToProposal("Page one text\fPage two text", "bad.pdf", async () => "Sorry, I can't help");
     expect(p.rows).toEqual([]);
-    expect(p.unread.join(" ")).toMatch(/page/i);
+    expect(p.unread.join(" ")).toMatch(/Part of pages 1 to 2 couldn't be read/);
     expect(p.skippedRows).toBe(0);
   });
 

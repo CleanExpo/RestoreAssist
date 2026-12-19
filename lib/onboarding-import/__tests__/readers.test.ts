@@ -61,7 +61,7 @@ describe("spreadsheet reader", () => {
     const p = gridToProposal([{ sheet: "CSV", rows: parseCsv(CSV) }], "rates.csv", "csv");
     const tba = p.rows.find((r) => r.code === "WD-103")!;
     expect(tba.amount).toBeNull();
-    expect(tba.warnings.join(" ")).toMatch(/isn't a number/);
+    expect(tba.warnings.join(" ")).toMatch(/can't be sure what price "TBA"/);
   });
 
   it("reads an XLSX workbook the same way and keeps the sheet name", async () => {

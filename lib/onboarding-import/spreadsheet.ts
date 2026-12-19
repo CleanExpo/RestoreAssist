@@ -7,13 +7,15 @@
  * null with a warning: it is never guessed.
  */
 import ExcelJS from "exceljs";
-import { parseCostItemRate } from "@/lib/pricing/cost-item-rate-rule";
+import { readAmount } from "./money";
 import { finishProposal, UnreadableFileError } from "./proposal";
 import type {
   ImportProposal,
   ProposedGstTreatment,
   ProposedRateRow,
 } from "./types";
+
+export { readAmount };
 
 type Grid = { sheet: string; rows: string[][] }[];
 
@@ -75,12 +77,21 @@ export function parseCsv(text: string): string[][] {
   return rows;
 }
 
-function cellText(value: ExcelJS.CellValue): string {
+/**
+ * A cell as its owner sees it. Excel keeps 10% as 0.1, and EUR 40 as 40, so the
+ * format is written out and the price reader can refuse it.
+ */
+function cellText(value: ExcelJS.CellValue, format = ""): string {
+  if (typeof value === "number") {
+    if (format.includes("%")) return `${Number((value * 100).toFixed(6))}%`;
+    const foreign = /US\$|USD|EUR|GBP|[€£¥]/.exec(format);
+    return foreign ? `${foreign[0]} ${value}` : String(value);
+  }
   if (value === null || value === undefined) return "";
   if (typeof value === "object") {
     if ("error" in value) return String(value.error);
     if ("formula" in value || "sharedFormula" in value) {
-      return value.result === undefined ? "formula with no saved result" : cellText(value.result as ExcelJS.CellValue);
+      return value.result === undefined ? "formula with no saved result" : cellText(value.result as ExcelJS.CellValue, format);
     }
     if ("richText" in value) return value.richText.map((r) => r.text).join("");
     if ("text" in value) return String(value.text);
@@ -98,7 +109,10 @@ export async function readXlsx(buffer: Buffer): Promise<Grid> {
     const rows: string[][] = [];
     ws.eachRow({ includeEmpty: true }, (r, rowNumber) => {
       const values: string[] = [];
-      for (let c = 1; c <= ws.columnCount; c++) values.push(cellText(r.getCell(c).value));
+      for (let c = 1; c <= ws.columnCount; c++) {
+        const cell = r.getCell(c);
+        values.push(cellText(cell.value, cell.numFmt));
+      }
       rows[rowNumber - 1] = values;
     });
     for (let i = 0; i < rows.length; i++) rows[i] = rows[i] ?? [];
@@ -135,13 +149,6 @@ export function detectColumns(rows: string[][]): { headerRow: number; cols: Colu
   return null;
 }
 
-/** Reads a price written as "$1,234.50" or "1234.5". Null for anything else. */
-export function readAmount(raw: string): number | null {
-  const cleaned = raw.trim().replace(/^\$\s?/, "").replace(/,/g, "");
-  if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
-  return parseCostItemRate(cleaned);
-}
-
 /**
  * What a piece of text says about GST, from a closed list of wordings. Anything
  * else is undecided. Matching fragments instead read "Exempt" as "ex GST" and
@@ -149,13 +156,16 @@ export function readAmount(raw: string): number | null {
  */
 function gstWording(text: string): Exclude<ProposedGstTreatment, "unknown"> | null {
   const t = text.toLowerCase().replace(/[().]/g, " ").replace(/\s+/g, " ").trim();
-  if (/^(no|n|0|0%|nil|none|(gst |tax )?(free|exempt)|no gst|fre)$/.test(t)) return "gst_free";
+  if (/^(0|0%|nil|(gst |tax )?(free|exempt)|no gst|fre)$/.test(t)) return "gst_free";
   if (/^(gst )?inc(l|luded|luding|lusive)?( of)?( ?gst)?$/.test(t)) return "inclusive";
   if (/^((gst )?ex(cl|cluded|cluding|clusive)?( of)?( ?gst)?|(plus|\+) ?gst)$/.test(t)) return "exclusive";
   return null;
 }
 
-/** "Yes" or "10%" says a line is taxed, not whether its price includes the tax, so the price heading decides. */
+/**
+ * "Yes" or "10%" says a line is taxed, not whether its price includes the tax, and
+ * "No" could mean either, so the price heading decides.
+ */
 function readGst(cell: string | undefined, amountHeader: string | undefined): ProposedGstTreatment {
   const wording = /\b(ex|inc)[a-z]*\.?\s*(of\s*)?gst\b/i.exec(amountHeader ?? "");
   const fromHeader = wording ? gstWording(wording[0]) : null;
@@ -219,14 +229,15 @@ export function gridToProposal(
         skipped++;
         continue;
       }
-      if (filled.some((v) => /^(sub)?total\b/i.test(v))) {
+      const unit = cols.unit !== undefined ? (row[cols.unit] ?? "").trim() : "";
+      // A total has no unit. "Total loss clean, each, 500" is a price.
+      if (!unit && filled.some((v) => /^(sub)?total\b/i.test(v))) {
         totals.push(r + 1);
         continue;
       }
       const warnings: string[] = [];
       const amount = rawAmount ? readAmount(rawAmount) : null;
-      if (amount === null) warnings.push(rawAmount ? `Price "${rawAmount}" isn't a number, so no price is proposed` : "No price in the file");
-      const unit = cols.unit !== undefined ? (row[cols.unit] ?? "").trim() : "";
+      if (amount === null) warnings.push(rawAmount ? `We can't be sure what price "${rawAmount}" is, so none is proposed` : "No price in the file");
       if (!unit) warnings.push("No unit in the file");
       const gst = readGst(cols.gst !== undefined ? row[cols.gst] : undefined, cols.amountHeader);
       if (gst === "unknown") warnings.push("The file doesn't say whether this price includes GST");

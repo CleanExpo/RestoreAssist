@@ -211,7 +211,7 @@ export default function ImportPricingPage() {
           {message && <p className="mt-3 text-sm text-slate-700 dark:text-slate-300" role="status">{message}</p>}
           {unread.length > 0 && (
             <div role="alert" className="mt-3 text-sm text-amber-700 dark:text-amber-400">
-              <p className="font-medium">Some of the file is not in this list</p>
+              <p className="font-medium">This list may not be the whole file</p>
               <ul className="list-disc pl-5">
                 {unread.map((u) => (
                   <li key={u}>{u}</li>
@@ -222,7 +222,7 @@ export default function ImportPricingPage() {
           {readBy && (
             <p className="mt-3 text-sm text-slate-700 dark:text-slate-300">
               {readBy === "ai"
-                ? "AI read this PDF and can miss a line. It can't see text inside pictures or form boxes."
+                ? "AI can't see text inside pictures or form boxes."
                 : "We read the cells only, not pictures or comments in the spreadsheet."}{" "}
               Check the list against the file before you save.
             </p>

@@ -81,6 +81,9 @@ export function validateRcti(body: unknown, country: Country): RctiValidation {
   }
   const reportId = typeof b.reportId === "string" && b.reportId.trim() ? b.reportId.trim() : null;
   const reason = typeof b.overrideReason === "string" ? b.overrideReason.trim() : "";
+  if (reason.length > 500) {
+    return { ok: false, error: "Shorten the reason both tax invoices stand to 500 characters" };
+  }
   return {
     ok: true,
     value: {
@@ -90,7 +93,7 @@ export function validateRcti(body: unknown, country: Country): RctiValidation {
       gstAmount,
       totalIncGST: subtotalExGST + gstAmount,
       reportId,
-      overrideReason: reason ? reason.slice(0, 500) : null,
+      overrideReason: reason || null,
     },
   };
 }

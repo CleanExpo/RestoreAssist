@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { formatMoney, formatDate } from "@/lib/locale/format";
 import { useOrganizationGst } from "@/hooks/use-organization-gst";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { readFigure } from "@/lib/onboarding-import/money";
 
 interface Row {
   id: string;
@@ -23,15 +24,18 @@ interface Row {
 
 const EMPTY = { rctiNumber: "", issueDate: "", amount: "", gst: "", reportId: "", overrideReason: "" };
 
-/** Dollars as typed, in whole cents; -1 (which the server refuses) when it isn't a number. */
+/** Dollars as typed, in whole cents; -1 (which the server refuses) when they aren't clear, or finer than a cent. */
 function toCents(typed: string): number {
-  const dollars = Number(typed);
-  return Number.isFinite(dollars) ? Math.round(dollars * 100) : -1;
+  const dollars = readFigure(typed.trim().replace(/^\$\s?/, ""));
+  if (dollars === null) return -1;
+  const cents = Math.round(dollars * 100);
+  return Math.abs(cents - dollars * 100) < 1e-4 ? cents : -1;
 }
 
 export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: string }) {
   const { treatment } = useOrganizationGst();
   const [rows, setRows] = useState<Row[]>([]);
+  const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(EMPTY);
@@ -44,6 +48,7 @@ export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: str
         const b = await r.json().catch(() => null);
         if (!r.ok) throw new Error(apiErrorMessage(b) ?? "Could not load");
         setRows(b.data.invoices);
+        setTotal(b.data.total);
       })
       .catch((e: Error) => setError(e.message));
   }, [url]);
@@ -104,6 +109,11 @@ export default function InsurerIssuedInvoicesPanel({ clientId }: { clientId: str
             </li>
           ))}
         </ul>
+      )}
+      {total > rows.length && (
+        <p className="text-sm text-amber-700 dark:text-amber-400">
+          This shows the latest {rows.length} of {total}. The older ones are kept, but not listed here.
+        </p>
       )}
       <div className="grid gap-2 sm:grid-cols-2">
         <div className="space-y-1">

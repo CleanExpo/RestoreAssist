@@ -22,7 +22,7 @@ describe("confirm: reviewed rows become price-list lines", () => {
     ])!;
     const { drafts, errors } = buildCostItemDrafts(rows, AU);
     expect(errors).toEqual([
-      { row: 2, reason: "Add the price or untick the row" },
+      { row: 2, reason: "Enter the price in dollars, such as 1,234.50, or untick the row" },
       { row: 3, reason: "Choose whether the price includes GST" },
     ]);
     expect(drafts).toEqual([

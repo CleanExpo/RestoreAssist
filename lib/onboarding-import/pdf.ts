@@ -14,6 +14,7 @@ import type {
   ProposedRateRow,
   ProposedRequirement,
 } from "./types";
+import { pricesIn } from "./money";
 import { finishProposal, IMPORT_LIMITS } from "./proposal";
 
 /**
@@ -112,28 +113,23 @@ const pagesOf = (chunks: Chunk[]) => chunks.flatMap((c) => c.pieces.map((p) => p
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
+/** True when the document holds the quote without cutting a number: "$15" is not a quote from "$150.00". */
 export function quoteIsInDocument(quote: string, documentText: string): boolean {
   const q = norm(quote);
-  return q.length >= 3 && norm(documentText).includes(q);
-}
-
-/**
- * The amounts a quote states, as whole numbers rather than runs of digits: "5"
- * is not a price in "$150.00" (RA-9215). Dollar amounts win; without any, the
- * figures written with cents; without those, any number standing on its own, so
- * a line code ("D-02") is never taken for a price.
- */
-function amountsInQuote(quote: string): number[] {
-  const read = (re: RegExp) => Array.from(quote.matchAll(re), (m) => Number(m[1].replace(/,/g, "")));
-  const dollars = read(/\$\s*(\d[\d,]*(?:\.\d+)?)/g);
-  if (dollars.length) return dollars;
-  const withCents = read(/(?<![\w.,-])(\d[\d,]*\.\d{2})(?![\w]|\.\d)/g);
-  if (withCents.length) return withCents;
-  return read(/(?<![\w.,-])(\d[\d,]*(?:\.\d+)?)(?![\w]|\.\d)/g);
+  if (q.length < 3) return false;
+  const doc = norm(documentText);
+  for (let at = doc.indexOf(q); at >= 0; at = doc.indexOf(q, at + 1)) {
+    const before = doc.slice(Math.max(0, at - 2), at);
+    const after = doc.slice(at + q.length, at + q.length + 2);
+    const cutsStart = /^\d/.test(q) && /\d[.,]?$/.test(before);
+    const cutsEnd = /\d$/.test(q) && /^[.,]?\d/.test(after);
+    if (!cutsStart && !cutsEnd) return true;
+  }
+  return false;
 }
 
 export function amountIsInQuote(amount: number, quote: string): boolean {
-  return amountsInQuote(quote).includes(amount);
+  return pricesIn(quote).includes(amount);
 }
 
 type StatedGst = Exclude<ProposedGstTreatment, "unknown">;
@@ -216,6 +212,9 @@ export function verifyAiRows(
       amount = null;
     }
     if (amount === null && !warnings.length) warnings.push("No price found for this line");
+    if (amount !== null && pricesIn(quote).length > 1) {
+      warnings.push("This line has more than one price. Check that this is the right one");
+    }
     const { gst, warning } = gstOf(rec.gst, quote, gstInDocument);
     if (warning) warnings.push(warning);
     const unit = str(rec.unit);
@@ -261,37 +260,23 @@ export function parseModelJson(text: string): unknown {
 }
 
 /**
- * What the AI passed over. Everything it quoted is taken out of the document;
- * a price still there, or a page nothing was taken from, is named. An answer
- * can be well formed and still miss a line (RA-9215).
+ * We can't prove what an AI missed, so we never name it or stay quiet about it:
+ * a note that lists some misses makes the rest look checked (RA-9215). Every
+ * PDF list says it may be incomplete and gives the pages to check.
  */
-function passedOver(pages: string[], quotes: string[]): string[] {
-  const longestFirst = Array.from(new Set(quotes.map(norm))).sort((a, b) => b.length - a.length);
+function pagesToCheck(pages: string[]): string[] {
+  const withText: number[] = [];
   const blank: number[] = [];
-  const untouched: number[] = [];
-  const missed: { price: string; page: number }[] = [];
-  pages.forEach((page, i) => {
-    const whole = norm(page);
-    if (!whole) return void blank.push(i + 1);
-    const rest = longestFirst.reduce((t, q) => (t.includes(q) ? t.split(q).join(" ; ") : t), whole);
-    if (rest === whole) untouched.push(i + 1);
-    // "3.10 Insurance" opens a clause; it is not a price.
-    const clauses = new Set(Array.from(page.matchAll(/^[ \t]*(\d+\.\d{2})[ \t]+(?=[A-Z])/gm), (m) => m[1]));
-    for (const [price] of rest.matchAll(/\$\s*\d[\d,]*(?:\.\d+)?|(?<![\w.,-])\d[\d,]*\.\d{2}(?!\w|\.\d)/g)) {
-      if (!clauses.has(price)) missed.push({ price, page: i + 1 });
-    }
-  });
+  pages.forEach((page, i) => (page.trim() ? withText : blank).push(i + 1));
   const notes: string[] = [];
+  if (withText.length) {
+    notes.push(
+      `AI read this PDF, and it can miss lines and prices. This list may be incomplete. Check every price on ${pageLabel(withText)} against the file.`,
+    );
+  }
   if (blank.length) {
     notes.push(`There is no readable text on ${pageLabel(blank)}. It may be blank or a scan. Check it against the file.`);
   }
-  if (missed.length) {
-    const one = missed.length === 1;
-    notes.push(
-      `${missed.length} ${one ? "price" : "prices"} in the file ${one ? "isn't" : "aren't"} in this list, starting with ${missed[0].price} on page ${missed[0].page}. Check the list against the file.`,
-    );
-  }
-  if (untouched.length) notes.push(`Nothing was taken from ${pageLabel(untouched)}. Check there for prices.`);
   return notes;
 }
 
@@ -340,14 +325,13 @@ export async function pdfTextToProposal(
       `${unmatched} ${unmatched === 1 ? "line" : "lines"} didn't match the wording of the file and ${unmatched === 1 ? "was" : "were"} left out. Check the list against the file.`,
     );
   }
-  const quotes = [...rows, ...requirements].flatMap((r) => (r.source.kind === "pdf" ? [r.source.quote] : []));
   return finishProposal({
     fileName,
     fileKind: "pdf",
     rows,
     requirements,
     skippedRows: 0, // headings and blanks never come back from the AI
-    unread: [...unread, ...passedOver(pages, quotes)],
+    unread: [...pagesToCheck(pages), ...unread],
     usedAi: true,
   });
 }

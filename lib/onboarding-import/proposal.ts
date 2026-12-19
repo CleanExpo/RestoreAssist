@@ -41,7 +41,7 @@ export function finishProposal(read: ImportProposal): ImportProposal {
           ...r,
           warnings: [
             ...r.warnings,
-            `The file says ${r.amount}. Prices are kept to the cent, so it will be saved as $${toCents(r.amount).toFixed(2)}`,
+            `The file says ${r.amount}. Prices are kept to the cent, so it will be rounded to $${toCents(r.amount).toFixed(2)}`,
           ],
         }
       : r,

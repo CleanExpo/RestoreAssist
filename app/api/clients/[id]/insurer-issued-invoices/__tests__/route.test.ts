@@ -17,6 +17,7 @@ const reportFindFirst = vi.fn();
 const invoiceFindFirst = vi.fn();
 const rctiCreate = vi.fn();
 const rctiFindMany = vi.fn();
+const rctiCount = vi.fn();
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     client: { findFirst: (...a: unknown[]) => clientFindFirst(...a) },
@@ -25,6 +26,7 @@ vi.mock("@/lib/prisma", () => ({
     insurerIssuedInvoice: {
       create: (...a: unknown[]) => rctiCreate(...a),
       findMany: (...a: unknown[]) => rctiFindMany(...a),
+      count: (...a: unknown[]) => rctiCount(...a),
     },
   },
 }));
@@ -50,6 +52,7 @@ beforeEach(() => {
   invoiceFindFirst.mockResolvedValue(null);
   rctiCreate.mockResolvedValue({ id: "r1", rctiNumber: "RCTI-77", totalIncGST: 110000 });
   rctiFindMany.mockResolvedValue([]);
+  rctiCount.mockResolvedValue(101);
 });
 
 describe("insurer-issued invoices", () => {
@@ -114,12 +117,14 @@ describe("insurer-issued invoices", () => {
     expect((await post({ ...VALID, rctiNumber: " " })).status).toBe(400);
   });
 
-  it("lists this client's insurer invoices, bounded", async () => {
+  it("lists this client's insurer invoices, bounded, with how many there are", async () => {
     const res = await GET(new NextRequest("http://localhost/x"), params);
     expect(res.status).toBe(200);
     expect(rctiFindMany.mock.calls[0][0]).toMatchObject({
       where: { userId: "owner_a", clientId: "cli_ins" },
       take: 100,
     });
+    expect(rctiCount).toHaveBeenCalledWith({ where: { userId: "owner_a", clientId: "cli_ins" } });
+    expect((await res.json()).data.total).toBe(101);
   });
 });

@@ -10,6 +10,7 @@
 import type { GstTreatment } from "@/lib/gst-rules";
 import { parseCostItemRate } from "@/lib/pricing/cost-item-rate-rule";
 import type { ProposedGstTreatment, ProposedRequirement } from "./types";
+import { readAmount } from "./money";
 import { IMPORT_LIMITS, requirementFits, toCents } from "./proposal";
 
 export interface ReviewedRow {
@@ -44,7 +45,7 @@ export function parseReviewedRows(raw: unknown): ReviewedRow[] | null {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > IMPORT_LIMITS.rows) return null;
   return raw.map((r) => {
     const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
-    const amount = o.amount === null || o.amount === undefined || o.amount === "" ? null : parseCostItemRate(o.amount);
+    const amount = typeof o.amount === "string" ? readAmount(o.amount) : parseCostItemRate(o.amount);
     const gst = (["exclusive", "inclusive", "gst_free", "unknown"] as const).includes(o.gst as ProposedGstTreatment)
       ? (o.gst as ProposedGstTreatment)
       : "unknown";
@@ -107,7 +108,7 @@ export function buildCostItemDrafts(
     }
     if (!r.description) return void errors.push({ row, reason: "Add a description or untick the row" });
     if (!r.unit) return void errors.push({ row, reason: "Add a unit (each, hour, m², day…)" });
-    if (r.amount === null) return void errors.push({ row, reason: "Add the price or untick the row" });
+    if (r.amount === null) return void errors.push({ row, reason: "Enter the price in dollars, such as 1,234.50, or untick the row" });
     if (r.gst === "unknown") return void errors.push({ row, reason: "Choose whether the price includes GST" });
     drafts.push({
       code: r.code,

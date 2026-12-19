@@ -26,12 +26,12 @@ function upload(usedAi: boolean, unread: string[], withoutCode = 0) {
 }
 
 describe("the import page", () => {
-  it("lists every note, warns that AI can miss a line, and says how many categories have no Xero code", async () => {
+  it("lists every note, says what AI can't see, and says how many categories have no Xero code", async () => {
     upload(true, ["Note one.", "Note two."], 3);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Note one.");
     expect(alert.textContent).toContain("Note two.");
-    expect(screen.getByText(/can miss a line.*pictures or form boxes/)).toBeTruthy();
+    expect(screen.getByText(/can't see text inside pictures or form boxes/)).toBeTruthy();
     expect(screen.getByText(/3 more have no code here/)).toBeTruthy();
   });
 

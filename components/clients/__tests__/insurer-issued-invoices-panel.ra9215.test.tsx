@@ -24,7 +24,7 @@ let answer: () => Response;
 beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (_url: string, init?: RequestInit) =>
-    init?.method === "POST" ? answer() : Response.json({ data: { invoices: [] } }),
+    init?.method === "POST" ? answer() : Response.json({ data: { invoices: [], total: 0 } }),
   );
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -59,6 +59,30 @@ describe("insurer-issued invoices panel", () => {
     await waitFor(() => expect(posts()).toHaveLength(2));
     expect(JSON.parse(posts()[1][1].body)).toMatchObject({ subtotalExGST: 100000, overrideReason: "Ours was credited" });
   });
+
+  it("says when older invoices are not listed, and only then", async () => {
+    const invoice = { id: "r1", rctiNumber: "RCTI-1", issueDate: "2026-12-10", totalIncGST: 110000, overrideReason: null };
+    fetchMock.mockImplementation(async () => Response.json({ data: { invoices: [invoice], total: 101 } }));
+    render(<InsurerIssuedInvoicesPanel clientId="c1" />);
+    expect(await screen.findByText(/latest 1 of 101/)).toBeInTheDocument();
+    cleanup();
+    fetchMock.mockImplementation(async () => Response.json({ data: { invoices: [invoice], total: 1 } }));
+    render(<InsurerIssuedInvoicesPanel clientId="c1" />);
+    expect(await screen.findByText(/RCTI-1/)).toBeInTheDocument();
+    expect(screen.queryByText(/latest/)).toBeNull();
+  });
+
+  it.each([["1,234.50", 123450], ["$1,100", 110000], ["1,5", -1], ["1e3", -1], ["1.234", -1], ["10.0055", -1], ["-5", -1]])(
+    "sends %s typed as the amount as %s cents",
+    async (typed, cents) => {
+      answer = () => Response.json({ data: { id: "r1" } }, { status: 201 });
+      render(<InsurerIssuedInvoicesPanel clientId="c1" />);
+      fill(typed);
+      fireEvent.click(screen.getByRole("button", { name: "Record insurer invoice" }));
+      await waitFor(() => expect(posts()).toHaveLength(1));
+      expect(JSON.parse(posts()[0][1].body).subtotalExGST).toBe(cents);
+    },
+  );
 
   it("does not ask for a reason on a different refusal", async () => {
     answer = () => apiError(undefined, { code: "CONFLICT", message: "Already recorded", status: 409 });

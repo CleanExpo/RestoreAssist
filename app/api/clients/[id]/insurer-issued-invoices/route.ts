@@ -68,8 +68,9 @@ export async function GET(request: NextRequest, { params }: Params) {
     const { id } = await params;
     const c = await insurerClient(request, id, g.userId);
     if ("error" in c) return c.error;
+    const where = { userId: g.userId, clientId: id };
     const invoices = await prisma.insurerIssuedInvoice.findMany({
-      where: { userId: g.userId, clientId: id },
+      where,
       select: {
         id: true,
         rctiNumber: true,
@@ -84,7 +85,8 @@ export async function GET(request: NextRequest, { params }: Params) {
       orderBy: { issueDate: "desc" },
       take: 100,
     });
-    return NextResponse.json({ data: { invoices } });
+    const total = await prisma.insurerIssuedInvoice.count({ where });
+    return NextResponse.json({ data: { invoices, total } });
   } catch (error) {
     return fromException(request, error, { stage: "insurer-issued-list" });
   }
