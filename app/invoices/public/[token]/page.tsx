@@ -3,6 +3,10 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { FileText, Loader2, AlertCircle } from "lucide-react";
+import {
+  PublicInvoicePayActions,
+  type PublicInvoicePayment,
+} from "@/components/invoices/PublicInvoicePayActions";
 
 interface PublicLineItem {
   id: string;
@@ -76,6 +80,7 @@ export default function PublicInvoicePage() {
   const [invoice, setInvoice] = useState<PublicInvoice | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [payment, setPayment] = useState<PublicInvoicePayment | null>(null);
 
   useEffect(() => {
     if (!token) {
@@ -100,7 +105,10 @@ export default function PublicInvoicePage() {
           }
           return;
         }
-        if (!cancelled) setInvoice(data.invoice);
+        if (!cancelled) {
+          setInvoice(data.invoice);
+          setPayment(data.payment ?? null);
+        }
       } catch {
         if (!cancelled) setError("Unable to load invoice. Please try again.");
       } finally {
@@ -291,6 +299,8 @@ export default function PublicInvoicePage() {
             )}
           </div>
         </div>
+
+        <PublicInvoicePayActions token={token} payment={payment} />
 
         {(invoice.terms || invoice.footer) && (
           <div className="border-t border-slate-100 px-6 py-5 sm:px-8 space-y-2 text-xs text-slate-500">

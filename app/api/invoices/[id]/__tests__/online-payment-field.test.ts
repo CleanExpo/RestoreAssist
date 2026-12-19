@@ -17,6 +17,12 @@ vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
 
+const tenantOwner = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/organization-credits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/organization-credits")>()),
+  getResourceTenantOwner: tenantOwner,
+}));
+
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     invoice: { findUnique: vi.fn() },
@@ -99,7 +105,8 @@ describe("GET /api/invoices/[id] onlinePayment", () => {
     });
   });
 
-  it("reports unavailable for an invoice with no workspace", async () => {
+  it("reports unavailable for an invoice whose business cannot be proven", async () => {
+    tenantOwner.mockResolvedValue(null);
     p.invoice.findUnique.mockResolvedValue({
       id: "inv_1",
       userId: "u_1",

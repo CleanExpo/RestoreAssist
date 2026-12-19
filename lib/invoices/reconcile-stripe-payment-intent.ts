@@ -7,17 +7,26 @@
  *
  * P1-MNY-01 adds one rule, applied only when `connectedAccountId` is given (the
  * Connect webhook passes `event.account`): the invoice is paid only if the
- * money landed in the connected account of the invoice's OWN workspace. Any
- * other account — or an invoice with no workspace or no connected account —
+ * money landed in the connected account of the invoice's OWN business (its
+ * workspace, or for an unlinked invoice, see invoice-business.ts). Any other
+ * account — or an invoice whose business is unproven or not connected —
  * leaves the invoice unpaid and writes a `stripe_connect_account_mismatch`
  * audit row on it, committed in the same transaction.
  *
  * The caller maps the result to HTTP. Exceptions (metadata, currency or amount
  * mismatches, conflicting evidence) are thrown, exactly as before, so the
  * webhook records the event FAILED and Stripe retries.
+ *
+ * Money that arrives and is not recorded on its invoice is also raised with the
+ * business, once (raiseUnrecordedPayment). Stripe stops retrying after a few
+ * days, and by itself a FAILED row is seen by nobody in the business.
  */
 import type Stripe from "stripe";
+import { unlinkedInvoiceOwnsAccount } from "@/lib/invoices/invoice-business";
 import { prisma } from "@/lib/prisma";
+import { isChargeable } from "@/lib/invoices/chargeable";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
+import { raiseUnrecordedPayment } from "@/lib/invoices/payment-alerts";
 import { onInvoicePaid } from "@/lib/lifecycle/subscribers/invoice-paid";
 
 export type InvoicePaymentIntentResult =
@@ -52,6 +61,9 @@ const RESTOREASSIST_PAYMENT_INTENT_KEYS = [
   "addonKey",
   "addonReports",
 ] as const;
+
+/** The payment is real and new, but its invoice cannot take it. */
+class UnrecordablePaymentError extends Error {}
 
 export interface ReconcileOptions {
   /**
@@ -121,6 +133,19 @@ export async function reconcileInvoicePaymentIntent(
     );
   }
 
+  // An invoice with no workspace: is this account its own business's? Asked
+  // before the transaction, which must not wait on a second connection.
+  let ownsUnlinked = false;
+  if (options.connectedAccountId) {
+    const origin = await prisma.invoice.findUnique({
+      where: { id: invoiceId },
+      select: { workspaceId: true, userId: true, createdAt: true },
+    });
+    if (origin && !origin.workspaceId) {
+      ownsUnlinked = await unlinkedInvoiceOwnsAccount(origin, options.connectedAccountId);
+    }
+  }
+
   let paymentResult:
     | { kind: "recorded" }
     | { kind: "already-recorded" }
@@ -155,12 +180,10 @@ export async function reconcileInvoicePaymentIntent(
           if (isConnect) {
             const expectedAccount =
               invoice.workspace?.stripeConnectAccountId ?? null;
-            if (
-              !options.connectedAccountId ||
-              !invoice.workspaceId ||
-              !expectedAccount ||
-              expectedAccount !== options.connectedAccountId
-            ) {
+            const isOwnAccount = invoice.workspaceId
+              ? expectedAccount === options.connectedAccountId
+              : ownsUnlinked;
+            if (!options.connectedAccountId || !isOwnAccount) {
               await tx.invoiceAuditLog.create({
                 data: {
                   invoiceId,
@@ -188,13 +211,13 @@ export async function reconcileInvoicePaymentIntent(
             paymentIntent.metadata?.userId !== invoice.userId ||
             paymentIntent.metadata?.invoiceNumber !== invoice.invoiceNumber
           ) {
-            throw new Error(
+            throw new UnrecordablePaymentError(
               `PaymentIntent ${paymentIntent.id} metadata does not match invoice ${invoiceId}`,
             );
           }
 
           if (currency !== invoice.currency.toUpperCase()) {
-            throw new Error(
+            throw new UnrecordablePaymentError(
               `PaymentIntent ${paymentIntent.id} currency does not match invoice ${invoiceId}`,
             );
           }
@@ -265,15 +288,10 @@ export async function reconcileInvoicePaymentIntent(
             return { kind: "already-recorded" as const };
           }
 
-          if (
-            invoice.status === "DRAFT" ||
-            invoice.status === "CANCELLED" ||
-            invoice.status === "WRITTEN_OFF" ||
-            invoice.status === "REFUNDED" ||
-            amountReceived !== invoice.amountDue ||
-            invoice.amountPaid + amountReceived !== invoice.totalIncGST
-          ) {
-            throw new Error(
+          // The checkouts ask the same question before they charge, so a
+          // payment they take can always be recorded here.
+          if (!isChargeable(invoice) || amountReceived !== invoice.amountDue) {
+            throw new UnrecordablePaymentError(
               `PaymentIntent ${paymentIntent.id} amount or invoice state does not match invoice ${invoiceId}`,
             );
           }
@@ -358,6 +376,11 @@ export async function reconcileInvoicePaymentIntent(
     } catch (error) {
       const code = (error as { code?: string })?.code;
       if (code === "P2034" && attempt < 3) continue;
+      if (error instanceof UnrecordablePaymentError) {
+        // Already reported if it fails. The refusal below is the reason to
+        // keep, and it makes Stripe send the payment again either way.
+        await raiseUnrecordedPayment(paymentIntent, options.connectedAccountId).catch(() => {});
+      }
       throw error;
     }
   }
@@ -368,6 +391,8 @@ export async function reconcileInvoicePaymentIntent(
       invoiceId,
       paymentIntentId: paymentIntent.id,
     });
+    // First: if the business cannot be told, this throws and Stripe retries.
+    await raiseUnrecordedPayment(paymentIntent, options.connectedAccountId);
     await prisma.stripeWebhookEvent.updateMany({
       where: { stripeEventId: event.id },
       data: {
@@ -389,6 +414,7 @@ export async function reconcileInvoicePaymentIntent(
         eventAccount: options.connectedAccountId ?? null,
       },
     );
+    await raiseUnrecordedPayment(paymentIntent, options.connectedAccountId);
     return { kind: "account-mismatch", invoiceId };
   }
 
@@ -397,6 +423,10 @@ export async function reconcileInvoicePaymentIntent(
       `Stripe reconciliation did not complete for ${paymentIntent.id}`,
     );
   }
+
+  // Also when it was already recorded: the delivery that recorded it may have
+  // stopped before it got here.
+  await closeStaleCheckouts(invoiceId);
 
   // Punch-list P1 #21 — fire-and-forget invoice-paid subscriber.
   // Notifies the tradie + writes AuditLog. Deliberately does NOT

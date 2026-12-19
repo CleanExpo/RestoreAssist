@@ -86,7 +86,13 @@ const state = vi.hoisted(() => {
     },
   };
 
+  // The staff caller may see prices, which creating or resending a link needs.
+  const user = {
+    findUnique: async () => ({ role: "MANAGER", organizationId: "org_1", organization: null }),
+  };
+
   const prisma = {
+    user,
     portalInvitation,
     clientUser,
     $transaction: async (work: (tx: unknown) => unknown) =>
