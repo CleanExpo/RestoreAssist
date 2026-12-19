@@ -169,6 +169,22 @@ describe.skipIf(!process.env.DATABASE_URL)("RA-8498 migration on Postgres", () =
     await db.query("BEGIN");
     try {
       for (const o of added) expect(await present(o), `before down.sql: ${key(o)}`).toBe(true);
+      // Later migrations may add tables that point at SiteVisit (for example
+      // SiteEquipmentUnit). Rolling RA-8498 back in production means rolling
+      // those back first; here, inside the same discarded transaction, their
+      // keys to RA-8498's tables are dropped so down.sql is tested on its own.
+      const ownTables = [...new Set(added.filter((o) => o.kind === "table").map((o) => o.name))];
+      const dependents = await db.query(
+        `SELECT src.relname AS tbl, c.conname FROM pg_constraint c
+           JOIN pg_class src ON src.oid = c.conrelid
+           JOIN pg_class ref ON ref.oid = c.confrelid
+          WHERE c.contype = 'f' AND ref.relname = ANY($1) AND NOT (src.relname = ANY($1))`,
+        [ownTables],
+      );
+      const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
+      for (const r of dependents.rows as { tbl: string; conname: string }[]) {
+        await db.query(`ALTER TABLE ${ident(r.tbl)} DROP CONSTRAINT ${ident(r.conname)}`);
+      }
       await db.query(down);
       for (const o of added) expect(await present(o), `after down.sql: ${key(o)}`).toBe(false);
     } finally {

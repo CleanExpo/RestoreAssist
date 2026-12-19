@@ -18,7 +18,12 @@ const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 const VISITS = "app/api/inspections/[id]/visits";
 
 describe("visit write decisions are made only under the job lock (RA-8498)", () => {
-  it.each([`${VISITS}/[visitId]/route.ts`, `${VISITS}/[visitId]/submit/route.ts`])(
+  it.each([
+    `${VISITS}/[visitId]/route.ts`,
+    `${VISITS}/[visitId]/submit/route.ts`,
+    `${VISITS}/[visitId]/equipment/route.ts`,
+    `${VISITS}/[visitId]/equipment/[unitId]/route.ts`,
+  ])(
     "%s does not use the root database client",
     (rel) => {
       expect(read(rel)).not.toMatch(/@\/lib\/prisma|\bprisma\./);
@@ -36,7 +41,7 @@ describe("visit write decisions are made only under the job lock (RA-8498)", () 
     const src = read("lib/site-visits/visit-writes.ts");
     expect(src).not.toMatch(/@\/lib\/prisma|\bprisma\./);
     // Every write path goes through the one lock helper.
-    for (const fn of ["startVisit", "patchVisit", "submitVisit"]) {
+    for (const fn of ["startVisit", "patchVisit", "submitVisit", "placeEquipmentUnit", "removeEquipmentUnit"]) {
       const body = src.slice(src.indexOf(`export function ${fn}`));
       expect(body.slice(0, body.indexOf("\n}\n"))).toMatch(/underJobLock\(/);
     }
