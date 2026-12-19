@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { loadArticle, resolveRelatedArticles } from "@/lib/help/load-article";
 import { HelpRelatedArticles } from "@/components/help/HelpRelatedArticles";
@@ -9,6 +10,7 @@ import {
 import Screenshot from "@/components/help/Screenshot";
 import { isPublishedHelpScreenshot } from "@/lib/help/published-screenshots";
 import { VideoExplainer } from "@/components/setup/VideoExplainer";
+import { OG_SHARE_IMAGE } from "@/lib/og/constants";
 import Link from "next/link";
 import { MDXRemote } from "next-mdx-remote/rsc";
 
@@ -19,27 +21,62 @@ function isCategory(input: string): input is HelpCategory {
   return (HELP_CATEGORIES as readonly string[]).includes(input);
 }
 
-export default async function PublicArticlePage({
-  params,
-}: {
-  params: Promise<{ category: string; slug: string }>;
-}) {
+type ArticleParams = Promise<{ category: string; slug: string }>;
+
+/** The article this address shows the public, or a 404. */
+async function publicArticle(params: ArticleParams) {
   const { category, slug } = await params;
   if (!isCategory(category)) notFound();
 
   const article = await loadArticle(category, slug);
   if (!article) notFound();
 
-  const { frontmatter, body } = article;
-  const related = await resolveRelatedArticles(frontmatter.relatedSlugs);
-
   // Articles with audience excluding "client" + "tradie"/"admin" only show on authed surface — 404 here
+  const { audience } = article.frontmatter;
   if (
-    !frontmatter.audience.includes("client") &&
-    frontmatter.audience.every((a) => a !== "tradie" && a !== "admin")
+    !audience.includes("client") &&
+    audience.every((a) => a !== "tradie" && a !== "admin")
   ) {
     notFound();
   }
+
+  return { ...article, category, path: `/help/${category}/${slug}` };
+}
+
+/**
+ * Each article names its own address, title and description. Without this it
+ * inherits the ones in app/help/layout.tsx, which tells search engines that
+ * every article is a copy of /help (RA-9221).
+ */
+export async function generateMetadata({
+  params,
+}: {
+  params: ArticleParams;
+}): Promise<Metadata> {
+  const { frontmatter, path } = await publicArticle(params);
+  const { title, metaDescription, updatedAt } = frontmatter;
+
+  return {
+    title: `${title} | RestoreAssist`,
+    description: metaDescription,
+    openGraph: {
+      title,
+      description: metaDescription,
+      type: "article",
+      modifiedTime: updatedAt,
+      images: [OG_SHARE_IMAGE],
+    },
+    alternates: { canonical: path },
+  };
+}
+
+export default async function PublicArticlePage({
+  params,
+}: {
+  params: ArticleParams;
+}) {
+  const { frontmatter, body, category } = await publicArticle(params);
+  const related = await resolveRelatedArticles(frontmatter.relatedSlugs);
 
   return (
     <div className="container mx-auto max-w-3xl p-6">
