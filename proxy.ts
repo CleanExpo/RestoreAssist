@@ -291,14 +291,20 @@ const LEGACY_PREFIXES = [
 
 /**
  * Next's matcher also runs the proxy for the data forms of a matched page:
- * "/" answers as /index and /index.json, and "/dashboard" as /dashboard.json.
- * They are the same page, so proxy() turns every path into its page path once,
- * before the first gate, and no gate can tell the two forms apart.
+ * /_next/data/<build>/dashboard.json, /dashboard.json, /dashboard.rsc and
+ * /dashboard.segments/<segment>.segment.rsc are all /dashboard, and "/" answers
+ * as /index. proxy() turns every path into its page path once, before the first
+ * gate, so no gate can tell the forms apart. The last .rsc is optional because
+ * Next drops it before calling the proxy. proxy-legacy-coverage.test.ts pins
+ * this list to Next's own, and fails if an upgrade adds a form.
  */
+const PAGE_FORM =
+  /^(?:\/_next\/data\/[^/]+)?(\/.*?)(?:\.json|\.rsc|\.segments\/.+\.segment(?:\.rsc)?)?$/;
+
 function matcherPagePath(pathname: string): string {
   // A .json name under /api/ is its own route, not the data form of a page.
   if (pathname.startsWith("/api/")) return pathname;
-  const page = pathname.endsWith(".json") ? pathname.slice(0, -".json".length) : pathname;
+  const page = PAGE_FORM.exec(pathname)?.[1] ?? pathname;
   return page === "/index" ? "/" : page;
 }
 

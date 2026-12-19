@@ -150,9 +150,19 @@ describe("proxy gates after the markdown catch-all", () => {
       ]) {
         for (const accept of ["text/html", "text/markdown"]) {
           const page = await proxy(request(path, { accept }));
-          const data = await proxy(request(`${path}.json`, { accept }));
-          expect(data.status, `${who} ${path} ${accept}`).toBe(page.status);
-          expect(target(data), `${who} ${path} ${accept}`).toBe(target(page));
+          for (const form of [
+            `${path}.json`,
+            `${path}.rsc`,
+            `${path}.segments/_tree.segment.rsc`,
+            // Next's adapter drops a trailing .rsc before the proxy runs.
+            `${path}.segments/a/__PAGE__.segment`,
+            `/_next/data/build${path}.json`,
+            `/_next/data/build${path}`,
+          ]) {
+            const data = await proxy(request(form, { accept }));
+            expect(data.status, `${who} ${form} ${accept}`).toBe(page.status);
+            expect(target(data), `${who} ${form} ${accept}`).toBe(target(page));
+          }
           if (page.status === 307) seen.add(new URL(target(page)).pathname);
         }
       }
@@ -167,7 +177,12 @@ describe("proxy gates after the markdown catch-all", () => {
 
   it("opens a shared report by its token in both forms, and neither without one", async () => {
     vi.mocked(getToken).mockResolvedValue(null as never);
-    for (const path of ["/reports/r1/view", "/reports/r1/view.json"]) {
+    for (const path of [
+      "/reports/r1/view",
+      "/reports/r1/view.json",
+      "/reports/r1/view.rsc",
+      "/reports/r1/view.segments/_tree.segment.rsc",
+    ]) {
       expect((await proxy(request(`${path}?token=t`))).status, path).toBe(200);
       for (const query of ["", "?token="]) {
         const held = await proxy(request(path + query));

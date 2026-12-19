@@ -11,6 +11,7 @@
  * the same answer in both directions.
  */
 
+import { getMiddlewareMatchers } from "next/dist/build/analysis/get-page-static-info";
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -50,6 +51,17 @@ const EXTRA_ROOTS = [
   "/dashboards",
 ];
 
+/** Every form in which Next 16 routes a page to the proxy, pinned to Next's own code below. */
+const PAGE_FORMS = [
+  (page: string) => `${page}.json`,
+  (page: string) => `${page}.rsc`,
+  (page: string) => `${page}.segments/_tree.segment.rsc`,
+  (page: string) => `${page}.segments/a/__PAGE__.segment.rsc`,
+  (page: string) => `/_next/data/build${page}.json`,
+  (page: string) => `/_next/data/build${page}.rsc`,
+  (page: string) => `/_next/data/build${page}`,
+];
+
 function probes(): string[] {
   const roots = new Set<string>(EXTRA_ROOTS);
   for (const entry of LEGACY) {
@@ -61,8 +73,11 @@ function probes(): string[] {
     const base = root === "/" ? "" : root;
     out.add(`${base}/x`);
     out.add(`${base}/x/y`);
-    // Next also runs the proxy for the data form of a matched page.
-    out.add(root === "/" ? "/index.json" : `${root}.json`);
+    // Next also runs the proxy for the data forms of a matched page.
+    for (const form of PAGE_FORMS) {
+      out.add(form(root === "/" ? "/index" : root));
+      out.add(form(`${base}/x`));
+    }
   }
   out.add("/index");
   out.add("/index.json");
@@ -74,6 +89,15 @@ describe("proxy legacy gate coverage", () => {
     expect(CATCH_ALL).toHaveLength(1);
     expect(LEGACY.length).toBeGreaterThan(10);
     expect(LEGACY).toEqual(expect.arrayContaining(["/dashboard", "/api/:path*", "/invite/:path*"]));
+  });
+
+  // If this fails after a Next upgrade, Next routes pages to the proxy in a new
+  // form. Teach matcherPagePath() and PAGE_FORMS the form, then update the line.
+  it("knows every page form Next routes to the proxy", () => {
+    const [{ regexp }] = getMiddlewareMatchers("/probe", {} as never);
+    expect(regexp).toBe(
+      String.raw`^(?:\/(_next\/data\/[^/]{1,}))?\/probe(\.json|\.rsc|\.segments\/.+\.segment\.rsc)?[\/#\?]?$`,
+    );
   });
 
   it("Next's own matcher agrees with isLegacyProxyPath for every probe path", () => {
