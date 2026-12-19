@@ -26,6 +26,8 @@ export interface TimelineComms {
   createdAt: Date;
   status: string;
   eventType: string;
+  /** The job it was sent for, which may since have moved to another client. */
+  inspection?: { inspectionNumber: string };
 }
 
 const CLAIM_LABEL: Record<string, string> = {
@@ -41,7 +43,7 @@ const CLAIM_LABEL: Record<string, string> = {
   ASBESTOS: "Asbestos",
 };
 
-const EMAIL_LABEL: Record<string, string> = {
+export const EMAIL_LABEL: Record<string, string> = {
   STEP_TRANSITION: "Job progress update emailed",
   DRYING_GOAL_CHANGE: "Drying update emailed",
   DAILY_DIGEST: "Daily summary emailed",
@@ -71,7 +73,7 @@ export function buildClientTimeline(inspections: TimelineInspection[], comms: Ti
     }
   }
   for (const c of comms) {
-    const job = byId.get(c.inspectionId);
+    const job = byId.get(c.inspectionId) ?? c.inspection;
     if (!job || c.status !== "SENT") continue; // suppressed emails never reached the client
     events.push({
       kind: "email_sent",
