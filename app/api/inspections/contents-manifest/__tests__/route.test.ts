@@ -248,4 +248,23 @@ describe("POST /api/inspections/contents-manifest — AI budget", () => {
     expect(JSON.stringify(await response.json())).toContain("Today's AI budget is used up");
     expect(inspectionUpdate).not.toHaveBeenCalled();
   });
+
+  it("returns 503, not a used-up budget, when the budget check itself is unavailable", async () => {
+    const { BudgetExceededError } = await import("@/lib/ai/budget-guard");
+    generateContentsManifest.mockRejectedValueOnce(
+      new BudgetExceededError({
+        message: "Budget check failed",
+        budgetUsd: 50,
+        spentTodayUsd: 0,
+        remainingUsd: 0,
+        reason: "check_unavailable",
+      }),
+    );
+    const response = await POST(postRequest());
+    expect(response.status).toBe(503);
+    const body = JSON.stringify(await response.json());
+    expect(body).toContain("budget check is unavailable");
+    expect(body).not.toContain("budget is used up");
+    expect(inspectionUpdate).not.toHaveBeenCalled();
+  });
 });
