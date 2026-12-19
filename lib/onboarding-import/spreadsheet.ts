@@ -84,8 +84,12 @@ export function parseCsv(text: string): string[][] {
 function cellText(value: ExcelJS.CellValue, format = ""): string {
   if (typeof value === "number") {
     if (format.includes("%")) return `${Number((value * 100).toFixed(6))}%`;
-    const foreign = /US\$|USD|EUR|GBP|[€£¥]/.exec(format);
-    return foreign ? `${foreign[0]} ${value}` : String(value);
+    // Whatever else the format shows beside the number, such as "AUD". A plain "$" is ours.
+    const shown = format
+      .replace(/\[\$([^\]-]*)(-[^\]]*)?\]/g, "$1")
+      .replace(/\[[^\]]*\]|[_*].|General/gi, "")
+      .match(/[^\s$\d.,#?;()"'\\/+-]+/g);
+    return shown ? `${value} ${shown.join(" ")}` : String(value);
   }
   if (value === null || value === undefined) return "";
   if (typeof value === "object") {

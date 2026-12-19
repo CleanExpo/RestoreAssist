@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import { amountIsInQuote, pdfTextToProposal, verifyAiRows } from "../pdf";
+import { pricesStated, pdfTextToProposal, verifyAiRows } from "../pdf";
 import { readUploadedFile } from "../read-file";
 import { gridToProposal, parseCsv } from "../spreadsheet";
 
@@ -126,7 +126,7 @@ describe("a price must be the price in the quote", () => {
     [25, "Dehumidifier per day 125.00"],
     [24, "Attendance within 24 hours $180.00"],
   ])("refuses %s from %s", (amount, quote) => {
-    expect(amountIsInQuote(amount, quote)).toBe(false);
+    expect(pricesStated(quote, quote).prices.includes(amount)).toBe(false);
   });
 
   it.each([
@@ -136,7 +136,7 @@ describe("a price must be the price in the quote", () => {
     [42.5, "Air mover per day 42.5"],
     [95, "Technician per hour 95"],
   ])("accepts %s from %s", (amount, quote) => {
-    expect(amountIsInQuote(amount, quote)).toBe(true);
+    expect(pricesStated(quote, quote).prices.includes(amount)).toBe(true);
   });
 
   it("does not take GST from the AI when the document never mentions tax", () => {

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import ExcelJS from "exceljs";
 import { gridToProposal, parseCsv, readAmount, readXlsx } from "../spreadsheet";
 import {
-  amountIsInQuote,
+  pricesStated,
   chunkPages,
   pdfTextToProposal,
   quoteIsInDocument,
@@ -91,9 +91,9 @@ describe("PDF reader checks the AI against the document", () => {
   it("quote and price matching", () => {
     expect(quoteIsInDocument("D-01 Air mover hire per day $42.50", DOC)).toBe(true);
     expect(quoteIsInDocument("D-99 Ozone machine $300", DOC)).toBe(false);
-    expect(amountIsInQuote(42.5, "Air mover hire per day $42.50")).toBe(true);
-    expect(amountIsInQuote(1250, "Thing $1,250.00")).toBe(true);
-    expect(amountIsInQuote(45, "Air mover hire per day $42.50")).toBe(false);
+    expect(pricesStated("Air mover hire per day $42.50", "Air mover hire per day $42.50").prices.includes(42.5)).toBe(true);
+    expect(pricesStated("Thing $1,250.00", "Thing $1,250.00").prices.includes(1250)).toBe(true);
+    expect(pricesStated("Air mover hire per day $42.50", "Air mover hire per day $42.50").prices.includes(45)).toBe(false);
   });
 
   it("drops rows whose quote isn't in the document, and drops prices not in the quote", () => {
@@ -116,7 +116,7 @@ describe("PDF reader checks the AI against the document", () => {
     expect(v.rows.map((r) => r.code)).toEqual(["D-01", "D-02"]);
     expect(v.rows[0].amount).toBe(42.5);
     expect(v.rows[1].amount).toBeNull();
-    expect(v.rows[1].warnings.join(" ")).toMatch(/couldn't be matched/);
+    expect(v.rows[1].warnings.join(" ")).toMatch(/isn't clear in the document/);
     expect(v.requirements).toHaveLength(1);
     expect(v.requirements[0].kind).toBe("payment_terms");
     expect(v.dropped).toBe(2);

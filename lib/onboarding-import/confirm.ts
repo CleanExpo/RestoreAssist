@@ -8,7 +8,6 @@
  * with its row number: the owner decides, the system doesn't guess.
  */
 import type { GstTreatment } from "@/lib/gst-rules";
-import { parseCostItemRate } from "@/lib/pricing/cost-item-rate-rule";
 import type { ProposedGstTreatment, ProposedRequirement } from "./types";
 import { readAmount } from "./money";
 import { IMPORT_LIMITS, requirementFits, toCents } from "./proposal";
@@ -45,7 +44,7 @@ export function parseReviewedRows(raw: unknown): ReviewedRow[] | null {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > IMPORT_LIMITS.rows) return null;
   return raw.map((r) => {
     const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
-    const amount = typeof o.amount === "string" ? readAmount(o.amount) : parseCostItemRate(o.amount);
+    const amount = typeof o.amount === "string" || typeof o.amount === "number" ? readAmount(String(o.amount)) : null;
     const gst = (["exclusive", "inclusive", "gst_free", "unknown"] as const).includes(o.gst as ProposedGstTreatment)
       ? (o.gst as ProposedGstTreatment)
       : "unknown";

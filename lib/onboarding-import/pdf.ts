@@ -14,7 +14,7 @@ import type {
   ProposedRateRow,
   ProposedRequirement,
 } from "./types";
-import { pricesIn } from "./money";
+import { pricesBetween } from "./money";
 import { finishProposal, IMPORT_LIMITS } from "./proposal";
 
 /**
@@ -113,23 +113,31 @@ const pagesOf = (chunks: Chunk[]) => chunks.flatMap((c) => c.pieces.map((p) => p
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
-/** True when the document holds the quote without cutting a number: "$15" is not a quote from "$150.00". */
-export function quoteIsInDocument(quote: string, documentText: string): boolean {
-  const q = norm(quote);
-  if (q.length < 3) return false;
-  const doc = norm(documentText);
-  for (let at = doc.indexOf(q); at >= 0; at = doc.indexOf(q, at + 1)) {
-    const before = doc.slice(Math.max(0, at - 2), at);
-    const after = doc.slice(at + q.length, at + q.length + 2);
-    const cutsStart = /^\d/.test(q) && /\d[.,]?$/.test(before);
-    const cutsEnd = /\d$/.test(q) && /^[.,]?\d/.test(after);
-    if (!cutsStart && !cutsEnd) return true;
-  }
-  return false;
+/** Every place the document holds the quote without cutting a number: "$15" is not a quote from "$150.00". */
+function placesOf(quote: string, documentText: string): { from: number; to: number }[] {
+  const words = quote.trim().split(/\s+/);
+  if (words.join(" ").length < 3) return [];
+  const pattern = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+  return Array.from(documentText.matchAll(new RegExp(pattern, "gi")), (m) => ({ from: m.index, to: m.index + m[0].length })).filter(
+    ({ from, to }) =>
+      !(/\d/.test(documentText[from]) && /\d[.,]?$/.test(documentText.slice(0, from))) &&
+      !(/\d/.test(documentText[to - 1]) && /^[.,]?\d/.test(documentText.slice(to))),
+  );
 }
 
-export function amountIsInQuote(amount: number, quote: string): boolean {
-  return pricesIn(quote).includes(amount);
+export function quoteIsInDocument(quote: string, documentText: string): boolean {
+  return placesOf(quote, documentText).length > 0;
+}
+
+/** The prices the document states at the quote. When the quote is there more than once, every place must agree. */
+export function pricesStated(quote: string, documentText: string): { prices: number[]; several: boolean } {
+  // A page break ends a line too.
+  const lines = documentText.replace(/[\f\r]/g, "\n");
+  const places = placesOf(quote, lines).map(({ from, to }) => pricesBetween(lines, from, to));
+  return {
+    prices: (places[0]?.prices ?? []).filter((p) => places.every((o) => o.prices.includes(p))),
+    several: places.some((o) => o.several),
+  };
 }
 
 type StatedGst = Exclude<ProposedGstTreatment, "unknown">;
@@ -207,13 +215,18 @@ export function verifyAiRows(
     }
     const warnings: string[] = [];
     let amount = rec.amount === null || rec.amount === undefined ? null : parseCostItemRate(rec.amount);
-    if (amount !== null && !amountIsInQuote(amount, quote)) {
-      warnings.push("The price couldn't be matched to the quoted text, so no price is proposed");
+    const stated = pricesStated(quote, documentText);
+    if (amount !== null && !stated.prices.includes(amount)) {
+      warnings.push("The price isn't clear in the document, so no price is proposed");
       amount = null;
     }
     if (amount === null && !warnings.length) warnings.push("No price found for this line");
-    if (amount !== null && pricesIn(quote).length > 1) {
+    if (amount !== null && stated.several) {
       warnings.push("This line has more than one price. Check that this is the right one");
+    }
+    const inQuote = norm(quote);
+    if (!norm(description).split(" ").every((word) => inQuote.includes(word))) {
+      warnings.push("The document words this line differently. Check the description");
     }
     const { gst, warning } = gstOf(rec.gst, quote, gstInDocument);
     if (warning) warnings.push(warning);
