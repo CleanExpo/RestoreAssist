@@ -11,6 +11,7 @@ import {
 } from "@/app/dashboard/components/DashboardPanel";
 import {
   completenessBlockerAction,
+  completenessBlockerHasFix,
   completenessBlockerHref,
   completenessBlockerLabel,
   type CompletenessBlockerId,
@@ -419,17 +420,18 @@ export default function CompletenessInboxPage() {
                     >
                       Open job
                     </Link>
-                    {row.blocking[0] ? (
-                      <Link
-                        href={completenessBlockerHref(
-                          row.inspectionId,
-                          row.blocking[0],
-                        )}
-                        className="inline-flex min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground hover:opacity-95"
-                      >
-                        {completenessBlockerAction(row.blocking[0])}
-                      </Link>
-                    ) : null}
+                    {row.blocking
+                      .filter(completenessBlockerHasFix)
+                      .slice(0, 1)
+                      .map((item) => (
+                        <Link
+                          key={item}
+                          href={completenessBlockerHref(row.inspectionId, item)}
+                          className="inline-flex min-h-10 items-center justify-center rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground hover:opacity-95"
+                        >
+                          {completenessBlockerAction(item)}
+                        </Link>
+                      ))}
                   </div>
                 </div>
               </div>
@@ -443,12 +445,18 @@ export default function CompletenessInboxPage() {
                       <span className="text-foreground">
                         {completenessBlockerLabel(item)}
                       </span>
-                      <Link
-                        href={completenessBlockerHref(row.inspectionId, item)}
-                        className="inline-flex min-h-9 items-center rounded-lg border border-brand-harbour-500/40 bg-brand-harbour-500/5 px-3 text-xs font-semibold text-brand-harbour-800 hover:bg-brand-harbour-500/10 dark:text-brand-harbour-300"
-                      >
-                        {completenessBlockerAction(item)}
-                      </Link>
+                      {completenessBlockerHasFix(item) ? (
+                        <Link
+                          href={completenessBlockerHref(row.inspectionId, item)}
+                          className="inline-flex min-h-9 items-center rounded-lg border border-brand-harbour-500/40 bg-brand-harbour-500/5 px-3 text-xs font-semibold text-brand-harbour-800 hover:bg-brand-harbour-500/10 dark:text-brand-harbour-300"
+                        >
+                          {completenessBlockerAction(item)}
+                        </Link>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          No field on the job yet
+                        </span>
+                      )}
                     </li>
                   ))}
                 </ul>

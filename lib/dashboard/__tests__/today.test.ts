@@ -125,6 +125,24 @@ describe("gapLines", () => {
       action: "Classify",
     });
   });
+
+  it("offers the first missing item a screen can fix, and still lists them all", () => {
+    const [line] = gapLines(inbox({ data: [gap("a", 1, ["client", "s500", "baseline"])] }));
+    expect(line).toMatchObject({
+      why: "Missing: Customer linked to job, water category and class, baseline moisture",
+      href: "/dashboard/inspections/a?tab=classification",
+      action: "Classify",
+    });
+  });
+
+  it("opens the job when no screen can fix any of them", () => {
+    const [line] = gapLines(inbox({ data: [gap("a", 1, ["client", "loss_date"])] }));
+    expect(line).toMatchObject({
+      why: "Missing: Customer linked to job, date of loss",
+      href: "/dashboard/inspections/a",
+      action: "Open job",
+    });
+  });
 });
 
 describe("replies that cannot be trusted", () => {
