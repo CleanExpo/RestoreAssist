@@ -67,6 +67,7 @@ import MoistureMappingCanvas from "@/components/inspection/MoistureMappingCanvas
 import { pickReferenceReadings } from "@/lib/iicrc-dry-standards";
 import ClassificationSuggestion from "@/components/inspection/ClassificationSuggestion";
 import ClaimTypePicker from "@/components/inspection/ClaimTypePicker";
+import WaterClaimStart from "@/components/inspection/WaterClaimStart";
 import NIRClaimAssessmentPanel, {
   type NIRClaimAssessmentPanelHandle,
 } from "@/components/inspection/NIRClaimAssessmentPanel";
@@ -3056,7 +3057,7 @@ export default function NIRTechnicianInputForm({
         </button>
       </div>
 
-      {/* Claim type — IICRC standard governing this job (RA-1029 P1 #7) */}
+      {/* The claim type determines which evidence fields the inspection uses. */}
       <ClaimTypePicker
         value={claimType}
         onChange={(v) => {
@@ -3072,6 +3073,13 @@ export default function NIRTechnicianInputForm({
         error={validationErrors.claimType}
         disabled={!!inspectionId || creatingInspection}
       />
+      {isWaterDamageClaim(claimType) && (
+        <WaterClaimStart
+          incident={damageDescription}
+          onIncidentChange={setDamageDescription}
+          disabled={creatingInspection}
+        />
+      )}
       {draftLoadError && !inspectionId && (
         <div role="alert" className="rounded-lg border border-amber-400 p-3 text-sm">
           <p>{draftLoadError}</p>
@@ -3753,6 +3761,7 @@ export default function NIRTechnicianInputForm({
 
       {/* Affected Areas */}
       <div
+        id="nir-affected-areas"
         className={cn(
           "p-6 rounded-lg border",
           "bg-white dark:bg-slate-800/30 border-neutral-200 dark:border-slate-700/50",
@@ -4293,28 +4302,8 @@ export default function NIRTechnicianInputForm({
           manually override the classification if needed.
         </p>
 
-        {/* Damage description — feeds rule-based auto-classifier */}
+        {/* Suggestions use the incident notes entered at the start of the claim. */}
         <div className="mb-4">
-          <label
-            className={cn(
-              "block text-sm font-medium mb-1",
-              "text-neutral-700 dark:text-slate-300",
-            )}
-          >
-            Describe the Damage (optional — improves auto-classification)
-          </label>
-          <textarea
-            rows={3}
-            disabled={creatingInspection}
-            value={damageDescription}
-            onChange={(e) => setDamageDescription(e.target.value)}
-            className={cn(
-              "w-full px-4 py-2 rounded-lg focus:outline-none focus:border-brand-harbour-500 resize-none",
-              "bg-neutral-50 dark:bg-slate-700/50 border border-neutral-300 dark:border-slate-600",
-              "text-neutral-900 dark:text-white placeholder-neutral-500 dark:placeholder-slate-400",
-            )}
-            placeholder="e.g. Burst pipe in bathroom, grey water from washing machine overflow, sewage backup in basement…"
-          />
           <ClassificationSuggestion
             description={damageDescription}
             averageMoistureReading={

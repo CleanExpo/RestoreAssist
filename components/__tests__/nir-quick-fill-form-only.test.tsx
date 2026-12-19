@@ -13,7 +13,7 @@
  * fails when Quick Fill on its own causes any request that creates an
  * inspection, a report or a client.
  */
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("next-auth/react", () => ({ useSession: () => ({ data: { user: { id: "synthetic-owner" } } }) }));
@@ -36,7 +36,7 @@ vi.mock("@/lib/capacitor", () => ({
 
 import NIRTechnicianInputForm from "@/components/NIRTechnicianInputForm";
 
-type Call = { url: string; method: string };
+type Call = { url: string; method: string; body?: BodyInit | null };
 const calls: Call[] = [];
 
 function jsonResponse(body: unknown, status = 200) {
@@ -55,7 +55,7 @@ beforeEach(() => {
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
-      calls.push({ url, method });
+      calls.push({ url, method, body: init?.body });
       if (url.includes("/api/user/quick-fill-credits")) {
         return jsonResponse({ hasUnlimited: true, creditsRemaining: 0 });
       }
@@ -68,6 +68,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -91,7 +93,7 @@ describe("RA-7711 Quick Fill fills the form only", () => {
     await quickFill("Residential Burst Pipe");
 
     expect(
-      screen.getByRole("radio", { name: "Water Damage (IICRC S500:2021)" }),
+      screen.getByRole("radio", { name: "Water Damage" }),
     ).toHaveAttribute("aria-checked", "true");
 
     const category = document.querySelector<HTMLInputElement>(
@@ -143,5 +145,39 @@ describe("RA-7711 Quick Fill fills the form only", () => {
     expect(
       calls.filter((c) => c.method === "POST" && c.url === "/api/inspections"),
     ).toHaveLength(1);
+  });
+});
+
+describe("RA-9195 Water claim start", () => {
+  it("shows evidence, scope and estimate guidance before property details", async () => {
+    render(<NIRTechnicianInputForm initialData={{ claimType: "WATER" }} />);
+    const start = await screen.findByRole("region", { name: "Start the water claim" });
+    const property = screen.getByRole("heading", { name: "Property Information" });
+    expect(start.compareDocumentPosition(property) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(start).getByRole("textbox", { name: "Incident and first attendance" })).toHaveValue("");
+    expect(within(start).getByText("Restoration scope")).toBeVisible();
+    expect(within(start).getByText("Office estimate review")).toBeVisible();
+    expect(within(start).getByRole("link", { name: "Report evidence" })).toHaveAttribute("href", "#nir-affected-areas");
+    expect(document.getElementById("nir-affected-areas")).toContainElement(screen.getByRole("heading", { name: /Affected Areas/ }));
+    expect(calls.some(({ url, method }) => method !== "GET" && CREATING.test(url))).toBe(false);
+  });
+
+  it("saves only the technician's incident notes on the explicit draft save", async () => {
+    const incident = "Occupant reported a leak. Source and concealed extent unconfirmed.";
+    render(<NIRTechnicianInputForm initialData={{ claimType: "WATER", propertyAddress: "1 Synthetic Street", propertyPostcode: "4000" }} />);
+    const input = await screen.findByRole("textbox", { name: "Incident and first attendance" });
+    fireEvent.change(input, { target: { value: incident } });
+    expect(calls.filter(({ url, method }) => url === "/api/inspections" && method === "POST")).toHaveLength(0);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save Draft" })));
+    const creates = calls.filter(({ url, method }) => url === "/api/inspections" && method === "POST");
+    expect(creates).toHaveLength(1);
+    expect(JSON.parse(String(creates[0]?.body))).toMatchObject({ claimType: "WATER", lossDescription: incident });
+  });
+
+  it("does not show water claim guidance for a different loss", async () => {
+    render(<NIRTechnicianInputForm initialData={{ claimType: "MOULD" }} />);
+    const mould = await screen.findByRole("radio", { name: /Mould Remediation/ });
+    expect(mould).toHaveAttribute("aria-checked", "true");
+    expect(screen.queryByRole("region", { name: "Start the water claim" })).not.toBeInTheDocument();
   });
 });
