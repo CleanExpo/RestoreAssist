@@ -129,7 +129,7 @@ export async function recommendMethod(
     return {
       available: false,
       reason:
-        "No IICRC classification recorded yet — determine water category and class first (S500:2021 §10.4), then ask again",
+        "No IICRC classification recorded yet — determine water category and class first (S500:2025 §10.4), then ask again",
     };
   }
 
@@ -142,7 +142,7 @@ export async function recommendMethod(
     return {
       available: false,
       reason:
-        "No affected areas recorded yet — capture the affected areas first so equipment can be sized (S500:2021 §6), then ask again",
+        "No affected areas recorded yet — capture the affected areas first so equipment can be sized (S500:2025 §6), then ask again",
     };
   }
 

@@ -1,5 +1,5 @@
 /**
- * ANSI/IICRC S500-2021 (5th ed.) section index — verified source of truth for
+ * AS-IICRC S500:2025 (5th ed.) section index — verified source of truth for
  * section→title recall.
  *
  * Values transcribed from the owner's LICENSED per-chapter PDFs (verified
@@ -79,7 +79,7 @@ export const S500_SECTIONS: Readonly<Record<string, string>> = {
 } as const;
 
 export interface StandardSection {
-  /** Canonical in-product citation, e.g. "S500:2021 §10.4.1". */
+  /** Canonical in-product citation, e.g. "S500:2025 §10.4.1". */
   citationKey: string;
   /** Section title, e.g. "Category of Water". */
   title: string;
@@ -87,12 +87,12 @@ export interface StandardSection {
 
 /**
  * Recall a verified S500 section by number.
- * `getS500Section("10.4.1")` → { citationKey: "S500:2021 §10.4.1", title: "Category of Water" }.
+ * `getS500Section("10.4.1")` → { citationKey: "S500:2025 §10.4.1", title: "Category of Water" }.
  * Returns null for an unknown section (caller handles — never fabricate a citation).
  */
 export function getS500Section(section: string): StandardSection | null {
   const key = section.trim().replace(/^§\s*/, "").trim();
   const title = S500_SECTIONS[key];
   if (title === undefined) return null;
-  return { citationKey: `S500:2021 §${key}`, title };
+  return { citationKey: `S500:2025 §${key}`, title };
 }

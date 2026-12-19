@@ -24,7 +24,7 @@ export type MakeSafeGateResult = {
 export { MAKE_SAFE_NOT_ASSESSED_REASON };
 
 /**
- * Stabilisation gate per ANSI/IICRC S500:2021.
+ * Stabilisation gate per AS-IICRC S500:2025.
  * Internal symbol name retained for backward compatibility;
  * user-facing wording is "Stabilisation" per RA-1151.
  *

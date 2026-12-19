@@ -101,14 +101,14 @@ describe("describeSubmitRefusal", () => {
   it("names each stabilisation blocker instead of dropping the list", () => {
     const refusal = describeSubmitRefusal(ID, {
       error:
-        "Stabilisation checklist incomplete — required per ANSI/IICRC S500:2021",
+        "Stabilisation checklist incomplete — required per AS-IICRC S500:2025",
       blockers: [
         { action: "ELECTRICAL_ISOLATION", label: "Electrical isolation" },
         { action: "WATER_SHUTOFF", label: "Water shut-off" },
       ],
     });
     expect(refusal.message).toBe(
-      "Stabilisation checklist incomplete — required per ANSI/IICRC S500:2021",
+      "Stabilisation checklist incomplete — required per AS-IICRC S500:2025",
     );
     expect(refusal.items).toEqual([
       { key: "blocker-0", label: "Electrical isolation" },
