@@ -1527,7 +1527,7 @@ function _generateComprehensiveAssessment(
 
   // Conclusion - concise
   assessment += "CONCLUSION\n\n";
-  assessment += `This assessment complies with Australian restoration industry standards and IICRC S500 guidelines. `;
+  assessment += `Reference standard: AS-IICRC S500:2025. `;
   if (report.completionDate) {
     assessment += `Expected completion: ${formatDate(report.completionDate)}. `;
   }

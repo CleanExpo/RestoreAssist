@@ -20,7 +20,7 @@ import {
 /**
  * Orphaned component (RA-7001 follow-up) — not mounted anywhere outside its
  * sole parent, components/IICRCReportBuilder.tsx, which is itself not
- * imported by any page/route. Kept correct (metric, S500:2021-consistent)
+ * imported by any page/route. Kept correct (metric, S500:2025-consistent)
  * in case it is ever wired back in; canonical equipment sizing lives in
  * lib/equipment-calculator.ts (AIR_MOVER_RATIO / DEHU_RATIO) and this
  * component's ratios mirror it rather than duplicating divergent figures.
@@ -37,7 +37,7 @@ function toDamageClass(waterClass: string): DamageClass {
 }
 
 // Per-unit daily capacity (L/day) — display-only figure, not part of the
-// cited DEHU_RATIO (m² per unit, S500:2021 §12.4.2). Mirrors
+// cited DEHU_RATIO (m² per unit, S500:2025 §12.4.2). Mirrors
 // components/EquipmentSizingGuidelines.tsx's calculateDehumidificationRequirements.
 const LITER_PER_DEHU_UNIT: Record<DamageClass, number> = {
   CLASS_1: 20,
@@ -125,8 +125,8 @@ export default function IICRCComplianceHelper({
           title: "Class 1 - Slow Rate of Evaporation",
           description: "Minimal water absorption, low evaporation load",
           equipment: [
-            "1 airmover per 15m² of affected floor (IICRC S500:2021 §12.5)",
-            "1 LGR dehumidifier per 40m² (IICRC S500:2021 §12.4.2)",
+            "1 airmover per 15m² of affected floor (IICRC S500:2025 §12.5)",
+            "1 LGR dehumidifier per 40m² (IICRC S500:2025 §12.4.2)",
           ],
           drying: [
             "Minimal equipment required",
@@ -140,8 +140,8 @@ export default function IICRCComplianceHelper({
           description:
             "Water absorption into materials, moderate evaporation load",
           equipment: [
-            "1 airmover per 15m² of affected floor (IICRC S500:2021 §12.5)",
-            "1 LGR dehumidifier per 40m² (IICRC S500:2021 §12.4.2)",
+            "1 airmover per 15m² of affected floor (IICRC S500:2025 §12.5)",
+            "1 LGR dehumidifier per 40m² (IICRC S500:2025 §12.4.2)",
           ],
           drying: [
             "Moderate equipment requirements",
@@ -154,8 +154,8 @@ export default function IICRCComplianceHelper({
           title: "Class 3 - Fastest Rate of Evaporation",
           description: "Water absorption from overhead, high evaporation load",
           equipment: [
-            "1 airmover per 10m² of affected floor (aggressive drying, IICRC S500:2021 §12.5)",
-            "1 LGR/desiccant dehumidifier per 30m² (IICRC S500:2021 §12.4.2)",
+            "1 airmover per 10m² of affected floor (aggressive drying, IICRC S500:2025 §12.5)",
+            "1 LGR/desiccant dehumidifier per 30m² (IICRC S500:2025 §12.4.2)",
           ],
           drying: [
             "Significant equipment requirements",
@@ -190,7 +190,7 @@ export default function IICRCComplianceHelper({
 
     // area is m² — see IICRCReportBuilder "Affected Area (m²)" field
     // (RA-6934 item 6). Ratios delegate to lib/equipment-calculator.ts
-    // (AIR_MOVER_RATIO / DEHU_RATIO, IICRC S500:2021-consistent) instead of
+    // (AIR_MOVER_RATIO / DEHU_RATIO, IICRC S500:2025-consistent) instead of
     // maintaining a separate, previously imperial (sq ft) copy.
     const area = parseFloat(affectedArea.toString());
     const damageClass = toDamageClass(waterClass);

@@ -479,7 +479,7 @@ export default function FieldModePage({ params }: PageProps) {
               <div className="text-center py-12 text-brand-slate dark:text-white/30">
                 <p className="text-sm">
                   {waterClaim
-                    ? "Start an inspection to see the S500:2021 checklist"
+                    ? "Start an inspection to see the S500:2025 checklist"
                     : "No field checklist items for this claim type yet"}
                 </p>
               </div>
@@ -488,7 +488,7 @@ export default function FieldModePage({ params }: PageProps) {
                 <div className="bg-brand-navy/5 dark:bg-white/5 rounded-xl p-4 mb-4">
                   <div className="flex justify-between text-sm mb-2">
                     <span className="text-brand-slate dark:text-white/60">
-                      {waterClaim ? "S500:2021 completion" : "Checklist"}
+                      {waterClaim ? "S500:2025 completion" : "Checklist"}
                     </span>
                     <span className="font-medium">
                       {completedCount}/{checklist.length}

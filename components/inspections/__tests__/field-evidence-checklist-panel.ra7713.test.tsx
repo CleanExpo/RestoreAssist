@@ -21,7 +21,7 @@ const item = (status: "present" | "missing" | "weak") => ({
   capturedCount: status === "missing" ? 0 : 1,
   status,
   averageQaScore: null,
-  s500Ref: "S500:2021 §10.2",
+  s500Ref: "S500:2025 §10.2",
 });
 
 function checklist(required: ReturnType<typeof item>[]) {

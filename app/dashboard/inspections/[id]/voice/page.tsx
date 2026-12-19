@@ -238,7 +238,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
         </Button>
         <div className="flex-1">
           <p className="text-sm font-semibold text-brand-navy dark:text-white">Voice Copilot</p>
-          <p className="text-xs text-brand-slate dark:text-white/50">IICRC S500:2021</p>
+          <p className="text-xs text-brand-slate dark:text-white/50">IICRC S500:2025</p>
         </div>
         {session && (
           <Badge
@@ -258,7 +258,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
               Voice Copilot
             </h1>
             <p className="text-brand-slate dark:text-white/60 text-sm max-w-xs">
-              Captures S500:2021 evidence hands-free while you work on site.
+              Captures S500:2025 evidence hands-free while you work on site.
             </p>
           </div>
 
@@ -369,7 +369,7 @@ function WaterVoiceSession({ inspectionId }: { inspectionId: string }) {
                         )}
                       {obs.parsed.s500Section && (
                         <p className="text-xs text-brand-slate dark:text-white/30 mt-0.5">
-                          S500:2021 {obs.parsed.s500Section}
+                          S500:2025 {obs.parsed.s500Section}
                         </p>
                       )}
                     </div>

@@ -583,7 +583,7 @@ export async function POST(request: NextRequest) {
       });
       if (citationChunks.length > 0) {
         standardsContext += [
-          "\n\n--- CITABLE STANDARD PASSAGES (authoritative tier — cite as edition + section, e.g. S500:2021 §12.5; paraphrase, never reproduce) ---\n",
+          "\n\n--- CITABLE STANDARD PASSAGES (authoritative tier — cite as edition + section, e.g. S500:2025 §12.5; paraphrase, never reproduce) ---\n",
           formatChunksAsContext(citationChunks),
         ].join("");
         standardsSourceTexts.push(...citationChunks.map((c) => c.content));
@@ -732,7 +732,7 @@ export async function POST(request: NextRequest) {
             safetyPlanContext += [
               "\n\n--- STANDARDS GROUNDING (S500/S520/RIA — apply + cite edition + section, paraphrase, never reproduce) ---\n",
               formatChunksAsContext(groundingChunks),
-              "\nGround the drying-sequence and equipment reasoning above in these passages; cite the clause (e.g. S500:2021 §12.5).",
+              "\nGround the drying-sequence and equipment reasoning above in these passages; cite the clause (e.g. S500:2025 §12.5).",
             ].join("");
           }
         } catch {

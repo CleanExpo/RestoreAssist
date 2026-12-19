@@ -42,7 +42,7 @@ const addonClaim = addonsAreUniform
 /** Shared marketing home copy — same words on Home 1 / 2 / 3; only layout changes. */
 export const HOME = {
   trust: [
-    "IICRC S500:2021",
+    "IICRC S500:2025",
     "NCC 2022",
     "WHS built-in",
     "Australian-designed",
@@ -128,7 +128,7 @@ export const HOME = {
       {
         step: "02",
         title: "Finish the report",
-        body: "IICRC S500:2021-aligned report drafts are built from what you captured. You review, edit, and own every decision before it leaves your company.",
+        body: "IICRC S500:2025-aligned report drafts are built from what you captured. You review, edit, and own every decision before it leaves your company.",
       },
       {
         step: "03",
@@ -172,7 +172,7 @@ export const HOME = {
       {
         lane: "Desk",
         title: "Reports that hold up at audit",
-        body: "Produce S500:2021-aligned report drafts that cut hours of writing. Every document stays under your review — professional judgement never leaves the operator.",
+        body: "Produce S500:2025-aligned report drafts that cut hours of writing. Every document stays under your review — professional judgement never leaves the operator.",
       },
       {
         lane: "Field",
@@ -350,7 +350,7 @@ export function getHomeFaqs() {
     {
       cat: "Reports",
       q: "Does RestoreAssist create IICRC S500 reports?",
-      a: "Yes. RestoreAssist helps produce S500:2021-aligned report drafts from what you captured. You review, edit, and own the final document — professional judgement stays with the operator on every claim.",
+      a: "Yes. RestoreAssist helps produce S500:2025-aligned report drafts from what you captured. You review, edit, and own the final document — professional judgement stays with the operator on every claim.",
     },
     {
       cat: "Setup",
