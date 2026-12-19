@@ -358,7 +358,8 @@ export function InspectionSidekick({
             className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"
           >
             <p className="mb-2">
-              Your workspace has no Anthropic API key connected.
+              Your workspace has no AI key connected. Add an Anthropic key, or an
+              OpenRouter key with the model of your choice.
             </p>
             <Button
               size="sm"
