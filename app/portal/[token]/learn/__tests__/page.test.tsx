@@ -9,6 +9,7 @@ vi.mock("@/lib/portal/lookup-portal-account", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    clientPortalAccount: { findUnique: vi.fn().mockResolvedValue(null) },
     inspection: { findFirst: vi.fn(), findUnique: vi.fn() },
   },
 }));

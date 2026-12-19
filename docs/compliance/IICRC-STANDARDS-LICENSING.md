@@ -160,6 +160,18 @@ evidence behind each.
 | `lib/standards-retrieval.ts` → `extract-standards-sections.ts` | **C3, C4** | **Against C3 and C4 by description.** Downloads standard documents and passes their text to a model, with a prompt asking for "the exact text". This is the path that is actually wired into report generation. It is inert only because the Drive folder is unreadable and the credentials are unset. |
 | App-store listing, campaign copy, video scripts | **C6** | **Under review.** "IICRC-compliant" asserts a conformity nobody has assessed. |
 
+### Update, 17/12/2026: the paths are locked
+
+Owner ruling (Phill): follow all IICRC rules on AI and its IP. Every path that could
+pass standards text to a model is now refused in code by
+`lib/standards/ai-use-policy.ts`: Drive retrieval for reports and claims, the two
+ingest routes and the three ingest scripts. Both corpus tables were counted on
+production the same day and hold zero rows.
+
+IICRC's policy was re-read at source that day. Its rule against naming standards in
+prompts is written for Consensus Body members. If anyone in the business sits on an
+IICRC Consensus Body, that rule applies to them personally.
+
 ## 6. What follows, and what does not
 
 **This does not say a breach has occurred.** The two paths that meet C3 and C4 are

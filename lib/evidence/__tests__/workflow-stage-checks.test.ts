@@ -31,10 +31,17 @@ beforeEach(() => {
   p.evidenceItem.findMany.mockResolvedValue([]);
 });
 
+/**
+ * The 13 job types captured on main (55ab2a41). Job types added later
+ * (RA-9008 TRAUMA_BIOHAZARD) are pinned in their own tests, so this snapshot
+ * still proves the original 13 are untouched.
+ */
+const PINNED_JOB_TYPES = JOB_TYPES.filter((t) => t !== "TRAUMA_BIOHAZARD");
+
 /** What the gate and the step rows are built from, per job type. */
 function gateShape() {
   return Object.fromEntries(
-    JOB_TYPES.map((jobType) => [
+    PINNED_JOB_TYPES.map((jobType) => [
       jobType,
       {
         mandatoryCount: getMandatoryEvidenceCount(jobType),
@@ -64,7 +71,7 @@ describe("RA-9007: the submission gate is unchanged", () => {
             "captured": 0,
             "displayName": "Damage Photo",
             "evidenceClass": "PHOTO_DAMAGE",
-            "guidance": "S500 §12.1 — Initial damage documentation",
+            "guidance": "Required evidence: Damage Photo",
             "phase": "Site Arrival & Safety Assessment",
             "required": 1,
           },
@@ -80,7 +87,7 @@ describe("RA-9007: the submission gate is unchanged", () => {
             "captured": 0,
             "displayName": "Ambient Environmental",
             "evidenceClass": "AMBIENT_ENVIRONMENTAL",
-            "guidance": "S500 §7.3 — Environmental conditions documentation",
+            "guidance": "IICRC S500 §9.2.3",
             "phase": "Environmental Conditions Recording",
             "required": 1,
           },
@@ -88,7 +95,7 @@ describe("RA-9007: the submission gate is unchanged", () => {
             "captured": 0,
             "displayName": "Moisture Reading",
             "evidenceClass": "MOISTURE_READING",
-            "guidance": "S500 §10.2 — Moisture assessment and monitoring",
+            "guidance": "IICRC S500 §10.6.3; IICRC S500 §10.6.8",
             "phase": "Initial Moisture Survey",
             "required": 1,
           },
@@ -96,7 +103,7 @@ describe("RA-9007: the submission gate is unchanged", () => {
             "captured": 0,
             "displayName": "Technician Note",
             "evidenceClass": "TECHNICIAN_NOTE",
-            "guidance": "Required evidence: Technician Note",
+            "guidance": "IICRC S500 §10.6.7; IICRC S500 §12.3",
             "phase": "Contamination Assessment",
             "required": 1,
           },
@@ -112,7 +119,7 @@ describe("RA-9007: the submission gate is unchanged", () => {
             "captured": 0,
             "displayName": "Equipment Photo",
             "evidenceClass": "PHOTO_EQUIPMENT",
-            "guidance": "Required evidence: Equipment Photo",
+            "guidance": "IICRC S500 §12.5.1–12.5.3",
             "phase": "Equipment Deployment & Documentation",
             "required": 1,
           },
@@ -120,7 +127,7 @@ describe("RA-9007: the submission gate is unchanged", () => {
             "captured": 0,
             "displayName": "Equipment Log",
             "evidenceClass": "EQUIPMENT_LOG",
-            "guidance": "S500 §11.1 — Equipment deployment records",
+            "guidance": "IICRC S500 §12.5.1–12.5.3",
             "phase": "Equipment Deployment & Documentation",
             "required": 1,
           },
@@ -136,7 +143,7 @@ describe("RA-9007: the submission gate is unchanged", () => {
             "captured": 0,
             "displayName": "Completion Photo",
             "evidenceClass": "PHOTO_COMPLETION",
-            "guidance": "S500 §12.6 — Completion verification",
+            "guidance": "IICRC S500 §12.5.7; IICRC S500 §12.6",
             "phase": "Completion Verification & Sign-Off",
             "required": 1,
           },
@@ -1657,7 +1664,8 @@ describe("RA-9007: advisory water stage checks", () => {
 
   it("other job types get no checks yet", () => {
     for (const jobType of JOB_TYPES) {
-      if (jobType === "WATER_DAMAGE") continue;
+      // RA-9008 adds S540 checks to TRAUMA_BIOHAZARD (own tests).
+      if (jobType === "WATER_DAMAGE" || jobType === "TRAUMA_BIOHAZARD") continue;
       for (const step of getWorkflowTemplate(jobType).steps) {
         expect(getStageChecks(jobType, step.stepKey)).toEqual([]);
       }

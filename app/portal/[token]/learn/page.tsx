@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { resolvePortalAccess } from "@/lib/portal/resolve-portal-inspection";
+import { loadBusinessContactForPortalToken } from "@/lib/portal/business-contact";
 import { PortalLinkExpired } from "@/components/portal/PortalLinkExpired";
 import { PortalTokenAccessFallback } from "@/components/portal/PortalTokenAccessFallback";
 import { fetchPublishedPortalContent } from "@/lib/portal/fetch-portal-content";
@@ -28,7 +29,12 @@ export default async function ClientLearnKioskPage({ params }: PageProps) {
 
   const resolved = await resolvePortalAccess(token);
   if (resolved.kind !== "inspection") {
-    return <PortalTokenAccessFallback resolved={resolved} />;
+    return (
+      <PortalTokenAccessFallback
+        resolved={resolved}
+        business={await loadBusinessContactForPortalToken(token)}
+      />
+    );
   }
   const inspectionId = resolved.inspectionId;
 
@@ -46,7 +52,9 @@ export default async function ClientLearnKioskPage({ params }: PageProps) {
       },
     },
   });
-  if (!inspection) return <PortalLinkExpired />;
+  if (!inspection) {
+    return <PortalLinkExpired business={await loadBusinessContactForPortalToken(token)} />;
+  }
 
   const educationEntitled = await isAddonEntitledForResource(
     inspection.userId,

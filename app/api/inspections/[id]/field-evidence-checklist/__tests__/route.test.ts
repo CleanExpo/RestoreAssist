@@ -90,14 +90,17 @@ describe("GET /api/inspections/[id]/field-evidence-checklist", () => {
   });
 
   // RA-8488: a job with no claim type and no Guided Capture workflow is not a
-  // server fault. Say what is missing instead of "Internal server error".
-  it("409s with a plain reason when the job type is not known yet", async () => {
+  // server fault. RA-9008: nor is it a failed request. Every new job of that
+  // kind is in this state until capture starts, so an error status put console
+  // errors on the office's job page. Answer 200 and say what is missing.
+  it("200s with a plain reason when the job type is not known yet", async () => {
     auditInspectionById.mockRejectedValueOnce(new UnknownJobTypeError("insp_1"));
     const res = await GET(makeRequest(), params);
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.error.code).toBe("PRECONDITION_FAILED");
-    expect(body.error.message).toMatch(/job type/i);
+    expect(body.data).toBeNull();
+    expect(body.beforeYouLeave).toEqual([]);
+    expect(body.jobTypeRequired.message).toMatch(/job type/i);
   });
 
   // RA-8002 slice 1: the before-you-leave action list rides along, additively.

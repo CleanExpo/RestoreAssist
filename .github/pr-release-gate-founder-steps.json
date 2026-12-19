@@ -1,0 +1,10 @@
+{
+  "founder_steps": [
+    {
+      "workflow": "Migration merge gate",
+      "check": "Migration applied on production",
+      "marker": "Founder step: migration not applied on production",
+      "why": "Red by design until the owner applies the PR's migration to production (RA-8529). The gate writes this exact annotation title only on exit 1; a gate that could not check (exit 2) writes a different title and stays a plain failure (RA-9115)."
+    }
+  ]
+}

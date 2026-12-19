@@ -131,7 +131,7 @@ describe("RA-7549 signup/pricing honesty SSOT", () => {
       "components/pricing/CostDisclosure.tsx",
       "lib/email.ts",
       "app/dashboard/onboarding/OnboardingClient.tsx",
-      "app/dashboard/page.tsx",
+      "app/dashboard/DashboardHome.tsx",
       "components/setup/AiKeyCard.tsx",
       "components/setup/WelcomeOverview.tsx",
       "lib/onboarding/ai-provider-step.ts",

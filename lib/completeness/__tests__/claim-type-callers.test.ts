@@ -2,14 +2,7 @@
  * RA-8337 — the callers of the completeness pack (inbox, Margot prompt)
  * grade each job against its own claim type, not the water pack.
  */
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("@/lib/margot/claim-context", () => ({
-  loadClaimContext: vi.fn(async () => ({
-    baselineCaptured: false,
-    monitoringPointCount: 0,
-  })),
-}));
+import { describe, expect, it } from "vitest";
 
 import { listCompletenessInboxForOwner } from "../org-inbox";
 import { formatClaimContextForPrompt } from "@/lib/margot/claim-context-prompt";
@@ -25,6 +18,9 @@ describe("completeness inbox uses the claim type's pack (RA-8337)", () => {
     createdAt: new Date(2026, 8, 1),
     updatedAt: new Date(2026, 9, 1),
     report: { incidentDate: new Date(2026, 8, 1) },
+    waterDamageClassification: null,
+    moistureReadings: [],
+    _count: { photos: 0 },
   });
   const prisma = {
     inspection: {
@@ -33,13 +29,12 @@ describe("completeness inbox uses the claim type's pack (RA-8337)", () => {
         row("fire-job", "FIRE"),
         row("mould-job", "MOULD"),
       ],
+      count: async () => 3,
     },
-    waterDamageClassification: { findUnique: async () => null },
-    inspectionPhoto: { count: async () => 0 },
   };
 
   it("lists the water job on s500/baseline but not the fire or mould job", async () => {
-    const rows = await listCompletenessInboxForOwner(prisma as never, {
+    const { rows } = await listCompletenessInboxForOwner(prisma as never, {
       userId: "u1",
     });
     expect(rows.map((r) => r.inspectionId)).toEqual(["water-job"]);

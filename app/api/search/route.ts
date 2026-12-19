@@ -1,8 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import {
+  resolveClientReach,
+  resolveInspectionReach,
+  resolveReportFinancialReach,
+  resolveReportReach,
+} from "@/lib/auth/assert-tenancy";
+import { moneySafe } from "@/lib/auth/redact-money";
 import { prisma } from "@/lib/prisma";
-import { parseSearchQuery, toPostgresTsquery } from "@/lib/search-utils";
+import type { Prisma } from "@prisma/client";
+import {
+  MAX_SEARCH_LENGTH,
+  escapeLike,
+} from "@/lib/search-utils";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
 
@@ -28,11 +39,20 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const q = searchParams.get("q");
-    const limit = Math.min(parseInt(searchParams.get("limit") || "20"), 100);
+    // A negative "take" makes Prisma page backwards past the cap.
+    const asked = parseInt(searchParams.get("limit") || "20", 10);
+    const limit = asked > 0 ? Math.min(asked, 100) : 20;
 
-    // Parse and validate query
-    const query = parseSearchQuery(q || "");
-    if (!query) {
+    if ((q || "").trim().length > MAX_SEARCH_LENGTH) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: `Search is limited to ${MAX_SEARCH_LENGTH} characters.`,
+        status: 400,
+      });
+    }
+
+    const rawQuery = (q || "").trim();
+    if (rawQuery.length < 2) {
       return apiError(request, {
         code: "VALIDATION",
         message: "Search query must be at least 2 characters",
@@ -40,68 +60,199 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const tsquery = toPostgresTsquery(query);
+    // This replaces raw full-text SQL that named camelCase columns unquoted, so
+    // PostgreSQL rejected it and the whole search failed. Typed text is matched
+    // as written, because references and names must not be stemmed or dropped.
+    // Every word must match somewhere on the record, so "queen st sam" still
+    // finds a job by street plus technician.
+    const words = rawQuery.split(/\s+/).filter(Boolean);
+    const like = (text: string) =>
+      ({ contains: escapeLike(text), mode: "insensitive" }) as const;
 
-    // Search reports
-    const reportLimit = Math.ceil(limit / 3);
-    const reports = await prisma.$queryRaw<any[]>`
-      SELECT
-        id,
-        reportNumber,
-        clientName,
-        propertyAddress,
-        hazardType,
-        status,
-        createdAt,
-        ts_rank(search_vector, to_tsquery('english', ${tsquery})) as rank
-      FROM "Report"
-      WHERE
-        "userId" = ${session.user.id}
-        AND search_vector @@ to_tsquery('english', ${tsquery})
-      ORDER BY rank DESC, "updatedAt" DESC
-      LIMIT ${reportLimit}
-    `;
-
-    // Search clients
-    const clientLimit = Math.ceil(limit / 3);
-    const clients = await prisma.$queryRaw<any[]>`
-      SELECT
-        id,
-        name,
-        email,
-        phone,
-        company,
-        createdAt,
-        ts_rank(search_vector, to_tsquery('english', ${tsquery})) as rank
-      FROM "Client"
-      WHERE
-        "userId" = ${session.user.id}
-        AND search_vector @@ to_tsquery('english', ${tsquery})
-      ORDER BY rank DESC
-      LIMIT ${clientLimit}
-    `;
+    // The shared reach, not a bare userId: it also drops records made for a
+    // former employer. Linked names on jobs go through it too, because a job
+    // may carry a bad link to another company's client or report.
+    // Reports are listed under the rule their own page opens with, so nobody is
+    // offered a result that answers "not found".
+    const [clientReach, reportReach, openableReports] = await Promise.all([
+      resolveClientReach(session),
+      resolveReportReach(session),
+      resolveReportFinancialReach(session),
+    ]);
+    const perType = Math.ceil(limit / 3);
+    // ILIKE with every wildcard escaped is a case-insensitive exact match.
+    // Exact matches are fetched first so newer partial ones cannot push them
+    // out of the limited result list.
+    const exact = { equals: escapeLike(rawQuery), mode: "insensitive" } as const;
+    const exactFirst = async <T extends { id: string }, W>(
+      find: (where: W) => Promise<T[]>,
+      exactWhere: W,
+      partialWhere: W,
+    ) => {
+      const [first, rest] = await Promise.all([find(exactWhere), find(partialWhere)]);
+      const ids = new Set(first.map((row) => row.id));
+      return [
+        ...first.map((row) => ({ ...row, rank: 1 })),
+        ...rest.filter((row) => !ids.has(row.id)).map((row) => ({ ...row, rank: 0.1 })),
+      ].slice(0, perType);
+    };
+    const findReports = (where: Prisma.ReportWhereInput) =>
+      prisma.report.findMany({
+        where,
+        select: {
+          id: true,
+          reportNumber: true,
+          clientName: true,
+          propertyAddress: true,
+          hazardType: true,
+          status: true,
+        },
+        orderBy: { updatedAt: "desc" },
+        take: perType,
+      });
+    const findClients = (where: Prisma.ClientWhereInput) =>
+      prisma.client.findMany({
+        where,
+        select: { id: true, name: true, email: true, phone: true, company: true },
+        orderBy: { updatedAt: "desc" },
+        take: perType,
+      });
+    const [reports, clients] = await Promise.all([
+      openableReports.ok
+        ? exactFirst(
+            findReports,
+            {
+              AND: [
+                openableReports.data,
+                { OR: [{ reportNumber: exact }, { clientName: exact }] },
+              ],
+            },
+            {
+              AND: [
+                openableReports.data,
+                ...words.map((word) => ({
+                  OR: [
+                    { reportNumber: like(word) },
+                    { clientName: like(word) },
+                    { propertyAddress: like(word) },
+                    { hazardType: like(word) },
+                    { waterCategory: like(word) },
+                    { description: like(word) },
+                  ],
+                })),
+              ],
+            },
+          )
+        : [],
+      clientReach.ok
+        ? exactFirst(
+            findClients,
+            {
+              AND: [
+                clientReach.data,
+                { OR: [{ name: exact }, { email: exact }, { phone: exact }] },
+              ],
+            },
+            {
+              AND: [
+                clientReach.data,
+                ...words.map((word) => ({
+                  OR: [
+                    { name: like(word) },
+                    { email: like(word) },
+                    { phone: like(word) },
+                    { company: like(word) },
+                  ],
+                })),
+              ],
+            },
+          )
+        : [],
+    ]);
 
     // Search inspections
-    const inspectionLimit = Math.ceil(limit / 3);
-    const inspections = await prisma.$queryRaw<any[]>`
-      SELECT
-        id,
-        inspectionNumber,
-        propertyAddress,
-        technicianName,
-        status,
-        createdAt,
-        ts_rank(search_vector, to_tsquery('english', ${tsquery})) as rank
-      FROM "Inspection"
-      WHERE
-        "userId" = ${session.user.id}
-        AND search_vector @@ to_tsquery('english', ${tsquery})
-      ORDER BY rank DESC
-      LIMIT ${inspectionLimit}
-    `;
+    const reach = await resolveInspectionReach(session);
+    if (!reach.ok) {
+      return apiError(request, {
+        code: "UNAUTHORIZED",
+        message: reach.reason,
+        status: reach.status,
+      });
+    }
+    const fieldsMatching = (text: string) => {
+      const match = like(text);
+      return {
+        OR: [
+          { inspectionNumber: match },
+          { jobNumber: match },
+          { claimNumber: match },
+          { insuredName: match },
+          { propertyAddress: match },
+          { technicianName: match },
+          ...(clientReach.ok
+            ? [{ client: { is: { AND: [clientReach.data, { name: match }] } } }]
+            : []),
+          ...(reportReach.ok
+            ? [{ report: { is: { AND: [reportReach.data, { clientName: match }] } } }]
+            : []),
+        ],
+      };
+    };
+    const inspectionSelect = {
+      id: true,
+      inspectionNumber: true,
+      jobNumber: true,
+      claimNumber: true,
+      propertyAddress: true,
+      technicianName: true,
+      status: true,
+      createdAt: true,
+    } as const;
+    // Exact job, claim or inspection numbers come first so a newer partial
+    // match can never push them out of the limited result list.
+    const [exactMatches, partialMatches] = await Promise.all([
+      prisma.inspection.findMany({
+        where: {
+          AND: [
+            reach.data,
+            {
+              OR: [
+                { jobNumber: exact },
+                { claimNumber: exact },
+                { inspectionNumber: exact },
+              ],
+            },
+          ],
+        },
+        select: inspectionSelect,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        take: perType,
+      }),
+      prisma.inspection.findMany({
+        where: {
+          AND: [
+            reach.data,
+            {
+              OR: [
+                fieldsMatching(rawQuery),
+                { AND: words.map(fieldsMatching) },
+              ],
+            },
+          ],
+        },
+        select: inspectionSelect,
+        orderBy: { updatedAt: "desc" },
+        take: perType,
+      }),
+    ]);
+    const exactIds = new Set(exactMatches.map((i) => i.id));
+    const inspections = [
+      ...exactMatches,
+      ...partialMatches.filter((i) => !exactIds.has(i.id)),
+    ].slice(0, perType);
 
     const results = {
-      query,
+      query: rawQuery,
       results: {
         reports: reports.map((r) => ({
           id: r.id,
@@ -132,11 +283,18 @@ export async function GET(request: NextRequest) {
         inspections: inspections.map((i) => ({
           id: i.id,
           type: "inspection" as const,
-          title: i.inspectionNumber,
-          description: `${i.propertyAddress}${i.technicianName ? ` - ${i.technicianName}` : ""}`,
+          title: i.jobNumber ?? i.inspectionNumber,
+          description: [
+            i.jobNumber && i.inspectionNumber,
+            i.claimNumber && `Claim ${i.claimNumber}`,
+            i.propertyAddress,
+            i.technicianName,
+          ].filter(Boolean).join(" - "),
           url: `/dashboard/inspections/${i.id}`,
-          rank: i.rank,
+          rank: exactIds.has(i.id) ? 1 : 0.1,
           metadata: {
+            jobNumber: i.jobNumber,
+            claimNumber: i.claimNumber,
             status: i.status,
             propertyAddress: i.propertyAddress,
             technicianName: i.technicianName,
@@ -146,7 +304,8 @@ export async function GET(request: NextRequest) {
       totalCount: reports.length + clients.length + inspections.length,
     };
 
-    return NextResponse.json(results);
+    // RA-8494: nothing selected here is money; this keeps it so.
+    return NextResponse.json(await moneySafe(session, results));
   } catch (error) {
     return fromException(request, error, { stage: "search" });
   }

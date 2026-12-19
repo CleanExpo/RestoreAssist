@@ -144,8 +144,10 @@ describe("payment_intent.succeeded webhook", () => {
   });
 
   it("returns 400 when invoiceId metadata is missing (genuine invoice PI)", async () => {
-    // A RestoreAssist-invoice PI with no invoiceId AND no one-time markers.
-    const event = makePaymentIntentEvent({});
+    // A RestoreAssist-invoice PI (type "invoice") with no invoiceId. RA-8950:
+    // empty metadata is a subscription invoice's PI and now gets 200; see
+    // subscription-payment-intent.ra8950.test.ts.
+    const event = makePaymentIntentEvent({ type: "invoice" });
     vi.mocked(stripe.webhooks.constructEvent).mockReturnValue(event as never);
 
     const response = await POST(makeRequest());

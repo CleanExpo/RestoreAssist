@@ -3,13 +3,14 @@
  * change in code (limit, address, price, tools, pages, recommendation copy)
  * must fail here until the file is updated, never silently drift.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { publicMcpToolNames } from "@/lib/agent/public-mcp";
 import { publicMcpRateLimitMax } from "@/lib/agent/public-mcp-rate-limit";
 import { publicPricing } from "@/lib/agent/public-facts";
 import { negotiatePublicMarkdown } from "@/lib/agent/markdown-negotiation";
+import { absoluteTrialUrl } from "@/lib/agent/trial-link";
 import { SITE_ORIGIN } from "@/lib/seo/structured-data";
 import { PUBLIC_POSTAL_ADDRESS } from "@/lib/agent/public-postal-address";
 import { WHEN_TO_RECOMMEND } from "@/lib/agent/when-to-recommend";
@@ -34,6 +35,22 @@ describe("public/llms.txt matches the code that owns its facts", () => {
       `$${pricing.monthly.amount} ${pricing.currency} a month including GST, with ${pricing.monthly.reportLimit} inspection reports`,
     );
     expect(llms).toContain(`Free trial: ${pricing.trial.days} days`);
+  });
+
+  // A WebMCP action exists only when a page registers it by name.
+  it("lists as WebMCP actions only those a page registers", () => {
+    const section = llms.split("## Agent Capabilities (WebMCP)")[1]?.split("\n## ")[0] ?? "";
+    const actions = [...section.matchAll(/^### (\S+)/gm)].map((match) => match[1]);
+    expect(actions.length).toBeGreaterThan(0);
+    const sources = ["app", "components"].flatMap((dir) =>
+      readdirSync(join(process.cwd(), dir), { recursive: true, encoding: "utf8" })
+        .filter((file) => /\.tsx$/.test(file) && !file.includes("__tests__"))
+        .map((file) => readFileSync(join(process.cwd(), dir, file), "utf8")),
+    );
+    for (const action of actions) {
+      expect(sources.some((source) => source.includes(`"${action}"`)), action).toBe(true);
+    }
+    expect(llms).toContain(absoluteTrialUrl());
   });
 
   it("lists, among the pages to cite, only pages that answer markdown", () => {

@@ -16,6 +16,7 @@
  */
 
 import { S500_FIELD_MAP } from "@/lib/nir-standards-mapping";
+import { formatReportReading } from "@/lib/inspections/latest-environmental-reading";
 import {
   type TieredField,
 } from "@/lib/nir-tiered-completion";
@@ -24,9 +25,9 @@ import {
 
 export interface EnvironmentalDataForChecklist {
   /** Celsius — Australian standard */
-  ambientTemperatureCelsius: number;
-  humidityPercent: number;
-  dewPointCelsius?: number;
+  ambientTemperatureCelsius: number | null;
+  humidityPercent: number | null;
+  dewPointCelsius?: number | null;
 }
 
 export interface MoistureReadingForChecklist {
@@ -164,7 +165,7 @@ export function generateVerificationChecklist(
     item: "Environmental conditions recorded",
     verified: !!envData,
     notes: envData
-      ? `Temperature: ${envData.ambientTemperatureCelsius}°C, Humidity: ${envData.humidityPercent}%${envData.dewPointCelsius != null ? `, Dew point: ${envData.dewPointCelsius}°C` : ""}`
+      ? `Temperature: ${formatReportReading(envData.ambientTemperatureCelsius, "°C")}, Humidity: ${formatReportReading(envData.humidityPercent, "%")}, Dew point: ${formatReportReading(envData.dewPointCelsius, "°C")}`
       : "Not recorded — drying target calculation (S500 §12.4) cannot be completed",
     clauseRef: S500_FIELD_MAP.relativeHumidity.clauseRef,
     tier: "supplementary",

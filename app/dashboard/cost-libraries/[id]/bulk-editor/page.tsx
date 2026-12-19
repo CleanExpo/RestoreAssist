@@ -11,12 +11,24 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import toast from "react-hot-toast";
+import {
+  formatCostItemRate,
+  isRateHidden,
+  rateInputValue,
+  type CostItemRate,
+} from "@/lib/pricing/cost-item-rate";
+import {
+  PriceEditLockNotice,
+  canEditPricesFrom,
+} from "@/components/cost-libraries/PriceEditLockNotice";
 
 interface CostItem {
   id: string;
   category: string;
   description: string;
-  rate: number;
+  // RA-8602: null when the caller may not see prices.
+  // RA-9101: read only through lib/pricing/cost-item-rate.
+  rate: CostItemRate;
   unit: string;
   createdAt: string;
   updatedAt: string;
@@ -63,7 +75,7 @@ function itemToRow(item: CostItem): RowState {
       id: item.id,
       category: item.category,
       description: item.description,
-      rate: item.rate.toString(),
+      rate: rateInputValue(item.rate),
       unit: item.unit,
       isNew: false,
       toDelete: false,
@@ -99,6 +111,8 @@ export default function CostLibraryBulkEditorPage({
   const [rows, setRows] = useState<RowState[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // RA-9101: false until the API says this caller may change prices.
+  const [canEditPrices, setCanEditPrices] = useState(false);
 
   // Checkbox selection
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -131,6 +145,7 @@ export default function CostLibraryBulkEditorPage({
         const data = await res.json();
         const lib: CostLibrary = data.library ?? data;
         setLibrary(lib);
+        setCanEditPrices(canEditPricesFrom(data));
         setRows(lib.items.map(itemToRow));
       } catch (err) {
         console.error("Error fetching cost library:", err);
@@ -166,7 +181,7 @@ export default function CostLibraryBulkEditorPage({
             row.original === null ||
             updated.category !== row.original.category ||
             updated.description !== row.original.description ||
-            updated.rate !== row.original.rate.toString() ||
+            updated.rate !== rateInputValue(row.original.rate) ||
             updated.unit !== row.original.unit;
           return { ...row, current: updated, dirty: isDirty };
         }),
@@ -227,10 +242,13 @@ export default function CostLibraryBulkEditorPage({
       prev.map((row) => {
         if (row.current.toDelete) return row;
         if (toSelected && !selected.has(row.current.id)) return row;
+        // RA-8602: a hidden rate is unknown to this caller, never zero.
+        if (row.original !== null && isRateHidden(row.original.rate)) return row;
         const currentRate = parseFloat(row.current.rate) || 0;
         const newRate = (currentRate * multiplier).toFixed(2);
         const isDirty =
-          row.original === null || newRate !== row.original.rate.toString();
+          row.original === null ||
+          newRate !== rateInputValue(row.original.rate);
         return {
           ...row,
           current: { ...row.current, rate: newRate },
@@ -429,7 +447,9 @@ export default function CostLibraryBulkEditorPage({
         title="Click to edit"
       >
         {field === "rate" ? (
-          value ? (
+          !value && row.original !== null && isRateHidden(row.original.rate) ? (
+            <span className="text-slate-500 italic">{formatCostItemRate(null)}</span>
+          ) : value ? (
             `$${parseFloat(value).toFixed(2)}`
           ) : (
             <span className="text-slate-500 italic">—</span>
@@ -462,6 +482,27 @@ export default function CostLibraryBulkEditorPage({
           Back to Cost Libraries
         </Link>
         <p className="text-brand-slate dark:text-slate-400">Library not found.</p>
+      </div>
+    );
+  }
+
+  // RA-9101: the bulk editor only changes prices. A caller who may not
+  // change them sees why, with a way back, instead of controls the API
+  // would refuse.
+  if (!canEditPrices) {
+    return (
+      <div className="space-y-6">
+        <Link
+          href={`/dashboard/cost-libraries/${id}`}
+          className="inline-flex items-center gap-2 text-brand-slate dark:text-slate-400 hover:text-brand-navy dark:hover:text-white transition-colors text-sm"
+        >
+          <ArrowLeft size={16} />
+          Back to {library.name}
+        </Link>
+        <h1 className="text-3xl font-semibold">
+          Bulk Editor — {library.name}
+        </h1>
+        <PriceEditLockNotice />
       </div>
     );
   }

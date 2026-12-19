@@ -62,7 +62,9 @@ const postReq = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockSession.mockResolvedValue({ user: { id: "u_tech" } });
+  // RA-7664: the session carries ADMIN so the database role (USER) is what
+  // refuses the technician, not the JWT pre-check.
+  mockSession.mockResolvedValue({ user: { id: "u_tech", role: "ADMIN" } });
   pricingFindMany.mockResolvedValue([
     { partNumber: "P-1", averageUnitPriceAU: 4242, medianUnitPriceAU: 4040 },
   ]);
@@ -92,18 +94,25 @@ describe("/api/ascora/pricing-database for a technician", () => {
     expect(pricingUpdate).not.toHaveBeenCalled();
   });
 
-  it("GET still answers a MANAGER (positive control)", async () => {
+  // RA-7664: the table mixes every business's prices, so a business MANAGER or
+  // tenant ADMIN is now refused too. The operator positive control lives in
+  // operator-only.test.ts.
+  it("GET now refuses a MANAGER (RA-7664 operator-only)", async () => {
+    mockSession.mockResolvedValue({ user: { id: "u_mgr", role: "MANAGER" } });
     userFindUnique.mockResolvedValue(userRow("MANAGER"));
     const res = await GET(getReq());
-    expect(res.status).toBe(200);
-    expect(pricingFindMany).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(403);
+    expect(pricingFindMany).not.toHaveBeenCalled();
   });
 
-  it("POST still records for an ADMIN (positive control)", async () => {
-    userFindUnique.mockResolvedValue(userRow("ADMIN"));
+  it("POST now refuses a tenant ADMIN (RA-7664 operator-only)", async () => {
+    vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "u_someone_else");
+    userFindUnique.mockResolvedValue({ ...userRow("ADMIN"), id: "u_tech" });
     const res = await POST(postReq());
-    expect(res.status).toBe(200);
-    expect(pricingUpdate).toHaveBeenCalledTimes(1);
+    vi.unstubAllEnvs();
+    expect(res.status).toBe(403);
+    expect(pricingFindUnique).not.toHaveBeenCalled();
+    expect(pricingUpdate).not.toHaveBeenCalled();
   });
 
   it("GET without a session is 401", async () => {

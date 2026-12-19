@@ -1,0 +1,27 @@
+{
+  "id": "homeowner-retry-approvals",
+  "title": "Recover a missing approval after a connection error",
+  "persona": "homeowner",
+  "claimType": "fire",
+  "country": "AU",
+  "region": "NSW",
+  "steps": [
+    {
+      "action": "Open a fire job with one pending approval while the approvals request is set to fail.",
+      "expected": "The approvals section explains that it could not load and offers Try again."
+    },
+    {
+      "action": "Tap Try again while the fault persists.",
+      "expected": "The error remains visible and the portal does not claim that all approvals are complete."
+    },
+    {
+      "action": "Restore the connection and tap Try again.",
+      "expected": "The pending form appears once without a page reload and the error clears."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-client.md",
+    "finding": 12
+  },
+  "status": "capability"
+}

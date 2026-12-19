@@ -3,28 +3,12 @@ import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installFakeSignatureCanvas } from "@/tests/helpers/fake-signature-canvas";
 import SignaturePad from "../SignaturePad";
 
 const reactActEnvironment = globalThis as unknown as {
   IS_REACT_ACT_ENVIRONMENT?: boolean;
 };
-
-function armCanvas() {
-  HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
-    setTransform: vi.fn(),
-    scale: vi.fn(),
-    beginPath: vi.fn(),
-    moveTo: vi.fn(),
-    lineTo: vi.fn(),
-    stroke: vi.fn(),
-    clearRect: vi.fn(),
-  })) as never;
-  HTMLCanvasElement.prototype.toDataURL = vi.fn(
-    () => "data:image/png;base64,AA",
-  );
-  HTMLCanvasElement.prototype.setPointerCapture = vi.fn();
-  HTMLCanvasElement.prototype.releasePointerCapture = vi.fn();
-}
 
 function drawInk(canvas: HTMLCanvasElement) {
   fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10, pointerId: 1 });
@@ -35,7 +19,7 @@ function drawInk(canvas: HTMLCanvasElement) {
 describe("SignaturePad consent state (RA-8237)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    armCanvas();
+    installFakeSignatureCanvas();
   });
 
   describe("without act, so React schedules effects as it does in a browser", () => {

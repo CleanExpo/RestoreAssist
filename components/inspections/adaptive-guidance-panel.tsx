@@ -34,6 +34,11 @@ import {
 
 interface AdaptiveGuidancePanelProps {
   stepKey: string;
+  /**
+   * RA-9008: the workflow's job type. A trauma job reuses water stepKeys but
+   * must not be shown (or gated on) the water guidance.
+   */
+  jobType: string | null;
   stepTitle: string;
   stepDescription: string | null;
   stepDescriptionShort: string | null;
@@ -51,6 +56,7 @@ interface AdaptiveGuidancePanelProps {
 
 export function AdaptiveGuidancePanel({
   stepKey,
+  jobType,
   stepTitle: _stepTitle,
   stepDescription,
   stepDescriptionShort,
@@ -60,7 +66,7 @@ export function AdaptiveGuidancePanel({
   stepStatus,
   onConfirmationsComplete,
 }: AdaptiveGuidancePanelProps) {
-  const guidance = getStepGuidance(stepKey);
+  const guidance = getStepGuidance(stepKey, jobType);
   const [checkedSubSteps, setCheckedSubSteps] = useState<Set<string>>(
     new Set(),
   );
@@ -81,14 +87,14 @@ export function AdaptiveGuidancePanel({
   // Notify parent about confirmation status
   useEffect(() => {
     if (!onConfirmationsComplete) return;
-    const requiredQs = getRequiredConfirmations(stepKey);
+    const requiredQs = getRequiredConfirmations(stepKey, jobType);
     if (requiredQs.length === 0) {
       onConfirmationsComplete(true);
       return;
     }
     const allConfirmed = requiredQs.every((q) => confirmedQuestions.has(q.id));
     onConfirmationsComplete(allConfirmed);
-  }, [confirmedQuestions, stepKey, onConfirmationsComplete]);
+  }, [confirmedQuestions, stepKey, jobType, onConfirmationsComplete]);
 
   const toggleSubStep = useCallback((id: string) => {
     setCheckedSubSteps((prev) => {
@@ -108,8 +114,8 @@ export function AdaptiveGuidancePanel({
     });
   }, []);
 
-  const _hasGuidance = hasApprenticeGuidance(stepKey);
-  const hasAlerts = hasExperiencedAlerts(stepKey);
+  const _hasGuidance = hasApprenticeGuidance(stepKey, jobType);
+  const hasAlerts = hasExperiencedAlerts(stepKey, jobType);
 
   // ============================================
   // EXPERIENCED MODE — minimal, exception-only

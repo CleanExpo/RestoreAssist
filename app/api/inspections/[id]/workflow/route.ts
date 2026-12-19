@@ -21,7 +21,7 @@ import {
   buildStepStandardsGuide,
   type StepStandardsGuide,
 } from "@/lib/evidence/workflow-definitions";
-import { resolveJobJurisdiction } from "@/lib/documents/job-jurisdiction";
+import { standardsJurisdictionFor } from "@/lib/evidence/job-standards-jurisdiction";
 
 /**
  * RA-9007: the live step wording, edition-correct citations and advisory
@@ -39,13 +39,18 @@ async function loadStandardsGuide(
       where: { id: inspectionId },
       select: { propertyCountry: true },
     });
-    const { jurisdiction } = resolveJobJurisdiction({
-      inspectionPropertyCountry: inspection?.propertyCountry ?? null,
+    return buildStepStandardsGuide(
+      jobType,
+      standardsJurisdictionFor(inspection?.propertyCountry),
+    );
+  } catch (err) {
+    // RA-9008: the page still works without the guide, so this stays a
+    // warning, but a whole job type's checks now hang off it: say so.
+    console.warn("[workflow-guide] standards guide failed", {
+      inspectionId,
+      jobType,
+      err,
     });
-    const standardsJurisdiction =
-      jurisdiction === null ? null : jurisdiction === "NZ" ? "NZ" : "AU";
-    return buildStepStandardsGuide(jobType, standardsJurisdiction);
-  } catch {
     return null;
   }
 }

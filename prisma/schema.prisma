@@ -8169,7 +8169,7 @@ model MakeSafeAction {
   @@index([inspectionId])
 }
 
-// RA-1136b: Scope Variation — ICA Code of Practice §5 + Insurance Contracts Act 1984
+// RA-1136b: Scope Variation — insurer approval practice (not a General Insurance Code clause)
 model ScopeVariation {
   id                  String              @id @default(cuid())
   inspectionId        String

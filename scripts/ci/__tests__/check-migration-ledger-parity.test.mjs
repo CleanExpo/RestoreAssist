@@ -95,6 +95,60 @@ test("fails as drift on the 503 the sandbox returns today", async () => {
   assert.match(result.reason, /"drift" \(HTTP 503\): Could not read the migration ledger/);
 });
 
+// RA-9118. Production's status is untrusted input. A status nested 200,000
+// arrays deep makes JSON.stringify overflow the stack, so the gate threw and
+// wrote no failure title at all. Any non-string status is red, by its type.
+function deeplyNested(depth) {
+  let value = "x";
+  for (let i = 0; i < depth; i += 1) value = [value];
+  return value;
+}
+
+test("untrusted health text is cut to 120 characters and stays on one line", () => {
+  const expected = expectedMigrationLedger(repoWith(NAMES));
+  const long = "x".repeat(5000);
+  const statusLong = compareLedger(200, { ...healthyPayload(NAMES), status: long }, expected);
+  assert.equal(statusLong.code, EXIT.DRIFT);
+  assert.ok(statusLong.reason.includes(`"${"x".repeat(120)}..."`), statusLong.reason.slice(0, 200));
+  assert.ok(statusLong.reason.length < 220, `reason is ${statusLong.reason.length} characters`);
+  const errorLong = compareLedger(503, { status: "drift", error: long }, expected);
+  assert.equal(errorLong.code, EXIT.DRIFT);
+  assert.ok(errorLong.reason.length < 220, `reason is ${errorLong.reason.length} characters`);
+  assert.ok(errorLong.reason.endsWith("x".repeat(120) + "..."), errorLong.reason.slice(-200));
+  const newline = compareLedger(200, { ...healthyPayload(NAMES), status: "a\nb" }, expected);
+  assert.ok(!newline.reason.includes("\n"), newline.reason);
+  // Sweep on cf95a35b: no line break of any kind survives, so the plain log line stays one line.
+  const breaks = compareLedger(200, { status: "drift", error: "first\nsecond\r\nthird\rfourth" }, expected);
+  assert.ok(!/[\r\n]/.test(breaks.reason), JSON.stringify(breaks.reason));
+  assert.match(breaks.reason, /first second third fourth$/);
+  // Sweep on cf95a35b: the cut counts characters, never splitting one made of two UTF-16 units.
+  const smile = "\u{1F600}";
+  const fits = compareLedger(200, { ...healthyPayload(NAMES), status: "x".repeat(119) + smile }, expected);
+  assert.ok(fits.reason.includes(`"${"x".repeat(119)}${smile}"`), fits.reason.slice(0, 160));
+  const over = compareLedger(200, { ...healthyPayload(NAMES), status: "x".repeat(120) + smile }, expected);
+  assert.ok(over.reason.includes(`"${"x".repeat(120)}..."`), over.reason.slice(0, 160));
+  const atCut = compareLedger(200, { ...healthyPayload(NAMES), status: "x".repeat(119) + smile + "y" }, expected);
+  assert.ok(atCut.reason.includes(`"${"x".repeat(119)}${smile}..."`), atCut.reason.slice(0, 160));
+  const undefinedStatus = compareLedger(200, { ...healthyPayload(NAMES), status: undefined }, expected);
+  assert.equal(undefinedStatus.code, EXIT.DRIFT);
+  assert.match(undefinedStatus.reason, /health reports null \(HTTP 200\)/);
+});
+
+test("a status that is not a string is drift described by its type, never a crash", () => {
+  const expected = expectedMigrationLedger(repoWith(NAMES));
+  for (const [status, type] of [
+    [deeplyNested(200000), "an array"],
+    [{ nested: { deep: true } }, "an object"],
+    [7, "a number"],
+    [true, "a boolean"],
+    [null, "null"],
+  ]) {
+    const result = compareLedger(200, { ...healthyPayload(NAMES), status }, expected);
+    assert.equal(result.code, EXIT.DRIFT, type);
+    assert.match(result.reason, new RegExp("health reports " + type + " \\(HTTP 200\\)"), result.reason);
+  }
+});
+
 test("fails as drift when a migration failed or rolled back, even if the totals match", async () => {
   for (const counts of [
     { applied: 2, failed: 1, rolled_back: 0, total: 3 },

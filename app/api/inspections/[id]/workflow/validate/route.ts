@@ -10,6 +10,7 @@ import {
 } from "@/lib/evidence/submission-validator";
 import type { WorkflowForValidation } from "@/lib/evidence/submission-validator";
 import { COUNTABLE_EVIDENCE_WHERE } from "@/lib/evidence/countable-evidence";
+import { standardsJurisdictionFor } from "@/lib/evidence/job-standards-jurisdiction";
 
 /**
  * GET /api/inspections/[id]/workflow/validate
@@ -48,6 +49,7 @@ export async function GET(
     const workflow = await prisma.inspectionWorkflow.findFirst({
       where: { inspectionId: id },
       include: {
+        inspection: { select: { propertyCountry: true } },
         steps: {
           orderBy: { stepOrder: "asc" },
           select: {
@@ -96,7 +98,10 @@ export async function GET(
       })),
     };
 
-    const result = validateWorkflowEvidence(workflowForValidation);
+    const result = validateWorkflowEvidence(
+      workflowForValidation,
+      standardsJurisdictionFor(workflow.inspection?.propertyCountry),
+    );
 
     return NextResponse.json({
       validation: result,

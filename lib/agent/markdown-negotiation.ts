@@ -1,3 +1,4 @@
+import { parseAccept, qualityFor } from "@/lib/agent/accept-header";
 import {
   hasPublicMarkdown,
   markdownForPath,
@@ -69,11 +70,30 @@ export const KNOWN_APP_ROOTS = new Set([
  * Public campaign URLs rewritten to static HTML in next.config.mjs.
  * They are not app directories, so they are not part of KNOWN_APP_ROOTS.
  */
-const REWRITE_ROOTS = new Set([
+export const REWRITE_ROOTS = new Set([
   "30-in-30",
   "cost-calculator",
   "features-gallery",
   "teardown",
+]);
+
+/**
+ * Roots outside PASSTHROUGH_PREFIXES that have routes below them in app/. A
+ * path below any other root is missing, whether the root is a page or a
+ * campaign rewrite. The negotiation test checks this set against app/.
+ */
+const ROOTS_WITH_CHILD_ROUTES = new Set([
+  ".well-known",
+  "blog",
+  "contractors",
+  "dev",
+  "help",
+  "job-file-audit",
+  "landing",
+  "onboarding",
+  "pilot",
+  "pulse",
+  "resources",
 ]);
 
 /**
@@ -103,68 +123,25 @@ export const MARKDOWN_RESPONSE_HEADERS: Record<string, string> = {
   "Cache-Control": "public, max-age=300",
 };
 
-interface AcceptItem {
-  type: string;
-  q: number;
-}
-
-export function parseAccept(header: string): AcceptItem[] {
-  return header
-    .split(",")
-    .map((part) => {
-      const [typePart, ...params] = part
-        .split(";")
-        .map((piece) => piece.trim())
-        .filter(Boolean);
-      let q = 1;
-      for (const param of params) {
-        const [key, raw] = param.split("=").map((piece) => piece.trim());
-        if (key === "q") {
-          const value = Number(raw);
-          if (!Number.isNaN(value)) q = value;
-        }
-      }
-      return { type: (typePart ?? "").toLowerCase(), q };
-    })
-    .filter((item) => item.type.length > 0);
-}
-
 /**
  * True only when the client explicitly names text/markdown and does not
  * prefer text/html. A browser Accept of text/html plus a wildcard is not
  * a markdown request.
  */
-/** Quality of the most specific range that matches type, including wildcards. */
-function qualityFor(items: AcceptItem[], type: string): number {
-  const major = type.slice(0, type.indexOf("/"));
-  let best = 0;
-  let specificity = 0;
-  for (const item of items) {
-    const spec =
-      item.type === type ? 3 : item.type === `${major}/*` ? 2 : item.type === "*/*" ? 1 : 0;
-    if (spec > specificity) {
-      specificity = spec;
-      best = item.q;
-    } else if (spec === specificity && spec > 0) {
-      best = Math.max(best, item.q);
-    }
-  }
-  return specificity === 0 ? 0 : best;
-}
-
 export function prefersMarkdown(accept: string | null): boolean {
   if (!accept) return false;
   const items = parseAccept(accept);
-  const markdown = items.find((item) => item.type === "text/markdown");
-  if (!markdown || markdown.q <= 0) return false;
-  return markdown.q >= qualityFor(items, "text/html");
+  if (!items.some((item) => item.type === "text/markdown")) return false;
+  const markdown = qualityFor(items, "text/markdown");
+  return markdown > 0 && markdown >= qualityFor(items, "text/html");
 }
 
 function firstSegment(pathname: string): string {
   return normalisePublicPath(pathname).split("/").filter(Boolean)[0] ?? "";
 }
 
-function isPassthrough(pathname: string): boolean {
+/** True for a path that is never answered with markdown, whatever the client accepts. */
+export function isPassthrough(pathname: string): boolean {
   const path = normalisePublicPath(pathname);
   return PASSTHROUGH_PREFIXES.some(
     (prefix) => path === prefix || path.startsWith(`${prefix}/`),
@@ -197,7 +174,8 @@ export function negotiatePublicMarkdown(input: {
   }
 
   const root = firstSegment(path);
-  if (root && (KNOWN_APP_ROOTS.has(root) || REWRITE_ROOTS.has(root))) return null;
+  const known = KNOWN_APP_ROOTS.has(root) || REWRITE_ROOTS.has(root);
+  if (known && (path === `/${root}` || ROOTS_WITH_CHILD_ROUTES.has(root))) return null;
 
   return {
     status: 404,

@@ -18,7 +18,7 @@ import {
 } from "@/lib/compliance/make-safe-list";
 
 // RA-1136a: Make-Safe compliance gate
-// ICA Code of Practice §3.1 · AS/NZS 1170.0 · WHS Regulations 2011
+// General Insurance Code of Practice 2020 · AS/NZS 1170.0 · WHS Regulations 2011
 
 type RouteContext = { params: Promise<{ id: string }> };
 

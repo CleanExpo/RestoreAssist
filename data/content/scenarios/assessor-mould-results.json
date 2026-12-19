@@ -1,0 +1,27 @@
+{
+  "id": "assessor-mould-results",
+  "title": "Review mould results on the insurer page",
+  "persona": "assessor",
+  "claimType": "mould",
+  "country": "AU",
+  "region": "VIC",
+  "steps": [
+    {
+      "action": "Open the insurer link for a mould assessment with recorded laboratory results and a clearance criterion.",
+      "expected": "The page shows a mould assessment and omits the empty water category and class fields."
+    },
+    {
+      "action": "Compare the displayed laboratory results and spore counts with the test report.",
+      "expected": "The results and counts match the report for each recorded sample."
+    },
+    {
+      "action": "Locate the clearance criterion on the same page.",
+      "expected": "The recorded criterion is visible without downloading the PDF."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-client.md",
+    "finding": 2
+  },
+  "status": "capability"
+}

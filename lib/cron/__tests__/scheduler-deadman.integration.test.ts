@@ -102,8 +102,9 @@ describe.skipIf(!process.env.DATABASE_URL)(
         where: {
           OR: [
             { jobName: SCHEDULER_ALERT_JOB },
-            // A recorded outside call or backup claim, of any date, replaces
-            // the run-based heartbeat these tests seed (D-032).
+            // Outside-call and claim rows other suites leave behind. Since
+            // D-033 the alarm reads tick job runs only; these are cleared so
+            // the table holds nothing but what each test seeds.
             { jobName: { startsWith: "cron-external:" } },
             { jobName: { startsWith: "cron-backup:" } },
             { startedAt: { gte: at(-24 * 60) } },

@@ -100,6 +100,11 @@ const MONEY_MODELS = [
   "assessmentGeneration",
   "organizationPricingConfig",
   "companyPricingConfig",
+  // RA-8602: a cost library is a price list; every line carries a `rate`.
+  // Missing from this list, so six cost-library and cost-item routes with no
+  // owner call passed this guard.
+  "costLibrary",
+  "costItem",
 ];
 
 /**
@@ -160,6 +165,8 @@ const NO_MONEY_TO_TECHNICIAN: Record<string, string> = {
   "api/test/v1-reference-claim/issue-invoice/route.ts": "test helper, blocked unless ALLOW_TEST_HELPERS",
   "api/admin/cron-jobs/route.ts": "ADMIN only (verifyAdminFromDb + platform support operator); static job list",
   "api/admin/stats/route.ts": "ADMIN only (verifyAdminFromDb + platform support operator); counts only",
+  "api/analytics/revenue-leakage/route.ts":
+    "RA-7664: platform operator only (verifyAdminFromDb + verifyPlatformSupportOperator); a technician is refused before any query",
   "api/admin/vectorise/route.ts": "ADMIN only (verifyAdminFromDb); answers counts",
   "api/analytics/activity-feed/route.ts#GET": "selects id, title, client name, status and dates; no money column",
   "api/analytics/completion-metrics/route.ts#GET": "selects status and dates; answers day counts and completion rates",
@@ -604,6 +611,18 @@ describe("RA-8494 static guard: every money handler is classified", () => {
       expect(MONEY_SOURCE.test(`return { ${key}: row.${key} };`), key).toBe(true);
     }
   });
+
+  // RA-8602: pins the two price-list models, so dropping either from
+  // MONEY_MODELS fails here instead of passing silently.
+  it.each(["costLibrary", "costItem"])(
+    "planted: a route changing a price list (%s) with no owner call is caught",
+    (model) => {
+      const planted = {
+        "api/planted/route.ts": `export async function DELETE() { await prisma.${model}.deleteMany({ where: { id } }); return Response.json({ ok: true }); }`,
+      };
+      expect(unclassified(planted)).toEqual(["api/planted/route.ts#DELETE"]);
+    },
+  );
 
   it("planted: a route reading invoices with no owner call is caught", () => {
     const planted = {

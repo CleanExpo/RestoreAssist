@@ -3,7 +3,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
-import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  verifyAdminFromDb,
+  verifyPlatformSupportOperator,
+} from "@/lib/admin-auth";
 import {
   analyzeRevenueLeakage,
   benchmarkResolverFromPricingDb,
@@ -18,10 +21,16 @@ import {
 /**
  * GET /api/analytics/revenue-leakage — RA-7026
  *
- * Owner-only, read-only. Compares actual invoiced Ascora line items against the
- * learned ScopePricingDatabase benchmark and returns the "money left on the
- * table" report (totals, per claim type, top under-priced parts). Returns a
- * clear `connected: false` state when no Ascora integration exists yet.
+ * Read-only. Compares actual invoiced Ascora line items against the learned
+ * ScopePricingDatabase benchmark and returns the "money left on the table"
+ * report (totals, per claim type, top under-priced parts). Returns a clear
+ * `connected: false` state when no Ascora integration exists yet.
+ *
+ * RA-7664 (interim): the benchmark table has no business column, so it mixes
+ * every business's Ascora prices. Until it is scoped per business, this report
+ * answers only a RestoreAssist platform operator (DB-verified ADMIN on
+ * PLATFORM_SUPPORT_USER_IDS), checked before any query. Restoring owner access
+ * is an exit criterion of RA-7664 PR 3.
  */
 const MAX_JOBS = 5000;
 const MAX_PRICING_ROWS = 10000;
@@ -29,25 +38,23 @@ const MAX_PRICING_ROWS = 10000;
 export async function GET(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.id) {
+    const auth = await verifyAdminFromDb(session);
+    const gate = auth.response ? auth : await verifyPlatformSupportOperator(auth);
+    if (gate.response || !gate.user) {
+      const status = gate.response?.status ?? 403;
       return apiError(request, {
-        code: "UNAUTHORIZED",
-        message: "Unauthorized",
-        status: 401,
-      });
-    }
-    // RA-8494: the whole answer is money; a technician is refused before any query.
-    const priceGate = await assertMoneyViewer(session);
-    if (!priceGate.ok) {
-      return apiError(request, {
-        code: priceGate.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
-        message: priceGate.reason,
-        status: priceGate.status,
+        code: status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+        message:
+          status === 401
+            ? "Unauthorized"
+            : "This report is limited to RestoreAssist staff",
+        status,
+        stage: "operator-gate",
       });
     }
 
     const integration = await prisma.ascoraIntegration.findUnique({
-      where: { userId: session.user.id },
+      where: { userId: gate.user.id },
       select: { id: true, totalJobsImported: true, lastSyncAt: true },
     });
 

@@ -14,6 +14,7 @@ import { callAnthropic } from "@/lib/services/ai/anthropic-gateway";
 import type { AnthropicReason } from "@/lib/services/ai/anthropic-gateway";
 import { ok, fail, type ServiceResult } from "@/lib/services/_shared/result";
 import { LAB_FIELDS, parseExtraction, type ParsedExtraction } from "./schema";
+import { firstTextBlock } from "@/lib/ai/first-text-block";
 
 export type ExtractLabReason = AnthropicReason | "PARSE_FAILED" | "TIMEOUT";
 
@@ -151,7 +152,9 @@ export async function extractLabReport(args: {
     inputTokens: result.data.usage?.input_tokens ?? 0,
     outputTokens: result.data.usage?.output_tokens ?? 0,
   };
-  const first = result.data.content?.[0];
+  const first = result.data.content?.length
+    ? firstTextBlock(result.data)
+    : undefined;
   if (!first || first.type !== "text") {
     return fail("PARSE_FAILED", {
       detail: "Model returned no text block",

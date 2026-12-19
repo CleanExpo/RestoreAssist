@@ -1,6 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import { sendTrialExpiringEmail } from "@/lib/email";
 import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
+import {
+  DAILY_RUN_MAX_LATENESS_MINUTES,
+  dailyRunSlot,
+} from "./production-schedule";
 import type { CronJobResult } from "./runner";
 
 export type SendTrialRemindersOptions = {
@@ -79,15 +83,44 @@ export async function sendTrialReminders(
   let totalSent = 0;
   const perWindow: Record<string, number> = {};
 
+  // RA-8215: anchor each window to the daily slot, so a run that starts late
+  // (a dropped schedule line caught up by the hourly tick) meets the previous
+  // run's window with no gap:
+  //  - a window opens at slot + daysStart, never before now (a trial that has
+  //    ended gets no reminder);
+  //  - a window closes at now + daysEnd. The one-day window also looks
+  //    DAILY_RUN_MAX_LATENESS_MINUTES further ahead, because a trial ending
+  //    before tomorrow's run starts can be reached only today. It stops where
+  //    the three-day window opens; windows are half-open, so no trial is
+  //    in both.
+  // Overlap with the previous run is stopped by the 20-hour guard and the
+  // email ledger key (user, trial end, window).
+  const dayMs = 24 * 60 * 60 * 1000;
+  const slot = dailyRunSlot("trial-reminders", now);
+  const lookAheadMs = DAILY_RUN_MAX_LATENESS_MINUTES * 60_000;
+  const nextWindowStart = Math.min(
+    ...WINDOWS.filter((w) => w.daysStart > 0).map(
+      (w) => slot.getTime() + w.daysStart * dayMs,
+    ),
+  );
+
   for (const win of WINDOWS) {
-    const dayMs = 24 * 60 * 60 * 1000;
-    const from = new Date(now.getTime() + win.daysStart * dayMs);
-    const to = new Date(now.getTime() + win.daysEnd * dayMs);
+    const from = new Date(
+      Math.max(now.getTime(), slot.getTime() + win.daysStart * dayMs),
+    );
+    const to = new Date(
+      win.daysStart === 0
+        ? Math.min(now.getTime() + win.daysEnd * dayMs + lookAheadMs, nextWindowStart)
+        : now.getTime() + win.daysEnd * dayMs,
+    );
 
     const candidates = await prisma.user.findMany({
       where: {
         subscriptionStatus: "TRIAL",
-        trialEndsAt: { gte: from, lte: to },
+        // RA-8215: half-open [from, to). Windows that touch (the one-day
+        // window's end and the three-day window's start, or one run's end
+        // and the next run's start) can then never both select a trial.
+        trialEndsAt: { gte: from, lt: to },
       },
       select: {
         id: true,

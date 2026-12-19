@@ -317,7 +317,7 @@ export async function POST(
       }
 
       // ── RA-1136a: Make-Safe gate ────────────────────────────────────────────────
-      // ICA Code of Practice §3.1 · AS/NZS 1170.0 · WHS Regulations 2011
+      // General Insurance Code of Practice 2020 · AS/NZS 1170.0 · WHS Regulations 2011
       // All applicable hazard-control actions must be completed before submission.
       // Seed N/A placeholders when intake never created rows (otherwise every
       // new-inspection submit 422s with five "missing" blockers).
@@ -337,7 +337,7 @@ export async function POST(
 
       // ── RA-1136b: Scope Variation compliance gate ──────────────────────────────
       // Block submission if any scope variations are still PENDING approval.
-      // Implements ICA Code of Practice §5.
+      // Insurer approval practice for scope variations (not a Code clause).
       const variationGate = await checkScopeVariationGate(id);
       if (!variationGate.canSubmit) {
         return NextResponse.json(

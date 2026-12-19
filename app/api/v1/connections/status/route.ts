@@ -63,7 +63,7 @@ export async function GET(request: NextRequest) {
     const session = await getServerSession(authOptions);
     // RA-8043c: the manifest is platform infrastructure posture, and every firm
     // owner is an ADMIN, so the session path also needs the platform allowlist.
-    const auth = verifyPlatformSupportOperator(await verifyAdminFromDb(session));
+    const auth = await verifyPlatformSupportOperator(await verifyAdminFromDb(session));
     if (auth.response) {
       // No detail for unauthenticated callers — the manifest is infra posture.
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

@@ -154,8 +154,12 @@ export function markdownForPath(pathname: string): string | null {
   }
 }
 
+const MAX_SHOWN_PATH_LENGTH = 100;
+
 export function markdownNotFound(pathname: string): string {
-  const path = normalisePublicPath(pathname);
+  const full = normalisePublicPath(pathname);
+  const path =
+    full.length > MAX_SHOWN_PATH_LENGTH ? `${full.slice(0, MAX_SHOWN_PATH_LENGTH)}...` : full;
   return [
     "# Page not found",
     "",
