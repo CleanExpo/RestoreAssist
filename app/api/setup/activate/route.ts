@@ -1,3 +1,4 @@
+import { PRICING_CONFIG } from "@/lib/pricing";
 import { track } from "@/lib/analytics/track";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
@@ -12,6 +13,12 @@ import { apiError, fromException } from "@/lib/api-errors";
 function recordActivationAnalytics(payload: Record<string, unknown>): void {
   console.log("[setup] activation analytics", payload);
 }
+
+/** Checks that "Skip setup for now" does not waive. */
+export const SKIP_STILL_REQUIRED: ReadonlySet<string> = new Set([
+  "business_profile",
+  "pricing",
+]);
 
 export async function POST(request: NextRequest) {
   try {
@@ -59,7 +66,8 @@ export async function POST(request: NextRequest) {
     // user without a key had no way in. `{ skip: true }` (boolean, nothing
     // else) activates without the red-check gate; report generation stays
     // gated on the key by the report page itself. The default path is
-    // unchanged: any red check still refuses.
+    // unchanged: any red check still refuses. Business details and pricing
+    // are not waived by skip (SKIP_STILL_REQUIRED).
     let skip = false;
     try {
       const body = await request.json();
@@ -69,7 +77,15 @@ export async function POST(request: NextRequest) {
     }
 
     const checks = await runAllChecks(org.id);
-    const reds = skip ? [] : checks.filter((c) => c.status === "red");
+    // Skip exists so a business without an AI key can leave the wizard
+    // (RA-7427). It must not also waive the business details and pricing the
+    // business can fill in right there: a workspace with no rates produces a
+    // first report with empty pricing. Those two stay required under skip.
+    const reds = checks.filter(
+      (c) =>
+        c.status === "red" &&
+        (!skip || SKIP_STILL_REQUIRED.has(c.capability)),
+    );
     if (reds.length > 0) {
       // RA-1548 — kept raw: carries a top-level `failedChecks` sibling array
       // the setup wizard reads to render which capabilities blocked activation
@@ -183,7 +199,7 @@ export async function POST(request: NextRequest) {
           recipientName: user.name ?? user.email,
           loginUrl: `${process.env.NEXTAUTH_URL ?? "https://restoreassist.app"}/dashboard`,
           trialDays: TRIAL_DAYS,
-          trialCredits: 10,
+          trialCredits: PRICING_CONFIG.free.trialReportCredits,
         }),
       ).catch((err) =>
         console.error("[setup] welcome email dispatch failed:", err),

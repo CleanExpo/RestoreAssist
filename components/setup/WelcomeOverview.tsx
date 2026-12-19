@@ -66,7 +66,7 @@ const FLOW = [
   },
   {
     title: 'Report and scope',
-    body: 'Drafts are generated from what you actually captured, referenced against the IICRC standards, for you to review and correct. You approve every word before it leaves.',
+    body: 'Drafts are generated from what you actually captured, with AS-IICRC S500:2025 as the reference standard, for you to review and correct. You approve every word before it leaves.',
   },
   {
     title: 'Quote, invoice, and share',
