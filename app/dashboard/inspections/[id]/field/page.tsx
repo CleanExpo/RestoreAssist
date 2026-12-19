@@ -87,6 +87,14 @@ const STATUS_LABEL: Record<string, string> = {
 // site, front photo, equipment); every claim type has it.
 type TabId = "visit" | "readings" | "checklist";
 
+/** The tab a link to this page asks for, such as #readings. */
+function tabFromHash(): TabId | null {
+  const name = window.location.hash.slice(1);
+  return name === "visit" || name === "readings" || name === "checklist"
+    ? name
+    : null;
+}
+
 export default function FieldModePage({ params }: PageProps) {
   const { id: inspectionId } = use(params);
   const router = useRouter();
@@ -105,6 +113,9 @@ export default function FieldModePage({ params }: PageProps) {
   const waterClaim = moistureReadingsRequired(
     inspection?.claimType as IicrcClaimType | null | undefined,
   );
+  // RA-9200: a job with no claim type is graded as water (claim-type-pack.ts),
+  // so its "Add baseline" link must find the form here too.
+  const takesReadings = waterClaim || !inspection?.claimType;
 
   useEffect(() => {
     function fail() {
@@ -154,16 +165,9 @@ export default function FieldModePage({ params }: PageProps) {
         const needsMoisture = moistureReadingsRequired(
           next.claimType as IicrcClaimType | null | undefined,
         );
-        // MobileNav's Checklist shortcut links to #checklist; honour it on a
-        // water job, whose default tab is readings.
+        // A link's own tab wins; a water job otherwise opens on readings.
         if (loadedFor.current !== inspectionId) {
-          setTab(
-            window.location.hash === "#visit"
-              ? "visit"
-              : needsMoisture && window.location.hash !== "#checklist"
-                ? "readings"
-                : "checklist",
-          );
+          setTab(tabFromHash() ?? (needsMoisture ? "readings" : "checklist"));
         }
         loadedFor.current = inspectionId;
 
@@ -190,8 +194,8 @@ export default function FieldModePage({ params }: PageProps) {
   // The Checklist shortcut on this page changes only the hash.
   useEffect(() => {
     const onHash = () => {
-      if (window.location.hash === "#checklist") setTab("checklist");
-      if (window.location.hash === "#visit") setTab("visit");
+      const asked = tabFromHash();
+      if (asked) setTab(asked);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -199,10 +203,10 @@ export default function FieldModePage({ params }: PageProps) {
 
   // Non-water: bounce off moisture tab if somehow selected
   useEffect(() => {
-    if (!waterClaim && tab === "readings") {
+    if (!takesReadings && tab === "readings") {
       setTab("checklist");
     }
-  }, [waterClaim, tab]);
+  }, [takesReadings, tab]);
 
   const criticalMissing = checklist.filter(
     (i) => !i.complete && i.priority === 1,
@@ -248,7 +252,7 @@ export default function FieldModePage({ params }: PageProps) {
     );
   }
 
-  const tabs: TabId[] = waterClaim
+  const tabs: TabId[] = takesReadings
     ? ["visit", "readings", "checklist"]
     : ["visit", "checklist"];
 
@@ -316,7 +320,7 @@ export default function FieldModePage({ params }: PageProps) {
                 {photoCount}
               </span>
             </span>
-            {waterClaim ? (
+            {takesReadings ? (
               <span>
                 Moisture{" "}
                 <span className="text-brand-navy dark:text-white font-medium tabular-nums">
@@ -406,7 +410,7 @@ export default function FieldModePage({ params }: PageProps) {
       <div className="px-4 py-4">
         {tab === "visit" && <SiteVisitPanel inspectionId={inspectionId} />}
 
-        {tab === "readings" && waterClaim && (
+        {tab === "readings" && takesReadings && (
           <div className="space-y-6">
             <QuickMoistureEntry
               inspectionId={inspectionId}
@@ -465,7 +469,7 @@ export default function FieldModePage({ params }: PageProps) {
 
         {tab === "checklist" && (
           <div id="checklist" className="space-y-3">
-            {!waterClaim ? (
+            {!takesReadings ? (
               <div className="rounded-xl border border-brand-mist dark:border-white/10 bg-brand-navy/5 dark:bg-white/5 px-4 py-3 text-sm text-brand-slate dark:text-white/60 mb-2">
                 {claimLabel} claim — moisture readings are not required. Focus
                 on photos and claim-type evidence from the full inspection.
