@@ -54,12 +54,12 @@ export function PublicInvoicePayActions({
     <div className="border-t border-slate-100 px-6 py-5 sm:px-8 space-y-3">
       <div className="flex flex-wrap gap-3">
         {payment.online && (
-          <Button type="button" onClick={() => void payNow()} disabled={busy}>
+          <Button type="button" className="min-h-11" onClick={() => void payNow()} disabled={busy}>
             {busy ? "Opening payment…" : "Pay now"}
           </Button>
         )}
         {payment.financeUrl && (
-          <Button asChild variant="outline">
+          <Button asChild variant="outline" className="min-h-11">
             <a href={payment.financeUrl} target="_blank" rel="noopener noreferrer">
               Spread the cost
             </a>

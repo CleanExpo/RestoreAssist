@@ -194,7 +194,7 @@ export default async function ClientPortalPage({ params }: PageProps) {
       )}
 
       {reportReady && (
-        <div id={PORTAL_SECTION_IDS.report} className="scroll-mt-6">
+        <div id={PORTAL_SECTION_IDS.report} className="scroll-mt-6 space-y-5">
           <ClientPortalReportReady token={token} />
           <PortalPaySection token={token} />
         </div>

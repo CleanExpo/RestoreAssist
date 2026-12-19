@@ -8,7 +8,12 @@
  */
 
 import { useEffect, useState } from "react";
-import { Button } from "@/components/ui/button";
+import {
+  clientPortalHeading,
+  clientPortalPanelPadding,
+  clientPortalPrimaryLink,
+} from "@/lib/portal/client-portal-theme";
+import { cn } from "@/lib/utils";
 
 interface PortalInvoiceItem {
   invoiceNumber: string;
@@ -42,20 +47,24 @@ export function PortalPaySection({ token }: { token: string }) {
   if (items.length === 0) return null;
 
   return (
-    <section aria-labelledby="portal-amount-owing" className="rounded-xl border border-slate-200 bg-white p-5">
-      <h2 id="portal-amount-owing" className="text-base font-semibold text-slate-900">
+    <section aria-labelledby="portal-amount-owing" className={clientPortalPanelPadding}>
+      <h2 id="portal-amount-owing" className={clientPortalHeading}>
         Amount owing
       </h2>
       <ul className="mt-3 space-y-3">
         {items.map((item) => (
           <li key={item.invoiceNumber} className="flex items-center justify-between gap-3">
-            <span className="text-sm text-slate-700">
+            <span className="text-sm text-slate-300">
               Invoice {item.invoiceNumber}:{" "}
-              <span className="font-semibold text-slate-900">{money(item.amountDue, item.currency)}</span>
+              <span className="font-semibold text-white">{money(item.amountDue, item.currency)}</span>
             </span>
-            <Button asChild size="sm">
-              <a href={item.payPath}>View and pay</a>
-            </Button>
+            <a
+              href={item.payPath}
+              aria-label={`View and pay invoice ${item.invoiceNumber}`}
+              className={cn(clientPortalPrimaryLink, "min-h-11 shrink-0")}
+            >
+              View and pay
+            </a>
           </li>
         ))}
       </ul>
