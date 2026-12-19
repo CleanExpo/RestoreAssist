@@ -3,6 +3,7 @@ import {getServerSession} from "next-auth";
 import {authOptions} from "@/lib/auth";
 import type {Prisma} from "@prisma/client";
 import {z} from "zod";
+import {apiError} from "@/lib/api-errors";
 import {prisma} from "@/lib/prisma";
 import {approvedPhoto,businessOf,businessSelect,photoSelect,photosFor} from "@/lib/meet-technician/photo-approval";
 import {withStaff,invalid} from "@/lib/meet-technician/staff";
@@ -28,6 +29,14 @@ function view({user,photoApprovedOrganizationId,...profile}:Prisma.TechnicianPub
  const photos={...profile,photoApprovedOrganizationId};
  const business=businessOf(user);
  return {...profile,...photosFor(photos,business),photoApprovedAt:approvedPhoto(photos,business)?profile.photoApprovedAt:null};
+}
+
+/** Saves only if the profile is still as it was read, as the photo routes do. */
+async function saveIfUnchanged(request:NextRequest,where:Prisma.TechnicianPublicProfileWhereInput & {userId:string},data:Prisma.TechnicianPublicProfileUpdateManyMutationInput){
+ const {count}=await prisma.technicianPublicProfile.updateMany({where,data});
+ const saved=count?await prisma.technicianPublicProfile.findUnique({where:{userId:where.userId},select:own}):null;
+ if(!saved) return apiError(request,{status:409,code:"CONFLICT",message:"Your profile changed just now. Check it and try again."});
+ return NextResponse.json({data:view(saved)});
 }
 
 async function firstName(userId:string){
@@ -65,8 +74,7 @@ export function POST(request:NextRequest){
  if(!bio?.trim() || bio.length>600) return invalid(request,"Write a bio of up to 600 characters first.");
  if(containsBannedStandardNames(bio)) return invalid(request,"Remove IICRC, ANSI and S500 or S520 names before you publish.");
  if(body.bioDraft!==undefined && body.bioDraft!==bio) return invalid(request,"Your draft has changed. Save it again first.");
- const data=await profiles.update({where:{userId,bioDraft:bio},data:{bioApproved:bio,bioApprovedAt:new Date()},select:own});
- return NextResponse.json({data:view(data)});
+ return saveIfUnchanged(request,{userId,bioDraft:bio},{bioApproved:bio,bioApprovedAt:new Date()});
  }
  if(body?.action!=="draft") return invalid(request,"Choose a bio action.");
  if(!profile || (profile.yearsInTrade==null && !profile.certificationsText?.trim() && !profile.specialitiesText?.trim())) return invalid(request,"Add at least one fact about your work first.");
@@ -87,7 +95,6 @@ export function POST(request:NextRequest){
  const {yearsInTrade,certificationsText,specialitiesText}=profile;
  const bioDraft=await draftTechnicianBio({userId,apiKey,facts:{firstName:await firstName(userId),yearsInTrade,certificationsText,specialitiesText}});
  if(!bioDraft) return invalid(request,"We could not write a bio. Please write it yourself.");
- const data=await profiles.update({where:{userId,updatedAt:profile.updatedAt},data:{bioDraft},select:own});
- return NextResponse.json({data:view(data)});
+ return saveIfUnchanged(request,{userId,updatedAt:profile.updatedAt},{bioDraft});
  });
 }

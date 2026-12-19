@@ -7,6 +7,7 @@ import {
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
+import { validateCsrf } from "@/lib/csrf";
 import {getMeetTechnicianLink,NoJobBusinessError} from "@/lib/meet-technician/link";
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    const crossSite = validateCsrf(request);
+    if (crossSite) return crossSite;
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
       return apiError(request, {
@@ -55,6 +58,8 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    const crossSite = validateCsrf(request);
+    if (crossSite) return crossSite;
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
       return apiError(request, {

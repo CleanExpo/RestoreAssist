@@ -55,8 +55,13 @@ it("deletes nothing when the review lost a race",async()=>{
  expect((await review("reject")).status).toBe(409);
  expect(upsert).not.toHaveBeenCalled();expect(deleteFile).not.toHaveBeenCalled();
 });
-it("caps the waiting list",async()=>{
- const url=new NextRequest("http://localhost/api/test");
- expect((await GET(url)).status).toBe(200);
- expect(findMany.mock.calls[0][0].take).toBe(100);
+it("says when more photos are waiting than the list shows",async()=>{
+ const list=async(waiting:number)=>{
+ findMany.mockImplementation(async({take}:{take:number})=>Array.from({length:Math.min(waiting,take)},(_,i)=>({userId:"t"+i,...photos,user:{name:"Sam",organizationId:"org",ownedOrganizations:[]}})));
+ return (await GET(new NextRequest("http://localhost/api/test"))).json();
+ };
+ const full=await list(101);
+ expect(full.data).toHaveLength(100);expect(full.more).toBe(true);
+ const exact=await list(100);
+ expect(exact.data).toHaveLength(100);expect(exact.more).toBe(false);
 });

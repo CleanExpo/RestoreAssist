@@ -10,7 +10,7 @@ import {withStaff,invalid} from "@/lib/meet-technician/staff";
 
 function review(request:NextRequest,run:(caller:string,businessIds:string[])=>Promise<Response>){
  return withStaff(request,()=>getServerSession(authOptions),async caller=>{
- const user=await prisma.user.findUnique({where:{id:caller},select:{role:true,organizationId:true,ownedOrganizations:{select:{id:true}}}});
+ const user=await prisma.user.findUnique({where:{id:caller},select:{role:true,organizationId:true,ownedOrganizations:{select:{id:true},take:100}}});
  // An owner checks photos for each business they own, a manager for the one they work in.
  const businessIds=user?.role==="ADMIN"?user.ownedOrganizations.map(({id})=>id):user?.role==="MANAGER" && user.organizationId?[user.organizationId]:[];
  if(!businessIds.length) return apiError(request,{status:403,code:"FORBIDDEN",message:"Only an owner or manager can check photos."});
@@ -18,14 +18,17 @@ function review(request:NextRequest,run:(caller:string,businessIds:string[])=>Pr
  });
 }
 
+const PAGE=100;
+
 export function GET(request:NextRequest){
  return review(request,async (_,businessIds)=>{
  const rows=await prisma.technicianPublicProfile.findMany({
  where:awaitingIn(businessIds),
  select:{userId:true,...photoSelect,user:{select:{name:true,...businessSelect}}},
- orderBy:{updatedAt:"asc"},take:100
+ orderBy:{updatedAt:"asc"},take:PAGE+1
  });
- return NextResponse.json({data:rows.map(({userId,user,...photos})=>({userId,firstName:firstNameOf(user.name),...photosFor(photos,businessOf(user))}))});
+ // Oldest first, so the rest move up as these are checked.
+ return NextResponse.json({more:rows.length>PAGE,data:rows.slice(0,PAGE).map(({userId,user,...photos})=>({userId,firstName:firstNameOf(user.name),...photosFor(photos,businessOf(user))}))});
  });
 }
 
