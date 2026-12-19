@@ -2488,6 +2488,8 @@ model Inspection {
   authorisations  Authorisation[]
   jobAppointments JobAppointment[]
   siteVisits      SiteVisit[]
+  consumableUsages JobConsumableUsage[]
+  expenseReceipts  JobExpenseReceipt[]
 
   // RA-261 NIR phase 1 — re-modelled here per issue #963.
   // Tables existed on prod (via repair hotfix #960) but had no Prisma models.
@@ -3857,6 +3859,7 @@ model InspectionPhoto {
   cocoaCapturedAtUtc DateTime? // UTC timestamp at capture moment
   cocoaUserHash      String? // server-computed SHA-256(user.id + ":" + user.image)
   cocoaDeviceHint    String? // first 200 chars of user-agent string
+  expenseReceipts    JobExpenseReceipt[] @relation("JobExpenseReceiptPhoto")
 
   @@index([inspectionId])
   @@index([timestamp])
@@ -5320,6 +5323,11 @@ model InvoiceLineItem {
 
   // Link to original estimate item (for reference)
   estimateLineItemId String?
+  /// Gap 3 follow-up: the job consumable or receipt this line bills
+  /// ("consumable" | "receipt" + its id). Kept across invoice edits; a billed
+  /// item whose lines are all removed goes back to unbilled.
+  jobItemSourceKind  String? @db.VarChar(20)
+  jobItemSourceId    String?
 
   // Timestamps
   createdAt DateTime @default(now())
@@ -9151,6 +9159,9 @@ model SiteVisit {
   createdAt        DateTime                   @default(now())
   updatedAt        DateTime                   @updatedAt
 
+  consumableUsages JobConsumableUsage[]
+  expenseReceipts  JobExpenseReceipt[]
+
   @@unique([inspectionId, visitNumber])
   @@index([frontPhotoId])
   @@index([technicianId])
@@ -9535,3 +9546,50 @@ model InboundJobMessage {
   @@index([organizationId, userId, status, createdAt])
   @@index([inspectionId])
 }
+
+/// Gap 3 (17/12/2026): consumables used on a job, recorded per visit from the
+/// business's own consumables list (OrganizationPricingConfig.customFields,
+/// category "consumables"). Name and rate are snapshots, so a later price
+/// change does not rewrite what was used. Billing is a suggestion the user
+/// accepts; billedInvoiceId stops the same use being billed twice.
+model JobConsumableUsage {
+  id              String     @id @default(cuid())
+  inspectionId    String
+  inspection      Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  siteVisitId     String?
+  siteVisit       SiteVisit? @relation(fields: [siteVisitId], references: [id], onDelete: SetNull)
+  name            String     @db.VarChar(200)
+  quantity        Float
+  unitRateCents   Int?
+  recordedById    String?
+  billedInvoiceId String?
+  createdAt       DateTime   @default(now())
+
+  @@index([inspectionId])
+  @@index([siteVisitId])
+}
+
+/// Gap 3: a receipt for money spent on the job (tip fees, purchases), with
+/// its photo as proof for the client. amountCents is what was paid, GST
+/// included when gstIncluded is true.
+model JobExpenseReceipt {
+  id              String           @id @default(cuid())
+  inspectionId    String
+  inspection      Inspection       @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+  siteVisitId     String?
+  siteVisit       SiteVisit?       @relation(fields: [siteVisitId], references: [id], onDelete: SetNull)
+  photoId         String?
+  photo           InspectionPhoto? @relation("JobExpenseReceiptPhoto", fields: [photoId], references: [id], onDelete: SetNull)
+  description     String           @db.VarChar(300)
+  supplier        String?          @db.VarChar(200)
+  amountCents     Int
+  gstIncluded     Boolean          @default(true)
+  recordedById    String?
+  billedInvoiceId String?
+  createdAt       DateTime         @default(now())
+
+  @@index([inspectionId])
+  @@index([siteVisitId])
+  @@index([photoId])
+}
+

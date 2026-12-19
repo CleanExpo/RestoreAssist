@@ -40,6 +40,7 @@ import { DetailLoadErrorPanel } from "@/components/dashboard/DetailLoadErrorPane
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { AddonOffer } from "@/components/addons/AddonOffer";
 import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
+import { InvoiceJobItemsPanel } from "@/components/invoices/InvoiceJobItemsPanel";
 
 interface LineItem {
   id: string;
@@ -87,6 +88,7 @@ interface Invoice {
   id: string;
   invoiceNumber: string;
   status: string;
+  currency?: string;
   invoiceDate: string;
   dueDate: string;
   paidDate?: string;
@@ -138,6 +140,7 @@ interface Invoice {
   report?: {
     id: string;
     title: string;
+    inspection?: { id: string } | null;
   };
 }
 
@@ -941,6 +944,16 @@ export default function InvoiceDetailPage({
                 ))}
               </div>
             </div>
+          )}
+
+          {/* Gap 3: consumables and receipts from the job, as draft lines */}
+          {isDraft(invoice.status) && invoice.report?.inspection?.id && (
+            <InvoiceJobItemsPanel
+              invoiceId={invoice.id}
+              inspectionId={invoice.report.inspection.id}
+              currency={invoice.currency ?? "AUD"}
+              onAdded={() => void fetchInvoice()}
+            />
           )}
 
           {/* Variations */}

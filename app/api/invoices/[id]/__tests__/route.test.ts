@@ -12,6 +12,9 @@ vi.mock("@/lib/audit-log", () => ({ recordMutationAudit: vi.fn() }));
 const txInvoiceUpdate = vi.fn();
 const txLineItemDeleteMany = vi.fn();
 const txAuditCreate = vi.fn();
+const txLineItemFindMany = vi.fn().mockResolvedValue([]);
+const txConsumableUpdateMany = vi.fn();
+const txReceiptUpdateMany = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -21,7 +24,9 @@ vi.mock("@/lib/prisma", () => ({
         // D-025 row lock; its effect is proven in the DB integration test.
         // RA-8273: the row lock now returns the locked status row.
         $queryRaw: vi.fn().mockResolvedValue([{ status: "DRAFT" }]),
-        invoiceLineItem: { deleteMany: txLineItemDeleteMany },
+        invoiceLineItem: { deleteMany: txLineItemDeleteMany, findMany: txLineItemFindMany },
+        jobConsumableUsage: { updateMany: txConsumableUpdateMany },
+        jobExpenseReceipt: { updateMany: txReceiptUpdateMany },
         invoice: { update: txInvoiceUpdate },
         invoiceAuditLog: { create: txAuditCreate },
       }),
@@ -41,6 +46,7 @@ const p = prisma as unknown as {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  txLineItemFindMany.mockResolvedValue([]);
   mockSession.mockResolvedValue({ user: { id: "u_1" } });
   // Existing DRAFT invoice owned by the user.
   p.invoice.findUnique.mockResolvedValue({

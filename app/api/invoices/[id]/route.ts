@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { reconcileJobItemSources } from "@/lib/consumables/job-consumables";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -66,6 +67,9 @@ export async function GET(
             sortOrder: true,
             invoiceId: true,
             estimateLineItemId: true,
+            jobItemSourceKind: true,
+            jobItemSourceId: true,
+            isPassThrough: true,
             createdAt: true,
           },
         },
@@ -198,7 +202,13 @@ export async function GET(
           select: { id: true, name: true, email: true, phone: true },
         },
         report: {
-          select: { id: true, title: true, clientName: true },
+          select: {
+            id: true,
+            title: true,
+            clientName: true,
+            // Gap 3: the job, so the page can offer its consumables and receipts.
+            inspection: { select: { id: true } },
+          },
         },
         estimate: {
           select: { id: true, totalIncGST: true },
@@ -404,6 +414,13 @@ export async function PUT(
           total,
           sortOrder: index,
           estimateLineItemId: item.estimateLineItemId,
+          // Kept only if it was already on this invoice (checked under the lock below).
+          jobItemSourceKind:
+            item.jobItemSourceKind === "consumable" || item.jobItemSourceKind === "receipt"
+              ? (item.jobItemSourceKind as "consumable" | "receipt")
+              : null,
+          jobItemSourceId:
+            typeof item.jobItemSourceId === "string" ? item.jobItemSourceId : null,
         };
       });
 
@@ -469,10 +486,42 @@ export async function PUT(
           mutation: "edit",
         });
 
+        // Gap 3 follow-up: which job consumables and receipts this invoice
+        // bills, read from its current lines before they are replaced.
+        const previousSources = await tx.invoiceLineItem.findMany({
+          where: { invoiceId: id, invoice: { userId: session.user.id } },
+          select: { jobItemSourceKind: true, jobItemSourceId: true },
+          take: 1000,
+        });
+        const reconciled = reconcileJobItemSources(previousSources, processedLineItems);
+        const release = reconciled.release;
+        // A receipt is billed at cost (pass-through). Only a line still linked
+        // to a receipt already on this invoice keeps that flag; the client's
+        // own isPassThrough value is never trusted.
+        const keptLines = reconciled.keptLines.map((l) => ({
+          ...l,
+          isPassThrough: l.jobItemSourceKind === "receipt" && !!l.jobItemSourceId,
+        }));
+
         // Delete existing line items
         await tx.invoiceLineItem.deleteMany({
           where: { invoiceId: id, invoice: { userId: session.user.id } },
         });
+
+        // An item whose lines were all removed goes back to unbilled, so it
+        // can be billed again; one still on the invoice stays billed here.
+        if (release.consumableIds.length > 0) {
+          await tx.jobConsumableUsage.updateMany({
+            where: { id: { in: release.consumableIds }, billedInvoiceId: id },
+            data: { billedInvoiceId: null },
+          });
+        }
+        if (release.receiptIds.length > 0) {
+          await tx.jobExpenseReceipt.updateMany({
+            where: { id: { in: release.receiptIds }, billedInvoiceId: id },
+            data: { billedInvoiceId: null },
+          });
+        }
 
         // Update invoice and create new line items
         const updated = await tx.invoice.update({
@@ -480,7 +529,7 @@ export async function PUT(
           data: {
             ...updateData,
             lineItems: {
-              create: processedLineItems,
+              create: keptLines,
             },
           },
           include: {
@@ -673,6 +722,17 @@ export async function DELETE(
         id,
         userId: session.user.id,
         mutation: "delete",
+      });
+      // Consumables and receipts billed on this invoice go back to unbilled,
+      // so they can be billed again. Only rows pointing at this invoice, which
+      // the lock above has confirmed is the caller's and still deletable.
+      await tx.jobConsumableUsage.updateMany({
+        where: { billedInvoiceId: id },
+        data: { billedInvoiceId: null },
+      });
+      await tx.jobExpenseReceipt.updateMany({
+        where: { billedInvoiceId: id },
+        data: { billedInvoiceId: null },
       });
       await tx.invoice.delete({ where: { id, userId: session.user.id } });
     });

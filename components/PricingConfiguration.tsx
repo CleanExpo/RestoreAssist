@@ -48,13 +48,20 @@ interface CustomField {
   value: number;
 }
 
-type CustomFieldsCategory = "labour" | "equipment" | "chemical" | "fees";
+type CustomFieldsCategory =
+  | "labour"
+  | "equipment"
+  | "chemical"
+  | "fees"
+  | "consumables";
 
 interface CustomFields {
   labour?: CustomField[];
   equipment?: CustomField[];
   chemical?: CustomField[];
   fees?: CustomField[];
+  /** Gap 3: the business's consumables list, priced per unit. */
+  consumables?: CustomField[];
 }
 
 export default function PricingConfiguration({
@@ -74,6 +81,7 @@ export default function PricingConfiguration({
     equipment: [],
     chemical: [],
     fees: [],
+    consumables: [],
   });
   const [formData, setFormData] = useState<PricingConfig>({
     masterQualifiedNormalHours: 85.0,
@@ -149,6 +157,7 @@ export default function PricingConfiguration({
             equipment: data.pricingConfig.customFields.equipment || [],
             chemical: data.pricingConfig.customFields.chemical || [],
             fees: data.pricingConfig.customFields.fees || [],
+            consumables: data.pricingConfig.customFields.consumables || [],
           });
         }
       } else if (data.defaults) {
@@ -228,6 +237,7 @@ export default function PricingConfiguration({
             equipment: data.pricingConfig.customFields.equipment || [],
             chemical: data.pricingConfig.customFields.chemical || [],
             fees: data.pricingConfig.customFields.fees || [],
+            consumables: data.pricingConfig.customFields.consumables || [],
           });
         }
         toast.success("Pricing configuration saved successfully");
@@ -1035,6 +1045,18 @@ export default function PricingConfiguration({
             </div>
           </div>
           {renderCustomFields("fees", "Fees")}
+        </div>
+
+        {/* Consumables (gap 3): what technicians record per visit, at these rates */}
+        <div className="p-6 rounded-lg border border-slate-200 dark:border-slate-700/50 bg-slate-50 dark:bg-slate-800/30">
+          <h3 className="text-xl font-semibold mb-2 text-slate-900 dark:text-white">
+            Consumables
+          </h3>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mb-4">
+            Items your technicians use on a job (bags, chemicals, tape), with the
+            price you charge per unit, excluding GST. They pick from this list on site.
+          </p>
+          {renderCustomFields("consumables", "Consumable")}
         </div>
       </div>
     </div>
