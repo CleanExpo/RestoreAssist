@@ -16,6 +16,7 @@ import {
   completenessBlockerLabel,
   type CompletenessBlockerId,
 } from "@/lib/dashboard/completeness-blocker-links";
+import { checkedEveryJob, isInbox } from "@/lib/dashboard/today";
 import { workspaceHubLinks } from "@/lib/dashboard/workspace-secondary-links";
 import { cn } from "@/lib/utils";
 import {
@@ -70,6 +71,8 @@ function LineSkeleton({ className }: { className?: string }) {
 
 export default function CompletenessInboxPage() {
   const [rows, setRows] = useState<Row[]>([]);
+  /** What was checked, when it was not every active job. Null means all of them. */
+  const [partCheck, setPartCheck] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -93,8 +96,17 @@ export default function CompletenessInboxPage() {
             : "Could not load the completeness inbox.");
         throw new Error(message);
       }
-      const json = await res.json();
-      setRows(json.data ?? []);
+      const json: unknown = await res.json();
+      // Without saying what was checked, an empty list proves nothing.
+      if (!isInbox(json)) {
+        throw new Error("Could not load the completeness inbox.");
+      }
+      setRows(json.data as Row[]);
+      setPartCheck(
+        checkedEveryJob(json)
+          ? null
+          : `Checked ${json.checked} of ${json.totalActive} jobs. The others may still have missing details.`,
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Load failed");
       setRows([]);
@@ -309,7 +321,21 @@ export default function CompletenessInboxPage() {
         </div>
       )}
 
-      {!loading && !error && rows.length === 0 && (
+      {!loading && !error && partCheck && (
+        <DashboardPanel>
+          <p role="status" className="text-sm text-foreground">
+            {partCheck}{" "}
+            <Link
+              href="/dashboard/inspections"
+              className="inline-flex min-h-11 items-center font-medium text-primary underline"
+            >
+              View all jobs
+            </Link>
+          </p>
+        </DashboardPanel>
+      )}
+
+      {!loading && !error && !partCheck && rows.length === 0 && (
         <div
           className={cn(
             "rounded-2xl border border-emerald-500/25 bg-gradient-to-br from-emerald-500/10 via-card to-card p-8 text-center",

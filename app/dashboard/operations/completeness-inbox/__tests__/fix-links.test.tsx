@@ -32,7 +32,7 @@ async function jobWith(blocking: string[]) {
     updatedAt: "2026-12-01T00:00:00Z",
     daysIdle: 3,
   };
-  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [row] })));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [row], checked: 1, totalActive: 1, skipped: 0 })));
   render(<CompletenessInboxPage />);
   const job = await screen.findByRole("article");
   const item = (label: string) =>
