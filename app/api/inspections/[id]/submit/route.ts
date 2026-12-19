@@ -112,6 +112,8 @@ export async function POST(
               sketchRoomId: true,
               isBaseline: true,
               sketchRoom: { select: { id: true, name: true } },
+              // A return-visit reading's room, without its position text.
+              point: { select: { room: true } },
               surfaceType: true,
               moistureLevel: true,
               depth: true,
@@ -749,7 +751,7 @@ async function processInspectionComplete(
     waterSource: inspection.affectedAreas[0]?.waterSource || "Clean Water",
     affectedAreas: inspection.affectedAreas.map((area: any) => {
       const matchedReading = inspection.moistureReadings.find((r: any) =>
-        readingMatchesArea(r, area),
+        readingMatchesArea(r, area, inspection.affectedAreas),
       );
       return {
         roomZoneId: area.roomZoneId,

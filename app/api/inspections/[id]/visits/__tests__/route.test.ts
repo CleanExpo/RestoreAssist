@@ -37,6 +37,10 @@ const m = vi.hoisted(() => ({
   photoFindFirst: vi.fn(),
   evidenceFindMany: vi.fn(),
   auditCreate: vi.fn(),
+  // Return-visit round: no monitoring points unless a test adds them.
+  pointFindMany: vi.fn(async (..._a: unknown[]) => [] as unknown[]),
+  readingFindMany: vi.fn(async (..._a: unknown[]) => [] as unknown[]),
+  outcomeFindMany: vi.fn(async (..._a: unknown[]) => [] as unknown[]),
   // Root-client reads and writes a visit write handler must never make.
   rootInspectionFindUnique: vi.fn(),
   rootVisitFindFirst: vi.fn(),
@@ -67,6 +71,10 @@ vi.mock("@/lib/prisma", () => {
     inspectionPhoto: { findFirst: m.photoFindFirst },
     evidenceItem: { findMany: m.evidenceFindMany },
     auditLog: { create: m.auditCreate },
+    moisturePoint: { findMany: m.pointFindMany },
+    moistureReading: { findMany: m.readingFindMany },
+    siteVisitPointOutcome: { findMany: m.outcomeFindMany },
+    dryingGoalRecord: { findUnique: async () => null },
   };
   return {
     prisma: {
@@ -426,6 +434,69 @@ describe("POST /visits/[visitId]/submit", () => {
 });
 
 // RA-8498 review round 1, P1: the submit and its audit row commit together.
+describe("POST /visits/[visitId]/submit — return-visit round", () => {
+  const POINTS = [
+    { id: "p1", room: "Hallway", position: "north wall", status: "ACTIVE", closedInVisitId: null },
+    { id: "p2", room: "Kitchen", position: null, status: "ACTIVE", closedInVisitId: null },
+    { id: "p3", room: "Laundry", position: null, status: "REMOVED", closedInVisitId: "v1" },
+  ];
+
+  it("422 naming each point with no reading or reason, and submits nothing", async () => {
+    m.visitFindFirst.mockResolvedValue(openVisit());
+    m.pointFindMany.mockResolvedValueOnce(POINTS);
+    m.readingFindMany.mockResolvedValueOnce([{ pointId: "p1" }]);
+    m.outcomeFindMany.mockResolvedValueOnce([{ pointId: "p3" }]);
+    const res = await SUBMIT(req("POST"), vctx);
+    // Kitchen only: Hallway has a reading, Laundry was removed on this visit.
+    await expectRefused(res, 422, /cannot be submitted yet: Kitchen: reading or reason\."/);
+    expect(m.visitUpdate).not.toHaveBeenCalled();
+    // Points still measured, stopped (asked for only when now above their
+    // goal), or closed on this visit. Never one removed on an earlier visit.
+    expect(m.pointFindMany.mock.calls[0][0]).toMatchObject({
+      where: { inspectionId: "insp_1", OR: [{ status: { in: ["ACTIVE", "STOPPED"] } }, { closedInVisitId: "v1" }] },
+    });
+    // Invalidated readings and readings from other visits don't count.
+    expect(m.readingFindMany.mock.calls[0][0]).toMatchObject({
+      where: { siteVisitId: "v1", invalidatedAt: null },
+    });
+  });
+
+  it("asks for a point an earlier visit stopped only when it is now above its goal", async () => {
+    const stopped = { id: "p4", room: "Study", position: null, status: "STOPPED", closedInVisitId: "v0" };
+    const newest = (moistureLevel: number) => [{ pointId: "p4", location: "Study", surfaceType: "plasterboard", moistureLevel, unit: "PERCENT_MC" }];
+    const submitWith = (moistureLevel: number) => {
+      m.visitFindFirst.mockResolvedValue(openVisit());
+      m.pointFindMany.mockResolvedValueOnce([stopped]);
+      // In order: the job's references, the point's newest reading, this visit's readings.
+      m.readingFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce(newest(moistureLevel)).mockResolvedValueOnce([]);
+      return SUBMIT(req("POST"), vctx);
+    };
+    await expectRefused(await submitWith(24), 422, /cannot be submitted yet: Study: reading or reason\."/);
+    expect((await submitWith(1)).status).toBe(200);
+  });
+
+  it("refuses a point this visit marked dry once its goal moves below its reading", async () => {
+    m.visitFindFirst.mockResolvedValue(openVisit());
+    m.pointFindMany.mockResolvedValueOnce([{ id: "p5", room: "Office", position: null, status: "STOPPED", closedInVisitId: "v1" }]);
+    m.readingFindMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ pointId: "p5", location: "Office", surfaceType: "plasterboard", moistureLevel: 24, unit: "PERCENT_MC" }])
+      .mockResolvedValueOnce([{ pointId: "p5" }]);
+    m.outcomeFindMany.mockResolvedValueOnce([{ pointId: "p5" }]);
+    const res = await SUBMIT(req("POST"), vctx);
+    await expectRefused(res, 422, /Office: marked dry but now above its drying goal\."/);
+  });
+
+  it("200 once every point has a reading or a reason", async () => {
+    m.visitFindFirst.mockResolvedValue(openVisit());
+    m.pointFindMany.mockResolvedValueOnce(POINTS);
+    m.readingFindMany.mockResolvedValueOnce([{ pointId: "p1" }]);
+    m.outcomeFindMany.mockResolvedValueOnce([{ pointId: "p2" }, { pointId: "p3" }]);
+    const res = await SUBMIT(req("POST"), vctx);
+    expect(res.status).toBe(200);
+  });
+});
+
 describe("POST /visits/[visitId]/submit audit failure", () => {
   it("a failed audit insert fails the request inside the transaction", async () => {
     m.visitFindFirst.mockResolvedValue(openVisit());

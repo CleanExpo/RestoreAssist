@@ -90,6 +90,7 @@ export async function runPulseDigest(): Promise<CronJobResult> {
       createdAt: true,
       report: { select: { id: true, status: true } },
       affectedAreas: { select: { id: true, roomZoneId: true } },
+      moisturePoints: { select: { id: true }, take: 1 },
       moistureReadings: {
         select: {
           location: true,
@@ -171,6 +172,7 @@ export async function runPulseDigest(): Promise<CronJobResult> {
       readings: job.moistureReadings,
       targetCategory: dryingGoal?.targetCategory,
       targetClass: dryingGoal?.targetClass,
+      points: job.moisturePoints,
       now,
     });
 

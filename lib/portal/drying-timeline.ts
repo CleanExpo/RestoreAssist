@@ -41,7 +41,7 @@ const ESTIMATE_DATE_FORMAT: Intl.DateTimeFormatOptions = {
   year: "numeric",
 };
 
-export type AreaDryingStatus = "on-track" | "needs-attention";
+export type AreaDryingStatus = "on-track" | "needs-attention" | "not-confirmed";
 
 export interface AreaDryingState {
   areaId: string;
@@ -56,6 +56,9 @@ export interface AreaDryingState {
 // legally-guarded AreaDryingState shape (see the "never exposes raw..." test).
 export const DRY_COMPLETE_ESTIMATE_LABEL =
   "Estimate: drying complete for this area.";
+
+export const DRY_NOT_CONFIRMED_ESTIMATE_LABEL =
+  "Estimate: drying not confirmed for this area yet.";
 
 export function isAreaAtDryingGoal(
   state: Pick<AreaDryingState, "estimateLabel">,
@@ -83,6 +86,12 @@ export interface DryingTimelineAreaInput {
 export interface BuildDryingTimelineInput {
   areas: DryingTimelineAreaInput[];
   readings: DryingTimelineReadingInput[];
+  /**
+   * The job has permanent monitoring points (return-visit rounds). A point does
+   * not yet record which area it is in, so nothing here can say an area is dry
+   * or on track: every area is "not confirmed". Pass one point or more.
+   */
+  points: { id: string }[];
   /** From DryingGoalRecord.targetCategory — defaults to "Category 2" when not yet set. */
   targetCategory?: string | null;
   /** From DryingGoalRecord.targetClass — defaults to "Class 2" when not yet set. */
@@ -94,11 +103,21 @@ export interface BuildDryingTimelineInput {
 /**
  * Build the curated per-area drying timeline for the client portal.
  *
- * Areas with no moisture readings yet are omitted (nothing to project).
+ * Areas with no moisture readings yet are omitted (nothing to project), except
+ * on a job with monitoring points, where every area is listed as not confirmed.
  */
 export function buildDryingTimeline(
   input: BuildDryingTimelineInput,
 ): AreaDryingState[] {
+  if (input.points?.length) {
+    return input.areas.map((area) => ({
+      areaId: area.id,
+      areaLabel: area.roomZoneId,
+      status: "not-confirmed",
+      estimateLabel: DRY_NOT_CONFIRMED_ESTIMATE_LABEL,
+    }));
+  }
+
   const now = input.now ?? new Date();
   const category = input.targetCategory ?? DEFAULT_CATEGORY;
   const waterClass = input.targetClass ?? DEFAULT_CLASS;

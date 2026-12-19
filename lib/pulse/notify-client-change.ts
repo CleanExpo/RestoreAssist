@@ -204,6 +204,7 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     where: { id: inspectionId },
     select: {
       affectedAreas: { select: { id: true, roomZoneId: true } },
+      moisturePoints: { select: { id: true }, take: 1 },
       moistureReadings: {
         // A voided reading must never be what the client is told about.
         where: { invalidatedAt: null },
@@ -236,6 +237,7 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     readings: [...job.moistureReadings].reverse(),
     targetCategory: goal?.targetCategory,
     targetClass: goal?.targetClass,
+    points: job.moisturePoints,
     now,
   });
   if (areas.length === 0) {

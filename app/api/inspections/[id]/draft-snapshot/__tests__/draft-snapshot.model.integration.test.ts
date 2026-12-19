@@ -104,7 +104,7 @@ const FORM_OWNED = new Set([
 const PINNED = Object.values(Prisma.MoistureReadingScalarFieldEnum).filter((f) => !FORM_OWNED.has(f));
 
 /** A distinct, non-default value for every pinned column, set on capture. */
-function plantedPin(level: number, i: number, sketchRoomId: string): Record<string, unknown> {
+function plantedPin(level: number, i: number, sketchRoomId: string, siteVisitId: string): Record<string, unknown> {
   const values: Record<string, unknown> = {
     mapX: level / 100, mapY: 1 - level / 100, sketchRoomId,
     isBaseline: i % 2 === 0, isMonitoringPoint: true, source: "ble",
@@ -123,6 +123,12 @@ function plantedPin(level: number, i: number, sketchRoomId: string): Record<stri
     // that rule is proved in signed-rows.test.ts and, on a real database, in
     // lib/evidence/__tests__/authoritative-link.integration.test.ts.
     evidenceItemId: null,
+    // Return-visit round: the visit link is planted, so a save that drops it
+    // is caught. pointId is null and stated, as above: a reading on a
+    // monitoring point follows a different rule (the form may not edit or
+    // remove it), proved in return-visit-readings.test.ts.
+    siteVisitId,
+    pointId: null,
   };
   const missing = PINNED.filter((f) => !(f in values));
   // A new MoistureReading column must get a planted value here, or nothing
@@ -216,7 +222,7 @@ async function dbRows(inspectionId: string) {
 
 const sorted = (xs: string[]) => [...xs].sort();
 
-async function runSchedule(events: Event[], inspectionId: string, sketchRoomId: string, roomId: string) {
+async function runSchedule(events: Event[], inspectionId: string, sketchRoomId: string, roomId: string, siteVisitId: string) {
   // Unique levels identify rows: 0.1 apart, never reused within a run.
   let n = 0;
   const fresh = () => Math.round((1 + n++ * 0.1) * 10) / 10;
@@ -295,7 +301,7 @@ async function runSchedule(events: Event[], inspectionId: string, sketchRoomId: 
       });
       const pinned = await prisma.moistureReading.update({
         where: { id: captured.id },
-        data: plantedPin(level, i, sketchRoomId),
+        data: plantedPin(level, i, sketchRoomId, siteVisitId),
       });
       pins.set(pinned.id, pinOf(pinned));
       const photo = await prisma.inspectionPhoto.create({
@@ -388,7 +394,8 @@ describe.skipIf(!HAS_DB)("draft snapshot vs field capture (generated schedules)"
           data: { sketchId: sketch.id, fabricObjectId: `${S}-room-${run}`, name: "Bedroom 4" },
         });
         const photoRoom = await prisma.room.create({ data: { inspectionId: insp.id, name: "Bedroom 4" } });
-        await runSchedule(events, insp.id, room.id, photoRoom.id);
+        const visit = await prisma.siteVisit.create({ data: { inspectionId: insp.id, visitNumber: 1 } });
+        await runSchedule(events, insp.id, room.id, photoRoom.id, visit.id);
       }),
       { seed: SEED, numRuns: RUNS, ...(PATH ? { path: PATH } : {}) },
     );

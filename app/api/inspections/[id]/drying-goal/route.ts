@@ -27,13 +27,11 @@ import {
   dryingGoalAchievedMessage,
   dryingGoalCertificate,
   dryingGoalProgressMessage,
-  evaluateDryingGoal,
-  pickReferenceReadings,
 } from "@/lib/iicrc-dry-standards";
 import { computeTargetCurve } from "@/lib/drying/target-curve";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
+import { loadCurrentDrying, unreadPointNames, type CurrentDrying } from "@/lib/moisture/current-drying";
 
 // Guide snapshot stored on the record at POST. At evaluation time a job's
 // reference reading for the material always wins over this snapshot.
@@ -86,7 +84,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     if (record) {
       // Read the highest initial moisture reading for this inspection (if any)
       const readings = await prisma.moistureReading.findMany({
-        where: { inspectionId },
+        // Material that was cut out is not drying, and an invalidated reading
+        // does not count, as in certification.
+        where: { inspectionId, invalidatedAt: null, OR: [{ pointId: null }, { point: { status: { not: "REMOVED" } } }] },
         select: { moistureLevel: true, surfaceType: true },
         take: 200,
         orderBy: { recordedAt: "desc" },
@@ -313,22 +313,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
     const inspection = await prisma.inspection.findFirst({
       where: tenancy.data.inspectionManyWhere,
-      include: {
-        moistureReadings: {
-          select: {
-            id: true,
-            location: true,
-            surfaceType: true,
-            moistureLevel: true,
-            isBaseline: true,
-            isMonitoringPoint: true,
-            unit: true,
-            invalidatedAt: true,
-            recordedAt: true,
-            createdAt: true,
-          },
-        },
-      },
+      select: { id: true },
     });
     if (!inspection) {
       return apiError(request, {
@@ -359,35 +344,9 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     }
 
     const materialTargets = record.materialTargets as Record<string, number>;
-    const readings = latestMonitoringReadingsForDryingGoal(
-      inspection.moistureReadings,
-    );
-
-    if (readings.length === 0) {
-      return NextResponse.json({
-        status: "IN_PROGRESS",
-        message: "No moisture readings recorded yet.",
-        readingsChecked: 0,
-        failingReadings: [],
-      });
-    }
-
-    // Reference reading (unaffected like material, same building) first;
-    // the stored guide snapshot only where no reference exists.
-    const references = pickReferenceReadings(inspection.moistureReadings);
-    const evaluation = evaluateDryingGoal(readings, materialTargets, references);
-    const failingReadings = evaluation.failing;
-    const readingSnapshot = evaluation.snapshot;
-
-    if (failingReadings.length > 0) {
-      return NextResponse.json({
-        status: "IN_PROGRESS",
-        message: dryingGoalProgressMessage(failingReadings.length),
-        readingsChecked: readings.length,
-        failingReadings,
-        goalBases: evaluation.bases,
-      });
-    }
+    const current = await loadCurrentDrying(prisma, inspectionId, materialTargets);
+    const notMet = notMetResponse(current);
+    if (notMet) return notMet;
 
     // ALL readings are at or below target. Marking the goal ACHIEVED is a
     // certification that goes into the report, so it stays with the owner's
@@ -414,6 +373,12 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       tenancy.data.inspectionManyWhere,
       { updatedAt: now },
       async (tx) => {
+        // Under the job lock every reading write and visit-round change takes:
+        // judge again on what is stored now, so a wet reading or an undone
+        // removal that committed after the check above is never certified over.
+        const locked = await loadCurrentDrying(tx, inspectionId, materialTargets);
+        if (!locked.met) return { kind: "refused", assessed: locked } as const;
+        const readingSnapshot = locked.evaluation.snapshot;
         const claimed = await tx.dryingGoalRecord.updateMany({
           where: { inspectionId, goalAchieved: false },
           data: {
@@ -426,9 +391,18 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
           },
         });
         if (claimed.count === 0) return null;
-        return tx.dryingGoalRecord.findUnique({ where: { inspectionId } });
+        const row = await tx.dryingGoalRecord.findUnique({ where: { inspectionId } });
+        return row ? ({ kind: "certified", row, assessed: locked } as const) : null;
       },
     );
+    // A discriminant, so strict TypeScript narrows both shapes.
+    if (updated?.kind === "refused") {
+      return notMetResponse(updated.assessed) ?? apiError(request, {
+        code: "CONFLICT",
+        message: "The drying goal changed while it was being certified. Check again.",
+        status: 409,
+      });
+    }
     if (!updated) {
       return apiError(request, {
         code: "NOT_FOUND",
@@ -439,26 +413,63 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
 
     void notifyClientDryingChange(inspectionId);
 
+    const { row, assessed } = updated;
     return NextResponse.json({
       status: "ACHIEVED",
-      goalAchievedAt: updated.goalAchievedAt,
-      totalDryingDays: updated.totalDryingDays,
-      readingsChecked: readings.length,
-      goalBases: evaluation.bases,
-      signedOffBy: updated.signedOffBy,
+      goalAchievedAt: row.goalAchievedAt,
+      totalDryingDays: row.totalDryingDays,
+      readingsChecked: assessed.readings.length,
+      goalBases: assessed.evaluation.bases,
+      signedOffBy: row.signedOffBy,
       // Plain statement of the basis; never names a standard (RA-8508).
       certificate: dryingGoalCertificate(
-        updated.goalAchievedAt?.toISOString(),
+        row.goalAchievedAt?.toISOString(),
         totalDryingDays,
-        evaluation.bases,
+        assessed.evaluation.bases,
       ),
       message: dryingGoalAchievedMessage(
-        readings.length,
+        assessed.readings.length,
         totalDryingDays,
-        evaluation.bases,
+        assessed.evaluation.bases,
       ),
     });
   } catch (error) {
     return fromException(request, error, { stage: "drying-goal-put" });
   }
+}
+
+/**
+ * The answer while the goal is not met, or null when it is: no readings yet,
+ * an active point with no valid reading, or readings above their goal.
+ */
+function notMetResponse(current: CurrentDrying): NextResponse | null {
+  const { readings, unreadPoints, evaluation, openVisit } = current;
+  if (readings.length === 0 && unreadPoints.length === 0) {
+    return NextResponse.json({
+      status: "IN_PROGRESS",
+      message: "No moisture readings recorded yet.",
+      readingsChecked: 0,
+      failingReadings: [],
+    });
+  }
+  if (current.met) return null;
+  const parts: string[] = [];
+  if (unreadPoints.length > 0) {
+    parts.push(
+      `${unreadPoints.length === 1 ? "This monitoring point has" : "These monitoring points have"} no valid reading yet: ${unreadPointNames(unreadPoints)}.`,
+    );
+  }
+  if (evaluation.failing.length > 0) parts.push(dryingGoalProgressMessage(evaluation.failing.length));
+  if (openVisit) {
+    parts.push(`Visit ${openVisit.visitNumber} is still open. Submit it before the drying goal is certified.`);
+  }
+  return NextResponse.json({
+    status: "IN_PROGRESS",
+    message: parts.join(" "),
+    readingsChecked: readings.length,
+    failingReadings: evaluation.failing,
+    unreadPoints: unreadPoints.map((p) => ({ id: p.id, room: p.room, position: p.position })),
+    openVisitNumber: openVisit?.visitNumber ?? null,
+    goalBases: evaluation.bases,
+  });
 }

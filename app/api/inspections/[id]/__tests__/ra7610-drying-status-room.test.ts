@@ -15,11 +15,15 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
 }));
 
 const mockMoistureFindMany = vi.fn();
+const mockPointFindMany = vi.fn(async (..._a: unknown[]): Promise<unknown[]> => []);
+const mockVisitFindFirst = vi.fn(async (..._a: unknown[]): Promise<unknown> => null);
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     moistureReading: {
       findMany: (...a: unknown[]) => mockMoistureFindMany(...a),
     },
+    moisturePoint: { findMany: (...a: unknown[]) => mockPointFindMany(...a) },
+    siteVisit: { findFirst: (...a: unknown[]) => mockVisitFindFirst(...a) },
   },
 }));
 

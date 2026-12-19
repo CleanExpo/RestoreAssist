@@ -486,6 +486,18 @@ describe("notifyClientDryingChange", () => {
     expect(sends()).toBe(2);
   });
 
+  it("tells the client nothing is confirmed on a job with monitoring points", async () => {
+    const dry = { ...job().moistureReadings[0], moistureLevel: 1 };
+    h.inspectionFindUnique.mockResolvedValue(job({ moisturePoints: [{ id: "p1" }], moistureReadings: [dry] }));
+
+    await notifyClientDryingChange("insp_1");
+
+    expect(sends()).toBe(1);
+    const email = JSON.stringify(h.send.mock.calls[0][0]);
+    expect(email).toContain("Not confirmed");
+    expect(email).not.toContain("drying complete");
+  });
+
   it("sends nothing when no area has a reading", async () => {
     h.inspectionFindUnique.mockResolvedValue(job({ moistureReadings: [] }));
 

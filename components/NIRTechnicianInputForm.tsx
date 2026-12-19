@@ -307,6 +307,17 @@ const WATER_CLASSES = [
   },
 ];
 
+/** A reading taken on a return visit, at a permanent monitoring point. */
+const isRoundReading = (reading: { pointId?: string | null }) => Boolean(reading.pointId);
+
+/** An invalidated one is history: it is not shown on the map or moved there. */
+const isOnMap = (reading: { pointId?: string | null; invalidatedAt?: string | null }) =>
+  !(isRoundReading(reading) && reading.invalidatedAt);
+
+/** One comparable form of a saved pin. Pins are placed to the nearest 0.1%. */
+const pinKey = (pin: { mapX?: number | null; mapY?: number | null } | null) =>
+  pin?.mapX == null || pin?.mapY == null ? "none" : `${pin.mapX.toFixed(3)},${pin.mapY.toFixed(3)}`;
+
 export default function NIRTechnicianInputForm({
   reportId,
   draftInspectionId,
@@ -495,6 +506,9 @@ export default function NIRTechnicianInputForm({
       surfaceType: string;
       moistureLevel: number;
       depth: "Surface" | "Subsurface";
+      /** The permanent point of a return-visit reading. */
+      pointId?: string | null;
+      point?: { room: string } | null;
       sketchRoomId?: string | null;
       isBaseline?: boolean;
       isMonitoringPoint?: boolean;
@@ -531,6 +545,9 @@ export default function NIRTechnicianInputForm({
   // Draft save deletes only these, so a reading captured on another screen
   // after the form opened is never erased.
   const savedReadingIds = useRef<Set<string>>(new Set());
+  // Where each return-visit reading's pin was last saved. The round owns the
+  // reading; only its pin is moved from this form.
+  const savedRoundPins = useRef<Record<string, string>>({});
   const savedEnvironmentalId = useRef<string | null>(null);
   // RA-8756: the same rule for affected areas and scope lines. A scope line
   // added on the Scope screen, by the equipment calculator or by AI scope,
@@ -1014,10 +1031,13 @@ export default function NIRTechnicianInputForm({
             data.inspection.environmentalData,
           );
           savedEnvironmentalId.current = latestReading?.id ?? null;
+          const loaded: Array<{ id: string; pointId?: string | null; mapX?: number | null; mapY?: number | null }> =
+            data.inspection.moistureReadings ?? [];
           savedReadingIds.current = new Set(
-            (data.inspection.moistureReadings ?? []).map(
-              (reading: { id: string }) => reading.id,
-            ),
+            loaded.filter((reading) => !reading.pointId).map((reading) => reading.id),
+          );
+          savedRoundPins.current = Object.fromEntries(
+            loaded.filter((reading) => reading.pointId).map((reading) => [reading.id, pinKey(reading)]),
           );
           if (latestReading) {
             // RA-7744: a recorded dew point stays as recorded. Remember the
@@ -1045,7 +1065,7 @@ export default function NIRTechnicianInputForm({
 
             // Load moisture map points if coordinates exist
             const pointsWithCoords = data.inspection.moistureReadings
-              .filter((r: any) => r.mapX !== null && r.mapY !== null)
+              .filter((r: any) => r.mapX !== null && r.mapY !== null && isOnMap(r))
               .map((r: any) => {
                 const point = fromNormalizedMoistureMapPoint({
                   mapX: r.mapX,
@@ -1165,8 +1185,11 @@ export default function NIRTechnicianInputForm({
     }
   }, [reportId, draftInspectionId]);
 
-  const linkedAreaConflict = linkedReadingsAreaConflict(moistureReadings, affectedAreas);
-  const unlinkedAreaAmbiguity = unlinkedReadingsAreaAmbiguity(moistureReadings, affectedAreas);
+  // An invalidated reading is history: submit skips it too, so it is left out of
+  // the area checks, the classification preview and the suggested average.
+  const currentReadings = moistureReadings.filter((reading) => !reading.invalidatedAt);
+  const linkedAreaConflict = linkedReadingsAreaConflict(currentReadings, affectedAreas);
+  const unlinkedAreaAmbiguity = unlinkedReadingsAreaAmbiguity(currentReadings, affectedAreas);
 
   const tieredFieldToErrorKey = (fieldName: string): string => {
     if (fieldName === "waterSource") return "affectedAreas";
@@ -1353,6 +1376,15 @@ export default function NIRTechnicianInputForm({
     if (signed && isSignedRow(signed as { evidenceItemId?: string | null })) {
       toast.error(
         signedRowRefusal("delete", "moistureReading", { ...signed }),
+        { duration: 15000 },
+      );
+      return;
+    }
+    // Same for a return-visit reading: the draft save keeps every reading taken
+    // at a permanent monitoring point, so removing it here would block saving.
+    if ((signed as { pointId?: string | null } | undefined)?.pointId) {
+      toast.error(
+        `The reading at ${signed?.location} was taken on a return visit and can't be removed here.`,
         { duration: 15000 },
       );
       return;
@@ -1717,7 +1749,7 @@ export default function NIRTechnicianInputForm({
   const calculateClassificationPreview = () =>
     computeClassificationPreview({
       affectedAreas,
-      moistureReadings,
+      moistureReadings: currentReadings,
       environmentalData: measuredEnvironmentalData,
       manualClassification,
     });
@@ -1903,6 +1935,11 @@ export default function NIRTechnicianInputForm({
     return inFlight;
   };
 
+  const pinOf = (readingId: string) => {
+    const mapPoint = moistureMapPoints.find((point) => point.id === readingId);
+    return mapPoint ? toNormalizedMoistureMapPoint(mapPoint) : null;
+  };
+
   const saveDraftSnapshot = async (currentInspectionId: string) => {
     draftRefusalMessage.current = null;
     if (hasPartialEnvironmentalData) {
@@ -1912,7 +1949,9 @@ export default function NIRTechnicianInputForm({
     // loaded or sent. The server deletes only those the form no longer holds.
     // Ids are recorded before sending: if the reply is lost after the save
     // committed, the next save still knows these rows are the form's own.
-    const readingIds = moistureReadings.map((reading) => reading.id);
+    // Return-visit readings have their own save: neither sent nor named here.
+    const formReadings = moistureReadings.filter((reading) => !isRoundReading(reading));
+    const readingIds = formReadings.map((reading) => reading.id);
     for (const readingId of readingIds) savedReadingIds.current.add(readingId);
     const environmentalId = measuredEnvironmentalData
       ? (savedEnvironmentalId.current ??= crypto.randomUUID())
@@ -1946,13 +1985,8 @@ export default function NIRTechnicianInputForm({
             affectedAreas: [...savedAreaIds.current],
             scopeItems: namedIds,
           },
-          moistureReadings: moistureReadings.map((reading) => {
-            const mapPoint = moistureMapPoints.find(
-              (point) => point.id === reading.id,
-            );
-            const normalizedPoint = mapPoint
-              ? toNormalizedMoistureMapPoint(mapPoint)
-              : null;
+          moistureReadings: formReadings.map((reading) => {
+            const normalizedPoint = pinOf(reading.id);
             return buildMoistureReadingDraftPayload(reading, normalizedPoint);
           }),
           affectedAreas: affectedAreas.map(buildAffectedAreaPayload),
@@ -2003,6 +2037,18 @@ export default function NIRTechnicianInputForm({
         for (const typeId of removedTypes) delete next[typeId];
         return next;
       });
+    }
+    // Last, so a pin that fails leaves everything above recorded as saved.
+    for (const reading of moistureReadings.filter((row) => isRoundReading(row) && isOnMap(row))) {
+      const pin = pinOf(reading.id);
+      if (savedRoundPins.current[reading.id] === pinKey(pin)) continue;
+      const moved = await fetch(`/api/inspections/${currentInspectionId}/moisture/${reading.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mapX: pin?.mapX ?? null, mapY: pin?.mapY ?? null }),
+      });
+      if (!moved.ok) throw new Error(`The map pin for ${reading.location} could not be saved. Save again to retry.`);
+      savedRoundPins.current[reading.id] = pinKey(pin);
     }
   };
 
@@ -2859,7 +2905,7 @@ export default function NIRTechnicianInputForm({
               Visual Moisture Mapping
             </h3>
             <MoistureMappingCanvas
-              readings={moistureReadings.map((r) => ({
+              readings={moistureReadings.filter(isOnMap).map((r) => ({
                 id: r.id,
                 location: r.location,
                 surfaceType: r.surfaceType,
@@ -3689,7 +3735,7 @@ export default function NIRTechnicianInputForm({
           </p>
 
           <MoistureMappingCanvas
-            readings={moistureReadings.map((r) => ({
+            readings={moistureReadings.filter(isOnMap).map((r) => ({
               id: r.id,
               location: r.location,
               surfaceType: r.surfaceType,
@@ -4318,12 +4364,12 @@ export default function NIRTechnicianInputForm({
           <ClassificationSuggestion
             description={damageDescription}
             averageMoistureReading={
-              moistureReadings.length > 0
-                ? moistureReadings.reduce(
+              currentReadings.length > 0
+                ? currentReadings.reduce(
                     (sum: number, r: { moistureLevel: number }) =>
                       sum + r.moistureLevel,
                     0,
-                  ) / moistureReadings.length
+                  ) / currentReadings.length
                 : undefined
             }
             onApply={(result, _claimTypes) => {

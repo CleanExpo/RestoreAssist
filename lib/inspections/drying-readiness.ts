@@ -19,7 +19,7 @@ export interface DryingReadinessInput extends ReadingInput {
 }
 
 export interface DryingReadiness {
-  /** True only when drying is validated: readings exist, a baseline exists, nothing still wet. */
+  /** True only when drying is validated: readings exist, a baseline exists, nothing still wet, every point read, no visit open. */
   ready: boolean;
   /** Readings that could be assessed against a known dry standard. */
   totalAssessed: number;
@@ -32,6 +32,10 @@ export interface DryingReadiness {
 
 export function assessDryingReadiness(
   readings: DryingReadinessInput[],
+  round: { unreadPoints: number; openVisitNumber: number | null } = {
+    unreadPoints: 0,
+    openVisitNumber: null,
+  },
 ): DryingReadiness {
   const wet: DryingReadiness["wet"] = [];
   let totalAssessed = 0;
@@ -63,6 +67,15 @@ export function assessDryingReadiness(
     blockers.push(
       `${wet.length} material${wet.length === 1 ? "" : "s"} still above the dry standard`,
     );
+  }
+
+  if (round.unreadPoints > 0) {
+    blockers.push(
+      `${round.unreadPoints} monitoring point${round.unreadPoints === 1 ? " has" : "s have"} no valid reading`,
+    );
+  }
+  if (round.openVisitNumber !== null) {
+    blockers.push(`visit ${round.openVisitNumber} has not been submitted`);
   }
 
   return {

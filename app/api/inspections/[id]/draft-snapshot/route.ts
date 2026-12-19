@@ -350,6 +350,9 @@ export async function PUT(
             surfaceType: true,
             moistureLevel: true,
             depth: true,
+            // Return-visit round: a reading on a permanent monitoring point
+            // belongs to that visit's round and is never edited here.
+            pointId: true,
           },
           take: readingIds.length,
         })
@@ -416,6 +419,13 @@ export async function PUT(
         );
       }
     }
+    // Return-visit round: a reading taken at a permanent monitoring point
+    // belongs to that visit's round, which has its own save. Whatever this save
+    // sends about one (value, role, pin or drawn room) is ignored: the form
+    // cannot edit a reading, so a difference is only an out-of-date copy.
+    const pointReadingIds = new Set(
+      existingReadings.filter((row) => row.pointId).map((row) => row.id),
+    );
     const signedEnvironmental =
       environmentalRetained && isSignedRow(existingEnvironmental[0]);
     if (signedEnvironmental && data.environmentalData) {
@@ -504,6 +514,20 @@ export async function PUT(
         }),
         refusalContext,
       );
+    }
+    const pointDroppedReading =
+      droppedReadingIds.length > 0
+        ? await prisma.moistureReading.findFirst({
+          where: { inspectionId: id, id: { in: droppedReadingIds }, pointId: { not: null } },
+          select: { location: true },
+        })
+        : null;
+    if (pointDroppedReading) {
+      return apiError(request, {
+        code: "CONFLICT",
+        message: `The reading at ${pointDroppedReading.location} was taken on a return visit and can't be removed here.`,
+        status: 409,
+      });
     }
     // An ID this job does not hold must be a fresh client UUID: never let a
     // save claim, probe or overwrite a row by guessing its stored ID.
@@ -693,6 +717,8 @@ export async function PUT(
           inspectionId: id,
           id: { in: droppedReadingIds },
           evidenceItemId: null,
+          // Return-visit round: never a point's reading (refused above too).
+          pointId: null,
         },
       });
       // Kept areas are updated in place below, which retains roomId, photos,
@@ -750,10 +776,12 @@ export async function PUT(
       // change, so its pin, room, flags, device, notes and recorded time stay.
       for (const reading of data.moistureReadings) {
         if (!reading.id || !retainedReadingIds.has(reading.id)) continue;
+        if (pointReadingIds.has(reading.id)) continue;
         const updated = await tx.moistureReading.updateMany({
           where: {
             id: reading.id,
             inspectionId: id,
+            pointId: null,
             // RA-8388: as for the ambient row above. Unsigned at the check
             // must still be unsigned at the write.
             ...(!signedReadingIds.has(reading.id) && { evidenceItemId: null }),

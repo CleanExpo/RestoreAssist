@@ -30,29 +30,53 @@ export async function GET(
       );
     }
 
-    const readings = await prisma.moistureReading.findMany({
-      where: { inspectionId: id, invalidatedAt: null },
-      select: {
-        location: true,
-        sketchRoomId: true,
-        sketchRoom: { select: { name: true } },
-        surfaceType: true,
-        moistureLevel: true,
-        unit: true,
-        isBaseline: true,
-      },
-      orderBy: { recordedAt: "desc" },
-      take: 200,
-    });
+    const select = {
+      location: true,
+      sketchRoomId: true,
+      sketchRoom: { select: { name: true } },
+      surfaceType: true,
+      moistureLevel: true,
+      unit: true,
+      isBaseline: true,
+    } as const;
+    const [unpointed, points, openVisit] = await Promise.all([
+      prisma.moistureReading.findMany({
+        where: { inspectionId: id, invalidatedAt: null, pointId: null },
+        select,
+        orderBy: { recordedAt: "desc" },
+        take: 200,
+      }),
+      // As certification judges a point: by its newest valid reading, and one
+      // without a reading is not dry. Removed material has nothing to dry.
+      prisma.moisturePoint.findMany({
+        where: { inspectionId: id, status: { in: ["ACTIVE", "STOPPED"] } },
+        select: {
+          readings: {
+            where: { invalidatedAt: null },
+            select,
+            orderBy: [{ recordedAt: "desc" }, { id: "desc" }],
+            take: 1,
+          },
+        },
+      }),
+      prisma.siteVisit.findFirst({
+        where: { inspectionId: id, submittedAt: null },
+        select: { visitNumber: true },
+      }),
+    ]);
 
     const readiness = assessDryingReadiness(
-      readings.map((r) => ({
+      [...unpointed, ...points.flatMap((p) => p.readings)].map((r) => ({
         location: dryingLocationForReading(r),
         surfaceType: r.surfaceType ?? null,
         moistureLevel: r.moistureLevel,
         unit: r.unit ?? null,
         isBaseline: r.isBaseline,
       })),
+      {
+        unreadPoints: points.filter((p) => p.readings.length === 0).length,
+        openVisitNumber: openVisit?.visitNumber ?? null,
+      },
     );
 
     return NextResponse.json({ data: readiness });

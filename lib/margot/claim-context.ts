@@ -24,7 +24,7 @@ export type ClaimContext = {
 export async function loadClaimContext(
   prisma: Pick<
     PrismaClient,
-    "inspection" | "moistureReading" | "waterDamageClassification" | "report"
+    "inspection" | "moistureReading" | "moisturePoint" | "waterDamageClassification" | "report"
   >,
   args: { inspectionId: string },
 ): Promise<ClaimContext | null> {
@@ -41,27 +41,59 @@ export async function loadClaimContext(
   });
   if (!inspection) return null;
 
-  const readings = await prisma.moistureReading.findMany({
-    where: { inspectionId: args.inspectionId, invalidatedAt: null },
-    select: {
-      id: true,
-      location: true,
-      surfaceType: true,
-      moistureLevel: true,
-      unit: true,
-      isBaseline: true,
-      isMonitoringPoint: true,
-      invalidatedAt: true,
-      recordedAt: true,
-      createdAt: true,
-    },
-    take: 200,
-  });
+  const select = {
+    id: true,
+    location: true,
+    surfaceType: true,
+    moistureLevel: true,
+    unit: true,
+    isBaseline: true,
+    isMonitoringPoint: true,
+    invalidatedAt: true,
+    recordedAt: true,
+    createdAt: true,
+    pointId: true,
+  } as const;
+  const job = { inspectionId: args.inspectionId, invalidatedAt: null };
+  // No sampling anywhere: each query returns exactly the rows it needs, in a
+  // fixed order (newest first, id as the tie-break), however long the job.
+  const [pointRows, legacyRows, baselines, legacySpots, pointCount] = await Promise.all([
+    // Each permanent point's newest reading. A point whose material was cut
+    // out (REMOVED) is history, not a current point.
+    prisma.moistureReading.findMany({
+      where: { ...job, isBaseline: false, pointId: { not: null }, point: { status: { not: "REMOVED" } } },
+      select,
+      distinct: ["pointId"],
+      orderBy: [{ pointId: "asc" }, { recordedAt: "desc" }, { id: "desc" }],
+    }),
+    // Older readings without a point: the newest per location and material.
+    prisma.moistureReading.findMany({
+      where: { ...job, isBaseline: false, pointId: null },
+      select,
+      distinct: ["location", "surfaceType"],
+      orderBy: [{ location: "asc" }, { surfaceType: "asc" }, { recordedAt: "desc" }, { id: "desc" }],
+    }),
+    // Every reference (baseline) reading, however old.
+    prisma.moistureReading.findMany({
+      where: { ...job, isBaseline: true },
+      select,
+      orderBy: [{ recordedAt: "desc" }, { id: "desc" }],
+    }),
+    // Older point-less monitoring spots, for the point count.
+    prisma.moistureReading.findMany({
+      where: { ...job, isMonitoringPoint: true, pointId: null },
+      select: { location: true, surfaceType: true },
+      distinct: ["location", "surfaceType"],
+    }),
+    prisma.moisturePoint.count({
+      where: { inspectionId: args.inspectionId, status: { not: "REMOVED" } },
+    }),
+  ]);
 
-  const latest = latestMonitoringReadingsForDryingGoal(readings);
+  const latest = latestMonitoringReadingsForDryingGoal([...pointRows, ...legacyRows]);
   // RA-8517: no fixed number here. The drying goal owner decides, using the
   // job's reference readings first and the guide only without one.
-  const references = pickReferenceReadings(readings);
+  const references = pickReferenceReadings(baselines);
   const wetReadingCount = latest.filter(
     (r) =>
       readingGoalStatus(
@@ -69,8 +101,14 @@ export async function loadClaimContext(
         references,
       ).status !== "dry",
   ).length;
-  const baselineCaptured = readings.some((r) => r.isBaseline);
-  const monitoringPointCount = readings.filter((r) => r.isMonitoringPoint).length;
+  const baselineCaptured = baselines.length > 0;
+  // Permanent points from the point table, plus older point-less monitoring
+  // spots grouped by location and material as before.
+  const monitoringPointCount =
+    pointCount +
+    new Set(
+      legacySpots.map((r) => `${r.location.trim().toLowerCase()}|${r.surfaceType.trim().toLowerCase()}`),
+    ).size;
 
   const wdc = await prisma.waterDamageClassification.findUnique({
     where: { inspectionId: args.inspectionId },
