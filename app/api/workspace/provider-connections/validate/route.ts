@@ -27,6 +27,9 @@ const VALID_PROVIDERS: AiProvider[] = [
   "GEMMA",
   "OPENROUTER",
   "META",
+  // Voice & SMS add-on: the client's own accounts.
+  "ELEVENLABS",
+  "TWILIO",
 ];
 
 function isValidProvider(value: unknown): value is AiProvider {

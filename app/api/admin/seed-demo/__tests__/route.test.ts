@@ -306,6 +306,13 @@ describe("the seeded demo claim", () => {
     expect(inspection?.claimType).toBe("WATER");
   });
 
+  it("marks the job, report and client as samples, with a mobile that is nobody's, so no text goes out", async () => {
+    await POST(post());
+    const written = (model: string) => writes.find(([m]) => m === model)![1];
+    for (const model of ["Inspection", "Report", "Client"]) expect(written(model).isSample, model).toBe(true);
+    expect(written("Client").phone).toBe("0491 570 006");
+  });
+
   it("cites S500 clauses on the scope in the field the report reads", async () => {
     await POST(post());
     const items = writes.filter(([m]) => m === "ScopeItem").map(([, d]) => d);

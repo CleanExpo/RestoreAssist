@@ -59,12 +59,20 @@ export async function DELETE(request: NextRequest) {
       });
     }
 
-    await prisma.client.deleteMany({
-      where: {
-        id: { in: ids },
-        userId: session.user.id,
-      },
-    });
+    // The jobs keep their rows (SetNull), so end their text consent with the
+    // clients: otherwise each mobile and an "on" switch outlive them.
+    await prisma.$transaction([
+      prisma.inspection.updateMany({
+        where: { clientId: { in: ids } },
+        data: { smsUpdatesEnabled: false, smsConsentMobile: null },
+      }),
+      prisma.client.deleteMany({
+        where: {
+          id: { in: ids },
+          userId: session.user.id,
+        },
+      }),
+    ]);
 
     return NextResponse.json({
       message: `${ids.length} clients deleted successfully`,

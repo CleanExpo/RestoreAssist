@@ -54,14 +54,25 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       orderBy: { createdAt: "desc" },
       take: MAX_JOBS,
     });
-    const comms = inspections.length
-      ? await prisma.clientCommsLog.findMany({
-          where: { inspectionId: { in: inspections.map((i) => i.id) }, status: "SENT" },
-          select: { inspectionId: true, createdAt: true, status: true, eventType: true },
-          orderBy: { createdAt: "desc" },
-          take: MAX_COMMS,
-        })
-      : [];
+    const comms = await prisma.clientCommsLog.findMany({
+      where: {
+        OR: [
+          { channel: "EMAIL", status: "SENT", inspectionId: { in: inspections.map((i) => i.id) } },
+          {
+            channel: "SMS",
+            status: { in: ["SENT", "SUBMITTED"] },
+            recipientClientId: id,
+            inspection: { is: inspectionReach.data },
+          },
+        ],
+      },
+      select: {
+        inspectionId: true, createdAt: true, status: true, eventType: true, channel: true,
+        inspection: { select: { inspectionNumber: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: MAX_COMMS,
+    });
 
     return NextResponse.json({ events: buildClientTimeline(inspections, comms) });
   } catch (error) {

@@ -25,7 +25,8 @@ export async function seedDemoDataForNewUser(userId: string): Promise<void> {
         // RFC 6761 .invalid — every new signup gets this sample row.
         // Never use a registrable host (example.com.au is deliverable).
         email: "sample.client@restoreassist.invalid",
-        phone: "0400 000 000",
+        // Reserved for fiction, so it is nobody's.
+        phone: "0491 570 156",
         address: "42 Example Street, Sydney NSW 2000",
         company: "",
         contactPerson: "Jane Smith",

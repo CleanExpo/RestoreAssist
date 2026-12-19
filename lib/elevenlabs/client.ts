@@ -68,13 +68,25 @@ function getHeaders(apiKey: string, isMultipart = false): Record<string, string>
 
 /**
  * Convert text to MP3 audio bytes using ElevenLabs TTS.
- * Returns a Buffer — save to file or stream directly.
- * Spends the injected workspace credentials — never a platform key.
  */
 export async function textToSpeech(
   req: TTSRequest,
   credentials: ElevenLabsCredentials,
 ): Promise<Buffer> {
+  const response = await requestSpeech(req, credentials);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+export async function streamVoice(
+  req: TTSRequest,
+  credentials: ElevenLabsCredentials,
+): Promise<ReadableStream<Uint8Array>> {
+  const response = await requestSpeech(req, credentials);
+  if (!response.body) throw new Error("ElevenLabs returned no audio stream");
+  return response.body;
+}
+
+async function requestSpeech(req: TTSRequest, credentials: ElevenLabsCredentials): Promise<Response> {
   const voiceId = req.voice_id ?? credentials.voiceId;
   if (!voiceId) {
     throw new Error(
@@ -107,8 +119,7 @@ export async function textToSpeech(
     throw new Error(`ElevenLabs TTS error ${res.status}: ${err}`);
   }
 
-  const arrayBuffer = await res.arrayBuffer();
-  return Buffer.from(arrayBuffer);
+  return res;
 }
 
 /**

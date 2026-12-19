@@ -119,6 +119,7 @@ async function main() {
       where: { inspectionNumber: ins.inspectionNumber },
       create: {
         ...ins,
+        isSample: true,
         userId: user.id,
         inspectionDate: new Date(),
       },
@@ -126,6 +127,7 @@ async function main() {
         // Keep the same row id stable across re-runs
         propertyAddress: ins.propertyAddress,
         status: ins.status,
+        isSample: true,
       },
     });
   }

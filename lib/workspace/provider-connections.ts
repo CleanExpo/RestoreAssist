@@ -28,7 +28,9 @@ export type AiProvider =
   | "GEMMA"
   | "ELEVENLABS"
   | "OPENROUTER"
-  | "META";
+  | "META"
+  /** Voice & SMS add-on: the client's own Twilio account. Not an AI provider. */
+  | "TWILIO";
 
 /**
  * Hosted Meta Llama API (Meta Model API). Checked against
@@ -61,13 +63,22 @@ interface CredentialPayload {
    * in the encrypted blob to avoid a schema column for a single provider.
    */
   model?: string;
+  /**
+   * TWILIO-only: the Account SID (apiKey holds the Auth Token) and the
+   * client's own number. Co-located in the encrypted blob, like voiceId.
+   */
+  accountSid?: string;
+  fromNumber?: string;
 }
 
 /** Decrypted credentials for a provider connection (server-side only). */
 export interface ResolvedProviderCredentials {
+  lastValidatedAt?: Date | null;
   apiKey: string;
   voiceId?: string;
   model?: string;
+  accountSid?: string;
+  fromNumber?: string;
 }
 
 /** Safe public representation — no plaintext key exposed */
@@ -92,6 +103,9 @@ export interface UpsertProviderConnectionInput {
   voiceId?: string;
   /** OPENROUTER-only: optional default model slug stored alongside the key. */
   model?: string;
+  /** TWILIO-only: Account SID and the client's own number (plaintextApiKey is the Auth Token). */
+  accountSid?: string;
+  fromNumber?: string;
   /** Optional WorkspaceMember.id of the member saving the key */
   memberId?: string;
 }
@@ -128,7 +142,9 @@ function decryptCredentials(encrypted: string): CredentialPayload {
 function toSummary(row: any): ProviderConnectionSummary {
   let maskedKey = "•••••••••••••••••••";
   try {
-    if (row.encryptedCredentials) {
+    // Voice & SMS secrets (a Twilio Auth Token, an ElevenLabs key) are never
+    // shown even in part: the constant mask above is all that leaves.
+    if (row.encryptedCredentials && !VOICE_SMS_PROVIDERS.includes(row.provider)) {
       const payload = decryptCredentials(row.encryptedCredentials);
       maskedKey = maskApiKey(payload.apiKey);
     }
@@ -241,7 +257,7 @@ export async function getProviderCredentials(
 ): Promise<ResolvedProviderCredentials | null> {
   const row = await prisma.providerConnection.findUnique({
     where: { workspaceId_provider: { workspaceId, provider } },
-    select: { status: true, encryptedCredentials: true },
+    select: { status: true, lastValidatedAt: true, encryptedCredentials: true },
   });
 
   if (!row || row.status !== "ACTIVE" || !row.encryptedCredentials) {
@@ -254,8 +270,11 @@ export async function getProviderCredentials(
     if (!apiKey) return null;
     return {
       apiKey,
+      lastValidatedAt: row.lastValidatedAt,
       voiceId: payload.voiceId?.trim() || undefined,
       model: payload.model?.trim() || undefined,
+      accountSid: payload.accountSid?.trim() || undefined,
+      fromNumber: payload.fromNumber?.trim() || undefined,
     };
   } catch (err) {
     console.error(
@@ -275,6 +294,9 @@ export async function getProviderCredentials(
  * the setup gate's `byokKeysCheck` and the onboarding presence check below
  * both consume it.
  */
+/** The Voice add-on's connections: the client's own accounts, never an AI key. */
+export const VOICE_SMS_PROVIDERS: AiProvider[] = ["ELEVENLABS", "TWILIO"];
+
 export const OPERATING_PROVIDERS: AiProvider[] = [
   "ANTHROPIC",
   "OPENAI",
@@ -367,7 +389,7 @@ export async function getFailedOperatingProviderConnection(
 export async function upsertProviderConnection(
   input: UpsertProviderConnectionInput,
 ): Promise<ProviderConnectionSummary> {
-  const { workspaceId, provider, plaintextApiKey, voiceId, model, memberId } =
+  const { workspaceId, provider, plaintextApiKey, voiceId, model, accountSid, fromNumber, memberId } =
     input;
 
   if (!plaintextApiKey?.trim()) {
@@ -378,6 +400,8 @@ export async function upsertProviderConnection(
     apiKey: plaintextApiKey.trim(),
     voiceId: voiceId?.trim() || undefined,
     model: model?.trim() || undefined,
+    accountSid: accountSid?.trim() || undefined,
+    fromNumber: fromNumber?.trim() || undefined,
   });
 
   const row = await prisma.providerConnection.upsert({
@@ -455,7 +479,21 @@ export async function validateProviderKey(
 ): Promise<ValidateProviderResult> {
   const start = Date.now();
 
-  const apiKey = await getProviderApiKey(workspaceId, provider);
+  // One snapshot of the saved details, read once. A FAILED connection can be
+  // checked again (that is what the button is for); a DISABLED one cannot.
+  const row = await prisma.providerConnection.findUnique({
+    where: { workspaceId_provider: { workspaceId, provider } },
+    select: { status: true, encryptedCredentials: true },
+  });
+  let snapshot: CredentialPayload | null = null;
+  if (row && row.status !== "DISABLED" && row.encryptedCredentials) {
+    try {
+      snapshot = decryptCredentials(row.encryptedCredentials);
+    } catch {
+      snapshot = null;
+    }
+  }
+  const apiKey = snapshot?.apiKey?.trim() || null;
   if (!apiKey) {
     return {
       provider,
@@ -467,11 +505,16 @@ export async function validateProviderKey(
 
   let valid = false;
   let errorMessage: string | undefined;
-
   try {
-    await testProviderKey(provider, apiKey);
+    // Twilio's check needs the Account SID saved beside the Auth Token.
+    await testProviderKey(provider, apiKey, { accountSid: snapshot?.accountSid, fromNumber: snapshot?.fromNumber });
     valid = true;
   } catch (err) {
+    // The provider could not be reached or was busy: that says nothing about
+    // the details, so the saved status stays as it was.
+    if (err instanceof InconclusiveCheckError) {
+      return { provider, valid: false, errorMessage: err.message, latencyMs: Date.now() - start };
+    }
     const raw =
       err instanceof Error ? err.message : "Validation failed — unknown error";
     errorMessage = redactSecret(raw, apiKey);
@@ -479,9 +522,12 @@ export async function validateProviderKey(
 
   const latencyMs = Date.now() - start;
 
-  // Persist validation result
-  await prisma.providerConnection.updateMany({
-    where: { workspaceId, provider },
+  // Persist the result only on the row that was checked: if the details were
+  // replaced or disabled meanwhile, this stale result changes nothing. Matched
+  // on the stored details (every save encrypts them afresh), not updatedAt,
+  // which another check of the same details also moves.
+  const { count } = await prisma.providerConnection.updateMany({
+    where: { workspaceId, provider, encryptedCredentials: row?.encryptedCredentials, status: { not: "DISABLED" } },
     data: valid
       ? { status: "ACTIVE", lastValidatedAt: new Date(), lastError: null }
       : {
@@ -490,6 +536,15 @@ export async function validateProviderKey(
           lastValidatedAt: new Date(),
         },
   });
+
+  if (count === 0) {
+    return {
+      provider,
+      valid: false,
+      errorMessage: "Your details changed while we were checking. Check the account again.",
+      latencyMs,
+    };
+  }
 
   return { provider, valid, errorMessage, latencyMs };
 }
@@ -504,6 +559,7 @@ export async function validateProviderKey(
 async function testProviderKey(
   provider: AiProvider,
   apiKey: string,
+  extra: { accountSid?: string; fromNumber?: string } = {},
 ): Promise<void> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
@@ -528,11 +584,118 @@ async function testProviderKey(
       case "META":
         await testMetaKey(apiKey, controller.signal);
         break;
+      case "ELEVENLABS":
+        await testElevenLabsKey(apiKey, controller.signal);
+        break;
+      case "TWILIO":
+        await testTwilioCredentials(extra.accountSid, apiKey, controller.signal, extra.fromNumber);
+        break;
       default:
         throw new Error(`Unknown provider: ${provider}`);
     }
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+/**
+ * ElevenLabs: search the account's voices (GET /v2/voices, one result). Reads
+ * only; no characters are spent. A key limited so it cannot list voices fails
+ * here with what to change, instead of connecting and then failing in use. A
+ * pass does not show the key may generate speech.
+ */
+async function testElevenLabsKey(apiKey: string, signal: AbortSignal): Promise<void> {
+  const res = await reachProvider("ElevenLabs", () =>
+    fetch("https://api.elevenlabs.io/v2/voices?page_size=1", {
+      method: "GET",
+      headers: { "xi-api-key": apiKey },
+      signal,
+    }),
+  );
+  if (res.status === 401 || res.status === 403) {
+    const body = await res.json().catch(() => null);
+    const detail = body?.detail;
+    if (detail?.status === "missing_permissions" || detail?.code === "missing_permissions" || detail === "missing_permissions") {
+      throw new Error("This key can't list your voices. In ElevenLabs, set the key's Voices permission to Read, then click 'Check account' again.");
+    }
+    if (res.status === 403) throw new Error("ElevenLabs refused this key. Check it in your ElevenLabs account.");
+  }
+  if (!res.ok) throw new Error(`ElevenLabs key check failed (${res.status})`);
+}
+
+/**
+ * A key check that could not decide: the provider was unreachable, timed out,
+ * rate-limited us or had a server error. Not a verdict on the details.
+ */
+export class InconclusiveCheckError extends Error {}
+
+async function reachProvider(name: string, call: () => Promise<Response>): Promise<Response> {
+  const unsure = `Couldn't reach ${name} to check. Your saved details haven't changed; try again in a few minutes.`;
+  let res: Response;
+  try {
+    res = await call();
+  } catch {
+    throw new InconclusiveCheckError(unsure);
+  }
+  if (res.status === 429 || res.status >= 500) throw new InconclusiveCheckError(unsure);
+  return res;
+}
+
+/**
+ * Twilio: fetch the account record (GET /2010-04-01/Accounts/{SID}.json) with
+ * the SID and Auth Token. Reads only: no message is sent and nothing is billed.
+ */
+async function testTwilioCredentials(
+  accountSid: string | undefined,
+  authToken: string,
+  signal: AbortSignal,
+  fromNumber?: string,
+): Promise<void> {
+  if (!accountSid) throw new Error("Twilio Account SID is missing. Save it with the Auth Token.");
+  const auth = { Authorization: `Basic ${Buffer.from(`${accountSid}:${authToken}`).toString("base64")}` };
+  const base = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}`;
+  const res = await reachProvider("Twilio", () => fetch(`${base}.json`, { method: "GET", headers: auth, signal }));
+  if (!res.ok) throw new Error(`Twilio account check failed (${res.status})`);
+  const account = await res.json().catch(() => null);
+  const status = account?.status;
+  if (typeof status !== "string" || !status.trim()) {
+    throw new InconclusiveCheckError(
+      "Couldn't reach Twilio to check. Your saved details haven't changed; try again in a few minutes.",
+    );
+  }
+  if (status !== "active") {
+    throw new Error(`Your Twilio account isn't active (status: ${status}). Reactivate it in Twilio, then check again.`);
+  }
+
+  // The sending number must be one of this account's own numbers, able to
+  // send texts. Reads only: nothing is sent.
+  if (!fromNumber) throw new Error("Your Twilio number is missing. Save it with the Auth Token.");
+  const owned = await reachProvider("Twilio", () =>
+    fetch(`${base}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(fromNumber)}`, {
+      method: "GET",
+      headers: auth,
+      signal,
+    }),
+  );
+  if (!owned.ok) throw new Error(`Twilio number check failed (${owned.status})`);
+  const body = (await owned.json().catch(() => null)) as
+    | { incoming_phone_numbers?: Array<{ phone_number?: string; capabilities?: Record<string, unknown> }> }
+    | null;
+  // An unreadable reply proves nothing about the number.
+  if (!body || !Array.isArray(body.incoming_phone_numbers)) {
+    throw new InconclusiveCheckError(
+      "Couldn't reach Twilio to check. Your saved details haven't changed; try again in a few minutes.",
+    );
+  }
+  const numbers = (body?.incoming_phone_numbers ?? []).filter((n) => n.phone_number === fromNumber);
+  if (numbers.length === 0) {
+    throw new Error(`${fromNumber} isn't a number on this Twilio account. Check "Your Twilio number".`);
+  }
+  // Twilio has spelled this key both "sms" and "SMS".
+  const canText = (caps: Record<string, unknown> | undefined) =>
+    Object.entries(caps ?? {}).some(([name, on]) => name.toLowerCase() === "sms" && on === true);
+  if (!numbers.some((n) => canText(n.capabilities))) {
+    throw new Error(`${fromNumber} can't send text messages. Choose a Twilio number with SMS.`);
   }
 }
 

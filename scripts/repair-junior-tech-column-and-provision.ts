@@ -125,12 +125,14 @@ async function main() {
       where: { inspectionNumber: ins.inspectionNumber },
       create: {
         ...ins,
+        isSample: true,
         userId: user.id,
         inspectionDate: new Date(),
       },
       update: {
         propertyAddress: ins.propertyAddress,
         status: ins.status,
+        isSample: true,
       },
     });
   }
