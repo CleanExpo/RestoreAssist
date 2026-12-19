@@ -9,7 +9,11 @@
  *
  * The rule: Xero can only reduce what is owed, never raise it. `amountPaid`
  * is always the total less what is owed, because the payments route refuses an
- * invoice whose paid and owing figures do not add up to its total.
+ * invoice whose paid and owing figures do not add up to its total. So a credit
+ * note in Xero counts as settled money here.
+ *
+ * Only an invoice that is waiting for payment is changed: a draft, cancelled,
+ * written-off or refunded one keeps its figures.
  *
  * Limit, on purpose: when a payment here and a different payment in Xero are
  * both unknown to the other side, the larger single figure wins and the two
@@ -17,14 +21,14 @@
  *
  * The one owner of this rule: the 15-minute poll and the webhook both call it.
  */
+import { OUTSTANDING_STATUSES } from "@/lib/invoice-status";
+
 export interface LocalBalance {
   status: string;
   totalIncGST: number;
   amountPaid: number;
   amountDue: number;
 }
-
-const BECOMES_PART_PAID = ["SENT", "VIEWED", "OVERDUE"];
 
 export interface PartPaymentUpdate {
   amountPaid?: number;
@@ -40,6 +44,9 @@ export function partPaymentUpdate(
   local: LocalBalance,
   externalAmountDue: number,
 ): PartPaymentUpdate | null {
+  if (!(OUTSTANDING_STATUSES as readonly string[]).includes(local.status)) {
+    return null;
+  }
   const update: PartPaymentUpdate = {};
   let paid = local.amountPaid;
   if (
@@ -51,7 +58,7 @@ export function partPaymentUpdate(
     update.amountPaid = paid;
     update.amountDue = externalAmountDue;
   }
-  if (paid > 0 && BECOMES_PART_PAID.includes(local.status)) {
+  if (paid > 0 && local.status !== "PARTIALLY_PAID") {
     update.status = "PARTIALLY_PAID";
   }
   return Object.keys(update).length > 0 ? update : null;

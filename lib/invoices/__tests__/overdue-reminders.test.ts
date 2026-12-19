@@ -253,4 +253,13 @@ describe("sendInvoiceReminders", () => {
     expect(r.metadata?.errors).toBe(1);
     expect(r.metadata?.sent).toBe(1);
   });
+
+  it("does not send a link that has expired since it was picked (RA-9211)", async () => {
+    m.settingsFindMany.mockResolvedValue([{ userId: "owner_a" }]);
+    m.invoiceFindMany.mockResolvedValue([candidate("1", "owner_a", daysAgo(7))]);
+    m.invoiceFindUnique.mockResolvedValue(fresh({ publicTokenExpiresAt: daysAgo(1) }));
+    await sendInvoiceReminders({ now: NOW });
+    expect(m.send).not.toHaveBeenCalled();
+    expect(m.reminderUpdate).toHaveBeenCalledWith({ where: { id: "rem_1" }, data: { status: "CANCELLED" } });
+  });
 });

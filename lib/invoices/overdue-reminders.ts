@@ -253,6 +253,7 @@ export async function sendInvoiceReminders(
         customerName: true,
         customerEmail: true,
         publicToken: true,
+        publicTokenExpiresAt: true,
         user: {
           select: {
             name: true,
@@ -268,6 +269,7 @@ export async function sendInvoiceReminders(
     if (
       !fresh ||
       !fresh.publicToken ||
+      (fresh.publicTokenExpiresAt && fresh.publicTokenExpiresAt <= now) ||
       fresh.amountDue <= 0 ||
       !(OUTSTANDING_STATUSES as readonly string[]).includes(fresh.status)
     ) {

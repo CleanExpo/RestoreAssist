@@ -193,6 +193,37 @@ describe("GET /api/cron/sync-xero-payments — polled payment amounts", () => {
     expect(invoiceUpdateMany).not.toHaveBeenCalled();
   });
 
+  it("applies a credit note when nothing has been paid yet (RA-9211)", async () => {
+    invoiceFindMany.mockResolvedValue([
+      { id: "inv-1", externalInvoiceId: "xero-inv-1", status: "SENT", totalIncGST: 100000, amountPaid: 0, amountDue: 100000 },
+    ]);
+    xeroReturns({ Status: "AUTHORISED", AmountPaid: 0, AmountCredited: 250, AmountDue: 750 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdateMany.mock.calls[0][0].data).toMatchObject({ amountDue: 75000 });
+  });
+
+  it("does not take a cent of rounding for a payment (RA-9211)", async () => {
+    invoiceFindMany.mockResolvedValue([
+      { id: "inv-1", externalInvoiceId: "xero-inv-1", status: "SENT", totalIncGST: 100000, amountPaid: 0, amountDue: 100000 },
+    ]);
+    xeroReturns({ Status: "AUTHORISED", AmountPaid: 0, AmountCredited: 0, AmountDue: 999.99 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it.each(["VOIDED", "DELETED"])("does not mark an invoice paid because Xero shows it %s (RA-9211)", async (Status) => {
+    xeroReturns({ Status, AmountPaid: 0, AmountDue: 0 });
+
+    await GET(authorisedRequest());
+
+    expect(invoiceUpdate).not.toHaveBeenCalled();
+    expect(invoiceUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("polls invoices the client has viewed, not only sent ones", async () => {
     await GET(authorisedRequest());
     const status = invoiceFindMany.mock.calls[0][0].where.status;

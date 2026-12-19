@@ -13,7 +13,7 @@ vi.mock("@/lib/organization-credits", () => ({
   getResourceTenantOwner: m.ownerThen,
 }));
 
-import { howToPayForInvoice, howToPayLines } from "../payment-settings";
+import { howToPayForInvoice, howToPayLines, validatePaymentSettings } from "../payment-settings";
 
 describe("howToPayLines", () => {
   it("prints bank details with the invoice number as the reference", () => {
@@ -103,10 +103,29 @@ describe("howToPayForInvoice", () => {
 
   it.each([
     ["PAID", 0],
+    ["DRAFT", 100],
     ["CANCELLED", 100],
     ["WRITTEN_OFF", 100],
     ["REFUNDED", 100],
   ])("asks for no money on a %s invoice", async (status, amountDue) => {
     expect(await howToPayForInvoice({ ...invoice, status, amountDue })).toEqual([]);
+  });
+});
+
+describe("validatePaymentSettings refuses rather than shortens (RA-9211)", () => {
+  const good = { acceptedMethods: ["BANK_TRANSFER"], bankAccountNumber: "12345678" };
+  it.each([
+    ["instructions", "x".repeat(501)],
+    ["payId", "x".repeat(121)],
+    ["bankAccountName", "x".repeat(121)],
+    ["bankAccountNumber", 12345678],
+  ])("refuses %s that does not fit or is not text", (field, value) => {
+    expect(validatePaymentSettings({ ...good, [field]: value }).ok).toBe(false);
+  });
+
+  it("keeps a full-length note whole", () => {
+    const note = "x".repeat(500);
+    const r = validatePaymentSettings({ ...good, instructions: ` ${note} ` });
+    expect(r.ok && r.value.instructions).toBe(note);
   });
 });

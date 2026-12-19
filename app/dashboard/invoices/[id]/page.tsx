@@ -28,6 +28,7 @@ import {
   getStatusConfig,
   isDraft,
   isCancelled,
+  isAwaitingPayment,
   type InvoiceStatus,
 } from "@/lib/invoice-status";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
@@ -504,7 +505,7 @@ export default function InvoiceDetailPage({
   const canEdit = draft;
   const canDelete = draft || cancelled;
   const canSend = draft;
-  const canRecordPayment = !draft && !cancelled && invoice.amountDue > 0;
+  const canRecordPayment = isAwaitingPayment(invoice);
 
   return (
     <div className="space-y-6 pb-12">

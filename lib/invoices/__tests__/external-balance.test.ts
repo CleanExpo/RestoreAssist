@@ -28,9 +28,9 @@ describe("partPaymentUpdate", () => {
   });
 
   it.each(["CANCELLED", "REFUNDED", "WRITTEN_OFF", "DRAFT"])(
-    "never changes the status of a %s invoice",
+    "changes nothing on a %s invoice, figures included",
     (status) => {
-      expect(partPaymentUpdate({ ...sent, status }, 60000)).not.toHaveProperty("status");
+      expect(partPaymentUpdate({ ...sent, status }, 60000)).toBeNull();
     },
   );
 

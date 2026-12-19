@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { PaymentMethod } from "@prisma/client";
-import { isDraft, isCancelled } from "@/lib/invoice-status";
+import { isDraft, isFinal } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resourceBillsToCaller } from "@/lib/organization-credits";
@@ -101,6 +101,14 @@ export async function POST(
         });
       }
 
+      if (paymentDate && Number.isNaN(new Date(paymentDate).getTime())) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "The payment date is not a valid date",
+          status: 400,
+        });
+      }
+
       // RA-7893: the invoice must belong to the caller's CURRENT business
       // (resourceBillsToCaller): never one its creator made before joining it.
       // userId and createdAt never change, so this read can sit outside the
@@ -145,7 +153,11 @@ export async function POST(
               });
 
               if (!invoice) return { kind: "not-found" as const };
-              if (isDraft(invoice.status) || isCancelled(invoice.status)) {
+              // A PAID invoice falls through to "exceeds amount due".
+              if (
+                isDraft(invoice.status) ||
+                (isFinal(invoice.status) && invoice.status !== "PAID")
+              ) {
                 return { kind: "invalid-status" as const };
               }
               if (
@@ -307,7 +319,7 @@ export async function POST(
       if (result.kind === "invalid-status") {
         return apiError(request, {
           code: "VALIDATION",
-          message: "Cannot record payment for draft or cancelled invoices",
+          message: "Cannot record a payment on a draft, cancelled, written-off or refunded invoice",
           status: 400,
         });
       }

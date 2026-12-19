@@ -48,6 +48,10 @@ export const XERO_WEBHOOK_INTEGRATION_SELECT = {
 
 export const MAX_XERO_WEBHOOK_TENANT_CANDIDATES = MAX_WEBHOOK_CANDIDATES;
 
+function isAmount(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0;
+}
+
 /** Reads of an invoice whose balance moves while a Xero payment is applied. */
 const MAX_BALANCE_ATTEMPTS = 3;
 
@@ -402,9 +406,33 @@ async function handlePaymentCreated(
   }
 
   // RA-855: Use Xero's AmountDue as source of truth for remaining balance (in dollars → cents)
-  const amountDueCents = Math.round(
-    (xeroPayment?.Invoice?.AmountDue ?? 0) * 100,
-  );
+  // RA-9211: a payment may name its invoice without the balance. Nothing owing
+  // must be a figure Xero gave, never a figure that was missing: read the
+  // invoice itself, and fail the event (it is retried) when that has none.
+  let amountDue: unknown = xeroPayment?.Invoice?.AmountDue;
+  if (!isAmount(amountDue)) {
+    const invoiceRes = await fetch(
+      `https://api.xero.com/api.xro/2.0/Invoices/${xeroInvoiceId}`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Xero-tenant-id": integration.tenantId,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(XERO_REQUEST_TIMEOUT_MS),
+      },
+    );
+    if (!invoiceRes.ok) {
+      throw new Error(
+        `Xero Invoices API error ${invoiceRes.status} for payment ${paymentId}`,
+      );
+    }
+    amountDue = (await invoiceRes.json())?.Invoices?.[0]?.AmountDue;
+  }
+  if (!isAmount(amountDue)) {
+    throw new Error(`Xero gave no amount owing for payment ${paymentId}`);
+  }
+  const amountDueCents = Math.round(amountDue * 100);
 
   // RA-9211: written only over the balance just read, so a payment recorded
   // here at the same moment is never lost; read again and retry when it moved.

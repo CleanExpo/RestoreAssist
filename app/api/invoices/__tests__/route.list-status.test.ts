@@ -99,7 +99,7 @@ describe("GET /api/invoices Overdue filter derives from the due date", () => {
     const json = JSON.stringify(whereArg.AND);
     expect(json).toContain('"dueDate":{"lt"');
     expect(json).toContain('"amountDue":{"gt":0}');
-    expect(json).toContain('"status":"OVERDUE"');
+    expect(json).toContain('"status":"OVERDUE","amountDue":{"gt":0}');
   });
 
   it("keeps other requested statuses alongside Overdue", async () => {

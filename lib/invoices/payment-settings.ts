@@ -10,7 +10,7 @@
  * account; they are not configured here.
  */
 import { prisma } from "@/lib/prisma";
-import { isFinal } from "@/lib/invoice-status";
+import { isAwaitingPayment } from "@/lib/invoice-status";
 import {
   getOrganizationOwner,
   getResourceTenantOwner,
@@ -43,14 +43,33 @@ export type ValidationResult =
   | { ok: true; value: PaymentSettingsInput }
   | { ok: false; error: string };
 
-const MAX_TEXT = 500;
+/** Text fields, what the owner calls them, and the longest each may be. */
+const TEXT_FIELDS = {
+  bankAccountName: ["The account name", 120],
+  bankBsb: ["The BSB", 20],
+  bankAccountNumber: ["The account number", 30],
+  payId: ["The PayID", 120],
+  instructions: ["The note to clients", 500],
+  xeroPaymentAccountCode: ["The Xero account code", 10],
+} as const;
 
-function text(v: unknown, max = 120): string | null {
-  if (v === null || v === undefined) return null;
-  if (typeof v !== "string") return null;
-  const t = v.trim();
-  if (!t) return null;
-  return t.slice(0, max);
+/**
+ * Why a text field cannot be saved as sent, or null. Refused, never cut short
+ * or dropped: a shortened PayID or account name is a wrong one (RA-9211).
+ */
+function textProblem(b: Record<string, unknown>): string | null {
+  for (const [field, [label, max]] of Object.entries(TEXT_FIELDS)) {
+    const v = b[field];
+    if (v === null || v === undefined) continue;
+    if (typeof v !== "string") return `${label} must be text`;
+    if (v.trim().length > max) return `${label} can be up to ${max} characters`;
+  }
+  return null;
+}
+
+/** The trimmed text, or null when empty. Checked by textProblem first. */
+function text(v: unknown): string | null {
+  return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
 /**
@@ -78,12 +97,15 @@ export function validatePaymentSettings(body: unknown): ValidationResult {
     return { ok: false, error: "Choose at least one way clients can pay" };
   }
 
-  const bsbRaw = text(b.bankBsb, 20);
+  const problem = textProblem(b);
+  if (problem) return { ok: false, error: problem };
+
+  const bsbRaw = text(b.bankBsb);
   const bsb = bsbRaw ? bsbRaw.replace(/[\s-]/g, "") : null;
   if (bsb !== null && !/^\d{6}$/.test(bsb)) {
     return { ok: false, error: "A BSB is 6 digits" };
   }
-  const acctRaw = text(b.bankAccountNumber, 30);
+  const acctRaw = text(b.bankAccountNumber);
   const acct = acctRaw ? acctRaw.replace(/[\s-]/g, "") : null;
   if (acct !== null && !/^\d{5,16}$/.test(acct)) {
     return { ok: false, error: "An account number is 5 to 16 digits" };
@@ -94,10 +116,10 @@ export function validatePaymentSettings(body: unknown): ValidationResult {
     bankBsb: bsb,
     bankAccountNumber: acct,
     payId: text(b.payId),
-    instructions: text(b.instructions, MAX_TEXT),
+    instructions: text(b.instructions),
     remindersEnabled: b.remindersEnabled === true,
     pushPaymentsToXero: b.pushPaymentsToXero === true,
-    xeroPaymentAccountCode: text(b.xeroPaymentAccountCode, 10),
+    xeroPaymentAccountCode: text(b.xeroPaymentAccountCode),
   };
   if (
     value.xeroPaymentAccountCode !== null &&
@@ -153,8 +175,8 @@ export async function paymentSettingsOwnerId(userId: string): Promise<string> {
  * The business is the one that raised the invoice (getResourceTenantOwner,
  * RA-7893), not the one its author works in today: bank details of the wrong
  * business would send the client's money to it. When the business cannot be
- * proven nothing is printed. Nothing is printed either once no money is
- * wanted: paid, cancelled, written off or refunded.
+ * proven nothing is printed. Nothing is printed either when no money is
+ * wanted: a draft, or paid, cancelled, written off or refunded.
  */
 export async function howToPayForInvoice(invoice: {
   userId: string;
@@ -163,7 +185,7 @@ export async function howToPayForInvoice(invoice: {
   status: string;
   amountDue: number;
 }): Promise<string[]> {
-  if (invoice.amountDue <= 0 || isFinal(invoice.status)) return [];
+  if (!isAwaitingPayment(invoice)) return [];
   const ownerId = await getResourceTenantOwner(invoice.userId, invoice.createdAt);
   if (!ownerId) return [];
   const settings = await prisma.businessPaymentSettings.findUnique({

@@ -406,16 +406,52 @@ describe("processXeroWebhookBatch — payment.created", () => {
     });
 
     it.each(["CANCELLED", "REFUNDED", "WRITTEN_OFF", "DRAFT"])(
-      "does not turn a %s invoice into a part-paid one",
+      "leaves a %s invoice alone, status and figures",
       async (status) => {
         partPaymentEvent(900);
         mockFindFirstInvoice.mockResolvedValue({ ...local, status, amountPaid: 0, amountDue: 110000 });
         await processXeroWebhookBatch(10);
-        for (const [arg] of [...mockUpdateInvoice.mock.calls, ...mockUpdateManyInvoice.mock.calls]) {
-          expect(arg.data).not.toHaveProperty("status");
-        }
+        expect(mockUpdateInvoice).not.toHaveBeenCalled();
+        expect(mockUpdateManyInvoice).not.toHaveBeenCalled();
       },
     );
+
+    it("reads the invoice when the payment does not say what is owing", async () => {
+      partPaymentEvent(0);
+      vi.spyOn(global, "fetch").mockImplementation(async (url) =>
+        new Response(
+          JSON.stringify(
+            String(url).endsWith("/Invoices/xero-inv-keep")
+              ? { Invoices: [{ AmountDue: 300 }] }
+              : { Payments: [{ Amount: 200, Invoice: { InvoiceID: "xero-inv-keep" } }] },
+          ),
+          { status: 200 },
+        ),
+      );
+      mockFindFirstInvoice.mockResolvedValue(local);
+      const result = await processXeroWebhookBatch(10);
+      expect(result.processed).toBe(1);
+      expect(mockUpdateManyInvoice.mock.calls[0][0].data).toEqual({ amountPaid: 80000, amountDue: 30000 });
+    });
+
+    it("never marks an invoice paid because the amount owing is missing", async () => {
+      partPaymentEvent(0);
+      vi.spyOn(global, "fetch").mockImplementation(async (url) =>
+        new Response(
+          JSON.stringify(
+            String(url).includes("/Invoices/")
+              ? { Invoices: [{}] }
+              : { Payments: [{ Amount: 200, Invoice: { InvoiceID: "xero-inv-keep" } }] },
+          ),
+          { status: 200 },
+        ),
+      );
+      mockFindFirstInvoice.mockResolvedValue(local);
+      const result = await processXeroWebhookBatch(10);
+      expect(result.failed).toBe(1);
+      expect(mockUpdateInvoice).not.toHaveBeenCalled();
+      expect(mockUpdateManyInvoice).not.toHaveBeenCalled();
+    });
 
     it("reads the invoice again when a payment is recorded at the same moment", async () => {
       partPaymentEvent(300);

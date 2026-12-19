@@ -212,6 +212,11 @@ async function syncXeroPaymentsOnce() {
           }
           const xeroInvoice = data.Invoices[0];
 
+          // A voided or deleted invoice also owes 0 in Xero, but nobody paid it.
+          if (xeroInvoice.Status === "VOIDED" || xeroInvoice.Status === "DELETED") {
+            continue;
+          }
+
           // Xero status PAID or AmountDue === 0 means fully settled
           if (xeroInvoice.Status === "PAID" || xeroInvoice.AmountDue === 0) {
             // RA-7645: carry Xero's own figures (dollars) as cents. Not
@@ -237,10 +242,14 @@ async function syncXeroPaymentsOnce() {
             // CRM audit fix 6: a part-payment in Xero left the invoice at SENT
             // here, so it was chased for the full amount. partPaymentUpdate
             // owns what Xero's figure may change (RA-9211).
-            const amountPaid = xeroDollarsToCents(xeroInvoice.AmountPaid);
+            // Paid or credited, not merely a lower balance: Xero can round a
+            // total a cent below ours, and that is not a payment.
+            const settled =
+              (xeroDollarsToCents(xeroInvoice.AmountPaid) ?? 0) +
+              (xeroDollarsToCents(xeroInvoice.AmountCredited) ?? 0);
             const amountDue = xeroDollarsToCents(xeroInvoice.AmountDue);
             const change =
-              amountPaid !== null && amountPaid > 0 && amountDue !== null
+              settled > 0 && amountDue !== null
                 ? partPaymentUpdate(invoice, amountDue)
                 : null;
             if (change) {

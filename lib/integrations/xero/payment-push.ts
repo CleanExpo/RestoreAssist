@@ -148,6 +148,8 @@ export async function pushPaymentsToXero(
         workspaceId: integration.workspaceId,
         externalInvoiceId: { not: null },
         externalSyncProvider: { in: ["XERO", "xero"] },
+        // WRITTEN_OFF stays in: no payment can be recorded on one, so any it
+        // has was received before the write-off and belongs in Xero.
         status: { notIn: ["CANCELLED", "REFUNDED"] },
       },
     },
