@@ -7,6 +7,8 @@
 
 export interface FakeInvoice {
   id: string;
+  userId: string;
+  report: { userId: string };
   invoiceNumber: string;
   reportId: string;
   status: string;
@@ -24,6 +26,8 @@ export function invoice(overrides: Partial<FakeInvoice> = {}): FakeInvoice {
   sequence += 1;
   return {
     id: `inv_${sequence}`,
+    userId: "u_owner",
+    report: { userId: "u_owner" },
     invoiceNumber: `RA-2026-${String(sequence).padStart(4, "0")}`,
     reportId: "r_1",
     status: "PAID",
@@ -45,7 +49,8 @@ interface FindManyArgs {
 
 function matches(row: Record<string, unknown>, where?: Record<string, unknown>) {
   if (!where) return true;
-  return Object.entries(where).every(([field, want]) => {
+  return Object.entries(where).every(([field, want]): boolean => {
+    if (field === "OR") return (want as Record<string, unknown>[]).some((part) => matches(row, part));
     const got = row[field];
     if (want && typeof want === "object" && "in" in (want as object)) {
       return ((want as { in: unknown[] }).in ?? []).includes(got);
@@ -80,8 +85,13 @@ export interface FakeDbOptions {
   invoices?: FakeInvoice[];
   /** Ids of invoices that have at least one InvoicePayment row. */
   paidRowsFor?: string[];
+  unreconciledFor?: string[];
   pendingVariations?: number;
   openWhs?: number;
+  /** Inspection linked to the report, found when the claim has no inspectionId. */
+  reportInspectionId?: string | null;
+  /** Drying goals of the inspection, newest first. */
+  goalRecords?: { id: string; goalAchieved: boolean }[];
 }
 
 export function fakeDb(options: FakeDbOptions = {}) {
@@ -89,6 +99,7 @@ export function fakeDb(options: FakeDbOptions = {}) {
   const payments = (options.paidRowsFor ?? []).map((invoiceId, index) => ({
     id: `pay_${index}`,
     invoiceId,
+    reconciled: !options.unreconciledFor?.includes(invoiceId),
   }));
   const calls: { model: string; method: string; args: unknown }[] = [];
   const record = (model: string, method: string, args: unknown) =>
@@ -107,6 +118,8 @@ export function fakeDb(options: FakeDbOptions = {}) {
       },
     },
     invoicePayment: {
+      findFirst: async (args: FindManyArgs = {}) =>
+        query(payments, { ...args, take: 1 })[0] ?? null,
       count: async (args: FindManyArgs = {}) => {
         record("invoicePayment", "count", args);
         return query(payments as never[], args).length;
@@ -121,6 +134,13 @@ export function fakeDb(options: FakeDbOptions = {}) {
     },
     wHSIncident: {
       count: async () => options.openWhs ?? 0,
+    },
+    inspection: {
+      findFirst: async () =>
+        options.reportInspectionId ? { id: options.reportInspectionId } : null,
+    },
+    dryingGoalRecord: {
+      findFirst: async () => (options.goalRecords ?? [])[0] ?? null,
     },
   };
 }

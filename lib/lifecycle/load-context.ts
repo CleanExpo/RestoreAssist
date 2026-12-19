@@ -11,6 +11,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import type { TransitionContext } from "./inspection-state-machine";
 import { REPORT_DELIVERY_EVIDENCE_ACTIONS } from "./report-delivery";
 import { inspectionInvoiceQuery } from "./inspection-invoice";
+import { hasUnreconciledPayment } from "@/lib/progress/guards/claim-invoices";
 
 /**
  * Pulls the minimal data needed to evaluate canTransition for the given
@@ -67,11 +68,7 @@ export async function loadTransitionContext(
     ]);
     if (invoice) {
       invoiceStatus = invoice.status as TransitionContext["invoiceStatus"];
-      const unreconciledPayment = await db.invoicePayment.findFirst({
-        where: { invoiceId: invoice.id, reconciled: false },
-        select: { id: true },
-      });
-      invoiceHasUnreconciledPayment = Boolean(unreconciledPayment);
+      invoiceHasUnreconciledPayment = await hasUnreconciledPayment(db, invoice.id);
     }
     reportDeliveredAt = delivery?.timestamp ?? null;
   }

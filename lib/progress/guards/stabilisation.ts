@@ -169,7 +169,8 @@ export const whsClearedGuard: GuardFn = async (db, ctx) => {
     where: {
       inspectionId: ctx.inspectionId,
       severity: { in: ["HIGH", "CRITICAL"] },
-      status: "OPEN",
+      // Under review or escalated is still unresolved, as it is for a close.
+      status: { not: "CLOSED" },
     },
     select: { id: true, severity: true },
     // Fail-closed: blocks on length > 0, so a bound only caps the reported
@@ -179,7 +180,7 @@ export const whsClearedGuard: GuardFn = async (db, ctx) => {
   if (stillOpen.length > 0) {
     return {
       passed: false,
-      reason: `Cannot clear WHS hold — ${stillOpen.length} HIGH/CRITICAL incident(s) remain OPEN`,
+      reason: `Cannot clear WHS hold — ${stillOpen.length} HIGH/CRITICAL incident(s) still unresolved`,
       snapshot: { stillOpen },
     };
   }

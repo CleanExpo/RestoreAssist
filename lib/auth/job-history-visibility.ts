@@ -112,10 +112,12 @@ export function claimFor<P extends object, R extends object>(
   if (seesMoney) return data;
   return {
     progress: only(data.progress, FIELD_WORK_CLAIM_FIELDS),
-    recentTransitions: data.recentTransitions.map((row) =>
-      only(row, FIELD_WORK_TRANSITION_FIELDS),
-    ),
+    recentTransitions: data.recentTransitions.map(fieldWorkTransition),
   };
+}
+
+export function fieldWorkTransition<R extends object>(row: R): Partial<R> {
+  return only(row, FIELD_WORK_TRANSITION_FIELDS);
 }
 
 /**

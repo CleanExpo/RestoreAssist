@@ -343,12 +343,14 @@ describe("closeClaimGuard", () => {
           },
         ],
       },
+      invoicePayment: { findFirst: async () => null },
       scopeVariation: {
         count: async () => opts.pendingVariations ?? 0,
       },
       wHSIncident: {
         count: async () => opts.openWhs ?? 0,
       },
+      dryingGoalRecord: { findFirst: async () => null },
     };
   }
 
@@ -371,7 +373,7 @@ describe("closeClaimGuard", () => {
       ctx({ key: "close_claim" }),
     );
     expect(res.passed).toBe(false);
-    expect(res.reason).toContain("PENDING");
+    expect(res.reason).toContain("awaiting approval");
   });
 
   it("fails when WHS still open", async () => {
@@ -380,6 +382,6 @@ describe("closeClaimGuard", () => {
       ctx({ key: "close_claim" }),
     );
     expect(res.passed).toBe(false);
-    expect(res.reason).toContain("WHSIncident");
+    expect(res.reason).toContain("WHS incident");
   });
 });
