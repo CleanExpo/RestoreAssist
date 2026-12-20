@@ -50,6 +50,28 @@ export async function recordPublicFunnelEvent(input: {
   }
 }
 
+/** How long a request waits for a funnel write before carrying on. */
+export const FUNNEL_WRITE_BUDGET_MS = 400;
+
+/**
+ * recordPublicFunnelEvent, but never waits longer than the budget: a slow or
+ * locked database must not hold up sign-up or sign-in. The write carries on in
+ * the background and still logs its own failure.
+ */
+export async function recordPublicFunnelEventWithin(
+  input: Parameters<typeof recordPublicFunnelEvent>[0],
+  budgetMs = FUNNEL_WRITE_BUDGET_MS,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    recordPublicFunnelEvent(input),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, budgetMs);
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+}
+
 /** Keeps the first report on the same referrer column as the trial it came from. */
 export async function recordFirstReportCreated(userId: string): Promise<void> {
   let referrerHost: string | null = null;

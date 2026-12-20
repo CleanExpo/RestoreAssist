@@ -11,7 +11,7 @@ const { record } = vi.hoisted(() => ({
   record: vi.fn(async (_event: { attribution?: { referrer?: string } | null }) => undefined),
 }));
 vi.mock("@/lib/analytics/record-signup-funnel", () => ({
-  recordPublicFunnelEvent: record,
+  recordPublicFunnelEventWithin: record,
 }));
 
 import { resetSignupViewLimitForTests } from "@/lib/analytics/signup-view-limit";

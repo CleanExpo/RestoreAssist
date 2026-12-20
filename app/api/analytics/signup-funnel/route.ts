@@ -10,7 +10,7 @@ import {
   attributionForRequest,
   siteHostFromHeaders,
 } from "@/lib/analytics/attribution";
-import { recordPublicFunnelEvent } from "@/lib/analytics/record-signup-funnel";
+import { recordPublicFunnelEventWithin } from "@/lib/analytics/record-signup-funnel";
 import {
   clientIpFromHeaders,
   takeSignupViewSlot,
@@ -20,7 +20,6 @@ import { readBoundedBody } from "@/lib/media/bounded-body";
 export const dynamic = "force-dynamic";
 
 const MAX_BODY_BYTES = 2_048;
-const WRITE_BUDGET_MS = 400;
 
 export async function POST(request: NextRequest) {
   if (!takeSignupViewSlot(clientIpFromHeaders(request.headers))) {
@@ -30,7 +29,10 @@ export async function POST(request: NextRequest) {
   // Content-Length is client-supplied. Count the bytes that arrive.
   const bytes = await readBoundedBody(request, MAX_BODY_BYTES);
   if (!bytes) {
-    return NextResponse.json({ error: "Request body is too large" }, { status: 413 });
+    return NextResponse.json(
+      { error: "Request body is too large" },
+      { status: 413 },
+    );
   }
 
   let event = "";
@@ -46,21 +48,16 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unsupported event" }, { status: 400 });
   }
 
-  await Promise.race([
-    recordPublicFunnelEvent({
-      eventName: "signup_submitted",
-      attribution: attributionForRequest({
-        cookie: request.cookies.get(FIRST_TOUCH_COOKIE)?.value,
-        searchParams: request.nextUrl.searchParams,
-        referrer: request.headers.get("referer"),
-        siteHost: siteHostFromHeaders(request.headers),
-        landing: "/signup",
-      }),
+  await recordPublicFunnelEventWithin({
+    eventName: "signup_submitted",
+    attribution: attributionForRequest({
+      cookie: request.cookies.get(FIRST_TOUCH_COOKIE)?.value,
+      searchParams: request.nextUrl.searchParams,
+      referrer: request.headers.get("referer"),
+      siteHost: siteHostFromHeaders(request.headers),
+      landing: "/signup",
     }),
-    new Promise<void>((resolve) => {
-      setTimeout(resolve, WRITE_BUDGET_MS);
-    }),
-  ]);
+  });
 
   return NextResponse.json({ data: { ok: true } });
 }
