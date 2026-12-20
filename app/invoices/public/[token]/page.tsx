@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { FileText, Loader2, AlertCircle } from "lucide-react";
-import { linkReplyKind } from "@/lib/public-link-reply";
+import { linkReplyKind, TEMPORARY_LINK_MESSAGE } from "@/lib/public-link-reply";
 
 interface PublicLineItem {
   id: string;
@@ -135,8 +135,7 @@ export default function PublicInvoicePage() {
             Invoice didn’t load
           </h1>
           <p className="mt-2 text-sm text-slate-600" role="alert">
-            This is a temporary problem on our side, and your link is fine.
-            Please wait a minute and try again.
+            {TEMPORARY_LINK_MESSAGE}
           </p>
           <button
             type="button"

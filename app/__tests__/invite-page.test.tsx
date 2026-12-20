@@ -154,6 +154,8 @@ describe("InviteAcceptPage session claims", () => {
       "fetch",
       vi.fn().mockResolvedValueOnce({
         ok: false,
+        // The route answers 410 for an expired invite (app/api/invites/[token]).
+        status: 410,
         json: async () => ({
           error: { code: "INVITE_EXPIRED", message: "This invitation has expired" },
         }),

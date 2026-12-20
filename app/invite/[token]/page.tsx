@@ -39,6 +39,10 @@ import {
   squareCropToDataUrl,
 } from "@/components/invite/headshot-utils";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import {
+  linkReplyKind,
+  TEMPORARY_LINK_MESSAGE,
+} from "@/lib/public-link-reply";
 import { INVITE_FIELDS, type InviteField } from "@/lib/invites/password-rules";
 
 /**
@@ -101,6 +105,8 @@ export default function InviteAcceptPage() {
   const [preview, setPreview] = useState<InvitePreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(true);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  // UNI-4170: a 429 or 5xx on the preview is temporary; offer a retry.
+  const [previewTemporary, setPreviewTemporary] = useState(false);
 
   const errorCode = searchParams?.get("error") ?? null;
   // Own keys only: `?error=__proto__` must not read the object prototype.
@@ -158,7 +164,11 @@ export default function InviteAcceptPage() {
         const data = await res.json().catch(() => ({}));
         if (cancelled) return;
         if (!res.ok) {
-          setPreviewError(apiErrorMessage(data) ?? "Failed to load invite");
+          if (linkReplyKind(res.status) === "temporary") {
+            setPreviewTemporary(true);
+          } else {
+            setPreviewError(apiErrorMessage(data) ?? "Failed to load invite");
+          }
         } else {
           setPreview(data as InvitePreview);
         }
@@ -180,6 +190,26 @@ export default function InviteAcceptPage() {
         <div className="flex items-center gap-3 text-foreground">
           <Loader2 className="h-5 w-5 animate-spin" />
           Loading invite…
+        </div>
+      </div>
+    );
+  }
+
+  if (previewTemporary) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-muted p-4">
+        <div className="w-full max-w-md space-y-4 text-center">
+          <Alert>
+            <AlertCircle className="h-4 w-4" />
+            <AlertDescription>{TEMPORARY_LINK_MESSAGE}</AlertDescription>
+          </Alert>
+          <button
+            type="button"
+            className="min-h-11 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+            onClick={() => window.location.reload()}
+          >
+            Try again
+          </button>
         </div>
       </div>
     );

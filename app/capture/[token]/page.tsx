@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { SketchEditorV2 } from "@/components/sketch/SketchEditorV2";
 import type { CaptureHydrationFloor } from "@/lib/sketch/capture-floor-hydration";
-import { linkReplyKind } from "@/lib/public-link-reply";
+import { linkReplyKind, TEMPORARY_LINK_MESSAGE } from "@/lib/public-link-reply";
 
 type LoadState = "loading" | "ready" | "invalid" | "network" | "temporary";
 
@@ -90,8 +90,7 @@ export default function HomeownerCapturePage() {
             Your capture session didn’t load
           </h1>
           <p className="text-sm text-white/60" role="alert">
-            This is a temporary problem on our side, and your link is fine.
-            Please wait a minute and try again.
+            {TEMPORARY_LINK_MESSAGE}
           </p>
           <button
             type="button"
