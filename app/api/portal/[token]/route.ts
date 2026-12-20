@@ -75,7 +75,16 @@ export async function GET(
         where: { inspectionId, isSelected: true },
       }),
       // Day-by-day drying per room; voided readings excluded, bounded.
-      loadPortalDryingProgress(inspectionId),
+      // An optional section: if it fails, log it and return the rest of the
+      // portal with drying marked unavailable (null, never an empty list that
+      // would read as "no drying recorded yet").
+      loadPortalDryingProgress(inspectionId).catch((error: unknown) => {
+        console.error("Portal drying progress unavailable:", {
+          stage: "portal/token:get:drying-progress",
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return null;
+      }),
     ]);
 
     if (!inspection) {
@@ -121,6 +130,7 @@ export async function GET(
             : "No drying progress checks have been recorded yet.",
       },
       dryingProgress,
+      dryingProgressAvailable: dryingProgress !== null,
       reportReady: inspection.report?.status === "COMPLETED",
     };
 
