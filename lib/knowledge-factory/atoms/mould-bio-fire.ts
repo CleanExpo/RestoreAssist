@@ -2,11 +2,27 @@
  * Mould, trauma/biohazard, fire-and-smoke and cross-hazard atoms.
  */
 
-import type { KnowledgeAtom } from "../types";
+import { regulation } from "@/lib/compliance/regulatory-registry";
+import type { Jurisdiction, KnowledgeAtom } from "../types";
+
+/**
+ * Presumption build-years come from the regulatory registry, never from a
+ * literal here: the registry carries the instrument, source and verified date
+ * (scripts/check-regulatory-registry.ts enforces it).
+ */
+const PRESUMPTION_IDS = {
+  asbestos: { AU: "asbestos.presumption-year.au", NZ: "asbestos.presumption-year.nz" },
+  lead: { AU: "lead.presumption-year.au", NZ: "lead.presumption-year.nz" },
+} as const;
+
+function presumptionYear(domain: "asbestos" | "lead", j: Jurisdiction): number {
+  const v = Number(regulation(PRESUMPTION_IDS[domain][j]).value);
+  if (!Number.isFinite(v)) throw new Error(`No presumption year for ${domain} in ${j}`);
+  return v;
+}
 
 const mould = { fact: "visibleMouldGrowth", op: "truthy" } as const;
 const fireSmoke = { fact: "fireResidueType", op: "in", value: ["protein", "synthetic", "natural", "mixed"] } as const;
-const preAsbestosBan = { fact: "yearBuilt", op: "lt", value: 1990 } as const;
 
 export const MOULD_ATOMS: readonly KnowledgeAtom[] = [
   {
@@ -345,53 +361,62 @@ export const FIRE_ATOMS: readonly KnowledgeAtom[] = [
 ];
 
 export const CROSS_HAZARD_ATOMS: readonly KnowledgeAtom[] = [
-  {
-    id: "cross.au.asbestos-pre1990@1",
-    domain: "cross_hazard",
-    title: "Pre-1990 building: assess asbestos before disturbing materials",
-    jurisdictions: ["AU"],
-    when: {
-      all: [
-        preAsbestosBan,
-        { any: [{ fact: "materialsToBeDisturbed", op: "truthy" }, fireSmoke] },
-      ],
-    },
-    severity: "stop_work",
-    action: {
-      itemType: "cross_asbestos_assessment",
-      description: "Asbestos identification by a competent person before cutting, drilling or removing materials",
-    },
-    mechanism:
-      "Buildings built or renovated in Australia before 1990 probably contain asbestos; water, fire and demolition all damage it, and disturbance releases the fibres that cause mesothelioma.",
-    verification: {
-      method: "Written asbestos identification before disturbance; clearance certificate if removal occurs",
-      criterion: "Identification on file before work; clearance issued by a licensed assessor after any removal",
-    },
-    sources: ["au.asbestos-safety-agency"],
-    tier: "government",
-    agents: ["asbestos fibres"],
-  },
-  {
-    id: "cross.au.lead-paint-pre1970@1",
-    domain: "cross_hazard",
-    title: "Pre-1970 building: treat paint as lead until tested",
-    jurisdictions: ["AU"],
-    when: { all: [{ fact: "yearBuilt", op: "lt", value: 1970 }, { fact: "paintedSurfacesDisturbed", op: "truthy" }] },
-    severity: "required",
-    action: {
-      itemType: "cross_lead_paint_controls",
-      description: "Lead paint test, or lead-safe work methods (wet methods, no dry sanding or open flame) and dust containment",
-    },
-    mechanism:
-      "Homes built before 1970 are most likely to have lead paint; sanding, scraping and heat create fine lead dust that settles and is swallowed, with children and pregnant occupants most at risk.",
-    verification: {
-      method: "Lead test result or lead-safe method record, then post-work clean-up check",
-      criterion: "Work area left free of visible paint debris and dust after HEPA vacuum and wet wipe",
-    },
-    sources: ["au.lead-alert"],
-    tier: "government",
-    agents: ["lead"],
-  },
+  ...(["AU", "NZ"] as const).map(
+    (j): KnowledgeAtom => ({
+      id: `cross.${j.toLowerCase()}.asbestos-presumption@2`,
+      domain: "cross_hazard",
+      title: "Older building: identify asbestos before disturbing materials",
+      jurisdictions: [j],
+      when: {
+        all: [
+          { fact: "yearBuilt", op: "lt", value: presumptionYear("asbestos", j) },
+          { any: [{ fact: "materialsToBeDisturbed", op: "truthy" }, fireSmoke] },
+        ],
+      },
+      severity: "stop_work",
+      action: {
+        itemType: "cross_asbestos_assessment",
+        description: "Asbestos identification by a competent person before cutting, drilling or removing materials",
+      },
+      mechanism:
+        "A building constructed before the jurisdiction's asbestos presumption date (held in the regulatory registry) must be treated as possibly containing asbestos until tested. Water, fire and demolition all damage it, and disturbance releases the fibres that cause mesothelioma.",
+      verification: {
+        method: "Written asbestos identification before disturbance; clearance certificate if removal occurs",
+        criterion: "Identification on file before work; clearance issued by a licensed assessor after any removal",
+      },
+      sources: [`reg.asbestos-presumption.${j.toLowerCase()}`],
+      tier: "government",
+      agents: ["asbestos fibres"],
+    }),
+  ),
+  ...(["AU", "NZ"] as const).map(
+    (j): KnowledgeAtom => ({
+      id: `cross.${j.toLowerCase()}.lead-presumption@2`,
+      domain: "cross_hazard",
+      title: "Older building: treat paint as lead until tested",
+      jurisdictions: [j],
+      when: {
+        all: [
+          { fact: "yearBuilt", op: "lt", value: presumptionYear("lead", j) },
+          { fact: "paintedSurfacesDisturbed", op: "truthy" },
+        ],
+      },
+      severity: "required",
+      action: {
+        itemType: "cross_lead_paint_controls",
+        description: "Lead paint test, or lead-safe work methods (wet methods, no dry sanding or open flame) and dust containment",
+      },
+      mechanism:
+        "Paint on a building constructed before the jurisdiction's lead presumption date (held in the regulatory registry) is presumed to contain lead; sanding, scraping and heat create fine lead dust that settles and is swallowed, with children and pregnant occupants most at risk. A later build year is not a clearance, so test where in doubt.",
+      verification: {
+        method: "Lead test result or lead-safe method record, then post-work clean-up check",
+        criterion: "Work area left free of visible paint debris and dust after HEPA vacuum and wet wipe",
+      },
+      sources: [`reg.lead-presumption.${j.toLowerCase()}`],
+      tier: "government",
+      agents: ["lead"],
+    }),
+  ),
   {
     id: "cross.electrical-isolation@1",
     domain: "cross_hazard",

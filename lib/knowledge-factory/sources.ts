@@ -7,7 +7,21 @@
  */
 
 import { standardCite } from "@/lib/nir-standards-mapping";
-import type { Source } from "./types";
+import { regulation } from "@/lib/compliance/regulatory-registry";
+import type { Jurisdiction, Source } from "./types";
+
+/** A source backed by a regulatory-registry entry (instrument, URL, verified date). */
+function fromRegistry(key: string, registryId: string, j: Jurisdiction): Source {
+  const r = regulation(registryId);
+  return {
+    id: key,
+    title: r.instrument,
+    publisher: `Regulatory registry ${r.id} (verified ${r.verifiedAt})`,
+    url: r.sourceUrl,
+    tier: "government",
+    jurisdictions: [j],
+  };
+}
 
 export const SOURCES: Record<string, Source> = {
   "iicrc.s500": {
@@ -92,23 +106,6 @@ export const SOURCES: Record<string, Source> = {
     tier: "government",
     jurisdictions: ["NZ"],
   },
-  "au.asbestos-safety-agency": {
-    id: "au.asbestos-safety-agency",
-    title: "Asbestos in the home — built or renovated before 1990",
-    publisher: "Asbestos and Silica Safety and Eradication Agency",
-    url: "https://www.asbestossafety.gov.au/node/41/diy-removal-requirements",
-    tier: "government",
-    jurisdictions: ["AU"],
-  },
-  "au.lead-alert": {
-    id: "au.lead-alert",
-    title: "Lead Alert: The six step guide to painting your home (5th ed.)",
-    publisher: "Commonwealth of Australia",
-    year: 2016,
-    url: "https://www.agriculture.gov.au/sites/default/files/documents/lead-paint-fifth-edition.pdf",
-    tier: "government",
-    jurisdictions: ["AU"],
-  },
   "au.tga-disinfectant-claims": {
     id: "au.tga-disinfectant-claims",
     title: "Disinfectant claim guide — specific and non-specific claims",
@@ -134,6 +131,10 @@ export const SOURCES: Record<string, Source> = {
     tier: "peer_reviewed",
     jurisdictions: ["AU"],
   },
+  "reg.asbestos-presumption.au": fromRegistry("reg.asbestos-presumption.au", "asbestos.presumption-year.au", "AU"),
+  "reg.asbestos-presumption.nz": fromRegistry("reg.asbestos-presumption.nz", "asbestos.presumption-year.nz", "NZ"),
+  "reg.lead-presumption.au": fromRegistry("reg.lead-presumption.au", "lead.presumption-year.au", "AU"),
+  "reg.lead-presumption.nz": fromRegistry("reg.lead-presumption.nz", "lead.presumption-year.nz", "NZ"),
   "trade.practice": {
     id: "trade.practice",
     title: "Established restoration trade practice",

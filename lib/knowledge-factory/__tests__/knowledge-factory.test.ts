@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, readdirSync } from "fs";
 import { join } from "path";
+import { regulation } from "@/lib/compliance/regulatory-registry";
 import {
   ALL_ATOMS,
   FACTS,
@@ -107,10 +108,20 @@ describe("clandestine — AU and NZ thresholds differ", () => {
 });
 
 describe("cross-hazard and questions", () => {
-  it("a 1975 fire job stops for asbestos assessment (AU) but not under NZ rules", () => {
-    const facts = { fireResidueType: "synthetic", yearBuilt: 1975 };
-    expect(runKnowledgeFactory(facts, "AU").stopWork.map((l) => l.itemType)).toContain("cross_asbestos_assessment");
-    expect(runKnowledgeFactory(facts, "NZ").stopWork.map((l) => l.itemType)).not.toContain("cross_asbestos_assessment");
+  it("asbestos cut-off follows the regulatory registry for each jurisdiction", () => {
+    const au = Number(regulation("asbestos.presumption-year.au").value);
+    const nz = Number(regulation("asbestos.presumption-year.nz").value);
+    const stops = (y: number, j: "AU" | "NZ") =>
+      runKnowledgeFactory({ fireResidueType: "synthetic", yearBuilt: y }, j).stopWork.map((l) => l.itemType);
+    expect(stops(au - 1, "AU")).toContain("cross_asbestos_assessment");
+    expect(stops(au, "AU")).not.toContain("cross_asbestos_assessment");
+    expect(stops(nz - 1, "NZ")).toContain("cross_asbestos_assessment");
+    expect(stops(nz, "NZ")).not.toContain("cross_asbestos_assessment");
+  });
+
+  it("a building between the old 1990 rule of thumb and the AU legal date still stops for asbestos", () => {
+    const r = runKnowledgeFactory({ materialsToBeDisturbed: true, yearBuilt: 1995 }, "AU"); // regulatory-year-ignore
+    expect(r.stopWork.map((l) => l.itemType)).toContain("cross_asbestos_assessment");
   });
 
   it("asks the in-context stop-work question first: build year on a fire job", () => {
@@ -175,5 +186,15 @@ describe("calibration — the learning loop", () => {
 
   it("ignores outcomes for atoms it does not know", () => {
     expect(calibrate({ a: "standard" }, [{ atomId: "ghost", passed: false }])).toHaveLength(1);
+  });
+});
+
+describe("switch", () => {
+  it("is off unless explicitly turned on", async () => {
+    const { isKnowledgeFactoryEnabled } = await import("../flag");
+    expect(isKnowledgeFactoryEnabled(undefined)).toBe(false);
+    expect(isKnowledgeFactoryEnabled("false")).toBe(false);
+    expect(isKnowledgeFactoryEnabled(" TRUE ")).toBe(true);
+    expect(isKnowledgeFactoryEnabled("1")).toBe(true);
   });
 });
