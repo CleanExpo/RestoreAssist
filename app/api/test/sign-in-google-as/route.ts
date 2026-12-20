@@ -5,7 +5,7 @@
  * the post-create flagging — needsOnboarding stays false so middleware
  * doesn't bounce the test).
  *
- * HARD GUARD — returns 404 while testHelpersBlocked() (see ../_helpers).
+ * HARD GUARD — returns 404 unless ALLOW_TEST_HELPERS === "true".
  *
  * Body: { email: string }
  * Returns: 200 with set-cookie for the NextAuth session token.
@@ -22,7 +22,7 @@ import {
 
 export async function POST(req: NextRequest) {
   // Two-key guard (see testHelpersBlocked in ../_helpers): needs
-  // ALLOW_TEST_HELPERS=true AND, on any production runtime (NODE_ENV or VERCEL_ENV),
+  // ALLOW_TEST_HELPERS=true AND, on a VERCEL_ENV=production deploy,
   // ALLOW_TEST_HELPERS_IN_PROD_ENV=true. The real production app sets neither.
   if (testHelpersBlocked()) {
     return apiError(req, {
