@@ -90,6 +90,8 @@ const ENV_NAMES = new Set([
   "PILOT_TESTER_JUDGE_API_KEY",
   "ELEVENLABS_API_KEY",
   "HEYGEN_API_KEY",
+  // Jev (TypeSafe System One), the learning harness judge.
+  "TYPESAFE_API_KEY",
   // Read by the installed SDKs themselves.
   "ANTHROPIC_AUTH_TOKEN",
   "OPENAI_ADMIN_KEY",
@@ -582,8 +584,11 @@ describe("who can reach a key that RestoreAssist pays for", () => {
       "lib/heygen/client.ts": 4,
       // Presence checks and the variable catalogue: no model call.
       "lib/connections/status.ts": 1,
-      "lib/env.ts": 13,
+      "lib/env.ts": 15,
       "lib/workspace/provider-connections.ts": 1,
+      // Learning harness judge (Jev). Run only by scripts/learning-harness-run.ts
+      // and the nightly workflow; no route imports it; dark without its key.
+      "lib/knowledge-factory/harness/jev-judge.ts": 4,
     });
   });
 
