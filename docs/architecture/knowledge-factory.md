@@ -61,16 +61,34 @@ Metric: **full-chain atoms** (trigger + mechanism + source + clearance test).
 - **Hazard agents**: each job lists the agents in play (e.g. benzo[a]pyrene,
   enteric viruses, methamphetamine, lead) — the seed of a hazard graph.
 
-## Findings raised while building (not changed in this PR)
+## Findings raised while building — status after founder review 20/12/2026
 
-1. `lib/scope-mould.ts` classifies by affected area (classes 1–4). The mould
-   standard's own framework is condition-based (normal ecology → settled
-   spores → actual growth). Worth a ruling before customer copy relies on it.
-2. `STANDARDS_VERSIONS.S500` is still 2021 while the founder ruling of
-   14/12/2026 sets AS-IICRC S500:2025 for internal lines. Atoms cite through
-   `standardCite()`, so they follow automatically when that owner changes.
-3. No NZ asbestos or lead rule yet — the AU year cut-offs are sourced; NZ
-   equivalents need their own sources before an atom is written.
+1. **Mould by area → by condition: DONE.** `generateMouldScopeByCondition()`
+   in `lib/scope-mould.ts`: Condition 1 no scope, Condition 2 HEPA vacuum and
+   damp wipe (nothing removed, whatever the area), Condition 3 physical
+   removal with extent sizing containment. `scope-dispatcher` prefers
+   `mouldCondition`; the area class is kept only as a deprecated fallback.
+   No production caller passed `contaminationClass`, so no live estimate moved.
+   Still to do: capture the condition in the inspection flow; replace the US
+   "EPA-registered antimicrobial" wording in the legacy lines.
+2. **S500 edition: CORRECTED FINDING.** `STANDARDS_VERSIONS.S500 = 2021` is
+   right: it is the ANSI original. The AU governing document is modelled by
+   `AS_IICRC_ADOPTIONS` / `applicableStandard()` (AS-IICRC S500:2025). Knowledge
+   Factory citations now resolve per jurisdiction (AU → AS-IICRC, NZ → ANSI).
+   Remaining: about 1,000 hand-typed "S500:2021" lines in 232 files should move
+   to `applicableStandard()` — a staged migration, internal lines only while
+   RA-8844 governs customer surfaces.
+3. **NZ asbestos and lead: DONE.** Presumption years come from the regulatory
+   registry (AU asbestos 2004, NZ 2000; AU lead 1970, NZ 1980), replacing the
+   1990 householder rule of thumb.
+
+## Google Drive standards library
+
+The product already ingests standards from Drive (`GOOGLE_DRIVE_STANDARDS_FOLDER_ID`,
+service account, `lib/rag/run-standards-ingest.ts` → `IicrcChunk`, 40,717 chunks
+in July 2026). Next slice: each atom's standard citation retrieves its
+supporting passage from `IicrcChunk` for internal hygienist review — never
+shown to customers (copyright guard and RA-8844).
 
 ## Next steps (owner-gated items marked GO)
 
