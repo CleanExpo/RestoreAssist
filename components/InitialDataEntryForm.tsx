@@ -1401,7 +1401,7 @@ export default function InitialDataEntryForm({
       // This gate is about report TYPE, not quantity — it fires on
       // `choice !== "basic"` and never inspects a count. The old copy read
       // "Free plan allows 3 Basic reports only", which was wrong twice over:
-      // the trial grants PRICING_CONFIG.free.trialReportCredits report credits
+      // the trial grants 50 report credits
       // (PRICING_CONFIG.free.trialReportCredits), and the number had nothing to
       // do with what was actually being refused. Naming no quantity here makes
       // it correct and keeps it correct.

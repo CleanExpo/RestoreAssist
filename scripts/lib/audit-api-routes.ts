@@ -163,7 +163,7 @@ function isGated(file: string, content: string): boolean {
 function hasTestHelperEnvGuard(content: string): boolean {
   // Inline guard (historical form) OR the centralized two-key predicate
   // testHelpersBlocked() from app/api/test/_helpers.ts, which performs the same
-  // ALLOW_TEST_HELPERS check plus the production hard-block (D-03). Both are
+  // ALLOW_TEST_HELPERS check plus the VERCEL_ENV production hard-block. Both are
   // behaviour-based (the route calls the gate), matching requireOwner() above.
   return (
     /process\.env\.ALLOW_TEST_HELPERS\s*!==\s*["']true["']/.test(content) ||
