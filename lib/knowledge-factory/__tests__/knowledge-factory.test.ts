@@ -202,6 +202,42 @@ describe("standard editions follow the job's jurisdiction", () => {
   });
 });
 
+describe("review fixes (PR #2953)", () => {
+  it("unknown clandestine activity gets the manufacture chemical survey", () => {
+    const r = runKnowledgeFactory({ clandestineSuspected: true, clandestineActivity: "unknown" }, "AU");
+    expect(r.lines.map((l) => l.itemType)).toContain("clan_chemical_contamination_survey");
+  });
+
+  it("keeps every clearance test that fires for the same itemType", () => {
+    const atom = (id: string, threshold: number) => ({
+      id,
+      domain: "water" as const,
+      title: id,
+      jurisdictions: ["AU" as const],
+      when: { fact: "waterCategory", op: "eq" as const, value: "1" },
+      severity: "required" as const,
+      action: { itemType: "same_item", description: "x" },
+      mechanism: "m",
+      verification: { method: "m", criterion: "c", threshold },
+      sources: ["trade.practice"],
+      tier: "industry_practice" as const,
+    });
+    const r = runKnowledgeFactory({ waterCategory: "1" }, "AU", [atom("a@1", 5), atom("b@1", 2)]);
+    expect(r.clearance.map((c) => c.threshold).sort()).toEqual([2, 5]);
+  });
+
+  it("'none' answers close a screening question without firing hazard scope", () => {
+    const r = runKnowledgeFactory({ waterCategory: "none", waterClass: "none", fireResidueType: "none" }, "AU");
+    expect([...r.stopWork, ...r.lines]).toHaveLength(0);
+    expect(r.questions.map((q) => q.fact)).not.toContain("fireResidueType");
+    expect(r.questions.map((q) => q.fact)).not.toContain("waterCategory");
+  });
+
+  it("asks for the original construction year", () => {
+    expect(FACTS.yearBuilt.question).toMatch(/originally constructed/);
+  });
+});
+
 describe("switch", () => {
   it("is off unless explicitly turned on", async () => {
     const { isKnowledgeFactoryEnabled } = await import("../flag");

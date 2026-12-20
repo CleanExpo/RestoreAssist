@@ -12,14 +12,14 @@ export const FACTS: Record<string, FactSpec> = {
   waterCategory: {
     key: "waterCategory",
     type: "enum",
-    options: ["1", "2", "3"],
-    question: "What category is the water — clean (1), grey (2) or black/sewage (3)?",
+    options: ["1", "2", "3", "none"],
+    question: "What category is the water — clean (1), grey (2), black/sewage (3), or no water damage (none)?",
   },
   waterClass: {
     key: "waterClass",
     type: "enum",
-    options: ["1", "2", "3", "4"],
-    question: "What class is the wetting — 1 small, 2 large, 3 overhead/saturated, 4 dense materials (hardwood, masonry, plaster)?",
+    options: ["1", "2", "3", "4", "none"],
+    question: "What class is the wetting (or none) — 1 small, 2 large, 3 overhead/saturated, 4 dense materials (hardwood, masonry, plaster)?",
   },
   hoursSinceLoss: {
     key: "hoursSinceLoss",
@@ -30,7 +30,7 @@ export const FACTS: Record<string, FactSpec> = {
   yearBuilt: {
     key: "yearBuilt",
     type: "number",
-    question: "What year was the building built or last renovated?",
+    question: "What year was the building originally constructed? (Not the year of a later renovation — original materials can remain.)",
   },
   materialsToBeDisturbed: {
     key: "materialsToBeDisturbed",
@@ -106,8 +106,8 @@ export const FACTS: Record<string, FactSpec> = {
   fireResidueType: {
     key: "fireResidueType",
     type: "enum",
-    options: ["protein", "synthetic", "natural", "mixed"],
-    question: "What mainly burned — food/protein, plastics/synthetics, or timber/paper?",
+    options: ["protein", "synthetic", "natural", "mixed", "none"],
+    question: "What mainly burned — food/protein, plastics/synthetics, timber/paper, or nothing (no fire)?",
   },
   sootOnPorousSurfaces: {
     key: "sootOnPorousSurfaces",

@@ -113,11 +113,6 @@ export interface FactoryResult {
 const SEVERITY_RANK: Record<Severity, number> = { stop_work: 0, required: 1, recommended: 2 };
 
 
-function stricter(a: ClearanceTest, b: ClearanceTest): ClearanceTest {
-  if (a.threshold === undefined || b.threshold === undefined) return a;
-  const below = (a.direction ?? "at_or_below") === "at_or_below";
-  return below ? (b.threshold < a.threshold ? b : a) : b.threshold > a.threshold ? b : a;
-}
 
 export function runKnowledgeFactory(
   facts: JobFacts,
@@ -125,7 +120,9 @@ export function runKnowledgeFactory(
   atoms: readonly KnowledgeAtom[] = ALL_ATOMS,
 ): FactoryResult {
   const byItem = new Map<string, ScopeLine>();
-  const clearanceByItem = new Map<string, ClearanceTest>();
+  // Every verified requirement that fires is kept — never reduced to one per
+  // itemType, so a stricter or different test can never silently drop another.
+  const clearance: ClearanceTest[] = [];
   const pending = new Map<string, { unlocks: number; severity: Severity; followUp: boolean }>();
   const unresolved: { atom: KnowledgeAtom; missing: string[] }[] = [];
   const agents = new Set<string>();
@@ -170,9 +167,7 @@ export function runKnowledgeFactory(
     }
 
     if (atom.verification) {
-      const test: ClearanceTest = { ...atom.verification, itemType: atom.action.itemType, atomId: atom.id };
-      const prev = clearanceByItem.get(atom.action.itemType);
-      clearanceByItem.set(atom.action.itemType, prev ? stricter(prev, test) : test);
+      clearance.push({ ...atom.verification, itemType: atom.action.itemType, atomId: atom.id });
     }
   }
 
@@ -216,7 +211,7 @@ export function runKnowledgeFactory(
     jurisdiction,
     stopWork: all.filter((l) => l.severity === "stop_work"),
     lines: all.filter((l) => l.severity !== "stop_work"),
-    clearance: [...clearanceByItem.values()],
+    clearance,
     questions,
     agents: [...agents].sort(),
     firedAtomIds: fired,

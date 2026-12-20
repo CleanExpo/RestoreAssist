@@ -39,7 +39,8 @@ export const CLANDESTINE_ATOMS: readonly KnowledgeAtom[] = [
     domain: "clandestine",
     title: "Manufacture sites need a full chemical scope, not just meth wipes",
     jurisdictions: ["AU", "NZ"],
-    when: { all: [suspected, { fact: "clandestineActivity", op: "eq", value: "manufacture" }] },
+    // Unknown activity is treated as manufacture until shown otherwise.
+    when: { all: [suspected, { fact: "clandestineActivity", op: "in", value: ["manufacture", "unknown"] }] },
     severity: "required",
     action: {
       itemType: "clan_chemical_contamination_survey",
