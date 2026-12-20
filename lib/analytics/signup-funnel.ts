@@ -24,6 +24,7 @@ export const REFERRER_BUCKETS = [
   "claude.ai",
   "copilot.microsoft.com",
   "google",
+  "google-ads",
   "direct",
   "other",
 ] as const;
@@ -44,6 +45,33 @@ const HOST_ALIASES: Record<string, ReferrerBucket> = {
   "copilot.microsoft.com": "copilot.microsoft.com",
 };
 
+const OWN_HOST = "restoreassist.app";
+
+/** utm_source values that name a column without being a hostname. */
+const SOURCE_NAMES: Record<string, ReferrerBucket> = {
+  chatgpt: "chatgpt.com",
+  openai: "chatgpt.com",
+  perplexity: "perplexity.ai",
+  grok: "grok.com",
+  gemini: "gemini.google.com",
+  claude: "claude.ai",
+  copilot: "copilot.microsoft.com",
+  google: "google",
+  "google-ads": "google-ads",
+};
+
+/**
+ * Map a utm_source onto the admin columns. A tag the table has no column for
+ * is "other", never "direct": the visit was tagged, so it did not come direct.
+ */
+export function bucketSource(source: string): ReferrerBucket {
+  const clean = source.trim().toLowerCase();
+  const named = SOURCE_NAMES[clean];
+  if (named) return named;
+  const asHost = bucketReferrerHost(clean);
+  return asHost === "direct" ? "other" : asHost;
+}
+
 function bareHost(host: string): string {
   return host.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
 }
@@ -53,6 +81,8 @@ export function bucketReferrerHost(host: string | null | undefined): ReferrerBuc
   if (!host) return "direct";
   const bare = bareHost(host);
   if (!bare) return "direct";
+  // Our own pages are internal navigation, not an acquisition source.
+  if (bare === OWN_HOST || bare.endsWith(`.${OWN_HOST}`)) return "direct";
   const alias = HOST_ALIASES[bare];
   if (alias) return alias;
   if (bare.endsWith(".chatgpt.com")) return "chatgpt.com";
@@ -82,7 +112,11 @@ export function funnelAttributionFields(touch: FirstTouch | null): {
   utmTerm: string | null;
 } {
   return {
-    referrerHost: bucketReferrerHost(touch?.referrer),
+    // The tag wins over the referrer: an assistant link or an ad click often
+    // arrives with no referrer at all, and would otherwise look direct.
+    referrerHost: touch?.source
+      ? bucketSource(touch.source)
+      : bucketReferrerHost(touch?.referrer),
     ref: touch?.ref ?? null,
     utmSource: touch?.source ?? null,
     utmMedium: touch?.medium ?? null,
@@ -115,6 +149,7 @@ function emptyCell(): WeeklyFunnelCell {
     "claude.ai": 0,
     "copilot.microsoft.com": 0,
     google: 0,
+    "google-ads": 0,
     direct: 0,
     other: 0,
   };

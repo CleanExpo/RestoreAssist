@@ -101,7 +101,11 @@ export function externalReferrerHost(
   if (!referrer) return undefined;
   try {
     const host = new URL(referrer).hostname.toLowerCase();
-    if (!host || host === siteHost.toLowerCase()) return undefined;
+    if (!host) return undefined;
+    // www.restoreassist.app and other subdomains are the same site.
+    const own = siteHost.toLowerCase().replace(/^www\./, "");
+    const bare = host.replace(/^www\./, "");
+    if (bare === own || bare.endsWith(`.${own}`)) return undefined;
     return host.slice(0, MAX_LEN);
   } catch {
     return undefined;
