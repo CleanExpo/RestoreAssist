@@ -8,17 +8,9 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { SketchEditorV2 } from "@/components/sketch/SketchEditorV2";
 import type { CaptureHydrationFloor } from "@/lib/sketch/capture-floor-hydration";
+import { linkReplyKind } from "@/lib/public-link-reply";
 
 type LoadState = "loading" | "ready" | "invalid" | "network" | "temporary";
-
-/**
- * Only "not found" and "gone" mean the link itself is bad. Anything else
- * (a 429 from the fail-closed rate limiter, a 5xx during an outage) is
- * temporary, and the homeowner's link still works once it clears (UNI-4168).
- */
-function isInvalidLinkStatus(status: number): boolean {
-  return status === 404 || status === 410;
-}
 
 export default function HomeownerCapturePage() {
   const params = useParams<{ token: string }>();
@@ -38,7 +30,7 @@ export default function HomeownerCapturePage() {
         const res = await fetch(`/api/capture/${token}`);
         if (cancelled) return;
         if (!res.ok) {
-          setState(isInvalidLinkStatus(res.status) ? "invalid" : "temporary");
+          setState(linkReplyKind(res.status));
           return;
         }
         const data = (await res.json()) as {
