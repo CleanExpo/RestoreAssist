@@ -61,7 +61,7 @@ Kind table (repeated-finding rule):
 
 | Kind | Instances | Design change |
 |---|---|---|
-| A token page reads every failed reply as "invalid link" | capture, public invoice, invite | `linkReplyKind(status)` and `TEMPORARY_LINK_MESSAGE` have one owner: only 404 and 410 mean invalid; all three pages call it |
+| A token page reads every failed reply as "invalid link" | capture, public invoice, invite | `linkReplyKind(status)` and `TEMPORARY_LINK_MESSAGE` have one owner: only 408, 425, 429 and 5xx are temporary; 404, 410 and other permanent 4xx (such as the invite route's 409) keep the page's own message; all three pages call it |
 
 Checked and sound in the outage: `/sign` (API 500, "Failed to load signing page" with Try again), `/portal` ("Portal error" with Try Again), `/invite` with a well-formed token (API 500).
 
