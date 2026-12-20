@@ -112,6 +112,21 @@ async function evaluateWorkspaceBudget(
   db: BudgetDb,
   args: CheckWorkspaceBudgetArgs,
 ): Promise<BudgetCheckResult> {
+  // An estimate that is not a finite number is a caller fault: refuse it (fail
+  // closed) rather than pass it or write a non-numeric hold. A negative one is
+  // read as no cost here; reserveWorkspaceBudget refuses it before any hold.
+  if (typeof args.estimatedCostUsd !== "number" || !Number.isFinite(args.estimatedCostUsd)) {
+    console.error("[ai.budget-guard] invalid estimate refused", args.estimatedCostUsd);
+    const envBudget = parseEnvBudget();
+    return {
+      ok: false,
+      reason: "check_unavailable",
+      error: UNAVAILABLE,
+      budgetUsd: envBudget,
+      spentTodayUsd: envBudget,
+      remainingUsd: 0,
+    };
+  }
   // Read budget — caller override wins, then per-workspace, then env default.
   let budgetUsd: number;
   if (
@@ -158,6 +173,7 @@ async function evaluateWorkspaceBudget(
       },
     });
     spentTodayUsd = aggregate._sum.estimatedCostUsd ?? 0;
+    if (!isValidUsdAmount(spentTodayUsd)) throw new Error(`unusable spend total ${spentTodayUsd}`);
   } catch (err) {
     console.error("[ai.budget-guard] usage aggregate failed", err);
     // Fail closed: without today's spend total the guard can't prove the
@@ -173,10 +189,13 @@ async function evaluateWorkspaceBudget(
     };
   }
 
-  const projectedSpend = spentTodayUsd + Math.max(0, args.estimatedCostUsd);
-  const remainingUsd = Math.max(0, budgetUsd - spentTodayUsd);
+  // Compared in whole nano-dollars, never raw floats: 0.10 + 0.20 > 0.30 in
+  // floating point, which refused a request for exactly what was left.
+  const budgetUnits = toUsdUnits(budgetUsd);
+  const spentUnits = toUsdUnits(spentTodayUsd);
+  const remainingUsd = fromUsdUnits(Math.max(0, budgetUnits - spentUnits));
 
-  if (projectedSpend > budgetUsd) {
+  if (spentUnits + toUsdUnits(Math.max(0, args.estimatedCostUsd)) > budgetUnits) {
     return {
       ok: false,
       reason: "over_budget",
@@ -226,6 +245,19 @@ const UNAVAILABLE =
 export async function reserveWorkspaceBudget(
   args: ReserveWorkspaceBudgetArgs,
 ): Promise<ReserveWorkspaceBudgetResult> {
+  // A hold is written as money: never a negative, NaN or infinite amount.
+  if (!isValidUsdAmount(args.estimatedCostUsd)) {
+    console.error("[ai.budget-guard] invalid hold refused", args.estimatedCostUsd);
+    const envBudget = parseEnvBudget();
+    return {
+      ok: false,
+      reason: "check_unavailable",
+      error: UNAVAILABLE,
+      budgetUsd: envBudget,
+      spentTodayUsd: envBudget,
+      remainingUsd: 0,
+    };
+  }
   try {
     return await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${args.workspaceId}))`;
@@ -244,13 +276,13 @@ export async function reserveWorkspaceBudget(
           taskType: args.taskType,
           inputTokens: 0,
           outputTokens: 0,
-          estimatedCostUsd: Math.max(0, args.estimatedCostUsd),
+          estimatedCostUsd: args.estimatedCostUsd,
           latencyMs: 0,
           success: true,
           metadata: {
             ...(args.metadata ?? {}),
             reservation: "pending",
-            reservedUsd: Math.max(0, args.estimatedCostUsd),
+            reservedUsd: args.estimatedCostUsd,
           } as Prisma.InputJsonValue,
         },
         select: { id: true },
@@ -269,6 +301,28 @@ export async function reserveWorkspaceBudget(
       remainingUsd: 0,
     };
   }
+}
+
+// ─── money ───────────────────────────────────────────────────────────────────
+
+/**
+ * Whole nano-dollars: fine enough for the cheapest configured rate ($0.01 per
+ * million tokens is 10 units a token) and exact as an integer up to $9M.
+ */
+const USD_UNITS = 1_000_000_000;
+
+/** A finite amount of money that is not negative. */
+export function isValidUsdAmount(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/** USD to whole units for comparison; invalid amounts count as nothing spent. */
+export function toUsdUnits(usd: number): number {
+  return isValidUsdAmount(usd) ? Math.round(usd * USD_UNITS) : 0;
+}
+
+function fromUsdUnits(units: number): number {
+  return units / USD_UNITS;
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────

@@ -10,16 +10,23 @@
 import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { PDFDocument } from "pdf-lib";
-import { callAnthropic } from "@/lib/services/ai/anthropic-gateway";
+import { callAnthropic, countAnthropicInputTokens } from "@/lib/services/ai/anthropic-gateway";
 import type { AnthropicReason } from "@/lib/services/ai/anthropic-gateway";
 import { ok, fail, type ServiceResult } from "@/lib/services/_shared/result";
 import { LAB_FIELDS, parseExtraction, type ParsedExtraction } from "./schema";
 import { firstTextBlock } from "@/lib/ai/first-text-block";
-import { estimateTextTokens, PDF_PAGE_TEXT_HOLD_TOKENS } from "@/lib/ai/call-cost";
+import { billedUsage, maxTextTokens, PDF_PAGE_TEXT_HOLD_TOKENS, type BilledUsage } from "@/lib/ai/call-cost";
 import { estimateImageTokens } from "@/lib/ai/workspace-byok-dispatch";
 import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
 
-export type ExtractLabReason = AnthropicReason | "PARSE_FAILED" | "TIMEOUT";
+export type ExtractLabReason =
+  | AnthropicReason
+  | "PARSE_FAILED"
+  | "TIMEOUT"
+  /** The counted input is more than the read's hold covers; no paid call ran. */
+  | "INPUT_OVER_HOLD"
+  /** The input could not be counted, so the hold can't be shown to cover it; no paid call ran. */
+  | "INPUT_UNCOUNTED";
 
 export const LAB_EXTRACT_MODEL = "claude-sonnet-4-6";
 export const LAB_EXTRACT_TIMEOUT_MS = 90_000;
@@ -86,36 +93,49 @@ export function checkPdfBytes(
   return { ok: true };
 }
 
-export interface ReadUsage {
-  inputTokens: number;
-  outputTokens: number;
-}
+export type ReadUsage = BilledUsage;
 
 export interface ExtractLabReportResult extends ParsedExtraction {
-  usage: ReadUsage;
+  /** Null when the provider's counters can't prove the cost: charge the hold. */
+  usage: ReadUsage | null;
 }
 
 /**
- * What to hold against the daily budget while a read runs: every page at the
- * top of the published typical range, the prompt and the full output cap.
+ * The input tokens a read's hold covers: every page at the top of the
+ * published typical range plus its image, and the prompt at its worst case.
+ * A page can hold more text than that, so the reader counts the real input
+ * first and refuses a document over this figure (see extractLabReport).
  */
-export function labReadHoldUsd(pageCount: number): number {
-  return estimateModelCostUsd(
-    LAB_EXTRACT_MODEL,
+export function labReadHeldInputTokens(pageCount: number): number {
+  return (
     pageCount * PDF_PAGE_TEXT_HOLD_TOKENS +
-      estimateImageTokens(LAB_EXTRACT_MODEL, pageCount) +
-      estimateTextTokens(LAB_EXTRACT_SYSTEM_PROMPT, USER_INSTRUCTIONS),
-    MAX_TOKENS,
+    estimateImageTokens(LAB_EXTRACT_MODEL, pageCount) +
+    maxTextTokens(LAB_EXTRACT_SYSTEM_PROMPT, USER_INSTRUCTIONS)
   );
 }
 
+/**
+ * What to hold against the daily budget while a read runs: the input the hold
+ * covers and the full output cap. With the count check in extractLabReport this
+ * is the worst case of the call (RA-9232), not an average.
+ */
+export function labReadHoldUsd(pageCount: number): number {
+  return estimateModelCostUsd(LAB_EXTRACT_MODEL, labReadHeldInputTokens(pageCount), MAX_TOKENS);
+}
+
+/**
+ * Headroom on a token count: the count endpoint gives an estimate that can
+ * differ slightly from the billed input, so a document must fit with 5% spare.
+ */
+function countedWithMargin(counted: number): number {
+  return Math.ceil(counted * 1.05);
+}
+
 /** A read that reached the provider but returned an unusable reply was still
- *  billed; its usage rides on the failure so the caller can charge it. */
+ *  billed; its usage rides on the failure so the caller can charge it. Usage
+ *  that can't prove the cost (see billedUsage) is null: charge the hold. */
 export function usageFromFailure(cause: unknown): ReadUsage | null {
-  const u = (cause as { usage?: ReadUsage } | null | undefined)?.usage;
-  return u && Number.isFinite(u.inputTokens) && Number.isFinite(u.outputTokens)
-    ? u
-    : null;
+  return billedUsage((cause as { usage?: unknown } | null | undefined)?.usage);
 }
 
 export async function extractLabReport(args: {
@@ -124,7 +144,49 @@ export async function extractLabReport(args: {
   timeoutMs?: number;
   /** From getPdfPageCount; the route refuses a file whose count is unknown. */
   pageCount: number;
+  /**
+   * The input tokens the caller's budget hold covers (labReadHeldInputTokens).
+   * When given, the input is counted first and a document over it is refused
+   * before the paid call. The route always passes it.
+   */
+  maxInputTokens?: number;
 }): Promise<ServiceResult<ExtractLabReportResult, ExtractLabReason>> {
+  const request = {
+    model: LAB_EXTRACT_MODEL,
+    max_tokens: MAX_TOKENS,
+    system: LAB_EXTRACT_SYSTEM_PROMPT,
+    messages: [
+      {
+        role: "user" as const,
+        content: [
+          {
+            type: "document" as const,
+            source: {
+              type: "base64" as const,
+              media_type: "application/pdf" as const,
+              data: args.pdf.toString("base64"),
+            },
+          },
+          { type: "text" as const, text: USER_INSTRUCTIONS },
+        ],
+      },
+    ],
+  };
+
+  if (args.maxInputTokens !== undefined) {
+    const counted = await countAnthropicInputTokens({ apiKey: args.apiKey, request });
+    if (!counted.ok) {
+      return fail("INPUT_UNCOUNTED", {
+        detail: "The document could not be measured before reading",
+      });
+    }
+    if (countedWithMargin(counted.data) > args.maxInputTokens) {
+      return fail("INPUT_OVER_HOLD", {
+        detail: "The document holds more text than its pages allow for",
+      });
+    }
+  }
+
   const result = await callAnthropic({
     userId: "system",
     apiKey: args.apiKey,
@@ -132,27 +194,7 @@ export async function extractLabReport(args: {
       timeout: args.timeoutMs ?? LAB_EXTRACT_TIMEOUT_MS,
       maxRetries: 0,
     },
-    request: {
-      model: LAB_EXTRACT_MODEL,
-      max_tokens: MAX_TOKENS,
-      system: LAB_EXTRACT_SYSTEM_PROMPT,
-      messages: [
-        {
-          role: "user",
-          content: [
-            {
-              type: "document",
-              source: {
-                type: "base64",
-                media_type: "application/pdf",
-                data: args.pdf.toString("base64"),
-              },
-            },
-            { type: "text", text: USER_INSTRUCTIONS },
-          ],
-        },
-      ],
-    },
+    request,
   });
 
   if (!result.ok) {
@@ -165,10 +207,7 @@ export async function extractLabReport(args: {
     return result;
   }
 
-  const usage: ReadUsage = {
-    inputTokens: result.data.usage?.input_tokens ?? 0,
-    outputTokens: result.data.usage?.output_tokens ?? 0,
-  };
+  const usage = billedUsage(result.data.usage);
   const first = result.data.content?.length
     ? firstTextBlock(result.data)
     : undefined;

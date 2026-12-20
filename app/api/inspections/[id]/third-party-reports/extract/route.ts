@@ -40,6 +40,7 @@ import {
   extractLabReport,
   getPdfPageCount,
   LAB_EXTRACT_MODEL,
+  labReadHeldInputTokens,
   labReadHoldUsd,
   MAX_PDF_BYTES,
   sha256Hex,
@@ -64,6 +65,8 @@ const REASON_STATUS: Record<ExtractLabReason, number> = {
   TIMEOUT: 504,
   PARSE_FAILED: 502,
   API_ERROR: 502,
+  INPUT_OVER_HOLD: 413,
+  INPUT_UNCOUNTED: 503,
 };
 
 export async function POST(
@@ -246,9 +249,16 @@ export async function POST(
     const reservationId = budget.reservationId;
     const recordUsage = (usage: AiUsageLogInput) =>
       settleAiUsage(reservationId, usage);
+    // The input the hold covers: the reader refuses, unbilled, a document
+    // that counts more, so the hold stays the worst case (RA-9232).
 
     const callStart = Date.now();
-    const result = await extractLabReport({ apiKey, pdf, pageCount });
+    const result = await extractLabReport({
+      apiKey,
+      pdf,
+      pageCount,
+      maxInputTokens: labReadHeldInputTokens(pageCount),
+    });
 
     if (!result.ok) {
       console.error("[ThirdPartyReportExtract]", {
@@ -260,7 +270,7 @@ export async function POST(
       // unusable. Charge the usage it reported, or the bounded estimate when
       // none came back (a timeout), so the daily ceiling sees the spend.
       const billed = usageFromFailure(result.cause);
-      recordUsage({
+      await recordUsage({
         workspaceId,
         provider: "ANTHROPIC",
         model: LAB_EXTRACT_MODEL,
@@ -292,20 +302,18 @@ export async function POST(
       );
     }
 
-    const { inputTokens, outputTokens } = result.data.usage;
-    recordUsage({
+    // Usage that cannot prove the cost (null) keeps the full hold.
+    const billedRead = result.data.usage;
+    await recordUsage({
       workspaceId,
       provider: "ANTHROPIC",
       model: LAB_EXTRACT_MODEL,
       taskType: "third_party_report_extract",
-      inputTokens,
-      outputTokens,
-      estimatedCostUsd: estimateCostUsd(
-        "ANTHROPIC",
-        LAB_EXTRACT_MODEL,
-        inputTokens,
-        outputTokens,
-      ),
+      inputTokens: billedRead?.inputTokens ?? 0,
+      outputTokens: billedRead?.outputTokens ?? 0,
+      estimatedCostUsd: billedRead
+        ? estimateCostUsd("ANTHROPIC", LAB_EXTRACT_MODEL, billedRead.inputTokens, billedRead.outputTokens)
+        : holdUsd,
       latencyMs: Date.now() - callStart,
       success: true,
       metadata: { inspectionId },

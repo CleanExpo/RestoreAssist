@@ -24,15 +24,20 @@ export function budgetRefusalResponse(
       { status: 503 },
     );
   }
+  // A spent budget describes only this moment (it resets daily and can be
+  // raised), so an idempotent retry must be evaluated again, not replayed.
   return NextResponse.json(
     {
       error: refusal.error,
       remainingUsd: refusal.remainingUsd,
       budgetUsd: refusal.budgetUsd,
     },
-    { status: 429 },
+    { status: 429, headers: { [IDEMPOTENCY_NO_CACHE_HEADER]: "true" } },
   );
 }
+
+/** Tells withIdempotency not to store this answer for replay. */
+const IDEMPOTENCY_NO_CACHE_HEADER = "X-RestoreAssist-Idempotency-No-Cache";
 
 /** The user-facing sentence for a thrown budget refusal (RA-9232). */
 export function budgetExceededMessage(err: BudgetExceededError): string {
@@ -81,6 +86,6 @@ export function budgetExceededResponse(
         });
   // A refusal describes only this moment (the budget resets daily and can be
   // raised), so an idempotent retry must be evaluated again, not replayed.
-  response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+  response.headers.set(IDEMPOTENCY_NO_CACHE_HEADER, "true");
   return response;
 }

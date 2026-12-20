@@ -73,21 +73,33 @@ export function logAiUsage(input: AiUsageLogInput): void {
   });
 }
 
+/** Waits between settle attempts; a hold left pending blocks the cap all day. */
+const SETTLE_RETRY_DELAYS_MS = [100, 400];
+
 /**
  * Replace a budget reservation (see reserveWorkspaceBudget) with the call's
- * real usage, once: a settled row is never rewritten. Fire-and-forget like
- * logAiUsage. If the update fails, the reservation keeps its estimated cost,
- * so the daily cap still counts it.
+ * real usage, once: a settled row is never rewritten. Await it, so the write
+ * finishes inside the request. A failed write is retried (RA-9232: one blip
+ * left a known $0 call held at its estimate for the rest of the day). If every
+ * attempt fails, or the amount is not a valid sum of money, the reservation
+ * keeps its held estimate: the cap overcounts, never undercounts. Never throws.
+ * Resolves true when this call settled the row.
  */
-export function settleAiUsage(
+export async function settleAiUsage(
   reservationId: string,
   input: AiUsageLogInput,
-): void {
-  setImmediate(() => {
-    prisma.aiUsageLog
-      .updateMany({
+): Promise<boolean> {
+  const amount = input.estimatedCostUsd;
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) {
+    console.error("[settleAiUsage] Invalid amount; the held estimate stays counted:", reservationId, amount);
+    return false;
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const { count } = await prisma.aiUsageLog.updateMany({
         where: {
           id: reservationId,
+          workspaceId: input.workspaceId,
           metadata: { path: ["reservation"], equals: "pending" },
         },
         data: {
@@ -95,7 +107,7 @@ export function settleAiUsage(
           model: input.model,
           inputTokens: input.inputTokens,
           outputTokens: input.outputTokens,
-          estimatedCostUsd: input.estimatedCostUsd,
+          estimatedCostUsd: amount,
           latencyMs: input.latencyMs,
           success: input.success,
           errorType: input.errorType ?? null,
@@ -104,17 +116,17 @@ export function settleAiUsage(
             reservation: "settled",
           } as any,
         },
-      })
-      .then(({ count }) => {
-        if (count === 0) {
-          console.error("[settleAiUsage] Reservation already settled or missing; left as it is:", reservationId);
-        }
-      })
-      .catch((err: unknown) => {
-        console.error(
-          "[settleAiUsage] Failed to settle reservation; estimate stays counted:",
-          err,
-        );
       });
-  });
+      if (count === 0) {
+        console.error("[settleAiUsage] Reservation already settled or missing; left as it is:", reservationId);
+      }
+      return count > 0;
+    } catch (err: unknown) {
+      if (attempt >= SETTLE_RETRY_DELAYS_MS.length) {
+        console.error("[settleAiUsage] Failed to settle reservation; estimate stays counted:", err);
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_RETRY_DELAYS_MS[attempt]));
+    }
+  }
 }

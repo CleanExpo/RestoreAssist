@@ -50,3 +50,12 @@ describe("kind invalid-usage", () => {
     if (r.ok) expect(r.data.usage).toBeNull();
   });
 });
+
+describe("kind insufficient-hold", () => {
+  it("the fixed sketch hold covers the worst case of one read", async () => {
+    const { sketchReadWorstCaseUsd } = await import("../import-sketch-from-image");
+    const { SKETCH_READ_HOLD_USD } = await import("@/lib/sketch/sketch-read-hold");
+    expect(sketchReadWorstCaseUsd()).toBeGreaterThan(0.03);
+    expect(SKETCH_READ_HOLD_USD).toBeGreaterThanOrEqual(sketchReadWorstCaseUsd());
+  });
+});

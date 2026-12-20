@@ -54,6 +54,13 @@ export interface AnthropicGatewayRequest {
   retryUnbilledOnly?: boolean;
 }
 
+/** The one client this gateway builds for a resolved key (and optional vendor host). */
+function gatewayClient(apiKey: string, baseURL?: string): Anthropic {
+  return new Anthropic(
+    baseURL ? { apiKey, baseURL } : { apiKey },
+  );
+}
+
 export async function callAnthropic(
   args: AnthropicGatewayRequest,
 ): Promise<ServiceResult<Anthropic.Message, AnthropicReason>> {
@@ -77,9 +84,7 @@ export async function callAnthropic(
     });
   }
 
-  const client = new Anthropic(
-    args.baseURL ? { apiKey, baseURL: args.baseURL } : { apiKey },
-  );
+  const client = gatewayClient(apiKey, args.baseURL);
 
   try {
     const message = args.retryUnbilledOnly
@@ -112,6 +117,37 @@ export async function callAnthropic(
         cause: err,
       });
     }
+    return fail("API_ERROR", {
+      detail: err instanceof Error ? err.message : String(err),
+      cause: err,
+    });
+  }
+}
+
+/**
+ * Counts the input tokens a request would use, without running it (RA-9232):
+ * a document such as a PDF has no fixed per-page token bound, so a budget hold
+ * can only be shown to cover it by counting first. The provider does not bill
+ * token counting (https://platform.claude.com/docs/en/build-with-claude/token-counting).
+ * Never throws; any failure is a refusal the caller treats as "not counted".
+ */
+export async function countAnthropicInputTokens(args: {
+  apiKey: string;
+  request: Pick<MessageCreateParams, "model" | "system" | "messages">;
+  timeoutMs?: number;
+}): Promise<ServiceResult<number, "API_ERROR">> {
+  try {
+    const client = gatewayClient(args.apiKey);
+    const counted = await client.messages.countTokens(
+      { model: args.request.model, system: args.request.system, messages: args.request.messages },
+      { timeout: args.timeoutMs ?? 15_000, maxRetries: 1 },
+    );
+    const tokens = counted?.input_tokens;
+    if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens <= 0) {
+      return fail("API_ERROR", { detail: "Token count returned no usable figure" });
+    }
+    return ok(tokens);
+  } catch (err) {
     return fail("API_ERROR", {
       detail: err instanceof Error ? err.message : String(err),
       cause: err,

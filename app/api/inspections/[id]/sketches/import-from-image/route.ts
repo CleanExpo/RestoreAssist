@@ -50,6 +50,7 @@ import {
   importSketchFromImage,
   SKETCH_READER_PROMPT_VERSION,
 } from "@/lib/services/ai/import-sketch-from-image";
+import { SKETCH_READ_HOLD_USD } from "@/lib/sketch/sketch-read-hold";
 import { withIdempotencyFingerprint } from "@/lib/idempotency";
 import { READ_POSSIBLY_CHARGED } from "@/lib/sketch/reference-room-import";
 import {
@@ -87,10 +88,8 @@ import { withAiSuggestedRoomIds } from "@/lib/sketch/sketch-field-status";
 import { summariseReaderOutcome } from "@/lib/sketch/import-outcome-message";
 
 // RA-1707 / P0-2 — the amount held against the daily budget while a read
-// runs: the most one read can cost on claude-sonnet-4-6 ($3/$15 per MTok):
-// up to ~3,000 input tokens (image + prompt) and the 2,048-token output cap
-// = $0.009 + $0.031. The real cost replaces it when the read finishes.
-const VISION_COST_ESTIMATE_USD = 0.04;
+// runs: the most one read can cost (see SKETCH_READ_HOLD_USD).
+const VISION_COST_ESTIMATE_USD = SKETCH_READ_HOLD_USD;
 
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024; // 10 MB file plus multipart overhead
 const ALLOWED_TYPES = ["image/jpeg", "image/png"] as const;
@@ -310,7 +309,9 @@ export async function POST(
       });
     }
 
-    let providerFailureReason: string | null = null;
+    // The failed provider read, kept whole so its billing disposition (an
+    // unbilled HTTP status inside API_ERROR) decides whether it is freed.
+    let providerFailure: { reason: string; cause?: unknown } | null = null;
     // True when the budget refused the read before any AI call was made.
     let refusedBeforeRead = false;
     const runRead = async (
@@ -345,10 +346,10 @@ export async function POST(
       }
       // Refusals the provider doesn't bill count nothing; any other failure
       // may have been billed, so it keeps the reserved estimate.
-      const failureCostUsd = (failure: { reason: string; cause?: unknown }) =>
+      const failureCostUsd = (failure: { reason: string; cause?: unknown; unbilled?: boolean }) =>
         failedWithoutBilling(failure) ? 0 : VISION_COST_ESTIMATE_USD;
-      const recordUsage = (usage: AiUsageLogInput) => {
-        if (reservationId) settleAiUsage(reservationId, usage);
+      const recordUsage = async (usage: AiUsageLogInput) => {
+        if (reservationId) await settleAiUsage(reservationId, usage);
         else logAiUsage(usage);
       };
 
@@ -363,7 +364,7 @@ export async function POST(
       });
 
       if (!result.ok) {
-        providerFailureReason = result.reason;
+        providerFailure = { reason: result.reason, cause: result.cause };
         console.error("[InspectionsSketchImport]", {
           userId,
           inspectionId,
@@ -372,7 +373,7 @@ export async function POST(
         });
         // RA-1707 / P0-2 — log failure for workspace daily budget visibility.
         if (workspace) {
-          recordUsage({
+          await recordUsage({
             workspaceId: workspace.id,
             provider: "ANTHROPIC",
             model: visionModel,
@@ -415,7 +416,8 @@ export async function POST(
         // column is a Prisma enum with no ABLITERATION value, and filing it
         // under ANTHROPIC would misstate Anthropic spend. It goes to the server
         // log, with a cost estimate, until that enum value exists.
-        const { inputTokens, outputTokens } = result.data.usage;
+        const inputTokens = result.data.usage?.inputTokens ?? 0;
+        const outputTokens = result.data.usage?.outputTokens ?? 0;
         console.warn("[InspectionsSketchImport]", {
           userId,
           inspectionId,
@@ -432,7 +434,9 @@ export async function POST(
           ),
         });
         if (workspace) {
-          recordUsage({
+          // primaryFailure carries the unbilled decision made from the
+          // primary's HTTP status, which this summary no longer holds.
+          await recordUsage({
             workspaceId: workspace.id,
             provider: "ANTHROPIC",
             model: visionModel,
@@ -448,21 +452,18 @@ export async function POST(
         }
       } else if (workspace) {
         // RA-1707 / P0-2 — log post-call cost so the workspace daily budget
-        // accumulates. Fire-and-forget; never blocks the response.
-        const { inputTokens, outputTokens } = result.data.usage;
-        recordUsage({
+        // accumulates. Usage that cannot prove the cost keeps the full hold.
+        const billed = result.data.usage;
+        await recordUsage({
           workspaceId: workspace.id,
           provider: "ANTHROPIC",
           model: visionModel,
           taskType: "vision_sketch_import",
-          inputTokens,
-          outputTokens,
-          estimatedCostUsd: estimateCostUsd(
-            "ANTHROPIC",
-            visionModel,
-            inputTokens,
-            outputTokens,
-          ),
+          inputTokens: billed?.inputTokens ?? 0,
+          outputTokens: billed?.outputTokens ?? 0,
+          estimatedCostUsd: billed
+            ? estimateCostUsd("ANTHROPIC", visionModel, billed.inputTokens, billed.outputTokens)
+            : VISION_COST_ESTIMATE_USD,
           latencyMs: Date.now() - callStart,
           success: true,
           metadata: { inspectionId, mediaType },
@@ -674,8 +675,8 @@ export async function POST(
             if (response.status !== 200) {
               if (
                 refusedBeforeRead ||
-                (providerFailureReason &&
-                  providerRefusedWithoutReading(providerFailureReason))
+                (providerFailure &&
+                  providerRefusedWithoutReading(providerFailure))
               ) {
                 await releasePaidRead(inspectionId, boundBinding, userId);
               }

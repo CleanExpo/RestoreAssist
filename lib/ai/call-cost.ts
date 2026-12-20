@@ -4,10 +4,53 @@
  * may be billed, so anything uncertain stays counted.
  */
 
-/** Rough token count for prompt text (~4 characters a token). */
+/** Rough token count for prompt text (~4 characters a token). An average: never a hold. */
 export function estimateTextTokens(...parts: (string | undefined)[]): number {
   const chars = parts.reduce((n, p) => n + (p ? p.length : 0), 0);
   return Math.ceil(chars / 4);
+}
+
+/**
+ * Tokens added around the prompt text (role and turn markers, the system
+ * block). A fixed allowance well above what the providers add per message.
+ */
+const MESSAGE_FRAMING_TOKENS = 64;
+
+/**
+ * The most tokens prompt text can count: its UTF-8 bytes plus the framing.
+ * Byte-level tokenisers never emit a token for less than one byte, so this is
+ * a ceiling, not an average (RA-9232: "1 " x 3,000 counted 3,200 tokens
+ * against an average estimate of 1,500). Every budget hold uses this.
+ */
+export function maxTextTokens(...parts: (string | undefined)[]): number {
+  const bytes = parts.reduce((n, p) => n + (p ? Buffer.byteLength(p, "utf8") : 0), 0);
+  return bytes + MESSAGE_FRAMING_TOKENS;
+}
+
+/** Token counts that can prove what a call cost. */
+export interface BilledUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+function tokenCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * The one check on provider usage before it prices a call (RA-9232). Accepts
+ * the provider spelling (input_tokens) and the normalised one (inputTokens).
+ * Returns null when the counters are missing, negative, fractional, not
+ * numbers, or show no input at all (every real call reads its prompt): such
+ * a call is charged at its hold, never at $0 or less.
+ */
+export function billedUsage(raw: unknown): BilledUsage | null {
+  if (!raw || typeof raw !== "object") return null;
+  const u = raw as Record<string, unknown>;
+  const inputTokens = tokenCount(u.input_tokens ?? u.inputTokens);
+  const outputTokens = tokenCount(u.output_tokens ?? u.outputTokens);
+  if (inputTokens === null || outputTokens === null || inputTokens === 0) return null;
+  return { inputTokens, outputTokens };
 }
 
 /**
@@ -37,11 +80,27 @@ export function refusedWithoutBilling(err: unknown): boolean {
   return UNBILLED_STATUSES.includes(statusOf(err) ?? 0);
 }
 
-/** Gateway reasons that mean no call was made, or one was refused unbilled. */
-const UNBILLED_REASONS: readonly string[] = ["KEY_MISSING", "KEY_INVALID", "RATE_LIMITED", "MODEL_OVERLOADED"];
+/**
+ * Gateway reasons that mean no call was made, or one was refused unbilled.
+ * INPUT_OVER_HOLD and INPUT_UNCOUNTED are refusals made here, before the paid
+ * call, when a document's input cannot be shown to fit its hold.
+ */
+const UNBILLED_REASONS: readonly string[] = [
+  "KEY_MISSING",
+  "KEY_INVALID",
+  "RATE_LIMITED",
+  "MODEL_OVERLOADED",
+  "INPUT_OVER_HOLD",
+  "INPUT_UNCOUNTED",
+];
 
-/** The same rule for a failed service result, which carries the provider error as its cause. */
-export function failedWithoutBilling(failure: { reason: string; cause?: unknown }): boolean {
+/**
+ * The same rule for a failed service result, which carries the provider error
+ * as its cause. A layer that drops the cause (a backup reader's success)
+ * carries the decision instead as `unbilled`, computed here first.
+ */
+export function failedWithoutBilling(failure: { reason: string; cause?: unknown; unbilled?: boolean }): boolean {
+  if (typeof failure.unbilled === "boolean") return failure.unbilled;
   return UNBILLED_REASONS.includes(failure.reason) || refusedWithoutBilling(failure.cause);
 }
 

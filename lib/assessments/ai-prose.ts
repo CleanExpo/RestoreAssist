@@ -25,7 +25,7 @@ import { resolveWorkspaceAiKey } from "@/lib/ai/resolve-workspace-ai-key";
 import { reserveWorkspaceBudget } from "@/lib/ai/budget-guard";
 import { settleAiUsage } from "@/lib/usage/log-usage";
 import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
-import { estimateTextTokens, refusedWithoutBilling, retryUnbilledRefusals } from "@/lib/ai/call-cost";
+import { billedUsage, maxTextTokens, refusedWithoutBilling, retryUnbilledRefusals } from "@/lib/ai/call-cost";
 import type { ReportSection, AssessmentDomain } from "./types";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
@@ -35,18 +35,22 @@ const PROSE_MAX_OUTPUT_TOKENS = 400;
 // tokens and the output cap. The real cost replaces it when the call finishes.
 const PROSE_SECTION_ESTIMATE_USD = 0.004;
 
-/** What to hold for one section: more than the usual when it is long. */
+/** What to hold for one section: its worst case, and never under the floor. */
 function sectionHoldUsd(systemPrompt: string, userPrompt: string): number {
   return Math.max(
     PROSE_SECTION_ESTIMATE_USD,
-    estimateModelCostUsd(PROSE_MODEL, estimateTextTokens(systemPrompt, userPrompt), PROSE_MAX_OUTPUT_TOKENS),
+    estimateModelCostUsd(PROSE_MODEL, maxTextTokens(systemPrompt, userPrompt), PROSE_MAX_OUTPUT_TOKENS),
   );
 }
 
 export interface EnhanceProseArgs {
   domain: AssessmentDomain;
   sections: ReportSection[];
-  /** Workspace footing the bill; null skips the budget check (legacy). */
+  /**
+   * The caller's workspace, kept for the signature. The budget is always
+   * held against the workspace that owns the resolved key (it pays), so null
+   * does not skip the check.
+   */
   workspaceId: string | null;
   /** User who triggered the generation — used to fetch their BYOK key. */
   userId: string;
@@ -60,7 +64,12 @@ export interface EnhanceProseResult {
   enhanced: boolean;
   /** Reason returned to the caller when `enhanced=false`. */
   degradedReason?: string;
-  /** Best-effort actual cost for usage logging; null when no call ran. */
+  /**
+   * What these calls count against the budget, the same figure the workspace
+   * hold is settled at: billed usage, plus each section's hold where the cost
+   * is unknown (a failure that may be billed, or unusable usage). Null when no
+   * call ran.
+   */
   costUsd: number | null;
   /** Wall-clock ms for the AI call; null when no call ran. */
   latencyMs: number | null;
@@ -196,8 +205,10 @@ export async function enhanceReportProse(
   const enhanced: ReportSection[] = [];
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
+  let billedUsd = 0;
   let allOk = true;
-  // Sections whose call failed in a way that may still have been billed.
+  // Sections whose cost is unknown: a failure that may still have been
+  // billed, or a reply whose usage cannot prove what it cost.
   let uncertainUsd = 0;
 
   for (const { section, userPrompt, holdUsd } of calls) {
@@ -213,8 +224,14 @@ export async function enhanceReportProse(
           },
         ],
       }));
-      totalInputTokens += message.usage.input_tokens ?? 0;
-      totalOutputTokens += message.usage.output_tokens ?? 0;
+      const billed = billedUsage(message.usage);
+      if (billed) {
+        totalInputTokens += billed.inputTokens;
+        totalOutputTokens += billed.outputTokens;
+        billedUsd += estimateModelCostUsd(PROSE_MODEL, billed.inputTokens, billed.outputTokens);
+      } else {
+        uncertainUsd += holdUsd;
+      }
       const textBlock = message.content.find((b) => b.type === "text");
       const raw = textBlock && textBlock.type === "text" ? textBlock.text : "";
       const parsed = tryParseBody(raw);
@@ -235,20 +252,18 @@ export async function enhanceReportProse(
   }
 
   const latencyMs = Date.now() - start;
-  // Haiku 4.5 pricing: $1/MTok input, $5/MTok output (Apr 2026 reference).
-  const costUsd =
-    (totalInputTokens / 1_000_000) * 1 + (totalOutputTokens / 1_000_000) * 5;
-  // Real usage replaces the reserved estimate, plus the estimate for any
-  // section that failed in a way that may still have been billed.
+  // Real usage replaces the reserved estimate, plus the hold for any section
+  // whose cost is unknown. The receipt gets the same figure (RA-9232).
+  const costUsd = billedUsd + uncertainUsd;
   if (reservationId) {
-    settleAiUsage(reservationId, {
+    await settleAiUsage(reservationId, {
       workspaceId: keyWorkspaceId,
       provider: "ANTHROPIC",
       model: PROSE_MODEL,
       taskType: "assessment_prose",
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
-      estimatedCostUsd: costUsd + uncertainUsd,
+      estimatedCostUsd: costUsd,
       latencyMs: Date.now() - startedAt,
       success: allOk,
       errorType: allOk ? undefined : "PARTIAL_PARSE_FAIL",

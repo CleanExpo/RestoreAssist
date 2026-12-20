@@ -47,7 +47,8 @@ import {
   type AiTaskPolicy,
 } from "./task-policy";
 import { modelRejectsSamplingParams } from "@/lib/anthropic-models";
-import { estimateTextTokens, refusedWithoutBilling } from "./call-cost";
+import { billedUsage, estimateTextTokens, maxTextTokens, refusedWithoutBilling } from "./call-cost";
+import { isValidUsdAmount } from "./budget-guard";
 
 // ─── Provider Mapping ────────────────────────────────────────────────────────
 
@@ -119,10 +120,12 @@ export function estimateImageTokens(model: string, imageCount: number): number {
 }
 
 /**
- * Pre-call token estimate for the budget guard: prompt text, images, and the
+ * Pre-call token count for the budget guard: prompt text, images, and the
  * output limit the request actually asks for (falling back to the task
  * policy). Under-estimating here lets a call past the daily budget, and can
- * keep a long Haiku 5.5 prompt in the cheaper pricing tier.
+ * keep a long Haiku 5.5 prompt in the cheaper pricing tier. Holds pass
+ * maxTextTokens so the text is counted at its worst case (RA-9232); the
+ * average estimateTextTokens is only the default for a typical figure.
  */
 export function estimatePreCallTokens(
   req: {
@@ -133,10 +136,11 @@ export function estimatePreCallTokens(
   },
   model: string,
   policyMaxOutputTokens: number | undefined,
+  countText: (...parts: (string | undefined)[]) => number = estimateTextTokens,
 ): { inputTokens: number; outputTokens: number } {
   return {
     inputTokens:
-      estimateTextTokens(req.systemPrompt, req.userPrompt) +
+      countText(req.systemPrompt, req.userPrompt) +
       estimateImageTokens(model, req.visionInputs?.length ?? 0),
     // 4096 matches the BYOK client's own default output limit.
     outputTokens: req.maxTokens ?? policyMaxOutputTokens ?? 4096,
@@ -203,19 +207,19 @@ async function enforceBudget(args: {
 }
 
 /**
- * What a finished call counts against the budget. A refusal the provider does
- * not bill (see refusedWithoutBilling) counts nothing; any other failure may
- * have been billed, so it keeps the reserved estimate.
+ * What a finished call counts against the budget: the billed usage when the
+ * provider reported usable counters (see billedUsage), the full hold when it
+ * did not (a 200 with missing or broken usage is never $0), and nothing for a
+ * refusal the provider does not bill (see refusedWithoutBilling).
  */
 function settledCostUsd(args: {
   success: boolean;
-  hasUsage: boolean;
-  actualUsd: number;
+  billedUsd: number | null;
   reservedUsd: number;
   error?: unknown;
 }): number {
-  if (args.success) return args.hasUsage ? args.actualUsd : args.reservedUsd;
-  if (args.hasUsage) return args.actualUsd;
+  if (args.billedUsd !== null) return args.billedUsd;
+  if (args.success) return args.reservedUsd;
   return refusedWithoutBilling(args.error) ? 0 : args.reservedUsd;
 }
 
@@ -292,6 +296,7 @@ export async function workspaceByokDispatch(
     req,
     req.model,
     policy?.maxOutputTokens,
+    maxTextTokens,
   );
   const preCallEstimateUsd = estimateCostUsd(
     preCallLogProvider,
@@ -324,15 +329,15 @@ export async function workspaceByokDispatch(
   const latencyMs = Date.now() - start;
   const success = response !== undefined;
 
-  // 3. Fire-and-forget usage log
-  const inputTokens = response?.usage?.inputTokens ?? 0;
-  const outputTokens = response?.usage?.outputTokens ?? 0;
+  // 3. Settle the hold (or log) with what the call cost
+  const billed = billedUsage(response?.usage);
+  const inputTokens = billed?.inputTokens ?? 0;
+  const outputTokens = billed?.outputTokens ?? 0;
   const logProvider = connectionProviderToLogProvider(provider);
   const errorType = dispatchError ? classifyError(dispatchError) : undefined;
   const estimatedCostUsd = settledCostUsd({
     success,
-    hasUsage: Boolean(response?.usage),
-    actualUsd: estimateCostUsd(logProvider, req.model, inputTokens, outputTokens),
+    billedUsd: billed ? estimateCostUsd(logProvider, req.model, inputTokens, outputTokens) : null,
     reservedUsd: preCallEstimateUsd,
     error: dispatchError,
   });
@@ -351,7 +356,7 @@ export async function workspaceByokDispatch(
     errorType,
     metadata: { workspaceId },
   };
-  if (reservationId) settleAiUsage(reservationId, usage);
+  if (reservationId) await settleAiUsage(reservationId, usage);
   else logAiUsage(usage);
 
   // 4. Re-throw on failure
@@ -451,6 +456,7 @@ export async function workspaceRouteAiRequest(
     req,
     config.byokModel,
     policy?.maxOutputTokens,
+    maxTextTokens,
   );
   const preCallEstimateUsd = estimateCostUsd(
     preCallLogProvider,
@@ -493,17 +499,19 @@ export async function workspaceRouteAiRequest(
     logProvider = "GEMMA"; // self-hosted fallback
   }
 
-  const inputTokens = response?.usage?.inputTokens ?? 0;
-  const outputTokens = response?.usage?.outputTokens ?? 0;
+  // Only usable token usage proves the real cost. A tier that returns a cost
+  // without it (computed from absent counts as $0) keeps the hold.
+  const billed = billedUsage(response?.usage);
+  const inputTokens = billed?.inputTokens ?? 0;
+  const outputTokens = billed?.outputTokens ?? 0;
   const errorType = routeError ? classifyError(routeError) : undefined;
   const estimatedCostUsd = settledCostUsd({
     success,
-    // Only reported token usage proves the real cost. A tier that returns a
-    // cost without usage (computed from absent counts as $0) keeps the hold.
-    hasUsage: Boolean(response?.usage),
-    actualUsd:
-      response?.estimatedCostUsd ??
-      estimateCostUsd(logProvider, modelUsed, inputTokens, outputTokens),
+    billedUsd: billed
+      ? isValidUsdAmount(response?.estimatedCostUsd)
+        ? response.estimatedCostUsd
+        : estimateCostUsd(logProvider, modelUsed, inputTokens, outputTokens)
+      : null,
     reservedUsd: preCallEstimateUsd,
     error: routeError,
   });
@@ -526,7 +534,7 @@ export async function workspaceRouteAiRequest(
       fellBack: response?.fellBack,
     },
   };
-  if (reservationId) settleAiUsage(reservationId, usage);
+  if (reservationId) await settleAiUsage(reservationId, usage);
   else logAiUsage(usage);
 
   if (routeError) {
