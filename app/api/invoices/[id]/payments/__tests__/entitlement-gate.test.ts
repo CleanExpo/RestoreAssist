@@ -1,12 +1,12 @@
 /**
- * RA-6920 B4 — PAYMENTS add-on gate on manual/bank-deposit payment recording.
+ * Licence gate on manual/bank-deposit payment recording.
  *
- * The invoice payments route is gated by requireAddon(PAYMENTS): a workspace
- * with an ACTIVE FeatureEntitlement is allowed through; everyone else gets a
- * fail-closed 402 the client turns into the upgrade CTA. requireAddon is
- * mocked here so the test runs without a database. Grandfathering of
- * pre-existing manual payers is covered separately by
- * scripts/__tests__/grandfather-payments-addon.test.ts.
+ * RA-6920 B4 gated this route on the PAYMENTS add-on. Founder ruling R2
+ * (Phill McGurk, 21/12/2026) moved it: every current licence may record a
+ * manual payment, and the add-on keeps online card payments only. The gate is
+ * now requireActiveSubscription: a current licence (ACTIVE, or a trial inside
+ * its window) is allowed through; a lapsed one gets a fail-closed 402.
+ * See manual-payment-every-licence.test.ts for the full ruling proof.
  */
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
@@ -36,16 +36,18 @@ vi.mock("@/lib/prisma", () => ({
     $transaction: transaction,
   },
 }));
-vi.mock("@/lib/entitlements", () => ({
-  requireAddon: vi.fn(),
+vi.mock("@/lib/billing/subscription-gate", () => ({
+  requireActiveSubscription: vi.fn(),
 }));
 
 import { getServerSession } from "next-auth";
-import { requireAddon } from "@/lib/entitlements";
+import { requireActiveSubscription } from "@/lib/billing/subscription-gate";
 import { POST } from "../route";
 
 const mockSession = getServerSession as unknown as ReturnType<typeof vi.fn>;
-const mockRequireAddon = requireAddon as unknown as ReturnType<typeof vi.fn>;
+const mockLicenceGate = requireActiveSubscription as unknown as ReturnType<
+  typeof vi.fn
+>;
 const mockFindUnique = invoiceFindUnique;
 
 beforeEach(() => {
@@ -77,17 +79,14 @@ function makeParams(): { params: Promise<{ id: string }> } {
   return { params: Promise.resolve({ id: "inv_1" }) };
 }
 
-describe("RA-6920 B4 — PAYMENTS add-on gate", () => {
-  it("returns 402 when the workspace is not entitled to the add-on", async () => {
-    mockRequireAddon.mockResolvedValue({
-      allowed: false,
-      reason: "NOT_ENTITLED",
-      sku: "PAYMENTS",
-      response: NextResponse.json(
-        { error: "add-on required", code: "ADDON_REQUIRED" },
+describe("Licence gate (founder ruling R2, 21/12/2026)", () => {
+  it("returns 402 when the licence is not current", async () => {
+    mockLicenceGate.mockResolvedValue(
+      NextResponse.json(
+        { error: "Active subscription required", upgradeRequired: true },
         { status: 402 },
       ),
-    });
+    );
 
     const res = await POST(
       makePost({ amount: 1000, paymentMethod: "BANK_TRANSFER" }),
@@ -95,12 +94,12 @@ describe("RA-6920 B4 — PAYMENTS add-on gate", () => {
     );
 
     expect(res.status).toBe(402);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "PAYMENTS");
+    expect(mockLicenceGate).toHaveBeenCalledWith("u_test");
     // The invoice lookup must never be reached for a gated request.
     expect(mockFindUnique).not.toHaveBeenCalled();
   });
 
-  it("returns 401 before checking the add-on when unauthenticated", async () => {
+  it("returns 401 before checking the licence when unauthenticated", async () => {
     mockSession.mockResolvedValueOnce(null);
 
     const res = await POST(
@@ -109,15 +108,11 @@ describe("RA-6920 B4 — PAYMENTS add-on gate", () => {
     );
 
     expect(res.status).toBe(401);
-    expect(mockRequireAddon).not.toHaveBeenCalled();
+    expect(mockLicenceGate).not.toHaveBeenCalled();
   });
 
-  it("passes the gate for an entitled workspace and proceeds to the handler", async () => {
-    mockRequireAddon.mockResolvedValue({
-      allowed: true,
-      sku: "PAYMENTS",
-      workspaceId: "ws_1",
-    });
+  it("passes the gate for a current licence and proceeds to the handler", async () => {
+    mockLicenceGate.mockResolvedValue(null);
     // Invoice not found → the handler proceeds past the gate and returns its
     // own 404, proving the 402 gate was cleared.
     mockFindUnique.mockResolvedValue(null);
@@ -128,12 +123,12 @@ describe("RA-6920 B4 — PAYMENTS add-on gate", () => {
     );
 
     expect(res.status).toBe(404);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "PAYMENTS");
+    expect(mockLicenceGate).toHaveBeenCalledWith("u_test");
   });
 });
 
 describe("RA-8494 — a technician never reaches payments", () => {
-  it("refuses a technician inside a business before the add-on or the invoice is read", async () => {
+  it("refuses a technician inside a business before the licence or the invoice is read", async () => {
     userFindUnique.mockResolvedValue({
       id: "u_test",
       role: "USER",
@@ -148,20 +143,16 @@ describe("RA-8494 — a technician never reaches payments", () => {
     );
 
     expect(res.status).toBe(403);
-    expect(mockRequireAddon).not.toHaveBeenCalled();
+    expect(mockLicenceGate).not.toHaveBeenCalled();
     expect(mockFindUnique).not.toHaveBeenCalled();
   });
 });
 
-describe("RA-7893 — PAYMENTS on an invoice from the technician's previous organisation", () => {
-  it("refuses to record a payment on org B's add-on for an invoice created in org A before the move", async () => {
+describe("RA-7893 — a payment on an invoice from the technician's previous organisation", () => {
+  it("refuses to record a payment on org B's licence for an invoice created in org A before the move", async () => {
     // u_test created inv_1 on 1 June in org A, then accepted an invite into
-    // org B on 1 July. The caller-keyed gate passes on org B's PAYMENTS.
-    mockRequireAddon.mockResolvedValue({
-      allowed: true,
-      sku: "PAYMENTS",
-      workspaceId: "ws_b",
-    });
+    // org B on 1 July. The caller-keyed gate passes on org B's licence.
+    mockLicenceGate.mockResolvedValue(null);
     mockFindUnique.mockResolvedValue({
       userId: "u_test",
       createdAt: new Date("2026-06-01T00:00:00Z"),
