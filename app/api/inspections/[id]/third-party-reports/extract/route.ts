@@ -22,6 +22,7 @@ import { apiError, fromException } from "@/lib/api-errors";
 import { requireActiveSubscription } from "@/lib/billing/subscription-gate";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { reserveWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { budgetRefusalResponse } from "@/lib/ai/budget-refusal-response";
 import { failedWithoutBilling } from "@/lib/ai/call-cost";
 import { getResourceTenant } from "@/lib/organization-credits";
 import {
@@ -240,16 +241,7 @@ export async function POST(
       taskType: "third_party_report_extract",
       metadata: { inspectionId },
     });
-    if (!budget.ok) {
-      return NextResponse.json(
-        {
-          error: budget.error,
-          remainingUsd: budget.remainingUsd,
-          budgetUsd: budget.budgetUsd,
-        },
-        { status: 429 },
-      );
-    }
+    if (!budget.ok) return budgetRefusalResponse(budget);
 
     const reservationId = budget.reservationId;
     const recordUsage = (usage: AiUsageLogInput) =>

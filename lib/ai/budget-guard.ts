@@ -46,6 +46,8 @@ export interface CheckWorkspaceBudgetArgs {
   budgetOverrideUsd?: number;
 }
 
+export type BudgetRefusalReason = "over_budget" | "check_unavailable";
+
 export type BudgetCheckResult =
   | {
       ok: true;
@@ -55,6 +57,12 @@ export type BudgetCheckResult =
     }
   | {
       ok: false;
+      /**
+       * over_budget: today's spend plus this request passes the cap.
+       * check_unavailable: the datastore could not be read, so the request is
+       * blocked (fail closed) and the budget figures below are not real spend.
+       */
+      reason: BudgetRefusalReason;
       error: string;
       budgetUsd: number;
       spentTodayUsd: number;
@@ -126,6 +134,7 @@ async function evaluateWorkspaceBudget(
       const envBudget = parseEnvBudget();
       return {
         ok: false,
+        reason: "check_unavailable",
         error:
           "AI budget check unavailable (datastore error); request blocked to prevent uncapped spend",
         budgetUsd: envBudget,
@@ -155,6 +164,7 @@ async function evaluateWorkspaceBudget(
     // request stays under budget. Block it and treat the workspace as at-cap.
     return {
       ok: false,
+      reason: "check_unavailable",
       error:
         "AI budget check unavailable (datastore error); request blocked to prevent uncapped spend",
       budgetUsd,
@@ -169,6 +179,7 @@ async function evaluateWorkspaceBudget(
   if (projectedSpend > budgetUsd) {
     return {
       ok: false,
+      reason: "over_budget",
       error: `Workspace AI budget exceeded: spent $${spentTodayUsd.toFixed(2)} today, this request adds $${args.estimatedCostUsd.toFixed(2)}, daily cap is $${budgetUsd.toFixed(2)}. Resets at 00:00 UTC.`,
       budgetUsd,
       spentTodayUsd,
@@ -251,6 +262,7 @@ export async function reserveWorkspaceBudget(
     const envBudget = parseEnvBudget();
     return {
       ok: false,
+      reason: "check_unavailable",
       error: UNAVAILABLE,
       budgetUsd: envBudget,
       spentTodayUsd: envBudget,

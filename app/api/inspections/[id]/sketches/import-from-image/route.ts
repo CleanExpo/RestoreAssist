@@ -38,6 +38,7 @@ import { Prisma } from "@prisma/client";
 import {
   reserveWorkspaceBudget,
 } from "@/lib/ai/budget-guard";
+import { budgetRefusalResponse } from "@/lib/ai/budget-refusal-response";
 import { failedWithoutBilling } from "@/lib/ai/call-cost";
 import {
   logAiUsage,
@@ -338,14 +339,7 @@ export async function POST(
         });
         if (!reserved.ok) {
           refusedBeforeRead = true;
-          return NextResponse.json(
-            {
-              error: reserved.error,
-              remainingUsd: reserved.remainingUsd,
-              budgetUsd: reserved.budgetUsd,
-            },
-            { status: 429 },
-          );
+          return budgetRefusalResponse(reserved);
         }
         reservationId = reserved.reservationId;
       }

@@ -207,12 +207,30 @@ describe("POST third-party-reports/extract", () => {
   it("429 when the workspace budget is spent, with no AI call", async () => {
     m.checkWorkspaceBudget.mockResolvedValue({
       ok: false,
+      reason: "over_budget",
       error: "budget",
       remainingUsd: 0,
       budgetUsd: 5,
     });
     const res = await POST(req(PDF), ctx);
     expect(res.status).toBe(429);
+    expect(m.extractLabReport).not.toHaveBeenCalled();
+  });
+
+  it("503, not 429, when the budget check itself fails, with no spend shown", async () => {
+    m.checkWorkspaceBudget.mockResolvedValue({
+      ok: false,
+      reason: "check_unavailable",
+      error: "AI budget check unavailable (datastore error); request blocked to prevent uncapped spend",
+      remainingUsd: 0,
+      budgetUsd: 5,
+      spentTodayUsd: 5,
+    });
+    const res = await POST(req(PDF), ctx);
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body).not.toHaveProperty("remainingUsd");
+    expect(body).not.toHaveProperty("budgetUsd");
     expect(m.extractLabReport).not.toHaveBeenCalled();
   });
 

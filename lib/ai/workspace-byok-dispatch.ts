@@ -189,9 +189,7 @@ async function enforceBudget(args: {
     memberId: args.memberId,
   });
   if (!result.ok) {
-    const reason = /budget exceeded/i.test(result.error)
-      ? "over_budget"
-      : "check_unavailable";
+    const reason = result.reason;
     throw new BudgetExceededError({
       message: result.error,
       estimatedCostUsd,

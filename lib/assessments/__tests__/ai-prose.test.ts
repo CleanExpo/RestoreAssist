@@ -205,6 +205,27 @@ describe("enhanceReportProse", () => {
     );
   });
 
+  it("says the budget check was unavailable, not that the budget is spent", async () => {
+    mockedKey.mockResolvedValueOnce({ workspaceId: "ws_1", apiKey: "sk-ant-test" });
+    mockedBudget.mockResolvedValueOnce({
+      ok: false,
+      reason: "check_unavailable",
+      error: "AI budget check unavailable (datastore error)",
+      budgetUsd: 50,
+      spentTodayUsd: 50,
+      remainingUsd: 0,
+    });
+    const result = await enhanceReportProse({
+      domain: "WATER",
+      sections: sampleSections,
+      workspaceId: "ws_1",
+      userId: "u_1",
+    });
+    expect(result.enhanced).toBe(false);
+    expect(result.degradedReason).toMatch(/^BUDGET_UNAVAILABLE/);
+    expect(messagesCreate).not.toHaveBeenCalled();
+  });
+
   it("holds more for a section longer than the usual 2,000 tokens", async () => {
     mockedKey.mockResolvedValueOnce({ workspaceId: "ws_1", apiKey: "sk-ant-test" });
     mockedBudget.mockResolvedValueOnce({ ok: false, error: "AI budget exceeded" });

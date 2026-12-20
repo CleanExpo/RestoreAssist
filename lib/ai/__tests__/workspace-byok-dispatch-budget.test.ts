@@ -84,6 +84,7 @@ describe("workspaceByokDispatch — central budget enforcement", () => {
     getProviderApiKey.mockResolvedValue("sk-live");
     checkWorkspaceBudget.mockResolvedValue({
       ok: false,
+      reason: "over_budget",
       error: "Workspace AI budget exceeded: ... Resets at 00:00 UTC.",
       budgetUsd: 50,
       spentTodayUsd: 50,
@@ -105,6 +106,7 @@ describe("workspaceByokDispatch — central budget enforcement", () => {
     getProviderApiKey.mockResolvedValue("sk-live");
     checkWorkspaceBudget.mockResolvedValue({
       ok: false,
+      reason: "check_unavailable",
       error:
         "AI budget check unavailable (datastore error); request blocked to prevent uncapped spend",
       budgetUsd: 50,
@@ -119,6 +121,22 @@ describe("workspaceByokDispatch — central budget enforcement", () => {
       reason: "check_unavailable",
     });
     expect(byokDispatch).not.toHaveBeenCalled();
+  });
+
+  it("takes the refusal kind from the guard's reason, not its wording", async () => {
+    getProviderApiKey.mockResolvedValue("sk-live");
+    checkWorkspaceBudget.mockResolvedValue({
+      ok: false,
+      reason: "check_unavailable",
+      error: "Workspace AI budget exceeded wording from a busy database",
+      budgetUsd: 50,
+      spentTodayUsd: 50,
+      remainingUsd: 0,
+    });
+
+    await expect(
+      workspaceByokDispatch({ ...BASE_REQ, taskType: "fast_classification" }),
+    ).rejects.toMatchObject({ reason: "check_unavailable" });
   });
 
   it("skips the daily check when the policy opts out (requiresBudgetCheck false)", async () => {

@@ -177,7 +177,10 @@ export async function enhanceReportProse(
       return {
         sections: original,
         enhanced: false,
-        degradedReason: `BUDGET_EXCEEDED: ${apiErrorMessage(budget.error)}`,
+        degradedReason:
+          budget.reason === "check_unavailable"
+            ? `BUDGET_UNAVAILABLE: ${apiErrorMessage(budget.error)}`
+            : `BUDGET_EXCEEDED: ${apiErrorMessage(budget.error)}`,
         costUsd: null,
         latencyMs: null,
         modelUsed: null,

@@ -354,6 +354,28 @@ describe("POST /api/inspections/[id]/sketches/import-from-image", () => {
       expect(body.primaryFailure?.reason).toBe("MODEL_OVERLOADED");
     });
 
+    it.each([
+      ["over_budget", 429],
+      ["check_unavailable", 503],
+    ])("budget refusal %s answers %i and never reads the image", async (reason, status) => {
+      getWorkspaceForUser.mockResolvedValue({ id: "ws_mine" });
+      checkWorkspaceBudget.mockResolvedValueOnce({
+        ok: false,
+        reason,
+        error: "refused",
+        budgetUsd: 5,
+        spentTodayUsd: 5,
+        remainingUsd: 0,
+      });
+
+      const res = await POST(makeRequest(jpeg()), ctx());
+
+      expect(res.status).toBe(status);
+      const body = await res.json();
+      if (reason === "check_unavailable") expect(body).not.toHaveProperty("remainingUsd");
+      expect(importSketchFromImage).not.toHaveBeenCalled();
+    });
+
     it("holds the budget of the workspace that owns the key, at the most a read can cost", async () => {
       getWorkspaceForUser.mockResolvedValue({ id: "ws_mine" });
       resolveWorkspaceAiKey.mockResolvedValueOnce({ apiKey: "sk-org", workspaceId: "ws_org_owner" });
