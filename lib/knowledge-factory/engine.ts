@@ -13,7 +13,7 @@
 
 import { ALL_ATOMS } from "./atoms";
 import { FACTS } from "./facts";
-import { getSource } from "./sources";
+import { citeSource } from "./sources";
 import type {
   Condition,
   FactValue,
@@ -112,10 +112,6 @@ export interface FactoryResult {
 
 const SEVERITY_RANK: Record<Severity, number> = { stop_work: 0, required: 1, recommended: 2 };
 
-function cite(sourceId: string): string {
-  const s = getSource(sourceId);
-  return s.citation ?? `${s.publisher}${s.year ? ` (${s.year})` : ""} — ${s.title}`;
-}
 
 function stricter(a: ClearanceTest, b: ClearanceTest): ClearanceTest {
   if (a.threshold === undefined || b.threshold === undefined) return a;
@@ -134,6 +130,7 @@ export function runKnowledgeFactory(
   const unresolved: { atom: KnowledgeAtom; missing: string[] }[] = [];
   const agents = new Set<string>();
   const fired: string[] = [];
+  const cite = (sourceId: string) => citeSource(sourceId, jurisdiction);
 
   for (const atom of atoms) {
     if (!atom.jurisdictions.includes(jurisdiction)) continue;

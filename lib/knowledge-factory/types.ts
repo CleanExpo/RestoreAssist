@@ -119,8 +119,12 @@ export interface Source {
   publisher: string;
   year?: number;
   url?: string;
-  /** For IICRC standards: produced by standardCite(), never hand-typed. */
-  citation?: string;
+  /**
+   * For IICRC standards: the standard key. The citation is resolved per job
+   * jurisdiction by applicableStandard() — AU gets the AS-IICRC adoption
+   * adoption, NZ the ANSI original — never hand-typed.
+   */
+  standard?: "S500" | "S520" | "S540" | "S700";
   tier: EvidenceTier;
   jurisdictions: readonly Jurisdiction[];
 }

@@ -2,12 +2,12 @@
  * Knowledge Factory — source registry.
  *
  * Every atom cites ids from this list. Government sources were checked live on
- * 20/12/2026 (URLs below). IICRC citations come from standardCite() so the
- * edition is owned in one place (lib/nir-standards-mapping.ts).
+ * 20/12/2026 (URLs below). IICRC citations are resolved per jurisdiction by
+ * applicableStandard() (lib/nir-standards-mapping.ts), which owns the editions.
  */
 
-import { standardCite } from "@/lib/nir-standards-mapping";
 import { regulation } from "@/lib/compliance/regulatory-registry";
+import { applicableStandard } from "@/lib/nir-standards-mapping";
 import type { Jurisdiction, Source } from "./types";
 
 /** A source backed by a regulatory-registry entry (instrument, URL, verified date). */
@@ -28,7 +28,7 @@ export const SOURCES: Record<string, Source> = {
     id: "iicrc.s500",
     title: "Water damage restoration standard",
     publisher: "IICRC / Standards Australia",
-    citation: standardCite("S500"),
+    standard: "S500",
     tier: "standard",
     jurisdictions: ["AU", "NZ"],
   },
@@ -36,7 +36,7 @@ export const SOURCES: Record<string, Source> = {
     id: "iicrc.s520",
     title: "Mould remediation standard",
     publisher: "IICRC",
-    citation: standardCite("S520"),
+    standard: "S520",
     tier: "standard",
     jurisdictions: ["AU", "NZ"],
   },
@@ -44,7 +44,7 @@ export const SOURCES: Record<string, Source> = {
     id: "iicrc.s540",
     title: "Trauma and crime scene cleanup standard",
     publisher: "IICRC",
-    citation: standardCite("S540"),
+    standard: "S540",
     tier: "standard",
     jurisdictions: ["AU", "NZ"],
   },
@@ -52,7 +52,7 @@ export const SOURCES: Record<string, Source> = {
     id: "iicrc.s700",
     title: "Fire and smoke damage restoration standard",
     publisher: "IICRC",
-    citation: standardCite("S700"),
+    standard: "S700",
     tier: "standard",
     jurisdictions: ["AU", "NZ"],
   },
@@ -143,6 +143,13 @@ export const SOURCES: Record<string, Source> = {
     jurisdictions: ["AU", "NZ"],
   },
 };
+
+/** Human-readable citation for a source in a given jurisdiction. */
+export function citeSource(id: string, j: Jurisdiction): string {
+  const s = getSource(id);
+  if (s.standard) return applicableStandard(s.standard, j);
+  return `${s.publisher}${s.year ? ` (${s.year})` : ""} — ${s.title}`;
+}
 
 export function getSource(id: string): Source {
   const s = SOURCES[id];

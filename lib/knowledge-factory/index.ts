@@ -6,7 +6,7 @@
 export * from "./types";
 export { ALL_ATOMS } from "./atoms";
 export { FACTS } from "./facts";
-export { SOURCES, getSource } from "./sources";
+export { SOURCES, getSource, citeSource } from "./sources";
 export { runKnowledgeFactory, evaluateCondition } from "./engine";
 export type { FactoryResult, ScopeLine, ClearanceTest, Question } from "./engine";
 export { calibrate, priorFor, update, lowerBound, upperBound, mean, PROMOTION, REVIEW_LINE, TIER_PRIOR } from "./calibration";

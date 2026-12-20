@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync, readdirSync } from "fs";
 import { join } from "path";
 import { regulation } from "@/lib/compliance/regulatory-registry";
+import { applicableStandard } from "@/lib/nir-standards-mapping";
 import {
   ALL_ATOMS,
   FACTS,
@@ -46,7 +47,7 @@ describe("atom integrity", () => {
     for (const a of ALL_ATOMS) expect(a.mechanism.length).toBeGreaterThan(60);
   });
 
-  it("never hand-types an IICRC edition (standardCite owns it)", () => {
+  it("never hand-types an IICRC edition (applicableStandard owns it)", () => {
     const dir = join(__dirname, "..");
     const files = [
       ...readdirSync(dir).filter((f) => f.endsWith(".ts")).map((f) => join(dir, f)),
@@ -186,6 +187,18 @@ describe("calibration — the learning loop", () => {
 
   it("ignores outcomes for atoms it does not know", () => {
     expect(calibrate({ a: "standard" }, [{ atomId: "ghost", passed: false }])).toHaveLength(1);
+  });
+});
+
+describe("standard editions follow the job's jurisdiction", () => {
+  it("AU cites the AS-IICRC adoption; NZ cites the ANSI original", () => {
+    const facts = { waterCategory: "1" };
+    const au = runKnowledgeFactory(facts, "AU").lines.flatMap((l) => l.citations);
+    const nz = runKnowledgeFactory(facts, "NZ").lines.flatMap((l) => l.citations);
+    expect(au).toContain(applicableStandard("S500", "AU"));
+    expect(au.some((c) => c.startsWith("AS-IICRC S500"))).toBe(true);
+    expect(nz).toContain(applicableStandard("S500", "NZ"));
+    expect(nz.some((c) => c.startsWith("AS-IICRC"))).toBe(false);
   });
 });
 
