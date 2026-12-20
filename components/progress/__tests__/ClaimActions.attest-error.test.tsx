@@ -8,6 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installFakeSignatureCanvas } from "@/tests/helpers/fake-signature-canvas";
 import ClaimActions from "../ClaimActions";
 
 const push = vi.fn();
@@ -17,35 +18,12 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, refresh }),
 }));
 
-function canvasContextStub() {
-  return {
-    setTransform: vi.fn(),
-    scale: vi.fn(),
-    beginPath: vi.fn(),
-    moveTo: vi.fn(),
-    lineTo: vi.fn(),
-    stroke: vi.fn(),
-    clearRect: vi.fn(),
-    lineCap: "",
-    lineJoin: "",
-    lineWidth: 0,
-    strokeStyle: "",
-  };
-}
-
 function armCanvas() {
   Object.defineProperty(HTMLElement.prototype, "clientWidth", {
     configurable: true,
     value: 402,
   });
-  HTMLCanvasElement.prototype.getContext = vi.fn(
-    canvasContextStub,
-  ) as never;
-  HTMLCanvasElement.prototype.toDataURL = vi.fn(
-    () => "data:image/png;base64,AA",
-  );
-  HTMLCanvasElement.prototype.setPointerCapture = vi.fn();
-  HTMLCanvasElement.prototype.releasePointerCapture = vi.fn();
+  installFakeSignatureCanvas();
 }
 
 function acknowledgeConsent() {

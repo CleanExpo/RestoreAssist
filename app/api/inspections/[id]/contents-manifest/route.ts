@@ -23,6 +23,8 @@ import {
   assertInspectionReadable,
 } from "@/lib/auth/assert-tenancy";
 import { workspaceRouteAiRequest } from "@/lib/ai/workspace-byok-dispatch";
+import { BudgetExceededError } from "@/lib/ai/budget-guard";
+import { budgetExceededResponse } from "@/lib/ai/budget-refusal-response";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -516,6 +518,9 @@ Rules:
 
       return NextResponse.json({ data: draft }, { status: 201 });
     } catch (error: any) {
+      if (error instanceof BudgetExceededError) {
+        return budgetExceededResponse(request, error);
+      }
       if (
         error.message?.includes("API key") ||
         error.message?.includes("Integrations")

@@ -149,7 +149,7 @@ export async function POST(request: NextRequest) {
     const session = await getServerSession(authOptions);
     const auth = await verifyAdminFromDb(session);
     if (auth.response) return auth.response;
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     const body = (await request.json().catch(() => null)) as {

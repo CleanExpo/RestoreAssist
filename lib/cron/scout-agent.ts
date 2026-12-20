@@ -19,6 +19,7 @@
  */
 
 import Anthropic from "@anthropic-ai/sdk";
+import { firstText } from "@/lib/ai/first-text-block";
 
 // ---------------------------------------------------------------------------
 // ZTE Dimensions — Pi-CEO's 15-dimension health framework for RestoreAssist
@@ -311,7 +312,7 @@ async function generateScoringJson(prompt: string): Promise<string> {
     max_tokens: 2000,
     messages: [{ role: "user", content: prompt }],
   });
-  return response.content[0].type === "text" ? response.content[0].text : "[]";
+  return firstText(response, "[]");
 }
 
 async function scoreFindings(

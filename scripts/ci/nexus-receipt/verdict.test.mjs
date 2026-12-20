@@ -17,7 +17,8 @@ import {
 const SCRIPT = fileURLToPath(new URL('./verdict.mjs', import.meta.url));
 const verdict = (v, findings = [], summary = '') =>
   JSON.stringify({ verdict: v, summary, findings });
-const finding = (severity, title = 't', file = 'a.ts') => ({ severity, title, file });
+const finding = (severity, title = 't', file = 'a.ts', introducedByDiff = true, evidence = 'a.ts:1 x -> y') =>
+  ({ severity, title, file, introducedByDiff, evidence });
 
 // What the workflow passes in. Codex exited 0, a 40-hex head commit, this
 // repository's run link. None of them shares four characters in a row with FAKE.
@@ -62,6 +63,55 @@ test('any P0 or P1 fails even when the verdict says PASS', () => {
       'BLOCK reviewer=codex 1 P0/P1 finding(s); finding text withheld'
     );
   }
+});
+
+test('nothing the model says about where a P0 or P1 came from excuses it (RA-9206)', () => {
+  // The last two are the spellings that got past a check of the model's text.
+  for (const evidence of [
+    'lib/old.ts:12 was already wrong before this pull request',
+    'lib/old.ts:1junk wrong invoice total',
+    'lib/old.ts:1 caused by "caf\\303\\251.ts":4',
+  ]) {
+    for (const v of ['PASS', 'BLOCK']) {
+      for (const severity of ['P0', 'P1']) {
+        const raw = verdict(v, [{ ...finding(severity), file: 'lib/old.ts', introducedByDiff: false, evidence }]);
+        assert.deepEqual(decide(raw, RAN), {
+          state: 'failure',
+          description: 'BLOCK reviewer=codex 1 P0/P1 finding(s); finding text withheld',
+        }, `${v} ${severity} ${evidence}`);
+      }
+    }
+  }
+});
+
+test('the schema requires all five finding fields', () => {
+  const schema = JSON.parse(readFileSync(new URL('./schema.json', import.meta.url), 'utf8'));
+  assert.deepEqual(schema.properties.findings.items.required, [
+    'severity', 'title', 'file', 'introducedByDiff', 'evidence',
+  ]);
+});
+
+test('missing or malformed finding fields fail closed', () => {
+  for (const [fields, reason] of [
+    [{ introducedByDiff: undefined }, 'a finding has bad fields'],
+    [{ introducedByDiff: 'true' }, 'a finding is malformed'],
+    [{ evidence: null }, 'a finding is malformed'],
+    [{ evidence: ' ', introducedByDiff: false }, 'a finding is malformed'],
+    [{ file: '' }, 'a finding is malformed'],
+    [{ title: ' ' }, 'a finding is malformed'],
+  ]) {
+    const raw = verdict('PASS', [{ ...finding('P1'), ...fields }]);
+    assert.deepEqual(decide(raw, RAN), {
+      state: 'failure',
+      description: `Codex verdict invalid: ${reason}`,
+    });
+  }
+});
+
+test('BLOCK with only P2/P3 findings still fails', () => {
+  const r = decide(verdict('BLOCK', [finding('P2'), finding('P3')]), RAN);
+  assert.equal(r.state, 'failure');
+  assert.equal(r.description, 'Codex verdict was BLOCK');
 });
 
 test('BLOCK with no findings still fails', () => {
@@ -155,7 +205,7 @@ test('no text from the verdict reaches the status or the PR comment', () => {
   ];
   for (const [name, text] of Object.entries(DISGUISES)) {
     for (const [v, severities] of shapes) {
-      const leaky = verdict(v, severities.map((s) => finding(s, text, text)), text);
+      const leaky = verdict(v, severities.map((s) => finding(s, text, text, true, text)), text);
       const dull = verdict(v, severities.map((s) => finding(s)), '');
       const label = `${name}, ${v} ${severities.join('+') || 'no findings'}`;
       assert.equal(decide(leaky, RAN).description, decide(dull, RAN).description, label);

@@ -23,6 +23,30 @@ describe("structured resource reads", () => {
     expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
   });
 
+  it("gives up at the time limit, says so, and reads again on retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn()
+        .mockReturnValueOnce(new Promise(() => {}))
+        .mockResolvedValueOnce(Response.json({ owner: "a" }));
+      vi.stubGlobal("fetch", fetchMock);
+      const view = renderHook(() => useFetchWithError("/slow", undefined, { timeoutMs: 10_000 }));
+      await act(async () => { vi.advanceTimersByTime(9_999); });
+      expect(view.result.current.loading).toBe(true);
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(view.result.current).toMatchObject({ loading: false, data: null, error: { code: "TIMEOUT" } });
+      expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+      await act(async () => { view.result.current.refetch(); });
+      await act(async () => {});
+      expect(view.result.current).toMatchObject({ data: { owner: "a" }, error: null });
+      // The answer arrived, so the limit no longer applies.
+      await act(async () => { vi.advanceTimersByTime(20_000); });
+      expect(view.result.current.error).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("clears stale data when a request is disabled", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ owner: "a" })));
     const view = renderHook(({ url }: { url: string | null }) => useFetchWithError(url), { initialProps: { url: "/a" as string | null } });

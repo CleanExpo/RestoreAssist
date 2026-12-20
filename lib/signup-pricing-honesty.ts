@@ -39,7 +39,7 @@ export const SIGNUP_KEY_NOTE_TITLE = BASIC_WITHOUT_KEY_HEADLINE;
 export const SIGNUP_KEY_NOTE_BODY = BASIC_WITHOUT_KEY_BODY;
 
 /** Setup wizard AI-key card — optional, not a hard wall (RA-7416). */
-export const SETUP_AI_KEY_OPTIONAL_TITLE = "Your own AI key (optional)";
+export const SETUP_AI_KEY_OPTIONAL_TITLE = "Your own AI key (optional, skip any time)";
 
 export const SETUP_AI_KEY_OPTIONAL_HINT =
   "AI reports need your own AI key: add your Anthropic API key here or later in Settings → AI Providers, and you pay that provider directly. Basic reports use no AI and need no key.";
@@ -111,6 +111,21 @@ export function publicPackAfterSubscribeNote(): string {
 export function afterTrialPlanNote(): string {
   const { amount } = PRICING_CONFIG.pricing.monthly;
   return `After the trial, the paid plan is $${amount} ${catalogMonthlyCurrency().toUpperCase()} per month, GST inclusive.`;
+}
+
+/**
+ * The sign-up form is client-rendered, so the first HTML a reader gets
+ * without JavaScript is this line. Every figure is read from PRICING_CONFIG.
+ * "No credit card required" is the catalogue phrase on the free trial.
+ */
+export function signupNoJsFallbackText(): string {
+  const days = PRICING_CONFIG.free.trialDays;
+  if (!/no credit card required/i.test(PRICING_CONFIG.free.description)) {
+    throw new Error(
+      "Trial catalogue no longer says a credit card is not required",
+    );
+  }
+  return `Free trial: ${days} days. No credit card required. ${afterTrialPlanNote()}`;
 }
 
 export type PublicPricingCtaKind =

@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { tryClaudeModels } from "./anthropic-models";
 import { createCachedSystemPrompt } from "./anthropic/features/prompt-cache";
+import { firstText, firstTextBlock } from "@/lib/ai/first-text-block";
 
 // RA-6932 (P0): no module-level platform Anthropic client. The customer report
 // path must run on the calling workspace's own BYOK key, so the caller resolves
@@ -61,10 +62,10 @@ export async function generateDetailedReport(
       },
     );
 
-    if (response.content[0].type === "text") {
-      return response.content[0].text;
+    if (firstTextBlock(response)?.type === "text") {
+      return firstText(response);
     } else {
-      console.error("Unexpected response type:", response.content[0].type);
+      console.error("Unexpected response type:", firstTextBlock(response)?.type);
       throw new Error("Unexpected response format from AI");
     }
   } catch (error) {

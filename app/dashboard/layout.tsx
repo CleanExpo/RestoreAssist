@@ -52,7 +52,7 @@ export default async function DashboardLayout({
   const isPlatformOperator =
     session?.user?.role === "ADMIN" &&
     typeof userId === "string" &&
-    isAllowlistedPlatformSupportOperator(userId);
+    (await isAllowlistedPlatformSupportOperator(userId));
 
   return (
     <ShellPlatformProvider isIosShell={isIosShell}>

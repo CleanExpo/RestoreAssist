@@ -23,18 +23,18 @@ describe("verifyPlatformSupportOperator is strict in every environment", () => {
     vi.unstubAllEnvs();
   });
 
-  it("refuses an unlisted ADMIN even when the development fallback is open", () => {
+  it("refuses an unlisted ADMIN even when the development fallback is open", async () => {
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("PLATFORM_SUPPORT_DEV_OPEN", "true");
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "");
-    const result = verifyPlatformSupportOperator(owner);
+    const result = await verifyPlatformSupportOperator(owner);
     expect(result.user).toBeUndefined();
     expect(result.response?.status).toBe(403);
   });
 
-  it("admits a listed ADMIN", () => {
+  it("admits a listed ADMIN", async () => {
     vi.stubEnv("PLATFORM_SUPPORT_USER_IDS", "owner-1");
-    const result = verifyPlatformSupportOperator(owner);
+    const result = await verifyPlatformSupportOperator(owner);
     expect(result.response).toBeUndefined();
     expect(result.user?.id).toBe("owner-1");
   });

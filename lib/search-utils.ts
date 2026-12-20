@@ -22,6 +22,19 @@ export function debounce<T extends (...args: any[]) => any>(
   };
 }
 
+/** Longest search text accepted by the job searches (API and UI). */
+export const MAX_SEARCH_LENGTH = 100;
+
+/**
+ * Escape LIKE wildcards so typed text is matched literally. Prisma's
+ * `contains` passes the value straight into `ILIKE ('%' || $1 || '%')`, so an
+ * unescaped % or _ would act as a wildcard. PostgreSQL's default escape
+ * character is the backslash.
+ */
+export function escapeLike(text: string): string {
+  return text.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
 /**
  * Parse and sanitize search query
  * - Trim whitespace
