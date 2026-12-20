@@ -93,6 +93,26 @@ describe("D-03 — test-helper guard on DigitalOcean production", () => {
   });
 });
 
+describe("D-03 — every test-only route uses the shared guard", () => {
+  it("each app/api/test/**/route.ts calls testHelpersBlocked()", () => {
+    const routes: string[] = [];
+    const walkRoutes = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (entry === "__tests__") continue;
+        if (statSync(full).isDirectory()) walkRoutes(full);
+        else if (entry === "route.ts") routes.push(full);
+      }
+    };
+    walkRoutes(join(repoRoot, "app", "api", "test"));
+    expect(routes.length).toBeGreaterThan(5);
+    const unguarded = routes
+      .filter((f) => !readFileSync(f, "utf8").includes("testHelpersBlocked()"))
+      .map((f) => f.replace(`${repoRoot}/`, ""));
+    expect(unguarded).toEqual([]);
+  });
+});
+
 describe("D-03 — INTEGRATION_DEV_MODE on DigitalOcean production", () => {
   it("refuses to load mock OAuth on DigitalOcean production", async () => {
     stubDigitalOceanProduction();
