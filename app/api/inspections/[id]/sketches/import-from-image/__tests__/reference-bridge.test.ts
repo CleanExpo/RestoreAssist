@@ -793,3 +793,21 @@ describe("reference bridge: a possible charge is never repeated", () => {
     }
   });
 });
+
+describe("RA-9232 kind lost-refusal-status: an unbilled refusal inside API_ERROR frees the read", () => {
+  it("lets an HTTP 413 refusal be retried and pays once", async () => {
+    importSketchFromImage.mockResolvedValueOnce({
+      ok: false,
+      reason: "API_ERROR",
+      detail: "x",
+      cause: { status: 413 },
+    });
+    expect((await POST(request(), ctx())).status).toBe(500);
+    expect(
+      auditRows.filter((row) => row.action === REFERENCE_PAID_READ_NOT_CHARGED),
+    ).toHaveLength(1);
+    const retry = await POST(request(), ctx());
+    expect(retry.status).toBe(200);
+    expect(importSketchFromImage).toHaveBeenCalledTimes(2);
+  });
+});

@@ -473,3 +473,22 @@ describe("POST third-party-reports/extract", () => {
     expect(JSON.stringify(await res.json())).not.toContain("secret db detail");
   });
 });
+
+describe("RA-9232 kinds insufficient-hold and invalid-usage at the route", () => {
+  it("passes the input bound its hold covers to the reader", async () => {
+    const { labReadHeldInputTokens } = await import("@/lib/third-party-report/extract");
+    await POST(req(PDF), ctx);
+    expect(m.extractLabReport.mock.calls[0][0]).toMatchObject({
+      maxInputTokens: labReadHeldInputTokens(2),
+    });
+  });
+
+  it("charges the hold when a successful read reports no usable usage", async () => {
+    m.extractLabReport.mockResolvedValue({ ...okRead, data: { ...okRead.data, usage: null } });
+    await POST(req(PDF), ctx);
+    const held = (m.checkWorkspaceBudget.mock.calls.at(-1)?.[0] as { estimatedCostUsd: number }).estimatedCostUsd;
+    expect(m.logAiUsage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ estimatedCostUsd: held }),
+    );
+  });
+});
