@@ -62,4 +62,15 @@ describe("Invite page, temporary errors (UNI-4170)", () => {
       expect(screen.getByText(/already been used/i)).toBeInTheDocument(),
     );
   });
+
+  // Release-gate sweep (Cursor, 21/12/2026): a fetch that throws (network down)
+  // is the same temporary failure and must offer the same retry.
+  it("a network failure offers a retry, not a dead end", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    render(<InvitePage />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /try again/i })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/problem on our side/i)).toBeInTheDocument();
+  });
 });

@@ -61,4 +61,16 @@ describe("PublicInvoicePage, temporary errors (UNI-4169)", () => {
       ).not.toBeInTheDocument();
     },
   );
+
+  // Release-gate sweep (Cursor P1, 21/12/2026): a fetch that throws (network
+  // down) told the client to contact the business for a new link.
+  it("a network failure offers a retry and never asks for a new link", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    render(<PublicInvoicePage />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /try again/i })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/problem on our side/i)).toBeInTheDocument();
+    expect(screen.queryByText(/for a new link/i)).not.toBeInTheDocument();
+  });
 });
