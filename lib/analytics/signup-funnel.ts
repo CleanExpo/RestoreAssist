@@ -172,12 +172,20 @@ function asBucket(host: string): ReferrerBucket {
     : "other";
 }
 
+/** One database count: events of one name, from one source, in one UTC week. */
+export type FunnelCount = {
+  weekStart: string;
+  eventName: string;
+  referrerHost: string;
+  count: number;
+};
+
 /**
- * Last `weeks` UTC weeks, newest first. `viewed` is signup_viewed.
- * `started` is signup_succeeded: a trial that was actually created.
+ * Last `weeks` UTC weeks, newest first, from per-week counts. `viewed` is
+ * signup_viewed. `started` is signup_succeeded: a trial that was created.
  */
-export function weeklyFunnelTable(
-  rows: readonly FunnelRow[],
+export function weeklyFunnelTableFromCounts(
+  counts: readonly FunnelCount[],
   now: Date,
   weeks = 8,
 ): WeeklyFunnelWeek[] {
@@ -192,12 +200,31 @@ export function weeklyFunnelTable(
   for (const key of keys) {
     byWeek.set(key, { weekStart: key, viewed: emptyCell(), started: emptyCell() });
   }
-  for (const row of rows) {
-    const week = byWeek.get(utcWeekStart(row.createdAt));
+  for (const c of counts) {
+    const week = byWeek.get(c.weekStart);
     if (!week) continue;
-    const bucket = asBucket(row.referrerHost);
-    if (row.eventName === "signup_viewed") week.viewed[bucket] += 1;
-    if (row.eventName === "signup_succeeded") week.started[bucket] += 1;
+    const bucket = asBucket(c.referrerHost);
+    const n = Number(c.count) || 0;
+    if (c.eventName === "signup_viewed") week.viewed[bucket] += n;
+    if (c.eventName === "signup_succeeded") week.started[bucket] += n;
   }
   return keys.map((key) => byWeek.get(key)!);
+}
+
+/** The same table from individual rows (one count each). */
+export function weeklyFunnelTable(
+  rows: readonly FunnelRow[],
+  now: Date,
+  weeks = 8,
+): WeeklyFunnelWeek[] {
+  return weeklyFunnelTableFromCounts(
+    rows.map((row) => ({
+      weekStart: utcWeekStart(row.createdAt),
+      eventName: row.eventName,
+      referrerHost: row.referrerHost,
+      count: 1,
+    })),
+    now,
+    weeks,
+  );
 }

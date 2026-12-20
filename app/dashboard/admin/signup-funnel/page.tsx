@@ -2,34 +2,42 @@ import { prisma } from "@/lib/prisma";
 import { requirePlatformSupportPage } from "@/lib/admin-auth";
 import {
   REFERRER_BUCKETS,
-  weeklyFunnelTable,
+  type FunnelCount,
+  utcWeekStart,
+  weeklyFunnelTableFromCounts,
 } from "@/lib/analytics/signup-funnel";
 
 export const dynamic = "force-dynamic";
 
-const ROW_CAP = 5000;
 const WEEKS = 8;
 
 export default async function SignupFunnelPage() {
   await requirePlatformSupportPage();
-  const since = new Date(Date.now() - WEEKS * 7 * 24 * 60 * 60 * 1000);
-  const rows = await prisma.publicFunnelEvent.findMany({
-    where: {
-      createdAt: { gte: since },
-      eventName: { in: ["signup_viewed", "signup_succeeded"] },
-    },
-    select: { eventName: true, referrerHost: true, createdAt: true },
-    orderBy: { createdAt: "desc" },
-    take: ROW_CAP,
-  });
-  const weeks = weeklyFunnelTable(rows, new Date(), WEEKS);
+  const now = new Date();
+  // From the Monday of the oldest week shown, so that week is complete.
+  const since = new Date(`${utcWeekStart(now)}T00:00:00.000Z`);
+  since.setUTCDate(since.getUTCDate() - (WEEKS - 1) * 7);
+  // Counted in the database, grouped by UTC week (Monday start, as
+  // utcWeekStart), source and event: no row cap, so views can never crowd
+  // trials out. createdAt is stored as UTC without a zone.
+  const counts = await prisma.$queryRaw<FunnelCount[]>`
+    SELECT to_char(date_trunc('week', "createdAt"), 'YYYY-MM-DD') AS "weekStart",
+           "eventName",
+           "referrerHost",
+           COUNT(*)::int AS "count"
+      FROM "PublicFunnelEvent"
+     WHERE "createdAt" >= ${since}
+       AND "eventName" IN ('signup_viewed', 'signup_succeeded')
+     GROUP BY 1, 2, 3`;
+  const weeks = weeklyFunnelTableFromCounts(counts, now, WEEKS);
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-10">
       <h1 className="text-2xl font-semibold text-brand-navy">Sign-up trials by source</h1>
       <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">
         Each cell is trials started this week, with sign-up page views in brackets.
-        The host is the referrer captured at the trial link. Direct means no external referrer.
+        The column is the visit's utm_source tag when it has one (Google Ads clicks have their own
+        column), otherwise the referring host. Direct means no tag and no outside referrer.
       </p>
       <div className="mt-6 overflow-x-auto">
         <table className="w-full border-collapse text-left text-sm">
@@ -63,11 +71,6 @@ export default async function SignupFunnelPage() {
           </tbody>
         </table>
       </div>
-      {rows.length >= ROW_CAP ? (
-        <p className="mt-4 text-sm text-slate-600">
-          Showing the latest {ROW_CAP} events in this window.
-        </p>
-      ) : null}
     </main>
   );
 }
