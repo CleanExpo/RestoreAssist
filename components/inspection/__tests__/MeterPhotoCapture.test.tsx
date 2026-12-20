@@ -249,6 +249,26 @@ describe("Finishing Engine checks on the confirm form", () => {
     );
   });
 
+  it("still opens the save screen when the vision reply carries a non-string model", async () => {
+    // Review P1 on PR 2897: `reading.model?.trim()` threw on a number or
+    // object, the catch showed "Network error" and the confirm form never
+    // mounted, so the reading could not be saved at all.
+    for (const model of [2100, { name: "Surveymaster" }, ["MMS2"], true]) {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(200, { reading: { ...READING, model } }),
+      );
+      const { unmount } = render(
+        <MeterPhotoCapture inspectionId="insp_1" mode="moisture" />,
+      );
+      await attachMeterPhoto();
+      clickRead();
+      await screen.findByText(/Confirm Moisture Reading/i);
+      expect(screen.queryByText(/Network error/i)).toBeNull();
+      unmount();
+    }
+  });
+
   it("shows nothing to fix when the photo carried everything", async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse(200, { reading: { ...READING, model: "Surveymaster" } }),
@@ -279,6 +299,20 @@ describe("meterReadingToExtraction", () => {
       deviceVendor: "Protimeter",
       deviceModel: null,
     });
+  });
+
+  it("stores a null device model, never throws, when model is not a string", () => {
+    for (const model of [2100, { name: "x" }, ["MMS2"], true, null]) {
+      const extraction = meterReadingToExtraction({
+        ...READING,
+        model,
+      } as unknown as Parameters<typeof meterReadingToExtraction>[0]);
+      expect(extraction.deviceModel).toBeNull();
+    }
+    expect(
+      meterReadingToExtraction({ ...READING, model: "  Surveymaster " })
+        .deviceModel,
+    ).toBe("Surveymaster");
   });
 
   it("keeps an unreadable display null rather than inventing a zero reading", () => {

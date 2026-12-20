@@ -91,7 +91,10 @@ export function meterReadingToExtraction(
     // Finishing Engine PHO-02: the meter that took the reading is part of the
     // record. Previously read by the vision route and then dropped here.
     deviceVendor: meterBrandToVendor(reading.brand),
-    deviceModel: reading.model?.trim() || null,
+    // The route reply is JSON from the network, so check the type here too:
+    // a non-string model must become null, never a thrown error.
+    deviceModel:
+      typeof reading.model === "string" ? reading.model.trim() || null : null,
   };
 }
 
