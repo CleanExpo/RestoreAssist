@@ -325,6 +325,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                       },
                       "take": 500,
                     },
+                    "propertyCountry": true,
                     "roomObservations": {
                       "orderBy": {
                         "observedAt": "asc",
@@ -386,6 +387,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                     "name": true,
                     "organization": {
                       "select": {
+                        "country": true,
                         "logoUrl": true,
                         "owner": {
                           "select": {
@@ -422,6 +424,7 @@ describe("GET /api/reports/[id]/pdf: same output before and after RA-8773", () =
                 "phone": null,
               },
               "clientName": "Acme Pty Ltd",
+              "country": "AU",
               "detailedReport": null,
               "equipmentSelection": "[{"id":"dehu-1"}]",
               "id": "r1",

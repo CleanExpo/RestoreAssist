@@ -10,6 +10,7 @@ import {
   planInputsFromRow,
   type PlanInputRow,
 } from "@/lib/restoration/fetch-plan-inputs";
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import { buildScopeNarrative } from "@/lib/export/scope-narrative";
 import { serverAuthoritativeFloors } from "@/lib/sketch/measured-sketch-data";
 import {
@@ -63,6 +64,8 @@ export async function POST(
       // RA-7640: photo-AI asbestos latch, so a flagged room stays flagged.
       select: {
         propertyAddress: true,
+        propertyCountry: true,
+        user: { select: { organization: { select: { country: true } } } },
         ...PLAN_INPUT_SELECT,
         ...AI_RAISED_ACM_PHOTOS_SELECT,
       },
@@ -106,7 +109,14 @@ export async function POST(
       aiRaisedAcm: jobHasAiRaisedAcm(inspection?.photos ?? []),
     });
 
-    const markdown = buildScopeNarrative(scope);
+    const markdown = buildScopeNarrative(
+      scope,
+      standardsWordingCountry(
+        country,
+        inspection?.propertyCountry,
+        inspection?.user?.organization?.country,
+      ),
+    );
 
     return new NextResponse(markdown, {
       headers: {

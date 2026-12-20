@@ -75,6 +75,7 @@ export default async function ReportViewPage({
 
   const report = {
     id: view.id,
+    country: view.country,
     reportNumber: view.reportNumber,
     title: view.title,
     clientName: view.clientName,

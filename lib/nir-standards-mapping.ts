@@ -1016,6 +1016,40 @@ export function standardDesignation(std: StandardKey): string {
   return STANDARDS_VERSIONS[std].designation;
 }
 
+/** Customer and insurer references (owner ruling 17/12/2026). */
+export function customerStandardDesignation(
+  std: StandardKey,
+  country: string | null = "AU",
+): string {
+  if (std !== "S500") return standardDesignation(std);
+  return country === "NZ" ? "IICRC S500" : AS_IICRC_ADOPTIONS.S500.designation;
+}
+
+/**
+ * For citation fields only, which the app fills in and no screen lets anyone
+ * type. Never pass a justification: a technician may have written it, and it is
+ * evidence. A citation without an edition gains the current one.
+ */
+export function currentS500Citations(
+  text: string | null | undefined,
+  country: string | null = "AU",
+): string | undefined {
+  if (!text) return undefined;
+  return text.replace(
+    /(?:(?:ANSI\/|AS-)?IICRC\s+S500(?:\s*[-:]\s*\d{4})?|\bS500\s*[-:]\s*\d{4})\b/g,
+    customerStandardDesignation("S500", country),
+  );
+}
+
+export function customerStandardCite(
+  std: StandardKey,
+  country: string | null = "AU",
+): string {
+  return std === "S500"
+    ? customerStandardDesignation(std, country)
+    : `IICRC ${standardCite(std)}`;
+}
+
 /**
  * Human-readable edition label for report/insurer text, e.g. `standardEdition("S500")`
  * → "5th Ed". Derives from STANDARDS_VERSIONS so an edition bump to the registry can't

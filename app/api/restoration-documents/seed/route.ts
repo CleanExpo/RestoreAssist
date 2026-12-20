@@ -1,3 +1,4 @@
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -25,6 +26,7 @@ export async function GET(request: NextRequest) {
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },
       select: {
+        organization: { select: { country: true } },
         businessName: true,
         businessAddress: true,
         businessABN: true,
@@ -55,12 +57,14 @@ export async function GET(request: NextRequest) {
       costEstimationData?: unknown;
     } | null = null;
 
+    let country = standardsWordingCountry(user?.organization?.country);
     if (reportId) {
       const r = await prisma.report.findFirst({
         where: { id: reportId, userId: session.user.id },
-        include: { client: true },
+        include: { client: true, inspection: { select: { propertyCountry: true } } },
       });
       if (r) {
+        country = standardsWordingCountry(r.inspection?.propertyCountry, country);
         report = {
           clientName: r.client?.name ?? r.clientName,
           propertyAddress: r.propertyAddress,
@@ -101,6 +105,7 @@ export async function GET(request: NextRequest) {
 
     // RA-8494: the seeded report carries its cost estimation; a technician gets it without.
     return NextResponse.json(await moneySafe(session, {
+      country,
       profile,
       report,
       suggestedInvoiceNumber,

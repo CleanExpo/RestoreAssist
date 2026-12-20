@@ -1,3 +1,4 @@
+import { standardsWordingCountry } from "@/lib/documents/job-jurisdiction";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -25,6 +26,10 @@ export async function GET(
 
     const doc = await prisma.restorationDocument.findFirst({
       where: { id, userId: session.user.id },
+      include: {
+        user: { select: { organization: { select: { country: true } } } },
+        report: { select: { inspection: { select: { propertyCountry: true } } } },
+      },
     });
 
     if (!doc) {
@@ -35,7 +40,9 @@ export async function GET(
       });
     }
 
-    return NextResponse.json({ document: doc });
+    const { user, report, ...document } = doc;
+    const country = standardsWordingCountry(report?.inspection?.propertyCountry, user?.organization?.country);
+    return NextResponse.json({ document, country });
   } catch (err) {
     return fromException(request, err, { stage: "load" });
   }

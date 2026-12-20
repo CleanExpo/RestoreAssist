@@ -1,5 +1,6 @@
 "use client";
 
+import { customerStandardDesignation } from "@/lib/nir-standards-mapping";
 import {
   AlertTriangle,
   CheckCircle,
@@ -75,10 +76,12 @@ interface VisualScopeOfWorksData {
 }
 
 interface VisualScopeOfWorksViewerProps {
+  country?: string | null;
   data: VisualScopeOfWorksData;
 }
 
 export default function VisualScopeOfWorksViewer({
+  country,
   data,
 }: VisualScopeOfWorksViewerProps) {
   const _handlePrint = () => {
@@ -392,8 +395,7 @@ export default function VisualScopeOfWorksViewer({
                 {licensedTrades.length > 0
                   ? `, and ${licensedTrades.length} licensed trade requirement${licensedTrades.length > 1 ? "s" : ""}`
                   : ""}
-                . All works will be conducted in accordance with IICRC S500
-                standards and relevant Australian regulations.
+                . Reference standard: {customerStandardDesignation("S500", country)}.
               </p>
             </div>
           </div>

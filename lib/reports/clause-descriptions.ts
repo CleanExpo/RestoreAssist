@@ -6,6 +6,7 @@
  */
 
 import { getS500Section } from "@/lib/standards/s500-sections";
+import { STANDARDS_VERSIONS } from "@/lib/nir-standards-mapping";
 
 /** Matches an S500:2021 clause ref and captures the bare section number. */
 const S500_CLAUSE = /^S500:2021\s+§?\s*([\d.]+)$/;
@@ -76,7 +77,11 @@ export const CLAUSE_DESCRIPTIONS: Record<string, string> = {
  *   3. "Standards reference" for anything still unrecognised.
  */
 export function describeClause(clauseRef: string): string {
-  const normalised = clauseRef.trim();
+  // Customer surfaces print "AS-IICRC S500:2025 §x" (owner ruling 17/12/2026);
+  // the lookup below is keyed by the registry citation, so read either form.
+  const normalised = clauseRef
+    .trim()
+    .replace(/^(?:(?:ANSI\/|AS-)?IICRC\s+)?S500(?::\d{4})?(?=\s)/, `S500:${STANDARDS_VERSIONS.S500.year}`);
 
   const explicit = CLAUSE_DESCRIPTIONS[normalised];
   if (explicit !== undefined) return explicit;

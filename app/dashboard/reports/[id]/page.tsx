@@ -23,7 +23,7 @@ import {
   resolveClaimProfile,
 } from "@/lib/claims/claim-profiles";
 import {
-  standardCite,
+  customerStandardCite,
   type StandardKey,
 } from "@/lib/nir-standards-mapping";
 
@@ -31,9 +31,9 @@ import {
  * RA-8282: the PDF button names the standard the report is aligned to for its
  * claim type (S500 water, S520 mould, S700 fire), and never says "compliant".
  */
-function pdfButtonTitle(std: StandardKey | null): string {
+function pdfButtonTitle(std: StandardKey | null, country?: string | null): string {
   return std
-    ? `Download the PDF report (aligned to IICRC ${standardCite(std)})`
+    ? `Download the PDF report (aligned to ${customerStandardCite(std, country)})`
     : "Download the PDF report";
 }
 import Link from "next/link";
@@ -338,6 +338,7 @@ export default function ReportDetailPage({
               hazardType: report?.hazardType,
               claimType: report?.inspection?.claimType,
             }),
+            report?.standardCountry,
           )}
           className="flex items-center gap-2 px-3 py-2 bg-brand-cream dark:bg-slate-700 text-brand-navy dark:text-slate-200 rounded-lg font-medium hover:bg-slate-600 transition-colors text-sm"
         >
