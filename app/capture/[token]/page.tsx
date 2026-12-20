@@ -9,7 +9,16 @@ import { useParams } from "next/navigation";
 import { SketchEditorV2 } from "@/components/sketch/SketchEditorV2";
 import type { CaptureHydrationFloor } from "@/lib/sketch/capture-floor-hydration";
 
-type LoadState = "loading" | "ready" | "invalid" | "network";
+type LoadState = "loading" | "ready" | "invalid" | "network" | "temporary";
+
+/**
+ * Only "not found" and "gone" mean the link itself is bad. Anything else
+ * (a 429 from the fail-closed rate limiter, a 5xx during an outage) is
+ * temporary, and the homeowner's link still works once it clears (UNI-4168).
+ */
+function isInvalidLinkStatus(status: number): boolean {
+  return status === 404 || status === 410;
+}
 
 export default function HomeownerCapturePage() {
   const params = useParams<{ token: string }>();
@@ -29,7 +38,7 @@ export default function HomeownerCapturePage() {
         const res = await fetch(`/api/capture/${token}`);
         if (cancelled) return;
         if (!res.ok) {
-          setState("invalid");
+          setState(isInvalidLinkStatus(res.status) ? "invalid" : "temporary");
           return;
         }
         const data = (await res.json()) as {
@@ -68,6 +77,29 @@ export default function HomeownerCapturePage() {
           <p className="text-sm text-white/60" role="alert">
             We couldn’t reach the server. Check your connection and refresh the
             page.
+          </p>
+          <button
+            type="button"
+            className="min-h-11 px-4 py-2 rounded-lg bg-brand-harbour-600 text-white text-sm font-medium"
+            onClick={() => window.location.reload()}
+          >
+            Try again
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  if (state === "temporary") {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-brand-deep px-6 text-center">
+        <div className="max-w-sm space-y-3">
+          <h1 className="text-lg font-semibold text-white">
+            Your capture session didn’t load
+          </h1>
+          <p className="text-sm text-white/60" role="alert">
+            This is a temporary problem on our side, and your link is fine.
+            Please wait a minute and try again.
           </p>
           <button
             type="button"
