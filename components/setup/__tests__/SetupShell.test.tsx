@@ -466,7 +466,7 @@ describe("SetupShell — the finish CTA completes setup", () => {
 
     releaseRefresh();
 
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("/dashboard/onboarding?welcome=1"));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/onboarding/first-report"));
     expect(calls.some((u) => u.includes("/api/setup/activate"))).toBe(true);
     expect(order).toEqual([
       "activate",
@@ -485,7 +485,7 @@ describe("SetupShell — the finish CTA completes setup", () => {
 
     fireEvent.click(await reachFinalStep());
 
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("/dashboard/onboarding?welcome=1"));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/onboarding/first-report"));
     expect(updateSession).toHaveBeenCalled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });

@@ -17,7 +17,7 @@ test.skip("skip-to-manual: small escape hatch flips all sections to manual", asy
   await page.getByRole("checkbox", { name: /i agree/i }).check();
   await page.getByRole("button", { name: /create account/i }).click();
 
-  await page.waitForURL(/\/(dashboard|setup|onboarding)/);
+  await page.waitForURL(/\/(dashboard|setup)/);
   if (!page.url().includes("/setup")) {
     await page.goto("/setup");
   }

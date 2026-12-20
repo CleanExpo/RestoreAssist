@@ -52,6 +52,11 @@ export default async function FirstReportPage() {
           </li>
         ))}
       </ol>
+      <p className="mt-8 text-sm text-slate-600">
+        <Link href="/dashboard/onboarding?welcome=1" className="font-medium text-brand-harbour underline">
+          See the rest of your setup checklist
+        </Link>
+      </p>
     </main>
   );
 }

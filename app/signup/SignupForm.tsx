@@ -33,7 +33,14 @@ import { TERMS_MUST_BE_TICKED } from "@/lib/analytics/signup-funnel";
 import { MarketingShell } from "@/components/landing/home";
 import { CONTAINER, FONT_DISPLAY } from "@/components/landing/home/motion";
 
-const FIRST_REPORT_PATH = "/onboarding/first-report";
+// A new owner sets up first: the first-report checklist links under
+// /dashboard, which the setup gate (proxy.ts) bounces to /setup until setup is
+// activated, and activation is what writes the sample job. Setup sends the
+// owner on to /onboarding/first-report when it finishes (SetupShell).
+const AFTER_SIGNUP_PATH = "/setup?welcome=1";
+// Google and Apple also sign existing customers in, so they land on the
+// dashboard; the setup gate still sends a new owner from there to /setup.
+const OAUTH_CALLBACK_PATH = "/dashboard?welcome=1";
 
 function noteSignupSubmitted() {
   fetch("/api/analytics/signup-funnel", {
@@ -77,7 +84,6 @@ export default function SignupForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    noteSignupSubmitted();
     setError("");
     setTermsError("");
 
@@ -107,6 +113,10 @@ export default function SignupForm() {
       return;
     }
 
+    // Counted only once the form's own checks pass, so correcting a mistake
+    // is not several submits.
+    noteSignupSubmitted();
+
     try {
       const response = await fetch("/api/auth/register", {
         method: "POST",
@@ -134,13 +144,12 @@ export default function SignupForm() {
 
         if (result?.ok) {
           notifySuccess("Welcome to RestoreAssist — let's set up your workspace.");
-          // Owners complete the setup wizard before the dashboard (middleware gate).
-          window.location.href = FIRST_REPORT_PATH;
+          window.location.href = AFTER_SIGNUP_PATH;
         } else {
           notifyError("Account created — please sign in to continue");
           setTimeout(() => {
             window.location.href =
-              "/login?callbackUrl=" + encodeURIComponent(FIRST_REPORT_PATH);
+              "/login?callbackUrl=" + encodeURIComponent(AFTER_SIGNUP_PATH);
           }, 1000);
         }
       } else {
@@ -164,7 +173,7 @@ export default function SignupForm() {
     try {
       // RA-1842 Ground 3 — on iOS this opens SFSafariViewController
       // instead of bouncing to Safari proper. Web behaviour unchanged.
-      await signInWithOAuth("google", { callbackUrl: FIRST_REPORT_PATH });
+      await signInWithOAuth("google", { callbackUrl: OAUTH_CALLBACK_PATH });
     } catch {
       const message = "Google sign-in failed. Please try again.";
       setError(message);
@@ -179,7 +188,7 @@ export default function SignupForm() {
     setIsLoading(true);
     setError("");
     try {
-      await signInWithOAuth("apple", { callbackUrl: FIRST_REPORT_PATH });
+      await signInWithOAuth("apple", { callbackUrl: OAUTH_CALLBACK_PATH });
     } catch {
       const message = "Apple sign-in failed. Please try again.";
       setError(message);

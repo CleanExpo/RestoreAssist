@@ -14,9 +14,8 @@ test("happy path: signup → ABN → all sections green → Activate → dashboa
   await page.getByRole("checkbox", { name: /i agree/i }).check();
   await page.getByRole("button", { name: /create account/i }).click();
 
-  // Sign-up lands on the first-report checklist. Setup is still the next
-  // business step, so open it when the checklist is what rendered.
-  await page.waitForURL(/\/(dashboard|setup|onboarding)/);
+  // Sign-up lands on /setup (the setup gate also sends /dashboard there).
+  await page.waitForURL(/\/(dashboard|setup)/);
   if (!page.url().includes("/setup")) {
     await page.goto("/setup");
   }

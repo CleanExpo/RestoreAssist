@@ -131,7 +131,7 @@ test("a new owner signs up, stops part way, and setup resumes", async ({ page })
   await page.locator("#password").fill(PASSWORD);
   await page.getByRole("checkbox", { name: /i agree/i }).check();
   await page.getByRole("button", { name: /create account/i }).click();
-  await page.waitForURL(/\/onboarding\/first-report/);
+  await page.waitForURL(/\/setup/);
 
   const saved = await page.request.patch("/api/setup/state", {
     data: {

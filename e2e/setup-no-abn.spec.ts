@@ -18,7 +18,7 @@ test.skip("no ABN → pre-trading mode (Continue without ABN flow)", async ({
   await page.getByRole("checkbox", { name: /i agree/i }).check();
   await page.getByRole("button", { name: /create account/i }).click();
 
-  await page.waitForURL(/\/(dashboard|setup|onboarding)/);
+  await page.waitForURL(/\/(dashboard|setup)/);
   if (!page.url().includes("/setup")) {
     await page.goto("/setup");
   }
