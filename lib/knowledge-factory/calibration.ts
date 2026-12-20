@@ -89,21 +89,37 @@ export interface AtomStanding {
  * `tiers` gives each atom's evidence tier (for its prior).
  */
 export function calibrate(tiers: Record<string, EvidenceTier>, outcomes: readonly Outcome[]): AtomStanding[] {
-  const beliefs = new Map<string, Belief>();
-  const jobs = new Map<string, number>();
-  for (const [id, tier] of Object.entries(tiers)) beliefs.set(id, priorFor(tier));
-
+  const counts: Record<string, OutcomeCounts> = {};
   for (const o of outcomes) {
-    const b = beliefs.get(o.atomId);
-    if (!b) continue; // outcome for an unknown atom: ignored, never invents one
-    beliefs.set(o.atomId, update(b, o.passed));
-    jobs.set(o.atomId, (jobs.get(o.atomId) ?? 0) + 1);
+    if (!(o.atomId in tiers)) continue; // outcome for an unknown atom: ignored, never invents one
+    const c = (counts[o.atomId] ??= { passes: 0, fails: 0 });
+    if (o.passed) c.passes += 1;
+    else c.fails += 1;
   }
+  return calibrateCounts(tiers, counts);
+}
 
-  return [...beliefs.entries()].map(([atomId, belief]) => {
-    const n = jobs.get(atomId) ?? 0;
+/** Pass/fail tallies for one atom — the compact form of an outcome stream. */
+export interface OutcomeCounts {
+  passes: number;
+  fails: number;
+}
+
+/**
+ * Same rules as calibrate(), from pass/fail tallies. The learning harness
+ * grades hundreds of thousands of atom firings, so it keeps counts rather
+ * than one Outcome object per firing.
+ */
+export function calibrateCounts(
+  tiers: Record<string, EvidenceTier>,
+  counts: Readonly<Record<string, OutcomeCounts>>,
+): AtomStanding[] {
+  return Object.entries(tiers).map(([atomId, tier]) => {
+    const c = counts[atomId] ?? { passes: 0, fails: 0 };
+    const prior = priorFor(tier);
+    const belief: Belief = { alpha: prior.alpha + c.passes, beta: prior.beta + c.fails };
+    const n = c.passes + c.fails;
     const lb = lowerBound(belief);
-    const tier = tiers[atomId];
     let status: AtomStanding["status"];
     // Review only when the evidence says the atom is failing (even its upper
     // bound is under the line) — uncertainty alone is "learning", not failure.

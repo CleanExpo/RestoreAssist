@@ -82,6 +82,13 @@ export const FACTS: Record<string, FactSpec> = {
     type: "boolean",
     question: "Is mould growth visible?",
   },
+  mouldCondition: {
+    key: "mouldCondition",
+    type: "enum",
+    options: ["1", "2", "3"],
+    question:
+      "What mould condition did the assessment find — 1 normal background, 2 settled spores or fragments (no growth), or 3 actual growth?",
+  },
   mustyOdourNoVisibleGrowth: {
     key: "mustyOdourNoVisibleGrowth",
     type: "boolean",

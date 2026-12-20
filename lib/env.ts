@@ -139,6 +139,8 @@ export const ENV_SCHEMA = {
   CONNECTIONS_STATUS_TOKEN: { required: false },
   GITHUB_WEBHOOK_SECRET: { required: false },
   KNOWLEDGE_FACTORY_ENABLED: { required: false },
+  TYPESAFE_API_KEY: { required: false },
+  AI_GATEWAY_API_KEY: { required: false },
   LINEAR_API_KEY: { required: false },
   LINEAR_RA_TEAM_ID: { required: false },
   LINEAR_SCOUT_LABEL_ID: { required: false },
