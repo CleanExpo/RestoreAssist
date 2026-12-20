@@ -15,7 +15,13 @@ describe("linkReplyKind", () => {
     },
   );
 
-  it("an unexpected 4xx is temporary, never a dead link", () => {
-    expect(linkReplyKind(400)).toBe("temporary");
-  });
+  // The invite route answers 409 for an invite carrying an unsupported role and
+  // 400 for a missing token: permanent answers. Calling them temporary would
+  // show "try again" for ever and hide the route's own message.
+  it.each([400, 401, 403, 409, 422])(
+    "%i is a permanent refusal, never a retry loop",
+    (status) => {
+      expect(linkReplyKind(status)).toBe("invalid");
+    },
+  );
 });
