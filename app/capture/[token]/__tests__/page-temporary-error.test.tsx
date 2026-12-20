@@ -33,7 +33,7 @@ beforeEach(() => {
 
 describe("Homeowner /capture/[token] page, temporary errors (UNI-4168)", () => {
   it.each([429, 500, 502, 503])(
-    "a %i reply keeps the link and offers a retry, never 'isn't valid'",
+    "a %i reply says the problem is temporary and offers a retry, never 'isn't valid'",
     async (status) => {
       replyWith(status);
       render(<HomeownerCapturePage />);
@@ -46,7 +46,9 @@ describe("Homeowner /capture/[token] page, temporary errors (UNI-4168)", () => {
       expect(
         screen.queryByText(/ask your assessor for a new/i),
       ).not.toBeInTheDocument();
-      expect(screen.getByRole("alert")).toHaveTextContent(/link is fine/i);
+      expect(screen.getByRole("alert")).toHaveTextContent(/problem on our side/i);
+      // The page cannot know the link is good during an outage (UNI-4170).
+      expect(screen.queryByText(/link is fine/i)).not.toBeInTheDocument();
       expect(screen.queryByTestId("editor")).not.toBeInTheDocument();
     },
   );

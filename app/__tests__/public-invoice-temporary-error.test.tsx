@@ -30,7 +30,7 @@ beforeEach(() => {
 
 describe("PublicInvoicePage, temporary errors (UNI-4169)", () => {
   it.each([429, 500, 503])(
-    "a %i reply says the link is fine and offers a retry",
+    "a %i reply says the problem is temporary and offers a retry",
     async (status) => {
       replyWith(status, "Internal server error");
       render(<PublicInvoicePage />);
@@ -39,7 +39,9 @@ describe("PublicInvoicePage, temporary errors (UNI-4169)", () => {
           screen.getByRole("button", { name: /try again/i }),
         ).toBeInTheDocument(),
       );
-      expect(screen.getByText(/link is fine/i)).toBeInTheDocument();
+      expect(screen.getByText(/problem on our side/i)).toBeInTheDocument();
+      // The page cannot know the link is good during an outage (UNI-4170).
+      expect(screen.queryByText(/link is fine/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/for a new link/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/invalid or has expired/i)).not.toBeInTheDocument();
       expect(screen.queryByText(/internal server error/i)).not.toBeInTheDocument();
