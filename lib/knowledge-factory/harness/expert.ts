@@ -133,9 +133,18 @@ export const EXPERT_ADDITIONS: readonly ExpertRule[] = [
   },
 ];
 
+const baseId = (id: string) => id.replace(/@\d+$/, "");
+function correctionFor(id: string): { when: Condition; reason: string } | undefined {
+  const k = Object.keys(EXPERT_CORRECTIONS).find((c) => baseId(c) === baseId(id));
+  return k ? EXPERT_CORRECTIONS[k] : undefined;
+}
+
 export function buildExpertRules(): ExpertRule[] {
   const fromAtoms = ALL_ATOMS.map((a): ExpertRule => {
-    const corr = EXPERT_CORRECTIONS[a.id];
+    // Matched on the unversioned id, so the key does not move when an atom is
+    // re-versioned: once the shipped atom already says what the correction
+    // says, applying it again changes nothing.
+    const corr = EXPERT_CORRECTIONS[a.id] ?? correctionFor(a.id);
     return {
       key: a.id,
       itemType: a.action.itemType,

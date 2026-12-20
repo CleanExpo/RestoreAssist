@@ -22,6 +22,8 @@
  *   --checkpoint FILE                default .learning-harness/<judge>/checkpoint.json; resumed when
  *                                    present, so tomorrow night carries on where tonight stopped
  *   --fresh                          ignore an existing checkpoint
+ *   --base shipped|round1            engine the run starts from, default shipped (round1 = the
+ *                                    20/12/2026 engine, for comparing learners on the same start)
  *
  * Jev is dark by default: with --judge jev and no key in the environment the
  * script prints a notice and exits 0 without making any call. The key is read
@@ -32,6 +34,7 @@ import { dirname, join } from "node:path";
 import { calibrateCounts } from "@/lib/knowledge-factory/calibration";
 import {
   DEFAULT_JEV_ROUTE,
+  BASE_ENGINES,
   EXPERT_ADDITIONS,
   EXPERT_CORRECTIONS,
   JEV_ROUTES,
@@ -79,10 +82,15 @@ async function main() {
   else if (judgeName === "reference") judge = new ReferenceJudge({ noise: num("judge-noise", 0.05) });
   else throw new Error(`Unknown judge ${judgeName}`);
 
+  const baseName = (arg("base") ?? "shipped") as keyof typeof BASE_ENGINES;
+  if (!(baseName in BASE_ENGINES)) throw new Error(`Unknown base engine ${baseName}`);
+  const base = BASE_ENGINES[baseName];
+  const suffix = baseName === "shipped" ? "" : `-${baseName}`;
+
   // Brisbane date (UTC+10, no daylight saving) names the night's run folder.
   const day = new Date(Date.now() + 10 * 3600_000).toISOString().slice(0, 10);
-  const out = arg("out") ?? join("docs", "harness-runs", day, judge.name);
-  const ckpt = arg("checkpoint") ?? join(".learning-harness", judge.name, "checkpoint.json");
+  const out = arg("out") ?? join("docs", "harness-runs", day, `${judge.name}${suffix}`);
+  const ckpt = arg("checkpoint") ?? join(".learning-harness", `${judge.name}${suffix}`, "checkpoint.json");
   let resume: LoopState | undefined;
   if (!flag("fresh") && existsSync(ckpt)) {
     resume = JSON.parse(readFileSync(ckpt, "utf8")) as LoopState;
@@ -101,6 +109,7 @@ async function main() {
       earlyStop: !flag("no-early-stop"),
       maxJudgeCalls: num("max-judge-calls", judgeName === "jev" ? 10_000 : Number.POSITIVE_INFINITY),
       concurrency: num("concurrency", judgeName === "jev" ? 4 : 1),
+      baseAtoms: base,
     },
     resume,
     {
@@ -110,7 +119,7 @@ async function main() {
   );
 
   // ── outputs (data only: nothing here edits source) ──
-  const served = servedAtoms(state.candidates);
+  const served = servedAtoms(state.candidates, base);
   const shadow = [...served, ...state.candidates.filter((c) => c.status === "candidate").map((c) => c.proposal.atom)];
   const standings = calibrateCounts(Object.fromEntries(shadow.map((a) => [a.id, a.tier])), state.counts);
   writeAtomic(join(out, "metrics.json"), JSON.stringify({
@@ -122,6 +131,7 @@ async function main() {
           ? "jev: TypeSafe System One, live calls"
           : "random-judge: falsification control",
     seed: state.seed,
+    baseEngine: baseName,
     roundsDone: state.roundsDone,
     judgeCalls: state.judgeCalls,
     stopReason: state.stopReason,

@@ -29,6 +29,59 @@ export const WATER_ATOMS: readonly KnowledgeAtom[] = [
     tier: "standard",
   },
   {
+    id: "water.grey-water-deteriorates@1",
+    domain: "water",
+    title: "Grey water left standing is re-assessed as black water",
+    jurisdictions: ["AU", "NZ"],
+    when: {
+      all: [
+        { fact: "waterCategory", op: "eq", value: "2" },
+        { fact: "hoursSinceLoss", op: "gt", value: 48 },
+      ],
+    },
+    severity: "required",
+    action: {
+      itemType: "water_category_reassessment",
+      description: "Re-assess water category; grey water left standing is treated as Category 3 unless evidence shows otherwise",
+    },
+    mechanism:
+      "Grey water already carries organic matter and bacteria. Left standing in warm cavities and underlay, those bacteria multiply on the organic load, so after about two days the risk is closer to black water than to the grey water first reported. Scoping it as Category 3 until the evidence says otherwise keeps removal decisions and PPE in line with the real risk.",
+    verification: {
+      method: "Written category re-assessment with the evidence relied on (source, elapsed time, odour, visible contamination)",
+      criterion: "Category recorded with its reasons before removal decisions are made",
+    },
+    sources: ["iicrc.s500"],
+    tier: "standard",
+  },
+  {
+    id: "water.cat2-porous-removal@1",
+    domain: "water",
+    title: "Category 2: underlay goes, other porous materials are assessed",
+    jurisdictions: ["AU", "NZ"],
+    when: {
+      all: [
+        { fact: "waterCategory", op: "eq", value: "2" },
+        { fact: "porousMaterialsAffected", op: "truthy" },
+      ],
+    },
+    severity: "required",
+    action: {
+      itemType: "water_cat2_porous_removal",
+      description: "Remove wet underlay and assess Category 2-affected porous materials for removal or cleaning",
+      unit: "m²",
+      quantityFact: "affectedAreaM2",
+    },
+    mechanism:
+      "Grey water carries bacteria and organic soil into every porous layer it soaks. Underlay is a thick open-cell sponge that cannot be cleaned through its depth, so it is removed. Carpet face fibres can be reached by hot-water extraction and cleaning, so carpet and similar materials are assessed and may be cleaned and kept; anything that cannot be cleaned through its full depth is removed, as for Category 3.",
+    verification: {
+      method: "Photo record of underlay removal and of the cleaning method used on any retained porous material, with moisture readings",
+      criterion: "No Category 2-affected underlay remains; every retained porous item has a recorded cleaning method and reads within the dry reference",
+    },
+    sources: ["iicrc.s500", "ext.ncsu-water-damaged-carpets"],
+    tier: "standard",
+    agents: ["bacteria", "organic soil"],
+  },
+  {
     id: "water.class4-specialty-drying@1",
     domain: "water",
     title: "Dense materials need specialty drying",

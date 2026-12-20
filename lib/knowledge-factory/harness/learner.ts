@@ -9,7 +9,8 @@
  *   - proposals: a new field_outcome atom for a missing line, or a narrower
  *     version of an atom that adds false lines. Each proposal's trigger is
  *     learned by greedy rule induction (smallest conjunction of fact tests that
- *     separates "judge required it" from "judge did not") and must pass
+ *     separates "judge required it" from "judge did not"; since round 2 a
+ *     second OR-ed conjunction may cover what the first misses) and must pass
  *     deterministic validation before it can even be shadow-tested.
  *
  * Safety rules the learner will not break:
@@ -66,6 +67,10 @@ export interface LearnerOptions {
   minRecallNew?: number;
   minRecallRevision?: number;
   maxLiterals?: number;
+  /** Conjunctive clauses OR-ed together in one trigger (1 = AND rules only). Default 2. */
+  maxClauses?: number;
+  /** A second clause must add at least this many judged-required jobs the first missed. */
+  minClauseSupport?: number;
   round?: number;
 }
 
@@ -226,6 +231,99 @@ export function induce(
   };
 }
 
+export interface InducedDnf {
+  /** Each clause is a conjunction; the trigger is their OR. */
+  clauses: Lit[][];
+  precision: number;
+  recall: number;
+  tp: number;
+}
+
+function maskOf(literals: readonly Lit[], truth: readonly Uint8Array[], lits: readonly Lit[], n: number): Uint8Array {
+  const m = new Uint8Array(n).fill(1);
+  for (const l of literals) {
+    const t = truth[lits.indexOf(l)];
+    for (let r = 0; r < n; r++) m[r] &= t[r];
+  }
+  return m;
+}
+
+/**
+ * Disjunction of up to `maxClauses` conjunctions (round 2, 21/12/2026).
+ *
+ * Clause 1 is the greedy conjunction above. A second clause is induced only on
+ * the judged-required jobs clause 1 misses, against every judged-not-required
+ * job clause 1 does not already fire on, and is kept only when it passes the
+ * same kind of gates as a literal: it adds at least `minClauseSupport`
+ * required jobs, its own precision on what it adds is at least
+ * `minPrecision`, it adds at least three required jobs for every not-required
+ * one, and the whole trigger still meets `minPrecision`. That is what stops a
+ * second clause from being bought with judge noise: noisy "required" verdicts
+ * are scattered across the fact space, so no conjunction collects ten of them
+ * at 90% precision.
+ */
+export function induceDnf(
+  pos: readonly number[],
+  neg: readonly number[],
+  truth: readonly Uint8Array[],
+  lits: readonly Lit[],
+  o: { minRecall: number; maxLiterals: number; maxClauses: number; minClauseSupport: number; minPrecision: number },
+): InducedDnf {
+  const n = truth[0]?.length ?? 0;
+  const first = induce(pos, neg, truth, lits, o.minRecall, o.maxLiterals);
+  const out: InducedDnf = { clauses: first.literals.length ? [first.literals] : [], precision: first.precision, recall: first.recall, tp: first.tp };
+  if (!first.literals.length) return out;
+  let covered = maskOf(first.literals, truth, lits, n);
+  for (let c = 1; c < o.maxClauses; c++) {
+    const restPos = pos.filter((i) => !covered[i]);
+    const restNeg = neg.filter((i) => !covered[i]);
+    if (restPos.length < o.minClauseSupport) break;
+    // Recall inside the residue: the clause must keep most of what is left.
+    const next = induce(restPos, restNeg, truth, lits, Math.min(o.minRecall, 0.6), o.maxLiterals);
+    if (!next.literals.length) break;
+    const m = maskOf(next.literals, truth, lits, n);
+    let addTp = 0;
+    let addFp = 0;
+    for (const i of restPos) addTp += m[i];
+    for (const i of restNeg) addFp += m[i];
+    if (addTp < o.minClauseSupport || addTp / Math.max(1, addTp + addFp) < o.minPrecision || addTp < 3 * addFp) break;
+    const merged = covered.map((v, i) => v | m[i]);
+    let tp = 0;
+    let fp = 0;
+    for (const i of pos) tp += merged[i];
+    for (const i of neg) fp += merged[i];
+    const precision = tp + fp ? tp / (tp + fp) : 0;
+    if (precision < o.minPrecision) break;
+    out.clauses.push(next.literals);
+    out.precision = precision;
+    out.recall = pos.length ? tp / pos.length : 0;
+    out.tp = tp;
+    covered = merged;
+  }
+  return out;
+}
+
+const litKey = (l: Lit) => JSON.stringify(l);
+
+/**
+ * Write a DNF as a Condition. Tests shared by every clause are pulled out, so
+ * (A and B) or (A and C) reads as A and (B or C).
+ */
+export function dnfToCondition(clauses: readonly (readonly Lit[])[]): Condition {
+  if (clauses.length === 1) return clauses[0].length === 1 ? clauses[0][0] : { all: clauses[0] };
+  const shared = clauses[0].filter((l) => clauses.every((c) => c.some((x) => litKey(x) === litKey(l))));
+  const sharedKeys = new Set(shared.map(litKey));
+  const rest = clauses.map((c) => c.filter((l) => !sharedKeys.has(litKey(l))));
+  if (rest.some((r) => r.length === 0)) return shared.length === 1 ? shared[0] : { all: shared };
+  const branch: Condition = { any: rest.map((r) => (r.length === 1 ? r[0] : { all: r })) };
+  return shared.length ? { all: [...shared, branch] } : branch;
+}
+
+function describeDnf(clauses: readonly (readonly Lit[])[]): string {
+  const c = clauses.map((cl) => cl.map(describeLit).join(" and "));
+  return c.length === 1 ? c[0] : c.map((x) => `(${x})`).join(" or ");
+}
+
 function describeLit(l: Lit): string {
   if ("op" in l) {
     if (l.op === "truthy") return `${l.fact} is yes`;
@@ -280,6 +378,8 @@ const DEFAULTS: Required<LearnerOptions> = {
   minRecallNew: 0.8,
   minRecallRevision: 0.85,
   maxLiterals: 3,
+  maxClauses: 2,
+  minClauseSupport: 10,
   round: 0,
 };
 
@@ -330,15 +430,15 @@ export function learnProposals(
       if (r.required.includes(itemType)) pos.push(i);
       else neg.push(i);
     });
-    const ind = induce(pos, neg, truth, lits, o.minRecallNew, o.maxLiterals);
-    if (!ind.literals.length) continue;
+    const ind = induceDnf(pos, neg, truth, lits, { ...o, minRecall: o.minRecallNew });
+    if (!ind.clauses.length) continue;
     const f = findings[0];
     const sevVotes = new Map<Severity, number>();
     findings.forEach((x) => sevVotes.set(x.severity, (sevVotes.get(x.severity) ?? 0) + 1));
     const severity = [...sevVotes.entries()].sort((a, b) => b[1] - a[1])[0][0];
     let id = `learned.${itemType.replace(/_/g, "-")}.${j.toLowerCase()}@1`;
     while (allIds.some((a) => a.id === id) || proposals.some((p) => p.atom.id === id)) id = bump(id);
-    const when: Condition = ind.literals.length === 1 ? ind.literals[0] : { all: ind.literals };
+    const when: Condition = dnfToCondition(ind.clauses);
     const atom: KnowledgeAtom = {
       id,
       domain: f.domain as HazardDomain,
@@ -347,9 +447,7 @@ export function learnProposals(
       when,
       severity,
       action: { itemType, description: f.description },
-      mechanism: `Learned in round ${o.round} from ${findings.length} judged ${j} jobs: reviewers required this line whenever ${ind.literals
-        .map(describeLit)
-        .join(" and ")} (precision ${(ind.precision * 100).toFixed(1)}%, recall ${(ind.recall * 100).toFixed(1)}%). Needs hygienist wording before it ships.`,
+      mechanism: `Learned in round ${o.round} from ${findings.length} judged ${j} jobs: reviewers required this line whenever ${describeDnf(ind.clauses)} (precision ${(ind.precision * 100).toFixed(1)}%, recall ${(ind.recall * 100).toFixed(1)}%). Needs hygienist wording before it ships.`,
       sources: [...new Set(f.sources)].filter((s) => SOURCES[s]?.jurisdictions.includes(j)),
       tier: "field_outcome",
     };
@@ -369,19 +467,22 @@ export function learnProposals(
       });
       if (neg.length < o.minSupport || neg.length / Math.max(1, pos.length + neg.length) < 0.05) continue;
       const basePrecision = pos.length / (pos.length + neg.length);
-      const ind = induce(pos, neg, truth, lits, o.minRecallRevision, o.maxLiterals);
-      if (!ind.literals.length) continue;
+      const ind = induceDnf(pos, neg, truth, lits, { ...o, minRecall: o.minRecallRevision });
+      if (!ind.clauses.length) continue;
+      const narrowing = dnfToCondition(ind.clauses);
       let id = bump(a.id);
       while (allIds.some((x) => x.id === id) || proposals.some((p) => p.atom.id === id)) id = bump(id);
       const atom: KnowledgeAtom = {
         ...a,
         id,
         jurisdictions: [j],
-        when: { all: [a.when, ...ind.literals] },
+        // A per-jurisdiction narrowing keeps only the sources that cover that jurisdiction.
+        sources: a.sources.filter((src) => SOURCES[src]?.jurisdictions.includes(j)),
+        when: { all: [a.when, ...("all" in narrowing ? narrowing.all : [narrowing])] },
         tier: "field_outcome",
         mechanism: `${a.mechanism} [Learned narrowing, round ${o.round}: reviewers judged this line not warranted on ${neg.length} of ${
           pos.length + neg.length
-        } ${j} jobs; it now also needs ${ind.literals.map(describeLit).join(" and ")}. Needs hygienist sign-off.]`,
+        } ${j} jobs; it now also needs ${describeDnf(ind.clauses)}. Needs hygienist sign-off.]`,
       };
       consider({
         kind: "revision",
