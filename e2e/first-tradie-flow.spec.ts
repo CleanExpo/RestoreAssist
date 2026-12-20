@@ -293,7 +293,10 @@ test("first tradie tomorrow: signup → setup → inspection → report → invo
     await postcode.fill("2000");
     // Save Draft refuses until a claim type is chosen (the IICRC standard
     // that governs the job).
-    await page.getByRole("radio", { name: /water damage \(iicrc s500/i }).check();
+    // Founder ruling R3 (21/12/2026): the label names AS-IICRC S500:2025.
+    await page
+      .getByRole("radio", { name: /water damage \((as-)?iicrc s500/i })
+      .check();
     // The form creates the inspection on an explicit action (Save Draft, a
     // photo or submit; ensureInspectionExists), not on typing.
     const saveDraft = page.getByRole("button", { name: /^save draft$/i });

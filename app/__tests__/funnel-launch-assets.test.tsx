@@ -306,7 +306,8 @@ describe("funnel launch assets — render smoke (PR #1303)", () => {
       "Who your software works for tells you everything.",
       "RestoreAssist has one customer: the restorer.",
       "If a location wasn't recorded, we say so",
-      "IICRC S500:2021",
+      // Founder ruling R3 (21/12/2026, D-036): the customer water standard.
+      "AS-IICRC S500:2025",
       "What's included in the free trial?",
       "Same job. Two systems. Too many gaps.",
       "Prove it on your next claim",

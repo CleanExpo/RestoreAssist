@@ -312,4 +312,31 @@ Append-only record of resolved product and architecture decisions. New decisions
 
 ---
 
+### D-034 — The free trial gives 10 report credits
+
+- **Status:** Amends RA-7714 (one shared allowance) for the trial only. The $99 plan keeps its 50 reports a month. D-030 is unchanged: a current trial is not refused at zero credits when the work runs on the business's own key.
+- **Decision:** Founder ruling, Phill McGurk, 21/12/2026, in chat: "The free trial gives 10 report credits (not 50)."
+- **Consequences:** `PRICING_CONFIG.free.trialReportCredits` (lib/pricing.ts) is 10 and is no longer the paid allowance constant. All four sign-up paths, the welcome email, /pricing, /signup, /solutions and the agent facts read it. New sign-ups only: balances already granted to existing trial users are not changed (no data migration).
+- **Evidence:** `lib/__tests__/trial-credits-founder-ruling.test.ts`, `lib/__tests__/pricing-integrity.test.ts`, `lib/__tests__/trial-report-cap.test.ts`. **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
+### D-035 — Every licence can record a payment and mark an invoice paid; the Payments add-on is online card payments only
+
+- **Status:** Supersedes the RA-6920 B4 add-on gate on manual payment recording.
+- **Decision:** Founder ruling, Phill McGurk, 21/12/2026, in chat: "Every licence (A$99/month) can record a payment / mark an invoice paid (e.g. bank transfer) without the A$11 Payments add-on. The Payments add-on keeps online card payments only."
+- **Consequences:** `POST /api/invoices/[id]/payments` is gated by `requireActiveSubscription` (a current ACTIVE plan or an in-window trial; lapsed plans get 402), not by `requireAddon(PAYMENTS)`. A job paid by bank transfer can close on the base licence. The PAYMENTS SKU still gates Stripe Connect card payments (`lib/invoices/online-payment-availability.ts`, `app/api/billing/connect/onboard`), and its description and guide now say so. Card payments are still off behind `INVOICE_ONLINE_PAYMENT_ENABLED`; while off, the add-on card says "not switched on yet".
+- **Evidence:** `app/api/invoices/[id]/payments/__tests__/manual-payment-every-licence.test.ts`, `app/api/invoices/[id]/payments/__tests__/entitlement-gate.test.ts`. **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
+### D-036 — Customer pages name the water standard as AS-IICRC S500:2025
+
+- **Status:** Resolves, for the water standard, the conflict between the founder ruling of 14/12/2026 (edition) and RA-8844 (03/12/2026, no IICRC name on customer surfaces).
+- **Decision:** Founder ruling, Phill McGurk, 21/12/2026, in chat: customer-facing pages may name the water standard as "AS-IICRC S500:2025", read from the standards owner, never hand-typed; never S500:2021 on customer surfaces.
+- **Consequences:** `CUSTOMER_WATER_STANDARD` and `customerStandardLabel()` in `lib/nir-standards-mapping.ts` (derived from `AS_IICRC_ADOPTIONS`) are the owners. Customer surfaces (app/ except app/api, components/, lib/pricing.ts, public/, data/content/help and resources) no longer show S500:2021. Still to rule on: report-engine text, PDFs, AI prompts and API strings under lib/ and app/api/, which keep their ANSI citations for now.
+- **Evidence:** `lib/__tests__/customer-water-standard.test.ts`; `npm run check:standards`. **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
 _Non-blocking owner inputs still open (do not block V1 start): authorised drying-goal methodology source; the full per-stage water-damage completeness rule list (baseline minimum is specified; engine scaffolds now); per-organisation completeness baseline content; the approved retention matrix (D-017 — legal/privacy review before any automated destruction); pilot-partner selection. Tracked here, not escalated._

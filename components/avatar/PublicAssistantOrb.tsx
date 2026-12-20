@@ -6,7 +6,14 @@ import { AvatarOrb } from "./AvatarOrb";
 import { MARGOT_WELCOME } from "@/lib/margot-surface";
 import { isCapacitorIOS } from "@/lib/capacitor";
 
-/** Routes where the floating public assistant should stay hidden. */
+/**
+ * Routes where the floating public assistant should stay hidden. The
+ * token-gated pages (/portal, /capture, /sign, /invite, /invoices/public) are
+ * opened by a restorer's OWN client, who must not be shown RestoreAssist's
+ * sales assistant (D-09, audit 2026-12-21: /invoices/public was missing).
+ * PublicAssistantOrb.token-routes.test.tsx reads every app/<route>/[token] page
+ * from disk and fails if one is not hidden here.
+ */
 const HIDDEN_PREFIXES = [
   "/dashboard",
   "/portal",
@@ -14,6 +21,7 @@ const HIDDEN_PREFIXES = [
   "/capture",
   "/sign",
   "/invite",
+  "/invoices/public",
   "/onboarding",
   "/setup",
 ] as const;

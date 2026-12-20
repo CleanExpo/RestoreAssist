@@ -303,3 +303,13 @@ export function isNodeRuntime(): boolean {
 export function isVercelHost(): boolean {
   return Boolean(process.env.VERCEL);
 }
+
+/**
+ * The Vercel deployment target ("production", "preview", "development"), or
+ * undefined off Vercel. Set by the platform, so it is not in ENV_SCHEMA. Never
+ * use it alone to decide "is this production": DigitalOcean, the live host,
+ * does not set it. Use isProductionRuntime() in lib/deployment-environment.ts.
+ */
+export function vercelDeploymentTarget(): string | undefined {
+  return process.env.VERCEL_ENV;
+}

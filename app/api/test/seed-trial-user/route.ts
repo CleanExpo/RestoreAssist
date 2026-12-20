@@ -4,13 +4,14 @@
  * at specific points along the trial-expiry curve (3-day, 1-day, 0-day, etc.)
  * without waiting real-world time.
  *
- * HARD GUARD — returns 403 unless ALLOW_TEST_HELPERS === "true".
+ * HARD GUARD — returns 403 while testHelpersBlocked() (see ../_helpers).
  * Same convention as seed-inspection / sign-in-as siblings.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { apiError } from "@/lib/api-errors";
+import { testHelpersBlocked } from "../_helpers";
 
 const Body = z.object({
   daysUntilExpiry: z.number().int(),
@@ -20,13 +21,11 @@ const Body = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  // RA-6940 defence-in-depth (same hard-block as sign-in-as): even if
-  // ALLOW_TEST_HELPERS were ever true in a production deploy, VERCEL_ENV
-  // must prevent seeding users into the production database.
-  if (
-    process.env.ALLOW_TEST_HELPERS !== "true" ||
-    process.env.VERCEL_ENV === "production"
-  ) {
+  // RA-6940 / D-03: the same guard as sign-in-as. It used to ask only
+  // VERCEL_ENV, which DigitalOcean production never sets; testHelpersBlocked
+  // also refuses any production runtime without the second opt-in, and the
+  // real production host whatever the flags.
+  if (testHelpersBlocked()) {
     return apiError(request, {
       code: "FORBIDDEN",
       message: "Test helpers disabled",

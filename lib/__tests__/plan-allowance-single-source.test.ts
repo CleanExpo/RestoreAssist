@@ -70,15 +70,19 @@ describe("the /pricing metadata reads the plan allowance", () => {
   });
 });
 
-describe("the trial and the plan state one allowance", () => {
-  it("trial credits, the display limit and the plan allowance are the same number", async () => {
+describe("the trial and the plan each state their allowance once", () => {
+  // Founder ruling R1 (Phill McGurk, 21/12/2026, D-034): the trial gives 10
+  // report credits and no longer shares the paid plan's 50. Each number is
+  // still stated once and every reader agrees with it.
+  it("trial credits and the display limit agree; the plan allowance agrees with its copy", async () => {
     const { PRICING_CONFIG } = await import("@/lib/pricing");
     const allowance = PRICING_CONFIG.pricing.monthly.reportLimit;
     expect(allowance).toBe(50);
-    expect(PRICING_CONFIG.free.trialReportCredits).toBe(allowance);
-    expect(PRICING_CONFIG.free.reportLimit).toBe(allowance);
+    const trial = PRICING_CONFIG.free.trialReportCredits;
+    expect(trial).toBe(10);
+    expect(PRICING_CONFIG.free.reportLimit).toBe(trial);
     expect(PRICING_CONFIG.free.description).toContain(
-      `${allowance} inspection report credits`,
+      `${trial} inspection report credits`,
     );
     expect(PRICING_CONFIG.pricing.monthly.features[0]).toBe(
       `${allowance} inspection reports per month`,

@@ -121,6 +121,20 @@ export async function POST(
         publicToken = minted.token;
         newExpiresAt = minted.expiresAt;
         newRotatedAt = minted.rotatedAt;
+        // D-05 (audit 2026-12-21): save the new token BEFORE the email goes
+        // out. It used to be written only in the post-send transaction, so a
+        // failed write left the client holding a link to "Invoice not found",
+        // and a retry minted a different token. Saved first, a retry reuses
+        // this same token (existingValid above). If this write fails, nothing
+        // is sent. Status stays as it is until the send succeeds.
+        await prisma.invoice.update({
+          where: { id, userId },
+          data: {
+            publicToken,
+            publicTokenExpiresAt: newExpiresAt,
+            publicTokenRotatedAt: newRotatedAt,
+          } as any,
+        });
       }
 
       const displayName =
@@ -161,7 +175,8 @@ export async function POST(
         const emailError = sent.error;
 
         if (emailError) {
-          const message = emailError.message || "Email provider rejected the send";
+          const message =
+            emailError.message || "Email provider rejected the send";
           console.error("Email send error:", emailError);
           return apiError(request, {
             code: "UPSTREAM_FAILED",
@@ -174,40 +189,48 @@ export async function POST(
           });
         }
 
-        // Update invoice in transaction
-        await prisma.$transaction([
-          prisma.invoice.update({
-            where: { id, userId },
-            data: {
-              status: "SENT",
-              sentDate: new Date(),
-              publicToken,
-              ...(newExpiresAt
-                ? {
-                    publicTokenExpiresAt: newExpiresAt,
-                    publicTokenRotatedAt: newRotatedAt,
-                  }
-                : {}),
-            } as any,
-          }),
-          prisma.invoiceEmail.create({
-            data: {
-              invoiceId: id,
-              emailType: "SENT",
-              recipientEmail: invoice.customerEmail,
-              subject: `Invoice ${invoice.invoiceNumber}`,
-              resendEmailId: emailData?.id,
-            },
-          }),
-          prisma.invoiceAuditLog.create({
-            data: {
-              invoiceId: id,
-              userId,
-              action: "sent",
-              description: `Invoice sent to ${invoice.customerEmail}`,
-            },
-          }),
-        ]);
+        // Record the send. The token is already saved (above), so the link
+        // in the email resolves even if this bookkeeping write fails.
+        try {
+          await prisma.$transaction([
+            prisma.invoice.update({
+              where: { id, userId },
+              data: {
+                status: "SENT",
+                sentDate: new Date(),
+                publicToken,
+              } as any,
+            }),
+            prisma.invoiceEmail.create({
+              data: {
+                invoiceId: id,
+                emailType: "SENT",
+                recipientEmail: invoice.customerEmail,
+                subject: `Invoice ${invoice.invoiceNumber}`,
+                resendEmailId: emailData?.id,
+              },
+            }),
+            prisma.invoiceAuditLog.create({
+              data: {
+                invoiceId: id,
+                userId,
+                action: "sent",
+                description: `Invoice sent to ${invoice.customerEmail}`,
+              },
+            }),
+          ]);
+        } catch (recordError: unknown) {
+          // The email HAS gone. Say so, rather than "failed to send", which
+          // invited a duplicate resend; the link it carries works.
+          return apiError(request, {
+            code: "INTERNAL",
+            message:
+              "The invoice was emailed, but its sent status could not be saved. Refresh before sending again.",
+            status: 500,
+            err: recordError,
+            stage: "record-send",
+          });
+        }
 
         return NextResponse.json({
           success: true,

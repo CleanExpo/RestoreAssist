@@ -125,8 +125,8 @@ export default function IICRCComplianceHelper({
           title: "Class 1 - Slow Rate of Evaporation",
           description: "Minimal water absorption, low evaporation load",
           equipment: [
-            "1 airmover per 15m² of affected floor (IICRC S500:2021 §12.5)",
-            "1 LGR dehumidifier per 40m² (IICRC S500:2021 §12.4.2)",
+            "1 airmover per 15m² of affected floor (AS-IICRC S500:2025 §12.5)",
+            "1 LGR dehumidifier per 40m² (AS-IICRC S500:2025 §12.4.2)",
           ],
           drying: [
             "Minimal equipment required",
@@ -140,8 +140,8 @@ export default function IICRCComplianceHelper({
           description:
             "Water absorption into materials, moderate evaporation load",
           equipment: [
-            "1 airmover per 15m² of affected floor (IICRC S500:2021 §12.5)",
-            "1 LGR dehumidifier per 40m² (IICRC S500:2021 §12.4.2)",
+            "1 airmover per 15m² of affected floor (AS-IICRC S500:2025 §12.5)",
+            "1 LGR dehumidifier per 40m² (AS-IICRC S500:2025 §12.4.2)",
           ],
           drying: [
             "Moderate equipment requirements",
@@ -154,8 +154,8 @@ export default function IICRCComplianceHelper({
           title: "Class 3 - Fastest Rate of Evaporation",
           description: "Water absorption from overhead, high evaporation load",
           equipment: [
-            "1 airmover per 10m² of affected floor (aggressive drying, IICRC S500:2021 §12.5)",
-            "1 LGR/desiccant dehumidifier per 30m² (IICRC S500:2021 §12.4.2)",
+            "1 airmover per 10m² of affected floor (aggressive drying, AS-IICRC S500:2025 §12.5)",
+            "1 LGR/desiccant dehumidifier per 30m² (AS-IICRC S500:2025 §12.4.2)",
           ],
           drying: [
             "Significant equipment requirements",

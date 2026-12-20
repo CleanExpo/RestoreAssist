@@ -4,7 +4,7 @@
  * spec, which needs an existing Authorisation row to verify the banner
  * disappears after one is added.
  *
- * HARD GUARD — returns 404 unless ALLOW_TEST_HELPERS === "true".
+ * HARD GUARD — returns 404 while testHelpersBlocked() (see ../_helpers).
  *
  * Body: { subjectLicenceNumber: string, whsCardNumber: string, ... }
  * Returns: { authorisationId: string }
@@ -15,6 +15,7 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiError } from "@/lib/api-errors";
 import { invalidateAuthorisationCache } from "@/lib/authorisations/most-recent";
+import { testHelpersBlocked } from "../_helpers";
 
 // P1 #19 step 1 of 2: enum mirror of prisma `enum AuthorisationLicenceClass`.
 const AUTHORISATION_LICENCE_CLASSES = [
@@ -41,10 +42,9 @@ interface SeedAuthBody {
 }
 
 export async function POST(req: NextRequest) {
-  // Vercel preview deploys run with NODE_ENV=production, so we cannot use
-  // NODE_ENV to gate. The sandbox Vercel project sets ALLOW_TEST_HELPERS=true;
-  // prod does not. Local dev sets it via .env.local for the E2E suite to work.
-  if (process.env.ALLOW_TEST_HELPERS !== "true") {
+  // D-03: the shared guard (see ../_helpers). This route used to check
+  // ALLOW_TEST_HELPERS alone, so one flag on production would have opened it.
+  if (testHelpersBlocked()) {
     return apiError(req, {
       code: "NOT_FOUND",
       message: "Test helpers are not enabled in this environment",

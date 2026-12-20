@@ -41,6 +41,14 @@ export async function ensureOwnerWorkspaceWithPayments(
     });
   }
 
+  // Founder ruling R2 (21/12/2026, D-035): recording the EFT payment needs a
+  // current licence, not the Payments add-on. The reference owner is a paying
+  // $99 customer, so seed that plan; the add-on below stays for card payments.
+  await tx.user.update({
+    where: { id: ownerUserId },
+    data: { subscriptionStatus: "ACTIVE" },
+  });
+
   await tx.featureEntitlement.upsert({
     where: {
       workspaceId_sku: { workspaceId: workspace.id, sku: "PAYMENTS" },

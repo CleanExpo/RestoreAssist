@@ -47,7 +47,8 @@ interface SeedBody {
 
 export async function POST(req: NextRequest) {
   // Shared guard (see ../_helpers): ALLOW_TEST_HELPERS=true everywhere, plus
-  // ALLOW_TEST_HELPERS_IN_PROD_ENV=true when VERCEL_ENV=production. Order is
+  // ALLOW_TEST_HELPERS_IN_PROD_ENV=true on any production runtime, and never on
+  // the real production host (D-03). Order is
   // guard (404), then session (401), then body (400).
   if (testHelpersBlocked()) {
     return apiError(req, {

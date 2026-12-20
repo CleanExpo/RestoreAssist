@@ -1,13 +1,24 @@
+import { CUSTOMER_WATER_STANDARD } from "./nir-standards-mapping";
+
 /**
  * RA-7714 — the plan's monthly inspection-report allowance, stated ONCE.
- * $99 AUD a month buys the CRM with this many inspection reports; the free
- * trial grants the same number of credits. Every surface that states or
- * enforces the allowance reads it through PRICING_CONFIG below (pricing page,
- * trial copy, subscription page, lib/report-limits.ts enforcement), so the
- * number cannot drift between them again (the Subscription page once said
- * reports were unlimited while this said 50 a month).
+ * $99 AUD a month buys the CRM with this many inspection reports. Every
+ * surface that states or enforces the allowance reads it through
+ * PRICING_CONFIG below (pricing page, subscription page, lib/report-limits.ts
+ * enforcement), so the number cannot drift between them again (the
+ * Subscription page once said reports were unlimited while this said 50 a
+ * month).
  */
 const PLAN_REPORT_ALLOWANCE = 50;
+
+/**
+ * Founder ruling R1 (Phill McGurk, 21/12/2026): the free trial gives 10
+ * report credits. Until then the trial shared PLAN_REPORT_ALLOWANCE (50); the
+ * ruling splits them. New sign-ups only: balances already granted to existing
+ * trial users are not changed. Guarded by
+ * lib/__tests__/trial-credits-founder-ruling.test.ts.
+ */
+const TRIAL_REPORT_CREDITS = 10;
 
 export const PRICING_CONFIG = {
   /**
@@ -37,15 +48,15 @@ export const PRICING_CONFIG = {
     /** Length of the free trial in days. Mirrors `trialEndsAt` in register/route.ts. */
     trialDays: 15,
     /** Report credits granted on signup. Mirrors `creditsRemaining` in register/route.ts. */
-    trialReportCredits: PLAN_REPORT_ALLOWANCE,
+    trialReportCredits: TRIAL_REPORT_CREDITS,
     /** Quick Fill credits granted on signup. Mirrors `quickFillCreditsRemaining`. */
     trialQuickFillCredits: 30,
     /** @deprecated Use `trialReportCredits`. Kept so display cards reading `reportLimit` still work. */
-    reportLimit: PLAN_REPORT_ALLOWANCE,
-    description: `Try RestoreAssist free for 15 days — ${PLAN_REPORT_ALLOWANCE} inspection report credits, Basic reports, and available add-ons and integrations while the trial runs. No credit card required.`,
+    reportLimit: TRIAL_REPORT_CREDITS,
+    description: `Try RestoreAssist free for 15 days — ${TRIAL_REPORT_CREDITS} inspection report credits, Basic reports, and available add-ons and integrations while the trial runs. No credit card required.`,
     features: [
       "15-day free trial",
-      `${PLAN_REPORT_ALLOWANCE} inspection report credits`,
+      `${TRIAL_REPORT_CREDITS} inspection report credits`,
       // NOT "AI-powered". The shipped Quick Fill copies hardcoded scenario
       // data; `generateQuickFillData` (lib/deepseek-api.ts:74) has zero callers
       // anywhere in the repository, so there is no AI in this path to sell.
@@ -78,7 +89,7 @@ export const PRICING_CONFIG = {
       // claim the build supports: the section INDEX ships
       // (lib/standards/s500-sections.ts), the licensed wording does not.
       // Wording matches app/features/page.tsx so the two surfaces agree.
-      "Reports structured on IICRC S500:2021 sections",
+      `Reports structured on ${CUSTOMER_WATER_STANDARD} sections`,
       "PDF & Excel export",
       "Email support",
     ],
@@ -123,7 +134,7 @@ export const PRICING_CONFIG = {
         // straight from the registry.
         "Integrations available as separately-priced add-ons",
         // See the note on the free tier's equivalent bullet.
-        "Reports structured on IICRC S500:2021 sections",
+        `Reports structured on ${CUSTOMER_WATER_STANDARD} sections`,
         // "Priority processing" was REMOVED because it does not exist. It is
         // not gated-but-unenforced like the report-type bullets — there is no
         // implementation of any kind. Searched app/, lib/ and components/ for
