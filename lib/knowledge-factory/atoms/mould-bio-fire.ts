@@ -1,0 +1,431 @@
+/**
+ * Mould, trauma/biohazard, fire-and-smoke and cross-hazard atoms.
+ */
+
+import type { KnowledgeAtom } from "../types";
+
+const mould = { fact: "visibleMouldGrowth", op: "truthy" } as const;
+const fireSmoke = { fact: "fireResidueType", op: "in", value: ["protein", "synthetic", "natural", "mixed"] } as const;
+const preAsbestosBan = { fact: "yearBuilt", op: "lt", value: 1990 } as const;
+
+export const MOULD_ATOMS: readonly KnowledgeAtom[] = [
+  {
+    id: "mould.fix-source-first@1",
+    domain: "mould",
+    title: "No remediation until the moisture source is fixed",
+    jurisdictions: ["AU", "NZ"],
+    when: {
+      all: [
+        { any: [mould, { fact: "mustyOdourNoVisibleGrowth", op: "truthy" }] },
+        { fact: "moistureSourceResolved", op: "eq", value: false },
+      ],
+    },
+    severity: "stop_work",
+    action: {
+      itemType: "mould_moisture_source_repair",
+      description: "Find and repair the moisture source before remediation starts",
+    },
+    mechanism:
+      "Mould is a symptom of excess moisture. Removing growth while the source remains just resets the clock — regrowth is the most common reason mould jobs fail and get disputed.",
+    verification: {
+      method: "Moisture readings at the source area after repair",
+      criterion: "Source area reads dry and stays dry before remediation begins",
+    },
+    sources: ["iicrc.s520"],
+    tier: "standard",
+  },
+  {
+    id: "mould.physical-removal@1",
+    domain: "mould",
+    title: "Remove growth physically — biocide alone is not remediation",
+    jurisdictions: ["AU", "NZ"],
+    when: mould,
+    severity: "required",
+    action: {
+      itemType: "mould_physical_removal",
+      description: "Physically remove mould growth and contaminated porous materials; clean remaining surfaces",
+      unit: "m²",
+      quantityFact: "affectedAreaM2",
+    },
+    mechanism:
+      "Dead mould and spores are still allergenic and can carry mycotoxins, so killing growth in place does not make a room safe; the goal is to return it to normal background fungal ecology by removal.",
+    verification: {
+      method: "Visual and HEPA-vacuum wipe check of all treated surfaces",
+      criterion: "No visible growth, staining or settled dust on treated surfaces",
+    },
+    sources: ["iicrc.s520"],
+    tier: "standard",
+    agents: ["fungal spores", "mycotoxins", "MVOCs"],
+  },
+  {
+    id: "mould.containment-negative-air@1",
+    domain: "mould",
+    title: "Contain and run negative air for larger or HVAC-linked jobs",
+    jurisdictions: ["AU", "NZ"],
+    when: {
+      all: [mould, { any: [{ fact: "affectedAreaM2", op: "gt", value: 1 }, { fact: "hvacAffected", op: "truthy" }] }],
+    },
+    severity: "required",
+    action: {
+      itemType: "mould_containment_negative_air",
+      description: "Polythene containment under negative pressure with HEPA air filtration exhausted outside the containment",
+      unit: "day",
+    },
+    mechanism:
+      "Disturbing growth releases large numbers of spores; negative pressure makes air flow into the work zone, never out, and HEPA filtration removes particles down to spore size.",
+    verification: {
+      method: "Manometer reading across the containment boundary, logged each day",
+      criterion: "Containment stays at negative pressure relative to adjoining rooms for the whole job",
+    },
+    sources: ["iicrc.s520"],
+    tier: "standard",
+  },
+  {
+    id: "mould.hidden-investigation@1",
+    domain: "mould",
+    title: "Musty odour without visible growth means look inside",
+    jurisdictions: ["AU", "NZ"],
+    when: { fact: "mustyOdourNoVisibleGrowth", op: "truthy" },
+    severity: "required",
+    action: {
+      itemType: "mould_hidden_investigation",
+      description: "Moisture mapping and small investigative openings in likely cavities",
+    },
+    mechanism:
+      "Musty odour comes from microbial volatile compounds produced by active growth; if it is not on the surface it is usually in a wall cavity, subfloor or behind cabinetry where moisture collects.",
+    verification: {
+      method: "Moisture map and photos of each investigative opening",
+      criterion: "Every likely cavity checked; source of the odour located or ruled out in writing",
+    },
+    sources: ["iicrc.s520"],
+    tier: "standard",
+    agents: ["MVOCs"],
+  },
+  {
+    id: "mould.independent-clearance@1",
+    domain: "mould",
+    title: "Independent post-remediation verification",
+    jurisdictions: ["AU", "NZ"],
+    when: { all: [mould, { any: [{ fact: "vulnerableOccupants", op: "truthy" }, { fact: "affectedAreaM2", op: "gt", value: 10 }] }] },
+    severity: "required",
+    action: {
+      itemType: "mould_independent_clearance",
+      description: "Post-remediation verification by an independent indoor environmental professional",
+    },
+    mechanism:
+      "The remediator should not mark their own homework on a large job or where occupants are at higher risk; independent verification protects the occupant and the contractor in any dispute.",
+    verification: {
+      method: "Visual inspection, odour check, moisture readings and sampling as the assessor determines",
+      criterion: "No visible growth or debris, materials dry, and the assessor confirms return to normal fungal ecology",
+    },
+    sources: ["iicrc.s520"],
+    tier: "standard",
+  },
+];
+
+export const BIOHAZARD_ATOMS: readonly KnowledgeAtom[] = [
+  {
+    id: "bio.treat-as-infectious@1",
+    domain: "biohazard",
+    title: "Treat all blood and body fluids as infectious",
+    jurisdictions: ["AU", "NZ"],
+    when: { fact: "bloodOrBodyFluids", op: "truthy" },
+    severity: "required",
+    action: {
+      itemType: "bio_ppe_and_sharps_sweep",
+      description: "Bloodborne-pathogen PPE for every worker and a sharps sweep before handling",
+      unit: "worker-day",
+    },
+    mechanism:
+      "Infection status of the source is never known on site, so every fluid is handled as if it carries bloodborne pathogens; sharps are the injury most likely to cause an actual infection.",
+    verification: {
+      method: "PPE register and sharps sweep sign-off",
+      criterion: "Sweep completed and signed before handling; every worker recorded with the PPE set",
+    },
+    sources: ["iicrc.s540"],
+    tier: "standard",
+    agents: ["bloodborne pathogens"],
+  },
+  {
+    id: "bio.porous-removal@1",
+    domain: "biohazard",
+    title: "Remove porous materials saturated with fluids",
+    jurisdictions: ["AU", "NZ"],
+    when: { all: [{ fact: "bloodOrBodyFluids", op: "truthy" }, { fact: "porousMaterialsAffected", op: "truthy" }] },
+    severity: "required",
+    action: {
+      itemType: "bio_porous_removal",
+      description: "Remove and package saturated porous materials as clinical waste",
+      unit: "m²",
+      quantityFact: "affectedAreaM2",
+    },
+    mechanism:
+      "Fluids wick well beyond the visible stain into underlay, subfloor and wall linings; surface cleaning leaves both pathogens and an odour source behind.",
+    verification: {
+      method: "Photo record and clinical-waste transport docket",
+      criterion: "All saturated porous material removed; waste docket from a licensed transporter on file",
+    },
+    sources: ["iicrc.s540"],
+    tier: "standard",
+  },
+  {
+    id: "bio.decomposition-migration@1",
+    domain: "biohazard",
+    title: "Follow decomposition fluids to where they stopped",
+    jurisdictions: ["AU", "NZ"],
+    when: { fact: "decomposition", op: "truthy" },
+    severity: "required",
+    action: {
+      itemType: "bio_fluid_migration_tracing",
+      description: "Trace and remove fluid migration into subfloor, joists and lower levels before deodorisation",
+    },
+    mechanism:
+      "Odour cannot be fixed while its source remains; decomposition fluids travel through floor joints into framing and the room below, so deodorising before source removal always fails.",
+    verification: {
+      method: "Inspection of subfloor and framing, then odour check after removal",
+      criterion: "No fluid staining left in structure and no decomposition odour at handover",
+    },
+    sources: ["iicrc.s540"],
+    tier: "standard",
+  },
+  {
+    id: "bio.au.artg-disinfectant@1",
+    domain: "biohazard",
+    title: "Disinfect with an ARTG-listed product for the claim relied on",
+    jurisdictions: ["AU"],
+    when: { fact: "bloodOrBodyFluids", op: "truthy" },
+    severity: "required",
+    action: {
+      itemType: "bio_disinfection",
+      description: "Clean, then disinfect with a product whose specific claim is listed on the ARTG",
+    },
+    mechanism:
+      "Organic soil neutralises disinfectants, so cleaning comes first; the product's specific claim must be ARTG-listed so the report can name what it was tested to kill.",
+    verification: {
+      method: "Product record: ARTG number, claim relied on, contact time",
+      criterion: "Applied to cleaned surfaces for the full label contact time",
+    },
+    sources: ["au.tga-disinfectant-claims", "iicrc.s540"],
+    tier: "government",
+  },
+];
+
+export const FIRE_ATOMS: readonly KnowledgeAtom[] = [
+  {
+    id: "fire.protein-residue@1",
+    domain: "fire_smoke",
+    title: "Protein fires leave near-invisible residue with heavy odour",
+    jurisdictions: ["AU", "NZ"],
+    when: { fact: "fireResidueType", op: "eq", value: "protein" },
+    severity: "required",
+    action: {
+      itemType: "fire_protein_residue_clean",
+      description: "Enzyme/degreaser cleaning of all surfaces in the smoke path, including those that look clean",
+    },
+    mechanism:
+      "Burnt food produces a thin, greasy, amber film that is hard to see but holds strong odour; if only visibly soiled surfaces are cleaned, the odour comes back and the job is disputed.",
+    verification: {
+      method: "Odour check and white-cloth wipe test on cleaned surfaces in the smoke path",
+      criterion: "No residue transfer to the cloth and no protein odour at handover",
+    },
+    sources: ["iicrc.s700"],
+    tier: "standard",
+  },
+  {
+    id: "fire.synthetic-corrosion@1",
+    domain: "fire_smoke",
+    title: "Burnt plastics make acidic residue — clean metals and electronics fast",
+    jurisdictions: ["AU", "NZ"],
+    when: {
+      all: [
+        { fact: "fireResidueType", op: "in", value: ["synthetic", "mixed"] },
+        { fact: "electronicsExposed", op: "truthy" },
+      ],
+    },
+    severity: "required",
+    action: {
+      itemType: "fire_corrosion_mitigation",
+      description: "Priority cleaning/neutralising of metal fittings and electronics; refer electronics to specialist restoration",
+    },
+    mechanism:
+      "PVC and other halogenated plastics release hydrogen chloride when they burn; with humidity it forms acid on metal surfaces and corrosion progresses over days, so speed directly decides what is restorable.",
+    verification: {
+      method: "Visual inspection of metals and electronics after cleaning; specialist report for electronics",
+      criterion: "No active corrosion bloom on cleaned metals; electronics assessed by a specialist",
+    },
+    sources: ["iicrc.s700"],
+    tier: "standard",
+    agents: ["hydrogen chloride"],
+  },
+  {
+    id: "fire.dry-clean-first@1",
+    domain: "fire_smoke",
+    title: "Dry-clean soot from porous surfaces before any wet cleaning",
+    jurisdictions: ["AU", "NZ"],
+    when: { all: [fireSmoke, { fact: "sootOnPorousSurfaces", op: "truthy" }] },
+    severity: "required",
+    action: {
+      itemType: "fire_dry_soot_removal",
+      description: "HEPA vacuum and dry chemical-sponge soot removal, then test-clean before wet methods",
+      unit: "m²",
+      quantityFact: "affectedAreaM2",
+    },
+    mechanism:
+      "Water drives fine soot deeper into porous plaster and fabric and can set a permanent stain; removing loose particulate dry first saves surfaces that would otherwise need replacing.",
+    verification: {
+      method: "Dry-sponge test patch before and after, then white-cloth wipe test",
+      criterion: "Loose soot removed with no smearing before any wet cleaning starts",
+    },
+    sources: ["iicrc.s700"],
+    tier: "standard",
+  },
+  {
+    id: "fire.soot-respiratory-protection@1",
+    domain: "fire_smoke",
+    title: "Respiratory protection for soot work",
+    jurisdictions: ["AU", "NZ"],
+    when: fireSmoke,
+    severity: "required",
+    action: {
+      itemType: "fire_respiratory_protection",
+      description: "Fitted particulate respirators (P2 minimum) for all soot removal",
+      unit: "worker-day",
+    },
+    mechanism:
+      "Soot is fine particulate that carries polycyclic aromatic hydrocarbons such as benzo[a]pyrene, a known human carcinogen; the dose comes mainly from inhaling dust during removal.",
+    verification: {
+      method: "Respirator fit-test record per worker",
+      criterion: "Every worker on soot removal has a current fit test for the respirator used",
+    },
+    sources: ["iicrc.s700"],
+    tier: "standard",
+    agents: ["benzo[a]pyrene", "PAHs", "fine particulate"],
+  },
+  {
+    id: "fire.ozone-unoccupied-only@1",
+    domain: "fire_smoke",
+    title: "Ozone deodorisation only in unoccupied spaces",
+    jurisdictions: ["AU", "NZ"],
+    when: { all: [fireSmoke, { fact: "occupiedDuringWorks", op: "truthy" }] },
+    severity: "required",
+    action: {
+      itemType: "fire_deodorisation_occupied_safe",
+      description: "Use hydroxyl or thermal methods in occupied areas; ozone only with the space vacated and ventilated after",
+    },
+    mechanism:
+      "Ozone oxidises odour molecules but is itself a lung irritant at the concentrations that work, so it cannot be used where people, pets or plants remain.",
+    verification: {
+      method: "Occupancy log and ventilation record for each ozone run",
+      criterion: "No person or animal present during ozone use; space ventilated before re-entry",
+    },
+    sources: ["iicrc.s700"],
+    tier: "standard",
+    agents: ["ozone"],
+  },
+  {
+    id: "fire.hvac-clean@1",
+    domain: "fire_smoke",
+    title: "Smoke through the air-conditioning means cleaning the system",
+    jurisdictions: ["AU", "NZ"],
+    when: { all: [fireSmoke, { fact: "hvacAffected", op: "truthy" }] },
+    severity: "required",
+    action: {
+      itemType: "fire_hvac_inspection_clean",
+      description: "Inspect and clean ductwork, coils and filters; replace filters",
+    },
+    mechanism:
+      "A running system pulls smoke residue into ducts and redistributes soot and odour to every room each time it starts — cleaning rooms without the ducts does not hold.",
+    verification: {
+      method: "Before-and-after photos of ducts and coils; filter replacement record",
+      criterion: "Duct and coil surfaces visibly free of soot; new filters fitted",
+    },
+    sources: ["iicrc.s700"],
+    tier: "standard",
+  },
+];
+
+export const CROSS_HAZARD_ATOMS: readonly KnowledgeAtom[] = [
+  {
+    id: "cross.au.asbestos-pre1990@1",
+    domain: "cross_hazard",
+    title: "Pre-1990 building: assess asbestos before disturbing materials",
+    jurisdictions: ["AU"],
+    when: {
+      all: [
+        preAsbestosBan,
+        { any: [{ fact: "materialsToBeDisturbed", op: "truthy" }, fireSmoke] },
+      ],
+    },
+    severity: "stop_work",
+    action: {
+      itemType: "cross_asbestos_assessment",
+      description: "Asbestos identification by a competent person before cutting, drilling or removing materials",
+    },
+    mechanism:
+      "Buildings built or renovated in Australia before 1990 probably contain asbestos; water, fire and demolition all damage it, and disturbance releases the fibres that cause mesothelioma.",
+    verification: {
+      method: "Written asbestos identification before disturbance; clearance certificate if removal occurs",
+      criterion: "Identification on file before work; clearance issued by a licensed assessor after any removal",
+    },
+    sources: ["au.asbestos-safety-agency"],
+    tier: "government",
+    agents: ["asbestos fibres"],
+  },
+  {
+    id: "cross.au.lead-paint-pre1970@1",
+    domain: "cross_hazard",
+    title: "Pre-1970 building: treat paint as lead until tested",
+    jurisdictions: ["AU"],
+    when: { all: [{ fact: "yearBuilt", op: "lt", value: 1970 }, { fact: "paintedSurfacesDisturbed", op: "truthy" }] },
+    severity: "required",
+    action: {
+      itemType: "cross_lead_paint_controls",
+      description: "Lead paint test, or lead-safe work methods (wet methods, no dry sanding or open flame) and dust containment",
+    },
+    mechanism:
+      "Homes built before 1970 are most likely to have lead paint; sanding, scraping and heat create fine lead dust that settles and is swallowed, with children and pregnant occupants most at risk.",
+    verification: {
+      method: "Lead test result or lead-safe method record, then post-work clean-up check",
+      criterion: "Work area left free of visible paint debris and dust after HEPA vacuum and wet wipe",
+    },
+    sources: ["au.lead-alert"],
+    tier: "government",
+    agents: ["lead"],
+  },
+  {
+    id: "cross.electrical-isolation@1",
+    domain: "cross_hazard",
+    title: "Isolate power when water reaches electrics",
+    jurisdictions: ["AU", "NZ"],
+    when: { fact: "electricsWet", op: "truthy" },
+    severity: "stop_work",
+    action: {
+      itemType: "cross_electrical_isolation",
+      description: "Isolate affected circuits; licensed electrician to test before re-energising",
+    },
+    mechanism:
+      "Water bridges live and earth paths in fittings and cables; equipment brought in for drying draws more current through the same circuits.",
+    verification: {
+      method: "Licensed electrician's test result before re-energising",
+      criterion: "Affected circuits tested safe by a licensed electrician before power is restored",
+    },
+    sources: ["trade.practice"],
+    tier: "industry_practice",
+  },
+  {
+    id: "cross.sagging-ceiling@1",
+    domain: "cross_hazard",
+    title: "Sagging ceiling: exclusion zone and controlled drain",
+    jurisdictions: ["AU", "NZ"],
+    when: { fact: "ceilingSagging", op: "truthy" },
+    severity: "stop_work",
+    action: {
+      itemType: "cross_ceiling_make_safe",
+      description: "Exclusion zone under the sag; controlled puncture and drain or propping before other work",
+    },
+    mechanism:
+      "Saturated plasterboard loses most of its strength and fails suddenly under the weight of retained water.",
+    sources: ["trade.practice"],
+    tier: "industry_practice",
+  },
+];
