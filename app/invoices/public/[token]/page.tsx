@@ -76,7 +76,7 @@ export default function PublicInvoicePage() {
   const token = typeof params.token === "string" ? params.token : "";
   const [invoice, setInvoice] = useState<PublicInvoice | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // UNI-4169: a 429 or 5xx is temporary; the link is fine.
+  // UNI-4169: a 429, a 5xx or a network failure is temporary (see linkReplyKind).
   const [temporary, setTemporary] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -108,7 +108,8 @@ export default function PublicInvoicePage() {
         }
         if (!cancelled) setInvoice(data.invoice);
       } catch {
-        if (!cancelled) setError("Unable to load invoice. Please try again.");
+        // A fetch that throws (network down) is temporary too.
+        if (!cancelled) setTemporary(true);
       } finally {
         if (!cancelled) setLoading(false);
       }

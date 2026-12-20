@@ -173,7 +173,8 @@ export default function InviteAcceptPage() {
           setPreview(data as InvitePreview);
         }
       } catch {
-        if (!cancelled) setPreviewError("Could not reach the server");
+        // A fetch that throws (network down) is temporary too.
+        if (!cancelled) setPreviewTemporary(true);
       } finally {
         if (!cancelled) setLoadingPreview(false);
       }
