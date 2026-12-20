@@ -139,7 +139,7 @@ describe("cross-hazard and questions", () => {
   });
 
   it("mould with an unfixed source is a stop-work", () => {
-    const r = runKnowledgeFactory({ visibleMouldGrowth: true, moistureSourceResolved: false, affectedAreaM2: 4 }, "AU");
+    const r = runKnowledgeFactory({ visibleMouldGrowth: true, mouldCondition: "3", moistureSourceResolved: false, affectedAreaM2: 4 }, "AU");
     expect(r.stopWork.map((l) => l.itemType)).toContain("mould_moisture_source_repair");
     expect(r.lines.map((l) => l.itemType)).toContain("mould_containment_negative_air");
   });
