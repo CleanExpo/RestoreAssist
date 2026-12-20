@@ -223,7 +223,8 @@ function isTokenParamRoute(relPath) {
 function hasTestHelperEnvGuard(content) {
   // Inline guard (the historical form) OR the centralized two-key predicate
   // testHelpersBlocked() from app/api/test/_helpers.ts, which performs the same
-  // ALLOW_TEST_HELPERS check plus the VERCEL_ENV production hard-block.
+  // ALLOW_TEST_HELPERS check plus the production hard-block (NODE_ENV or
+  // VERCEL_ENV production, and the real production host; D-03).
   return (
     /process\.env\.ALLOW_TEST_HELPERS\s*!==\s*["']true["']/.test(content) ||
     /\btestHelpersBlocked\s*\(/.test(content)

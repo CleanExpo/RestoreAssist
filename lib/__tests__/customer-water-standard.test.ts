@@ -64,13 +64,15 @@ function shippedLines(text: string): Array<[number, string]> {
 
 describe("D-06 — founder ruling R3: customer pages name AS-IICRC S500:2025", () => {
   it("one owner supplies the customer-facing water standard", () => {
-    const owner = (standards as Record<string, unknown>).CUSTOMER_WATER_STANDARD;
+    const owner = (standards as Record<string, unknown>)
+      .CUSTOMER_WATER_STANDARD;
     expect(owner).toBe(standards.applicableStandard("S500", "AU"));
     expect(owner).toBe("AS-IICRC S500:2025");
   });
 
   it("/pricing reads the standard from the owner", () => {
-    const owner = (standards as Record<string, unknown>).CUSTOMER_WATER_STANDARD;
+    const owner = (standards as Record<string, unknown>)
+      .CUSTOMER_WATER_STANDARD;
     const bullets = [
       ...PRICING_CONFIG.free.features,
       ...PRICING_CONFIG.pricing.monthly.features,
@@ -92,7 +94,10 @@ describe("D-06 — founder ruling R3: customer pages name AS-IICRC S500:2025", (
         }
       }
     }
-    expect(offenders, `${offenders.length} lines:\n${offenders.join("\n")}`).toEqual([]);
+    expect(
+      offenders,
+      `${offenders.length} lines:\n${offenders.join("\n")}`,
+    ).toEqual([]);
   });
 
   it("every AS-IICRC S500 year on a customer surface matches the owner", () => {
@@ -103,12 +108,46 @@ describe("D-06 — founder ruling R3: customer pages name AS-IICRC S500:2025", (
         for (const [n, line] of shippedLines(readFileSync(file, "utf8"))) {
           for (const m of line.matchAll(AS_CITE)) {
             if (Number(m[1]) !== want)
-              offenders.push(`${file.replace(`${repoRoot}/`, "")}:${n} ${m[0]}`);
+              offenders.push(
+                `${file.replace(`${repoRoot}/`, "")}:${n} ${m[0]}`,
+              );
           }
         }
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it("no customer surface builds the water citation at runtime from the ANSI registry", () => {
+    // standardCite("S500") renders "S500:2021" at runtime, which a literal
+    // scan cannot see. Customer pages use CUSTOMER_WATER_STANDARD or
+    // customerStandardLabel(std) instead.
+    const RUNTIME = /standardCite\(\s*["']S500["']|IICRC \$\{standardCite\(/;
+    const offenders: string[] = [];
+    for (const surface of ["app", "components"]) {
+      for (const file of files(join(repoRoot, surface))) {
+        if (file.includes(`${join("app", "dev")}/`)) continue; // internal canary pages
+        for (const [n, line] of shippedLines(readFileSync(file, "utf8"))) {
+          if (RUNTIME.test(line))
+            offenders.push(`${file.replace(`${repoRoot}/`, "")}:${n}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+    expect(RUNTIME.test('Aligned to IICRC {standardCite("S500")}')).toBe(true);
+  });
+
+  it("the water option in the claim-type picker names the owner's standard", () => {
+    const water = standards.CLAIM_TYPE_PICKER_OPTIONS.find(
+      (o) => o.value === "WATER",
+    );
+    expect(water?.label).toContain(
+      String((standards as Record<string, unknown>).CUSTOMER_WATER_STANDARD),
+    );
+    expect(standards.customerStandardLabel("S500")).toBe("AS-IICRC S500:2025");
+    expect(standards.customerStandardLabel("S520")).toBe(
+      `IICRC ${standards.standardCite("S520")}`,
+    );
   });
 
   it("the scan sees each old form (negative control)", () => {

@@ -174,7 +174,8 @@ describe("D-02 — every licence can record a manual payment", () => {
     };
     expect(
       canTransition(InspectionStatus.IN_BILLING, InspectionStatus.CLOSED, ctx),
-    ).toEqual({ ok: true, softGaps: [] });
+      // handover_pending is a soft gap, never a blocker.
+    ).toMatchObject({ ok: true });
   });
 
   it("the reconcile route that clears the close gate has no add-on gate", () => {

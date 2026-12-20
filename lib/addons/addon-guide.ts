@@ -20,6 +20,7 @@ import {
 import { isMyobEnabled, isQuickBooksEnabled } from "@/lib/flags/one-crm-flags";
 import { isUnderlayUrlImportEnabled } from "@/lib/sketch/underlay-import-flag";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import { isInvoiceOnlinePaymentEnabled } from "@/lib/invoices/online-payment";
 
 export interface CoreCrmStep {
   key: "job" | "evidence" | "report" | "invoice";
@@ -140,13 +141,19 @@ export const ADDON_GUIDE: Readonly<Record<string, AddonGuideEntry>> = {
       "Your own Ascora account, which your business pays for, to sign in and bring the data across.",
     comingSoon: null,
   },
+  // Founder ruling R2 (21/12/2026): recording a bank transfer and marking an
+  // invoice paid is in every licence; this pack is online card payments only.
   PAYMENTS: {
-    purpose: "Record client payments against your invoices when they pay by bank deposit.",
+    purpose: "Let your clients pay an invoice online by card.",
     example:
-      "The client pays the Parramatta invoice by bank transfer; you mark it paid against that invoice.",
-    doesNotDo: "It does not take card payments online.",
-    needs: "No separate account needed.",
-    comingSoon: null,
+      "The client opens the Parramatta invoice link and pays by card; the invoice marks itself paid.",
+    doesNotDo:
+      "Recording a bank transfer or cash payment does not need this pack: every licence can mark an invoice paid.",
+    needs:
+      "Your own Stripe account, which you connect once. Card payments go straight to it.",
+    comingSoon: isInvoiceOnlinePaymentEnabled()
+      ? null
+      : "Online card payments are not switched on yet.",
   },
   CLIENT_COMMS: {
     purpose: "Send clients automatic Restoration Pulse emails about where their job is up to.",

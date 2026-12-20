@@ -7,6 +7,10 @@
  */
 import { encode } from "next-auth/jwt";
 import { sessionCookieName, sessionCookieSecure } from "@/lib/auth/session-cookie";
+import {
+  isProductionRuntime,
+  servesProductionHost,
+} from "@/lib/deployment-environment";
 
 // Vercel preview/sandbox deploys run with NODE_ENV=production, which makes
 // NextAuth expect the `__Secure-` cookie name and the `Secure` flag. The test
@@ -67,31 +71,31 @@ export function sessionCookieAttributes(maxAgeSeconds: number = MAX_AGE_SECONDS)
 }
 
 /**
- * Single source of truth for the test-helper route guard (RA-6680 / RA-6940).
- * Returns `true` when the helpers MUST be blocked (the route returns 404).
+ * Single source of truth for the test-helper route guard (RA-6680 / RA-6940,
+ * D-03 2026-12-21). Returns `true` when the helpers MUST be blocked (the route
+ * returns 404).
  *
- * Two INDEPENDENT env conditions must BOTH hold for the helpers to run:
+ * The helpers run only when ALL of these hold:
  *
- *  1. `ALLOW_TEST_HELPERS === "true"` — the opt-in the sandbox project sets and
- *     the real production app never does.
- *  2. The deployment is not a locked-down production environment. Vercel runs
- *     BOTH the real production project AND the throwaway `restoreassist-sandbox`
- *     project with `VERCEL_ENV=production` (each is its own project's production
- *     target), so `VERCEL_ENV` alone cannot tell them apart. We therefore
- *     hard-block whenever `VERCEL_ENV === "production"` UNLESS the deployment
- *     ALSO opts in via `ALLOW_TEST_HELPERS_IN_PROD_ENV === "true"` — a second
- *     env the sandbox project sets and the real production app never does.
+ *  1. `ALLOW_TEST_HELPERS === "true"` — the opt-in the sandbox project and the
+ *     CI E2E jobs set and the real production app never does.
+ *  2. The deployment does not serve the real production hosts
+ *     (servesProductionHost: NEXTAUTH_URL or ALLOWED_APP_HOSTS names
+ *     restoreassist.app). No flag lifts this.
+ *  3. On ANY production build or runtime (isProductionRuntime: NODE_ENV or
+ *     VERCEL_ENV is "production"), the deployment ALSO opts in with
+ *     `ALLOW_TEST_HELPERS_IN_PROD_ENV === "true"`.
  *
- * Defense-in-depth invariant (unchanged from RA-6680): enabling session forging
- * on the REAL production app requires TWO independent env misconfigurations
- * (`ALLOW_TEST_HELPERS` AND `ALLOW_TEST_HELPERS_IN_PROD_ENV`), never one. The
- * sandbox — a throwaway environment with no real user data — sets both flags
- * deliberately so its E2E suite can forge sessions against its own prod-target
- * deploy.
+ * D-03: this used to treat production as `VERCEL_ENV === "production"` only.
+ * Production moved to DigitalOcean, which never sets VERCEL_ENV, so on the real
+ * app ALLOW_TEST_HELPERS alone would have opened session forging. Condition 3
+ * now keys on NODE_ENV too, restoring the two-misconfiguration invariant, and
+ * condition 2 makes the real production host unforgeable whatever the flags.
+ * CI's `next start` E2E job and the sandbox set both flags deliberately.
  */
 export function testHelpersBlocked(): boolean {
-  const enabled = process.env.ALLOW_TEST_HELPERS === "true";
-  const isVercelProduction = process.env.VERCEL_ENV === "production";
+  if (process.env.ALLOW_TEST_HELPERS !== "true") return true;
+  if (servesProductionHost()) return true;
   const prodEnvOptIn = process.env.ALLOW_TEST_HELPERS_IN_PROD_ENV === "true";
-  return !enabled || (isVercelProduction && !prodEnvOptIn);
+  return isProductionRuntime() && !prodEnvOptIn;
 }

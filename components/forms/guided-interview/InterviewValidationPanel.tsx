@@ -131,7 +131,7 @@ export function InterviewValidationPanel({
           onClick={runValidation}
           disabled={isLoading || questionsAndAnswers.length === 0}
           className="gap-2"
-          aria-label="Run IICRC S500:2021 validation on interview answers"
+          aria-label="Run AS-IICRC S500:2025 validation on interview answers"
         >
           {isLoading ? (
             <>
@@ -162,10 +162,10 @@ export function InterviewValidationPanel({
             aria-hidden="true"
           />
           <AlertTitle className="text-success">
-            No IICRC S500:2021 issues detected
+            No AS-IICRC S500:2025 issues detected
           </AlertTitle>
           <AlertDescription className="text-success/90">
-            Your answers look consistent with IICRC S500:2021. Review remains
+            Your answers look consistent with AS-IICRC S500:2025. Review remains
             advisory — final compliance is the technician&apos;s responsibility.
             {validatedAt && (
               <span className="block mt-1 text-xs opacity-80">

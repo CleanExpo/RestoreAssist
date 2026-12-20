@@ -263,7 +263,7 @@ describe("POST /api/auth/register — trial credit grant", () => {
       name: VALID_BODY.name,
       organizationId: "org-1",
       subscriptionStatus: "TRIAL",
-      creditsRemaining: 50,
+      creditsRemaining: 10,
       quickFillCreditsRemaining: 30,
     });
 
@@ -279,7 +279,7 @@ describe("POST /api/auth/register — trial credit grant", () => {
     expect(createData).toMatchObject({
       role: "ADMIN",
       subscriptionStatus: "TRIAL",
-      creditsRemaining: 50,
+      creditsRemaining: 10,
       totalCreditsUsed: 0,
       quickFillCreditsRemaining: 30,
       totalQuickFillUsed: 0,
@@ -317,7 +317,7 @@ describe("POST /api/auth/register — founder signup alert (launch-night Unit 4)
       name: VALID_BODY.name,
       organizationId: "org-1",
       subscriptionStatus: "TRIAL",
-      creditsRemaining: 50,
+      creditsRemaining: 10,
       trialEndsAt: new Date("2026-09-09T00:00:00.000Z"),
     });
   }
@@ -335,7 +335,7 @@ describe("POST /api/auth/register — founder signup alert (launch-night Unit 4)
       expect.objectContaining({
         userId: "user-1",
         email: "alerted@acme-restoration.com.au",
-        creditsRemaining: 50,
+        creditsRemaining: 10,
       }),
     );
   });

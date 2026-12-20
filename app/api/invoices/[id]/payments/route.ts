@@ -6,8 +6,7 @@ import { PaymentMethod } from "@prisma/client";
 import { isDraft, isCancelled } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { requireAddon } from "@/lib/entitlements";
-import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
+import { requireActiveSubscription } from "@/lib/billing/subscription-gate";
 import { resourceBillsToCaller } from "@/lib/organization-credits";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
@@ -42,14 +41,15 @@ export async function POST(
   }
   const userId = session.user.id;
 
-  // RA-6920 B4: manual/bank-deposit payment recording is gated by the
-  // recurring $11/mo PAYMENTS add-on. requireAddon returns a fail-closed 402
-  // (code ADDON_REQUIRED) when the workspace has no ACTIVE FeatureEntitlement.
-  // Existing workspaces that already recorded a manual payment before this
-  // gate shipped are grandfathered by scripts/grandfather-payments-addon.ts
-  // (run in the same deploy window as this PR) so they are not locked out.
-  const addonGate = await requireAddon(userId, PAYMENTS_SKU);
-  if (!addonGate.allowed) return addonGate.response;
+  // Founder ruling R2 (Phill McGurk, 21/12/2026): every licence may record a
+  // manual payment (bank transfer, cash, cheque) and so mark an invoice paid,
+  // without the A$11 Payments add-on. The add-on keeps online card payments
+  // only (lib/invoices/online-payment-availability.ts). This replaces the
+  // RA-6920 B4 add-on gate. A lapsed licence (CANCELED, PAST_DUE, an expired
+  // trial) still gets a fail-closed 402. For an invited manager the licence
+  // that counts is the business owner's (getEffectiveSubscription).
+  const licenceGate = await requireActiveSubscription(userId);
+  if (licenceGate) return licenceGate;
 
   const { id } = await params;
 
@@ -95,7 +95,7 @@ export async function POST(
         });
       }
 
-      // RA-7893: the PAYMENTS gate above reads the caller's CURRENT business,
+      // RA-7893: the licence gate above reads the caller's CURRENT business,
       // so the invoice must belong to that business (resourceBillsToCaller):
       // never one its creator made before joining it.
       // userId and createdAt never change, so this read can sit outside the
@@ -107,7 +107,8 @@ export async function POST(
       if (owned && !(await resourceBillsToCaller(userId, owned))) {
         return apiError(request, {
           code: "PAYMENT_REQUIRED",
-          message: `The "${PAYMENTS_SKU}" add-on is required for this feature`,
+          message:
+            "This invoice belongs to a business you are no longer part of",
           status: 402,
         });
       }

@@ -52,7 +52,9 @@ function isCommentLine(line: string): boolean {
   return /^\s*(\/\/|\/\*|\*|\{\/\*)/.test(line);
 }
 
-function trialClaims(text: string): Array<{ line: number; stated: number; match: string }> {
+function trialClaims(
+  text: string,
+): Array<{ line: number; stated: number; match: string }> {
   const out: Array<{ line: number; stated: number; match: string }> = [];
   text.split("\n").forEach((line, i) => {
     if (isCommentLine(line)) return;
@@ -114,9 +116,9 @@ describe("D-01 — founder ruling R1: the trial gives 10 report credits", () => 
     expect(trialClaims(planted).map((c) => c.stated)).toEqual([50, 50]);
     // and lets the right number and a runtime value through
     expect(
-      trialClaims("15-day trial, 10 reports\ntrial grants ${n} report credits").map(
-        (c) => c.stated,
-      ),
+      trialClaims(
+        "15-day trial, 10 reports\ntrial grants ${n} report credits",
+      ).map((c) => c.stated),
     ).toEqual([10]);
   });
 });

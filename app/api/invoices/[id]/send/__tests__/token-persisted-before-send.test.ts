@@ -35,11 +35,12 @@ vi.mock("@/lib/email/resolve-platform-config", () => ({
   isEmailServiceConfigured: () => true,
 }));
 vi.mock("@/lib/email/send-transactional", () => ({
-  sendTransactionalEmail: (...args: unknown[]) => sendTransactionalEmail(...args),
+  sendTransactionalEmail: (...args: unknown[]) =>
+    sendTransactionalEmail(...args),
 }));
 vi.mock("@/lib/email", () => ({
   getFromEmail: () => "invoices@example.com",
-  withEmailTimeout: <T,>(p: Promise<T>) => p,
+  withEmailTimeout: <T>(p: Promise<T>) => p,
 }));
 vi.mock("@/lib/invoices/public-token", () => ({
   mintPublicToken: () => ({
@@ -105,33 +106,37 @@ beforeEach(() => {
   // prisma.invoice.update returns a lazy operation, as Prisma does: awaiting
   // it alone writes it; passing it to $transaction([...]) writes it only if
   // the whole transaction commits.
-  invoiceUpdate.mockImplementation((args: { data: { publicToken?: string } }) => {
-    const commit = () => {
-      order.push("persist");
-      if (args.data.publicToken) persistedTokens.push(args.data.publicToken);
-    };
-    return {
-      commit,
-      then(resolve: (v: unknown) => void, reject: (e: unknown) => void) {
-        try {
-          commit();
-          resolve({ id: "invoice_1" });
-        } catch (e) {
-          reject(e);
-        }
-      },
-    };
-  });
+  invoiceUpdate.mockImplementation(
+    (args: { data: { publicToken?: string } }) => {
+      const commit = () => {
+        order.push("persist");
+        if (args.data.publicToken) persistedTokens.push(args.data.publicToken);
+      };
+      return {
+        commit,
+        then(resolve: (v: unknown) => void, reject: (e: unknown) => void) {
+          try {
+            commit();
+            resolve({ id: "invoice_1" });
+          } catch (e) {
+            reject(e);
+          }
+        },
+      };
+    },
+  );
   sendTransactionalEmail.mockImplementation(async (msg: { html: string }) => {
     order.push("send");
     emailedHtml.push(msg.html);
     return { data: { id: "email_1" }, error: null };
   });
-  transaction.mockImplementation(async (ops: Array<{ commit?: () => void }>) => {
-    order.push("transaction");
-    for (const op of ops) op?.commit?.();
-    return ops;
-  });
+  transaction.mockImplementation(
+    async (ops: Array<{ commit?: () => void }>) => {
+      order.push("transaction");
+      for (const op of ops) op?.commit?.();
+      return ops;
+    },
+  );
 });
 
 describe("D-05 — persist the public token before sending the invoice email", () => {
@@ -154,7 +159,9 @@ describe("D-05 — persist the public token before sending the invoice email", (
   });
 
   it("sends nothing when the token cannot be saved", async () => {
-    invoiceUpdate.mockImplementationOnce(() => Promise.reject(new Error("db down")));
+    invoiceUpdate.mockImplementationOnce(() =>
+      Promise.reject(new Error("db down")),
+    );
     const res = await send();
     expect(res.status).toBeGreaterThanOrEqual(500);
     expect(sendTransactionalEmail).not.toHaveBeenCalled();

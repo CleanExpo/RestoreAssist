@@ -41,7 +41,7 @@ Any dependency change:
 13. All sync is fire-and-forget — failures queue to dead-letter, never block user-facing requests.
 
 ### Compliance & UI
-14. IICRC references cite edition and section: `AS-IICRC S500:2025 §7.1` — never abbreviate or omit version. Generate them with `standardCite()` (`lib/nir-standards-mapping.ts`), which owns the current editions; a hand-typed year goes stale silently and `npm run check:standards` will reject an invented one. Exception until RA-9071 updates that file: for S500 it still returns 2021, so write `AS-IICRC S500:2025` by hand.
+14. IICRC references cite edition and section: `AS-IICRC S500:2025 §7.1` — never abbreviate or omit version. Generate them with `standardCite()` (`lib/nir-standards-mapping.ts`), which owns the current editions; a hand-typed year goes stale silently and `npm run check:standards` will reject an invented one. Exception until RA-9071 updates that file: for S500 it still returns 2021, so write `AS-IICRC S500:2025` by hand. On customer pages use `CUSTOMER_WATER_STANDARD` / `customerStandardLabel()` from the same file (founder ruling 21/12/2026, D-036); `lib/__tests__/customer-water-standard.test.ts` fails on S500:2021 there.
 15. Tax and identifiers come from `lib/gst-rules.ts` — **AU GST 10%, NZ GST 15%**. Never hardcode `0.1`, `?? 10` or `/ 11`; the product ships to both countries and roughly a dozen call sites still bypass this helper. ABN = 11 digits (`lib/validation/`), NZBN via `lib/validation/nzbn-validator.ts`. State building codes via `lib/nir-jurisdictional-matrix.ts`.
 16. Use shadcn/ui from `components/ui/` — never create custom form controls or dialogs.
 17. Brand: navy `#1C2E47` · warm `#8A6B4E` · light `#D4A574` · dark bg `#050505`.

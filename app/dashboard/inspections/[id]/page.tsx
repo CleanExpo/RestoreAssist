@@ -3058,7 +3058,7 @@ export default function InspectionDetailPage({
                     }))
                   }
                   rows={3}
-                  placeholder="Cite S500:2021 observations (source, materials, evaporation potential)…"
+                  placeholder="Cite AS-IICRC S500:2025 observations (source, materials, evaporation potential)…"
                   className="mt-1 w-full px-3 py-2 rounded-lg border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm resize-none"
                 />
               </div>

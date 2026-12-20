@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { RAIcon } from "@/components/brand/RAIcon";
+import { PRICING_CONFIG } from "@/lib/pricing";
 
 export default function SolutionsPage() {
   const darkMode = false;
@@ -41,10 +42,10 @@ export default function SolutionsPage() {
     {
       title: "For the restoration contractor",
       description:
-        "Capture the site while you're standing in it — photos, moisture readings, scope notes. Reports build on IICRC S500:2021 section structure from what you actually recorded, not what you reconstructed at 9pm. You review and own every decision before it leaves your business.",
+        "Capture the site while you're standing in it — photos, moisture readings, scope notes. Reports build on AS-IICRC S500:2025 section structure from what you actually recorded, not what you reconstructed at 9pm. You review and own every decision before it leaves your business.",
       benefits: [
         "Capture on site, offline when there's no signal",
-        "S500:2021 section structure",
+        "AS-IICRC S500:2025 section structure",
         "Nothing auto-submitted anywhere",
         "Your evidence stays on your job",
       ],
@@ -216,7 +217,8 @@ export default function SolutionsPage() {
               href="/signup"
               className="mt-8 inline-flex min-h-11 items-center justify-center rounded-lg bg-brand-bronze px-7 py-3 text-base font-semibold text-brand-navy transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-bronze focus-visible:ring-offset-2"
             >
-              Start free — 15-day trial, 50 reports, no credit card
+              Start free — {PRICING_CONFIG.free.trialDays}-day trial,{" "}
+              {PRICING_CONFIG.free.trialReportCredits} reports, no credit card
             </Link>
           </div>
         </div>

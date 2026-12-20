@@ -162,13 +162,16 @@ describe("D-03 — no security guard reads VERCEL_ENV alone", () => {
           .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
           .join("\n");
         if (!VERCEL_PROD.test(code)) continue;
-        if (!ALLOWED.has(rel) || !code.includes("NODE_ENV")) offenders.push(rel);
+        if (!ALLOWED.has(rel) || !code.includes("NODE_ENV"))
+          offenders.push(rel);
       }
     }
     expect(offenders).toEqual([]);
   });
 
   it("the scan sees a VERCEL_ENV-only guard (negative control)", () => {
-    expect(VERCEL_PROD.test('process.env.VERCEL_ENV === "production"')).toBe(true);
+    expect(VERCEL_PROD.test('process.env.VERCEL_ENV === "production"')).toBe(
+      true,
+    );
   });
 });

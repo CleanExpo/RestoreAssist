@@ -59,7 +59,7 @@ describe("refused AI controls say how to fix it", () => {
         ]}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Run IICRC S500/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Run AS-IICRC S500/i }));
     expect(await screen.findByText(ADD_KEY)).toBeInTheDocument();
     expect(screen.queryByText(/active subscription/i)).not.toBeInTheDocument();
   });

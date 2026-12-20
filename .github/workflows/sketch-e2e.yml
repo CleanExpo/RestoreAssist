@@ -140,6 +140,12 @@ jobs:
       # Absent from every workflow in this repo until now, which is why the
       # billing specs could not have been wired in without this line.
       ALLOW_TEST_HELPERS: "true"
+      # D-03 (2026-12-21): the default server here is `next start`, which runs
+      # with NODE_ENV=production. testHelpersBlocked() now treats ANY production
+      # runtime as production (DigitalOcean never sets VERCEL_ENV), so a
+      # production build must ALSO opt in with this second key. The app still
+      # refuses the real restoreassist.app host whatever these flags say.
+      ALLOW_TEST_HELPERS_IN_PROD_ENV: "true"
       # RA-7562 — lib/env-check.ts lists 8 REQUIRED_VARS and this job supplied 3.
       # The app logged "[env-check] Missing REQUIRED env vars: ..." on every
       # recompile, and three stripe-webhook tests called test.skip() because

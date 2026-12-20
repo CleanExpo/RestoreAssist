@@ -947,6 +947,26 @@ export function applicableStandard(
 }
 
 /**
+ * The water damage standard as customer-facing pages name it: the Australian
+ * adoption, "AS-IICRC S500:2025". Founder ruling R3, Phill McGurk, 21/12/2026
+ * (resolves the RA-8844 conflict for the water standard; AGENTS.md). Derived
+ * from AS_IICRC_ADOPTIONS, never typed. Report-engine and AI-prompt text keep
+ * their own citations until the founder rules on them.
+ * Guarded by lib/__tests__/customer-water-standard.test.ts.
+ */
+export const CUSTOMER_WATER_STANDARD = applicableStandard("S500", "AU");
+
+/**
+ * The label a customer page prints for the standard a job is aligned to:
+ * "AS-IICRC S500:2025" for water (founder ruling R3), and "IICRC S520:2024"
+ * style for every other standard, which has no Australian adoption to name.
+ */
+export function customerStandardLabel(std: StandardKey): string {
+  if (std === "S500") return CUSTOMER_WATER_STANDARD;
+  return `IICRC ${standardCite(std)}`;
+}
+
+/**
  * Canonical in-product short citation, e.g. `standardCite("S500")` → "S500:2021",
  * `standardCite("S500", "10.5")` → "S500:2021 §10.5". Use this instead of hard-coding
  * `S###:YYYY` literals so the year always tracks the registry.
@@ -1116,7 +1136,8 @@ export interface ClaimTypePickerOption {
 export const CLAIM_TYPE_PICKER_OPTIONS: readonly ClaimTypePickerOption[] = [
   {
     value: "WATER",
-    label: "Water Damage (IICRC S500:2021)",
+    // Founder ruling R3 (21/12/2026): the customer-facing water standard.
+    label: `Water Damage (${CUSTOMER_WATER_STANDARD})`,
     description:
       "Burst pipe, flood, roof leak. Category 1/2/3 + Class 1–4 classification, moisture monitoring, drying scope.",
   },

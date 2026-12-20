@@ -26,3 +26,9 @@ This applies to every page a customer can see. It is enforced in CI by `check-vi
 - **Standard edition.** Where the water damage standard is cited, it is AS-IICRC S500:2025. Never S500:2021.
 - **Customer surfaces.** This does not override RA-8844 (Phill, 03/12/2026): no IICRC name or S500 designation is added to
   anything customers see. Until Phill rules on that conflict, only internal lines change edition.
+
+## Founder rulings, Phill McGurk, 21/12/2026
+
+- **Trial credits (R1).** "The free trial gives 10 report credits (not 50)." New sign-ups only. D-034.
+- **Mark paid on every licence (R2).** "Every licence (A$99/month) can record a payment / mark an invoice paid (e.g. bank transfer) without the A$11 Payments add-on. The Payments add-on keeps online card payments only." D-035.
+- **Water standard on customer pages (R3).** Customer-facing pages may name the water standard as "AS-IICRC S500:2025". This resolves the RA-8844 conflict above for the water standard. Use `CUSTOMER_WATER_STANDARD` / `customerStandardLabel()` from `lib/nir-standards-mapping.ts`, never a hand-typed year. Never S500:2021 on customer surfaces. D-036.

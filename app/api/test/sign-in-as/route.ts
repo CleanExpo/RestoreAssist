@@ -4,7 +4,7 @@
  * with setupCompletedAt set) if it doesn't yet exist, so middleware
  * doesn't bounce the caller to /setup.
  *
- * HARD GUARD — returns 404 unless ALLOW_TEST_HELPERS === "true".
+ * HARD GUARD — returns 404 while testHelpersBlocked() (see ../_helpers).
  *
  * Body: { role: "USER" | "ADMIN" | "MANAGER", email?, setupCompletedAt? }
  * Returns: 200 with set-cookie for the NextAuth session token.
@@ -28,7 +28,7 @@ const TEST_USER_EMAIL: Record<Role, string> = {
 
 export async function POST(req: NextRequest) {
   // Two-key guard (see testHelpersBlocked in ../_helpers): needs
-  // ALLOW_TEST_HELPERS=true AND, on a VERCEL_ENV=production deploy,
+  // ALLOW_TEST_HELPERS=true AND, on any production runtime (NODE_ENV or VERCEL_ENV),
   // ALLOW_TEST_HELPERS_IN_PROD_ENV=true. The real production app sets neither,
   // so forging stays hard-blocked there even if one flag were misconfigured.
   if (testHelpersBlocked()) {
