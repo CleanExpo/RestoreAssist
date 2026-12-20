@@ -22,6 +22,8 @@ function presumptionYear(domain: "asbestos" | "lead", j: Jurisdiction): number {
 }
 
 const mould = { fact: "visibleMouldGrowth", op: "truthy" } as const;
+/** Mould condition per the founder ruling 20/12/2026 (lib/scope-mould.ts): 1 normal, 2 settled spores, 3 actual growth. */
+const mouldCondition = (c: "1" | "2" | "3") => ({ fact: "mouldCondition", op: "eq", value: c }) as const;
 const fireSmoke = { fact: "fireResidueType", op: "in", value: ["protein", "synthetic", "natural", "mixed"] } as const;
 
 export const MOULD_ATOMS: readonly KnowledgeAtom[] = [
@@ -51,11 +53,34 @@ export const MOULD_ATOMS: readonly KnowledgeAtom[] = [
     tier: "standard",
   },
   {
-    id: "mould.physical-removal@1",
+    id: "mould.condition2-hepa-damp-wipe@1",
     domain: "mould",
-    title: "Remove growth physically — biocide alone is not remediation",
+    title: "Condition 2: settled spores are cleaned off, nothing is removed",
     jurisdictions: ["AU", "NZ"],
-    when: mould,
+    when: mouldCondition("2"),
+    severity: "required",
+    action: {
+      itemType: "mould_hepa_damp_wipe",
+      description: "HEPA vacuum and damp-wipe surfaces carrying settled spores and fragments (Condition 2 — nothing removed)",
+      unit: "m²",
+      quantityFact: "affectedAreaM2",
+    },
+    mechanism:
+      "Condition 2 is contamination that has settled or drifted onto surfaces from growth somewhere else; nothing is growing on the material itself, so the material is sound. Spores and fragments sit on top as dust, and a HEPA vacuum followed by a damp wipe lifts them without throwing them back into the air the way dry brushing or a household vacuum does. Removing sound linings would add cost and dust without lowering exposure.",
+    verification: {
+      method: "Visual and white-glove or tape-lift check of cleaned surfaces against an unaffected reference area",
+      criterion: "No visible dust or debris on cleaned surfaces, and settled spore levels comparable to the unaffected reference area",
+    },
+    sources: ["iicrc.s520", "nz.worksafe-mould", "au.wa-health-mould-2024"],
+    tier: "standard",
+    agents: ["fungal spores", "fungal fragments"],
+  },
+  {
+    id: "mould.physical-removal@2",
+    domain: "mould",
+    title: "Condition 3: remove actual growth physically — biocide alone is not remediation",
+    jurisdictions: ["AU", "NZ"],
+    when: { all: [mould, mouldCondition("3")] },
     severity: "required",
     action: {
       itemType: "mould_physical_removal",
@@ -64,22 +89,22 @@ export const MOULD_ATOMS: readonly KnowledgeAtom[] = [
       quantityFact: "affectedAreaM2",
     },
     mechanism:
-      "Dead mould and spores are still allergenic and can carry mycotoxins, so killing growth in place does not make a room safe; the goal is to return it to normal background fungal ecology by removal.",
+      "Condition 3 means fungi are actually growing on or in the material, with hyphae rooted below the surface of porous linings. Dead mould and spores are still allergenic and can carry mycotoxins, so killing growth in place does not make a room safe; the goal is to return it to normal background fungal ecology by removal. Growth that cannot be cleaned out of a porous material is cut out and bagged. Surfaces carrying only settled spores (Condition 2) are cleaned instead, never removed.",
     verification: {
       method: "Visual and HEPA-vacuum wipe check of all treated surfaces",
       criterion: "No visible growth, staining or settled dust on treated surfaces",
     },
-    sources: ["iicrc.s520"],
+    sources: ["iicrc.s520", "au.wa-health-mould-2024", "nz.esr-mould-decontamination-2019"],
     tier: "standard",
     agents: ["fungal spores", "mycotoxins", "MVOCs"],
   },
   {
-    id: "mould.containment-negative-air@1",
+    id: "mould.containment-negative-air@2",
     domain: "mould",
-    title: "Contain and run negative air for larger or HVAC-linked jobs",
+    title: "Condition 3 over 1 m², or with the HVAC involved: contain and run negative air",
     jurisdictions: ["AU", "NZ"],
     when: {
-      all: [mould, { any: [{ fact: "affectedAreaM2", op: "gt", value: 1 }, { fact: "hvacAffected", op: "truthy" }] }],
+      all: [mouldCondition("3"), { any: [{ fact: "affectedAreaM2", op: "gt", value: 1 }, { fact: "hvacAffected", op: "truthy" }] }],
     },
     severity: "required",
     action: {
@@ -88,12 +113,12 @@ export const MOULD_ATOMS: readonly KnowledgeAtom[] = [
       unit: "day",
     },
     mechanism:
-      "Disturbing growth releases large numbers of spores; negative pressure makes air flow into the work zone, never out, and HEPA filtration removes particles down to spore size.",
+      "Cutting out actual growth (Condition 3) releases far more spores and fragments than cleaning settled dust does. Past about 1 m² the release is enough to spread through the house, and if the air-conditioning system is involved it will carry spores to every room it serves whatever the area — so either branch alone calls for containment. Negative pressure makes air flow into the work zone, never out, and HEPA filtration removes particles down to spore size. Condition 2 cleaning does not need it. The trigger does not depend on growth being visible: hidden growth found in a cavity is disturbed the same way.",
     verification: {
       method: "Manometer reading across the containment boundary, logged each day",
       criterion: "Containment stays at negative pressure relative to adjoining rooms for the whole job",
     },
-    sources: ["iicrc.s520"],
+    sources: ["iicrc.s520", "au.wa-health-mould-2024", "au.worksafe-qld-mould", "nz.esr-mould-decontamination-2019"],
     tier: "standard",
   },
   {

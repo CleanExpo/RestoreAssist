@@ -1,0 +1,2283 @@
+{
+  "judge": "random-judge",
+  "judgeNote": "random-judge: falsification control",
+  "seed": 20261220,
+  "roundsDone": 10,
+  "judgeCalls": 100000,
+  "stopReason": "completed 10 rounds",
+  "runSeconds": 43,
+  "expertKey": {
+    "corrections": [
+      {
+        "atom": "mould.physical-removal@1",
+        "reason": "Founder ruling 20/12/2026 (lib/scope-mould.ts): only Condition 3 (actual growth) is removed; Condition 2 settled spores are cleaned, nothing removed."
+      },
+      {
+        "atom": "mould.containment-negative-air@1",
+        "reason": "Founder ruling 20/12/2026: extent sizes containment only for Condition 3 growth."
+      }
+    ],
+    "additions": [
+      {
+        "key": "nz-sewage-disinfection",
+        "itemType": "sewage_disinfection",
+        "jurisdictions": [
+          "NZ"
+        ]
+      },
+      {
+        "key": "nz-bio-disinfection",
+        "itemType": "bio_disinfection",
+        "jurisdictions": [
+          "NZ"
+        ]
+      },
+      {
+        "key": "cat2-porous-removal",
+        "itemType": "water_cat2_porous_removal",
+        "jurisdictions": [
+          "AU",
+          "NZ"
+        ]
+      },
+      {
+        "key": "cat2-deteriorates",
+        "itemType": "water_category_reassessment",
+        "jurisdictions": [
+          "AU",
+          "NZ"
+        ]
+      },
+      {
+        "key": "mould-condition-2-clean",
+        "itemType": "mould_hepa_damp_wipe",
+        "jurisdictions": [
+          "AU",
+          "NZ"
+        ]
+      }
+    ]
+  },
+  "metrics": [
+    {
+      "round": 0,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 0,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0
+    },
+    {
+      "round": 1,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 10000,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0,
+      "training": {
+        "jobs": 10000,
+        "truthComposite": 0.9638671599715252,
+        "judgeComposite": 0.688863670907798,
+        "judgeAgreement": 0.36963232267800794,
+        "judgeScoreAbsError": 0.2828446765564902,
+        "judgeFailures": 0
+      },
+      "learning": {
+        "proposed": 0,
+        "proposalsRejectedByValidation": 73,
+        "promoted": 0,
+        "rejected": 0,
+        "servedLearned": 0,
+        "candidatesLearning": 0,
+        "flaggedForReview": [
+          "cross.au.asbestos-presumption@2",
+          "cross.nz.asbestos-presumption@2",
+          "cross.au.lead-presumption@2",
+          "cross.nz.lead-presumption@2",
+          "cross.electrical-isolation@1",
+          "cross.sagging-ceiling@1",
+          "water.category-deteriorates-with-time@1",
+          "water.grey-water-deteriorates@1",
+          "water.cat2-porous-removal@1",
+          "water.class4-specialty-drying@1",
+          "water.dry-standard-reference@1",
+          "water.daily-monitoring@1",
+          "water.wet-ceiling-insulation@1",
+          "sewage.porous-removal@1",
+          "sewage.containment@1",
+          "sewage.ppe@1",
+          "sewage.au.artg-disinfectant@1",
+          "sewage.vulnerable-occupants@1",
+          "bio.treat-as-infectious@1",
+          "bio.porous-removal@1",
+          "bio.decomposition-migration@1",
+          "bio.au.artg-disinfectant@1",
+          "mould.fix-source-first@1",
+          "mould.condition2-hepa-damp-wipe@1",
+          "mould.physical-removal@2",
+          "mould.containment-negative-air@2",
+          "mould.hidden-investigation@1",
+          "mould.independent-clearance@1",
+          "fire.protein-residue@1",
+          "fire.synthetic-corrosion@1",
+          "fire.dry-clean-first@1",
+          "fire.soot-respiratory-protection@1",
+          "fire.ozone-unoccupied-only@1",
+          "fire.hvac-clean@1",
+          "clan.hazard-assessment-first@1",
+          "clan.manufacture-full-chemical-scope@1",
+          "clan.porous-removal@1",
+          "clan.presumptive-is-screen-only@1",
+          "clan.au.meth-residential-hil@1",
+          "clan.au.meth-commercial-il@1",
+          "clan.nz.rental-max-acceptable@1",
+          "clan.nz.nzs8510-high-use@1"
+        ]
+      },
+      "topGaps": [
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "AU",
+          "jobs": 1526,
+          "share": 0.23560290257835417,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "AU",
+          "jobs": 1514,
+          "share": 0.23375019299058206,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "AU",
+          "jobs": 1428,
+          "share": 0.2204724409448819,
+          "severity": "required",
+          "atomIds": [
+            "cross.au.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "NZ",
+          "jobs": 782,
+          "share": 0.22196991200681238,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "NZ",
+          "jobs": 779,
+          "share": 0.22111836502980414,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "NZ",
+          "jobs": 751,
+          "share": 0.21317059324439397,
+          "severity": "required",
+          "atomIds": [
+            "cross.nz.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 553,
+          "share": 0.08537903350316504,
+          "severity": "required",
+          "atomIds": [
+            "bio.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "fire_respiratory_protection",
+          "jurisdiction": "AU",
+          "jobs": 543,
+          "share": 0.08383510884668828,
+          "severity": "required",
+          "atomIds": [
+            "fire.soot-respiratory-protection@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_ppe_and_sharps_sweep",
+          "jurisdiction": "AU",
+          "jobs": 541,
+          "share": 0.08352632391539293,
+          "severity": "required",
+          "atomIds": [
+            "bio.treat-as-infectious@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_hazard_assessment",
+          "jurisdiction": "AU",
+          "jobs": 540,
+          "share": 0.08337193144974525,
+          "severity": "required",
+          "atomIds": [
+            "clan.hazard-assessment-first@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_validation_sampling",
+          "jurisdiction": "AU",
+          "jobs": 525,
+          "share": 0.0810560444650301,
+          "severity": "required",
+          "atomIds": [
+            "clan.au.meth-commercial-il@1",
+            "clan.au.meth-residential-hil@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 524,
+          "share": 0.08090165199938243,
+          "severity": "required",
+          "atomIds": [
+            "sewage.au.artg-disinfectant@1"
+          ]
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 20000,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0,
+      "training": {
+        "jobs": 10000,
+        "truthComposite": 0.9625411786181105,
+        "judgeComposite": 0.6893492825121187,
+        "judgeAgreement": 0.368961145754814,
+        "judgeScoreAbsError": 0.2815722188294277,
+        "judgeFailures": 0
+      },
+      "learning": {
+        "proposed": 0,
+        "proposalsRejectedByValidation": 74,
+        "promoted": 0,
+        "rejected": 0,
+        "servedLearned": 0,
+        "candidatesLearning": 0,
+        "flaggedForReview": [
+          "cross.au.asbestos-presumption@2",
+          "cross.nz.asbestos-presumption@2",
+          "cross.au.lead-presumption@2",
+          "cross.nz.lead-presumption@2",
+          "cross.electrical-isolation@1",
+          "cross.sagging-ceiling@1",
+          "water.category-deteriorates-with-time@1",
+          "water.grey-water-deteriorates@1",
+          "water.cat2-porous-removal@1",
+          "water.class4-specialty-drying@1",
+          "water.dry-standard-reference@1",
+          "water.daily-monitoring@1",
+          "water.wet-ceiling-insulation@1",
+          "sewage.porous-removal@1",
+          "sewage.containment@1",
+          "sewage.ppe@1",
+          "sewage.au.artg-disinfectant@1",
+          "sewage.vulnerable-occupants@1",
+          "bio.treat-as-infectious@1",
+          "bio.porous-removal@1",
+          "bio.decomposition-migration@1",
+          "bio.au.artg-disinfectant@1",
+          "mould.fix-source-first@1",
+          "mould.condition2-hepa-damp-wipe@1",
+          "mould.physical-removal@2",
+          "mould.containment-negative-air@2",
+          "mould.hidden-investigation@1",
+          "mould.independent-clearance@1",
+          "fire.protein-residue@1",
+          "fire.synthetic-corrosion@1",
+          "fire.dry-clean-first@1",
+          "fire.soot-respiratory-protection@1",
+          "fire.ozone-unoccupied-only@1",
+          "fire.hvac-clean@1",
+          "clan.hazard-assessment-first@1",
+          "clan.manufacture-full-chemical-scope@1",
+          "clan.porous-removal@1",
+          "clan.presumptive-is-screen-only@1",
+          "clan.au.meth-residential-hil@1",
+          "clan.au.meth-commercial-il@1",
+          "clan.nz.rental-max-acceptable@1",
+          "clan.nz.nzs8510-high-use@1"
+        ]
+      },
+      "topGaps": [
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "AU",
+          "jobs": 1542,
+          "share": 0.23668457405986185,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "AU",
+          "jobs": 1502,
+          "share": 0.23054489639293937,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "AU",
+          "jobs": 1404,
+          "share": 0.21550268610897927,
+          "severity": "required",
+          "atomIds": [
+            "cross.au.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "NZ",
+          "jobs": 812,
+          "share": 0.23299856527977045,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "NZ",
+          "jobs": 812,
+          "share": 0.23299856527977045,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "NZ",
+          "jobs": 747,
+          "share": 0.21434720229555237,
+          "severity": "required",
+          "atomIds": [
+            "cross.nz.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 552,
+          "share": 0.08472755180353031,
+          "severity": "required",
+          "atomIds": [
+            "bio.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_hazard_assessment",
+          "jurisdiction": "AU",
+          "jobs": 525,
+          "share": 0.08058326937835764,
+          "severity": "required",
+          "atomIds": [
+            "clan.hazard-assessment-first@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_ppe_and_sharps_sweep",
+          "jurisdiction": "AU",
+          "jobs": 518,
+          "share": 0.0795088257866462,
+          "severity": "required",
+          "atomIds": [
+            "bio.treat-as-infectious@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "fire_respiratory_protection",
+          "jurisdiction": "AU",
+          "jobs": 513,
+          "share": 0.07874136607828089,
+          "severity": "required",
+          "atomIds": [
+            "fire.soot-respiratory-protection@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 509,
+          "share": 0.07812739831158864,
+          "severity": "required",
+          "atomIds": [
+            "sewage.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_validation_sampling",
+          "jurisdiction": "AU",
+          "jobs": 504,
+          "share": 0.07735993860322334,
+          "severity": "required",
+          "atomIds": [
+            "clan.au.meth-commercial-il@1",
+            "clan.au.meth-residential-hil@1"
+          ]
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 30000,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0,
+      "training": {
+        "jobs": 10000,
+        "truthComposite": 0.964091179725276,
+        "judgeComposite": 0.6872212818041773,
+        "judgeAgreement": 0.3667299048009708,
+        "judgeScoreAbsError": 0.28535265777762836,
+        "judgeFailures": 0
+      },
+      "learning": {
+        "proposed": 0,
+        "proposalsRejectedByValidation": 74,
+        "promoted": 0,
+        "rejected": 0,
+        "servedLearned": 0,
+        "candidatesLearning": 0,
+        "flaggedForReview": [
+          "cross.au.asbestos-presumption@2",
+          "cross.nz.asbestos-presumption@2",
+          "cross.au.lead-presumption@2",
+          "cross.nz.lead-presumption@2",
+          "cross.electrical-isolation@1",
+          "cross.sagging-ceiling@1",
+          "water.category-deteriorates-with-time@1",
+          "water.grey-water-deteriorates@1",
+          "water.cat2-porous-removal@1",
+          "water.class4-specialty-drying@1",
+          "water.dry-standard-reference@1",
+          "water.daily-monitoring@1",
+          "water.wet-ceiling-insulation@1",
+          "sewage.porous-removal@1",
+          "sewage.containment@1",
+          "sewage.ppe@1",
+          "sewage.au.artg-disinfectant@1",
+          "sewage.vulnerable-occupants@1",
+          "bio.treat-as-infectious@1",
+          "bio.porous-removal@1",
+          "bio.decomposition-migration@1",
+          "bio.au.artg-disinfectant@1",
+          "mould.fix-source-first@1",
+          "mould.condition2-hepa-damp-wipe@1",
+          "mould.physical-removal@2",
+          "mould.containment-negative-air@2",
+          "mould.hidden-investigation@1",
+          "mould.independent-clearance@1",
+          "fire.protein-residue@1",
+          "fire.synthetic-corrosion@1",
+          "fire.dry-clean-first@1",
+          "fire.soot-respiratory-protection@1",
+          "fire.ozone-unoccupied-only@1",
+          "fire.hvac-clean@1",
+          "clan.hazard-assessment-first@1",
+          "clan.manufacture-full-chemical-scope@1",
+          "clan.porous-removal@1",
+          "clan.presumptive-is-screen-only@1",
+          "clan.au.meth-residential-hil@1",
+          "clan.au.meth-commercial-il@1",
+          "clan.nz.rental-max-acceptable@1",
+          "clan.nz.nzs8510-high-use@1"
+        ]
+      },
+      "topGaps": [
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "AU",
+          "jobs": 1527,
+          "share": 0.23718546132339235,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "AU",
+          "jobs": 1514,
+          "share": 0.23516620068344207,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "AU",
+          "jobs": 1423,
+          "share": 0.22103137620379,
+          "severity": "required",
+          "atomIds": [
+            "cross.au.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "NZ",
+          "jobs": 866,
+          "share": 0.24312184166198764,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "NZ",
+          "jobs": 823,
+          "share": 0.23104997192588433,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "NZ",
+          "jobs": 739,
+          "share": 0.20746771476698483,
+          "severity": "required",
+          "atomIds": [
+            "cross.nz.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 587,
+          "share": 0.09117738428083255,
+          "severity": "required",
+          "atomIds": [
+            "bio.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_ppe_and_sharps_sweep",
+          "jurisdiction": "AU",
+          "jobs": 572,
+          "share": 0.08884746815781298,
+          "severity": "required",
+          "atomIds": [
+            "bio.treat-as-infectious@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_hazard_assessment",
+          "jurisdiction": "AU",
+          "jobs": 565,
+          "share": 0.08776017396707052,
+          "severity": "required",
+          "atomIds": [
+            "clan.hazard-assessment-first@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 530,
+          "share": 0.08232370301335819,
+          "severity": "required",
+          "atomIds": [
+            "sewage.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_validation_sampling",
+          "jurisdiction": "AU",
+          "jobs": 518,
+          "share": 0.08045977011494253,
+          "severity": "required",
+          "atomIds": [
+            "clan.au.meth-commercial-il@1",
+            "clan.au.meth-residential-hil@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "fire_respiratory_protection",
+          "jurisdiction": "AU",
+          "jobs": 506,
+          "share": 0.07859583721652687,
+          "severity": "required",
+          "atomIds": [
+            "fire.soot-respiratory-protection@1"
+          ]
+        }
+      ]
+    },
+    {
+      "round": 4,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 40000,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0,
+      "training": {
+        "jobs": 10000,
+        "truthComposite": 0.962916449566279,
+        "judgeComposite": 0.6904868693708293,
+        "judgeAgreement": 0.37126064735945485,
+        "judgeScoreAbsError": 0.2799249389858138,
+        "judgeFailures": 0
+      },
+      "learning": {
+        "proposed": 0,
+        "proposalsRejectedByValidation": 76,
+        "promoted": 0,
+        "rejected": 0,
+        "servedLearned": 0,
+        "candidatesLearning": 0,
+        "flaggedForReview": [
+          "cross.au.asbestos-presumption@2",
+          "cross.nz.asbestos-presumption@2",
+          "cross.au.lead-presumption@2",
+          "cross.nz.lead-presumption@2",
+          "cross.electrical-isolation@1",
+          "cross.sagging-ceiling@1",
+          "water.category-deteriorates-with-time@1",
+          "water.grey-water-deteriorates@1",
+          "water.cat2-porous-removal@1",
+          "water.class4-specialty-drying@1",
+          "water.dry-standard-reference@1",
+          "water.daily-monitoring@1",
+          "water.wet-ceiling-insulation@1",
+          "sewage.porous-removal@1",
+          "sewage.containment@1",
+          "sewage.ppe@1",
+          "sewage.au.artg-disinfectant@1",
+          "sewage.vulnerable-occupants@1",
+          "bio.treat-as-infectious@1",
+          "bio.porous-removal@1",
+          "bio.decomposition-migration@1",
+          "bio.au.artg-disinfectant@1",
+          "mould.fix-source-first@1",
+          "mould.condition2-hepa-damp-wipe@1",
+          "mould.physical-removal@2",
+          "mould.containment-negative-air@2",
+          "mould.hidden-investigation@1",
+          "mould.independent-clearance@1",
+          "fire.protein-residue@1",
+          "fire.synthetic-corrosion@1",
+          "fire.dry-clean-first@1",
+          "fire.soot-respiratory-protection@1",
+          "fire.ozone-unoccupied-only@1",
+          "fire.hvac-clean@1",
+          "clan.hazard-assessment-first@1",
+          "clan.manufacture-full-chemical-scope@1",
+          "clan.porous-removal@1",
+          "clan.presumptive-is-screen-only@1",
+          "clan.au.meth-residential-hil@1",
+          "clan.au.meth-commercial-il@1",
+          "clan.nz.rental-max-acceptable@1",
+          "clan.nz.nzs8510-high-use@1"
+        ]
+      },
+      "topGaps": [
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "AU",
+          "jobs": 1546,
+          "share": 0.23693486590038315,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "AU",
+          "jobs": 1532,
+          "share": 0.23478927203065134,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "AU",
+          "jobs": 1444,
+          "share": 0.22130268199233716,
+          "severity": "required",
+          "atomIds": [
+            "cross.au.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "NZ",
+          "jobs": 810,
+          "share": 0.23309352517985613,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "NZ",
+          "jobs": 798,
+          "share": 0.22964028776978418,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "NZ",
+          "jobs": 702,
+          "share": 0.20201438848920864,
+          "severity": "required",
+          "atomIds": [
+            "cross.nz.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_ppe_and_sharps_sweep",
+          "jurisdiction": "AU",
+          "jobs": 565,
+          "share": 0.08659003831417625,
+          "severity": "required",
+          "atomIds": [
+            "bio.treat-as-infectious@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 559,
+          "share": 0.08567049808429118,
+          "severity": "required",
+          "atomIds": [
+            "bio.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "fire_respiratory_protection",
+          "jurisdiction": "AU",
+          "jobs": 542,
+          "share": 0.08306513409961686,
+          "severity": "required",
+          "atomIds": [
+            "fire.soot-respiratory-protection@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_hazard_assessment",
+          "jurisdiction": "AU",
+          "jobs": 541,
+          "share": 0.08291187739463601,
+          "severity": "required",
+          "atomIds": [
+            "clan.hazard-assessment-first@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_ppe",
+          "jurisdiction": "AU",
+          "jobs": 538,
+          "share": 0.08245210727969349,
+          "severity": "required",
+          "atomIds": [
+            "sewage.ppe@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_containment",
+          "jurisdiction": "AU",
+          "jobs": 530,
+          "share": 0.08122605363984674,
+          "severity": "required",
+          "atomIds": [
+            "sewage.containment@1"
+          ]
+        }
+      ]
+    },
+    {
+      "round": 5,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 50000,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0,
+      "training": {
+        "jobs": 10000,
+        "truthComposite": 0.9632291849345662,
+        "judgeComposite": 0.6898320159885576,
+        "judgeAgreement": 0.3691868855799107,
+        "judgeScoreAbsError": 0.2811255867122687,
+        "judgeFailures": 0
+      },
+      "learning": {
+        "proposed": 0,
+        "proposalsRejectedByValidation": 75,
+        "promoted": 0,
+        "rejected": 0,
+        "servedLearned": 0,
+        "candidatesLearning": 0,
+        "flaggedForReview": [
+          "cross.au.asbestos-presumption@2",
+          "cross.nz.asbestos-presumption@2",
+          "cross.au.lead-presumption@2",
+          "cross.nz.lead-presumption@2",
+          "cross.electrical-isolation@1",
+          "cross.sagging-ceiling@1",
+          "water.category-deteriorates-with-time@1",
+          "water.grey-water-deteriorates@1",
+          "water.cat2-porous-removal@1",
+          "water.class4-specialty-drying@1",
+          "water.dry-standard-reference@1",
+          "water.daily-monitoring@1",
+          "water.wet-ceiling-insulation@1",
+          "sewage.porous-removal@1",
+          "sewage.containment@1",
+          "sewage.ppe@1",
+          "sewage.au.artg-disinfectant@1",
+          "sewage.vulnerable-occupants@1",
+          "bio.treat-as-infectious@1",
+          "bio.porous-removal@1",
+          "bio.decomposition-migration@1",
+          "bio.au.artg-disinfectant@1",
+          "mould.fix-source-first@1",
+          "mould.condition2-hepa-damp-wipe@1",
+          "mould.physical-removal@2",
+          "mould.containment-negative-air@2",
+          "mould.hidden-investigation@1",
+          "mould.independent-clearance@1",
+          "fire.protein-residue@1",
+          "fire.synthetic-corrosion@1",
+          "fire.dry-clean-first@1",
+          "fire.soot-respiratory-protection@1",
+          "fire.ozone-unoccupied-only@1",
+          "fire.hvac-clean@1",
+          "clan.hazard-assessment-first@1",
+          "clan.manufacture-full-chemical-scope@1",
+          "clan.porous-removal@1",
+          "clan.presumptive-is-screen-only@1",
+          "clan.au.meth-residential-hil@1",
+          "clan.au.meth-commercial-il@1",
+          "clan.nz.rental-max-acceptable@1",
+          "clan.nz.nzs8510-high-use@1"
+        ]
+      },
+      "topGaps": [
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "AU",
+          "jobs": 1534,
+          "share": 0.2361089733723257,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "AU",
+          "jobs": 1512,
+          "share": 0.23272279513621671,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "AU",
+          "jobs": 1498,
+          "share": 0.230567954440511,
+          "severity": "required",
+          "atomIds": [
+            "cross.au.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "NZ",
+          "jobs": 859,
+          "share": 0.24521838424207823,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "NZ",
+          "jobs": 801,
+          "share": 0.2286611475877819,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "NZ",
+          "jobs": 742,
+          "share": 0.21181844133599773,
+          "severity": "required",
+          "atomIds": [
+            "cross.nz.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_ppe_and_sharps_sweep",
+          "jurisdiction": "AU",
+          "jobs": 575,
+          "share": 0.08850238571648453,
+          "severity": "required",
+          "atomIds": [
+            "bio.treat-as-infectious@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 555,
+          "share": 0.08542404186547638,
+          "severity": "required",
+          "atomIds": [
+            "bio.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 544,
+          "share": 0.08373095274742189,
+          "severity": "required",
+          "atomIds": [
+            "sewage.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_hazard_assessment",
+          "jurisdiction": "AU",
+          "jobs": 540,
+          "share": 0.08311528397722026,
+          "severity": "required",
+          "atomIds": [
+            "clan.hazard-assessment-first@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_containment",
+          "jurisdiction": "AU",
+          "jobs": 539,
+          "share": 0.08296136678466985,
+          "severity": "required",
+          "atomIds": [
+            "sewage.containment@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_ppe",
+          "jurisdiction": "AU",
+          "jobs": 525,
+          "share": 0.08080652608896413,
+          "severity": "required",
+          "atomIds": [
+            "sewage.ppe@1"
+          ]
+        }
+      ]
+    },
+    {
+      "round": 6,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 60000,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0,
+      "training": {
+        "jobs": 10000,
+        "truthComposite": 0.9626745917612065,
+        "judgeComposite": 0.6850251646694672,
+        "judgeAgreement": 0.36454700854700856,
+        "judgeScoreAbsError": 0.28541971840546343,
+        "judgeFailures": 0
+      },
+      "learning": {
+        "proposed": 0,
+        "proposalsRejectedByValidation": 73,
+        "promoted": 0,
+        "rejected": 0,
+        "servedLearned": 0,
+        "candidatesLearning": 0,
+        "flaggedForReview": [
+          "cross.au.asbestos-presumption@2",
+          "cross.nz.asbestos-presumption@2",
+          "cross.au.lead-presumption@2",
+          "cross.nz.lead-presumption@2",
+          "cross.electrical-isolation@1",
+          "cross.sagging-ceiling@1",
+          "water.category-deteriorates-with-time@1",
+          "water.grey-water-deteriorates@1",
+          "water.cat2-porous-removal@1",
+          "water.class4-specialty-drying@1",
+          "water.dry-standard-reference@1",
+          "water.daily-monitoring@1",
+          "water.wet-ceiling-insulation@1",
+          "sewage.porous-removal@1",
+          "sewage.containment@1",
+          "sewage.ppe@1",
+          "sewage.au.artg-disinfectant@1",
+          "sewage.vulnerable-occupants@1",
+          "bio.treat-as-infectious@1",
+          "bio.porous-removal@1",
+          "bio.decomposition-migration@1",
+          "bio.au.artg-disinfectant@1",
+          "mould.fix-source-first@1",
+          "mould.condition2-hepa-damp-wipe@1",
+          "mould.physical-removal@2",
+          "mould.containment-negative-air@2",
+          "mould.hidden-investigation@1",
+          "mould.independent-clearance@1",
+          "fire.protein-residue@1",
+          "fire.synthetic-corrosion@1",
+          "fire.dry-clean-first@1",
+          "fire.soot-respiratory-protection@1",
+          "fire.ozone-unoccupied-only@1",
+          "fire.hvac-clean@1",
+          "clan.hazard-assessment-first@1",
+          "clan.manufacture-full-chemical-scope@1",
+          "clan.porous-removal@1",
+          "clan.presumptive-is-screen-only@1",
+          "clan.au.meth-residential-hil@1",
+          "clan.au.meth-commercial-il@1",
+          "clan.nz.rental-max-acceptable@1",
+          "clan.nz.nzs8510-high-use@1"
+        ]
+      },
+      "topGaps": [
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "AU",
+          "jobs": 1538,
+          "share": 0.23926571250777848,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "AU",
+          "jobs": 1505,
+          "share": 0.23413192283758558,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "AU",
+          "jobs": 1357,
+          "share": 0.2111076540136901,
+          "severity": "required",
+          "atomIds": [
+            "cross.au.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "NZ",
+          "jobs": 869,
+          "share": 0.2432810750279955,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "NZ",
+          "jobs": 852,
+          "share": 0.23852183650615902,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "NZ",
+          "jobs": 799,
+          "share": 0.2236842105263158,
+          "severity": "required",
+          "atomIds": [
+            "cross.nz.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_ppe_and_sharps_sweep",
+          "jurisdiction": "AU",
+          "jobs": 561,
+          "share": 0.0872744243932794,
+          "severity": "required",
+          "atomIds": [
+            "bio.treat-as-infectious@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_hazard_assessment",
+          "jurisdiction": "AU",
+          "jobs": 522,
+          "share": 0.08120721841941506,
+          "severity": "required",
+          "atomIds": [
+            "clan.hazard-assessment-first@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 518,
+          "share": 0.0805849408836341,
+          "severity": "required",
+          "atomIds": [
+            "bio.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_containment",
+          "jurisdiction": "AU",
+          "jobs": 511,
+          "share": 0.07949595519601742,
+          "severity": "required",
+          "atomIds": [
+            "sewage.containment@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_ppe",
+          "jurisdiction": "AU",
+          "jobs": 507,
+          "share": 0.07887367766023647,
+          "severity": "required",
+          "atomIds": [
+            "sewage.ppe@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "fire_respiratory_protection",
+          "jurisdiction": "AU",
+          "jobs": 501,
+          "share": 0.07794026135656502,
+          "severity": "required",
+          "atomIds": [
+            "fire.soot-respiratory-protection@1"
+          ]
+        }
+      ]
+    },
+    {
+      "round": 7,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 70000,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0,
+      "training": {
+        "jobs": 10000,
+        "truthComposite": 0.9645201598097431,
+        "judgeComposite": 0.6909848922568819,
+        "judgeAgreement": 0.36985647564176866,
+        "judgeScoreAbsError": 0.2809170664791429,
+        "judgeFailures": 0
+      },
+      "learning": {
+        "proposed": 0,
+        "proposalsRejectedByValidation": 74,
+        "promoted": 0,
+        "rejected": 0,
+        "servedLearned": 0,
+        "candidatesLearning": 0,
+        "flaggedForReview": [
+          "cross.au.asbestos-presumption@2",
+          "cross.nz.asbestos-presumption@2",
+          "cross.au.lead-presumption@2",
+          "cross.nz.lead-presumption@2",
+          "cross.electrical-isolation@1",
+          "cross.sagging-ceiling@1",
+          "water.category-deteriorates-with-time@1",
+          "water.grey-water-deteriorates@1",
+          "water.cat2-porous-removal@1",
+          "water.class4-specialty-drying@1",
+          "water.dry-standard-reference@1",
+          "water.daily-monitoring@1",
+          "water.wet-ceiling-insulation@1",
+          "sewage.porous-removal@1",
+          "sewage.containment@1",
+          "sewage.ppe@1",
+          "sewage.au.artg-disinfectant@1",
+          "sewage.vulnerable-occupants@1",
+          "bio.treat-as-infectious@1",
+          "bio.porous-removal@1",
+          "bio.decomposition-migration@1",
+          "bio.au.artg-disinfectant@1",
+          "mould.fix-source-first@1",
+          "mould.condition2-hepa-damp-wipe@1",
+          "mould.physical-removal@2",
+          "mould.containment-negative-air@2",
+          "mould.hidden-investigation@1",
+          "mould.independent-clearance@1",
+          "fire.protein-residue@1",
+          "fire.synthetic-corrosion@1",
+          "fire.dry-clean-first@1",
+          "fire.soot-respiratory-protection@1",
+          "fire.ozone-unoccupied-only@1",
+          "fire.hvac-clean@1",
+          "clan.hazard-assessment-first@1",
+          "clan.manufacture-full-chemical-scope@1",
+          "clan.porous-removal@1",
+          "clan.presumptive-is-screen-only@1",
+          "clan.au.meth-residential-hil@1",
+          "clan.au.meth-commercial-il@1",
+          "clan.nz.rental-max-acceptable@1",
+          "clan.nz.nzs8510-high-use@1"
+        ]
+      },
+      "topGaps": [
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "AU",
+          "jobs": 1536,
+          "share": 0.23854635813014444,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "AU",
+          "jobs": 1480,
+          "share": 0.22984935548998292,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "AU",
+          "jobs": 1411,
+          "share": 0.21913340580835533,
+          "severity": "required",
+          "atomIds": [
+            "cross.au.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "NZ",
+          "jobs": 845,
+          "share": 0.2372928952541421,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "NZ",
+          "jobs": 828,
+          "share": 0.2325189553496209,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "NZ",
+          "jobs": 762,
+          "share": 0.21398483572030327,
+          "severity": "required",
+          "atomIds": [
+            "cross.nz.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "fire_respiratory_protection",
+          "jurisdiction": "AU",
+          "jobs": 540,
+          "share": 0.0838639540301289,
+          "severity": "required",
+          "atomIds": [
+            "fire.soot-respiratory-protection@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 535,
+          "share": 0.08308743593725734,
+          "severity": "required",
+          "atomIds": [
+            "bio.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_ppe_and_sharps_sweep",
+          "jurisdiction": "AU",
+          "jobs": 529,
+          "share": 0.08215561422581145,
+          "severity": "required",
+          "atomIds": [
+            "bio.treat-as-infectious@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_containment",
+          "jurisdiction": "AU",
+          "jobs": 526,
+          "share": 0.08168970337008852,
+          "severity": "required",
+          "atomIds": [
+            "sewage.containment@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_hazard_assessment",
+          "jurisdiction": "AU",
+          "jobs": 524,
+          "share": 0.0813790961329399,
+          "severity": "required",
+          "atomIds": [
+            "clan.hazard-assessment-first@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_ppe",
+          "jurisdiction": "AU",
+          "jobs": 520,
+          "share": 0.08075788165864264,
+          "severity": "required",
+          "atomIds": [
+            "sewage.ppe@1"
+          ]
+        }
+      ]
+    },
+    {
+      "round": 8,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 80000,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0,
+      "training": {
+        "jobs": 10000,
+        "truthComposite": 0.962146325457448,
+        "judgeComposite": 0.6875085542469119,
+        "judgeAgreement": 0.3643116936590722,
+        "judgeScoreAbsError": 0.2825087868741377,
+        "judgeFailures": 0
+      },
+      "learning": {
+        "proposed": 0,
+        "proposalsRejectedByValidation": 75,
+        "promoted": 0,
+        "rejected": 0,
+        "servedLearned": 0,
+        "candidatesLearning": 0,
+        "flaggedForReview": [
+          "cross.au.asbestos-presumption@2",
+          "cross.nz.asbestos-presumption@2",
+          "cross.au.lead-presumption@2",
+          "cross.nz.lead-presumption@2",
+          "cross.electrical-isolation@1",
+          "cross.sagging-ceiling@1",
+          "water.category-deteriorates-with-time@1",
+          "water.grey-water-deteriorates@1",
+          "water.cat2-porous-removal@1",
+          "water.class4-specialty-drying@1",
+          "water.dry-standard-reference@1",
+          "water.daily-monitoring@1",
+          "water.wet-ceiling-insulation@1",
+          "sewage.porous-removal@1",
+          "sewage.containment@1",
+          "sewage.ppe@1",
+          "sewage.au.artg-disinfectant@1",
+          "sewage.vulnerable-occupants@1",
+          "bio.treat-as-infectious@1",
+          "bio.porous-removal@1",
+          "bio.decomposition-migration@1",
+          "bio.au.artg-disinfectant@1",
+          "mould.fix-source-first@1",
+          "mould.condition2-hepa-damp-wipe@1",
+          "mould.physical-removal@2",
+          "mould.containment-negative-air@2",
+          "mould.hidden-investigation@1",
+          "mould.independent-clearance@1",
+          "fire.protein-residue@1",
+          "fire.synthetic-corrosion@1",
+          "fire.dry-clean-first@1",
+          "fire.soot-respiratory-protection@1",
+          "fire.ozone-unoccupied-only@1",
+          "fire.hvac-clean@1",
+          "clan.hazard-assessment-first@1",
+          "clan.manufacture-full-chemical-scope@1",
+          "clan.porous-removal@1",
+          "clan.presumptive-is-screen-only@1",
+          "clan.au.meth-residential-hil@1",
+          "clan.au.meth-commercial-il@1",
+          "clan.nz.rental-max-acceptable@1",
+          "clan.nz.nzs8510-high-use@1"
+        ]
+      },
+      "topGaps": [
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "AU",
+          "jobs": 1485,
+          "share": 0.2288488210818308,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "AU",
+          "jobs": 1482,
+          "share": 0.22838650023116042,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "AU",
+          "jobs": 1418,
+          "share": 0.2185236554168593,
+          "severity": "required",
+          "atomIds": [
+            "cross.au.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "NZ",
+          "jobs": 834,
+          "share": 0.23753916263172886,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "NZ",
+          "jobs": 823,
+          "share": 0.23440615209342067,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "NZ",
+          "jobs": 763,
+          "share": 0.2173170037026488,
+          "severity": "required",
+          "atomIds": [
+            "cross.nz.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 567,
+          "share": 0.08737864077669903,
+          "severity": "required",
+          "atomIds": [
+            "bio.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 539,
+          "share": 0.08306364617044229,
+          "severity": "required",
+          "atomIds": [
+            "sewage.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_ppe",
+          "jurisdiction": "AU",
+          "jobs": 533,
+          "share": 0.08213900446910155,
+          "severity": "required",
+          "atomIds": [
+            "sewage.ppe@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_ppe_and_sharps_sweep",
+          "jurisdiction": "AU",
+          "jobs": 532,
+          "share": 0.08198489751887811,
+          "severity": "required",
+          "atomIds": [
+            "bio.treat-as-infectious@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "fire_respiratory_protection",
+          "jurisdiction": "AU",
+          "jobs": 531,
+          "share": 0.08183079056865465,
+          "severity": "required",
+          "atomIds": [
+            "fire.soot-respiratory-protection@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_hazard_assessment",
+          "jurisdiction": "AU",
+          "jobs": 530,
+          "share": 0.0816766836184312,
+          "severity": "required",
+          "atomIds": [
+            "clan.hazard-assessment-first@1"
+          ]
+        }
+      ]
+    },
+    {
+      "round": 9,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 90000,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0,
+      "training": {
+        "jobs": 10000,
+        "truthComposite": 0.9641830739811563,
+        "judgeComposite": 0.687197546758518,
+        "judgeAgreement": 0.3669833321901365,
+        "judgeScoreAbsError": 0.28415770331882334,
+        "judgeFailures": 0
+      },
+      "learning": {
+        "proposed": 0,
+        "proposalsRejectedByValidation": 72,
+        "promoted": 0,
+        "rejected": 0,
+        "servedLearned": 0,
+        "candidatesLearning": 0,
+        "flaggedForReview": [
+          "cross.au.asbestos-presumption@2",
+          "cross.nz.asbestos-presumption@2",
+          "cross.au.lead-presumption@2",
+          "cross.nz.lead-presumption@2",
+          "cross.electrical-isolation@1",
+          "cross.sagging-ceiling@1",
+          "water.category-deteriorates-with-time@1",
+          "water.grey-water-deteriorates@1",
+          "water.cat2-porous-removal@1",
+          "water.class4-specialty-drying@1",
+          "water.dry-standard-reference@1",
+          "water.daily-monitoring@1",
+          "water.wet-ceiling-insulation@1",
+          "sewage.porous-removal@1",
+          "sewage.containment@1",
+          "sewage.ppe@1",
+          "sewage.au.artg-disinfectant@1",
+          "sewage.vulnerable-occupants@1",
+          "bio.treat-as-infectious@1",
+          "bio.porous-removal@1",
+          "bio.decomposition-migration@1",
+          "bio.au.artg-disinfectant@1",
+          "mould.fix-source-first@1",
+          "mould.condition2-hepa-damp-wipe@1",
+          "mould.physical-removal@2",
+          "mould.containment-negative-air@2",
+          "mould.hidden-investigation@1",
+          "mould.independent-clearance@1",
+          "fire.protein-residue@1",
+          "fire.synthetic-corrosion@1",
+          "fire.dry-clean-first@1",
+          "fire.soot-respiratory-protection@1",
+          "fire.ozone-unoccupied-only@1",
+          "fire.hvac-clean@1",
+          "clan.hazard-assessment-first@1",
+          "clan.manufacture-full-chemical-scope@1",
+          "clan.porous-removal@1",
+          "clan.presumptive-is-screen-only@1",
+          "clan.au.meth-residential-hil@1",
+          "clan.au.meth-commercial-il@1",
+          "clan.nz.rental-max-acceptable@1",
+          "clan.nz.nzs8510-high-use@1"
+        ]
+      },
+      "topGaps": [
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "AU",
+          "jobs": 1589,
+          "share": 0.24389869531849578,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "AU",
+          "jobs": 1496,
+          "share": 0.229623944742901,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "AU",
+          "jobs": 1424,
+          "share": 0.21857252494244053,
+          "severity": "required",
+          "atomIds": [
+            "cross.au.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "NZ",
+          "jobs": 815,
+          "share": 0.23385939741750358,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "NZ",
+          "jobs": 795,
+          "share": 0.22812051649928264,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "NZ",
+          "jobs": 781,
+          "share": 0.22410329985652797,
+          "severity": "required",
+          "atomIds": [
+            "cross.nz.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_hazard_assessment",
+          "jurisdiction": "AU",
+          "jobs": 565,
+          "share": 0.08672294704528012,
+          "severity": "required",
+          "atomIds": [
+            "clan.hazard-assessment-first@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 546,
+          "share": 0.08380660015349194,
+          "severity": "required",
+          "atomIds": [
+            "bio.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_ppe_and_sharps_sweep",
+          "jurisdiction": "AU",
+          "jobs": 540,
+          "share": 0.08288564850345356,
+          "severity": "required",
+          "atomIds": [
+            "bio.treat-as-infectious@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_validation_sampling",
+          "jurisdiction": "AU",
+          "jobs": 535,
+          "share": 0.08211818879508825,
+          "severity": "required",
+          "atomIds": [
+            "clan.au.meth-commercial-il@1",
+            "clan.au.meth-residential-hil@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "fire_respiratory_protection",
+          "jurisdiction": "AU",
+          "jobs": 515,
+          "share": 0.07904834996162702,
+          "severity": "required",
+          "atomIds": [
+            "fire.soot-respiratory-protection@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 508,
+          "share": 0.07797390636991558,
+          "severity": "required",
+          "atomIds": [
+            "sewage.au.artg-disinfectant@1"
+          ]
+        }
+      ]
+    },
+    {
+      "round": 10,
+      "judge": "random-judge",
+      "jobsJudgedTotal": 100000,
+      "heldOut": {
+        "jobs": 5000,
+        "composite": 0.9656944641006008,
+        "completeness": 0.9383997019181587,
+        "safety": 0.9722583333333334,
+        "thresholds": 0.9818,
+        "noFalseScope": 1,
+        "perfectRate": 0.7026,
+        "byDomain": {
+          "water": 0.9743144150574513,
+          "sewage": 0.9631769640042197,
+          "biohazard": 0.9459272216088693,
+          "mould": 0.9703470780795314,
+          "fire_smoke": 0.9732011339306877,
+          "clandestine": 0.9605627975560088,
+          "cross_hazard": 0.9745283223479951
+        }
+      },
+      "gainVsPrevious": 0,
+      "gainVsBaseline": 0,
+      "training": {
+        "jobs": 10000,
+        "truthComposite": 0.9647360229600221,
+        "judgeComposite": 0.6887092197893043,
+        "judgeAgreement": 0.36873026114714574,
+        "judgeScoreAbsError": 0.28315804728594474,
+        "judgeFailures": 0
+      },
+      "learning": {
+        "proposed": 0,
+        "proposalsRejectedByValidation": 74,
+        "promoted": 0,
+        "rejected": 0,
+        "servedLearned": 0,
+        "candidatesLearning": 0,
+        "flaggedForReview": [
+          "cross.au.asbestos-presumption@2",
+          "cross.nz.asbestos-presumption@2",
+          "cross.au.lead-presumption@2",
+          "cross.nz.lead-presumption@2",
+          "cross.electrical-isolation@1",
+          "cross.sagging-ceiling@1",
+          "water.category-deteriorates-with-time@1",
+          "water.grey-water-deteriorates@1",
+          "water.cat2-porous-removal@1",
+          "water.class4-specialty-drying@1",
+          "water.dry-standard-reference@1",
+          "water.daily-monitoring@1",
+          "water.wet-ceiling-insulation@1",
+          "sewage.porous-removal@1",
+          "sewage.containment@1",
+          "sewage.ppe@1",
+          "sewage.au.artg-disinfectant@1",
+          "sewage.vulnerable-occupants@1",
+          "bio.treat-as-infectious@1",
+          "bio.porous-removal@1",
+          "bio.decomposition-migration@1",
+          "bio.au.artg-disinfectant@1",
+          "mould.fix-source-first@1",
+          "mould.condition2-hepa-damp-wipe@1",
+          "mould.physical-removal@2",
+          "mould.containment-negative-air@2",
+          "mould.hidden-investigation@1",
+          "mould.independent-clearance@1",
+          "fire.protein-residue@1",
+          "fire.synthetic-corrosion@1",
+          "fire.dry-clean-first@1",
+          "fire.soot-respiratory-protection@1",
+          "fire.ozone-unoccupied-only@1",
+          "fire.hvac-clean@1",
+          "clan.hazard-assessment-first@1",
+          "clan.manufacture-full-chemical-scope@1",
+          "clan.porous-removal@1",
+          "clan.presumptive-is-screen-only@1",
+          "clan.au.meth-residential-hil@1",
+          "clan.au.meth-commercial-il@1",
+          "clan.nz.rental-max-acceptable@1",
+          "clan.nz.nzs8510-high-use@1"
+        ]
+      },
+      "topGaps": [
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "AU",
+          "jobs": 1550,
+          "share": 0.23875539125077017,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "AU",
+          "jobs": 1534,
+          "share": 0.23629081947011707,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "AU",
+          "jobs": 1399,
+          "share": 0.21549599507085643,
+          "severity": "required",
+          "atomIds": [
+            "cross.au.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_dry_standard_readings",
+          "jurisdiction": "NZ",
+          "jobs": 857,
+          "share": 0.2442987457240593,
+          "severity": "required",
+          "atomIds": [
+            "water.dry-standard-reference@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "water_daily_monitoring",
+          "jurisdiction": "NZ",
+          "jobs": 850,
+          "share": 0.24230330672748004,
+          "severity": "required",
+          "atomIds": [
+            "water.daily-monitoring@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "cross_asbestos_assessment",
+          "jurisdiction": "NZ",
+          "jobs": 772,
+          "share": 0.22006841505131128,
+          "severity": "required",
+          "atomIds": [
+            "cross.nz.asbestos-presumption@2"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_ppe_and_sharps_sweep",
+          "jurisdiction": "AU",
+          "jobs": 569,
+          "share": 0.08764633394947628,
+          "severity": "required",
+          "atomIds": [
+            "bio.treat-as-infectious@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "bio_disinfection",
+          "jurisdiction": "AU",
+          "jobs": 564,
+          "share": 0.08687615526802218,
+          "severity": "required",
+          "atomIds": [
+            "bio.au.artg-disinfectant@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "fire_respiratory_protection",
+          "jurisdiction": "AU",
+          "jobs": 549,
+          "share": 0.08456561922365989,
+          "severity": "required",
+          "atomIds": [
+            "fire.soot-respiratory-protection@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_hazard_assessment",
+          "jurisdiction": "AU",
+          "jobs": 545,
+          "share": 0.08394947627849661,
+          "severity": "required",
+          "atomIds": [
+            "clan.hazard-assessment-first@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "sewage_containment",
+          "jurisdiction": "AU",
+          "jobs": 520,
+          "share": 0.08009858287122612,
+          "severity": "required",
+          "atomIds": [
+            "sewage.containment@1"
+          ]
+        },
+        {
+          "kind": "not_warranted",
+          "itemType": "clan_validation_sampling",
+          "jurisdiction": "AU",
+          "jobs": 505,
+          "share": 0.07778804682686383,
+          "severity": "required",
+          "atomIds": [
+            "clan.au.meth-commercial-il@1",
+            "clan.au.meth-residential-hil@1"
+          ]
+        }
+      ]
+    }
+  ]
+}

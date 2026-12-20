@@ -45,6 +45,8 @@ export interface LoopOptions {
   /** Abort a round when more than this share of judge calls fail. Default 0.2. */
   maxJudgeFailureRate?: number;
   checkpointEvery?: number;
+  /** The engine the run starts from. Default: the shipped atoms (ALL_ATOMS). */
+  baseAtoms?: readonly KnowledgeAtom[];
 }
 
 export interface Candidate {
@@ -254,10 +256,11 @@ export async function runLearningLoop(judge: Judge, options: LoopOptions = {}, r
   const state: LoopState = resume ?? initialState(judge.name, o.seed);
   if (state.judge !== judge.name) throw new Error(`Checkpoint was made with ${state.judge}; refusing to continue it with ${judge.name}`);
   const log = hooks.onProgress ?? (() => {});
+  const base = options.baseAtoms ?? ALL_ATOMS;
   let callsThisRun = 0;
 
   if (state.metrics.length === 0) {
-    const h = evaluateHeldOut(ALL_ATOMS, state.seed, o.holdoutSize, gen);
+    const h = evaluateHeldOut(base, state.seed, o.holdoutSize, gen);
     state.metrics.push({ round: 0, judge: judge.name, jobsJudgedTotal: 0, heldOut: h, gainVsPrevious: 0, gainVsBaseline: 0 });
     log(`baseline held-out composite ${(h.composite * 100).toFixed(2)}%`);
   }
@@ -268,7 +271,7 @@ export async function runLearningLoop(judge: Judge, options: LoopOptions = {}, r
     const acc = partial?.acc ?? newAcc();
     let processed = partial?.processed ?? 0;
 
-    const served = servedAtoms(state.candidates);
+    const served = servedAtoms(state.candidates, base);
     const active = state.candidates.filter((c) => c.status === "candidate").map((c) => c.proposal.atom);
     const marginal = new Set(
       state.candidates.filter((c) => c.status === "candidate" && c.proposal.kind === "new").map((c) => c.proposal.atom.id),
@@ -363,22 +366,22 @@ export async function runLearningLoop(judge: Judge, options: LoopOptions = {}, r
       const p = c.proposal;
       blocked.add(p.kind === "new" ? `${p.jurisdiction}|${p.itemType}` : `${p.jurisdiction}|${p.replaces}`);
     }
-    const nowServed = servedAtoms(state.candidates);
+    const nowServed = servedAtoms(state.candidates, base);
     const taken = state.candidates.map((c) => c.proposal.atom);
     const learned = learnProposals(acc.records, nowServed, taken, blocked, { round });
     for (const p of learned.proposals) state.candidates.push({ proposal: p, proposedRound: round, status: "candidate" });
 
     // ── held-out: the served engine against the hidden expert answer ──
-    const h = evaluateHeldOut(servedAtoms(state.candidates), state.seed, o.holdoutSize, gen);
+    const h = evaluateHeldOut(servedAtoms(state.candidates, base), state.seed, o.holdoutSize, gen);
     const prev = state.metrics[state.metrics.length - 1].heldOut.composite;
-    const base = state.metrics[0].heldOut.composite;
+    const baseline = state.metrics[0].heldOut.composite;
     const metrics: RoundMetrics = {
       round,
       judge: judge.name,
       jobsJudgedTotal: (state.metrics[state.metrics.length - 1].jobsJudgedTotal ?? 0) + acc.judged,
       heldOut: h,
       gainVsPrevious: prev ? (h.composite - prev) / prev : 0,
-      gainVsBaseline: base ? (h.composite - base) / base : 0,
+      gainVsBaseline: baseline ? (h.composite - baseline) / baseline : 0,
       training: {
         jobs: acc.judged,
         truthComposite: acc.truthSum / Math.max(1, acc.judged),

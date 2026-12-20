@@ -72,6 +72,27 @@ Flagged for a hygienist: none of the shipped atoms (all stayed "trusted").
 Not promoted: `learned.fire-dry-soot-removal.au@1` (it only duplicated a
 shipped line; graded on what it adds, it never earned 20 jobs).
 
+## Round 2 (21/12/2026)
+
+Branch `feat/learning-harness-round-2`, stacked on this one. Files:
+`docs/harness-runs/2026-12-21/` (README, three runs, `hygienist-review.md`).
+
+- The round-1 findings are now real, sourced atoms (Condition 2 clean, removal and containment on
+  the condition model, Category 2 porous removal, grey water left standing). The shipped engine
+  starts at **96.57%** held-out (was 94.72%) with zero false scope lines, and the loop needs only
+  2 learned atoms (NZ disinfection, a known gap with no NZ register) to reach the same 97.42%.
+- **OR-branches.** The learner now builds a trigger from up to two AND-clauses joined by OR
+  (`induceDnf`). A second clause is kept only if it adds at least 10 judged-required jobs at 90%
+  precision or better, three required for every not-required, and the whole trigger stays at
+  90% or better. On the round-1 engine (`--base round1`) it recovers the full containment rule
+  blind: Condition 3 and (over 1 m² or HVAC involved). A test proves it on a grid of fact
+  combinations; a second test shows scattered judge noise buys no second clause. Both went red
+  when the feature or its gates were removed.
+- Random judge, 100,000 jobs: flat, 0 promoted, 0 proposals past validation.
+- The expert answer key is unchanged (hash of 20,000 answers identical before and after).
+  Corrections now match atoms on the unversioned id, so re-versioning an atom cannot silently
+  drop one.
+
 ## Guards against fooling ourselves
 
 | Guard | Result |
@@ -111,8 +132,9 @@ down. That is what Jev is for: Jev does not read `expert.ts`, so on the same
 jobs it can flag lines the key does not contain. Those show up as proposals
 and as disagreement with the key, and need a hygienist to decide who is right.
 
-Other known limits: the learner builds AND-rules only, so it found the
-Condition 3 "area > 1" branch but not the "or HVAC" branch; synthetic data has
+Other known limits: until round 2 the learner built AND-rules only, so it found
+the Condition 3 "area > 1" branch but not the "or HVAC" branch (fixed: OR-branches,
+up to two clauses); synthetic data has
 correlations real jobs do not (soot only appears with fire), so every learned
 atom needs hygienist wording and review before it ships; jobs are fictional.
 

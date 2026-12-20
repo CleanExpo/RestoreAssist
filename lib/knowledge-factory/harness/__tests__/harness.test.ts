@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { regulation } from "@/lib/compliance/regulatory-registry";
 import { ALL_ATOMS, FACTS, SOURCES, calibrate, calibrateCounts, evaluateCondition, runKnowledgeFactory, type KnowledgeAtom } from "../..";
 import {
+  ROUND1_ATOMS,
   EXPERT_ADDITIONS,
   EXPERT_CORRECTIONS,
   EXPERT_RULES,
@@ -12,7 +13,9 @@ import {
   evaluateHeldOut,
   factsIn,
   generateJob,
+  dnfToCondition,
   induce,
+  induceDnf,
   learnProposals,
   learningCurveCsv,
   outcomesFrom,
@@ -75,7 +78,9 @@ describe("expert answer key", () => {
       for (const s of r.sources) expect(SOURCES[s], `${r.key} → ${s}`).toBeDefined();
       for (const f of factsIn(r.when)) expect(FACTS[f], `${r.key} → ${f}`).toBeDefined();
     }
-    for (const id of Object.keys(EXPERT_CORRECTIONS)) expect(ALL_ATOMS.some((a) => a.id === id), id).toBe(true);
+    // Corrections name the atom they replace; it may since have been re-versioned.
+    const base = (id: string) => id.replace(/@\d+$/, "");
+    for (const id of Object.keys(EXPERT_CORRECTIONS)) expect(ALL_ATOMS.some((a) => base(a.id) === base(id)), id).toBe(true);
     expect(EXPERT_ADDITIONS.length).toBeGreaterThan(0);
   });
 
@@ -108,8 +113,27 @@ describe("expert answer key", () => {
 
   it("marks physical removal on a Condition 2 job as false scope (founder ruling)", () => {
     const j = jobs(21, 4000).find((x) => x.trueFacts.mouldCondition === "2" && x.facts.visibleMouldGrowth === true)!;
-    const s = scoreAgainstExpert(runKnowledgeFactory(j.facts, j.jurisdiction), j.expert, j.facts);
+    const s = scoreAgainstExpert(runKnowledgeFactory(j.facts, j.jurisdiction, ROUND1_ATOMS), j.expert, j.facts);
     expect(s.falseLines).toContain("mould_physical_removal");
+    // Round 2 engine: the same job gets the Condition 2 clean and no removal.
+    const r2 = scoreAgainstExpert(runKnowledgeFactory(j.facts, j.jurisdiction), j.expert, j.facts);
+    expect(r2.falseLines).not.toContain("mould_physical_removal");
+    expect(r2.missing).not.toContain("mould_hepa_damp_wipe");
+  });
+
+  it("round-2 atoms close the gaps they were written for, with no false lines", () => {
+    let r1 = 0;
+    let r2 = 0;
+    for (const j of jobs(23, 3000)) {
+      r1 += scoreAgainstExpert(runKnowledgeFactory(j.trueFacts, j.jurisdiction, ROUND1_ATOMS), j.expert, j.trueFacts).composite;
+      const s = scoreAgainstExpert(runKnowledgeFactory(j.trueFacts, j.jurisdiction), j.expert, j.trueFacts);
+      r2 += s.composite;
+      // With every fact known, only the NZ disinfection lines may still be missing (known gap, no NZ atom).
+      for (const m of s.missing) expect(["sewage_disinfection", "bio_disinfection"], `${j.id} ${m}`).toContain(m);
+      if (s.missing.length) expect(j.jurisdiction).toBe("NZ");
+      expect(s.falseLines, j.id).toEqual([]);
+    }
+    expect(r2).toBeGreaterThan(r1);
   });
 });
 
@@ -127,10 +151,10 @@ describe("judges", () => {
 });
 
 describe("learner", () => {
-  const recordsFor = (n: number) => {
+  const recordsFor = (n: number, atoms: readonly KnowledgeAtom[] = ROUND1_ATOMS, seed = 31) => {
     const judge = new ReferenceJudge({ noise: 0.05 });
-    return jobs(31, n).map((job): JudgedRecord => {
-      const r = runKnowledgeFactory(job.facts, job.jurisdiction);
+    return jobs(seed, n).map((job): JudgedRecord => {
+      const r = runKnowledgeFactory(job.facts, job.jurisdiction, atoms);
       const j = judge.judgeSync({ id: job.id, jurisdiction: job.jurisdiction, facts: job.facts }, r);
       return {
         jurisdiction: job.jurisdiction,
@@ -144,7 +168,7 @@ describe("learner", () => {
   };
 
   it("recovers the NZ Category 3 disinfection gap blind, from noisy verdicts", () => {
-    const { proposals } = learnProposals(recordsFor(6000), ALL_ATOMS, [], new Set());
+    const { proposals } = learnProposals(recordsFor(6000), ROUND1_ATOMS, [], new Set());
     const nz = proposals.find((p) => p.atom.id === "learned.sewage-disinfection.nz@1");
     expect(nz?.atom.when).toEqual({ fact: "waterCategory", op: "eq", value: "3" });
     expect(nz?.atom.tier).toBe("field_outcome");
@@ -165,9 +189,62 @@ describe("learner", () => {
     expect(induce(pos, neg, t, lits, 0.8, 3).literals).toEqual([]);
   });
 
+  it("OR-branches: recovers the 'over 1 m² OR HVAC' containment rule blind", () => {
+    // Engine with no containment atom at all: the whole rule must be found from verdicts.
+    const engine = ALL_ATOMS.filter((a) => a.action.itemType !== "mould_containment_negative_air");
+    const recs = recordsFor(20000, engine, 41);
+    const { proposals } = learnProposals(recs, engine, [], new Set());
+    const expert = EXPERT_RULES.find((r) => r.itemType === "mould_containment_negative_air")!.when;
+    const grid: Record<string, unknown>[] = [];
+    for (const mouldCondition of ["1", "2", "3"])
+      for (const affectedAreaM2 of [0.4, 1, 1.5, 6, 25])
+        for (const hvacAffected of [true, false])
+          for (const visibleMouldGrowth of [true, false]) grid.push({ mouldCondition, affectedAreaM2, hvacAffected, visibleMouldGrowth });
+    for (const j of ["AU", "NZ"] as const) {
+      const p = proposals.find((x) => x.itemType === "mould_containment_negative_air" && x.jurisdiction === j);
+      expect(p, j).toBeDefined();
+      const hasOr = JSON.stringify(p!.atom.when).includes('"any"');
+      expect(hasOr, JSON.stringify(p!.atom.when)).toBe(true);
+      for (const f of grid)
+        expect(evaluateCondition(p!.atom.when, f as never).value === true, `${j} ${JSON.stringify(f)}`).toBe(evaluateCondition(expert, f as never).value === true);
+    }
+    // The AND-only learner (round 1) cannot express it: it misses the HVAC-only branch.
+    const andOnly = learnProposals(recs, engine, [], new Set(), { maxClauses: 1 }).proposals.find(
+      (x) => x.itemType === "mould_containment_negative_air" && x.jurisdiction === "AU",
+    );
+    expect(evaluateCondition(andOnly!.atom.when, { mouldCondition: "3", affectedAreaM2: 0.4, hvacAffected: true }).value).not.toBe(true);
+  });
+
+  it("OR-branches cannot be bought with noise: random labels induce nothing, and scattered noise buys no second clause", () => {
+    const recs = recordsFor(3000);
+    const lits = candidateLiterals(recs);
+    let x = 11;
+    const rand = () => ((x = (x * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    const pos: number[] = [];
+    const neg: number[] = [];
+    recs.forEach((_, i) => (rand() < 0.5 ? pos : neg).push(i));
+    const t = lits.map((l) => Uint8Array.from(recs, (r) => (evaluateCondition(l, r.facts).value === true ? 1 : 0)));
+    const o = { minRecall: 0.8, maxLiterals: 3, maxClauses: 2, minClauseSupport: 10, minPrecision: 0.9 };
+    expect(induceDnf(pos, neg, t, lits, o).clauses).toEqual([]);
+    // A real rule plus scattered noise: the rule is found, the noise buys no second clause.
+    const pos2: number[] = [];
+    const neg2: number[] = [];
+    recs.forEach((r, i) => (r.facts.waterCategory === "3" || rand() < 0.02 ? pos2 : neg2).push(i));
+    const d = induceDnf(pos2, neg2, t, lits, o);
+    expect(d.clauses).toEqual([[{ fact: "waterCategory", op: "eq", value: "3" }]]);
+  });
+
+  it("dnfToCondition pulls shared tests out of the branches", () => {
+    const a = { fact: "mouldCondition", op: "eq", value: "3" } as const;
+    const b = { fact: "affectedAreaM2", op: "gt", value: 1 } as const;
+    const c = { fact: "hvacAffected", op: "truthy" } as const;
+    expect(dnfToCondition([[a, b], [a, c]])).toEqual({ all: [a, { any: [b, c] }] });
+    expect(dnfToCondition([[a]])).toEqual(a);
+  });
+
   it("validation refuses unsafe or unsupported proposals", () => {
     const base = ALL_ATOMS.find((a) => a.id === "cross.electrical-isolation@1")!;
-    const o = { minSupport: 20, minPrecision: 0.9, minRecallNew: 0.8, minRecallRevision: 0.85, maxLiterals: 3, round: 1 };
+    const o = { minSupport: 20, minPrecision: 0.9, minRecallNew: 0.8, minRecallRevision: 0.85, maxLiterals: 3, maxClauses: 2, minClauseSupport: 10, round: 1 };
     const rev: Proposal = {
       kind: "revision",
       replaces: base.id,
@@ -228,7 +305,7 @@ describe("the loop", () => {
   });
 
   it("improves the held-out score when the judge is informative", async () => {
-    const s = await runLearningLoop(new ReferenceJudge({ noise: 0.05 }), small);
+    const s = await runLearningLoop(new ReferenceJudge({ noise: 0.05 }), { ...small, baseAtoms: ROUND1_ATOMS });
     const first = s.metrics[0].heldOut;
     const last = s.metrics[s.metrics.length - 1].heldOut;
     expect(last.composite - first.composite).toBeGreaterThan(0.015);
@@ -236,7 +313,7 @@ describe("the loop", () => {
     expect(s.candidates.some((c) => c.status === "promoted")).toBe(true);
     // Never promotes a narrowing of a stop-work or government atom.
     for (const c of s.candidates.filter((x) => x.proposal.kind === "revision")) {
-      const orig = ALL_ATOMS.find((a) => a.id === c.proposal.replaces)!;
+      const orig = ROUND1_ATOMS.find((a) => a.id === c.proposal.replaces)!;
       expect(orig.severity).not.toBe("stop_work");
       expect(orig.tier).not.toBe("government");
     }
