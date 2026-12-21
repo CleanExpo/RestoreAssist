@@ -802,7 +802,16 @@ test("semantic workflow inspection covers the current workflow population", () =
     .filter((name) => /\.ya?ml$/i.test(name));
   // A deliberate review tripwire: adding a workflow must force someone to
   // re-confirm the inspection below still holds over the new population.
-  // Reviewed 2026-12-04 at 34 -> 35: ready-guard.yml (RA-8888). Runs on
+  // Reviewed 2026-12-21 at 35 -> 36: nexus-receipt-retry.yml (RA-9235). Runs on a
+  // two-hourly schedule and workflow_dispatch only, never on a pull request, so only the
+  // default branch's copy runs; contents/pull-requests/statuses: read and actions: write,
+  // no secrets beyond the job token, no environment, no install, no migrate, no deploy.
+  // Checkout (persist-credentials false) and setup-node SHA-pinned; runs
+  // scripts/ci/nexus-receipt/retry.mjs, which reads open PRs and their receipt statuses
+  // and re-runs at most four existing receipt runs. findReleaseBootstrapViolations
+  // returned 0 over all 36, and on an exported copy flagged a planted
+  // `actions/checkout@v4` in this file.
+  // Prior review 2026-12-04 at 34 -> 35: ready-guard.yml (RA-8888). Runs on
   // pull_request (ready_for_review, synchronize, reopened) for same-repo,
   // non-draft PRs only; contents/checks/statuses: read and pull-requests: write,
   // no secrets beyond the job token, no environment, no install, no migrate, no
@@ -855,7 +864,7 @@ test("semantic workflow inspection covers the current workflow population", () =
   // Prior review 2026-11-02 at 26 -> 27: check-visuals.yml (PR 2483).
   // Prior reviews 2026-09-21 at 25 -> 26 (RA-7466) and 24 -> 25 (RA-7597);
   // 2026-09-06 at 20 -> 24.
-  assert.equal(workflowPopulation.length, 35);
+  assert.equal(workflowPopulation.length, 36);
   assert.deepEqual(findReleaseBootstrapViolations(process.cwd()), []);
 });
 
