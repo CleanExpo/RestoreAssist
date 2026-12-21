@@ -1,3 +1,5 @@
+import { PARTNER_BRAND_SELECT } from "@/lib/white-label/get-platform-brand";
+import { resolvePlatformBrand } from "@/lib/white-label/platform-brand";
 import { resolvePortalAccess } from "@/lib/portal/resolve-portal-inspection";
 import { loadBusinessContactForJob, loadBusinessContactForPortalToken, telHref } from "@/lib/portal/business-contact";
 import { PortalLinkExpired } from "@/components/portal/PortalLinkExpired";
@@ -74,6 +76,7 @@ export default async function ClientPortalPage({ params }: PageProps) {
               name: true,
               logoUrl: true,
               aboutCopy: true,
+              partnerBrand: { select: PARTNER_BRAND_SELECT },
             },
           },
         },
@@ -115,6 +118,7 @@ export default async function ClientPortalPage({ params }: PageProps) {
     <ClientPortalShell
       brandName={org?.name}
       logoUrl={org?.logoUrl}
+      platform={resolvePlatformBrand(org?.partnerBrand ?? null)}
       inspectionNumber={inspection.inspectionNumber}
       inspectionDate={inspectionDate}
     >

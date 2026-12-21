@@ -11,6 +11,10 @@ import {
   clientPortalTextLink,
 } from "@/lib/portal/client-portal-theme";
 import { PORTAL_PATHS } from "@/lib/portal/recovery-paths";
+import {
+  RESTOREASSIST_PLATFORM_BRAND,
+  type PlatformBrand,
+} from "@/lib/white-label/platform-brand";
 
 type Props = {
   children: ReactNode;
@@ -20,6 +24,8 @@ type Props = {
   inspectionDate?: string;
   footer?: ReactNode;
   className?: string;
+  /** White-label platform brand; RestoreAssist when absent. */
+  platform?: Pick<PlatformBrand, "productName" | "logoUrl">;
 };
 
 export function ClientPortalShell({
@@ -30,8 +36,9 @@ export function ClientPortalShell({
   inspectionDate,
   footer,
   className,
+  platform = RESTOREASSIST_PLATFORM_BRAND,
 }: Props) {
-  const displayBrand = brandName?.trim() || "RestoreAssist";
+  const displayBrand = brandName?.trim() || platform.productName;
   const isContractorBranded = Boolean(brandName?.trim());
 
   return (
@@ -55,8 +62,9 @@ export function ClientPortalShell({
               />
             ) : (
               <Image
-                src="/logo.png"
+                src={platform.logoUrl}
                 alt=""
+                data-pv-allow="logo"
                 width={36}
                 height={36}
                 className="h-9 w-9 object-contain opacity-90"
@@ -106,7 +114,7 @@ export function ClientPortalShell({
           <>
             <p className="text-xs text-slate-500">
               Powered by{" "}
-              <span className="font-semibold text-brand-harbour-400/90">RestoreAssist</span>
+              <span className="font-semibold text-brand-harbour-400/90">{platform.productName}</span>
             </p>
             <p className="mt-1 text-xs text-slate-500">
               For job questions, contact your restoration team.

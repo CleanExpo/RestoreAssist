@@ -245,6 +245,13 @@ export const ENV_SCHEMA = {
   SCOUT_AGENT_LLM_PROVIDER: { required: false },
   TENANT_DATABASE_HOST_ALLOWLIST: { required: false },
   TENANT_DATABASE_PROVISIONING_ENABLED: { required: false },
+  // Deployment-level brand for a self-hosted white-label server (lib/white-label).
+  WHITE_LABEL_PRODUCT_NAME: { required: false },
+  WHITE_LABEL_LOGO_URL: { required: false },
+  WHITE_LABEL_PRIMARY_COLOR: { required: false },
+  WHITE_LABEL_SUPPORT_EMAIL: { required: false },
+  WHITE_LABEL_SENDER_NAME: { required: false },
+  WHITE_LABEL_ASSISTANT_NAME: { required: false },
   NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: { required: false },
   PLATFORM_SUPPORT_DEV_OPEN: { required: false },
 } as const satisfies Record<string, EnvVarSpec>;

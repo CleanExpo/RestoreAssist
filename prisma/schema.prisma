@@ -1029,6 +1029,10 @@ enum HydrationStatus {
 model Organization {
   id                 String              @id @default(cuid())
   name               String
+  // White-label platform brand (lib/white-label/platform-brand.ts). Null =
+  // RestoreAssist (or the deployment's WHITE_LABEL_* env on a self-hosted server).
+  partnerBrandId     String?
+  partnerBrand       PartnerBrand?       @relation(fields: [partnerBrandId], references: [id], onDelete: SetNull)
   ownerId            String
   owner              User                @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   members            User[]
@@ -1109,6 +1113,8 @@ model Organization {
   updatedAt DateTime @updatedAt
 
   @@index([ownerId])
+
+  @@index([partnerBrandId])
 }
 
 /// Mining pilot slice 6: one training record for one staff member, kept by
@@ -9534,4 +9540,21 @@ model InboundJobMessage {
 
   @@index([organizationId, userId, status, createdAt])
   @@index([inspectionId])
+}
+
+/// White-label partner brand: the product a partner's organisations see in
+/// place of "RestoreAssist" (first partner: RackVant, product "Lucas").
+/// Read only via getPlatformBrandForOrganization(orgId). Every field except the
+/// product name falls through to the deployment env, then RestoreAssist.
+model PartnerBrand {
+  id            String         @id @default(cuid())
+  productName   String
+  logoUrl       String?
+  primaryColor  String?
+  supportEmail  String?
+  senderName    String?
+  assistantName String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  organizations Organization[]
 }
