@@ -38,8 +38,6 @@ import {
 } from "@/lib/iicrc-dry-standards";
 import { safeRetrieveSimilarJobs } from "@/lib/ai/rag-context";
 import { canSeeMoney } from "@/lib/auth/redact-money";
-import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
-import { getEffectiveSubscription } from "@/lib/organization-credits";
 import {
   getClaimTypePrompt,
   getMultiClaimPrompt,
@@ -88,10 +86,10 @@ export async function POST(
 
     const ALLOWED_SUBSCRIPTION_STATUSES = ["TRIAL", "ACTIVE", "LIFETIME"];
 
-    // The business's plan, not the caller's own row: a technician or manager
-    // works under the owner's subscription (getEffectiveSubscription resolves
-    // the organisation owner; a user with no organisation reads their own).
-    const user = await getEffectiveSubscription(session.user.id);
+    const user = await prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: { id: true, subscriptionStatus: true },
+    });
 
     if (!user) {
       return apiError(request, {
@@ -156,19 +154,9 @@ export async function POST(
       });
     }
 
-    // The office's reach, plus the technician assigned to the job (D-028).
-    const write = await assertInspectionAssignedWrite(session, inspectionId);
-    if (!write.ok) {
-      return apiError(request, {
-        code: write.status === 401 ? "UNAUTHORIZED" : "NOT_FOUND",
-        message: write.status === 401 ? "Unauthorized" : "Inspection not found",
-        status: write.status === 401 ? 401 : 404,
-      });
-    }
-
     // Load full inspection with all related data
     const inspection = await prisma.inspection.findFirst({
-      where: write.data.inspectionManyWhere,
+      where: { id: inspectionId, userId: session.user.id },
       include: {
         moistureReadings: {
           orderBy: { createdAt: "desc" },
