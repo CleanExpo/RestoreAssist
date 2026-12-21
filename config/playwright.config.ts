@@ -34,20 +34,20 @@ export default defineConfig({
     { name: "setup", testMatch: /auth\.setup\.ts/ },
     {
       name: "chromium",
-      testIgnore: [/auth\.setup\.ts/, /walkthrough\//, /one-setup-path\//, /offline-cold-start\//, /report-canary\//],
+      testIgnore: [/auth\.setup\.ts/, /walkthrough\//, /one-setup-path\//, /offline-cold-start\//, /report-canary\//, /journeys\//],
       use: { ...devices["Desktop Chrome"] },
       dependencies: ["setup"],
     },
     {
       name: "mobile-chrome",
-      testIgnore: [/auth\.setup\.ts/, /walkthrough\//, /one-setup-path\//, /offline-cold-start\//, /report-canary\//],
+      testIgnore: [/auth\.setup\.ts/, /walkthrough\//, /one-setup-path\//, /offline-cold-start\//, /report-canary\//, /journeys\//],
       grep: /@smoke/,
       use: { ...devices["Pixel 5"] },
       dependencies: ["setup"],
     },
     {
       name: "tablet-chrome",
-      testIgnore: [/auth\.setup\.ts/, /walkthrough\//, /one-setup-path\//, /offline-cold-start\//, /report-canary\//],
+      testIgnore: [/auth\.setup\.ts/, /walkthrough\//, /one-setup-path\//, /offline-cold-start\//, /report-canary\//, /journeys\//],
       grep: /@smoke/,
       use: {
         ...devices["Desktop Chrome"],

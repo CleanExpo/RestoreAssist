@@ -8,8 +8,9 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { SketchEditorV2 } from "@/components/sketch/SketchEditorV2";
 import type { CaptureHydrationFloor } from "@/lib/sketch/capture-floor-hydration";
+import { linkReplyKind, TEMPORARY_LINK_MESSAGE } from "@/lib/public-link-reply";
 
-type LoadState = "loading" | "ready" | "invalid" | "network";
+type LoadState = "loading" | "ready" | "invalid" | "network" | "temporary";
 
 export default function HomeownerCapturePage() {
   const params = useParams<{ token: string }>();
@@ -29,7 +30,7 @@ export default function HomeownerCapturePage() {
         const res = await fetch(`/api/capture/${token}`);
         if (cancelled) return;
         if (!res.ok) {
-          setState("invalid");
+          setState(linkReplyKind(res.status));
           return;
         }
         const data = (await res.json()) as {
@@ -68,6 +69,28 @@ export default function HomeownerCapturePage() {
           <p className="text-sm text-white/60" role="alert">
             We couldn’t reach the server. Check your connection and refresh the
             page.
+          </p>
+          <button
+            type="button"
+            className="min-h-11 px-4 py-2 rounded-lg bg-brand-harbour-600 text-white text-sm font-medium"
+            onClick={() => window.location.reload()}
+          >
+            Try again
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  if (state === "temporary") {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-brand-deep px-6 text-center">
+        <div className="max-w-sm space-y-3">
+          <h1 className="text-lg font-semibold text-white">
+            Your capture session didn’t load
+          </h1>
+          <p className="text-sm text-white/60" role="alert">
+            {TEMPORARY_LINK_MESSAGE}
           </p>
           <button
             type="button"

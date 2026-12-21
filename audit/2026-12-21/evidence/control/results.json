@@ -1,0 +1,245 @@
+{
+  "config": {
+    "argv": [
+      "/usr/local/lib/node/bin/node",
+      "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/node_modules/.bin/playwright",
+      "test",
+      "-c",
+      "e2e/journeys/playwright.config.ts",
+      "--project=phone",
+      "-g",
+      "outage"
+    ],
+    "configFile": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/playwright.config.ts",
+    "rootDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/control/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "desktop",
+        "name": "desktop",
+        "testDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 180000
+      },
+      {
+        "outputDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/control/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "tablet",
+        "name": "tablet",
+        "testDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 180000
+      },
+      {
+        "outputDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/control/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "phone",
+        "name": "phone",
+        "testDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 180000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/control/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "phone",
+        "testDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "snapshotDir": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 180000,
+        "use": {
+          "baseURL": "http://localhost:3217",
+          "trace": "retain-on-failure",
+          "screenshot": "only-on-failure",
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.8195.19 Safari/537.36",
+          "viewport": {
+            "width": 390,
+            "height": 844
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": true,
+          "hasTouch": true,
+          "defaultBrowserType": "chromium",
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          }
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "webServer": [],
+        "__projectId": "phone"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/control/results.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.66.0",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "visitor-and-link-journeys.spec.ts",
+      "file": "visitor-and-link-journeys.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "J10 client: token links",
+          "file": "visitor-and-link-journeys.spec.ts",
+          "line": 87,
+          "column": 6,
+          "specs": [
+            {
+              "title": "unexpected: during an outage every link offers a retry, never a dead end",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 180000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "phone",
+                  "projectName": "phone",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 5718,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByRole('button', { name: /try again/i })\nExpected: visible\nTimeout: 5000ms\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect \"toBeVisible\" getByRole('button', { name: /try again/i }) with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for getByRole('button', { name: /try again/i })\u001b[22m\n",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByRole('button', { name: /try again/i })\nExpected: visible\nTimeout: 5000ms\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect \"toBeVisible\" getByRole('button', { name: /try again/i }) with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for getByRole('button', { name: /try again/i })\u001b[22m\n\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:105:68",
+                        "location": {
+                          "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                          "column": 68,
+                          "line": 105
+                        },
+                        "snippet": "  103 |\n  104 |     await page.goto(`/capture/${CAPTURE_TOKEN}`);\n> 105 |     await expect(page.getByRole(\"button\", { name: /try again/i })).toBeVisible();\n      |                                                                    ^\n  106 |     await expect(page.locator(\"body\")).not.toContainText(deadEnd);\n  107 |\n  108 |     await page.goto(`/invoices/public/${UUID_TOKEN}`);"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                            "column": 68,
+                            "line": 105
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m\u001b[2m).\u001b[22mtoBeVisible\u001b[2m(\u001b[22m\u001b[2m)\u001b[22m failed\n\nLocator: getByRole('button', { name: /try again/i })\nExpected: visible\nTimeout: 5000ms\nError: element(s) not found\n\nCall log:\n\u001b[2m  - Expect \"toBeVisible\" getByRole('button', { name: /try again/i }) with timeout 5000ms\u001b[22m\n\u001b[2m  - waiting for getByRole('button', { name: /try again/i })\u001b[22m\n\n\n  103 |\n  104 |     await page.goto(`/capture/${CAPTURE_TOKEN}`);\n> 105 |     await expect(page.getByRole(\"button\", { name: /try again/i })).toBeVisible();\n      |                                                                    ^\n  106 |     await expect(page.locator(\"body\")).not.toContainText(deadEnd);\n  107 |\n  108 |     await page.goto(`/invoices/public/${UUID_TOKEN}`);\n    at /Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts:105:68"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-20T21:45:04.393Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/control/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-phone/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/control/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-phone/error-context.md"
+                        },
+                        {
+                          "name": "trace",
+                          "contentType": "application/zip",
+                          "path": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/audit/2026-12-21/evidence/control/test-results/visitor-and-link-journeys--2b038-rs-a-retry-never-a-dead-end-phone/trace.zip"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/Users/phillmcgurk/agent-wt/queue/RestoreAssist-20261221-073053-81863/e2e/journeys/visitor-and-link-journeys.spec.ts",
+                        "column": 68,
+                        "line": 105
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "6ebe8a79710711ee4cc4-0df6ffcf7aea5f7b2c05",
+              "file": "visitor-and-link-journeys.spec.ts",
+              "line": 100,
+              "column": 3
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-20T21:45:03.996Z",
+    "duration": 6430.897,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 1,
+    "flaky": 0
+  }
+}

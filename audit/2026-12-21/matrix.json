@@ -1,0 +1,1439 @@
+{
+  "format": 2,
+  "product": "RestoreAssist",
+  "environment": "local",
+  "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+  "deployment_source": "not a deployment: local `next dev` on the MacBook at this commit (git rev-parse HEAD in the audit worktree, 21/12/2026), database unavailable to the app (unmigrated throwaway walk database)",
+  "verifiers": [
+    "claude",
+    "cursor"
+  ],
+  "cells": [
+    {
+      "id": "J1-visitor-desktop-happy",
+      "journey": "J1 visitor to sign-up, trial and dashboard",
+      "role": "visitor",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "runs": {
+        "claude": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J1-visitor-happy-desktop.png"
+          ]
+        },
+        "cursor": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J1-visitor-desktop-happy.png"
+          ],
+          "note": "From /pricing, Start free opened /signup with name, email, password, confirm password, terms and Create Account visible and usable at 1440x900."
+        }
+      }
+    },
+    {
+      "id": "J1-visitor-tablet-happy",
+      "journey": "J1 visitor to sign-up, trial and dashboard",
+      "role": "visitor",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "runs": {
+        "claude": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J1-visitor-happy-tablet.png"
+          ]
+        },
+        "cursor": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J1-visitor-tablet-happy.png"
+          ],
+          "note": "From /pricing the menu Start free opened a usable /signup form at 768x1024; all required fields and Create Account could be filled."
+        }
+      }
+    },
+    {
+      "id": "J1-visitor-phone-happy",
+      "journey": "J1 visitor to sign-up, trial and dashboard",
+      "role": "visitor",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "runs": {
+        "claude": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J1-visitor-happy-phone.png"
+          ]
+        },
+        "cursor": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J1-visitor-phone-happy.png"
+          ],
+          "note": "From /pricing the menu Start free opened a usable /signup form at 390x844; all required fields and Create Account could be filled."
+        }
+      }
+    },
+    {
+      "id": "J1-visitor-desktop-invalid",
+      "journey": "J1 visitor to sign-up, trial and dashboard",
+      "role": "visitor",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "runs": {
+        "claude": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J1-visitor-invalid-desktop.png"
+          ]
+        },
+        "cursor": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J1-visitor-desktop-invalid.png"
+          ],
+          "note": "Invalid sign-up stayed on /signup, showed why (bad email, password under 12 characters, passwords do not match), and made no successful POST /api/auth/register."
+        }
+      }
+    },
+    {
+      "id": "J1-visitor-tablet-invalid",
+      "journey": "J1 visitor to sign-up, trial and dashboard",
+      "role": "visitor",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "runs": {
+        "claude": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J1-visitor-invalid-tablet.png"
+          ]
+        },
+        "cursor": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J1-visitor-tablet-invalid.png"
+          ],
+          "note": "Invalid sign-up stayed on /signup at 768x1024, showed why, and made no successful POST /api/auth/register."
+        }
+      }
+    },
+    {
+      "id": "J1-visitor-phone-invalid",
+      "journey": "J1 visitor to sign-up, trial and dashboard",
+      "role": "visitor",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "runs": {
+        "claude": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J1-visitor-invalid-phone.png"
+          ]
+        },
+        "cursor": {
+          "result": "PASS",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J1-visitor-phone-invalid.png"
+          ],
+          "note": "Invalid sign-up stayed on /signup at 390x844, showed why, and made no successful POST /api/auth/register."
+        }
+      }
+    },
+    {
+      "id": "J1-visitor-desktop-persistence",
+      "journey": "J1 visitor to sign-up, trial and dashboard",
+      "role": "visitor",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J1-visitor-tablet-persistence",
+      "journey": "J1 visitor to sign-up, trial and dashboard",
+      "role": "visitor",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J1-visitor-phone-persistence",
+      "journey": "J1 visitor to sign-up, trial and dashboard",
+      "role": "visitor",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J2-visitor-desktop-happy",
+      "journey": "J2 sign-up parity (Google web, Apple and Google native)",
+      "role": "visitor",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs a Google OAuth test client and Apple sign-in on a device, plus the seeded walk database (Phill)"
+    },
+    {
+      "id": "J2-visitor-tablet-happy",
+      "journey": "J2 sign-up parity (Google web, Apple and Google native)",
+      "role": "visitor",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs a Google OAuth test client and Apple sign-in on a device, plus the seeded walk database (Phill)"
+    },
+    {
+      "id": "J2-visitor-phone-happy",
+      "journey": "J2 sign-up parity (Google web, Apple and Google native)",
+      "role": "visitor",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs a Google OAuth test client and Apple sign-in on a device, plus the seeded walk database (Phill)"
+    },
+    {
+      "id": "J2-visitor-desktop-invalid",
+      "journey": "J2 sign-up parity (Google web, Apple and Google native)",
+      "role": "visitor",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs a Google OAuth test client and Apple sign-in on a device, plus the seeded walk database (Phill)"
+    },
+    {
+      "id": "J2-visitor-tablet-invalid",
+      "journey": "J2 sign-up parity (Google web, Apple and Google native)",
+      "role": "visitor",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs a Google OAuth test client and Apple sign-in on a device, plus the seeded walk database (Phill)"
+    },
+    {
+      "id": "J2-visitor-phone-invalid",
+      "journey": "J2 sign-up parity (Google web, Apple and Google native)",
+      "role": "visitor",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs a Google OAuth test client and Apple sign-in on a device, plus the seeded walk database (Phill)"
+    },
+    {
+      "id": "J2-visitor-desktop-persistence",
+      "journey": "J2 sign-up parity (Google web, Apple and Google native)",
+      "role": "visitor",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs a Google OAuth test client and Apple sign-in on a device, plus the seeded walk database (Phill)"
+    },
+    {
+      "id": "J2-visitor-tablet-persistence",
+      "journey": "J2 sign-up parity (Google web, Apple and Google native)",
+      "role": "visitor",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs a Google OAuth test client and Apple sign-in on a device, plus the seeded walk database (Phill)"
+    },
+    {
+      "id": "J2-visitor-phone-persistence",
+      "journey": "J2 sign-up parity (Google web, Apple and Google native)",
+      "role": "visitor",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs a Google OAuth test client and Apple sign-in on a device, plus the seeded walk database (Phill)"
+    },
+    {
+      "id": "J3-owner-desktop-happy",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "owner",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-owner-tablet-happy",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "owner",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-owner-phone-happy",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "owner",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-owner-desktop-invalid",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "owner",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-owner-tablet-invalid",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "owner",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-owner-phone-invalid",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "owner",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-owner-desktop-persistence",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "owner",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-owner-tablet-persistence",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "owner",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-owner-phone-persistence",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "owner",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-technician-desktop-happy",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "technician",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-technician-tablet-happy",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "technician",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-technician-phone-happy",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "technician",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-technician-desktop-invalid",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "technician",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-technician-tablet-invalid",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "technician",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-technician-phone-invalid",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "technician",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-technician-desktop-persistence",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "technician",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-technician-tablet-persistence",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "technician",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J3-technician-phone-persistence",
+      "journey": "J3 first job: book, allocate, technician sees scope only",
+      "role": "technician",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-technician-desktop-happy",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "technician",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-technician-tablet-happy",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "technician",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-technician-phone-happy",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "technician",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-technician-desktop-invalid",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "technician",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-technician-tablet-invalid",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "technician",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-technician-phone-invalid",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "technician",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-technician-desktop-persistence",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "technician",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-technician-tablet-persistence",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "technician",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-technician-phone-persistence",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "technician",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-client-desktop-happy",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "client",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-client-tablet-happy",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "client",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-client-phone-happy",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "client",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-client-desktop-invalid",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "client",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-client-tablet-invalid",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "client",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-client-phone-invalid",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "client",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-client-desktop-persistence",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "client",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-client-tablet-persistence",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "client",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J4-client-phone-persistence",
+      "journey": "J4 site capture, rooms and moisture readings",
+      "role": "client",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J5-owner-desktop-happy",
+      "journey": "J5 report and PDF",
+      "role": "owner",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J5-owner-tablet-happy",
+      "journey": "J5 report and PDF",
+      "role": "owner",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J5-owner-phone-happy",
+      "journey": "J5 report and PDF",
+      "role": "owner",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J5-owner-desktop-invalid",
+      "journey": "J5 report and PDF",
+      "role": "owner",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J5-owner-tablet-invalid",
+      "journey": "J5 report and PDF",
+      "role": "owner",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J5-owner-phone-invalid",
+      "journey": "J5 report and PDF",
+      "role": "owner",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J5-owner-desktop-persistence",
+      "journey": "J5 report and PDF",
+      "role": "owner",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J5-owner-tablet-persistence",
+      "journey": "J5 report and PDF",
+      "role": "owner",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J5-owner-phone-persistence",
+      "journey": "J5 report and PDF",
+      "role": "owner",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-owner-desktop-happy",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "owner",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-owner-tablet-happy",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "owner",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-owner-phone-happy",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "owner",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-owner-desktop-invalid",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "owner",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-owner-tablet-invalid",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "owner",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-owner-phone-invalid",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "owner",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-owner-desktop-persistence",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "owner",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-owner-tablet-persistence",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "owner",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-owner-phone-persistence",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "owner",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-technician-desktop-happy",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "technician",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-technician-tablet-happy",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "technician",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-technician-phone-happy",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "technician",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-technician-desktop-invalid",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "technician",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-technician-tablet-invalid",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "technician",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-technician-phone-invalid",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "technician",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-technician-desktop-persistence",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "technician",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-technician-tablet-persistence",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "technician",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J6-technician-phone-persistence",
+      "journey": "J6 scope to estimate to invoice, prices hidden from technicians",
+      "role": "technician",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J7-owner-desktop-happy",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "owner",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also a test inbox for Mailtrap sandbox (Phill)"
+    },
+    {
+      "id": "J7-owner-tablet-happy",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "owner",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also a test inbox for Mailtrap sandbox (Phill)"
+    },
+    {
+      "id": "J7-owner-phone-happy",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "owner",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also a test inbox for Mailtrap sandbox (Phill)"
+    },
+    {
+      "id": "J7-owner-desktop-invalid",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "owner",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also a test inbox for Mailtrap sandbox (Phill)"
+    },
+    {
+      "id": "J7-owner-tablet-invalid",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "owner",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also a test inbox for Mailtrap sandbox (Phill)"
+    },
+    {
+      "id": "J7-owner-phone-invalid",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "owner",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also a test inbox for Mailtrap sandbox (Phill)"
+    },
+    {
+      "id": "J7-owner-desktop-persistence",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "owner",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also a test inbox for Mailtrap sandbox (Phill)"
+    },
+    {
+      "id": "J7-owner-tablet-persistence",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "owner",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also a test inbox for Mailtrap sandbox (Phill)"
+    },
+    {
+      "id": "J7-owner-phone-persistence",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "owner",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also a test inbox for Mailtrap sandbox (Phill)"
+    },
+    {
+      "id": "J7-client-desktop-happy",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "client",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J7-client-tablet-happy",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "client",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J7-client-phone-happy",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "client",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J7-client-desktop-invalid",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "client",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J7-client-tablet-invalid",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "client",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J7-client-phone-invalid",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "client",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J7-client-desktop-persistence",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "client",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J7-client-tablet-persistence",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "client",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J7-client-phone-persistence",
+      "journey": "J7 invoice sent, client pays, marked paid, job closed",
+      "role": "client",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J8-owner-desktop-happy",
+      "journey": "J8 licence: trial to A$99 subscription, renewal, lapse",
+      "role": "owner",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J8-owner-tablet-happy",
+      "journey": "J8 licence: trial to A$99 subscription, renewal, lapse",
+      "role": "owner",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J8-owner-phone-happy",
+      "journey": "J8 licence: trial to A$99 subscription, renewal, lapse",
+      "role": "owner",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J8-owner-desktop-invalid",
+      "journey": "J8 licence: trial to A$99 subscription, renewal, lapse",
+      "role": "owner",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J8-owner-tablet-invalid",
+      "journey": "J8 licence: trial to A$99 subscription, renewal, lapse",
+      "role": "owner",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J8-owner-phone-invalid",
+      "journey": "J8 licence: trial to A$99 subscription, renewal, lapse",
+      "role": "owner",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J8-owner-desktop-persistence",
+      "journey": "J8 licence: trial to A$99 subscription, renewal, lapse",
+      "role": "owner",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J8-owner-tablet-persistence",
+      "journey": "J8 licence: trial to A$99 subscription, renewal, lapse",
+      "role": "owner",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J8-owner-phone-persistence",
+      "journey": "J8 licence: trial to A$99 subscription, renewal, lapse",
+      "role": "owner",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J9-owner-desktop-happy",
+      "journey": "J9 add-on purchase unlocks the feature",
+      "role": "owner",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J9-owner-tablet-happy",
+      "journey": "J9 add-on purchase unlocks the feature",
+      "role": "owner",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J9-owner-phone-happy",
+      "journey": "J9 add-on purchase unlocks the feature",
+      "role": "owner",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J9-owner-desktop-invalid",
+      "journey": "J9 add-on purchase unlocks the feature",
+      "role": "owner",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J9-owner-tablet-invalid",
+      "journey": "J9 add-on purchase unlocks the feature",
+      "role": "owner",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J9-owner-phone-invalid",
+      "journey": "J9 add-on purchase unlocks the feature",
+      "role": "owner",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J9-owner-desktop-persistence",
+      "journey": "J9 add-on purchase unlocks the feature",
+      "role": "owner",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J9-owner-tablet-persistence",
+      "journey": "J9 add-on purchase unlocks the feature",
+      "role": "owner",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J9-owner-phone-persistence",
+      "journey": "J9 add-on purchase unlocks the feature",
+      "role": "owner",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4167",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue; also Stripe test-mode keys for the local server (Phill)"
+    },
+    {
+      "id": "J10-client-desktop-happy",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "desktop",
+      "case": "happy",
+      "linear": "UNI-4169",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J10-client-tablet-happy",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "tablet",
+      "case": "happy",
+      "linear": "UNI-4169",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J10-client-phone-happy",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "phone",
+      "case": "happy",
+      "linear": "UNI-4169",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J10-client-desktop-invalid",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "desktop",
+      "case": "invalid",
+      "linear": "UNI-4169",
+      "runs": {
+        "claude": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J10-client-invalid-desktop.png"
+          ]
+        },
+        "cursor": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J10-client-desktop-invalid.png"
+          ],
+          "note": "Malformed invoice and portal links were not called invalid; capture returned 429 and also did not say the link was invalid."
+        }
+      }
+    },
+    {
+      "id": "J10-client-tablet-invalid",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "tablet",
+      "case": "invalid",
+      "linear": "UNI-4169",
+      "runs": {
+        "claude": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J10-client-invalid-tablet.png"
+          ]
+        },
+        "cursor": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J10-client-tablet-invalid.png"
+          ],
+          "note": "At 768x1024 a malformed invoice link said the problem was temporary, and a malformed portal link did not say the link is invalid."
+        }
+      }
+    },
+    {
+      "id": "J10-client-phone-invalid",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "phone",
+      "case": "invalid",
+      "linear": "UNI-4169",
+      "runs": {
+        "claude": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J10-client-invalid-phone.png"
+          ]
+        },
+        "cursor": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J10-client-phone-invalid.png"
+          ],
+          "note": "At 390x844 a malformed invoice link said the problem was temporary, and a malformed portal link did not say the link is invalid."
+        }
+      }
+    },
+    {
+      "id": "J10-client-desktop-persistence",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "desktop",
+      "case": "persistence",
+      "linear": "UNI-4169",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J10-client-tablet-persistence",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "tablet",
+      "case": "persistence",
+      "linear": "UNI-4169",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J10-client-phone-persistence",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "phone",
+      "case": "persistence",
+      "linear": "UNI-4169",
+      "blocker": "needs the migrated throwaway walk database with seeded test accounts: the migration step (throwaway_db.py run ... prisma migrate deploy) was refused by this headless session's permission layer on 21/12/2026. Owner: next interactive run or the Mac Mini queue"
+    },
+    {
+      "id": "J10-client-desktop-unexpected",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "desktop",
+      "case": "unexpected",
+      "linear": "UNI-4169",
+      "runs": {
+        "claude": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J10-client-unexpected-desktop.png"
+          ]
+        },
+        "cursor": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J10-client-desktop-unexpected.png"
+          ],
+          "note": "Well-formed invoice, sign, portal and invite showed Try again during the outage, but capture returned 429, which is not proof of an outage."
+        }
+      }
+    },
+    {
+      "id": "J10-client-tablet-unexpected",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "tablet",
+      "case": "unexpected",
+      "linear": "UNI-4169",
+      "runs": {
+        "claude": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J10-client-unexpected-tablet.png"
+          ]
+        },
+        "cursor": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J10-client-tablet-unexpected.png"
+          ],
+          "note": "At 768x1024 well-formed invoice, sign, portal and invite were retryable, but capture returned 429 rather than an outage response."
+        }
+      }
+    },
+    {
+      "id": "J10-client-phone-unexpected",
+      "journey": "J10 token links (sign, capture, invoice, portal, invite)",
+      "role": "client",
+      "device": "phone",
+      "case": "unexpected",
+      "linear": "UNI-4169",
+      "runs": {
+        "claude": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/claude/J10-client-unexpected-phone.png"
+          ]
+        },
+        "cursor": {
+          "result": "FAIL",
+          "commit": "0227d398cfe3ff151118e37e9103b068adad9d4d",
+          "evidence": [
+            "evidence/cursor/J10-client-phone-unexpected.png"
+          ],
+          "note": "At 390x844 well-formed invoice, sign, portal and invite were retryable, but capture returned 429 rather than an outage response."
+        }
+      }
+    }
+  ],
+  "defects": [
+    {
+      "id": "UNI-4168",
+      "severity": "P2",
+      "status": "fixed",
+      "fixed_by": "claude",
+      "verified_by": "cursor",
+      "regression_test": "app/capture/[token]/__tests__/page-temporary-error.test.tsx",
+      "summary": "Capture page told a homeowner their link was invalid on any server error"
+    },
+    {
+      "id": "UNI-4169",
+      "severity": "P2",
+      "status": "fixed",
+      "fixed_by": "claude",
+      "verified_by": "cursor",
+      "regression_test": "app/__tests__/public-invoice-temporary-error.test.tsx",
+      "summary": "Public invoice page read a temporary error as a dead link"
+    },
+    {
+      "id": "UNI-4170",
+      "severity": "P2",
+      "status": "fixed",
+      "fixed_by": "claude",
+      "verified_by": "cursor",
+      "regression_test": "app/__tests__/invite-temporary-error.test.tsx",
+      "summary": "Invite page had no retry on a temporary error; wording over-claimed 'your link is fine'"
+    },
+    {
+      "id": "UNI-4171",
+      "severity": "P3",
+      "status": "open",
+      "summary": "Malformed invoice, portal and capture links are not called invalid while the database is down"
+    },
+    {
+      "id": "UNI-4172",
+      "severity": "P3",
+      "status": "open",
+      "summary": "Visual P3s found by Cursor: Go Home contrast, Margot over the tablet field, cut-off phone placeholders"
+    }
+  ],
+  "disagreements": [
+    {
+      "cell": "J10-client-desktop-invalid",
+      "resolved_by": "Round 1: Claude PASS (checked /sign and /invite only), Cursor FAIL. Claude spec broadened to all five token routes and re-run on 0227d398: FAIL (evidence/claude/results.json).",
+      "outcome": "Cursor was right. Claude's check covered two of five routes. Both lanes now FAIL; root cause ticketed as UNI-4171."
+    },
+    {
+      "cell": "J10-client-desktop-unexpected",
+      "resolved_by": "Round 2: Claude PASS, Cursor FAIL (capture answered 429). Claude spec now requires each token API to answer 5xx and was re-run on 0227d398: FAIL '/api/capture/ must answer 5xx during the outage, got 429'.",
+      "outcome": "Cursor was right. Locally the capture rate limiter fails closed without Upstash, so the outage path is not reached; a 429 is not proof of an outage. Both lanes now FAIL. Production re-run decides the cell."
+    },
+    {
+      "cell": "J10-client-tablet-invalid",
+      "resolved_by": "Round 1: Claude PASS (checked /sign and /invite only), Cursor FAIL. Claude spec broadened to all five token routes and re-run on 0227d398: FAIL (evidence/claude/results.json).",
+      "outcome": "Cursor was right. Claude's check covered two of five routes. Both lanes now FAIL; root cause ticketed as UNI-4171."
+    },
+    {
+      "cell": "J10-client-tablet-unexpected",
+      "resolved_by": "Round 2: Claude PASS, Cursor FAIL (capture answered 429). Claude spec now requires each token API to answer 5xx and was re-run on 0227d398: FAIL '/api/capture/ must answer 5xx during the outage, got 429'.",
+      "outcome": "Cursor was right. Locally the capture rate limiter fails closed without Upstash, so the outage path is not reached; a 429 is not proof of an outage. Both lanes now FAIL. Production re-run decides the cell."
+    },
+    {
+      "cell": "J10-client-phone-invalid",
+      "resolved_by": "Round 1: Claude PASS (checked /sign and /invite only), Cursor FAIL. Claude spec broadened to all five token routes and re-run on 0227d398: FAIL (evidence/claude/results.json).",
+      "outcome": "Cursor was right. Claude's check covered two of five routes. Both lanes now FAIL; root cause ticketed as UNI-4171."
+    },
+    {
+      "cell": "J10-client-phone-unexpected",
+      "resolved_by": "Round 2: Claude PASS, Cursor FAIL (capture answered 429). Claude spec now requires each token API to answer 5xx and was re-run on 0227d398: FAIL '/api/capture/ must answer 5xx during the outage, got 429'.",
+      "outcome": "Cursor was right. Locally the capture rate limiter fails closed without Upstash, so the outage path is not reached; a 429 is not proof of an outage. Both lanes now FAIL. Production re-run decides the cell."
+    }
+  ]
+}
