@@ -175,6 +175,7 @@ export async function dispatchReviewAskNotification(
     job.userId,
     job.createdAt,
     "CLIENT_COMMS",
+    { access: "new_work" },
   );
   if (!addonGate.allowed) return suppress("NOT_ENTITLED");
   // Fail closed with a row when the unsubscribe link cannot be built: an email

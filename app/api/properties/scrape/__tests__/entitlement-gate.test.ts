@@ -94,7 +94,7 @@ describe("RA-6922 — floor-plan underlay add-on gate", () => {
     const res = await POST(makePost({ address: "12 Smith St" }));
 
     expect(res.status).toBe(402);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "FLOORPLAN_UNDERLAY");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "FLOORPLAN_UNDERLAY", { access: "new_work" });
     // The scraper/cache must never be reached for a gated request.
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
@@ -121,6 +121,6 @@ describe("RA-6922 — floor-plan underlay add-on gate", () => {
     const res = await POST(makePost({}));
 
     expect(res.status).toBe(400);
-    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "FLOORPLAN_UNDERLAY");
+    expect(mockRequireAddon).toHaveBeenCalledWith("u_test", "FLOORPLAN_UNDERLAY", { access: "new_work" });
   });
 });

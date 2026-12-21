@@ -213,7 +213,7 @@ export async function POST(req: NextRequest) {
   if (await addonPreviewOn(req, session)) {
     return addonRequired(FLOORPLAN_UNDERLAY_SKU);
   }
-  const addonGate = await requireAddon(userId, FLOORPLAN_UNDERLAY_SKU);
+  const addonGate = await requireAddon(userId, FLOORPLAN_UNDERLAY_SKU, { access: "new_work" });
   if (!addonGate.allowed) return addonGate.response;
 
   // RA-1281: throttle outbound scraping (REA / Domain / OnTheHouse).

@@ -91,6 +91,7 @@ export default async function ClientPortalPage({ params }: PageProps) {
     inspection.userId,
     inspection.createdAt,
     CLIENT_EDUCATION_SKU,
+    { access: "pack_content" },
   );
 
   const portalArticles = await fetchPublishedPortalContent("customer", {

@@ -48,7 +48,7 @@ export async function POST(
   // Existing workspaces that already recorded a manual payment before this
   // gate shipped are grandfathered by scripts/grandfather-payments-addon.ts
   // (run in the same deploy window as this PR) so they are not locked out.
-  const addonGate = await requireAddon(userId, PAYMENTS_SKU);
+  const addonGate = await requireAddon(userId, PAYMENTS_SKU, { access: "new_work" });
   if (!addonGate.allowed) return addonGate.response;
 
   const { id } = await params;

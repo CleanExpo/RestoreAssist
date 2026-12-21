@@ -10,7 +10,7 @@
  * See docs/compliance/OBSERVABILITY-SETUP.md for the full stack.
  */
 import type { Instrumentation } from "next";
-import { isNodeRuntime } from "@/lib/env";
+import { isNodeRuntime, readEnv } from "@/lib/env";
 import {
   installProcessErrorHandlers,
   redactRoutePath,
@@ -21,6 +21,25 @@ export async function register() {
   if (!isNodeRuntime()) return;
   // Errors nobody caught still leave one structured line behind.
   installProcessErrorHandlers();
+  // Self-hosted licence: checked at start-up (then daily, on first use after
+  // 24 hours). Logs the state only.
+  if (readEnv("SELF_HOSTED") === "true") {
+    try {
+      const { getLicenceStatus } = await import("@/lib/licence/licence");
+      const status = getLicenceStatus();
+      console.info(`[licence] ${status.state}: ${status.message}`);
+    } catch (error) {
+      console.error("[licence] start-up check failed", error);
+    }
+    // Tells RestoreAssist the version and health of this copy, and nothing
+    // else, on a timer nothing waits for (lib/self-host/beacon.ts).
+    try {
+      const { startBeacon } = await import("@/lib/self-host/beacon");
+      startBeacon();
+    } catch (error) {
+      reportError(error, { stage: "beacon-start" });
+    }
+  }
   // RA-8843: the live web service watches that the production jobs are still
   // running. A watch that cannot start must not stop the server.
   try {

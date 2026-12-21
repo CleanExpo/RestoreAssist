@@ -260,6 +260,13 @@ export function holdingFor(row: AddonHoldingRow | null | undefined): AddonHoldin
   return "included";
 }
 
+/** A client's own server: the pack is not on the licence. */
+export const LICENCE_ADDON_REASON =
+  "Not part of your RestoreAssist licence. Contact RestoreAssist to add it.";
+/** A client's own server: the licence carried the pack and it has ended. */
+export const LICENCE_ADDON_ENDED_REASON =
+  "This add-on has ended. What you saved with it can still be opened and exported. Contact RestoreAssist to renew it.";
+
 /**
  * The plan rule add-on checkout enforces, owned here so the card labels and the
  * checkout route cannot disagree: the plan must be ACTIVE, except a technician

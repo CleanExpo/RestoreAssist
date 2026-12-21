@@ -128,7 +128,7 @@ export async function POST(
       // scripts/grandfather-bookkeeping-addon.ts) so this only blocks NEW
       // connections for workspaces that never had one.
       if (isBookkeepingProvider(provider)) {
-        const addonGate = await requireAddon(userId, BOOKKEEPING_SKU);
+        const addonGate = await requireAddon(userId, BOOKKEEPING_SKU, { access: "new_work" });
         if (!addonGate.allowed) return addonGate.response;
       }
 

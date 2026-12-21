@@ -1,3 +1,4 @@
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { getApiSession } from "@/lib/auth/get-api-session";
@@ -20,6 +21,9 @@ export async function GET(request: NextRequest) {
         status: 401,
       });
     }
+
+    // A client's own server has a licence, not a Stripe subscription.
+    if (isLicenceEnforcedNow()) return NextResponse.json({ subscription: null });
 
     const { searchParams } = new URL(request.url);
     const forceRefresh = searchParams.get("refresh") === "true";

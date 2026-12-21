@@ -15,6 +15,7 @@
 import { NextResponse } from "next/server";
 import { getEffectiveSubscription } from "@/lib/organization-credits";
 import { isCurrentTrial } from "@/lib/billing/trial-expired-pay-route";
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 
 // Every member must exist in `enum SubscriptionStatus` (prisma/schema.prisma).
 // "LIFETIME" used to sit here and is NOT an enum member, so it could never match
@@ -56,6 +57,17 @@ export function isEffectivePlanCurrent(
  */
 export async function hasActiveSubscription(userId: string): Promise<boolean> {
   return isEffectivePlanCurrent(await getEffectiveSubscription(userId));
+}
+
+/**
+ * Whether this user may take a file of what is already saved. The one rule for
+ * every export behind a plan check: on a client's own server exporting always
+ * works, whatever the licence says (founder ruling 17/12/2026); on the shared
+ * deployment it needs a current plan. Never call hasActiveSubscription from an
+ * export route (lib/licence/__tests__/read-only-exports.test.ts checks).
+ */
+export async function mayExport(userId: string): Promise<boolean> {
+  return isLicenceEnforcedNow() || hasActiveSubscription(userId);
 }
 
 export async function requireActiveSubscription(

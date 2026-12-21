@@ -8,6 +8,7 @@ import { DEFAULT_FORM_TEMPLATES } from "@/lib/form-templates-defaults";
 import { apiError, fromException } from "@/lib/api-errors";
 import { withIdempotency } from "@/lib/idempotency";
 import { canManageFormTemplates } from "@/lib/form-templates/can-manage";
+import { getLicenceStatus } from "@/lib/licence/licence";
 
 const EMPTY_FORM_SCHEMA = JSON.stringify({ sections: [], fields: [] });
 
@@ -68,9 +69,11 @@ export async function GET(request: NextRequest) {
     });
 
     // Auto-seed default templates for this user if they have none. Seeding
-    // creates templates, so it takes the same owner-or-manager gate as create.
+    // creates templates, so it takes the same owner-or-manager gate as create,
+    // and an own server whose licence has ended only lists.
     if (
       templates.length === 0 &&
+      getLicenceStatus().writable &&
       (await canManageFormTemplates(session.user.id))
     ) {
       const userId = session.user.id;

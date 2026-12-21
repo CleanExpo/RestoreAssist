@@ -303,6 +303,7 @@ export async function dispatchPulseNotification(
     job.userId,
     job.createdAt,
     "CLIENT_COMMS",
+    { access: "new_work" },
   );
   if (!addonGate.allowed) return suppress("NOT_ENTITLED");
 

@@ -69,7 +69,7 @@ export async function POST(
     // BOOKKEEPING add-on. Existing connections are grandfathered (see
     // scripts/grandfather-bookkeeping-addon.ts).
     if (isBookkeepingProvider(provider)) {
-      const addonGate = await requireAddon(session.user.id, BOOKKEEPING_SKU);
+      const addonGate = await requireAddon(session.user.id, BOOKKEEPING_SKU, { access: "new_work" });
       if (!addonGate.allowed) return addonGate.response;
     }
 

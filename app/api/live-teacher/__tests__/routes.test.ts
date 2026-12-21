@@ -320,7 +320,7 @@ describe("POST /api/live-teacher/turn", () => {
     // The client discriminates on this code to show "Enable Margot" rather than
     // the BYOK "add an API key" CTA.
     expect(json.code).toBe("ADDON_REQUIRED");
-    expect(mockRequireAddon).toHaveBeenCalledWith("user-1", "AI_COPILOT");
+    expect(mockRequireAddon).toHaveBeenCalledWith("user-1", "AI_COPILOT", { access: "new_work" });
     expect(mockInvokeClaudeCloud).not.toHaveBeenCalled();
   });
 

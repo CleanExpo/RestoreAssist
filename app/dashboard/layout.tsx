@@ -3,13 +3,16 @@ import { headers } from "next/headers";
 
 import { AccountScope } from "@/components/addons/account-scope";
 import { AddonPreviewControl } from "@/components/addons/AddonPreviewControl";
+import { LicenceBanner } from "@/components/licence/LicenceBanner";
 import { ShellPlatformProvider } from "@/components/capacitor/ShellPlatformProvider";
 import { authOptions } from "@/lib/auth";
 import { isAllowlistedPlatformSupportOperator } from "@/lib/auth/assert-tenancy";
 import { isIosShellUserAgent } from "@/lib/capacitor";
+import { isLicenceEnforcedNow } from "@/lib/licence/licence";
 
 import DashboardShell from "./DashboardShell";
 import { PlatformOperatorProvider } from "./PlatformOperatorContext";
+import { SelfHostedProvider } from "./SelfHostedContext";
 
 /**
  * Thin SERVER layout over the client dashboard shell.
@@ -58,6 +61,8 @@ export default async function DashboardLayout({
     <ShellPlatformProvider isIosShell={isIosShell}>
       <DashboardShell
         isPlatformOperator={isPlatformOperator}
+        isSelfHosted={isLicenceEnforcedNow()}
+        licenceNotice={<LicenceBanner />}
         accountBar={
           isPlatformOperator && !isIosShell ? (
             <AccountScope>
@@ -68,7 +73,9 @@ export default async function DashboardLayout({
       >
         <AccountScope>
           <PlatformOperatorProvider value={isPlatformOperator}>
-            {children}
+            <SelfHostedProvider value={isLicenceEnforcedNow()}>
+              {children}
+            </SelfHostedProvider>
           </PlatformOperatorProvider>
         </AccountScope>
       </DashboardShell>

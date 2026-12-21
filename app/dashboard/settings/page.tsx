@@ -33,6 +33,7 @@ import { SignInAgainButton } from "@/components/dashboard/SignInAgainButton";
 import BillingGate from "@/components/capacitor/BillingGate";
 import { OrganizationLocaleSetting } from "@/components/settings/OrganizationLocaleSetting";
 import { OrganizationProfileSetting } from "@/components/settings/OrganizationProfileSetting";
+import { useIsSelfHosted } from "@/app/dashboard/SelfHostedContext";
 import { BusinessDetailsSetting } from "@/components/settings/BusinessDetailsSetting";
 import { DashboardListPageHeader } from "@/app/dashboard/components/DashboardListPageHeader";
 import { DashboardPageFrame } from "@/app/dashboard/components/DashboardPageFrame";
@@ -64,6 +65,7 @@ interface UserProfile {
 
 export default function SettingsPage() {
   const { data: session, status } = useSession();
+  const isSelfHosted = useIsSelfHosted();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -594,7 +596,9 @@ export default function SettingsPage() {
         {/* Subscription & Credits Sidebar — hidden on iOS (Apple 3.1.1(b)) */}
         <BillingGate fallback={null}>
         <div className="space-y-6">
-          {/* Subscription Status */}
+          {/* Subscription Status and credits: a client's own server has a licence, not these */}
+          {!isSelfHosted && (
+          <>
           <div className="p-6 rounded-lg border border-slate-200/50 dark:border-slate-700/50 bg-slate-100/30 dark:bg-slate-800/30">
             <h2 className="text-xl font-semibold mb-4 flex items-center gap-2">
               <Crown className="w-5 h-5" />
@@ -712,6 +716,9 @@ export default function SettingsPage() {
                 )}
             </div>
           </div>
+
+          </>
+          )}
 
           {/* Security */}
           <div className="p-6 rounded-lg border border-slate-200/50 dark:border-slate-700/50 bg-slate-100/30 dark:bg-slate-800/30">
