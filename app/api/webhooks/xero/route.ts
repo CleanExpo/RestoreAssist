@@ -144,7 +144,7 @@ export async function POST(request: NextRequest) {
         // Xero names the resource in `eventCategory` (INVOICE, CONTACT, ...).
         // This read `resourceType`, which Xero never sends, so every real
         // event was stored as a bare "UPDATE" no processor branch matched and
-        // only the 15-minute poll kept invoices in step. `resourceType` stays
+        // only the 15-minute poll kept Xero in step. `resourceType` stays
         // as a fallback for events already stored in that shape.
         const resourceType = String(
           event.eventCategory ?? event.resourceType ?? "",
