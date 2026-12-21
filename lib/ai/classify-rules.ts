@@ -35,8 +35,8 @@ export interface ClassificationResult {
    */
   llmConfidence?: number;
   /**
-   * RA-1126: IICRC S500:2021 clause references from LLM classifier.
-   * e.g. ["S500:2021 §10.4.1"]
+   * RA-1126: AS-IICRC S500:2025 clause references from LLM classifier.
+   * e.g. ["AS-IICRC S500:2025 §10.4.1"]
    */
   clauseRefs?: string[];
   /**

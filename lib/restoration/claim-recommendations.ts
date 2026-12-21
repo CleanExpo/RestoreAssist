@@ -15,7 +15,7 @@
  * the narrative in the S500/S520/S540/S700/RIA RAG at generation time.
  */
 import type { HazardProfile } from "@/lib/restoration/ppe-requirements";
-import { standardCite } from "@/lib/nir-standards-mapping";
+import { standardLabel } from "@/lib/nir-standards-mapping";
 
 export type RecCategory =
   | "habitability"
@@ -128,7 +128,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
         ? "Assess habitability: contaminated (Category 3 / mould / biohazard) works under containment generally make the dwelling unsafe to occupy — recommend temporary accommodation / decant for the works."
         : "Assess habitability: contaminated (mould / biohazard / chemical) works under containment generally make the dwelling unsafe to occupy — recommend temporary accommodation / decant for the works.",
       water
-        ? "IICRC S500:2021 §10 / S520:2024 (occupant protection)"
+        ? "AS-IICRC S500:2025 §10 / S520:2024 (occupant protection)"
         : contaminantClause(h),
     );
     add(
@@ -137,7 +137,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       water
         ? "Equipment noise: LGR dehumidifiers and AFD/HEPA scrubbers run 24/7 at ~55–70 dB — over sleeping thresholds. If anyone remains on site, document noise and do not run air movers overnight in occupied rooms."
         : "Equipment noise: AFD/HEPA air scrubbers run 24/7 at ~55–70 dB — over sleeping thresholds. If anyone remains on site, document noise and do not run them overnight in occupied rooms.",
-      water ? "WHS (noise) / S500:2021 §8" : "WHS (noise)",
+      water ? "WHS (noise) / AS-IICRC S500:2025 §8" : "WHS (noise)",
     );
     add(
       "habitability",
@@ -164,21 +164,21 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
     water
       ? "Trip hazards: tape down or ramp all power leads/cords (particularly a multi-air-mover run across circulation paths)."
       : "Trip hazards: tape down or ramp all power leads/cords (particularly leads to air scrubbers and work lights across circulation paths).",
-    water ? `WHS / IICRC ${standardCite("S500", "8")}` : "WHS",
+    water ? `WHS / ${standardLabel("S500", "8")}` : "WHS",
   );
   if (water) {
     add(
       "safety",
       "required",
       "Slip/wet-floor signage at every affected threshold; containment + biohazard signage on contaminated zones.",
-      `WHS / IICRC ${standardCite("S520", "12")}`,
+      `WHS / ${standardLabel("S520", "12")}`,
     );
   } else if (contaminated) {
     add(
       "safety",
       "required",
       "Containment + biohazard signage on contaminated zones.",
-      `WHS / IICRC ${standardCite("S520", "12")}`,
+      `WHS / ${standardLabel("S520", "12")}`,
     );
   }
   const height = workingAtHeight(h);
@@ -188,7 +188,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
     "required",
     "Electrical: lock out isolated circuits; all equipment on RCD-protected leads; licensed electrician to certify re-energisation.",
     water
-      ? `AS/NZS 3000 / IICRC ${standardCite("S500", "10.1")}`
+      ? `AS/NZS 3000 / ${standardLabel("S500", "10.1")}`
       : "AS/NZS 3000 / WHS (electrical)",
   );
 
@@ -201,7 +201,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
         ? "Secure the property during unoccupied drying: lock/board-up any access points opened for works, key register, alarm/monitoring; photo-document pre-existing condition to cap liability."
         : "Secure the property while it is unoccupied for the works: lock/board-up any access points opened for works, key register, alarm/monitoring; photo-document pre-existing condition to cap liability.",
       water
-        ? "IICRC S500:2021 §9 (administrative procedures & risk)"
+        ? "AS-IICRC S500:2025 §9 (administrative procedures & risk)"
         : "General duty of care",
     );
   }
@@ -212,7 +212,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       "contents",
       "required",
       "Block-and-elevate salvageable items off wet floors immediately; itemised inventory with photographs; log valuables/irreplaceables separately.",
-      `IICRC ${standardCite("S500", "14")} (Contents Evaluation, Restoration, and Remediation)`,
+      `${standardLabel("S500", "14")} (Contents Evaluation, Restoration, and Remediation)`,
     );
   } else {
     add(
@@ -229,7 +229,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       water
         ? "Pack-out affected/at-risk contents to off-site climate-controlled storage for the works; pack-back and re-place on completion. Porous contents with Category 3 / mould exposure are generally non-restorable."
         : "Pack-out affected/at-risk contents to off-site climate-controlled storage for the works; pack-back and re-place on completion. Porous contents exposed to mould, biohazard or chemical contamination are generally non-restorable.",
-      water ? "IICRC S500:2021 §14 / S520:2024 §12" : contaminantClause(h),
+      water ? "AS-IICRC S500:2025 §14 / S520:2024 §12" : contaminantClause(h),
     );
   }
 
@@ -242,7 +242,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
         ? "Dispose of Category-3-exposed / spoiled food and refrigerator/freezer contents; clean and sanitise the appliances."
         : "Dispose of contaminated or spoiled food and refrigerator/freezer contents; clean and sanitise the appliances.",
       water
-        ? "IICRC S500:2021 §14 / public-health guidance"
+        ? "AS-IICRC S500:2025 §14 / public-health guidance"
         : "Public-health guidance",
     );
     add(
@@ -251,7 +251,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       water
         ? "Medications, cosmetics and makeup exposed to contaminated water are porous/absorbent — dispose; do not attempt to salvage."
         : "Medications, cosmetics and makeup exposed to the contamination are porous/absorbent — dispose; do not attempt to salvage.",
-      water ? "IICRC S500:2021 §12.2 (porous materials)" : contaminantClause(h),
+      water ? "AS-IICRC S500:2025 §12.2 (porous materials)" : contaminantClause(h),
     );
   }
 
@@ -279,7 +279,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       "secondary_damage",
       "required",
       "Prevent secondary damage: protect metal fixtures, fasteners, appliance bases and hardware from rust/corrosion; treat tannin/water-mark bleed on timber, cabinetry and skirting before it sets.",
-      `RIA CR Manual (corrosion / water marks) / IICRC ${standardCite("S500", "12")}`,
+      `RIA CR Manual (corrosion / water marks) / ${standardLabel("S500", "12")}`,
     );
   }
   if (MOULD(h) || CAT3(h)) {
@@ -290,8 +290,8 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
         ? "Uncontrolled moisture will amplify microbial growth within 24–72h and can delaminate engineered materials — maintain drying and containment continuously."
         : "Uncontrolled moisture will amplify microbial growth within 24–72h and can delaminate engineered materials — find and correct the moisture source and keep containment in place continuously.",
       water
-        ? "IICRC S520:2024 §12 / S500:2021 §12.5"
-        : `IICRC ${standardCite("S520")}`,
+        ? "IICRC S520:2024 §12 / AS-IICRC S500:2025 §12.5"
+        : `${standardLabel("S520")}`,
     );
   }
   if (h.fireSmoke) {
@@ -311,7 +311,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       "specialty_drying",
       "caution",
       "Cupping/buckling engineered or timber flooring indicates bound water (Class 4) with low evaporation — deploy specialty mat/injection drying and monitor; if cupping is permanent after dry-down, replace rather than sand.",
-      "IICRC S500:2021 §12.2 (specialty drying) / RIA CR Manual (bound water)",
+      "AS-IICRC S500:2025 §12.2 (specialty drying) / RIA CR Manual (bound water)",
     );
   }
   if (!water && h.timberFloorCupping) {
@@ -331,7 +331,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       water
         ? "Remove curtains/blinds; launder or dispose if wicked with contaminated water. Antimicrobial-launder affected clothing, linen and bedding, or dispose where Category 3."
         : "Remove curtains/blinds; clean or dispose if contaminated. Antimicrobial-launder affected clothing, linen and bedding, or dispose where heavily contaminated.",
-      water ? "IICRC S500:2021 §14 / §12.2" : contaminantClause(h),
+      water ? "AS-IICRC S500:2025 §14 / §12.2" : contaminantClause(h),
     );
   }
 
@@ -342,8 +342,8 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       "advisory",
       "Allow like-for-like replacement of removed non-restorable materials (carpet, underlay, skirting, paint) in addition to structural reinstatement.",
       water
-        ? "IICRC S500:2021 §12 (structural restoration & reinstatement)"
-        : `IICRC ${standardCite("S520")}`,
+        ? "AS-IICRC S500:2025 §12 (structural restoration & reinstatement)"
+        : `${standardLabel("S520")}`,
     );
   }
 
@@ -353,7 +353,7 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
       "documentation",
       "required",
       "Maintain daily psychrometric and moisture logs, per-stage photographs, and moisture maps; verify drying goals are met before reinstatement.",
-      `IICRC ${standardCite("S500", "12.5.7")} / §9 (documentation)`,
+      `${standardLabel("S500", "12.5.7")} / §9 (documentation)`,
     );
   } else {
     add(
@@ -379,8 +379,8 @@ export function claimRecommendations(h: ClaimHazardInputs): Recommendation[] {
  * Without water, "contaminated" means mould, biohazard or chemical.
  */
 function contaminantClause(h: ClaimHazardInputs): string {
-  if (MOULD(h)) return `IICRC ${standardCite("S520")}`;
-  if (h.biohazard) return `IICRC ${standardCite("S540")}`;
+  if (MOULD(h)) return `${standardLabel("S520")}`;
+  if (h.biohazard) return `${standardLabel("S540")}`;
   if (h.chemical) return "AU meth remediation guideline / WHS";
   return "General duty of care";
 }
@@ -390,9 +390,9 @@ function contaminantClause(h: ClaimHazardInputs): string {
  * S520 for mould, S540 for biohazard, otherwise the general duty of care.
  */
 function nonWaterClause(h: ClaimHazardInputs): string {
-  if (h.fireSmoke) return `IICRC ${standardCite("S700")}`;
-  if (MOULD(h)) return `IICRC ${standardCite("S520")}`;
-  if (h.biohazard) return `IICRC ${standardCite("S540")}`;
+  if (h.fireSmoke) return `${standardLabel("S700")}`;
+  if (MOULD(h)) return `${standardLabel("S520")}`;
+  if (h.biohazard) return `${standardLabel("S540")}`;
   return "General duty of care";
 }
 

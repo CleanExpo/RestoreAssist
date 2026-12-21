@@ -13,7 +13,7 @@
  * minimum of five. The step could never be satisfied, the workflow reported
  * gaps the technician could not clear, and the job could not be submitted.
  *
- * **The minimum is not lowered.** IICRC S500:2021 §10.2 names readings on
+ * **The minimum is not lowered.** AS-IICRC S500:2025 §10.2 names readings on
  * walls at 150mm, 600mm and 1200mm plus floors and ceilings: five is the
  * clinical floor, and the one-capture-per-class lock is the defect.
  *

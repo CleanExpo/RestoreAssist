@@ -135,7 +135,7 @@ export default function EquipmentSizingGuidelines({
 
     const area = parseFloat(affectedArea.toString());
     // IICRC S500-consistent airmover ratio (m² per unit) — see
-    // lib/equipment-calculator.ts AIR_MOVER_RATIO / S500:2021 §12.5 (Drying).
+    // lib/equipment-calculator.ts AIR_MOVER_RATIO / AS-IICRC S500:2025 §12.5 (Drying).
     const count = Math.ceil(area / AIR_MOVER_RATIO[toDamageClass(waterClass)]);
     const totalCFM = count * 2000; // Standard rated airflow per unit
 
@@ -147,7 +147,7 @@ export default function EquipmentSizingGuidelines({
 
     const area = parseFloat(affectedArea.toString());
     // Unit count mirrors lib/equipment-calculator.ts DEHU_RATIO (m² per unit,
-    // S500:2021 §12.4.2). Per-unit daily capacity (L/day) is a display-only
+    // AS-IICRC S500:2025 §12.4.2). Per-unit daily capacity (L/day) is a display-only
     // figure, not part of the cited ratio.
     const literPerUnit: Record<DamageClass, number> = {
       CLASS_1: 20,
@@ -200,7 +200,7 @@ export default function EquipmentSizingGuidelines({
     };
 
     // Air scrubber ratios delegate to lib/equipment-calculator.ts
-    // AIR_SCRUBBER_RATIO (m² per unit, S500:2021 §12.3.2) using its
+    // AIR_SCRUBBER_RATIO (m² per unit, AS-IICRC S500:2025 §12.3.2) using its
     // standard/aggressive tiers. HEPA vacuum has no metric ratio there
     // (intentionally excluded from that calculator) — the figures below are
     // a straight m² conversion of the prior sq-ft heuristic, not independently

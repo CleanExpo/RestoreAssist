@@ -109,8 +109,8 @@ export default function DryingPlanTemplates({
     const damageClass = toDamageClass(waterClass);
 
     // Airmover count delegates to lib/equipment-calculator.ts AIR_MOVER_RATIO
-    // (m² per unit, S500:2021 §12.5). Dehumidifier unit count delegates to
-    // DEHU_RATIO (m² per unit, S500:2021 §12.4.2); per-unit daily capacity
+    // (m² per unit, AS-IICRC S500:2025 §12.5). Dehumidifier unit count delegates to
+    // DEHU_RATIO (m² per unit, AS-IICRC S500:2025 §12.4.2); per-unit daily capacity
     // (L/day) below is a display-only figure, not part of the cited ratio.
     const literPerUnit: Record<DamageClass, number> = {
       CLASS_1: 20,

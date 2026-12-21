@@ -89,7 +89,7 @@ export async function checkReportGaps(
       field: "iicrcClassification",
       severity: "block",
       description:
-        "IICRC S500:2021 water category and class not yet determined",
+        "AS-IICRC S500:2025 water category and class not yet determined",
       clauseRef: GAP_CLAUSE_REFS.iicrcClassification,
     });
   }
@@ -104,7 +104,7 @@ export async function checkReportGaps(
       field: "makeSafe.water_stopped",
       severity: "block",
       description:
-        "Stabilisation action 'water_stopped' is applicable but not yet completed (IICRC S500:2021 §10.6)",
+        "Stabilisation action 'water_stopped' is applicable but not yet completed (AS-IICRC S500:2025 §10.6)",
       clauseRef: GAP_CLAUSE_REFS["makeSafe.water_stopped"],
     });
   }

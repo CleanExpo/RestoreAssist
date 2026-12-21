@@ -1,7 +1,7 @@
 /**
  * Moisture-reading AI auto-grouper.
  *
- * Composes lib/services/ai/anthropic-gateway.ts with the S500:2021 §6
+ * Composes lib/services/ai/anthropic-gateway.ts with the AS-IICRC S500:2025 §6
  * drying-chamber clustering prompt + tolerant JSON parser. The action layer
  * (app/api/inspections/[id]/group-readings/route.ts) resolves the workspace's
  * own BYOK Anthropic key (RA-6960) and passes it through as the gateway
@@ -15,7 +15,7 @@ import { callAnthropic } from "./anthropic-gateway";
 import type { AnthropicReason } from "./anthropic-gateway";
 import { ok, fail, type ServiceResult } from "@/lib/services/_shared/result";
 
-const SYSTEM_PROMPT = `You are a structural drying expert clustering moisture readings into affected areas (drying chambers) per IICRC S500:2021 §6.
+const SYSTEM_PROMPT = `You are a structural drying expert clustering moisture readings into affected areas (drying chambers) per AS-IICRC S500:2025 §6.
 
 Your job: given a list of moisture readings taken at various sub-locations, group them by the underlying room / zone / drying chamber they belong to.
 
@@ -25,7 +25,7 @@ Fuzzy-match rules:
 - "LR" and "Living Room" -> same group "Living Room"
 - Different floors / wings stay separate ("Upstairs Bath" vs "Downstairs Bath")
 - Hallways, entries, landings stay separate from adjoining rooms
-- When ambiguous, prefer fewer, larger groups that would constitute one drying chamber under S500:2021 §6
+- When ambiguous, prefer fewer, larger groups that would constitute one drying chamber under AS-IICRC S500:2025 §6
 
 Output STRICT JSON only — no prose, no code fences:
 {
@@ -115,7 +115,7 @@ ${readings
   )
   .join("\n")}
 
-Group these into affected areas per IICRC S500:2021 §6. Respond with the strict JSON schema only.`;
+Group these into affected areas per AS-IICRC S500:2025 §6. Respond with the strict JSON schema only.`;
 
   const gatewayResult = await callAnthropic({
     userId: args.userId,

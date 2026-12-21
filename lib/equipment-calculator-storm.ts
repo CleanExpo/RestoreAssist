@@ -11,9 +11,9 @@
  * verified S500 section corpus (lib/standards/s500-sections.ts) — citations
  * degrade to the nearest corpus-verified section instead of fabricating
  * subsection numbers, mirroring lib/equipment-calculator.ts:
- *   - Bulk extraction / pump-out → S500:2021 §12.3.3 (Bulk Material Removal and
+ *   - Bulk extraction / pump-out → AS-IICRC S500:2025 §12.3.3 (Bulk Material Removal and
  *     Water Extraction)
- *   - Airflow / evaporative drying → S500:2021 §12.5 (Drying)
+ *   - Airflow / evaporative drying → AS-IICRC S500:2025 §12.5 (Drying)
  * Air mover + LGR dehumidifier ratios match the standard water calculator, with
  * AU field practice for storm-scale extraction throughput.
  */
@@ -48,7 +48,7 @@ const SUBMERSIBLE_LITRES_PER_UNIT = 500;
 const SUBMERSIBLE_MAX = 8;
 /** 1 truck-mount per 200 m² for storm-scale bulk extraction. */
 const TRUCK_MOUNT_AREA_PER_UNIT = 200;
-/** 1 air mover per 14 m² — IICRC S500:2021 §12.5 (Drying). */
+/** 1 air mover per 14 m² — AS-IICRC S500:2025 §12.5 (Drying). */
 const AIR_MOVER_AREA_PER_UNIT = 14;
 /** 1 LGR dehumidifier per 80 m² per day of drying. */
 const LGR_AREA_PER_UNIT_PER_DAY = 80;

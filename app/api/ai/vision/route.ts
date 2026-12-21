@@ -2,7 +2,7 @@
  * POST /api/ai/vision
  *
  * Analyse a base64-encoded image using the authenticated user's BYOK AI provider.
- * Returns IICRC S500:2021-structured damage assessment that populates inspection fields.
+ * Returns AS-IICRC S500:2025-structured damage assessment that populates inspection fields.
  *
  * Auth: getServerSession required — no anonymous access.
  * Provider: Claude, GPT, Gemini, or Meta (Muse Spark) via BYOK.

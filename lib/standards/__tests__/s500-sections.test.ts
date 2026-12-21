@@ -1,10 +1,12 @@
+import { standardCite } from "@/lib/nir-standards-mapping";
 import { describe, expect, it } from "vitest";
 import { S500_SECTIONS, getS500Section } from "../s500-sections";
 
 describe("getS500Section — verified S500-2021 recall", () => {
   it("recalls water category at §10.4.1 (verified from the licensed chapter PDF)", () => {
     expect(getS500Section("10.4.1")).toEqual({
-      citationKey: "S500:2021 §10.4.1",
+      // Founder ruling R4: the owner's water citation.
+      citationKey: standardCite("S500", "10.4.1"),
       title: "Category of Water",
     });
   });

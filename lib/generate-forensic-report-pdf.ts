@@ -116,7 +116,7 @@ interface ScopeItem {
   description: string;
   justification: string;
   standardReference: string;
-  /** Optional IICRC/AS-NZS/NZBS clause reference, e.g. "S500:2021 §7.1" */
+  /** Optional IICRC/AS-NZS/NZBS clause reference, e.g. "AS-IICRC S500:2025 §7.1" */
   clauseRef?: string;
 }
 
@@ -1758,9 +1758,9 @@ async function renderComplianceIndexPage(
 
   // ── Collect distinct clause refs from scope items ─────────────────────────
   const clauseSet = new Set<string>();
-  // Always include core S500:2021 references
-  clauseSet.add("S500:2021 §7.1");
-  clauseSet.add("S500:2021 §10.1");
+  // Always include core AS-IICRC S500:2025 references
+  clauseSet.add("AS-IICRC S500:2025 §7.1");
+  clauseSet.add("AS-IICRC S500:2025 §10.1");
   scopeItems.forEach((item) => {
     if (item.clauseRef) clauseSet.add(item.clauseRef.trim());
   });

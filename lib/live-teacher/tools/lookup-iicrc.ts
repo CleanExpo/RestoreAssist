@@ -24,7 +24,7 @@ export interface IicrcSectionMatch {
   standard: "S500" | "S520";
   section: string;
   title: string;
-  /** Edition-qualified citation, e.g. "S500:2021 §10.4.1" (CLAUDE.md rule 12). */
+  /** Edition-qualified citation, e.g. "AS-IICRC S500:2025 §10.4.1" (CLAUDE.md rule 12). */
   citation: string;
   /** Our paraphrased guidance for the clause, when we have one. */
   guidance: string | null;

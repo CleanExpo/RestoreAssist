@@ -27,7 +27,7 @@ export const S500_FIELD_MAP = {
    * >0.5% in concrete substrates
    */
   moistureContent: {
-    clauseRef: "S500:2021 §10",
+    clauseRef: "AS-IICRC S500:2025 §10",
     thresholds: {
       wood: { normal: 12, elevated: 16, critical: 25 },
       drywall: { normal: 0.5, elevated: 1.0, critical: 2.0 },
@@ -46,7 +46,7 @@ export const S500_FIELD_MAP = {
    * conditions for the region
    */
   relativeHumidity: {
-    clauseRef: "S500:2021 §5",
+    clauseRef: "AS-IICRC S500:2025 §5",
     drinkTarget: "Match or below ambient outdoor RH at time of inspection",
     engineLogic:
       "Compute drying target from recorded outdoor RH. Target is calculated, not estimated.",
@@ -61,7 +61,7 @@ export const S500_FIELD_MAP = {
    * Cat 1: Clean/potable water  Cat 2: Grey water  Cat 3: Black/contaminated water
    */
   waterCategory: {
-    clauseRef: "S500:2021 §10.4.1",
+    clauseRef: "AS-IICRC S500:2025 §10.4.1",
     definitions: {
       category1: {
         label: "Clean Water",
@@ -84,7 +84,7 @@ export const S500_FIELD_MAP = {
       },
     },
     timeEscalation:
-      "Cat 1 degrades to Cat 2 after 48 hrs standing (S500:2021 §10.4.1 note)",
+      "Cat 1 degrades to Cat 2 after 48 hrs standing (AS-IICRC S500:2025 §10.4.1 note)",
     engineLogic:
       "Map observed water source to category. Cat 3 triggers mandatory containment protocol and PPE requirement in scope items.",
     adjusterValue:
@@ -96,7 +96,7 @@ export const S500_FIELD_MAP = {
    * Source: IICRC S500 §10.4.3 (Class of Water Intrusion — defined in §10)
    */
   waterClass: {
-    clauseRef: "S500:2021 §10.4.3",
+    clauseRef: "AS-IICRC S500:2025 §10.4.3",
     definitions: {
       class1: {
         label: "Slow Evaporation",
@@ -130,7 +130,7 @@ export const S500_FIELD_MAP = {
    * Source: IICRC S500 §6 — Equipment, Instruments, and Tools (selection and sizing)
    */
   dryingEquipment: {
-    clauseRef: "S500:2021 §6",
+    clauseRef: "AS-IICRC S500:2025 §6",
     engineLogic:
       "Validate equipment selection and quantity against S500 §6 guidance for affected area and class. Flag if proposed equipment is undersized.",
     adjusterValue: "Equipment adequacy is verifiable — audit trail available.",
@@ -142,7 +142,7 @@ export const S500_FIELD_MAP = {
    * and Risk Management (documentation requirements for insurance claims)
    */
   photoDocumentation: {
-    clauseRef: "S500:2021 §9.2.5",
+    clauseRef: "AS-IICRC S500:2025 §9.2.5",
     requirements: [
       "Auto-timestamp on every photo",
       "GPS geotag on every photo",
@@ -876,9 +876,9 @@ export type StandardKey = keyof typeof STANDARDS_VERSIONS;
  * these do not carry it. The adoption boilerplate in the preface mentions
  * "Australia/New Zealand", but that is template text, not a joint designation —
  * docs/marketing/pillar-c/icp-nz.md:144 records the same finding from independent
- * NZ research. So NZ falls back to the ANSI publication, which is what
- * `hasAsAdoption` implements. If Standards New Zealand later adopts these, that is
- * a new entry here, not a change to this rule.
+ * NZ research. NZ therefore fell back to the ANSI publication until founder
+ * ruling R7 (21/12/2026, D-040): NZ now cites AS-IICRC S500:2025 for water, as a
+ * citation policy (see `hasAsAdoption`). S520 in NZ still falls back to ANSI.
  *
  * Verified 2026-08-31 against the Standards Australia catalogue and the IICRC's
  * own publication announcement (iicrc.org/wp-content/uploads/2025/04/
@@ -918,15 +918,20 @@ export type StandardsJurisdiction = "AU" | "NZ" | "INTL";
 
 /**
  * Is there a Standards Australia adoption of this standard that governs in the
- * given jurisdiction? Australia only — see the AUSTRALIA ONLY note above. NZ and
- * INTL both fall back to the ANSI publication.
+ * given jurisdiction? Australia for every adoption; New Zealand for S500 only
+ * (founder ruling R7). INTL falls back to the ANSI publication.
  */
 export function hasAsAdoption(
   std: StandardKey,
   jurisdiction: StandardsJurisdiction,
 ): std is AsIicrcKey & StandardKey {
-  if (jurisdiction !== "AU") return false;
-  return std in AS_IICRC_ADOPTIONS;
+  if (jurisdiction === "AU") return std in AS_IICRC_ADOPTIONS;
+  // Founder ruling R7, Phill McGurk, 21/12/2026 (D-040): New Zealand cites the
+  // same water standard as Australia, AS-IICRC S500:2025. This is a citation
+  // policy, not a claim that Standards New Zealand has adopted it. Only S500:
+  // the ruling names the water standard, so NZ mould work keeps the ANSI S520.
+  if (jurisdiction === "NZ") return std === "S500";
+  return false;
 }
 
 /**
@@ -947,33 +952,82 @@ export function applicableStandard(
 }
 
 /**
- * The water damage standard as customer-facing pages name it: the Australian
- * adoption, "AS-IICRC S500:2025". Founder ruling R3, Phill McGurk, 21/12/2026
- * (resolves the RA-8844 conflict for the water standard; AGENTS.md). Derived
- * from AS_IICRC_ADOPTIONS, never typed. Report-engine and AI-prompt text keep
- * their own citations until the founder rules on them.
- * Guarded by lib/__tests__/customer-water-standard.test.ts.
+ * The water damage standard as RestoreAssist cites it everywhere: the
+ * Australian adoption, "AS-IICRC S500:2025", for AU and NZ jobs alike.
+ * Founder rulings, Phill McGurk, 21/12/2026: R3 (customer pages), R4 (reports,
+ * PDFs and the AI's own prompts) and R7 (NZ same as AU). Derived from
+ * AS_IICRC_ADOPTIONS, never typed.
+ * Guarded by lib/__tests__/customer-water-standard.test.ts and
+ * lib/__tests__/water-standard-everywhere.r4-r7.test.ts.
  */
+export const WATER_STANDARD = AS_IICRC_ADOPTIONS.S500.designation;
+
+/** The customer-page name of the water standard (R3). Same value as WATER_STANDARD. */
 export const CUSTOMER_WATER_STANDARD = applicableStandard("S500", "AU");
+
+/**
+ * Canonical in-product short citation. Water is the Australian adoption
+ * (founder ruling R4): `standardCite("S500")` → "AS-IICRC S500:2025",
+ * `standardCite("S500", "10.5")` → "AS-IICRC S500:2025 §10.5". Every other
+ * standard keeps its short ANSI form, e.g. `standardCite("S520")` → "S520:2024".
+ * Use this instead of hard-coding `S###:YYYY` literals so the year always tracks
+ * the registry.
+ *
+ * Section numbers: AS-IICRC S500:2025 is a modified adoption of ANSI/IICRC
+ * AS-IICRC S500:2025 with its Australian changes in Appendix ZZ; the clause numbers the
+ * product cites (lib/standards/s500-sections.ts) are carried over unchanged.
+ */
+export function standardCite(std: StandardKey, section?: string): string {
+  const base =
+    std === "S500" ? WATER_STANDARD : `${std}:${STANDARDS_VERSIONS[std].year}`;
+  return section ? `${base} §${section.replace(/^§\s*/, "")}` : base;
+}
+
+/**
+ * A water-standard clause reference written before founder ruling R4 (for
+ * example a stored "S500:2021 §10.4.1", "IICRC S500-2021 §7" or
+ * "ANSI/IICRC S500:2021 §5"), rewritten to the citation used now,
+ * "AS-IICRC S500:2025 §…". Reports, scopes and readings saved before the ruling
+ * still carry the old form; readers that look a reference up pass it through
+ * here so old data keeps resolving. A reference already in the current form is
+ * returned unchanged.
+ */
+const LEGACY_WATER_CITE = /^(?:(?:ANSI\/|AS[-\s]?)?IICRC\s+)?S500[-:]\d{4}\b/;
+/**
+ * The same rewrite for every legacy water citation inside free text, such as
+ * a model's draft that still says "IICRC S500:2021 §10.5". Founder ruling R4:
+ * nothing RestoreAssist prints names the 2021 edition.
+ */
+const LEGACY_WATER_CITE_IN_TEXT =
+  /(?:(?:ANSI\/|AS[-\s]?)?IICRC\s+)?\bS500[-:](?!2025\b)\d{4}\b/g;
+export function rewriteLegacyWaterCitations(text: string): string {
+  return text.replace(LEGACY_WATER_CITE_IN_TEXT, WATER_STANDARD);
+}
+
+export function normaliseWaterCitation(ref: string): string {
+  const trimmed = ref.trim();
+  if (trimmed.startsWith(WATER_STANDARD)) return trimmed;
+  return trimmed.replace(LEGACY_WATER_CITE, WATER_STANDARD);
+}
+
+/**
+ * The full printed name of a standard, naming the publisher once:
+ * "AS-IICRC S500:2025" for water, "IICRC S520:2024" for every other standard.
+ * Use this wherever text would otherwise put "IICRC " in front of
+ * standardCite(), which doubles the prefix for water.
+ */
+export function standardLabel(std: StandardKey, section?: string): string {
+  const cite = standardCite(std, section);
+  return std === "S500" ? cite : ["IICRC", cite].join(" ");
+}
 
 /**
  * The label a customer page prints for the standard a job is aligned to:
  * "AS-IICRC S500:2025" for water (founder ruling R3), and "IICRC S520:2024"
- * style for every other standard, which has no Australian adoption to name.
+ * style for every other standard.
  */
 export function customerStandardLabel(std: StandardKey): string {
-  if (std === "S500") return CUSTOMER_WATER_STANDARD;
-  return `IICRC ${standardCite(std)}`;
-}
-
-/**
- * Canonical in-product short citation, e.g. `standardCite("S500")` → "S500:2021",
- * `standardCite("S500", "10.5")` → "S500:2021 §10.5". Use this instead of hard-coding
- * `S###:YYYY` literals so the year always tracks the registry.
- */
-export function standardCite(std: StandardKey, section?: string): string {
-  const base = `${std}:${STANDARDS_VERSIONS[std].year}`;
-  return section ? `${base} §${section.replace(/^§\s*/, "")}` : base;
+  return standardLabel(std);
 }
 
 /**
@@ -989,7 +1043,7 @@ export function standardCite(std: StandardKey, section?: string): string {
  * reports stored ("Water", "Mould", "FIRE_SMOKE").
  *
  * The house form of words around the result is a reference, never a claim:
- * "aligned to IICRC S500:2021" or "references ANSI/IICRC S500-2021", never a
+ * "aligned to AS-IICRC S500:2025" or "references AS-IICRC S500:2025", never a
  * compliance or certification claim. lib/__tests__/iicrc-overclaim-wording.ra7665.test.ts
  * fails the build if that wording comes back.
  */
@@ -1031,8 +1085,12 @@ export function reportAlignedStandard(
   return alignedStandardForClaimType(recorded);
 }
 
-/** Formal designation for report/legal text, e.g. "ANSI/IICRC S500-2021". */
+/**
+ * Formal designation for report/legal text: "AS-IICRC S500:2025" for water
+ * (founder ruling R4), e.g. "ANSI/IICRC S520-2024" for every other standard.
+ */
 export function standardDesignation(std: StandardKey): string {
+  if (std === "S500") return WATER_STANDARD;
   return STANDARDS_VERSIONS[std].designation;
 }
 
@@ -1072,25 +1130,17 @@ export function reportStandardsFooterLine(
   state?: string | null,
   asAt?: string,
 ): string {
-  const parts = [
-    `IICRC ${standardCite("S500")}`,
+  // Water: AS-IICRC S500:2025 for every job (founder rulings R4 and R7).
+  const parts: string[] = [WATER_STANDARD];
+
+  // Mould: an AU job names the Australian adoption, which carries Appendix ZZ
+  // for mould work, alongside the ANSI edition it adopts. NZ and INTL cite the
+  // ANSI S520 (R7 covers the water standard only).
+  if (jurisdiction === "AU") parts.push(AS_IICRC_ADOPTIONS.S520.designation);
+  parts.push(
     `S520 ${standardEdition("S520")} (${STANDARDS_VERSIONS.S520.year})`,
     `S700 ${standardEdition("S700")} (${STANDARDS_VERSIONS.S700.year})`,
-  ];
-
-  // The Australian adoption governs an AU job, so name it alongside the ANSI
-  // citation rather than instead of it — the adoption is what applies, the ANSI
-  // edition is what it adopts, and an insurer reading the footer needs both.
-  if (jurisdiction === "AU") {
-    // Both adoptions, not just S500. A mould report that cites the ANSI S520 while
-    // the S500 line carries its Australian adoption is inconsistent about which
-    // document governs, and it is the S520 adoption that carries Appendix ZZ for
-    // mould work.
-    parts.unshift(
-      AS_IICRC_ADOPTIONS.S500.designation,
-      AS_IICRC_ADOPTIONS.S520.designation,
-    );
-  }
+  );
 
   const ncc = jurisdiction === "NZ" ? null : getNccEdition(state, asAt);
   if (ncc) parts.push(ncc);

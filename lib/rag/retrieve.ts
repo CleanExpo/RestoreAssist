@@ -133,7 +133,7 @@ async function queryChunks(
  * Returns ONLY `provenance = AUTHORITATIVE_STANDARD` chunks — the only tier a
  * report is allowed to cite. A KNOWLEDGE chunk can never leak into a citation
  * through this path. Each result carries edition + section (cite as
- * `S500:2021 §7.1`) and jurisdiction (emit the correct AU/NZ context).
+ * `AS-IICRC S500:2025 §7.1`) and jurisdiction (emit the correct AU/NZ context).
  */
 export async function retrieveForCitation(
   query: string,

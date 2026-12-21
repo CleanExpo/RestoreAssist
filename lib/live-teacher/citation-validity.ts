@@ -2,7 +2,7 @@
  * RA-7053 — citation-error classification for Live Teacher answers (pure).
  *
  * Assistant utterances persist their clause references in
- * `TeacherUtterance.clauseRefs` as bracketed tokens, e.g. "[S500:2021 §10.3.2]"
+ * `TeacherUtterance.clauseRefs` as bracketed tokens, e.g. "[AS-IICRC S500:2025 §10.3.2]"
  * — the shape produced by lib/live-teacher/claude-cloud.ts:165 and asserted by
  * lib/live-teacher/__tests__/claude-cloud.test.ts:272. Trust those over the
  * schema comment (which shows an un-bracketed form and is stale).
@@ -50,7 +50,7 @@ const TOKEN_TO_STANDARD: Record<string, string> = {
 };
 
 /**
- * Parse the bracketed stored form "[S500:2021 §10.3.2]".
+ * Parse the bracketed stored form "[AS-IICRC S500:2025 §10.3.2]".
  * Returns null when the shape is malformed or the token is unrecognised.
  */
 export function parseClauseRef(raw: string): ParsedClauseRef | null {
@@ -63,9 +63,9 @@ export function parseClauseRef(raw: string): ParsedClauseRef | null {
   const sectionIdx = inner.indexOf("§");
   if (sectionIdx === -1) return null;
 
-  // Tolerate the natural "[IICRC S500:2021 §10.5]" phrasing the extractor now
+  // Tolerate the natural "[AS-IICRC S500:2025 §10.5]" phrasing the extractor now
   // keeps: strip an optional leading "IICRC " so it parses identically to the
-  // un-prefixed "[S500:2021 §10.5]".
+  // un-prefixed "[AS-IICRC S500:2025 §10.5]".
   const left = inner
     .slice(0, sectionIdx)
     .trim()
@@ -113,7 +113,8 @@ export function buildCorpusIndex(
 }
 
 // StandardsChunk.standard value for S500, and the single edition the in-repo
-// S500_SECTIONS map transcribes (ANSI/IICRC S500-2021, 5th ed.).
+// S500_SECTIONS map transcribes (the ANSI/IICRC fifth edition's clause
+// numbering, which AS-IICRC S500:2025 adopts).
 const S500_STANDARD = "IICRC_S500";
 const S500_EDITION = "2021";
 

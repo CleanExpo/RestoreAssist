@@ -202,6 +202,6 @@ describe("POST /api/inspections/[id]/generate-scope — RA-7609 clauseRef", () =
     );
     expect(extract).toBeDefined();
     expect(extract?.clauseRef).toBe(expectedClauseRef);
-    expect(extract?.justification).toBe("AI-generated per IICRC S500:2021");
+    expect(extract?.justification).toBe("AI-generated per AS-IICRC S500:2025"); // founder ruling R4
   });
 });

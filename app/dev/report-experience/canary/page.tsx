@@ -2,7 +2,7 @@ import { testHelpersBlocked } from "@/app/api/test/_helpers";
 import { notFound } from "next/navigation";
 import { isProductionBuild } from "@/lib/env";
 import { ReportDesignStudio } from "@/components/report-experience/ReportDesignStudio";
-import { alignedStandardForClaimType, standardCite } from "@/lib/nir-standards-mapping";
+import { alignedStandardForClaimType, standardLabel } from "@/lib/nir-standards-mapping";
 import { canarySnapshot, isCanaryAudience } from "@/lib/report-experience/canary/scenario";
 
 export const metadata = {
@@ -39,7 +39,7 @@ export default async function ReportThemeCanaryPage({ searchParams }: PageProps)
       <section aria-label="Standards referenced" data-testid="canary-standards" style={{ padding: "1rem 2rem", maxWidth: "64rem", margin: "0 auto" }}>
         <p>
           {standard
-            ? `Water damage work is aligned to IICRC ${standardCite(standard)}. This is a reference, not a compliance claim.`
+            ? `Water damage work is aligned to ${standardLabel(standard)}. This is a reference, not a compliance claim.`
             : "No single IICRC standard governs this claim type."}
         </p>
       </section>

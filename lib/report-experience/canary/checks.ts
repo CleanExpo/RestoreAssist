@@ -8,7 +8,7 @@
  * each one and require it to fire. Both the unit tests and the Playwright spec
  * call these functions: there is one owner of each rule.
  */
-import { STANDARDS_VERSIONS, standardCite, type StandardKey } from "../../nir-standards-mapping";
+import { STANDARDS_VERSIONS, standardCite, standardDesignation, type StandardKey } from "../../nir-standards-mapping";
 
 export type Finding ={ check: string; detail: string };
 
@@ -49,8 +49,10 @@ export function hasSentinelPrice(input: { markup: string; text: string }, sentin
 /* ------------------------------------------------------------ citations */
 
 // A standard named in text: bare, with a year, or with a section.
-const STANDARD_MENTION = /\bS\d{3}[A-Z]?(?!\d)(?:\s*[:-]\s*\d{4})?(?:\s*§\s*\d[\d.]*)?/g;
-const STANDARD_PARTS = /^(S\d{3}[A-Z]?)(?:\s*[:-]\s*(\d{4}))?(?:\s*§\s*(\d[\d.]*))?$/;
+// The water standard is named with its publisher, "AS-IICRC S500:2025"
+// (founder ruling R4), so the prefix is part of the mention.
+const STANDARD_MENTION = /(?:\bAS-IICRC\s+)?\bS\d{3}[A-Z]?(?!\d)(?:\s*[:-]\s*\d{4})?(?:\s*§\s*\d[\d.]*)?/g;
+const STANDARD_PARTS = /^(?:AS-IICRC\s+)?(S\d{3}[A-Z]?)(?:\s*[:-]\s*(\d{4}))?(?:\s*§\s*(\d[\d.]*))?$/;
 
 /**
  * Every standard named in `text` must be exactly what `standardCite()` (or the
@@ -66,7 +68,8 @@ export function findUncitedStandards(text: string): Finding[] {
     const entry = key ? STANDARDS_VERSIONS[key] : undefined;
     const ok =
       !!parts && !!entry && !!key &&
-      (found === standardCite(key, parts[3]) || found === entry.designation.replace(/^ANSI\/IICRC /, ""));
+      (found === standardCite(key, parts[3]) ||
+        found === standardDesignation(key).replace(/^ANSI\/IICRC /, ""));
     if (!ok) findings.push({ check: "citation", detail: `"${found}" was not produced by standardCite()` });
   }
   return findings;

@@ -168,7 +168,7 @@ describe("validateInterviewResponse", () => {
       apiKey: "sk-preserve",
       request: {
         system: expect.stringContaining(
-          "checking Australian water-damage restoration inspections for alignment with IICRC S500:2021",
+          "checking Australian water-damage restoration inspections for alignment with AS-IICRC S500:2025", // founder ruling R4
         ),
         max_tokens: 1200,
         temperature: 0.2,
@@ -176,7 +176,7 @@ describe("validateInterviewResponse", () => {
           {
             role: "user",
             content: expect.stringContaining(
-              "Validate these answers against IICRC S500:2021 and return findings.",
+              "Validate these answers against AS-IICRC S500:2025 and return findings.", // founder ruling R4
             ),
           },
         ],

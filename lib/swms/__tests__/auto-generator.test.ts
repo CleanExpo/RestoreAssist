@@ -107,11 +107,11 @@ describe("generateSwmsDraft", () => {
       expect(draft.signatoriesRequired).toContain("Worker Representative");
     });
 
-    it("all clauseRefs contain ANSI/IICRC S500:2021 format", async () => {
+    it("all clauseRefs contain the AS-IICRC S500:2025 format (R4)", async () => {
       mockFindUnique.mockResolvedValue(makeInspection() as never);
       const draft = await generateSwmsDraft("insp-001");
       for (const ref of draft.clauseRefs) {
-        expect(ref).toMatch(/ANSI\/IICRC S500:2021/);
+        expect(ref).toMatch(/AS-IICRC S500:2025/); // founder ruling R4
       }
     });
   });
