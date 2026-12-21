@@ -44,7 +44,7 @@ const HEIGHT_CHOICES = [2.4, 2.55, 2.7];
 const ZONE_STYLE: Record<RoomZone, { fill: string; chip: string; label: string }> = {
   living: { fill: "fill-sky-400/18", chip: "bg-sky-400/15 text-sky-100", label: "Living" },
   kitchen: { fill: "fill-amber-400/18", chip: "bg-amber-400/15 text-amber-100", label: "Kitchen" },
-  wet: { fill: "fill-cyan-300/22", chip: "bg-cyan-300/15 text-cyan-100", label: "Wet area" },
+  wet: { fill: "fill-indigo-300/22", chip: "bg-indigo-300/15 text-indigo-100", label: "Wet area" },
   sleep: { fill: "fill-emerald-400/16", chip: "bg-emerald-400/15 text-emerald-100", label: "Bedroom" },
   circulation: { fill: "fill-slate-300/12", chip: "bg-slate-300/15 text-slate-100", label: "Hallway" },
   service: { fill: "fill-zinc-400/16", chip: "bg-zinc-400/15 text-zinc-100", label: "Service" },
