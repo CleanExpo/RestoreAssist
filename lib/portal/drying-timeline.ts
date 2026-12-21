@@ -12,11 +12,12 @@
  */
 
 import { computeTargetCurve } from "@/lib/drying/target-curve";
+import { pickReferenceReadings } from "@/lib/iicrc-dry-standards";
 import {
-  isProgressReading,
-  pickReferenceReadings,
-  resolveDryingGoal,
-} from "@/lib/iicrc-dry-standards";
+  assessDryingGroups,
+  locationKey,
+  type AssessedGroup,
+} from "@/lib/moisture/latest-monitoring-readings";
 
 const DEFAULT_CATEGORY = "Category 2";
 const DEFAULT_CLASS = "Class 2";
@@ -41,7 +42,11 @@ const ESTIMATE_DATE_FORMAT: Intl.DateTimeFormatOptions = {
   year: "numeric",
 };
 
-export type AreaDryingStatus = "on-track" | "needs-attention";
+/**
+ * "not-assessed" (RA-9240): the readings cannot show whether the area is dry, so
+ * it is never called complete and gets no expected date.
+ */
+export type AreaDryingStatus = "on-track" | "needs-attention" | "not-assessed";
 
 export interface AreaDryingState {
   areaId: string;
@@ -56,6 +61,9 @@ export interface AreaDryingState {
 // legally-guarded AreaDryingState shape (see the "never exposes raw..." test).
 export const DRY_COMPLETE_ESTIMATE_LABEL =
   "Estimate: drying complete for this area.";
+
+export const NOT_ASSESSED_ESTIMATE_LABEL =
+  "No estimate yet: more moisture readings are needed for this area.";
 
 export function isAreaAtDryingGoal(
   state: Pick<AreaDryingState, "estimateLabel">,
@@ -87,6 +95,13 @@ export interface BuildDryingTimelineInput {
   targetCategory?: string | null;
   /** From DryingGoalRecord.targetClass — defaults to "Class 2" when not yet set. */
   targetClass?: string | null;
+  /** From DryingGoalRecord.materialTargets: the targets the certificate uses. */
+  storedTargets?: Record<string, number> | null;
+  /**
+   * True when a row limit cut the readings short. A missing reading could be a
+   * wet one, so no area is judged.
+   */
+  historyCutShort?: boolean;
   /** Injectable for deterministic tests; defaults to the current time. */
   now?: Date;
 }
@@ -108,37 +123,47 @@ export function buildDryingTimeline(
   const references = pickReferenceReadings(input.readings);
 
   for (const area of input.areas) {
-    const areaReadings = input.readings
-      .filter((r) => r.location === area.roomZoneId && isProgressReading(r))
-      .map((r) => ({ ...r, recordedAt: new Date(r.recordedAt) }))
-      .sort((a, b) => a.recordedAt.getTime() - b.recordedAt.getTime());
-
-    if (areaReadings.length === 0) continue;
-
     // RA-8536: an area can hold readings on several materials (timber floor,
-    // plasterboard wall). Each material is judged on its own latest reading
-    // against its own drying goal — never against another material's goal.
-    const materials = groupBySurfaceType(areaReadings).map((readings) =>
-      assessMaterial(readings, references, now, category, waterClass),
+    // plasterboard wall). Each material is judged on its own reading against
+    // its own drying goal — never against another material's goal. RA-9240:
+    // dryingGroups owns which reading that is, here and for the drying goal.
+    const areaKey = locationKey(area.roomZoneId);
+    const materials = assessDryingGroups(
+      input.readings.filter((r) => locationKey(r.location) === areaKey),
+      references,
+      input.storedTargets,
     );
 
-    // Complete only when every monitored material is at its own goal.
-    const allDry = materials.every((m) => m.isDry);
-    const wetMaterials = materials.filter((m) => !m.isDry);
-    const status: AreaDryingStatus = wetMaterials.some(
-      (m) => m.gap > ON_TRACK_GAP_TOLERANCE,
-    )
-      ? "needs-attention"
-      : "on-track";
+    if (materials.length === 0) continue;
 
-    const estimateLabel = allDry
-      ? DRY_COMPLETE_ESTIMATE_LABEL
-      : buildProjectedEstimate(
-          // The area is dry when its slowest material is.
-          Math.max(...wetMaterials.map((m) => m.daysRemaining)),
-          now,
-          status,
-        );
+    // Complete only when every monitored material is at its own goal.
+    const allDry = materials.every((m) => m.status === "dry");
+    const wetMaterials = materials.flatMap((m) =>
+      m.status === "drying" || m.status === "wet"
+        ? [projectMaterial(m, now, category, waterClass)]
+        : [],
+    );
+    // One material nobody could judge leaves the area without a date.
+    const notAssessed =
+      input.historyCutShort || materials.some((m) => m.status === "not-assessed");
+    const behind = wetMaterials.some((m) => m.gap > ON_TRACK_GAP_TOLERANCE);
+    const status: AreaDryingStatus =
+      behind && !input.historyCutShort
+        ? "needs-attention"
+        : notAssessed
+          ? "not-assessed"
+          : "on-track";
+
+    const estimateLabel = notAssessed
+      ? NOT_ASSESSED_ESTIMATE_LABEL
+      : allDry
+        ? DRY_COMPLETE_ESTIMATE_LABEL
+        : buildProjectedEstimate(
+            // The area is dry when its slowest material is.
+            Math.max(...wetMaterials.map((m) => m.daysRemaining)),
+            now,
+            status,
+          );
 
     states.push({
       areaId: area.id,
@@ -151,60 +176,43 @@ export function buildDryingTimeline(
   return states;
 }
 
-interface MaterialAssessment {
-  isDry: boolean;
+interface MaterialProjection {
   /** MC percentage points above the expected target curve today. */
   gap: number;
   daysRemaining: number;
 }
 
 /**
- * Assess one material's readings (sorted oldest first, all the same
- * surfaceType) against that material's own drying goal. RA-8508: the goal is
- * the property's reference reading for that material where one was recorded,
- * otherwise the guide value (resolveDryingGoal, the single goal owner).
+ * Project one wet material from its own starting reading to its own drying goal
+ * (the reference reading, else the stored target, else the guide value).
  */
-function assessMaterial(
-  readings: {
-    surfaceType: string;
-    moistureLevel: number;
-    recordedAt: Date;
-    unit: string | null;
-  }[],
-  references: Record<string, number>,
+function projectMaterial(
+  { standing, start, goal, surfaceType }: AssessedGroup<DryingTimelineReadingInput>,
   now: Date,
   category: string,
   waterClass: string,
-): MaterialAssessment {
-  const earliest = readings[0];
-  const latest = readings[readings.length - 1];
-  const materialType = earliest.surfaceType;
-
+): MaterialProjection {
+  if (!standing || !start || !goal) {
+    throw new Error("A wet material always has a standing reading and a goal");
+  }
   const curve = computeTargetCurve({
-    initialMC: earliest.moistureLevel,
-    materialType,
+    initialMC: start.moistureLevel,
+    materialType: surfaceType,
     category,
     waterClass,
     roomVolumeM3: DEFAULT_ROOM_VOLUME_M3,
     dehumidifierCapacityLpd: DEFAULT_DEHU_CAPACITY_LPD,
+    goalMC: goal.target,
   });
 
   const daysElapsed = Math.max(
     0,
-    Math.floor((now.getTime() - earliest.recordedAt.getTime()) / MS_PER_DAY),
+    Math.floor((now.getTime() - new Date(start.recordedAt).getTime()) / MS_PER_DAY),
   );
   const dayIndex = Math.min(daysElapsed, curve.daily.length - 1);
-  const expectedTargetMC = curve.daily[dayIndex].targetMC;
-  const dryThreshold = resolveDryingGoal(
-    materialType,
-    references,
-    undefined,
-    latest.unit,
-  ).target;
 
   return {
-    isDry: latest.moistureLevel <= dryThreshold,
-    gap: latest.moistureLevel - expectedTargetMC,
+    gap: standing.moistureLevel - curve.daily[dayIndex].targetMC,
     daysRemaining: Math.max(curve.projectedCompletionDay - daysElapsed, 0),
   };
 }
@@ -223,17 +231,4 @@ function buildProjectedEstimate(
   return status === "on-track"
     ? `Estimate: on track — expected dry by ${formattedDate}.`
     : `Estimate: needs attention — revised estimate dry by ${formattedDate}.`;
-}
-
-/** Split readings by surfaceType, preserving each group's chronological order. */
-function groupBySurfaceType<T extends { surfaceType: string }>(
-  readings: T[],
-): T[][] {
-  const groups = new Map<string, T[]>();
-  for (const r of readings) {
-    const group = groups.get(r.surfaceType);
-    if (group) group.push(r);
-    else groups.set(r.surfaceType, [r]);
-  }
-  return [...groups.values()];
 }

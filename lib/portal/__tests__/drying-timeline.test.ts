@@ -3,6 +3,7 @@ import {
   buildDryingTimeline,
   DRY_COMPLETE_ESTIMATE_LABEL,
   isAreaAtDryingGoal,
+  NOT_ASSESSED_ESTIMATE_LABEL,
 } from "../drying-timeline";
 
 const NOW = new Date("2026-07-05T00:00:00Z");
@@ -373,5 +374,127 @@ describe("buildDryingTimeline — per-material reference goals (RA-8508 + RA-853
       now: NOW,
     });
     expect(states[0].estimateLabel).toBe(DRY_COMPLETE_ESTIMATE_LABEL);
+  });
+});
+
+// RA-9240: two spots in one room can share a location name and a material.
+describe("buildDryingTimeline: a dry spot never hides a wet one (RA-9240)", () => {
+  const areas = [{ id: "area_b", roomZoneId: "Bathroom" }];
+  const reading = (
+    moistureLevel: number,
+    recordedAt: string,
+    extra: Partial<{ location: string; surfaceType: string; unit: string | null }> = {},
+  ) => ({
+    location: "Bathroom",
+    surfaceType: "timber",
+    moistureLevel,
+    recordedAt,
+    isBaseline: false,
+    unit: null,
+    invalidatedAt: null,
+    ...extra,
+  });
+  const atGoal = (...readings: ReturnType<typeof reading>[]) =>
+    isAreaAtDryingGoal(
+      buildDryingTimeline({ areas, readings, now: new Date("2026-12-06T00:00:00Z") })[0],
+    );
+
+  it("is not complete when a dry reading follows a wet one in the same visit", () => {
+    expect(atGoal(reading(30, "2026-12-05T00:00:00Z"), reading(10, "2026-12-05T00:20:00Z"))).toBe(false);
+  });
+
+  it("is not complete when the latest visit took fewer readings than an earlier wet one", () => {
+    expect(
+      atGoal(
+        reading(30, "2026-12-01T00:00:00Z"),
+        reading(10, "2026-12-01T00:20:00Z"),
+        reading(10, "2026-12-05T00:00:00Z"),
+      ),
+    ).toBe(false);
+  });
+
+  it("is complete once a visit takes as many readings and all are dry", () => {
+    expect(
+      atGoal(
+        reading(30, "2026-12-01T00:00:00Z"),
+        reading(10, "2026-12-01T00:20:00Z"),
+        reading(12, "2026-12-05T00:00:00Z"),
+        reading(10, "2026-12-05T00:20:00Z"),
+      ),
+    ).toBe(true);
+  });
+
+  it("a temperature reading alone never makes an area complete", () => {
+    expect(atGoal(reading(18, "2026-12-05T00:00:00Z", { unit: "CELSIUS" }))).toBe(false);
+  });
+
+  it("a wet reading whose room name differs only in case or spaces still counts", () => {
+    expect(
+      atGoal(
+        reading(10, "2026-12-05T00:00:00Z"),
+        reading(30, "2026-12-05T00:20:00Z", { location: "bathroom " }),
+      ),
+    ).toBe(false);
+  });
+
+  const area = (
+    readings: ReturnType<typeof reading>[],
+    extra: Partial<Parameters<typeof buildDryingTimeline>[0]> = {},
+  ) =>
+    buildDryingTimeline({ areas, readings, now: new Date("2026-12-06T00:00:00Z"), ...extra })[0];
+  const DAY1 = "2026-12-05T00:00:00Z";
+
+  it.each(["RH", "CELSIUS", "%WME"])(
+    "a dry material beside one with only a %s reading does not complete the area",
+    (unit) => {
+      const state = area([
+        reading(10, DAY1),
+        reading(5, DAY1, { surfaceType: "plasterboard", unit }),
+      ]);
+      expect(state.status).toBe("not-assessed");
+      expect(state.estimateLabel).toBe(NOT_ASSESSED_ESTIMATE_LABEL);
+      expect(isAreaAtDryingGoal(state)).toBe(false);
+    },
+  );
+
+  it("gives no date for a drying material beside one that could not be assessed", () => {
+    const state = area([
+      reading(24, DAY1),
+      reading(5, DAY1, { surfaceType: "plasterboard", unit: "RH" }),
+    ]);
+    expect(state).toMatchObject({
+      status: "not-assessed",
+      estimateLabel: NOT_ASSESSED_ESTIMATE_LABEL,
+    });
+  });
+
+  it("a history cut short is never complete and never gets a date", () => {
+    for (const level of [10, 24, 60]) {
+      expect(area([reading(level, DAY1)], { historyCutShort: true })).toMatchObject({
+        status: "not-assessed",
+        estimateLabel: NOT_ASSESSED_ESTIMATE_LABEL,
+      });
+    }
+  });
+
+  it("judges on the stored target the certificate uses, and a reference overrides it", () => {
+    const readings = [reading(15, DAY1)];
+    expect(isAreaAtDryingGoal(area(readings))).toBe(true);
+    expect(isAreaAtDryingGoal(area(readings, { storedTargets: { timber: 12 } }))).toBe(false);
+    expect(
+      isAreaAtDryingGoal(
+        area([...readings, { ...reading(16, DAY1), location: "Hall", isBaseline: true }], {
+          storedTargets: { timber: 12 },
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("projects to the material's own goal: a stricter goal takes longer", () => {
+    // 40% to 30% drops under a 35% target within days, and never under 5% as fast.
+    const readings = [reading(40, DAY1)];
+    const days = (target: number) =>
+      area(readings, { storedTargets: { timber: target } }).estimateLabel;
+    expect(days(35)).not.toBe(days(5));
   });
 });

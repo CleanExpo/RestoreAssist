@@ -10,6 +10,8 @@ export interface NirMoistureReadingDraftEntry {
   location: string;
   surfaceType: string;
   moistureLevel: number;
+  /** Set on a loaded reading; a reading typed into the form has none. */
+  unit?: string | null;
   depth: string;
   sketchRoomId?: string | null;
   isBaseline?: boolean;
@@ -25,6 +27,7 @@ export function buildMoistureReadingDraftPayload(
     location: reading.location,
     surfaceType: reading.surfaceType,
     moistureLevel: reading.moistureLevel,
+    unit: reading.unit ?? null,
     depth: reading.depth,
     mapX: mapPoint?.mapX ?? null,
     mapY: mapPoint?.mapY ?? null,

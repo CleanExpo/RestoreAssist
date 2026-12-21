@@ -44,6 +44,7 @@ import {
   meterPhotoChecks,
   meterUnitToRecordUnit,
 } from "@/lib/finishing-engine/meter-photo-checks";
+import { readingWithUnit } from "@/lib/moisture/units";
 
 // ── Vision extraction plumbing ────────────────────────────────────────────────
 
@@ -289,6 +290,8 @@ function MoistureConfirm({
       ? String(extraction.moisturePercent)
       : "",
   );
+  // RA-9240: the scale the meter showed, null when nobody could read it.
+  const unit = meterUnitToRecordUnit(extraction.unit);
   const [surfaceType, setSurfaceType] = useState(extraction.materialType ?? "");
   const [location, setLocation] = useState("");
   // Finishing Engine meter-photo checks (PHO-*), re-run as the tech edits.
@@ -298,7 +301,7 @@ function MoistureConfirm({
     deviceVendor: extraction.deviceVendor,
     deviceModel: extraction.deviceModel,
     extractedValue: extraction.moisturePercent,
-    recordUnit: meterUnitToRecordUnit(extraction.unit),
+    recordUnit: unit,
     enteredValue: moisture,
     material: surfaceType,
   }).filter((check) => !check.passed);
@@ -310,13 +313,16 @@ function MoistureConfirm({
   const photoKeyRef = useRef<string | null>(null);
   const photoFieldsRef = useRef<Record<string, string> | null>(null);
 
+  const photoCaption = () =>
+    `${unit === "RH" ? "Humidity" : "Moisture"} meter OCR — ${readingWithUnit(parseFloat(moisture), unit)} (${surfaceType || "unknown"})`;
+
   const attachPhoto = async () => {
     if (!file) return;
     preparedPhotoRef.current ??= await prepareInspectionPhoto(file);
     photoKeyRef.current ??= globalThis.crypto.randomUUID();
     photoFieldsRef.current ??= {
       location,
-      caption: `Moisture meter OCR — ${parseFloat(moisture)}% (${surfaceType || "unknown"})`,
+      caption: photoCaption(),
       photoStage: "DURING_WORK",
     };
     await uploadMeterPhoto(
@@ -330,7 +336,7 @@ function MoistureConfirm({
     photoKeyRef.current ??= globalThis.crypto.randomUUID();
     photoFieldsRef.current ??= {
       location,
-      caption: `Moisture meter OCR — ${parseFloat(moisture)}% (${surfaceType || "unknown"})`,
+      caption: photoCaption(),
       photoStage: "DURING_WORK",
     };
     return queueMeterPhoto(inspectionId, preparedPhotoRef.current, photoKeyRef.current, photoFieldsRef.current);
@@ -380,7 +386,7 @@ function MoistureConfirm({
       source: "ocr",
       notes: `Captured via meter photo OCR. Meter display read: "${extraction.rawText}"`,
       // Previously read off the photo and then dropped before save.
-      unit: meterUnitToRecordUnit(extraction.unit) ?? undefined,
+      unit: unit ?? undefined,
       deviceVendor: extraction.deviceVendor ?? undefined,
       deviceModel: extraction.deviceModel ?? undefined,
     };
@@ -496,7 +502,7 @@ function MoistureConfirm({
 
       <div className="grid grid-cols-2 gap-3">
         <Field
-          label="Moisture %"
+          label={unit === "RH" ? "Relative humidity %" : "Moisture %"}
           value={moisture}
           onChange={setMoisture}
           type="number"

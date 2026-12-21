@@ -20,10 +20,17 @@ import { apiErrorMessage } from "@/lib/api-error-message";
 import { MeterPhotoCapture } from "@/components/inspection/MeterPhotoCapture";
 import MoistureTrendChart from "@/components/inspection/MoistureTrendChart";
 import DryingProgressChart from "@/components/inspection/DryingProgressChart";
+import { NOT_ASSESSED_LABEL } from "@/lib/iicrc-dry-standards";
+import { readingWithUnit } from "@/lib/moisture/units";
 
 // ── Types (mirrors API response) ─────────────────────────────────────────────
 
-type DryingStatus = "PROGRESSING" | "PLATEAU" | "ACHIEVED" | "NO_DATA";
+type DryingStatus =
+  | "PROGRESSING"
+  | "PLATEAU"
+  | "ACHIEVED"
+  | "NOT_ASSESSED"
+  | "NO_DATA";
 
 interface ReadingSnapshot {
   id: string;
@@ -32,7 +39,9 @@ interface ReadingSnapshot {
   moistureLevel: number;
   depth: string;
   unit?: string | null;
-  target: number;
+  /** False for humidity, temperature or an unknown unit: never a target. */
+  assessed: boolean;
+  target: number | null;
   aboveTarget: boolean;
   notes: string | null;
   recordedAt: string;
@@ -42,8 +51,9 @@ interface DailyLog {
   date: string;
   readings: ReadingSnapshot[];
   readingCount: number;
-  avgMoisture: number;
-  maxMoisture: number;
+  notAssessedCount: number;
+  avgMoisture: number | null;
+  maxMoisture: number | null;
   aboveTargetCount: number;
   dryingStatus: DryingStatus;
   statusReason: string;
@@ -96,6 +106,8 @@ function statusLabel(status: DryingStatus): string {
       return "Progressing";
     case "PLATEAU":
       return "Plateau";
+    case "NOT_ASSESSED":
+      return "Not Assessed";
     default:
       return "No Data";
   }
@@ -109,12 +121,19 @@ function StatusIcon({ status }: { status: DryingStatus }) {
       return <TrendingDown size={14} className="text-brand-harbour-600" />;
     case "PLATEAU":
       return <Minus size={14} className="text-amber-600" />;
+    case "NOT_ASSESSED":
+      return <AlertTriangle size={14} className="text-amber-600" />;
     default:
       return <TrendingUp size={14} className="text-brand-slate dark:text-neutral-400" />;
   }
 }
 
-function moistureColor(level: number, target: number): string {
+function percentOrDash(value: number | null): string {
+  return value === null ? "—" : `${value}%`;
+}
+
+function moistureColor(level: number, target: number | null): string {
+  if (target === null) return "text-neutral-600 dark:text-slate-300";
   if (level <= target) return "text-success";
   if (level <= target * 1.5) return "text-amber-700 dark:text-amber-400";
   return "text-destructive";
@@ -264,9 +283,7 @@ export default function MonitoringPage({
           </CardHeader>
           <CardContent>
             <p className="text-3xl font-bold text-neutral-900 dark:text-white">
-              {report.currentAvgMoisture !== null
-                ? `${report.currentAvgMoisture}%`
-                : "—"}
+              {percentOrDash(report.currentAvgMoisture)}
             </p>
           </CardContent>
         </Card>
@@ -415,7 +432,7 @@ export default function MonitoringPage({
                         Avg MC%
                       </p>
                       <p className="text-lg font-bold text-neutral-900 dark:text-white">
-                        {log.avgMoisture}%
+                        {percentOrDash(log.avgMoisture)}
                       </p>
                     </div>
                     <div>
@@ -423,7 +440,7 @@ export default function MonitoringPage({
                         Max MC%
                       </p>
                       <p className="text-lg font-bold text-neutral-900 dark:text-white">
-                        {log.maxMoisture}%
+                        {percentOrDash(log.maxMoisture)}
                       </p>
                     </div>
                     <div>
@@ -433,6 +450,11 @@ export default function MonitoringPage({
                       <p className="text-lg font-bold text-neutral-900 dark:text-white">
                         {log.readingCount}
                       </p>
+                      {log.notAssessedCount > 0 && (
+                        <p className="text-xs text-brand-slate dark:text-slate-400">
+                          {log.notAssessedCount} not assessed
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -448,7 +470,7 @@ export default function MonitoringPage({
                             Material
                           </th>
                           <th className="text-right px-3 py-2 text-xs font-medium text-neutral-500 dark:text-slate-400">
-                            MC%
+                            Reading
                           </th>
                           <th className="text-right px-3 py-2 text-xs font-medium text-neutral-500 dark:text-slate-400">
                             Target
@@ -482,13 +504,17 @@ export default function MonitoringPage({
                             <td
                               className={`px-3 py-2 text-right font-mono font-semibold ${moistureColor(r.moistureLevel, r.target)}`}
                             >
-                              {r.moistureLevel}%
+                              {readingWithUnit(r.moistureLevel, r.unit)}
                             </td>
                             <td className="px-3 py-2 text-right font-mono text-brand-slate dark:text-slate-500">
-                              {r.target}%
+                              {percentOrDash(r.target)}
                             </td>
                             <td className="px-3 py-2">
-                              {r.aboveTarget ? (
+                              {!r.assessed ? (
+                                <span className="text-xs text-neutral-600 dark:text-slate-300">
+                                  {NOT_ASSESSED_LABEL}
+                                </span>
+                              ) : r.aboveTarget ? (
                                 <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 text-xs">
                                   <AlertTriangle size={11} /> Above target
                                 </span>

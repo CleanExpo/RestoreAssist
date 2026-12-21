@@ -30,7 +30,12 @@ import {
   evaluateDryingGoal,
   pickReferenceReadings,
 } from "@/lib/iicrc-dry-standards";
-import { computeTargetCurve } from "@/lib/drying/target-curve";
+import {
+  NO_PROJECTION,
+  projectDrying,
+  type DryingProjection,
+} from "@/lib/drying/drying-projection";
+import { dryingHistory, dryingHistoryTake } from "@/lib/moisture/drying-history-limit";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { latestMonitoringReadingsForDryingGoal } from "@/lib/moisture/latest-monitoring-readings";
@@ -76,68 +81,45 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       where: { inspectionId },
     });
 
-    // Additive: compute target curve when the record has enough context.
-    // targetClass and targetCategory are stored on the record from POST.
+    // Additive: the target curve of the material that will dry last.
     // roomVolumeM3 and dehumidifierCapacityLpd use sensible defaults when absent
     // (technicians can pass them as query params for a more precise curve).
-    let targetCurve = null;
-    let projectedCompletion = null;
-
+    let projection: DryingProjection = NO_PROJECTION;
     if (record) {
-      // Read the highest initial moisture reading for this inspection (if any)
-      const readings = await prisma.moistureReading.findMany({
-        where: { inspectionId },
-        select: { moistureLevel: true, surfaceType: true },
-        take: 200,
+      const rows = await prisma.moistureReading.findMany({
+        where: { inspectionId, invalidatedAt: null },
+        select: {
+          location: true,
+          surfaceType: true,
+          moistureLevel: true,
+          unit: true,
+          isBaseline: true,
+          invalidatedAt: true,
+          recordedAt: true,
+        },
+        take: dryingHistoryTake(),
         orderBy: { recordedAt: "desc" },
       });
-
-      if (readings.length > 0) {
-        const maxMC = Math.max(
-          ...readings.map((r: { moistureLevel: number }) => r.moistureLevel),
-        );
-        // Derive material from most common surfaceType in readings
-        const surfaceCounts: Record<string, number> = {};
-        for (const r of readings) {
-          surfaceCounts[r.surfaceType] =
-            (surfaceCounts[r.surfaceType] || 0) + 1;
-        }
-        const primarySurface =
-          Object.entries(surfaceCounts).sort((a, b) => b[1] - a[1])[0]?.[0] ??
-          "other";
-
-        // Optional query params for more precise curve
-        const url = new URL(request.url);
-        const roomVolumeM3 = parseFloat(
-          url.searchParams.get("roomVolumeM3") ?? "25",
-        );
-        const dehumidifierCapacityLpd = parseFloat(
-          url.searchParams.get("dehumidifierCapacityLpd") ?? "50",
-        );
-
-        const curve = computeTargetCurve({
-          initialMC: maxMC,
-          materialType: primarySurface,
-          category: record.targetCategory ?? "Category 2",
-          waterClass: record.targetClass ?? "Class 2",
-          roomVolumeM3: isNaN(roomVolumeM3) ? 25 : roomVolumeM3,
-          dehumidifierCapacityLpd: isNaN(dehumidifierCapacityLpd)
-            ? 50
-            : dehumidifierCapacityLpd,
-        });
-
-        targetCurve = curve;
-        projectedCompletion = {
-          day: curve.projectedCompletionDay,
-          standardsRef: curve.standardsRef,
-        };
-      }
+      const url = new URL(request.url);
+      const positive = (name: string, fallback: number) => {
+        const n = parseFloat(url.searchParams.get(name) ?? "");
+        return Number.isFinite(n) ? n : fallback;
+      };
+      projection = projectDrying(dryingHistory(rows), {
+        storedTargets: record.materialTargets as Record<string, number> | null,
+        category: record.targetCategory ?? "Category 2",
+        waterClass: record.targetClass ?? "Class 2",
+        roomVolumeM3: positive("roomVolumeM3", 25),
+        dehumidifierCapacityLpd: positive("dehumidifierCapacityLpd", 50),
+      });
     }
+    const { targetCurve, projectedCompletion, projectionStatus } = projection;
 
     return NextResponse.json({
       dryingGoal: record,
       targetCurve,
       projectedCompletion,
+      projectionStatus,
     });
   } catch (error) {
     return fromException(request, error, { stage: "drying-goal-get" });
@@ -382,7 +364,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     if (failingReadings.length > 0) {
       return NextResponse.json({
         status: "IN_PROGRESS",
-        message: dryingGoalProgressMessage(failingReadings.length),
+        message: dryingGoalProgressMessage(failingReadings),
         readingsChecked: readings.length,
         failingReadings,
         goalBases: evaluation.bases,

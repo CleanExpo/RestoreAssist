@@ -12,9 +12,11 @@
  *
  * Each location-material pair becomes its own series.
  * Lines are coloured:
- *   green  — latest reading is at or below its goal (reference, else guide)
- *   amber  — latest reading is above its goal but not in the wet band
- *   red    — latest reading is in the wet band
+ *   green  — at or below its goal (reference, else guide)
+ *   amber  — above its goal but not in the wet band
+ *   red    — in the wet band
+ * judged on the reading that stands under the shared rule (RA-9240), which is
+ * not always the newest one. Humidity and temperature are never plotted.
  *
  * Tooltip shows exact reading, day label, meter type (if available).
  */
@@ -51,8 +53,11 @@ import {
   getDryStandard,
   STATUS_COLORS,
   MOISTURE_GUIDE_LABEL,
+  NOT_ASSESSED_LABEL,
   type ChartReadingGoal,
 } from "@/lib/iicrc-dry-standards";
+import { chartGroups, plottableReadings, type ChartGroup } from "@/lib/charts/standing-readings";
+import { readingWithUnit } from "@/lib/moisture/units";
 import {
   computeTargetCurve,
   type TargetCurveResult,
@@ -70,6 +75,7 @@ export interface DryingMoistureReading {
   meterType?: string;
   /** Recorded unit; a reference applies only to a moisture-content reading. */
   unit?: string | null;
+  target?: number | null;
 }
 
 interface DryingProgressChartProps {
@@ -135,7 +141,7 @@ function toMaterial(surfaceType: string): string {
 
 /** Goal for a reading: its reference when one exists, else its guide row. */
 function goalFor(
-  r: { surfaceType: string; moistureLevel: number; unit?: string | null },
+  r: Pick<DryingMoistureReading, "surfaceType" | "moistureLevel" | "unit" | "target">,
   references: Record<string, number>,
 ): ChartReadingGoal {
   return chartReadingGoal(r, references, toMaterial(r.surfaceType));
@@ -175,11 +181,8 @@ function buildChartData(readings: DryingMoistureReading[], startMs: number) {
       dayMap[day] = { day, dayNum };
     }
 
-    // If multiple readings in same day for same series, take the latest
-    const existing = dayMap[day][key] as number | undefined;
-    if (existing === undefined || r.moistureLevel > 0) {
-      dayMap[day][key] = r.moistureLevel;
-    }
+    // Several readings of one series in a day: the wettest stands (RA-9240)
+    dayMap[day][key] = Math.max(r.moistureLevel, Number(dayMap[day][key] ?? -Infinity));
 
     seriesSet.add(key);
   }
@@ -192,41 +195,41 @@ function buildChartData(readings: DryingMoistureReading[], startMs: number) {
   };
 }
 
-/** Latest reading per series */
-function getLatestReadings(readings: DryingMoistureReading[]) {
-  const latest: Record<string, DryingMoistureReading> = {};
+type GroupMap = Record<string, ChartGroup<DryingMoistureReading>>;
+
+/** The verdict per series, under every spelling its readings use. */
+function groupsBySeries(readings: DryingMoistureReading[], groups: GroupMap[string][]): GroupMap {
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const map: GroupMap = {};
   for (const r of readings) {
-    const key = seriesKey(r.location, r.surfaceType);
-    if (
-      !latest[key] ||
-      new Date(r.recordedAt) > new Date(latest[key].recordedAt)
-    ) {
-      latest[key] = r;
-    }
+    const group = groups.find(
+      (g) => same(g.location, r.location) && same(g.surfaceType, r.surfaceType),
+    );
+    if (group) map[seriesKey(r.location, r.surfaceType)] = group;
   }
-  return latest;
+  return map;
 }
 
-/** Colour for a series based on latest moisture status */
+/** Colour for a series based on its standing moisture status */
 function seriesColor(
   seriesK: string,
-  latestMap: Record<string, DryingMoistureReading>,
+  groupMap: GroupMap,
   index: number,
-  references: Record<string, number>,
 ): string {
-  const reading = latestMap[seriesK];
-  if (!reading) return seriesColour(index);
-  const { status } = goalFor(reading, references);
+  const group = groupMap[seriesK];
+  if (!group) return seriesColour(index);
+  const { status } = group.goal;
   // Status colours: the status table below names each state, so colour is
   // never the only cue.
   if (status === "dry") return CHART_STATUS.good;
   if (status === "drying") return CHART_STATUS.warning;
+  if (status === "not-assessed") return CHART_NEUTRAL;
   return CHART_STATUS.critical;
 }
 
 // ── Custom Tooltip ────────────────────────────────────────────────
 
-function CustomTooltip({ active, payload, label, latestMap, references }: any) {
+function CustomTooltip({ active, payload, label, references }: any) {
   if (!active || !payload?.length) return null;
 
   return (
@@ -239,13 +242,8 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
         const match = entry.dataKey.match(/^(.+) \((.+)\)$/);
         const location = match?.[1] ?? entry.dataKey;
         const surfaceType = match?.[2] ?? "";
-        const source = (
-          latestMap as Record<string, DryingMoistureReading> | undefined
-        )?.[entry.dataKey];
-        const goal = goalFor(
-          { surfaceType, moistureLevel: entry.value, unit: source?.unit },
-          references ?? {},
-        );
+        // Every plotted point is a moisture reading, so no unit is needed here.
+        const goal = goalFor({ surfaceType, moistureLevel: entry.value }, references ?? {});
         const colors = STATUS_COLORS[goal.status];
 
         return (
@@ -280,14 +278,15 @@ function CustomTooltip({ active, payload, label, latestMap, references }: any) {
 const NO_REFERENCES: Record<string, number> = {};
 
 export default function DryingProgressChart({
-  readings,
+  readings: allReadings,
   references = NO_REFERENCES,
   inspectionStartDate,
   className,
   targetCurveParams,
 }: DryingProgressChartProps) {
+  const readings = plottableReadings(allReadings ?? []);
   // ── Empty state ──
-  if (!readings || readings.length < 2) {
+  if (readings.length < 2) {
     return (
       <div
         className={cn(
@@ -315,20 +314,16 @@ export default function DryingProgressChart({
     : Math.min(...readings.map((r) => new Date(r.recordedAt).getTime()));
 
   const { data, series } = buildChartData(readings, startMs);
-  const latestMap = getLatestReadings(readings);
+  const groups = chartGroups(allReadings, (r) => goalFor(r, references));
+  const groupMap = groupsBySeries(readings, groups);
 
   // Summary stats
-  const dryCount = series.filter((s) => {
-    const r = latestMap[s];
-    if (!r) return false;
-    return goalFor(r, references).status === "dry";
-  }).length;
-  const dryingCount = series.filter((s) => {
-    const r = latestMap[s];
-    if (!r) return false;
-    return goalFor(r, references).status === "drying";
-  }).length;
-  const wetCount = series.length - dryCount - dryingCount;
+  const countOf = (status: ChartReadingGoal["status"]) =>
+    groups.filter((g) => g.goal.status === status).length;
+  const dryCount = countOf("dry");
+  const dryingCount = countOf("drying");
+  const wetCount = countOf("wet");
+  const notAssessedCount = countOf("not-assessed");
 
   // Find the most common material for the primary reference line
   const materialCounts: Record<string, number> = {};
@@ -348,11 +343,22 @@ export default function DryingProgressChart({
   const usesReference = referenceLines.length > 0;
 
   // ── Target curve computation (drying-rate model) ─────────────────
-  // Use the highest initial reading across all series as the curve starting point
-  const maxInitialMC = Math.max(...readings.map((r) => r.moistureLevel));
-  const targetCurve: TargetCurveResult | null = targetCurveParams
+  // RA-9240: the curve starts from that material's own wettest first reading and
+  // ends at its own goal. No curve when any reading of it could not be assessed.
+  const curveGroups = targetCurveParams
+    ? groups.filter((g) => toMaterial(g.surfaceType) === toMaterial(targetCurveParams.materialType))
+    : [];
+  const curveGroup = curveGroups.reduce<ChartGroup<DryingMoistureReading> | null>(
+    (a, b) => (!a || (b.start?.moistureLevel ?? 0) > (a.start?.moistureLevel ?? 0) ? b : a),
+    null,
+  );
+  const targetCurve: TargetCurveResult | null =
+    targetCurveParams &&
+    curveGroup?.start &&
+    curveGroups.every((g) => g.goal.status !== "not-assessed")
     ? computeTargetCurve({
-        initialMC: maxInitialMC,
+        initialMC: curveGroup.start.moistureLevel,
+        goalMC: curveGroup.goal.target ?? undefined,
         materialType: targetCurveParams.materialType,
         category: targetCurveParams.category,
         waterClass: targetCurveParams.waterClass,
@@ -398,6 +404,7 @@ export default function DryingProgressChart({
     const tgt = targetByDay[lastDayLabel];
     // Find the minimum MC across active series on the last recorded day
     const seriesVals = series
+      .filter((s) => curveGroups.includes(groupMap[s]))
       .map((s) => lastDay[s])
       .filter((v) => typeof v === "number") as number[];
     if (tgt != null && seriesVals.length > 0) {
@@ -428,6 +435,11 @@ export default function DryingProgressChart({
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-destructive-subtle text-destructive-subtle-foreground border border-destructive-subtle-foreground/30">
             <AlertTriangle size={12} />
             {wetCount} still wet
+          </span>
+        )}
+        {notAssessedCount > 0 && (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border border-neutral-300 dark:border-slate-600 text-neutral-700 dark:text-slate-300">
+            {notAssessedCount} not assessed
           </span>
         )}
 
@@ -516,7 +528,7 @@ export default function DryingProgressChart({
             />
             <Tooltip
               content={
-                <CustomTooltip latestMap={latestMap} references={references} />
+                <CustomTooltip references={references} />
               }
             />
             <Legend
@@ -590,7 +602,7 @@ export default function DryingProgressChart({
 
             {/* One solid line per location-material series */}
             {series.map((s, i) => {
-              const color = seriesColor(s, latestMap, i, references);
+              const color = seriesColor(s, groupMap, i);
               return (
                 <Line
                   key={s}
@@ -610,11 +622,11 @@ export default function DryingProgressChart({
       </div>
 
       {/* Per-location status table */}
-      {series.length > 0 && (
+      {groups.length > 0 && (
         <div className="rounded-xl border border-neutral-200 dark:border-slate-700 overflow-hidden">
           <div className="px-4 py-2.5 bg-neutral-50 dark:bg-slate-800/50 border-b border-neutral-200 dark:border-slate-700">
             <p className="text-xs font-semibold uppercase tracking-wide text-neutral-600 dark:text-slate-400">
-              Location Summary — Latest Readings
+              Location Summary — Readings That Count
             </p>
           </div>
           <table className="w-full text-sm">
@@ -638,17 +650,14 @@ export default function DryingProgressChart({
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100 dark:divide-slate-700">
-              {series.map((s) => {
-                const r = latestMap[s];
-                if (!r) return null;
-                const std = getDryStandard(toMaterial(r.surfaceType));
-                const goal = goalFor(r, references);
+              {groups.map(({ location, surfaceType, reading: r, goal }) => {
+                const std = getDryStandard(toMaterial(surfaceType));
                 const status = goal.status;
                 const colors = STATUS_COLORS[status];
 
                 return (
                   <tr
-                    key={s}
+                    key={seriesKey(location, surfaceType)}
                     className="bg-white dark:bg-slate-800/20 hover:bg-neutral-50 dark:hover:bg-slate-800/40 transition-colors"
                   >
                     <td className="px-4 py-2.5 font-medium text-neutral-900 dark:text-white">
@@ -663,13 +672,19 @@ export default function DryingProgressChart({
                         colors.text,
                       )}
                     >
-                      {r.moistureLevel}%
+                      {readingWithUnit(r.moistureLevel, r.unit)}
                     </td>
                     <td className="px-4 py-2.5 text-right text-neutral-600 dark:text-slate-500 tabular-nums">
-                      ≤{goal.target}%{" "}
-                      <span className="text-[10px]">
-                        ({goal.basis === "reference" ? "reference" : "guide"})
-                      </span>
+                      {goal.target === null ? (
+                        "—"
+                      ) : (
+                        <>
+                          ≤{goal.target}%{" "}
+                          <span className="text-[10px]">
+                            ({goal.basis === "reference" ? "reference" : "guide"})
+                          </span>
+                        </>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-right">
                       <span
@@ -684,7 +699,9 @@ export default function DryingProgressChart({
                         {status === "dry" && <CheckCircle2 size={10} />}
                         {status === "drying" && <TrendingDown size={10} />}
                         {status === "wet" && <AlertTriangle size={10} />}
-                        {status.charAt(0).toUpperCase() + status.slice(1)}
+                        {status === "not-assessed"
+                          ? NOT_ASSESSED_LABEL
+                          : status.charAt(0).toUpperCase() + status.slice(1)}
                       </span>
                     </td>
                   </tr>

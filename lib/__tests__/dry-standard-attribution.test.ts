@@ -152,7 +152,7 @@ describe("built output carries no standard label on the moisture goal", () => {
 
   it("drying-goal messages, certificate and email name no standard", () => {
     const texts = [
-      dryingGoalProgressMessage(2),
+      dryingGoalProgressMessage([{ target: 19 }, { target: null }]),
       dryingGoalAchievedMessage(4, 6, ["reference", "guide"]),
       dryingGoalCertificate("2026-11-21T00:00:00.000Z", 6, ["guide"]),
       dryingGoalAchievedEmail({ inspectionNumber: "INS-1", address: "1 Test St", completionDate: "21/11/2026" } as never),

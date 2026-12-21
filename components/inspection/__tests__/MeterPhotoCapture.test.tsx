@@ -155,6 +155,53 @@ describe("MeterPhotoCapture — moisture photo to logged reading", () => {
     expect(fetchMock.mock.calls[3][0]).toBe("/api/inspections/insp_1/photos");
   });
 
+  // RA-9240: the unit used to be dropped, so 55% humidity was saved as moisture.
+  it("shows a humidity display as humidity and saves it as RH", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          reading: { ...READING, readingValue: 55, readingUnit: "RH", displayText: "55% RH" },
+        }),
+      )
+      .mockResolvedValue(jsonResponse(201, { moistureReading: { id: "mr_1" } }));
+
+    render(<MeterPhotoCapture inspectionId="insp_1" mode="moisture" />);
+    await attachMeterPhoto();
+    clickRead();
+    await waitFor(() => expect(screen.getByDisplayValue("55")).toBeInTheDocument());
+    expect(screen.getByText(/Relative humidity %/i)).toBeInTheDocument();
+    expect(screen.queryByText(/^Moisture %/)).toBeNull();
+
+    fireEvent.change(screen.getByPlaceholderText(/Master bedroom — east wall/i), {
+      target: { value: "Lounge" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save Reading/i }));
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ moistureLevel: 55, unit: "RH" });
+    // The photo's own caption goes to the job file, so it must say humidity too.
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(3));
+    const caption = fetchMock.mock.calls[2][1].body.get("caption");
+    expect(caption).toContain("Humidity meter OCR — 55% RH");
+    expect(caption).not.toMatch(/moisture/i);
+  });
+
+  it("a misread unit is left out, so it cannot stop the reading being saved", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, { reading: { ...READING, readingUnit: "WME%" } }))
+      .mockResolvedValue(jsonResponse(201, { moistureReading: { id: "mr_1" } }));
+
+    render(<MeterPhotoCapture inspectionId="insp_1" mode="moisture" />);
+    await attachMeterPhoto();
+    clickRead();
+    await screen.findByText(/Confirm Moisture Reading/i);
+    fireEvent.change(screen.getByPlaceholderText(/Master bedroom — east wall/i), {
+      target: { value: "Lounge" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save Reading/i }));
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).not.toHaveProperty("unit");
+  });
+
   it("keeps the meter photo after a failed attachment without posting the saved reading twice", async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse(200, { reading: READING }))

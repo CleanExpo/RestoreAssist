@@ -45,8 +45,9 @@ const snapshot = (id: string, moistureLevel: number, recordedAt: string) => ({
   surfaceType: "timber",
   moistureLevel,
   depth: "Surface",
-  unit: "%MC",
-  target: 12.5,
+  unit: "%MC" as string | null,
+  assessed: true,
+  target: 12.5 as number | null,
   aboveTarget: moistureLevel > 12.5,
   notes: null,
   recordedAt,
@@ -56,8 +57,9 @@ const log = (date: string, readings: ReturnType<typeof snapshot>[]) => ({
   date,
   readings,
   readingCount: readings.length,
-  avgMoisture: readings[0].moistureLevel,
-  maxMoisture: readings[0].moistureLevel,
+  notAssessedCount: readings.filter((r) => !r.assessed).length,
+  avgMoisture: readings.find((r) => r.assessed)?.moistureLevel ?? null,
+  maxMoisture: readings.find((r) => r.assessed)?.moistureLevel ?? null,
   aboveTargetCount: readings.filter((r) => r.aboveTarget).length,
   dryingStatus: "PROGRESSING",
   statusReason: "test",
@@ -138,5 +140,30 @@ describe("Monitoring page drying charts (RA-8590)", () => {
     expect(screen.queryByTestId("moisture-trend-chart")).toBeNull();
     expect(screen.queryByTestId("drying-progress-chart")).toBeNull();
     expect(screen.getByText("No moisture readings yet")).toBeTruthy();
+  });
+});
+
+describe("Monitoring page: a reading that is not moisture (RA-9240)", () => {
+  it.each([
+    ["RH", 5, "5% RH"],
+    ["CELSIUS", 18, "18 °C"],
+    ["%WME", 7, "7 %WME"],
+  ])("a %s reading keeps its unit and is not assessed", async (unit, level, text) => {
+    report = reportWith([
+      log("2026-11-01", [
+        { ...snapshot("h", level, "2026-11-01T09:00:00.000Z"), unit, assessed: false, target: null, aboveTarget: false },
+      ]),
+    ]);
+    report.overallDryingStatus = "NOT_ASSESSED";
+    await renderPage();
+
+    const row = screen.getByRole("row", { name: /Lounge/ });
+    expect(row.textContent).toContain(text);
+    expect(row.textContent).toContain("Not assessed");
+    expect(row.textContent).not.toMatch(/At target|Above target/);
+    expect(screen.queryByText("At target")).toBeNull();
+    expect(screen.getByText("Not Assessed")).toBeTruthy();
+    expect(screen.getByText("1 not assessed")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/null%/);
   });
 });

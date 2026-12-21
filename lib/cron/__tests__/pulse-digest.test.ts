@@ -160,3 +160,31 @@ describe("runPulseDigest — daily digest vs CoP backstop", () => {
     expect(result.metadata).toMatchObject({ digestsSent: 0, copUpdatesSent: 0 });
   });
 });
+
+describe("runPulseDigest: same goal as the certificate (RA-9240)", () => {
+  const areasAtGoal = async (readings?: unknown[]) => {
+    inspectionFindMany.mockResolvedValueOnce([trackedJob({ readings })]);
+    dispatchPulseNotification.mockResolvedValueOnce({ status: "SENT", logId: "l", templateKey: "t" });
+    await runPulseDigest();
+    return dispatchPulseNotification.mock.calls[0][0].event.digest.areasAtGoal;
+  };
+
+  it("counts an area at goal on the guide", async () => {
+    expect(await areasAtGoal()).toBe(1);
+  });
+
+  it("does not count it when it is above the job's stored target", async () => {
+    dryingGoalFindMany.mockResolvedValue([
+      { inspectionId: "insp_1", materialTargets: { plasterboard: 0.5 } },
+    ]);
+    expect(await areasAtGoal()).toBe(0);
+    expect(dryingGoalFindMany.mock.calls[0][0].select.materialTargets).toBe(true);
+  });
+
+  it("does not count an area whose only reading is humidity", async () => {
+    const readings = [
+      { location: "Master Bedroom", surfaceType: "plasterboard", moistureLevel: 1, unit: "RH", recordedAt: JOB_CREATED_AT },
+    ];
+    expect(await areasAtGoal(readings)).toBe(0);
+  });
+});

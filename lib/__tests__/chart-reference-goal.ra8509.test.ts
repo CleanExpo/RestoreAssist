@@ -30,14 +30,20 @@ describe("chartReadingGoal", () => {
     expect(goal.status).toBe(getMoistureStatus(14, "timber"));
   });
 
-  it("keeps the chart's own guide row when it passes one", () => {
-    // The trend chart judges every location against the timber guide.
-    const goal = chartReadingGoal(
-      { surfaceType: "Plasterboard wall", moistureLevel: 18 },
-      {},
-      "timber",
-    );
-    expect(goal).toEqual({ target: 19, basis: "guide", status: "dry" });
+  it("keeps the chart's own guide row when that is the drier goal", () => {
+    // The progress chart reads "Drywall" as plasterboard; the report does not.
+    const goal = chartReadingGoal({ surfaceType: "Drywall", moistureLevel: 10 }, {}, "plasterboard");
+    expect(goal).toMatchObject({ target: 1.5, basis: "guide" });
+    expect(goal.status).not.toBe("dry");
+  });
+
+  it("is never looser than the goal the report uses (RA-9240)", () => {
+    // The trend chart judged every location against timber's 19%, so concrete at
+    // 10% was "at or below guide" beside a report that called it above target.
+    const concrete = { surfaceType: "concrete", moistureLevel: 10 };
+    expect(chartReadingGoal(concrete, {}, "timber")).toMatchObject({ target: 3.5, status: "wet" });
+    const timber = { surfaceType: "timber", moistureLevel: 15, target: 12 };
+    expect(chartReadingGoal(timber, {}, "timber")).toMatchObject({ target: 12, status: "drying" });
   });
 
   it("never applies a moisture-content reference to an RH reading", () => {
@@ -45,7 +51,7 @@ describe("chartReadingGoal", () => {
       { surfaceType: "timber", moistureLevel: 14, unit: "RH" },
       { timber: 12 },
     );
-    expect(goal.basis).toBe("guide");
+    expect(goal).toEqual({ target: null, basis: null, status: "not-assessed" });
   });
 
   it("takes references from pickReferenceReadings, skipping an invalidated one", () => {

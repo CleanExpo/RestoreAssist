@@ -92,4 +92,12 @@ describe("loadClaimContext wetReadingCount (RA-8517 item 6)", () => {
     );
     expect(ctx?.wetReadingCount).toBe(0);
   });
+
+  it("does not count a humidity reading as wet material (RA-9240)", async () => {
+    const ctx = await loadClaimContext(
+      prismaWith([row({ id: "m1", location: "Wall", surfaceType: "timber", moistureLevel: 60, unit: "RH" })]),
+      { inspectionId: "insp-1" },
+    );
+    expect(ctx?.wetReadingCount).toBe(0);
+  });
 });

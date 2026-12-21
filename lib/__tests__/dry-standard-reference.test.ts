@@ -6,12 +6,15 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  dryingGoalProgressMessage,
   evaluateDryingGoal,
   getDryStandard,
   getMoistureStatus,
   pickReferenceReadings,
+  readingGoalStatus,
   resolveDryingGoal,
 } from "@/lib/iicrc-dry-standards";
+import { computeTargetCurve } from "@/lib/drying/target-curve";
 import { buildDryingTimeline, isAreaAtDryingGoal } from "@/lib/portal/drying-timeline";
 
 const t = (iso: string) => new Date(iso);
@@ -110,5 +113,87 @@ describe("evaluateDryingGoal (drying-goal PUT)", () => {
     const result = evaluateDryingGoal(monitoring, { timber: 19 }, {});
     expect(result.failing).toHaveLength(0);
     expect(result.bases).toEqual(["guide"]);
+  });
+});
+
+// RA-9240 changes no material's target. These are the numbers main used, written
+// out, so a name that starts matching a different guide row is caught here.
+describe("every material keeps the target it had before RA-9240", () => {
+  it.each([
+    ["timber", 19],
+    ["softwood", 19],
+    ["plasterboard", 1.5],
+    ["concrete", 3.5],
+    ["carpet", 3],
+    ["vinyl", 3.5],
+    ["particleboard", 10],
+    ["brick", 4],
+    ["insulation", 2],
+    ["other", 15],
+    ["Drywall", 15],
+    ["Wood", 15],
+    ["Particle Board", 15],
+    ["Hardwood", 15],
+    ["Something else", 15],
+  ])("%s: %d%%", (material, target) => {
+    expect(resolveDryingGoal(material, {}, undefined, null)).toEqual({ target, basis: "guide" });
+    expect(readingGoalStatus({ surfaceType: material, moistureLevel: target, unit: null }, {}).status).toBe("dry");
+    expect(
+      readingGoalStatus({ surfaceType: material, moistureLevel: target + 0.1, unit: null }, {}).status,
+    ).not.toBe("dry");
+  });
+
+  it.each([
+    ["timber", 19],
+    ["plasterboard", 1.5],
+    ["concrete", 3.5],
+    ["Drywall", 15],
+    ["Wood", 15],
+    ["Timber", 15],
+  ])("the drying curve for %s ends at %d%%", (materialType, finalMC) => {
+    expect(
+      computeTargetCurve({
+        initialMC: 40,
+        materialType,
+        category: "Category 2",
+        waterClass: "Class 2",
+        roomVolumeM3: 25,
+        dehumidifierCapacityLpd: 50,
+      }).finalMC,
+    ).toBe(finalMC);
+  });
+});
+
+describe("a number that is not moisture is never judged as moisture (RA-9240)", () => {
+  it.each(["RH", "%RH", "CELSIUS", "%WME"])("%s has no goal and no status, however low", (unit) => {
+    expect(
+      readingGoalStatus({ surfaceType: "timber", moistureLevel: 1, unit }, { timber: 12 }, 19),
+    ).toEqual({ goal: null, status: "not-assessed" });
+  });
+
+  it("holds the drying goal back, with no target and no gap", () => {
+    const result = evaluateDryingGoal([
+      { location: "Lounge", surfaceType: "timber", moistureLevel: 18, unit: "CELSIUS" },
+    ]);
+    expect(result.failing).toEqual([
+      expect.objectContaining({ unit: "CELSIUS", target: null, basis: null, gap: null }),
+    ]);
+    expect(result.bases).toEqual([]);
+  });
+
+  it("the progress message never calls it above its goal", () => {
+    expect(dryingGoalProgressMessage([{ target: null }])).not.toMatch(/above/);
+    expect(dryingGoalProgressMessage([{ target: null }, { target: 19 }])).toMatch(
+      /^1 reading\(s\) still above .* 1 reading\(s\) could not be assessed/,
+    );
+  });
+
+  it("the stored target decides, but a reference reading overrides it and the guide", () => {
+    const at15 = { surfaceType: "timber", moistureLevel: 15, unit: null };
+    expect(readingGoalStatus(at15, {}, 12)).toMatchObject({ goal: { target: 12 }, status: "drying" });
+    expect(readingGoalStatus(at15, { timber: 16 }, 12)).toEqual({
+      goal: { target: 16, basis: "reference" },
+      status: "dry",
+    });
   });
 });

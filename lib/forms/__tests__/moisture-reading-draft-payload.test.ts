@@ -55,3 +55,15 @@ describe("buildMoistureReadingDraftPayload — RA-7610 room link", () => {
     });
   });
 });
+
+describe("buildMoistureReadingDraftPayload: unit (RA-9240)", () => {
+  const reading = { location: "Hall", surfaceType: "timber", moistureLevel: 55, depth: "Surface" };
+
+  it("sends the unit a loaded reading carries", () => {
+    expect(buildMoistureReadingDraftPayload({ ...reading, unit: "RH" }, null).unit).toBe("RH");
+  });
+
+  it("sends no unit when none was recorded", () => {
+    expect(buildMoistureReadingDraftPayload(reading, null).unit).toBeNull();
+  });
+});

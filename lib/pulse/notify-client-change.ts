@@ -18,6 +18,10 @@ import {
   clientStepRank,
 } from "@/lib/portal/client-status-feed";
 import { buildDryingTimeline } from "@/lib/portal/drying-timeline";
+import {
+  dryingHistory,
+  dryingHistoryTake,
+} from "@/lib/moisture/drying-history-limit";
 import { auDateKey } from "./au-date";
 import {
   dispatchPulseNotification,
@@ -27,9 +31,6 @@ import {
 } from "./dispatcher";
 
 const DRYING_EVENT = "DRYING_GOAL_CHANGE";
-
-// More readings than any real job holds; a bound, not a business rule.
-const MAX_READINGS = 5000;
 
 /**
  * Keep the request alive until the email work ends, so a host that stops work
@@ -216,9 +217,8 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
           unit: true,
           invalidatedAt: true,
         },
-        // Newest first, so the bound can only ever drop the oldest readings.
         orderBy: { recordedAt: "desc" },
-        take: MAX_READINGS,
+        take: dryingHistoryTake(),
       },
     },
   });
@@ -227,19 +227,33 @@ async function checkDryingChange(inspectionId: string): Promise<void> {
     return;
   }
 
+  // RA-9240: a reading left out by the limit could be the wet one, so nothing
+  // is told to the client on part of a history.
+  const history = dryingHistory(job.moistureReadings);
+  if (history.cutShort) {
+    logOutcome(inspectionId, "drying", "skipped:not_enough_evidence");
+    return;
+  }
+
   const goal = await prisma.dryingGoalRecord.findUnique({
     where: { inspectionId },
-    select: { targetCategory: true, targetClass: true },
+    select: { targetCategory: true, targetClass: true, materialTargets: true },
   });
   const areas = buildDryingTimeline({
     areas: job.affectedAreas,
-    readings: [...job.moistureReadings].reverse(),
+    readings: history.readings,
     targetCategory: goal?.targetCategory,
     targetClass: goal?.targetClass,
+    storedTargets: goal?.materialTargets as Record<string, number> | null | undefined,
     now,
   });
   if (areas.length === 0) {
     logOutcome(inspectionId, "drying", "skipped:no_areas");
+    return;
+  }
+  // No area could be judged, so there is no drying news to send.
+  if (areas.every((area) => area.status === "not-assessed")) {
+    logOutcome(inspectionId, "drying", "skipped:not_assessed");
     return;
   }
 

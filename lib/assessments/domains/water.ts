@@ -333,7 +333,8 @@ export const waterDomain: DomainPlugin = {
               { surfaceType: key, moistureLevel: r.moistureLevel ?? 0, unit: r.unit },
               references,
             );
-            if (goal.basis === "guide" && !known) return acc;
+            // RA-9240: humidity and temperature have no goal; in the total only.
+            if (!goal || (goal.basis === "guide" && !known)) return acc;
             acc[status] += 1;
             return acc;
           },

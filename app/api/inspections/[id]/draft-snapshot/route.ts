@@ -9,6 +9,7 @@ import { notifyClientDryingChange } from "@/lib/pulse/notify-client-change";
 import { sanitizeString } from "@/lib/sanitize";
 import { parseInspectionDate } from "@/lib/parse-date";
 import { deriveAreaColumns } from "@/lib/units";
+import { UNKNOWN_UNIT_MESSAGE, unitToStore } from "@/lib/moisture/units";
 import {
   MANUAL_OVERRIDE_JUSTIFICATION,
   MANUAL_OVERRIDE_REFERENCE,
@@ -41,6 +42,9 @@ const moistureSchema = z.object({
   location: z.string().trim().min(1).max(200),
   surfaceType: z.string().trim().min(1).max(100),
   moistureLevel: z.number().finite().min(0).max(100),
+  // RA-9240: checked by unitToStore, and only on a new reading. A stored
+  // reading keeps its own unit, so whatever it holds cannot block a save.
+  unit: z.unknown().optional(),
   depth: z.string().trim().min(1).max(50),
   mapX: z.number().finite().min(0).max(1).nullable().optional(),
   mapY: z.number().finite().min(0).max(1).nullable().optional(),
@@ -369,6 +373,19 @@ export async function PUT(
         : [],
     ]);
     const retainedReadingIds = new Set(existingReadings.map((row) => row.id));
+    // RA-9240: a new reading saved without its unit would read as moisture.
+    const newReadingUnits = new Map(
+      data.moistureReadings
+        .filter((reading) => !reading.id || !retainedReadingIds.has(reading.id))
+        .map((reading) => [reading, unitToStore(reading.unit)]),
+    );
+    if ([...newReadingUnits.values()].includes(undefined)) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: UNKNOWN_UNIT_MESSAGE,
+        status: 400,
+      });
+    }
     const environmentalRetained = existingEnvironmental.length === 1;
 
     // RA-8388 AMENDMENT 05. A row with an evidence link was written from a
@@ -785,9 +802,7 @@ export async function PUT(
         if (updated.count !== 1) throw new ReadingChangedError();
       }
 
-      const newReadings = data.moistureReadings.filter(
-        (reading) => !reading.id || !retainedReadingIds.has(reading.id),
-      );
+      const newReadings = [...newReadingUnits.keys()];
       if (newReadings.length > 0) {
         await createOrCollide(() =>
           tx.moistureReading.createMany({
@@ -797,6 +812,7 @@ export async function PUT(
               location: sanitizeString(reading.location, 200),
               surfaceType: sanitizeString(reading.surfaceType, 100),
               moistureLevel: reading.moistureLevel,
+              unit: newReadingUnits.get(reading) ?? null,
               depth: sanitizeString(reading.depth, 50),
               mapX: reading.mapX ?? null,
               mapY: reading.mapY ?? null,

@@ -131,6 +131,26 @@ export function getDryStandard(material: string): DryStandard {
 export type MoistureStatus = "dry" | "drying" | "wet";
 
 /**
+ * RA-9240: a humidity, temperature or unrecognised-unit reading has no moisture
+ * status at all. It is never dry, never wet, and has no moisture goal.
+ */
+export type ReadingStatus = MoistureStatus | "not-assessed";
+
+/** How a reading that cannot be judged is named on screen. */
+export const NOT_ASSESSED_LABEL = "Not assessed";
+
+/**
+ * The one test for whether a reading can count towards a status, a statistic, a
+ * projection or a date: a real number in a moisture unit, or with no unit.
+ */
+export function isAssessableReading(r: {
+  moistureLevel: number | null | undefined;
+  unit: string | null | undefined;
+}): boolean {
+  return Number.isFinite(r.moistureLevel) && isMoistureContentUnit(r.unit);
+}
+
+/**
  * Status of a reading. With a reference reading the goal is that reading:
  * at or below it is dry. Above it, the guide's wet band only sets the colour
  * (drying or wet); it never moves the goal.
@@ -258,13 +278,15 @@ export interface MonitoredReading {
   createdAt?: Date | string | null;
 }
 
+/** A reading that holds the goal back. Goal and gap are null when it could not be assessed. */
 export interface DryingGoalGap {
   location: string;
   surfaceType: string;
   moistureLevel: number;
-  target: number;
-  basis: DryingGoalBasis;
-  gap: number;
+  unit: string | null;
+  target: number | null;
+  basis: DryingGoalBasis | null;
+  gap: number | null;
 }
 
 export interface DryingGoalEvaluation {
@@ -272,6 +294,19 @@ export interface DryingGoalEvaluation {
   snapshot: Array<Record<string, unknown>>;
   /** Distinct bases used across all readings, reference first. */
   bases: DryingGoalBasis[];
+}
+
+/**
+ * Stored snapshot keys are guide material keys ("plasterboard"); this matches a
+ * reading's surfaceType to them ignoring case and spaces.
+ */
+export function storedTargetsByMaterial(
+  storedTargets: Record<string, number> | null | undefined,
+): Record<string, number> {
+  // No prototype, so a material named "constructor" finds nothing.
+  const stored: Record<string, number> = Object.create(null);
+  for (const [k, v] of Object.entries(storedTargets ?? {})) stored[materialKey(k)] = v;
+  return stored;
 }
 
 /** Evaluates monitored readings against their drying goals (reference first). */
@@ -283,35 +318,33 @@ export function evaluateDryingGoal(
   const failing: DryingGoalGap[] = [];
   const snapshot: Array<Record<string, unknown>> = [];
   const used = new Set<DryingGoalBasis>();
-  // Stored snapshot keys are guide material keys ("plasterboard"); match the
-  // reading's surfaceType to them ignoring case and spaces.
-  const stored: Record<string, number> = {};
-  for (const [k, v] of Object.entries(storedTargets)) stored[materialKey(k)] = v;
+  const stored = storedTargetsByMaterial(storedTargets);
   for (const r of readings) {
-    const goal = resolveDryingGoal(
-      r.surfaceType,
+    const { goal, status } = readingGoalStatus(
+      r,
       references,
       stored[materialKey(r.surfaceType)],
-      r.unit,
     );
-    used.add(goal.basis);
+    if (goal) used.add(goal.basis);
     snapshot.push({
       id: r.id,
       location: r.location,
       surfaceType: r.surfaceType,
       moistureLevel: r.moistureLevel,
-      target: goal.target,
-      targetBasis: goal.basis,
+      unit: r.unit ?? null,
+      target: goal?.target ?? null,
+      targetBasis: goal?.basis ?? null,
       timestamp: r.recordedAt ?? r.createdAt,
     });
-    if (r.moistureLevel > goal.target) {
+    if (status !== "dry") {
       failing.push({
         location: r.location,
         surfaceType: r.surfaceType,
         moistureLevel: r.moistureLevel,
-        target: goal.target,
-        basis: goal.basis,
-        gap: parseFloat((r.moistureLevel - goal.target).toFixed(2)),
+        unit: r.unit ?? null,
+        target: goal?.target ?? null,
+        basis: goal?.basis ?? null,
+        gap: goal ? parseFloat((r.moistureLevel - goal.target).toFixed(2)) : null,
       });
     }
   }
@@ -335,19 +368,24 @@ export interface MoistureRowInput {
 /**
  * Status of one progress reading against its drying goal (reference first,
  * then the stored snapshot, then the guide). Every reader that colours or
- * counts a reading calls this; none compares numbers itself.
+ * counts a reading calls this; none compares numbers itself. (The office PDF
+ * row below is the one exception: RA-8855.)
+ *
+ * RA-9240: the unit is checked here, so no caller has to remember it. A
+ * reading that is not moisture gets no goal and no moisture status.
  */
 export function readingGoalStatus(
   reading: { surfaceType: string; moistureLevel: number; unit: string | null | undefined },
   references: Record<string, number>,
   storedTarget?: number | null,
-): { goal: DryingGoal; status: MoistureStatus } {
+):
+  | { goal: DryingGoal; status: MoistureStatus }
+  | { goal: null; status: "not-assessed" } {
+  if (!isAssessableReading(reading)) return { goal: null, status: "not-assessed" };
   const goal = resolveDryingGoal(reading.surfaceType, references, storedTarget, reading.unit);
-  const status = getMoistureStatus(
-    reading.moistureLevel,
-    reading.surfaceType,
-    goal.basis === "reference" ? goal.target : undefined,
-  );
+  // The goal decides dry, whatever set it. A guide goal is the guide's own dry
+  // value, so this only differs from the guide when a stored target does.
+  const status = getMoistureStatus(reading.moistureLevel, reading.surfaceType, goal.target);
   return { goal, status };
 }
 
@@ -366,10 +404,10 @@ export function moistureRowGoal(
   if (row.isBaseline) return { goalText, status: "REFERENCE", basis: goal.basis };
   const level = typeof row.moistureLevel === "number" ? row.moistureLevel : parseFloat(String(row.moistureLevel ?? ""));
   if (!Number.isFinite(level)) return { goalText, status: "—", basis: goal.basis };
-  const { status } = readingGoalStatus(
-    { surfaceType: material, moistureLevel: level, unit: row.unit },
-    references,
-  );
+  // The office PDF's humidity and temperature rows are RA-8855's to change, so
+  // this row judges the number alone, exactly as the PDF did before RA-9240.
+  const reference = goal.basis === "reference" ? goal.target : null;
+  const status = getMoistureStatus(level, material, reference);
   return {
     goalText,
     status: status === "dry" ? "WITHIN GOAL" : status === "drying" ? "MONITORING" : "ABOVE GOAL",
@@ -413,25 +451,34 @@ export function dryingGoalTableRows(
 
 // ── Charts (RA-8509) ─────────────────────────────────────────────────────────
 
-export interface ChartReadingGoal {
-  target: number;
-  basis: DryingGoalBasis;
-  status: MoistureStatus;
-}
+export type ChartReadingGoal =
+  | { target: number; basis: DryingGoalBasis; status: MoistureStatus }
+  | { target: null; basis: null; status: "not-assessed" };
 
 /**
  * Goal and status of one reading on a chart or map. The job's reference
  * reading for the reading's material wins (`references` comes from
  * `pickReferenceReadings`). Without one, the guide row for `guideMaterial`
- * applies, exactly as the chart did before RA-8509. `guideMaterial` defaults
- * to the reading's surface type; a chart that maps surface types to guide rows
- * its own way passes its own key.
+ * applies. `guideMaterial` defaults to the reading's surface type; a chart that
+ * maps surface types to guide rows its own way passes its own key.
+ *
+ * RA-9240: where the chart's row and the material's own row differ, the drier
+ * goal applies, so a chart never calls dry what the report calls above target.
  */
 export function chartReadingGoal(
-  reading: { surfaceType: string; moistureLevel: number; unit?: string | null },
+  reading: {
+    surfaceType: string;
+    moistureLevel: number;
+    unit?: string | null;
+    /** The report's own target for this reading, when it has one. */
+    target?: number | null;
+  },
   references: Record<string, number> = {},
   guideMaterial: string = reading.surfaceType,
 ): ChartReadingGoal {
+  if (!isAssessableReading({ moistureLevel: reading.moistureLevel, unit: reading.unit })) {
+    return { target: null, basis: null, status: "not-assessed" };
+  }
   const goal = resolveDryingGoal(reading.surfaceType, references, undefined, reading.unit);
   if (goal.basis === "reference") {
     return {
@@ -440,10 +487,14 @@ export function chartReadingGoal(
       status: getMoistureStatus(reading.moistureLevel, guideMaterial, goal.target),
     };
   }
+  const guide = [getDryStandard(guideMaterial), getDryStandard(reading.surfaceType)].reduce(
+    (a, b) => (b.dryThreshold < a.dryThreshold ? b : a),
+  );
+  const target = Math.min(guide.dryThreshold, reading.target ?? Infinity);
   return {
-    target: getDryStandard(guideMaterial).dryThreshold,
+    target,
     basis: "guide",
-    status: getMoistureStatus(reading.moistureLevel, guideMaterial),
+    status: getMoistureStatus(reading.moistureLevel, guide.material, target),
   };
 }
 
@@ -488,8 +539,18 @@ export function dryingGoalBasisText(bases: ReadonlyArray<DryingGoalBasis>): stri
   return "starting guide values only (not a standard); no reference reading was recorded";
 }
 
-export function dryingGoalProgressMessage(failingCount: number): string {
-  return `${failingCount} reading(s) still above their drying goal. Continue drying.`;
+export function dryingGoalProgressMessage(
+  failing: ReadonlyArray<Pick<DryingGoalGap, "target">>,
+): string {
+  const notAssessed = failing.filter((f) => f.target === null).length;
+  const above = failing.length - notAssessed;
+  return [
+    above > 0 && `${above} reading(s) still above their drying goal. Continue drying.`,
+    notAssessed > 0 &&
+      `${notAssessed} reading(s) could not be assessed because they are not moisture readings. Take a moisture reading there.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function dryingGoalAchievedMessage(
@@ -516,7 +577,7 @@ export const DRYING_GOAL_BASIS_RECORD =
   "Reference reading from unaffected like material where recorded; otherwise starting guide value (not a standard)";
 
 export const STATUS_COLORS: Record<
-  MoistureStatus,
+  ReadingStatus,
   { text: string; bg: string; border: string; dot: string }
 > = {
   dry: {
@@ -536,5 +597,11 @@ export const STATUS_COLORS: Record<
     bg: "bg-rose-50 dark:bg-rose-500/10",
     border: "border-rose-300 dark:border-rose-500/40",
     dot: "#ef4444",
+  },
+  "not-assessed": {
+    text: "text-slate-600 dark:text-slate-300",
+    bg: "bg-slate-50 dark:bg-slate-500/10",
+    border: "border-slate-300 dark:border-slate-500/40",
+    dot: "#64748b",
   },
 };
