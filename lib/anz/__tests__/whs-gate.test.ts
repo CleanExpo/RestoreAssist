@@ -135,3 +135,30 @@ describe("WHS asbestos gate — the year has one owner", () => {
     }
   });
 });
+
+describe("evaluateWhsGate — an unrecorded build year is at-risk in every form", () => {
+  // The database stores an unrecorded year as null, and Number("") is 0 while
+  // Number(undefined) is NaN. Each is "we do not know", never "post-ban".
+  it.each([
+    ["null", null],
+    ["NaN", Number.NaN],
+    ["undefined", undefined],
+  ])("blocks strip-out on suspected ACM when the year is %s", (_label, year) => {
+    const result = evaluateWhsGate({
+      isPotentialAcm: true,
+      propertyYearBuilt: year as number | null | undefined,
+      action: "strip_out",
+    });
+    expect(result.blocked).toBe(true);
+    expect(result.suspectedAcm).toBe(true);
+  });
+
+  it("still clears a recorded post-ban build", () => {
+    const result = evaluateWhsGate({
+      isPotentialAcm: true,
+      propertyYearBuilt: 2010,
+      action: "strip_out",
+    });
+    expect(result.blocked).toBe(false);
+  });
+});
