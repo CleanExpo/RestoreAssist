@@ -71,10 +71,10 @@ describe("the footer NCC citation depends on jurisdiction", () => {
     vi.stubEnv("NCC_EDITION", "");
     const line = reportStandardsFooterLine("NZ");
     expect(line).not.toContain("NCC");
-    // Founder ruling R7: NZ cites the same water standard as AU. The mould
-    // adoption is not smuggled in: R7 covers the water standard only.
+    // Founder rulings R7 and R8: NZ cites the same water and mould
+    // standards as AU. (R8 replaces "not.toContain(S520 adoption)".)
     expect(line).toContain(AS_IICRC_ADOPTIONS.S500.designation);
-    expect(line).not.toContain(AS_IICRC_ADOPTIONS.S520.designation);
+    expect(line).toContain(AS_IICRC_ADOPTIONS.S520.designation);
     expect(line).not.toContain(`S500:${STANDARDS_VERSIONS.S500.year}`);
   });
 
