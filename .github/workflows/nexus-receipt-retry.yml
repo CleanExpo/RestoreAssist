@@ -1,0 +1,44 @@
+name: Nexus receipt retry
+
+# RA-9235. When the reviewer could not run (usage limit or login), the receipt says
+# "Not reviewed yet" in yellow instead of a red failure. This job re-runs those reviews
+# on a schedule, at most MAX per run and oldest first, so a freshly reset allowance is
+# not spent in one burst. It never touches a real failure, a PASS, a draft or a fork.
+# Logic: scripts/ci/nexus-receipt/retry-lib.mjs (tested by retry.test.mjs).
+#
+# Runs base-branch code only (schedule and workflow_dispatch always use the default
+# branch), holds no secret, and executes nothing from any PR: a re-run uses the
+# workflow file of the run it repeats.
+
+on:
+  schedule:
+    - cron: '23 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+  statuses: read
+
+concurrency:
+  group: nexus-receipt-retry
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Re-run receipts left waiting by an unavailable reviewer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX: '4'
+          MIN_AGE_MINUTES: '60'
+        run: node scripts/ci/nexus-receipt/retry.mjs
