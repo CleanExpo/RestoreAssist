@@ -2,11 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { getOrganizationOwner } from "@/lib/organization-credits";
-import { AuthoritySignatoryRole } from "@prisma/client";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
-import { resolveClientSignatoryEmail } from "@/lib/contact-email";
+import { createAuthorityFormForReport } from "@/lib/authority-forms/create-instance";
 
 /**
  * GET /api/reports/:id/authority-forms
@@ -187,124 +185,23 @@ export async function POST(
         });
       }
 
-      // Get Admin's business info (for team members, use Admin's info)
-      let businessInfo = {
-        businessName: report.user.businessName || "",
-        businessLogo: report.user.businessLogo || null,
-        businessABN: report.user.businessABN || null,
-        businessPhone: report.user.businessPhone || null,
-        businessEmail: report.user.businessEmail || null,
-        businessAddress: report.user.businessAddress || null,
-      };
-
-      // For team members, get Admin's business info. RA-8067: the caller's
-      // role comes from the database, not the possibly stale login cookie.
-      const caller = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { role: true },
+      // One owner for creating the form (also used by the automatic send).
+      const created = await createAuthorityFormForReport({
+        reportId,
+        templateId,
+        actingUserId: userId,
+        authorityDescription,
+        signatoryRoles: Array.isArray(signatoryRoles) ? signatoryRoles : null,
+        report,
       });
-      if (!caller) {
+      if (!created.ok) {
         return apiError(request, {
-          code: "FORBIDDEN",
-          message: "Forbidden",
-          status: 403,
+          code: created.reason,
+          message: created.reason === "FORBIDDEN" ? "Forbidden" : "Report not found",
+          status: created.reason === "FORBIDDEN" ? 403 : 404,
         });
       }
-      if (caller.role === "MANAGER" || caller.role === "USER") {
-        const ownerId = await getOrganizationOwner(userId);
-        if (ownerId) {
-          const owner = await prisma.user.findUnique({
-            where: { id: ownerId },
-            select: {
-              businessName: true,
-              businessLogo: true,
-              businessABN: true,
-              businessPhone: true,
-              businessEmail: true,
-              businessAddress: true,
-            },
-          });
-          if (owner) {
-            businessInfo = {
-              businessName: owner.businessName || "",
-              businessLogo: owner.businessLogo || null,
-              businessABN: owner.businessABN || null,
-              businessPhone: owner.businessPhone || null,
-              businessEmail: owner.businessEmail || null,
-              businessAddress: owner.businessAddress || null,
-            };
-          }
-        }
-      }
-
-      // Extract incident brief from technician field report (first 300 chars)
-      const incidentBrief = report.technicianFieldReport
-        ? report.technicianFieldReport.substring(0, 300) +
-          (report.technicianFieldReport.length > 300 ? "..." : "")
-        : null;
-
-      // Create authority form instance
-      const formInstance = await prisma.authorityFormInstance.create({
-        data: {
-          templateId,
-          reportId,
-          companyName: businessInfo.businessName,
-          companyLogo: businessInfo.businessLogo,
-          companyABN: businessInfo.businessABN,
-          companyPhone: businessInfo.businessPhone,
-          companyEmail: businessInfo.businessEmail,
-          companyAddress: businessInfo.businessAddress,
-          companyWebsite: businessInfo.businessEmail
-            ? `www.${businessInfo.businessEmail.split("@")[1]}`
-            : null,
-          clientName: report.clientName,
-          clientAddress: report.propertyAddress,
-          incidentBrief,
-          incidentDate: report.incidentDate,
-          authorityDescription:
-            authorityDescription ||
-            "As per inspection report and scope of works",
-          status: "DRAFT",
-        },
-        include: {
-          // Only `formInstance.id` is read downstream; the form is re-fetched
-          // below with full template+signatures for the response payload.
-          template: { select: { id: true } },
-        },
-      });
-
-      // RA-8960: one address for the client signatory, the whole address,
-      // from the linked client record first and the free-text line second.
-      const clientSignatoryEmail = resolveClientSignatoryEmail({
-        clientEmail: report.client?.email,
-        clientContactDetails: report.clientContactDetails,
-      });
-
-      // Create signature placeholders for required signatories
-      if (signatoryRoles && Array.isArray(signatoryRoles)) {
-        const signatureData = signatoryRoles.map(
-          (role: string, _index: number) => ({
-            instanceId: formInstance.id,
-            signatoryName: role === "CLIENT" ? report.clientName : "",
-            signatoryRole: role as AuthoritySignatoryRole,
-            signatoryEmail: role === "CLIENT" ? clientSignatoryEmail : null,
-          }),
-        );
-
-        await prisma.authorityFormSignature.createMany({
-          data: signatureData,
-        });
-      } else {
-        // Default: Create signature for client
-        await prisma.authorityFormSignature.create({
-          data: {
-            instanceId: formInstance.id,
-            signatoryName: report.clientName,
-            signatoryRole: "CLIENT",
-            signatoryEmail: clientSignatoryEmail,
-          },
-        });
-      }
+      const formInstance = { id: created.instanceId };
 
       // Fetch the complete form with signatures
       const completeForm = await prisma.authorityFormInstance.findUnique({

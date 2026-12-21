@@ -1,6 +1,7 @@
 import { refuseUnavailableClaimWriter } from "@/lib/claims/writer-guard";
 import { generateReportNumber, reportNumberPrefix } from "@/lib/claims/claim-profiles";
 import { NextRequest, NextResponse } from "next/server";
+import { queueAutoAuthorityForm } from "@/lib/authority-forms/queue-auto-send";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getApiSession } from "@/lib/auth/get-api-session";
@@ -489,6 +490,11 @@ export async function POST(request: NextRequest) {
 
       // RA-1246 — first_report_saved (first-time only, AFTER persist)
       await recordFirstReportSaved(userId, { reportId: report.id });
+
+      // Founder ruling 17/12/2026: send the client the business's introduction
+      // and authority form, if the business has that switched on. After the
+      // response, once per job (the hourly follow-up catches any miss).
+      queueAutoAuthorityForm(report.id);
 
       return NextResponse.json(
         {

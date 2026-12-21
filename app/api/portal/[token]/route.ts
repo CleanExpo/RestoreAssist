@@ -7,6 +7,7 @@ import {
   MAX_PORTAL_AFFECTED_AREAS,
   PORTAL_AFFECTED_AREAS_INCLUDE,
 } from "@/lib/portal/portal-affected-areas";
+import { portalReportRelease } from "@/lib/portal/report-release";
 
 const MAX_PORTAL_SCOPE_ITEMS = 200;
 
@@ -55,7 +56,7 @@ export async function GET(
             take: MAX_PORTAL_SCOPE_ITEMS,
           },
           report: {
-            select: { status: true, id: true },
+            select: { status: true, id: true, workspaceId: true },
           },
         },
       }),
@@ -83,6 +84,12 @@ export async function GET(
     }
 
     const latestDate = latestMoisture?.recordedAt ?? null;
+
+    const completed = inspection.report?.status === "COMPLETED";
+    const release =
+      completed && inspection.report
+        ? await portalReportRelease(inspection.report)
+        : ({ held: false } as const);
 
     // Public-safe payload — strip pricing, internal fields, notes
     const publicData = {
@@ -116,7 +123,10 @@ export async function GET(
             ? "Your technician is recording drying progress."
             : "No drying progress checks have been recorded yet.",
       },
-      reportReady: inspection.report?.status === "COMPLETED",
+      reportReady: completed && !release.held,
+      reportHeld: release.held
+        ? { message: release.message, payUrl: release.payUrl }
+        : null,
     };
 
     return NextResponse.json(publicData);

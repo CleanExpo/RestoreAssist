@@ -1,3 +1,5 @@
+import { markAutoFormViewed, onClientSigned } from "@/lib/authority-forms/auto-send";
+import { ratesFromSummary } from "@/lib/authority-forms/rates-summary";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { applyRateLimit, getClientIp } from "@/lib/rate-limiter";
@@ -106,6 +108,14 @@ export async function GET(
 
     const form = signature.instance;
 
+    // Chain of custody: record the client opening the link (first time only).
+    // Never blocks the page.
+    try {
+      await markAutoFormViewed(signature.id);
+    } catch (err) {
+      console.error("[Sign Token GET] view record failed:", err);
+    }
+
     return NextResponse.json({
       signatory: {
         id: signature.id,
@@ -126,6 +136,8 @@ export async function GET(
         incidentBrief: form.incidentBrief,
         incidentDate: form.incidentDate,
         authorityDescription: form.authorityDescription,
+        // Opt-in rates the business chose to show (null when not shown).
+        rates: ratesFromSummary(form.ratesSummary),
         status: form.status,
         signatures: form.signatures,
       },
@@ -213,7 +225,8 @@ export async function POST(
         signatoryName: true,
         signatoryEmail: true,
         signatureRequestSentAt: true,
-        instance: { select: { status: true } },
+        signatoryRole: true,
+        instance: { select: { status: true, reportId: true } },
       },
     });
 
@@ -319,6 +332,16 @@ export async function POST(
           where: { id: signature.instanceId },
           data: { status: "PARTIALLY_SIGNED" },
         });
+      }
+    }
+
+    // Chain of custody and the booking gate: a client signature may make the
+    // job ready to book. Never undoes or fails the recorded signature.
+    if (signature.signatoryRole === "CLIENT") {
+      try {
+        await onClientSigned(signature.instance.reportId, signature.id);
+      } catch (err) {
+        console.error("[Sign Token POST] signed follow-up failed:", err);
       }
     }
 

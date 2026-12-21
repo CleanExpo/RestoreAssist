@@ -1,3 +1,5 @@
+import { ClientPortalReportHeld } from "@/components/portal/ClientPortalReportHeld";
+import { portalReportRelease } from "@/lib/portal/report-release";
 import { resolvePortalAccess } from "@/lib/portal/resolve-portal-inspection";
 import { loadBusinessContactForJob, loadBusinessContactForPortalToken, telHref } from "@/lib/portal/business-contact";
 import { PortalLinkExpired } from "@/components/portal/PortalLinkExpired";
@@ -65,7 +67,7 @@ export default async function ClientPortalPage({ params }: PageProps) {
         orderBy: { createdAt: "asc" },
       },
       report: {
-        select: { status: true, id: true },
+        select: { status: true, id: true, workspaceId: true },
       },
       user: {
         select: {
@@ -85,7 +87,13 @@ export default async function ClientPortalPage({ params }: PageProps) {
     return <PortalLinkExpired business={await loadBusinessContactForPortalToken(token)} />;
   }
 
-  const reportReady = inspection.report?.status === "COMPLETED";
+  const reportCompleted = inspection.report?.status === "COMPLETED";
+  // The business's payment rule decides when the client gets the report.
+  const release =
+    reportCompleted && inspection.report
+      ? await portalReportRelease(inspection.report)
+      : ({ held: false } as const);
+  const reportReady = reportCompleted && !release.held;
 
   const educationEntitled = await isAddonEntitledForResource(
     inspection.userId,
@@ -195,6 +203,12 @@ export default async function ClientPortalPage({ params }: PageProps) {
       {reportReady && (
         <div id={PORTAL_SECTION_IDS.report} className="scroll-mt-6">
           <ClientPortalReportReady token={token} />
+        </div>
+      )}
+
+      {release.held && (
+        <div id={PORTAL_SECTION_IDS.report} className="scroll-mt-6">
+          <ClientPortalReportHeld message={release.message} payUrl={release.payUrl} />
         </div>
       )}
 

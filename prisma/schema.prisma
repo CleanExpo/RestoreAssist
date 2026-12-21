@@ -929,6 +929,10 @@ model Report {
 
   // NIR Integration
   inspection Inspection?
+  /// Per-job "don't send the authority form automatically".
+  skipAutoAuthorityForm Boolean @default(false)
+  authorityAutoSend     AuthorityAutoSend?
+  commsEvents           JobCommsEvent[]
 
   // Client Portal - Approvals
   approvals ReportApproval[]
@@ -4253,6 +4257,9 @@ model AuthorityFormInstance {
   // Signatures
   signatures AuthorityFormSignature[]
 
+  /// Opt-in rates shown to the client at the time the form was issued (JSON rows).
+  ratesSummary Json?
+
   // Generated PDF
   pdfUrl      String? // Cloudinary URL for final signed PDF
   draftPdfUrl String? // Cloudinary URL for draft PDF (before signatures)
@@ -6379,6 +6386,23 @@ model Workspace {
   // underlay the first time a tech opens an inspection that has a propertyAddress.
   // Defaults OFF so existing workspaces see no behavioural change.
   autoFetchFloorPlanOnInspection Boolean @default(false)
+
+  // Founder ruling 17/12/2026: every booking rule is the business's choice.
+  // Authority form sent to the client automatically when a job is created.
+  autoSendAuthorityForm         Boolean @default(true)
+  // Opt-in: the business's rates are shown on the authority form.
+  authorityFormIncludeRates     Boolean @default(false)
+  // Booking gate: the job is not booked or dispatched until these are met.
+  bookingRequiresSignedAuthority Boolean @default(true)
+  bookingRequiresDeposit         Boolean @default(false)
+  /// "FIXED" (bookingDepositCents) or "PERCENT" (of the job's quote).
+  bookingDepositMode             String?
+  bookingDepositCents            Int?
+  bookingDepositPercent          Int?
+  /// Who may book anyway, with a recorded reason: "OWNER" | "OWNER_OR_MANAGER".
+  bookingOverrideRole            String  @default("OWNER_OR_MANAGER")
+  /// Client-facing release of the first report: "NONE" | "DEPOSIT_PAID" | "FULL_PAID".
+  firstReportRelease             String  @default("NONE")
 
   // Relations
   members WorkspaceMember[]
@@ -9534,4 +9558,58 @@ model InboundJobMessage {
 
   @@index([organizationId, userId, status, createdAt])
   @@index([inspectionId])
+}
+
+/// Founder ruling 17/12/2026: one automatic authority-form send per job. The
+/// unique reportId is the idempotency key, so every intake path and the hourly
+/// follow-up can call ensureAutoAuthorityForm without sending twice.
+model AuthorityAutoSend {
+  id             String    @id @default(cuid())
+  reportId       String    @unique
+  report         Report    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  workspaceId    String?
+  instanceId     String?
+  signatureId    String?
+  /// PENDING | SENT | SIGNED | SKIPPED | FAILED
+  status         String    @default("PENDING")
+  reason         String?
+  sentAt         DateTime?
+  viewedAt       DateTime?
+  signedAt       DateTime?
+  lastReminderAt DateTime?
+  reminderCount  Int       @default(0)
+  officeFlaggedAt DateTime?
+  readyToBookNotifiedAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status, sentAt])
+  @@index([workspaceId])
+}
+
+/// Founder ruling 17/12/2026: the job's client-communication chain of custody.
+/// Append-only: a database trigger refuses UPDATE and DELETE (the only change
+/// allowed is the report link going NULL when a report is deleted, so the
+/// record outlives it). contentSha256 is the SHA-256 of exactly what was sent.
+model JobCommsEvent {
+  id            String   @id @default(cuid())
+  reportId      String?
+  report        Report?  @relation(fields: [reportId], references: [id], onDelete: SetNull)
+  workspaceId   String?
+  /// INTRO_AND_AUTHORITY_SENT | AUTHORITY_FORM_SENT | AUTHORITY_FORM_VIEWED |
+  /// AUTHORITY_FORM_SIGNED | REMINDER_SENT | DEPOSIT_PAID | READY_TO_BOOK |
+  /// BOOKING_OVERRIDE | BOOKING_CONFIRMED | REPORT_RELEASED
+  kind          String
+  /// EMAIL | PORTAL | SYSTEM | IN_APP
+  channel       String
+  /// The staff user who acted; null for the client or the system.
+  actorUserId   String?
+  /// "client" | "system" | "staff"
+  actorKind     String
+  summary       String
+  contentSha256 String?
+  occurredAt    DateTime @default(now())
+
+  @@index([reportId, occurredAt])
+  @@index([workspaceId])
 }

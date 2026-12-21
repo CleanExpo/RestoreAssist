@@ -46,6 +46,19 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+// Booking rules (founder ruling 17/12/2026) are covered in booking-gate.test.ts;
+// here the job has no unmet rule.
+vi.mock("@/lib/authority-forms/booking-gate", () => ({
+  bookingGateForInspection: async () => ({
+    ready: true,
+    reasons: [],
+    message: "",
+    reportId: null,
+    callerMayOverride: async () => false,
+    recordOverride: async () => ({ ok: true }),
+  }),
+}));
+
 vi.mock("@/lib/scheduling/appointment-notice", () => ({
   notifyTechnicianOfBooking: vi.fn(),
 }));
