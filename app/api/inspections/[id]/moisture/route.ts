@@ -152,6 +152,21 @@ export async function POST(
           isBaseline: parseMoistureFlag(body.isBaseline),
           isMonitoringPoint: parseMoistureFlag(body.isMonitoringPoint),
         };
+        // Meter identity and unit (RA-1141 columns). A meter-photo reading now
+        // keeps what the photo showed instead of dropping it. Unit is an
+        // allow-list; vendor and model are sanitised free text.
+        if (
+          typeof body.unit === "string" &&
+          ["PERCENT_MC", "WME", "RH", "CELSIUS"].includes(body.unit)
+        ) {
+          createData.unit = body.unit;
+        }
+        if (typeof body.deviceVendor === "string" && body.deviceVendor.trim()) {
+          createData.deviceVendor = sanitizeString(body.deviceVendor.trim(), 100);
+        }
+        if (typeof body.deviceModel === "string" && body.deviceModel.trim()) {
+          createData.deviceModel = sanitizeString(body.deviceModel.trim(), 100);
+        }
 
         const rawSketchRoomId =
           typeof body.sketchRoomId === "string" ? body.sketchRoomId.trim() : "";
