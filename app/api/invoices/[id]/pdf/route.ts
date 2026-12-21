@@ -6,6 +6,10 @@ import { generateInvoicePDF } from "@/lib/invoices/pdf-generator";
 import { uploadPDFToCloudinary } from "@/lib/cloudinary";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  INVOICE_SELLER_USER_SELECT,
+  invoiceSeller,
+} from "@/lib/invoices/invoice-seller";
 
 export async function GET(
   request: NextRequest,
@@ -63,18 +67,7 @@ export async function GET(
             reference: true,
           },
         },
-        user: {
-          select: {
-            name: true,
-            email: true,
-            businessName: true,
-            businessAddress: true,
-            businessLogo: true,
-            businessABN: true,
-            businessPhone: true,
-            businessEmail: true,
-          },
-        },
+        user: { select: INVOICE_SELLER_USER_SELECT },
       },
     });
 
@@ -87,15 +80,8 @@ export async function GET(
     }
 
     // Prepare business info
-    const businessInfo = {
-      businessName:
-        invoice.user.businessName || invoice.user.name || "RestoreAssist",
-      businessAddress: invoice.user.businessAddress,
-      businessLogo: invoice.user.businessLogo,
-      businessABN: invoice.user.businessABN,
-      businessPhone: invoice.user.businessPhone,
-      businessEmail: invoice.user.businessEmail || invoice.user.email,
-    };
+    // The business is the seller, whoever on staff raised the invoice.
+    const businessInfo = invoiceSeller(invoice.user);
 
     // Generate PDF
     // `notes` is internal (Prisma: `// Internal notes`; dashboard editor:

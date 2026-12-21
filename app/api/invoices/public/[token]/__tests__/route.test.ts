@@ -272,4 +272,60 @@ describe("GET /api/invoices/public/[token]", () => {
     // through the forbidden-field complement test.
     expect(FORBIDDEN_PUBLIC_INVOICE_FIELDS).toContain("notes");
   });
+
+  it("heads a technician-raised invoice with the business and its ABN", async () => {
+    const minted = mintPublicToken();
+    invoiceFindFirst.mockResolvedValue({
+      id: "inv1",
+      invoiceNumber: "RA-2026-0001",
+      status: "SENT",
+      invoiceDate: new Date(),
+      dueDate: new Date(),
+      customerName: "Acme",
+      customerEmail: "a@test.com",
+      customerAddress: null,
+      customerABN: null,
+      subtotalExGST: 10000,
+      gstAmount: 1000,
+      totalIncGST: 11000,
+      amountPaid: 0,
+      amountDue: 11000,
+      currency: "AUD",
+      terms: null,
+      footer: null,
+      publicToken: minted.token,
+      publicTokenExpiresAt: new Date(Date.now() + 86_400_000),
+      user: {
+        role: "USER",
+        name: "Tech Person",
+        email: "tech@example.com",
+        businessName: null,
+        businessABN: null,
+        organization: {
+          owner: { businessName: "Coastal Restoration", businessABN: "51 824 753 556" },
+        },
+      },
+      lineItems: [],
+    });
+
+    const res = await GET(req(minted.token), {
+      params: Promise.resolve({ token: minted.token }),
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    const contractor = json.invoice.contractor;
+    expect(contractor).toMatchObject({
+      businessName: "Coastal Restoration",
+      businessABN: "51 824 753 556",
+    });
+    // Still exactly the six public business fields: no role, organisation or email of the staff member.
+    expect(Object.keys(contractor).sort()).toEqual([
+      "businessABN",
+      "businessAddress",
+      "businessEmail",
+      "businessLogo",
+      "businessName",
+      "businessPhone",
+    ]);
+  });
 });
