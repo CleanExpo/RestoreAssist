@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseRoomList, roomZoneFor } from "@/lib/sketch/room-list-parser";
+import { parseRoomList, roomListFromSeeds, roomZoneFor } from "@/lib/sketch/room-list-parser";
 
 describe("parseRoomList", () => {
   it("reads a comma list in metres", () => {
@@ -105,17 +105,35 @@ describe("roomZoneFor", () => {
 });
 
 describe("roomListFromSeeds", () => {
-  it("writes one line per room, with area and height when known", async () => {
-    const { roomListFromSeeds } = await import("@/lib/sketch/room-list-parser");
+  it("writes one line per room, with area and height when known", () => {
     const text = roomListFromSeeds([
       { name: "Kitchen", areaM2: 15.12, heightM: 2.7 },
       { name: "kitchen", areaM2: 3 },
       { name: "Hallway", areaM2: null },
       { name: "  ", areaM2: 9 },
     ]);
-    expect(text).toBe("Kitchen 15.1 m2 h2.7\nHallway");
+    expect(text).toBe("Kitchen 15.12 m2 h2.7\nHallway");
     const parsed = parseRoomList(text);
     expect(parsed.rooms[0]).toMatchObject({ name: "Kitchen", heightM: 2.7, shapeAssumed: true });
     expect(parsed.needsSize).toEqual(["Hallway"]);
   });
+
+  it("keeps a job room's recorded area when it is drawn square", () => {
+    const text = roomListFromSeeds([
+      { name: "Kitchen", areaM2: 12.96 },
+      { name: "Bed 2", areaM2: 9.6 },
+      { name: "Study", areaM2: 7.25 },
+    ]);
+    const { rooms } = parseRoomList(text);
+    expect(rooms.map((r) => r.name)).toEqual(["Kitchen", "Bed 2", "Study"]);
+    for (const [r, area] of rooms.map((r, i) => [r, [12.96, 9.6, 7.25][i]] as const)) {
+      expect(Math.abs(r.lengthM * r.widthM - area)).toBeLessThan(0.01);
+    }
+  });
+
+  it("keeps millimetre sizes to the millimetre", () => {
+    const [room] = parseRoomList("Kitchen 4235x3618").rooms;
+    expect([room.lengthM, room.widthM]).toEqual([4.235, 3.618]);
+  });
+
 });

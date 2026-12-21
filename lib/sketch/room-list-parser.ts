@@ -105,6 +105,15 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+/**
+ * Sides are kept to the millimetre: a tape or laser reads to the millimetre,
+ * and the drawn area is what the plan bills, so it must match what was
+ * recorded (a 12.96 m² room must not become 13.03 m²).
+ */
+function roundMm(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
 function cleanName(raw: string): string {
   const name = raw
     .replace(/^[\s,;:.\-–—&+]+|[\s,;:.\-–—&+=]+$/g, "")
@@ -162,7 +171,7 @@ function sizeHits(segment: string): SizeHit[] {
     const start = m.index ?? 0;
     if (hits.some((h) => start >= h.start && start < h.end)) continue;
     const area = toNumber(m[1]);
-    const side = Number.isFinite(area) && area > 0 ? round2(Math.sqrt(area)) : null;
+    const side = Number.isFinite(area) && area > 0 ? roundMm(Math.sqrt(area)) : null;
     hits.push({
       start,
       end: start + m[0].length,
@@ -222,8 +231,8 @@ export function parseRoomList(text: string): RoomListParseResult {
       }
       rooms.push({
         name,
-        lengthM: round2(hit.lengthM),
-        widthM: round2(hit.widthM),
+        lengthM: roundMm(hit.lengthM),
+        widthM: roundMm(hit.widthM),
         heightM: hit.heightM ?? height,
         zone: roomZoneFor(name),
         shapeAssumed: hit.shapeAssumed,
@@ -258,7 +267,7 @@ export function roomListFromSeeds(seeds: RoomSeed[]): string {
     seen.add(key);
     const area =
       typeof seed.areaM2 === "number" && Number.isFinite(seed.areaM2) && seed.areaM2 > 0
-        ? ` ${seed.areaM2.toFixed(1)} m2`
+        ? ` ${Number(seed.areaM2.toFixed(2))} m2`
         : "";
     const height =
       typeof seed.heightM === "number" && seed.heightM >= MIN_HEIGHT_M && seed.heightM <= MAX_HEIGHT_M
