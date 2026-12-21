@@ -1,0 +1,113 @@
+[
+  {
+    "proposal": {
+      "kind": "new",
+      "atom": {
+        "id": "learned.bio-disinfection.nz@1",
+        "domain": "biohazard",
+        "title": "Learned: Clean, then disinfect with a product whose specific claim is listed on the ARTG",
+        "jurisdictions": [
+          "NZ"
+        ],
+        "when": {
+          "fact": "bloodOrBodyFluids",
+          "op": "truthy"
+        },
+        "severity": "required",
+        "action": {
+          "itemType": "bio_disinfection",
+          "description": "Clean, then disinfect with a product whose specific claim is listed on the ARTG"
+        },
+        "mechanism": "Learned in round 1 from 626 judged NZ jobs: reviewers required this line whenever bloodOrBodyFluids is yes (precision 96.3%, recall 98.9%). Needs hygienist wording before it ships.",
+        "sources": [
+          "iicrc.s540"
+        ],
+        "tier": "field_outcome"
+      },
+      "itemType": "bio_disinfection",
+      "jurisdiction": "NZ",
+      "evidence": {
+        "support": 626,
+        "precision": 0.9626749611197511,
+        "recall": 0.9888178913738019
+      }
+    },
+    "proposedRound": 1,
+    "status": "promoted",
+    "decidedRound": 2
+  },
+  {
+    "proposal": {
+      "kind": "new",
+      "atom": {
+        "id": "learned.sewage-disinfection.nz@1",
+        "domain": "sewage",
+        "title": "Learned: Clean, then apply a disinfectant whose label claim (e.g. virucidal) is listed on the ARTG",
+        "jurisdictions": [
+          "NZ"
+        ],
+        "when": {
+          "fact": "waterCategory",
+          "op": "eq",
+          "value": "3"
+        },
+        "severity": "required",
+        "action": {
+          "itemType": "sewage_disinfection",
+          "description": "Clean, then apply a disinfectant whose label claim (e.g. virucidal) is listed on the ARTG"
+        },
+        "mechanism": "Learned in round 1 from 481 judged NZ jobs: reviewers required this line whenever waterCategory is 3 (precision 94.4%, recall 98.3%). Needs hygienist wording before it ships.",
+        "sources": [
+          "iicrc.s500"
+        ],
+        "tier": "field_outcome"
+      },
+      "itemType": "sewage_disinfection",
+      "jurisdiction": "NZ",
+      "evidence": {
+        "support": 481,
+        "precision": 0.9441117764471058,
+        "recall": 0.9833679833679834
+      }
+    },
+    "proposedRound": 1,
+    "status": "promoted",
+    "decidedRound": 2
+  },
+  {
+    "proposal": {
+      "kind": "new",
+      "atom": {
+        "id": "learned.fire-dry-soot-removal.au@1",
+        "domain": "fire_smoke",
+        "title": "Learned: HEPA vacuum and dry chemical-sponge soot removal, then test-clean before wet methods",
+        "jurisdictions": [
+          "AU"
+        ],
+        "when": {
+          "fact": "sootOnPorousSurfaces",
+          "op": "truthy"
+        },
+        "severity": "required",
+        "action": {
+          "itemType": "fire_dry_soot_removal",
+          "description": "HEPA vacuum and dry chemical-sponge soot removal, then test-clean before wet methods"
+        },
+        "mechanism": "Learned in round 3 from 21 judged AU jobs: reviewers required this line whenever sootOnPorousSurfaces is yes (precision 91.1%, recall 96.3%). Needs hygienist wording before it ships.",
+        "sources": [
+          "iicrc.s700"
+        ],
+        "tier": "field_outcome"
+      },
+      "itemType": "fire_dry_soot_removal",
+      "jurisdiction": "AU",
+      "evidence": {
+        "support": 21,
+        "precision": 0.9109243697478991,
+        "recall": 0.9626998223801065
+      }
+    },
+    "proposedRound": 3,
+    "status": "candidate"
+  }
+]
