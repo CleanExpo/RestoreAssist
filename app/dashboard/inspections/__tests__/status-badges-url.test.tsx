@@ -3,12 +3,14 @@ import "@testing-library/jest-dom/vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const h = vi.hoisted(() => ({
   urls: [] as (string | null)[],
   query: "",
   rows: [] as Array<Record<string, unknown>>,
+  cursor: null as string | null,
+  loading: false,
   replace: vi.fn(),
 }));
 
@@ -16,8 +18,8 @@ vi.mock("@/lib/hooks/useFetch", () => ({
   useFetch: (url: string | null) => {
     h.urls.push(url);
     return {
-      data: { inspections: h.rows },
-      loading: false,
+      data: { inspections: h.rows, nextCursor: h.cursor },
+      loading: h.loading,
       error: null,
       refetch: () => {},
     };
@@ -80,9 +82,44 @@ beforeEach(() => {
   h.urls = [];
   h.query = "";
   h.rows = [];
+  h.cursor = null;
+  h.loading = false;
   h.replace.mockReset();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+it("loads unique search matches for the selected status until the last page", async () => {
+  h.query = "status=DRAFT";
+  h.cursor = "JOB-1";
+  h.rows = [row("JOB-1", "DRAFT")];
+  const fetchMore = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      inspections: [...h.rows, row("JOB-2", "DRAFT")],
+      nextCursor: null,
+    }),
+  });
+  vi.stubGlobal("fetch", fetchMore);
+  try {
+    render(<InspectionsPage />);
+    fireEvent.change(screen.getByLabelText("Search inspections"), {
+      target: { value: "JOB" },
+    });
+    await waitFor(() => expect(h.urls.at(-1)).toContain("search=JOB"));
+    fireEvent.click(await screen.findByText("Load more"));
+    await screen.findByText("Showing 2 matching jobs");
+    const params = new URL(fetchMore.mock.calls[0][0], "http://localhost").searchParams;
+    expect(params.get("status")).toBe("DRAFT");
+    expect(params.get("search")).toBe("JOB");
+    expect(params.get("cursor")).toBe("JOB-1");
+    expect(screen.queryByText("Load more")).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("job status badges (RA-8146)", () => {
   it("reads the real enum, as a positive control", () => {
@@ -145,16 +182,56 @@ describe("the status pill lives in the URL (RA-8146)", () => {
   it("clears a chosen pill from the URL when it is clicked again", () => {
     h.query = "status=DRAFT";
     render(<InspectionsPage />);
-    fireEvent.click(screen.getByRole("button", { name: "Draft (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Draft" }));
     expect(h.replace).toHaveBeenCalledWith("/dashboard/inspections");
   });
 
-  it("opens a shared link on its filter, and still fetches the whole list", () => {
+  it("opens a shared link on its filter, and asks the server for that status", () => {
     h.query = "status=CLOSED";
     render(<InspectionsPage />);
     expect(screen.queryByText("JOB-DRAFT")).toBeNull();
     expect(screen.getByText("JOB-CLOSED")).toBeInTheDocument();
-    expect(h.urls.at(-1)).toBe("/api/inspections");
+    expect(h.urls.at(-1)).toBe("/api/inspections?status=CLOSED&limit=100");
+  });
+
+  // RA-9192: the page hides "Load more" from the render that changes the request
+  // until its effects have run. act() runs them, so the test never looks between.
+  const settleSearch = () => act(() => vi.advanceTimersByTime(300));
+
+  it("keeps the status filter and its pills when the search is cleared", () => {
+    vi.useFakeTimers();
+    // The newest page holds only drafts; the closed job is older.
+    h.query = "status=CLOSED";
+    h.rows = [row("JOB-DRAFT", "DRAFT")];
+    h.cursor = "JOB-DRAFT";
+    render(<InspectionsPage />);
+    const box = screen.getByLabelText("Search inspections");
+    fireEvent.change(box, { target: { value: "JOB" } });
+    settleSearch();
+    expect(h.urls.at(-1)).toContain("search=JOB");
+    fireEvent.change(box, { target: { value: "" } });
+    settleSearch();
+    expect(h.urls.at(-1)).toBe("/api/inspections?status=CLOSED&limit=100");
+    expect(screen.getByRole("button", { name: "Closed" })).toBeInTheDocument();
+    expect(screen.getByText("Load more")).toBeInTheDocument();
+  });
+
+  it("offers every status, uncounted, while more jobs remain to load", () => {
+    h.cursor = "JOB-CLOSED";
+    render(<InspectionsPage />);
+    expect(screen.getByRole("button", { name: "Archived" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "All" })).toBeInTheDocument();
+    expect(screen.getByText("Load more")).toBeInTheDocument();
+  });
+
+  it("offers no bulk selection of old rows while a new answer loads", () => {
+    h.loading = true;
+    render(<InspectionsPage />);
+    expect(screen.queryByText(/Select all/)).toBeNull();
+    cleanup();
+    h.loading = false;
+    render(<InspectionsPage />);
+    expect(screen.getByText("Select all (2)")).toBeInTheDocument();
   });
 
   it("ignores a status it does not know", () => {

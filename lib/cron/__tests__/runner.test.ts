@@ -174,6 +174,24 @@ describe("runCronJob", () => {
     expect((thrown as Error).message).not.toContain("supersecret");
   });
 
+  it("reports a failed job as one structured [error] line naming the job", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const handler = vi.fn().mockRejectedValue(new Error("boom: db timeout"));
+      await expect(runCronJob("test-job", handler)).rejects.toThrow();
+      const line = spy.mock.calls.find((c) => c[0] === "[error]");
+      expect(line).toBeDefined();
+      const payload = JSON.parse(String(line![1]));
+      expect(payload).toMatchObject({
+        stage: "cron-job",
+        job: "test-job",
+        message: "boom: db timeout",
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("still records the real error message internally (DB audit trail) even though it throws", async () => {
     const handler = vi.fn().mockRejectedValue(new Error("boom: db timeout"));
 
@@ -186,6 +204,26 @@ describe("runCronJob", () => {
           status: "failed",
           errorMessage: "boom: db timeout",
         }),
+      }),
+    );
+  });
+});
+
+describe("runCronJob — the error report cannot stop the failure being recorded", () => {
+  it("marks the run failed even when the thrown error has a non-string stack", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const odd = new Error("boom: odd stack");
+    Object.defineProperty(odd, "stack", { value: { frames: [] } });
+    const handler = vi.fn().mockRejectedValue(odd);
+
+    await expect(runCronJob("test-job", handler)).rejects.toThrow(
+      'Cron job "test-job" failed',
+    );
+
+    expect(cronJobRunUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "run_1" },
+        data: expect.objectContaining({ status: "failed" }),
       }),
     );
   });

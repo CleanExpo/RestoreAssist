@@ -1,0 +1,27 @@
+{
+  "id": "assessor-claim-reference",
+  "title": "Match a fire report to the insurer’s claim file",
+  "persona": "assessor",
+  "claimType": "fire",
+  "country": "AU",
+  "region": "QLD",
+  "steps": [
+    {
+      "action": "Open the insurer link for a fire report with a claim reference and different loss and attendance dates.",
+      "expected": "The header labels the insurer claim reference separately from the report number."
+    },
+    {
+      "action": "Compare the reference and insured name with the test claim file.",
+      "expected": "Both values match the claim file."
+    },
+    {
+      "action": "Check the visit details against the technician’s record.",
+      "expected": "The attending technician is named and the date of loss and attendance date are separately labelled and match their respective records."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-client.md",
+    "finding": 3
+  },
+  "status": "capability"
+}

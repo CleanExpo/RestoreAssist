@@ -24,7 +24,7 @@ export async function GET(request: NextRequest) {
     if (auth.response) return auth.response;
     // RA-8043c: these reports count every firm's overrides (the model has no
     // tenant column), so they are RestoreAssist staff data, not a firm ADMIN's.
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     const monthParam = request.nextUrl.searchParams.get("month");

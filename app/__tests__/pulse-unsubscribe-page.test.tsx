@@ -1,11 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const findUnique = vi.hoisted(() => vi.fn());
 const update = vi.hoisted(() => vi.fn());
 const updateMany = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/prisma", () => ({
-  prisma: { client: { update, updateMany } },
+  prisma: { organization: { findUnique }, client: { update, updateMany } },
 }));
 
 import { generatePulseUnsubscribeToken } from "@/lib/pulse/pulse-unsubscribe-token";
@@ -27,7 +28,7 @@ describe("/pulse/unsubscribe", () => {
 
     const html = await render({ token });
 
-    expect(html).toContain("Stop job update emails?");
+    expect(html).toContain("Stop automatic progress emails from this business?");
     expect(html).toContain('method="post"');
     expect(html).toContain(
       `action="/api/pulse/unsubscribe?token=${encodeURIComponent(token)}"`,
@@ -35,6 +36,17 @@ describe("/pulse/unsubscribe", () => {
     expect(html).toContain('name="source"');
     expect(update).not.toHaveBeenCalled();
     expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  it("names the business and still offers unsubscribe if lookup fails", async () => {
+    const token = generatePulseUnsubscribeToken("client_a", "a@example.com", "org_a");
+    findUnique.mockResolvedValueOnce({ name: "Acme", phone: "07 5555 1234" });
+    const html = await render({ token });
+    expect(html).toContain("Stop automatic progress emails from Acme?");
+    expect(html).toContain('href="tel:0755551234"');
+    expect(html).toContain("review requests");
+    findUnique.mockRejectedValueOnce(new Error("offline"));
+    expect(await render({ token })).toContain("from this business?");
   });
 
   it("offers no button on a forged token", async () => {
@@ -55,7 +67,10 @@ describe("/pulse/unsubscribe", () => {
   });
 
   it("confirms once done", async () => {
-    expect(await render({ done: "1" })).toContain("You are unsubscribed");
+    const html = await render({ done: "1" });
+    expect(html).toContain("You are unsubscribed");
+    expect(html).toContain("review requests");
+    expect(html).toContain("job page link will keep working");
   });
 
   it("serves noindex", () => {

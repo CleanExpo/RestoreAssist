@@ -62,6 +62,10 @@ const PUBLIC_TOKEN_ROUTE_PATHS = new Set([
   "app/api/revenue/job-file-audit/intake/route.ts",
   // Signed-token opt-out (RFC 8058): a mail client posts this with no session.
   "app/api/pulse/unsubscribe/route.ts",
+  // Public product MCP. Read-only catalogue facts, rate-limited, no session
+  // and no customer data. Exact file only, so a new route under /api/mcp
+  // still has to be reviewed.
+  "app/api/mcp/route.ts",
 ]);
 
 function normalisePath(file: string): string {

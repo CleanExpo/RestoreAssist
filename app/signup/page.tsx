@@ -24,9 +24,11 @@ import { reservedEmailSignUpMessage } from "@/lib/auth/reserved-email-user-messa
 import { notifyError, notifySuccess } from "@/lib/notify";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import {
+  PUBLIC_TRIAL_PATH,
   SIGNUP_KEY_NOTE_BODY,
   SIGNUP_KEY_NOTE_TITLE,
   afterTrialPlanNote,
+  signupNoJsFallbackText,
 } from "@/lib/signup-pricing-honesty";
 import { MarketingShell } from "@/components/landing/home";
 import { CONTAINER, FONT_DISPLAY } from "@/components/landing/home/motion";
@@ -190,11 +192,27 @@ export default function SignupPage() {
     }
   };
 
-  if (iosShell || !shellChecked) {
+  if (iosShell) {
     return (
       <p className="py-20 text-center text-slate-600" role="status">
-        {iosShell ? "Taking you to sign in…" : "Loading…"}
+        Taking you to sign in…
       </p>
+    );
+  }
+
+  // The form below only mounts after the shell check. Without JavaScript
+  // this first paint is the whole page, so it has to carry the trial facts
+  // and a plain link. A normal browser replaces it once the check finishes.
+  if (!shellChecked) {
+    return (
+      <div className={`${CONTAINER} mx-auto max-w-lg py-20 text-center`}>
+        <p className="text-base leading-relaxed text-slate-700">
+          {signupNoJsFallbackText()}{" "}
+          <a href={PUBLIC_TRIAL_PATH} className="text-brand-harbour underline">
+            {PUBLIC_TRIAL_PATH}
+          </a>
+        </p>
+      </div>
     );
   }
 
@@ -325,8 +343,7 @@ export default function SignupPage() {
                   3. Optional: Setup Business Profile
                 </p>
                 <p className="text-slate-600">
-                  Add your business details to personalize your reports
-                  (available after upgrade).
+                  Add your business details to personalise your reports. Takes about 3 minutes.
                 </p>
               </div>
 
@@ -335,8 +352,7 @@ export default function SignupPage() {
                   4. Optional: Configure Pricing
                 </p>
                 <p className="text-slate-600">
-                  Set your company's rates for accurate cost estimates
-                  (available after upgrade).
+                  Set your company's rates for accurate cost estimates.
                 </p>
               </div>
 
@@ -442,6 +458,7 @@ export default function SignupPage() {
                 />
                 <input
                   id="password"
+                  aria-describedby="password-hint"
                   type={showPassword ? "text" : "password"}
                   name="password"
                   autoComplete="new-password"
@@ -460,6 +477,17 @@ export default function SignupPage() {
                   {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
                 </button>
               </div>
+              <p id="password-hint" className="mt-2 text-sm text-slate-600">
+                At least 12 characters. A short sentence works well.{" "}
+                <span
+                  aria-live="polite"
+                  className={password.length >= 12 ? "font-medium text-green-700" : undefined}
+                >
+                  {password.length >= 12
+                    ? `${password.length} characters — minimum met`
+                    : `${password.length} of 12 characters`}
+                </span>
+              </p>
             </div>
 
             {/* Confirm Password Field */}
@@ -552,6 +580,7 @@ export default function SignupPage() {
             <motion.button
               type="submit"
               disabled={isLoading || !acceptedTerms}
+              aria-describedby={acceptedTerms ? undefined : "terms-hint"}
               className="w-full py-3.5 bg-brand-navy rounded-xl font-semibold text-white hover:bg-brand-navy-hover transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
@@ -566,6 +595,11 @@ export default function SignupPage() {
                 </>
               )}
             </motion.button>
+            {!acceptedTerms && (
+              <p id="terms-hint" aria-live="polite" className="text-center text-sm text-slate-600">
+                Tick the box above to create your account.
+              </p>
+            )}
           </form>
 
           {/* Third-party auth (Google + Apple). Always rendered now that

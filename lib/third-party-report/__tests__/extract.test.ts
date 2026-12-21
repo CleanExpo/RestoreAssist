@@ -10,9 +10,13 @@ import {
   getPdfPageCount,
   usageFromFailure,
   extractLabReport,
+  LAB_EXTRACT_MODEL,
   LAB_EXTRACT_SYSTEM_PROMPT,
+  labReadHoldUsd,
   sha256Hex,
 } from "../extract";
+import { estimateImageTokens } from "@/lib/ai/workspace-byok-dispatch";
+import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
 
 let pdf: Buffer;
 beforeAll(async () => {
@@ -28,6 +32,12 @@ const reply = (text: string) => ({
     content: [{ type: "text", text }],
     usage: { input_tokens: 100, output_tokens: 20 },
   },
+});
+
+it("holds each page's image at the shared per-image count, not a copy of it", () => {
+  const perPage = labReadHoldUsd(2) - labReadHoldUsd(1);
+  const tokens = 3000 + estimateImageTokens(LAB_EXTRACT_MODEL, 1);
+  expect(perPage).toBeCloseTo(estimateModelCostUsd(LAB_EXTRACT_MODEL, tokens, 0), 8);
 });
 
 describe("extractLabReport", () => {

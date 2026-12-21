@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
   }
   const auth = await verifyAdminFromDb(session);
   if (auth.response) return auth.response;
-  const operator = verifyPlatformSupportOperator(auth);
+  const operator = await verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
 
   // RA-1592 — pair with /start: refuse while feature-flag is off.

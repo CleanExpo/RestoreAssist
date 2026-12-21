@@ -8,6 +8,10 @@ import {
 } from "@/lib/admin-auth";
 import { fromException } from "@/lib/api-errors";
 import type { ChunkResult } from "@/lib/rag/retrieve";
+import {
+  STANDARDS_TEXT_BLOCKED_MESSAGE,
+  STANDARDS_TEXT_TO_AI_PERMITTED,
+} from "@/lib/standards/ai-use-policy";
 
 export const runtime = "nodejs";
 
@@ -28,8 +32,16 @@ export async function GET(request: NextRequest) {
   const auth = await verifyAdminFromDb(session);
   if (auth.response) return auth.response;
   // Platform-owned surface: tenant ADMIN is every self-registered owner.
-  const operator = verifyPlatformSupportOperator(auth);
+  const operator = await verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
+
+  // A blocked lookup must not read as one that found nothing.
+  if (!STANDARDS_TEXT_TO_AI_PERMITTED) {
+    return NextResponse.json(
+      { error: STANDARDS_TEXT_BLOCKED_MESSAGE },
+      { status: 403 },
+    );
+  }
 
   const query = (request.nextUrl.searchParams.get("q") ?? "")
     .trim()

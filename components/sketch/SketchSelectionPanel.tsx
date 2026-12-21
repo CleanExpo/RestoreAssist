@@ -33,6 +33,12 @@ import {
   type VoiceFieldMapping,
 } from "@/lib/services/ai/voice-to-fields";
 import toast from "react-hot-toast";
+import {
+  CEILING_HEIGHT_RANGE_TEXT,
+  MAX_CEILING_HEIGHT_M,
+  MIN_CEILING_HEIGHT_M,
+  isSaneCeilingHeightM,
+} from "@/lib/sketch/ceiling-height";
 
 /** Queue tag for voice notes recorded against the selected room. */
 export const SKETCH_ROOM_VOICE_FIELD = "sketch-room";
@@ -189,7 +195,7 @@ export interface SketchSelectionPanelProps {
   /** Wall thickness (metres) for room/wall stroke + rematerialize bands. */
   onWallThicknessChange?: (id: string, metres: number) => void;
   /** Room ceiling height (metres). */
-  onCeilingHeightChange?: (id: string, metres: number) => void;
+  onCeilingHeightChange?: (id: string, metres: number | null) => void;
   /** Enter room-scoped moisture map (crop guides + pins). */
   onMapRoomMoisture?: (id: string) => void;
   /** Inspection this room belongs to — tags a queued voice note. */
@@ -920,43 +926,44 @@ export function SketchSelectionPanel({
       {isRoom && (
         <div>
           <label className="block text-xs text-white/50 mb-1">
-            Ceiling height (m)
+            Ceiling height (m, {MIN_CEILING_HEIGHT_M}–{MAX_CEILING_HEIGHT_M})
           </label>
           <input
             key={`ceil-${selected.id}-${selected.ceilingHeightM ?? ""}`}
             type="text"
             inputMode="decimal"
-            defaultValue={
-              selected.ceilingHeightM != null
-                ? String(selected.ceilingHeightM)
-                : ""
-            }
+            defaultValue={selected.ceilingHeightM ?? ""}
             onBlur={(e) => {
               const raw = e.target.value.trim();
-              if (!raw) return;
+              if (raw === e.target.defaultValue) return;
+              if (!raw) {
+                onCeilingHeightChange?.(selected.id, null);
+                return;
+              }
               const parsed = parseMetresInput(raw);
-              if (parsed === null || parsed <= 0) {
-                toast.error("Enter ceiling height in metres (e.g. 2.7)");
+              if (!isSaneCeilingHeightM(parsed)) {
+                e.target.value = e.target.defaultValue;
+                toast.error(`Ceiling height must be ${CEILING_HEIGHT_RANGE_TEXT} (e.g. 2.7)`);
                 return;
               }
               onCeilingHeightChange?.(selected.id, parsed);
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
-                const raw = (e.target as HTMLInputElement).value.trim();
-                if (!raw) return;
-                const parsed = parseMetresInput(raw);
-                if (parsed === null || parsed <= 0) {
-                  toast.error("Enter ceiling height in metres (e.g. 2.7)");
-                  return;
-                }
-                onCeilingHeightChange?.(selected.id, parsed);
+                e.preventDefault();
+                e.currentTarget.blur();
               }
             }}
             className="w-full px-2 py-1.5 rounded-lg bg-white/10 border border-white/10 text-white text-sm tabular-nums focus:outline-none focus:ring-1 focus:ring-brand-harbour-400"
             placeholder="e.g. 2.7"
-            aria-label="Ceiling height in metres"
+            aria-label={`Ceiling height in metres, ${CEILING_HEIGHT_RANGE_TEXT}`}
+            title={`Allowed: ${CEILING_HEIGHT_RANGE_TEXT}`}
           />
+          {selected.ceilingHeightM != null && !isSaneCeilingHeightM(selected.ceilingHeightM) && (
+            <p role="status" className="mt-1 text-xs text-amber-300">
+              Height outside 1.8–8 m: walls not charged. Enter a new height or clear it.
+            </p>
+          )}
         </div>
       )}
 

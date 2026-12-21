@@ -11,7 +11,12 @@ import type {
   VisionInput,
   VisionMediaType,
 } from "@/lib/ai/byok-client";
-import { resolveWorkspaceRouterConfig } from "@/lib/ai/workspace-byok-dispatch";
+import {
+  resolveWorkspaceRouterConfig,
+  workspaceRouteAiRequest,
+} from "@/lib/ai/workspace-byok-dispatch";
+import { BudgetExceededError } from "@/lib/ai/budget-guard";
+import { budgetExceededResponse } from "@/lib/ai/budget-refusal-response";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { BYOK_ALLOWED_MODELS } from "@/lib/ai/byok-client";
 import { visionManifestToDraft } from "@/lib/ai/contents-manifest-draft-bridge";
@@ -187,11 +192,21 @@ export async function POST(request: NextRequest) {
       knownDamageType: body.context?.knownDamageType,
     };
 
+    const member = await prisma.workspaceMember.findFirst({
+      where: { workspaceId: workspace.id, userId: session.user.id, status: "ACTIVE" },
+      select: { id: true },
+    });
+
     const manifest = await generateContentsManifest(
       body.inspectionId,
       photos,
-      routerConfig,
       context,
+      // Through the workspace chokepoint: daily budget enforced, usage logged.
+      (req) =>
+        workspaceRouteAiRequest(workspace.id, req, {
+          memberId: member?.id,
+          preferredModel: body.model as AllowedModel,
+        }),
     );
 
     // Persist into the durable Contents Manifest draft so /contents and
@@ -213,6 +228,9 @@ export async function POST(request: NextRequest) {
       },
     });
   } catch (err) {
+    if (err instanceof BudgetExceededError) {
+      return budgetExceededResponse(request, err);
+    }
     return apiError(request, {
       code: "INTERNAL",
       message: CONTENTS_MANIFEST_FAILURE_ERROR,

@@ -4650,15 +4650,24 @@ export function SketchEditorV2({
               return d?.id === id;
             }) as { data?: Record<string, unknown> } | undefined;
             if (!obj?.data) return;
-            obj.data.ceilingHeightM = metres;
+            if (metres === null) {
+              delete obj.data.ceilingHeightM;
+              delete obj.data.heightM;
+            } else {
+              obj.data.ceilingHeightM = metres;
+            }
             fc.renderAll();
             setSelectedObj((prev) =>
               prev && prev.id === id
-                ? { ...prev, ceilingHeightM: metres }
+                ? { ...prev, ceilingHeightM: metres ?? undefined }
                 : prev,
             );
             scheduleSave();
-            toast.success(`Ceiling height set to ${metres.toFixed(2)} m`);
+            toast.success(
+              metres === null
+                ? "Ceiling height cleared"
+                : `Ceiling height set to ${metres.toFixed(2)} m`,
+            );
           }}
           onDimensionsChange={(id, dims) => {
             const fc = activeFloor?.canvasRef.current?.getFabricCanvas() as {

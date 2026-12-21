@@ -8,7 +8,7 @@
  * onboarding when the URL carried `?welcome=1`:
  *
  *     const isWelcome = searchParams?.get("welcome") === "1";
- *     if (!isWelcome) return;                     // app/dashboard/page.tsx
+ *     if (!isWelcome) return;                     // app/dashboard/DashboardHome.tsx
  *
  * So a user who signed up, got distracted, and came back the next day landed
  * on a dashboard with no indication of why reports fail. `OnboardingModal` is

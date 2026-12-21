@@ -10,6 +10,7 @@ import "server-only";
  */
 
 import { createHash } from "node:crypto";
+import { failedWithoutBilling } from "@/lib/ai/call-cost";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSupabaseServerClient } from "@/lib/supabase-server";
@@ -170,19 +171,18 @@ export const REFERENCE_PAID_READ_NOT_CHARGED =
   "Reference floor plan paid read not charged";
 
 /**
- * The only provider outcomes that free a read for a retry: each is a refusal
- * that returned no model output. Every other outcome stays held, because a
- * charge cannot be ruled out. An allow-list, so a new reason starts out held.
+ * The only provider outcomes that free a read for a retry: a refusal the
+ * provider does not bill. Decided by the one billing rule (failedWithoutBilling:
+ * the gateway reasons that mean no call or an unbilled refusal, or an unbilled
+ * HTTP status carried as the cause, such as 413 inside API_ERROR). Every other
+ * outcome stays held, because a charge cannot be ruled out.
  */
-const PROVIDER_REFUSED_WITHOUT_READING: ReadonlySet<string> = new Set([
-  "KEY_MISSING",
-  "KEY_INVALID",
-  "RATE_LIMITED",
-  "MODEL_OVERLOADED",
-]);
-
-export function providerRefusedWithoutReading(reason: string): boolean {
-  return PROVIDER_REFUSED_WITHOUT_READING.has(reason);
+export function providerRefusedWithoutReading(failure: {
+  reason: string;
+  cause?: unknown;
+  unbilled?: boolean;
+}): boolean {
+  return failedWithoutBilling(failure);
 }
 
 export type PaidReadClaim =

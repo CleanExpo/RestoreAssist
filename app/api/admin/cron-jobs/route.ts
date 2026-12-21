@@ -61,7 +61,7 @@ export async function GET(_request: NextRequest) {
   const auth = await verifyAdminFromDb(session);
   if (auth.response) return auth.response;
   // RA-8043c: the platform job list is staff data, gated like POST below.
-  const operator = verifyPlatformSupportOperator(auth);
+  const operator = await verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
   return NextResponse.json({ jobs: CRON_JOBS });
 }
@@ -72,7 +72,7 @@ export async function POST(request: NextRequest) {
   const auth = await verifyAdminFromDb(session);
   if (auth.response) return auth.response;
   // RA-7647: every self-signup is ADMIN; firing platform jobs is staff work.
-  const operator = verifyPlatformSupportOperator(auth);
+  const operator = await verifyPlatformSupportOperator(auth);
   if (operator.response) return operator.response;
   const { jobId } = await request.json();
   const job = CRON_JOBS.find((j) => j.id === jobId);

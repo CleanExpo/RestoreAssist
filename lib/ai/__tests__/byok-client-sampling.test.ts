@@ -29,7 +29,14 @@ describe("byokDispatch Anthropic sampling params", () => {
     });
   });
 
-  it.each<AllowedModel>(["claude-sonnet-5", "claude-opus-4-8"])(
+  it.each<AllowedModel>([
+    "claude-sonnet-5",
+    "claude-opus-4-8",
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+  ])(
     "%s sends no sampling params when the caller sets none",
     async (model) => {
       await byokDispatch({
@@ -46,7 +53,14 @@ describe("byokDispatch Anthropic sampling params", () => {
     },
   );
 
-  it.each<AllowedModel>(["claude-sonnet-5", "claude-opus-4-8"])(
+  it.each<AllowedModel>([
+    "claude-sonnet-5",
+    "claude-opus-4-8",
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+  ])(
     "%s drops an explicit caller temperature",
     async (model) => {
       await byokDispatch({

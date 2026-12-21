@@ -44,7 +44,7 @@ export async function GET(request: NextRequest) {
     // Tenant ADMIN is every self-registered owner (RA-7592). This handler
     // reads every COMPLETED inspection on the platform with its userId and
     // user.organizationId, so it must be platform-support staff only.
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     const commandCentrePromise = getPilotCommandCentre();

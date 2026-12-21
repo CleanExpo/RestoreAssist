@@ -1,0 +1,47 @@
+RestoreAssist restore rehearsal (local, throwaway databases only)
+started:  2026-12-14T06:31:18Z
+commit:   143fa16d68cd9650f157306fbb66cc1af54825f2
+image:    pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+migrations in repo: 258
+
+== 1. build the source database from migrations ==
+applied 254 migrations; skipped (index-only, Supabase CONCURRENTLY syntax, as CI does): 20260407_n1_performance_indexes 20260407_perf_composite_indexes 20260516010000_inspection_close_terminal_index 20260828213100_job_file_audit_intake_replay_guard_index
+
+== 2. seed rows ==
+
+== 3. record the source row counts and take the dump ==
+_prisma_migrations	254
+User	3
+Organization	1
+Client	2
+Inspection	3
+Report	2
+Invoice	2
+AuditLog	3
+CronJobRun	2
+ProgressTransition	0
+ProgressAttestation	0
+dump: 1116771 bytes
+
+== 4. restore into an empty throwaway database and compare counts ==
+pg_restore finished with no errors
+table                      restored rows
+_prisma_migrations         254
+User                       3
+Organization               1
+Client                     2
+Inspection                 3
+Report                     2
+Invoice                    2
+AuditLog                   3
+CronJobRun                 2
+ProgressTransition         0
+ProgressAttestation        0
+RESTORE CHECK: PASS
+
+== 5. the check must be able to fail ==
+ok: wrong expected count refused, with a count mismatch
+ok: truncated dump refused, as a failed restore
+
+finished: 2026-12-14T06:31:59Z
+RESULT: PASS (restore rehearsal, local databases only; production was not touched)
