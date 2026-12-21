@@ -1,0 +1,1814 @@
+{
+  "config": {
+    "argv": [
+      ".local/node-v24.22.1-darwin-arm64/bin/node",
+      "node_modules/.bin/playwright",
+      "test",
+      "-c",
+      "playwright.config.ts",
+      "production.spec.ts"
+    ],
+    "configFile": "docs/audit/full-journey/2026-12-21/__tests__/playwright.config.ts",
+    "rootDir": "docs/audit/full-journey/2026-12-21/__tests__",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": true,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 4
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "pwout",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "id": "desktop",
+        "name": "desktop",
+        "testDir": "docs/audit/full-journey/2026-12-21/__tests__",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      },
+      {
+        "outputDir": "pwout",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "id": "tablet",
+        "name": "tablet",
+        "testDir": "docs/audit/full-journey/2026-12-21/__tests__",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      },
+      {
+        "outputDir": "pwout",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "id": "mobile",
+        "name": "mobile",
+        "testDir": "docs/audit/full-journey/2026-12-21/__tests__",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "pwout",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "name": "desktop",
+        "testDir": "docs/audit/full-journey/2026-12-21/__tests__",
+        "snapshotDir": "docs/audit/full-journey/2026-12-21/__tests__",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "baseURL": "https://restoreassist.app",
+          "trace": "retain-on-failure",
+          "serviceWorkers": "block",
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.8195.19 Safari/537.36",
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium",
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          }
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "webServer": [],
+        "__projectId": "desktop"
+      },
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "pwout",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "name": "tablet",
+        "testDir": "docs/audit/full-journey/2026-12-21/__tests__",
+        "snapshotDir": "docs/audit/full-journey/2026-12-21/__tests__",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "baseURL": "https://restoreassist.app",
+          "trace": "retain-on-failure",
+          "serviceWorkers": "block",
+          "userAgent": "Mozilla/5.0 (iPad; CPU OS 12_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1",
+          "viewport": {
+            "width": 834,
+            "height": 1194
+          },
+          "deviceScaleFactor": 2,
+          "isMobile": true,
+          "hasTouch": true,
+          "defaultBrowserType": "webkit",
+          "browserName": "chromium"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "webServer": [],
+        "__projectId": "tablet"
+      },
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "pwout",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "name": "mobile",
+        "testDir": "docs/audit/full-journey/2026-12-21/__tests__",
+        "snapshotDir": "docs/audit/full-journey/2026-12-21/__tests__",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "baseURL": "https://restoreassist.app",
+          "trace": "retain-on-failure",
+          "serviceWorkers": "block",
+          "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1",
+          "viewport": {
+            "width": 393,
+            "height": 659
+          },
+          "deviceScaleFactor": 3,
+          "isMobile": true,
+          "hasTouch": true,
+          "defaultBrowserType": "webkit",
+          "screen": {
+            "width": 393,
+            "height": 852
+          },
+          "browserName": "chromium"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "webServer": [],
+        "__projectId": "mobile"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "../evidence/lane-a/results.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.66.0",
+    "workers": 4,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "production.spec.ts",
+      "file": "production.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "CONTROL write-block: a POST is stopped before it leaves the browser",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 973,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:20.337Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbIlBPU1QgaHR0cHM6Ly9yZXN0b3JlYXNzaXN0LmFwcC9hcGkvaGVhbHRoIl0sImNvbnNvbGVFcnJvcnMiOltdLCJiYWRSZXNwb25zZXMiOltdfQ=="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 5,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 382,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:23.999Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbIlBPU1QgaHR0cHM6Ly9yZXN0b3JlYXNzaXN0LmFwcC9hcGkvaGVhbHRoIl0sImNvbnNvbGVFcnJvcnMiOltdLCJiYWRSZXNwb25zZXMiOltdfQ=="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 10,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 683,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:33.951Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbIlBPU1QgaHR0cHM6Ly9yZXN0b3JlYXNzaXN0LmFwcC9hcGkvaGVhbHRoIl0sImNvbnNvbGVFcnJvcnMiOltdLCJiYWRSZXNwb25zZXMiOltdfQ=="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-382e63a89a3372304245",
+          "file": "production.spec.ts",
+          "line": 18,
+          "column": 1
+        },
+        {
+          "title": "J1a pricing leads to a usable sign-up form, and survives a refresh",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 2598,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:22.003Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 5,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 1133,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:24.584Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 10,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 1610,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:35.027Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-229099c396927e6af97a",
+          "file": "production.spec.ts",
+          "line": 30,
+          "column": 1
+        },
+        {
+          "title": "J1b sign-up refuses a bad email, and mismatched passwords, without calling the server",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 5174,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:24.603Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 5,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 4997,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:25.720Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 10,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 5016,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:36.639Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-4519adce9c44dab45ce5",
+          "file": "production.spec.ts",
+          "line": 47,
+          "column": 1
+        },
+        {
+          "title": "J1c New Zealand visitor can switch pricing and sign-up to New Zealand",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 2500,
+                  "error": {
+                    "message": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 2\n+ Received  + 2\n\n  Object {\n-   \"/pricing\": true,\n-   \"/signup\": true,\n+   \"/pricing\": false,\n+   \"/signup\": false,\n  }",
+                    "stack": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 2\n+ Received  + 2\n\n  Object {\n-   \"/pricing\": true,\n-   \"/signup\": true,\n+   \"/pricing\": false,\n+   \"/signup\": false,\n  }\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:94:16",
+                    "location": {
+                      "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                      "column": 16,
+                      "line": 94
+                    },
+                    "snippet": "  92 |     if (path === \"/pricing\") await shot(page, \"J1c\", info.project.name);\n  93 |   }\n> 94 |   expect(seen).toEqual({ \"/pricing\": true, \"/signup\": true });\n     |                ^\n  95 | });\n  96 |\n  97 | test(\"J1d trial credits on pricing and sign-up match the founder ruling of 10\", async ({ page }) => {"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                        "column": 16,
+                        "line": 94
+                      },
+                      "message": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 2\n+ Received  + 2\n\n  Object {\n-   \"/pricing\": true,\n-   \"/signup\": true,\n+   \"/pricing\": false,\n+   \"/signup\": false,\n  }\n\n  92 |     if (path === \"/pricing\") await shot(page, \"J1c\", info.project.name);\n  93 |   }\n> 94 |   expect(seen).toEqual({ \"/pricing\": true, \"/signup\": true });\n     |                ^\n  95 | });\n  96 |\n  97 | test(\"J1d trial credits on pricing and sign-up match the founder ruling of 10\", async ({ page }) => {\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:94:16"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:29.779Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "pwout/production-J1c-New-Zealand-9a848--and-sign-up-to-New-Zealand-desktop/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "pwout/production-J1c-New-Zealand-9a848--and-sign-up-to-New-Zealand-desktop/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                    "column": 16,
+                    "line": 94
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 5,
+                  "parallelIndex": 2,
+                  "status": "failed",
+                  "duration": 2254,
+                  "error": {
+                    "message": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 2\n+ Received  + 2\n\n  Object {\n-   \"/pricing\": true,\n-   \"/signup\": true,\n+   \"/pricing\": false,\n+   \"/signup\": false,\n  }",
+                    "stack": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 2\n+ Received  + 2\n\n  Object {\n-   \"/pricing\": true,\n-   \"/signup\": true,\n+   \"/pricing\": false,\n+   \"/signup\": false,\n  }\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:94:16",
+                    "location": {
+                      "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                      "column": 16,
+                      "line": 94
+                    },
+                    "snippet": "  92 |     if (path === \"/pricing\") await shot(page, \"J1c\", info.project.name);\n  93 |   }\n> 94 |   expect(seen).toEqual({ \"/pricing\": true, \"/signup\": true });\n     |                ^\n  95 | });\n  96 |\n  97 | test(\"J1d trial credits on pricing and sign-up match the founder ruling of 10\", async ({ page }) => {"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                        "column": 16,
+                        "line": 94
+                      },
+                      "message": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 2\n+ Received  + 2\n\n  Object {\n-   \"/pricing\": true,\n-   \"/signup\": true,\n+   \"/pricing\": false,\n+   \"/signup\": false,\n  }\n\n  92 |     if (path === \"/pricing\") await shot(page, \"J1c\", info.project.name);\n  93 |   }\n> 94 |   expect(seen).toEqual({ \"/pricing\": true, \"/signup\": true });\n     |                ^\n  95 | });\n  96 |\n  97 | test(\"J1d trial credits on pricing and sign-up match the founder ruling of 10\", async ({ page }) => {\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:94:16"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:30.718Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "pwout/production-J1c-New-Zealand-9a848--and-sign-up-to-New-Zealand-tablet/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "pwout/production-J1c-New-Zealand-9a848--and-sign-up-to-New-Zealand-tablet/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                    "column": 16,
+                    "line": 94
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 10,
+                  "parallelIndex": 1,
+                  "status": "failed",
+                  "duration": 2595,
+                  "error": {
+                    "message": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 2\n+ Received  + 2\n\n  Object {\n-   \"/pricing\": true,\n-   \"/signup\": true,\n+   \"/pricing\": false,\n+   \"/signup\": false,\n  }",
+                    "stack": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 2\n+ Received  + 2\n\n  Object {\n-   \"/pricing\": true,\n-   \"/signup\": true,\n+   \"/pricing\": false,\n+   \"/signup\": false,\n  }\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:94:16",
+                    "location": {
+                      "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                      "column": 16,
+                      "line": 94
+                    },
+                    "snippet": "  92 |     if (path === \"/pricing\") await shot(page, \"J1c\", info.project.name);\n  93 |   }\n> 94 |   expect(seen).toEqual({ \"/pricing\": true, \"/signup\": true });\n     |                ^\n  95 | });\n  96 |\n  97 | test(\"J1d trial credits on pricing and sign-up match the founder ruling of 10\", async ({ page }) => {"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                        "column": 16,
+                        "line": 94
+                      },
+                      "message": "Error: expect(received).toEqual(expected) // deep equality\n\n- Expected  - 2\n+ Received  + 2\n\n  Object {\n-   \"/pricing\": true,\n-   \"/signup\": true,\n+   \"/pricing\": false,\n+   \"/signup\": false,\n  }\n\n  92 |     if (path === \"/pricing\") await shot(page, \"J1c\", info.project.name);\n  93 |   }\n> 94 |   expect(seen).toEqual({ \"/pricing\": true, \"/signup\": true });\n     |                ^\n  95 | });\n  96 |\n  97 | test(\"J1d trial credits on pricing and sign-up match the founder ruling of 10\", async ({ page }) => {\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:94:16"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:41.657Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "pwout/production-J1c-New-Zealand-9a848--and-sign-up-to-New-Zealand-mobile/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "pwout/production-J1c-New-Zealand-9a848--and-sign-up-to-New-Zealand-mobile/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                    "column": 16,
+                    "line": 94
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-be9f4827f4e4bb802c30",
+          "file": "production.spec.ts",
+          "line": 81,
+          "column": 1
+        },
+        {
+          "title": "J1d trial credits on pricing and sign-up match the founder ruling of 10",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 1,
+                  "status": "failed",
+                  "duration": 1034,
+                  "error": {
+                    "message": "Error: trial credits on /pricing\n\nexpect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 1\n\n  Set {\n-   10,\n+   50,\n  }",
+                    "stack": "Error: trial credits on /pricing\n\nexpect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 1\n\n  Set {\n-   10,\n+   50,\n  }\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:103:56",
+                    "location": {
+                      "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                      "column": 56,
+                      "line": 103
+                    },
+                    "snippet": "  101 |     const shown = [...text.matchAll(/(\\d+)\\s+(?:inspection )?report credits/gi)].map((m) => Number(m[1]));\n  102 |     expect(shown.length, `no trial credit figure on ${path}`).toBeGreaterThan(0);\n> 103 |     expect(new Set(shown), `trial credits on ${path}`).toEqual(new Set([10]));\n      |                                                        ^\n  104 |   }\n  105 | });\n  106 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                        "column": 56,
+                        "line": 103
+                      },
+                      "message": "Error: trial credits on /pricing\n\nexpect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 1\n\n  Set {\n-   10,\n+   50,\n  }\n\n  101 |     const shown = [...text.matchAll(/(\\d+)\\s+(?:inspection )?report credits/gi)].map((m) => Number(m[1]));\n  102 |     expect(shown.length, `no trial credit figure on ${path}`).toBeGreaterThan(0);\n> 103 |     expect(new Set(shown), `trial credits on ${path}`).toEqual(new Set([10]));\n      |                                                        ^\n  104 |   }\n  105 | });\n  106 |\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:103:56"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:20.319Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "pwout/production-J1d-trial-credi-2fe16-ch-the-founder-ruling-of-10-desktop/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "pwout/production-J1d-trial-credi-2fe16-ch-the-founder-ruling-of-10-desktop/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                    "column": 56,
+                    "line": 103
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 6,
+                  "parallelIndex": 1,
+                  "status": "failed",
+                  "duration": 602,
+                  "error": {
+                    "message": "Error: trial credits on /pricing\n\nexpect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 1\n\n  Set {\n-   10,\n+   50,\n  }",
+                    "stack": "Error: trial credits on /pricing\n\nexpect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 1\n\n  Set {\n-   10,\n+   50,\n  }\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:103:56",
+                    "location": {
+                      "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                      "column": 56,
+                      "line": 103
+                    },
+                    "snippet": "  101 |     const shown = [...text.matchAll(/(\\d+)\\s+(?:inspection )?report credits/gi)].map((m) => Number(m[1]));\n  102 |     expect(shown.length, `no trial credit figure on ${path}`).toBeGreaterThan(0);\n> 103 |     expect(new Set(shown), `trial credits on ${path}`).toEqual(new Set([10]));\n      |                                                        ^\n  104 |   }\n  105 | });\n  106 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                        "column": 56,
+                        "line": 103
+                      },
+                      "message": "Error: trial credits on /pricing\n\nexpect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 1\n\n  Set {\n-   10,\n+   50,\n  }\n\n  101 |     const shown = [...text.matchAll(/(\\d+)\\s+(?:inspection )?report credits/gi)].map((m) => Number(m[1]));\n  102 |     expect(shown.length, `no trial credit figure on ${path}`).toBeGreaterThan(0);\n> 103 |     expect(new Set(shown), `trial credits on ${path}`).toEqual(new Set([10]));\n      |                                                        ^\n  104 |   }\n  105 | });\n  106 |\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:103:56"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:27.146Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "pwout/production-J1d-trial-credi-2fe16-ch-the-founder-ruling-of-10-tablet/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "pwout/production-J1d-trial-credi-2fe16-ch-the-founder-ruling-of-10-tablet/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                    "column": 56,
+                    "line": 103
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 11,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 605,
+                  "error": {
+                    "message": "Error: trial credits on /pricing\n\nexpect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 1\n\n  Set {\n-   10,\n+   50,\n  }",
+                    "stack": "Error: trial credits on /pricing\n\nexpect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 1\n\n  Set {\n-   10,\n+   50,\n  }\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:103:56",
+                    "location": {
+                      "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                      "column": 56,
+                      "line": 103
+                    },
+                    "snippet": "  101 |     const shown = [...text.matchAll(/(\\d+)\\s+(?:inspection )?report credits/gi)].map((m) => Number(m[1]));\n  102 |     expect(shown.length, `no trial credit figure on ${path}`).toBeGreaterThan(0);\n> 103 |     expect(new Set(shown), `trial credits on ${path}`).toEqual(new Set([10]));\n      |                                                        ^\n  104 |   }\n  105 | });\n  106 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                        "column": 56,
+                        "line": 103
+                      },
+                      "message": "Error: trial credits on /pricing\n\nexpect(received).toEqual(expected) // deep equality\n\n- Expected  - 1\n+ Received  + 1\n\n  Set {\n-   10,\n+   50,\n  }\n\n  101 |     const shown = [...text.matchAll(/(\\d+)\\s+(?:inspection )?report credits/gi)].map((m) => Number(m[1]));\n  102 |     expect(shown.length, `no trial credit figure on ${path}`).toBeGreaterThan(0);\n> 103 |     expect(new Set(shown), `trial credits on ${path}`).toEqual(new Set([10]));\n      |                                                        ^\n  104 |   }\n  105 | });\n  106 |\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:103:56"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:36.727Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "pwout/production-J1d-trial-credi-2fe16-ch-the-founder-ruling-of-10-mobile/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "pwout/production-J1d-trial-credi-2fe16-ch-the-founder-ruling-of-10-mobile/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                    "column": 56,
+                    "line": 103
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-0624393295f3d09c6ca7",
+          "file": "production.spec.ts",
+          "line": 97,
+          "column": 1
+        },
+        {
+          "title": "J3a signed-out visitors are sent to log in from every signed-in area, and return after",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 4,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 2853,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:22.330Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 7,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 3659,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:28.215Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 12,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3002,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:37.924Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-0b7a7826603a5faa0fa8",
+          "file": "production.spec.ts",
+          "line": 107,
+          "column": 1
+        },
+        {
+          "title": "J8a subscribe asks a signed-out visitor to log in, then returns to the subscription page",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 4,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 705,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:25.706Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 7,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 512,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:32.277Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 12,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 624,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:41.162Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-a743aa075a081d98ba03",
+          "file": "production.spec.ts",
+          "line": 123,
+          "column": 1
+        },
+        {
+          "title": "J10 sign link that was never issued is refused, hidden from search, shows no form",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 4,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 538,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:26.416Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 7,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 925,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:32.791Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 12,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 643,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:41.791Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-825f06c3ee67658a0343",
+          "file": "production.spec.ts",
+          "line": 140,
+          "column": 3
+        },
+        {
+          "title": "J10 capture link that was never issued is refused, hidden from search, shows no form",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 1024,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:20.314Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 8,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 854,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:32.584Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 12,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 499,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:42.439Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-bb3c1f21562ed0f03de1",
+          "file": "production.spec.ts",
+          "line": 140,
+          "column": 3
+        },
+        {
+          "title": "J10 invite link that was never issued is refused, hidden from search, shows no form",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 775,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:22.054Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 8,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 766,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:33.747Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 12,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 563,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:43.056Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-db922036d8737c0105a4",
+          "file": "production.spec.ts",
+          "line": 140,
+          "column": 3
+        },
+        {
+          "title": "J10 invoice link that was never issued is refused, hidden from search, shows no form",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 569,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:22.832Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 8,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1072,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:34.515Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 12,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 928,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:43.620Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-53010a0c1b9c818a8316",
+          "file": "production.spec.ts",
+          "line": 140,
+          "column": 3
+        },
+        {
+          "title": "J10 portal link that was never issued is refused, hidden from search, shows no form",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 365,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:23.403Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 8,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 871,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:35.589Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 12,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 407,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:44.550Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-70bcfa3318761c7498df",
+          "file": "production.spec.ts",
+          "line": 140,
+          "column": 3
+        },
+        {
+          "title": "J10z a client's invoice page does not show RestoreAssist's sales assistant",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 3,
+                  "parallelIndex": 3,
+                  "status": "failed",
+                  "duration": 21935,
+                  "error": {
+                    "message": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  getByRole('button', { name: /Open Margot/i })\nExpected: 0\nReceived: 1\nTimeout:  15000ms\n\nCall log:\n  - Expect \"toHaveCount\" getByRole('button', { name: /Open Margot/i }) with timeout 15000ms\n  - waiting for getByRole('button', { name: /Open Margot/i })\n    34 × locator resolved to 1 element\n       - unexpected value \"1\"\n",
+                    "stack": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  getByRole('button', { name: /Open Margot/i })\nExpected: 0\nReceived: 1\nTimeout:  15000ms\n\nCall log:\n  - Expect \"toHaveCount\" getByRole('button', { name: /Open Margot/i }) with timeout 15000ms\n  - waiting for getByRole('button', { name: /Open Margot/i })\n    34 × locator resolved to 1 element\n       - unexpected value \"1\"\n\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:160:68",
+                    "location": {
+                      "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                      "column": 68,
+                      "line": 160
+                    },
+                    "snippet": "  158 |   await page.waitForTimeout(5_000);\n  159 |   await shot(page, \"J10z\", info.project.name);\n> 160 |   await expect(page.getByRole(\"button\", { name: /Open Margot/i })).toHaveCount(0);\n      |                                                                    ^\n  161 | });\n  162 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                        "column": 68,
+                        "line": 160
+                      },
+                      "message": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  getByRole('button', { name: /Open Margot/i })\nExpected: 0\nReceived: 1\nTimeout:  15000ms\n\nCall log:\n  - Expect \"toHaveCount\" getByRole('button', { name: /Open Margot/i }) with timeout 15000ms\n  - waiting for getByRole('button', { name: /Open Margot/i })\n    34 × locator resolved to 1 element\n       - unexpected value \"1\"\n\n\n  158 |   await page.waitForTimeout(5_000);\n  159 |   await shot(page, \"J10z\", info.project.name);\n> 160 |   await expect(page.getByRole(\"button\", { name: /Open Margot/i })).toHaveCount(0);\n      |                                                                    ^\n  161 | });\n  162 |\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:160:68"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:20.323Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "pwout/production-J10z-a-client-s-ecc7d-oreAssist-s-sales-assistant-desktop/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "pwout/production-J10z-a-client-s-ecc7d-oreAssist-s-sales-assistant-desktop/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                    "column": 68,
+                    "line": 160
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 9,
+                  "parallelIndex": 2,
+                  "status": "failed",
+                  "duration": 21616,
+                  "error": {
+                    "message": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  getByRole('button', { name: /Open Margot/i })\nExpected: 0\nReceived: 1\nTimeout:  15000ms\n\nCall log:\n  - Expect \"toHaveCount\" getByRole('button', { name: /Open Margot/i }) with timeout 15000ms\n  - waiting for getByRole('button', { name: /Open Margot/i })\n    34 × locator resolved to 1 element\n       - unexpected value \"1\"\n",
+                    "stack": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  getByRole('button', { name: /Open Margot/i })\nExpected: 0\nReceived: 1\nTimeout:  15000ms\n\nCall log:\n  - Expect \"toHaveCount\" getByRole('button', { name: /Open Margot/i }) with timeout 15000ms\n  - waiting for getByRole('button', { name: /Open Margot/i })\n    34 × locator resolved to 1 element\n       - unexpected value \"1\"\n\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:160:68",
+                    "location": {
+                      "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                      "column": 68,
+                      "line": 160
+                    },
+                    "snippet": "  158 |   await page.waitForTimeout(5_000);\n  159 |   await shot(page, \"J10z\", info.project.name);\n> 160 |   await expect(page.getByRole(\"button\", { name: /Open Margot/i })).toHaveCount(0);\n      |                                                                    ^\n  161 | });\n  162 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                        "column": 68,
+                        "line": 160
+                      },
+                      "message": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  getByRole('button', { name: /Open Margot/i })\nExpected: 0\nReceived: 1\nTimeout:  15000ms\n\nCall log:\n  - Expect \"toHaveCount\" getByRole('button', { name: /Open Margot/i }) with timeout 15000ms\n  - waiting for getByRole('button', { name: /Open Margot/i })\n    34 × locator resolved to 1 element\n       - unexpected value \"1\"\n\n\n  158 |   await page.waitForTimeout(5_000);\n  159 |   await shot(page, \"J10z\", info.project.name);\n> 160 |   await expect(page.getByRole(\"button\", { name: /Open Margot/i })).toHaveCount(0);\n      |                                                                    ^\n  161 | });\n  162 |\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:160:68"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:33.253Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "pwout/production-J10z-a-client-s-ecc7d-oreAssist-s-sales-assistant-tablet/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "pwout/production-J10z-a-client-s-ecc7d-oreAssist-s-sales-assistant-tablet/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                    "column": 68,
+                    "line": 160
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 13,
+                  "parallelIndex": 3,
+                  "status": "failed",
+                  "duration": 21743,
+                  "error": {
+                    "message": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  getByRole('button', { name: /Open Margot/i })\nExpected: 0\nReceived: 1\nTimeout:  15000ms\n\nCall log:\n  - Expect \"toHaveCount\" getByRole('button', { name: /Open Margot/i }) with timeout 15000ms\n  - waiting for getByRole('button', { name: /Open Margot/i })\n    34 × locator resolved to 1 element\n       - unexpected value \"1\"\n",
+                    "stack": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  getByRole('button', { name: /Open Margot/i })\nExpected: 0\nReceived: 1\nTimeout:  15000ms\n\nCall log:\n  - Expect \"toHaveCount\" getByRole('button', { name: /Open Margot/i }) with timeout 15000ms\n  - waiting for getByRole('button', { name: /Open Margot/i })\n    34 × locator resolved to 1 element\n       - unexpected value \"1\"\n\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:160:68",
+                    "location": {
+                      "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                      "column": 68,
+                      "line": 160
+                    },
+                    "snippet": "  158 |   await page.waitForTimeout(5_000);\n  159 |   await shot(page, \"J10z\", info.project.name);\n> 160 |   await expect(page.getByRole(\"button\", { name: /Open Margot/i })).toHaveCount(0);\n      |                                                                    ^\n  161 | });\n  162 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                        "column": 68,
+                        "line": 160
+                      },
+                      "message": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  getByRole('button', { name: /Open Margot/i })\nExpected: 0\nReceived: 1\nTimeout:  15000ms\n\nCall log:\n  - Expect \"toHaveCount\" getByRole('button', { name: /Open Margot/i }) with timeout 15000ms\n  - waiting for getByRole('button', { name: /Open Margot/i })\n    34 × locator resolved to 1 element\n       - unexpected value \"1\"\n\n\n  158 |   await page.waitForTimeout(5_000);\n  159 |   await shot(page, \"J10z\", info.project.name);\n> 160 |   await expect(page.getByRole(\"button\", { name: /Open Margot/i })).toHaveCount(0);\n      |                                                                    ^\n  161 | });\n  162 |\n    at docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts:160:68"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:17:43.296Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "pwout/production-J10z-a-client-s-ecc7d-oreAssist-s-sales-assistant-mobile/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "pwout/production-J10z-a-client-s-ecc7d-oreAssist-s-sales-assistant-mobile/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "docs/audit/full-journey/2026-12-21/__tests__/production.spec.ts",
+                    "column": 68,
+                    "line": 160
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "ed69554c53210704c98c-3a13cbe523723c127373",
+          "file": "production.spec.ts",
+          "line": 154,
+          "column": 1
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-21T01:17:20.061Z",
+    "duration": 45361.579000000005,
+    "expected": 30,
+    "skipped": 0,
+    "unexpected": 9,
+    "flaky": 0
+  }
+}
