@@ -260,7 +260,13 @@ export function roomListFromSeeds(seeds: RoomSeed[]): string {
   const seen = new Set<string>();
   const lines: string[] = [];
   for (const seed of seeds) {
-    const name = seed.name?.trim().replace(/\s+/g, " ");
+    // A job room name is one room: separators the parser splits on
+    // ("Unit 3, Bathroom") become a dash so the name stays whole.
+    const name = seed.name
+      ?.replace(/\s*[,;•\n\r]+\s*/g, " - ")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s-]+|[\s-]+$/g, "")
+      .trim();
     if (!name) continue;
     const key = name.toLowerCase();
     if (seen.has(key)) continue;

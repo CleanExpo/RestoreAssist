@@ -136,4 +136,10 @@ describe("roomListFromSeeds", () => {
     expect([room.lengthM, room.widthM]).toEqual([4.235, 3.618]);
   });
 
+  it("keeps a job room name with a comma as one room", () => {
+    const text = roomListFromSeeds([{ name: "Unit 3, Bathroom", areaM2: 5 }]);
+    const result = parseRoomList(text);
+    expect(result.rooms.map((r) => r.name)).toEqual(["Unit 3 - Bathroom"]);
+    expect(result.needsSize).toEqual([]);
+  });
 });
