@@ -25,6 +25,12 @@ import {
 } from "@/lib/billing/paid-base-plan";
 import { canSeeMoney, keepHiddenMoney, moneySafe, withoutMoneyWrites } from "@/lib/auth/redact-money";
 import { claimTypeChangeRefusal } from "@/lib/claims/claim-profiles";
+import {
+  chargeDeferredReport,
+  refundDeferredReportCharge,
+  reportLimitResponseBody,
+  type ReportCharge,
+} from "@/lib/report-limits";
 
 export async function GET(
   request: NextRequest,
@@ -390,6 +396,31 @@ export async function PUT(
         ? sanitizeString(body.description, 5000)
         : undefined;
 
+    // Founder rulings R9 and R10 (21/12/2026): writing the first report onto
+    // a job's shell report takes its deferred charge, once. A refusal writes
+    // nothing; a failed write gives the charge back.
+    let deferredCharge: ReportCharge = { charged: false, counter: null };
+    if (
+      existingReport.reportChargePending &&
+      typeof body.detailedReport === "string" &&
+      body.detailedReport.trim() !== ""
+    ) {
+      try {
+        deferredCharge = await chargeDeferredReport(id, session.user.id);
+      } catch (chargeError) {
+        if (
+          chargeError instanceof Error &&
+          chargeError.message === "INSUFFICIENT_CREDITS"
+        ) {
+          return NextResponse.json(
+            await reportLimitResponseBody(session.user.id),
+            { status: 402 },
+          );
+        }
+        throw chargeError;
+      }
+    }
+
     // Update the report with the same field mapping as POST
     const updatedReport = await prisma.report.update({
       where: { id, userId: session.user.id },
@@ -511,6 +542,9 @@ export async function PUT(
           },
         },
       },
+    }).catch(async (writeError: unknown) => {
+      await refundDeferredReportCharge(id, session.user.id, deferredCharge);
+      throw writeError;
     });
 
     // RA-8281 B1 round 13: a saved row answers with its equipment priced now,

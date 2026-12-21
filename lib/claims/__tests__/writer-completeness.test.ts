@@ -63,6 +63,8 @@ const EXEMPT: Record<string, string> = {
     "copies reports; numbers them through the registry",
   "app/api/pilot/adjuster-session/route.ts":
     "pilot adjuster session credit; writes no report narrative",
+  "app/api/integrations/oauth/[provider]/jobs/route.ts":
+    "imports external jobs as reports and charges each one (founder ruling R9); writes no report narrative",
 };
 
 function routeFiles(dir: string, out: string[]): void {
