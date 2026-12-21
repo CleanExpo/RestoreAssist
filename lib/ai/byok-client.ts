@@ -11,6 +11,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { modelRejectsSamplingParams } from "@/lib/anthropic-models";
 import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
+import { retryUnbilledRefusals } from "./call-cost";
 
 // ═══ BYOK Allowlist (mirror of mobile/constants/byok.ts) ═══════════
 
@@ -249,10 +250,10 @@ async function callAnthropic(req: ByokRequest): Promise<ByokResponse> {
   const client = new Anthropic({
     apiKey: req.apiKey,
     timeout: req.timeoutMs ?? 60000,
-    maxRetries: 2, // Auto-retry on rate limit (429) and overload (529)
+    maxRetries: 0, // retryUnbilledRefusals retries 429 and 529 only
   });
 
-  const response = await client.messages.create({
+  const response = await retryUnbilledRefusals(() => client.messages.create({
     model: req.model,
     max_tokens: req.maxTokens ?? 4096,
     // Opus 4.7+ / Sonnet 5+ reject sampling params with a 400; omit them there.
@@ -261,7 +262,7 @@ async function callAnthropic(req: ByokRequest): Promise<ByokResponse> {
       : { temperature: req.temperature ?? 0.3 }),
     system: req.systemPrompt,
     messages: formatClaudeMessages(req.userPrompt, req.visionInputs),
-  });
+  }));
 
   const text = response.content
     .filter((block): block is Anthropic.TextBlock => block.type === "text")
@@ -309,7 +310,7 @@ async function callGoogle(req: ByokRequest): Promise<ByokResponse> {
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
-      throw new Error(`Gemini API ${res.status}: ${errBody.slice(0, 200)}`);
+      throw Object.assign(new Error(`Gemini API ${res.status}: ${errBody.slice(0, 200)}`), { status: res.status });
     }
 
     const json = await res.json();
@@ -369,7 +370,7 @@ async function callOpenAI(req: ByokRequest): Promise<ByokResponse> {
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
-      throw new Error(`OpenAI API ${res.status}: ${errBody.slice(0, 200)}`);
+      throw Object.assign(new Error(`OpenAI API ${res.status}: ${errBody.slice(0, 200)}`), { status: res.status });
     }
 
     const json = await res.json();
