@@ -146,6 +146,15 @@ vi.mock("@/lib/report-limits", () => ({
   refundCreditsAndTrackUsage: vi.fn(async () => ({ refunded: true })),
   incrementReportUsage: vi.fn(async () => undefined),
   trackUsageOnly: vi.fn(async () => undefined),
+  // Founder ruling R6: the inspection form and integration import charge the
+  // trial's report limit through this owner (a paid plan here: untouched).
+  chargeTrialReport: vi.fn(async () => ({ charged: false, counter: null })),
+  trialReportLimitRefusal: vi.fn(() => ({
+    allowed: false,
+    reason: "limit",
+    code: "TRIAL_REPORT_LIMIT",
+    payRoute: "/dashboard/pricing",
+  })),
 }));
 vi.mock("@/lib/organization-credits", () => ({
   getEffectiveSubscription: (...a: unknown[]) =>
