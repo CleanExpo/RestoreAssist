@@ -12,7 +12,7 @@ import {
 import { lineAmountsCents } from "@/lib/invoices/calc";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { invoiceSequenceScope } from "@/lib/invoices/invoice-number";
-import { createWithFreeCreditNoteNumber } from "@/lib/invoices/credit-note-number";
+import { createWithIssuedCreditNoteNumber } from "@/lib/invoices/credit-note-number";
 
 export async function GET(request: NextRequest) {
   try {
@@ -143,8 +143,7 @@ export async function POST(request: NextRequest) {
       }
       const gstTreatment = getGstTreatmentForCurrency(invoice.currency);
 
-      // One credit-note sequence per business; never a number another
-      // business holds (the number is unique across the whole database).
+      // One credit-note sequence per business per year (RA-8069).
       const year = new Date().getFullYear();
       const sequenceScope = await invoiceSequenceScope(userId);
 
@@ -185,12 +184,12 @@ export async function POST(request: NextRequest) {
       const gstAmount = lines.reduce((sum, l) => sum + l.gstAmount, 0);
       const totalIncGST = subtotalExGST + gstAmount;
 
-      const creditNote = await createWithFreeCreditNoteNumber(
+      const creditNote = await createWithIssuedCreditNoteNumber(
         prisma,
         sequenceScope,
         year,
-        (creditNoteNumber) =>
-          prisma.creditNote.create({
+        (tx, creditNoteNumber) =>
+          tx.creditNote.create({
             data: {
               creditNoteNumber,
               invoiceId,

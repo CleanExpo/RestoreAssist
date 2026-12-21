@@ -41,6 +41,15 @@ vi.mock("@/lib/prisma", () => ({
       findMany: vi.fn().mockResolvedValue([]),
       create: creditNoteCreate,
     },
+    creditNoteSequence: {
+      upsert: vi.fn().mockResolvedValue({ id: "seq_1", lastNumber: 1 }),
+      update: vi.fn(),
+    },
+    // The credit note is created inside a transaction; the mock runs it on itself.
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => {
+      const { prisma } = await import("@/lib/prisma");
+      return fn(prisma);
+    }),
   },
 }));
 

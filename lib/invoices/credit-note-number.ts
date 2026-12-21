@@ -1,27 +1,23 @@
 /**
- * Credit-note numbers: one sequence per business, and never a collision.
+ * Credit-note numbers: one sequence per business per year, never reused.
  *
- * `CreditNote.creditNoteNumber` is unique across the WHOLE database, not per
- * business. The route used to number from `count(this user's credit notes) + 1`,
- * so once any business held CN-2026-0001, every other business's first credit
- * note failed the unique index with a 500. The count also ignored the year and
- * reissued a number after a deletion.
+ * Numbers come from CreditNoteSequence, one counter row per business owner per
+ * year, incremented inside the transaction that creates the credit note. The
+ * increment locks that row until the transaction ends, so two members of one
+ * business creating credit notes at the same moment get consecutive numbers.
+ * (A unique index on (userId, creditNoteNumber) cannot catch that case: the
+ * two members have different user ids.)
  *
- * Until a migration makes the number unique per business (owner-gated), this
- * numbers from the business's own highest number this year and skips any
- * number another business already holds. A business's sequence can therefore
- * have gaps; the ATO does not require credit notes to be consecutive.
+ * The counter never goes below the business's highest number already issued
+ * this year, so credit notes created before the counter existed, or imported,
+ * are never numbered over.
  *
- * Only numbers are read across businesses, to test them for use; no other
- * business's record leaves the server.
+ * Needs migration 20261221120000_ra_8069_credit_note_number_unique_per_owner,
+ * which adds the counter and makes the number unique per owner instead of
+ * across the platform (RA-8069).
  */
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { InvoiceSequenceScope } from "@/lib/invoices/invoice-number";
-
-type Db = Pick<PrismaClient, "creditNote"> | Pick<Prisma.TransactionClient, "creditNote">;
-
-/** How many numbers past the business's highest are tested in one read. */
-export const CREDIT_NOTE_PROBE_WINDOW = 50;
 
 export function creditNotePrefix(year: number): string {
   return `CN-${year}-`;
@@ -46,35 +42,44 @@ function businessWhere(scope: InvoiceSequenceScope): Prisma.CreditNoteWhereInput
     : { userId: scope.ownerId };
 }
 
-/** The business's next credit-note number that no business holds yet. */
-export async function nextFreeCreditNoteNumber(
-  db: Db,
+/** The business's highest credit-note number this year, or 0. */
+async function highestIssued(
+  tx: Prisma.TransactionClient,
   scope: InvoiceSequenceScope,
   year: number,
-): Promise<string> {
-  const prefix = creditNotePrefix(year);
-  const ours = await db.creditNote.findMany({
-    where: { ...businessWhere(scope), creditNoteNumber: { startsWith: prefix } },
+): Promise<number> {
+  const ours = await tx.creditNote.findMany({
+    where: { ...businessWhere(scope), creditNoteNumber: { startsWith: creditNotePrefix(year) } },
     select: { creditNoteNumber: true },
   });
   // Highest by value, not by string: "CN-2026-10000" sorts before "CN-2026-9999".
-  const highest = ours.reduce((max, row) => {
+  return ours.reduce((max, row) => {
     const n = creditNoteSequence(row.creditNoteNumber, year);
     return n !== null && n > max ? n : max;
   }, 0);
+}
 
-  for (let start = highest + 1; ; start += CREDIT_NOTE_PROBE_WINDOW) {
-    const candidates = Array.from({ length: CREDIT_NOTE_PROBE_WINDOW }, (_, i) =>
-      formatCreditNoteNumber(year, start + i),
-    );
-    const taken = await db.creditNote.findMany({
-      where: { creditNoteNumber: { in: candidates } },
-      select: { creditNoteNumber: true },
-    });
-    const takenSet = new Set(taken.map((t) => t.creditNoteNumber));
-    const free = candidates.find((c) => !takenSet.has(c));
-    if (free) return free;
-  }
+/**
+ * Take the next number from the business's credit-note counter. Call inside
+ * the same transaction that creates the credit note.
+ */
+export async function issueCreditNoteNumber(
+  tx: Prisma.TransactionClient,
+  scope: InvoiceSequenceScope,
+  year: number,
+): Promise<string> {
+  const seq = await tx.creditNoteSequence.upsert({
+    where: { userId_year: { userId: scope.ownerId, year } },
+    update: { lastNumber: { increment: 1 } },
+    create: { userId: scope.ownerId, year, lastNumber: 1 },
+  });
+
+  const floor = await highestIssued(tx, scope, year);
+  if (seq.lastNumber > floor) return formatCreditNoteNumber(year, seq.lastNumber);
+
+  const next = floor + 1;
+  await tx.creditNoteSequence.update({ where: { id: seq.id }, data: { lastNumber: next } });
+  return formatCreditNoteNumber(year, next);
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -82,20 +87,24 @@ function isUniqueViolation(error: unknown): boolean {
 }
 
 /**
- * Create a credit note under the next free number. Two concurrent creates can
- * pick the same number; the loser re-reads and takes the next one.
+ * Create a credit note under the business's next number, in one transaction.
+ * Two businesses' first credit notes in a year can race to create their
+ * counter rows, or a number can already be taken by an imported credit note
+ * the counter has not seen; either is a unique violation, and the retry
+ * re-reads and takes the next number.
  */
-export async function createWithFreeCreditNoteNumber<T>(
-  db: Db,
+export async function createWithIssuedCreditNoteNumber<T>(
+  db: Pick<PrismaClient, "$transaction">,
   scope: InvoiceSequenceScope,
   year: number,
-  create: (creditNoteNumber: string) => Promise<T>,
+  create: (tx: Prisma.TransactionClient, creditNoteNumber: string) => Promise<T>,
   attempts = 3,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    const number = await nextFreeCreditNoteNumber(db, scope, year);
     try {
-      return await create(number);
+      return await db.$transaction(async (tx) =>
+        create(tx, await issueCreditNoteNumber(tx, scope, year)),
+      );
     } catch (error) {
       if (!isUniqueViolation(error) || attempt >= attempts) throw error;
     }
