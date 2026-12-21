@@ -301,3 +301,49 @@ describe("Xero webhook binding takes readiness from the owner (RA-8446)", () => 
     expect(webhookEventCreate.mock.calls.map(([arg]) => arg.data.payload.tenantId)).toEqual(["tenant_1"]);
   });
 });
+
+describe("POST /api/webhooks/xero — Xero's real payload shape", () => {
+  it("stores an eventCategory INVOICE UPDATE as invoice.updated, which the processor handles", async () => {
+    // The shape Xero sends: eventCategory + eventType, no resourceType.
+    const response = await POST(
+      requestWithEvents([
+        {
+          resourceUrl: "https://api.xero.com/api.xro/2.0/Invoices/0e64a623",
+          resourceId: "0e64a623-a1a6-4d0b-9a3c-7f3d5a1f1e6b",
+          eventDateUtc: new Date().toISOString(),
+          eventType: "UPDATE",
+          eventCategory: "INVOICE",
+          tenantId: "tenant_1",
+          tenantType: "ORGANISATION",
+        },
+      ]),
+    );
+
+    expect(response.status).toBe(200);
+    expect(webhookEventCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ eventType: "invoice.updated" }),
+      }),
+    );
+  });
+
+  it("maps a CONTACT CREATE from eventCategory too", async () => {
+    await POST(
+      requestWithEvents([
+        {
+          resourceId: "c1",
+          eventDateUtc: new Date().toISOString(),
+          eventType: "CREATE",
+          eventCategory: "CONTACT",
+          tenantId: "tenant_1",
+        },
+      ]),
+    );
+
+    expect(webhookEventCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ eventType: "contact.created" }),
+      }),
+    );
+  });
+});
