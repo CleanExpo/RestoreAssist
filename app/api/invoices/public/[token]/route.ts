@@ -12,6 +12,7 @@ import {
   PUBLIC_INVOICE_SELECT,
   type PublicInvoiceDto,
 } from "@/lib/invoices/public-invoice-dto";
+import { invoiceSeller } from "@/lib/invoices/invoice-seller";
 
 type SelectedInvoice = NonNullable<
   Awaited<ReturnType<typeof prisma.invoice.findFirst<{ select: typeof PUBLIC_INVOICE_SELECT }>>>
@@ -59,17 +60,22 @@ function toPublicInvoiceDto(invoice: SelectedInvoice): PublicInvoiceDto {
       total: li.total,
       sortOrder: li.sortOrder,
     })),
-    contractor: invoice.user
-      ? {
-          businessName: invoice.user.businessName,
-          businessABN: invoice.user.businessABN,
-          businessAddress: invoice.user.businessAddress,
-          businessPhone: invoice.user.businessPhone,
-          businessEmail: invoice.user.businessEmail,
-          businessLogo: invoice.user.businessLogo,
-        }
-      : null,
+    // Reshaped to the same six business fields as before; only the source
+    // changed, from the staff member to the business (invoiceSeller).
+    contractor: invoice.user ? publicContractor(invoice.user) : null,
     expiresAt: invoice.publicTokenExpiresAt,
+  };
+}
+
+function publicContractor(user: Parameters<typeof invoiceSeller>[0]) {
+  const seller = invoiceSeller(user);
+  return {
+    businessName: seller.businessName,
+    businessABN: seller.businessABN,
+    businessAddress: seller.businessAddress,
+    businessPhone: seller.businessPhone,
+    businessEmail: seller.businessEmail,
+    businessLogo: seller.businessLogo,
   };
 }
 

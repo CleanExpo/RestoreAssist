@@ -1,0 +1,1320 @@
+{
+  "config": {
+    "argv": [
+      ".local/node-v24.22.1-darwin-arm64/bin/node",
+      "laneb/node_modules/.bin/playwright",
+      "test",
+      "-c",
+      "pw/playwright.config.ts"
+    ],
+    "configFile": "laneb/pw/playwright.config.ts",
+    "rootDir": "laneb/pw",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": true,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 4
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "laneb/pw/pw-out",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "id": "desktop",
+        "name": "desktop",
+        "testDir": "laneb/pw",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      },
+      {
+        "outputDir": "laneb/pw/pw-out",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "id": "tablet",
+        "name": "tablet",
+        "testDir": "laneb/pw",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      },
+      {
+        "outputDir": "laneb/pw/pw-out",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "id": "mobile",
+        "name": "mobile",
+        "testDir": "laneb/pw",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "laneb/pw/pw-out",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "name": "desktop",
+        "testDir": "laneb/pw",
+        "snapshotDir": "laneb/pw",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "baseURL": "https://restoreassist.app",
+          "trace": "retain-on-failure",
+          "serviceWorkers": "block",
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.6 Safari/537.36",
+          "viewport": {
+            "width": 1440,
+            "height": 900
+          },
+          "screen": {
+            "width": 1920,
+            "height": 1080
+          },
+          "deviceScaleFactor": 1,
+          "isMobile": false,
+          "hasTouch": false,
+          "defaultBrowserType": "chromium"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "desktop"
+      },
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "laneb/pw/pw-out",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "name": "tablet",
+        "testDir": "laneb/pw",
+        "snapshotDir": "laneb/pw",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "baseURL": "https://restoreassist.app",
+          "trace": "retain-on-failure",
+          "serviceWorkers": "block",
+          "userAgent": "Mozilla/5.0 (iPad; CPU OS 12_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1",
+          "viewport": {
+            "width": 834,
+            "height": 1194
+          },
+          "deviceScaleFactor": 2,
+          "isMobile": true,
+          "hasTouch": true,
+          "defaultBrowserType": "webkit",
+          "browserName": "chromium"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "tablet"
+      },
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "laneb/pw/pw-out",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 4
+        },
+        "name": "mobile",
+        "testDir": "laneb/pw",
+        "snapshotDir": "laneb/pw",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 60000,
+        "use": {
+          "baseURL": "https://restoreassist.app",
+          "trace": "retain-on-failure",
+          "serviceWorkers": "block",
+          "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1",
+          "viewport": {
+            "width": 393,
+            "height": 659
+          },
+          "screen": {
+            "width": 393,
+            "height": 852
+          },
+          "deviceScaleFactor": 3,
+          "isMobile": true,
+          "hasTouch": true,
+          "defaultBrowserType": "webkit",
+          "browserName": "chromium"
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": "mobile"
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "../evidence/lane-b/results.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.1",
+    "workers": 4,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "laneb.spec.ts",
+      "file": "laneb.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "J1a pricing trial to signup, refresh, form usable",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 2844,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:30.320Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 6,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 1906,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:37.670Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 11,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 2164,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:46.882Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "50bad358aa45444afe45-1e93a446467d21bf1988",
+          "file": "laneb.spec.ts",
+          "line": 110,
+          "column": 1
+        },
+        {
+          "title": "J1b signup refuses bad email, mismatch, short password, nothing sent",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 5688,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:30.326Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 7,
+                  "parallelIndex": 3,
+                  "status": "passed",
+                  "duration": 3628,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:39.078Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 12,
+                  "parallelIndex": 1,
+                  "status": "passed",
+                  "duration": 5156,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:48.357Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "50bad358aa45444afe45-1718c294776b75dbfe5b",
+          "file": "laneb.spec.ts",
+          "line": 142,
+          "column": 1
+        },
+        {
+          "title": "J1c New Zealand switch exists on pricing and signup",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 2,
+                  "status": "failed",
+                  "duration": 2280,
+                  "error": {
+                    "message": "Error: pricing NZ controls: []\n\nexpect(received).not.toEqual(expected) // deep equality\n\nExpected: not []\n",
+                    "stack": "Error: pricing NZ controls: []\n\nexpect(received).not.toEqual(expected) // deep equality\n\nExpected: not []\n\n    at laneb/pw/laneb.spec.ts:208:82",
+                    "location": {
+                      "file": "laneb/pw/laneb.spec.ts",
+                      "column": 82,
+                      "line": 208
+                    },
+                    "snippet": "  206 |   await noSidewaysScroll(page);\n  207 |\n> 208 |   expect(pricingHits, `pricing NZ controls: ${JSON.stringify(pricingHits)}`).not.toEqual([]);\n      |                                                                                  ^\n  209 |   expect(signupHits, `signup NZ controls: ${JSON.stringify(signupHits)}`).not.toEqual([]);\n  210 | });\n  211 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "laneb/pw/laneb.spec.ts",
+                        "column": 82,
+                        "line": 208
+                      },
+                      "message": "Error: pricing NZ controls: []\n\nexpect(received).not.toEqual(expected) // deep equality\n\nExpected: not []\n\n\n  206 |   await noSidewaysScroll(page);\n  207 |\n> 208 |   expect(pricingHits, `pricing NZ controls: ${JSON.stringify(pricingHits)}`).not.toEqual([]);\n      |                                                                                  ^\n  209 |   expect(signupHits, `signup NZ controls: ${JSON.stringify(signupHits)}`).not.toEqual([]);\n  210 | });\n  211 |\n    at laneb/pw/laneb.spec.ts:208:82"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:30.291Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "laneb/pw/pw-out/laneb-J1c-New-Zealand-switch-exists-on-pricing-and-signup-desktop/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "laneb/pw/pw-out/laneb-J1c-New-Zealand-switch-exists-on-pricing-and-signup-desktop/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "laneb/pw/laneb.spec.ts",
+                    "column": 82,
+                    "line": 208
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 6,
+                  "parallelIndex": 2,
+                  "status": "failed",
+                  "duration": 1727,
+                  "error": {
+                    "message": "Error: pricing NZ controls: []\n\nexpect(received).not.toEqual(expected) // deep equality\n\nExpected: not []\n",
+                    "stack": "Error: pricing NZ controls: []\n\nexpect(received).not.toEqual(expected) // deep equality\n\nExpected: not []\n\n    at laneb/pw/laneb.spec.ts:208:82",
+                    "location": {
+                      "file": "laneb/pw/laneb.spec.ts",
+                      "column": 82,
+                      "line": 208
+                    },
+                    "snippet": "  206 |   await noSidewaysScroll(page);\n  207 |\n> 208 |   expect(pricingHits, `pricing NZ controls: ${JSON.stringify(pricingHits)}`).not.toEqual([]);\n      |                                                                                  ^\n  209 |   expect(signupHits, `signup NZ controls: ${JSON.stringify(signupHits)}`).not.toEqual([]);\n  210 | });\n  211 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "laneb/pw/laneb.spec.ts",
+                        "column": 82,
+                        "line": 208
+                      },
+                      "message": "Error: pricing NZ controls: []\n\nexpect(received).not.toEqual(expected) // deep equality\n\nExpected: not []\n\n\n  206 |   await noSidewaysScroll(page);\n  207 |\n> 208 |   expect(pricingHits, `pricing NZ controls: ${JSON.stringify(pricingHits)}`).not.toEqual([]);\n      |                                                                                  ^\n  209 |   expect(signupHits, `signup NZ controls: ${JSON.stringify(signupHits)}`).not.toEqual([]);\n  210 | });\n  211 |\n    at laneb/pw/laneb.spec.ts:208:82"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:39.722Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "laneb/pw/pw-out/laneb-J1c-New-Zealand-switch-exists-on-pricing-and-signup-tablet/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "laneb/pw/pw-out/laneb-J1c-New-Zealand-switch-exists-on-pricing-and-signup-tablet/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "laneb/pw/laneb.spec.ts",
+                    "column": 82,
+                    "line": 208
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 13,
+                  "parallelIndex": 3,
+                  "status": "failed",
+                  "duration": 2396,
+                  "error": {
+                    "message": "Error: pricing NZ controls: []\n\nexpect(received).not.toEqual(expected) // deep equality\n\nExpected: not []\n",
+                    "stack": "Error: pricing NZ controls: []\n\nexpect(received).not.toEqual(expected) // deep equality\n\nExpected: not []\n\n    at laneb/pw/laneb.spec.ts:208:82",
+                    "location": {
+                      "file": "laneb/pw/laneb.spec.ts",
+                      "column": 82,
+                      "line": 208
+                    },
+                    "snippet": "  206 |   await noSidewaysScroll(page);\n  207 |\n> 208 |   expect(pricingHits, `pricing NZ controls: ${JSON.stringify(pricingHits)}`).not.toEqual([]);\n      |                                                                                  ^\n  209 |   expect(signupHits, `signup NZ controls: ${JSON.stringify(signupHits)}`).not.toEqual([]);\n  210 | });\n  211 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "laneb/pw/laneb.spec.ts",
+                        "column": 82,
+                        "line": 208
+                      },
+                      "message": "Error: pricing NZ controls: []\n\nexpect(received).not.toEqual(expected) // deep equality\n\nExpected: not []\n\n\n  206 |   await noSidewaysScroll(page);\n  207 |\n> 208 |   expect(pricingHits, `pricing NZ controls: ${JSON.stringify(pricingHits)}`).not.toEqual([]);\n      |                                                                                  ^\n  209 |   expect(signupHits, `signup NZ controls: ${JSON.stringify(signupHits)}`).not.toEqual([]);\n  210 | });\n  211 |\n    at laneb/pw/laneb.spec.ts:208:82"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:48.511Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "laneb/pw/pw-out/laneb-J1c-New-Zealand-switch-exists-on-pricing-and-signup-mobile/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "laneb/pw/pw-out/laneb-J1c-New-Zealand-switch-exists-on-pricing-and-signup-mobile/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "laneb/pw/laneb.spec.ts",
+                    "column": 82,
+                    "line": 208
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "50bad358aa45444afe45-10e47c1ec48f9275101c",
+          "file": "laneb.spec.ts",
+          "line": 197,
+          "column": 1
+        },
+        {
+          "title": "J1d trial report credits promised are 10",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 3,
+                  "parallelIndex": 3,
+                  "status": "failed",
+                  "duration": 2276,
+                  "error": {
+                    "message": "Error: pricing trial credits found: 50\n\nexpect(received).toContain(expected) // indexOf\n\nExpected value: 10\nReceived array: [50]",
+                    "stack": "Error: pricing trial credits found: 50\n\nexpect(received).toContain(expected) // indexOf\n\nExpected value: 10\nReceived array: [50]\n    at laneb/pw/laneb.spec.ts:223:96",
+                    "location": {
+                      "file": "laneb/pw/laneb.spec.ts",
+                      "column": 96,
+                      "line": 223
+                    },
+                    "snippet": "  221 |   await noSidewaysScroll(page);\n  222 |\n> 223 |   expect(pricingCredits, `pricing trial credits found: ${pricingCredits.join(\",\") || \"none\"}`).toContain(10);\n      |                                                                                                ^\n  224 |   expect(signupCredits, `signup trial credits found: ${signupCredits.join(\",\") || \"none\"}`).toContain(10);\n  225 |   expect(pricingCredits.every((n) => n === 10), `pricing also promises ${pricingCredits.join(\",\")}`).toBeTruthy();\n  226 |   expect(signupCredits.every((n) => n === 10), `signup also promises ${signupCredits.join(\",\")}`).toBeTruthy();"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "laneb/pw/laneb.spec.ts",
+                        "column": 96,
+                        "line": 223
+                      },
+                      "message": "Error: pricing trial credits found: 50\n\nexpect(received).toContain(expected) // indexOf\n\nExpected value: 10\nReceived array: [50]\n\n  221 |   await noSidewaysScroll(page);\n  222 |\n> 223 |   expect(pricingCredits, `pricing trial credits found: ${pricingCredits.join(\",\") || \"none\"}`).toContain(10);\n      |                                                                                                ^\n  224 |   expect(signupCredits, `signup trial credits found: ${signupCredits.join(\",\") || \"none\"}`).toContain(10);\n  225 |   expect(pricingCredits.every((n) => n === 10), `pricing also promises ${pricingCredits.join(\",\")}`).toBeTruthy();\n  226 |   expect(signupCredits.every((n) => n === 10), `signup also promises ${signupCredits.join(\",\")}`).toBeTruthy();\n    at laneb/pw/laneb.spec.ts:223:96"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:30.331Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "laneb/pw/pw-out/laneb-J1d-trial-report-credits-promised-are-10-desktop/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "laneb/pw/pw-out/laneb-J1d-trial-report-credits-promised-are-10-desktop/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "laneb/pw/laneb.spec.ts",
+                    "column": 96,
+                    "line": 223
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 8,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 1080,
+                  "error": {
+                    "message": "Error: pricing trial credits found: 50\n\nexpect(received).toContain(expected) // indexOf\n\nExpected value: 10\nReceived array: [50]",
+                    "stack": "Error: pricing trial credits found: 50\n\nexpect(received).toContain(expected) // indexOf\n\nExpected value: 10\nReceived array: [50]\n    at laneb/pw/laneb.spec.ts:223:96",
+                    "location": {
+                      "file": "laneb/pw/laneb.spec.ts",
+                      "column": 96,
+                      "line": 223
+                    },
+                    "snippet": "  221 |   await noSidewaysScroll(page);\n  222 |\n> 223 |   expect(pricingCredits, `pricing trial credits found: ${pricingCredits.join(\",\") || \"none\"}`).toContain(10);\n      |                                                                                                ^\n  224 |   expect(signupCredits, `signup trial credits found: ${signupCredits.join(\",\") || \"none\"}`).toContain(10);\n  225 |   expect(pricingCredits.every((n) => n === 10), `pricing also promises ${pricingCredits.join(\",\")}`).toBeTruthy();\n  226 |   expect(signupCredits.every((n) => n === 10), `signup also promises ${signupCredits.join(\",\")}`).toBeTruthy();"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "laneb/pw/laneb.spec.ts",
+                        "column": 96,
+                        "line": 223
+                      },
+                      "message": "Error: pricing trial credits found: 50\n\nexpect(received).toContain(expected) // indexOf\n\nExpected value: 10\nReceived array: [50]\n\n  221 |   await noSidewaysScroll(page);\n  222 |\n> 223 |   expect(pricingCredits, `pricing trial credits found: ${pricingCredits.join(\",\") || \"none\"}`).toContain(10);\n      |                                                                                                ^\n  224 |   expect(signupCredits, `signup trial credits found: ${signupCredits.join(\",\") || \"none\"}`).toContain(10);\n  225 |   expect(pricingCredits.every((n) => n === 10), `pricing also promises ${pricingCredits.join(\",\")}`).toBeTruthy();\n  226 |   expect(signupCredits.every((n) => n === 10), `signup also promises ${signupCredits.join(\",\")}`).toBeTruthy();\n    at laneb/pw/laneb.spec.ts:223:96"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:40.766Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "laneb/pw/pw-out/laneb-J1d-trial-report-credits-promised-are-10-tablet/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "laneb/pw/pw-out/laneb-J1d-trial-report-credits-promised-are-10-tablet/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "laneb/pw/laneb.spec.ts",
+                    "column": 96,
+                    "line": 223
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 11,
+                  "parallelIndex": 2,
+                  "status": "failed",
+                  "duration": 1643,
+                  "error": {
+                    "message": "Error: pricing trial credits found: 50\n\nexpect(received).toContain(expected) // indexOf\n\nExpected value: 10\nReceived array: [50]",
+                    "stack": "Error: pricing trial credits found: 50\n\nexpect(received).toContain(expected) // indexOf\n\nExpected value: 10\nReceived array: [50]\n    at laneb/pw/laneb.spec.ts:223:96",
+                    "location": {
+                      "file": "laneb/pw/laneb.spec.ts",
+                      "column": 96,
+                      "line": 223
+                    },
+                    "snippet": "  221 |   await noSidewaysScroll(page);\n  222 |\n> 223 |   expect(pricingCredits, `pricing trial credits found: ${pricingCredits.join(\",\") || \"none\"}`).toContain(10);\n      |                                                                                                ^\n  224 |   expect(signupCredits, `signup trial credits found: ${signupCredits.join(\",\") || \"none\"}`).toContain(10);\n  225 |   expect(pricingCredits.every((n) => n === 10), `pricing also promises ${pricingCredits.join(\",\")}`).toBeTruthy();\n  226 |   expect(signupCredits.every((n) => n === 10), `signup also promises ${signupCredits.join(\",\")}`).toBeTruthy();"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "laneb/pw/laneb.spec.ts",
+                        "column": 96,
+                        "line": 223
+                      },
+                      "message": "Error: pricing trial credits found: 50\n\nexpect(received).toContain(expected) // indexOf\n\nExpected value: 10\nReceived array: [50]\n\n  221 |   await noSidewaysScroll(page);\n  222 |\n> 223 |   expect(pricingCredits, `pricing trial credits found: ${pricingCredits.join(\",\") || \"none\"}`).toContain(10);\n      |                                                                                                ^\n  224 |   expect(signupCredits, `signup trial credits found: ${signupCredits.join(\",\") || \"none\"}`).toContain(10);\n  225 |   expect(pricingCredits.every((n) => n === 10), `pricing also promises ${pricingCredits.join(\",\")}`).toBeTruthy();\n  226 |   expect(signupCredits.every((n) => n === 10), `signup also promises ${signupCredits.join(\",\")}`).toBeTruthy();\n    at laneb/pw/laneb.spec.ts:223:96"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:49.163Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "laneb/pw/pw-out/laneb-J1d-trial-report-credits-promised-are-10-mobile/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "laneb/pw/pw-out/laneb-J1d-trial-report-credits-promised-are-10-mobile/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "laneb/pw/laneb.spec.ts",
+                    "column": 96,
+                    "line": 223
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "50bad358aa45444afe45-b65e364144329d0c353c",
+          "file": "laneb.spec.ts",
+          "line": 212,
+          "column": 1
+        },
+        {
+          "title": "J3a signed-out dashboard routes send to login and keep return path",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 4,
+                  "parallelIndex": 3,
+                  "status": "passed",
+                  "duration": 5056,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:33.416Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 9,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 4528,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:41.807Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 14,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 3836,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:51.386Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "50bad358aa45444afe45-d4f6936a317da8a8ec1f",
+          "file": "laneb.spec.ts",
+          "line": 229,
+          "column": 1
+        },
+        {
+          "title": "J8a signed-out subscribe sends to login and would return to subscription",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 5,
+                  "parallelIndex": 2,
+                  "status": "passed",
+                  "duration": 3214,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:33.435Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 10,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1752,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:42.262Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 15,
+                  "parallelIndex": 3,
+                  "status": "passed",
+                  "duration": 1901,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:51.523Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6W10sImJhZFJlc3BvbnNlcyI6W119"
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "50bad358aa45444afe45-965a5f13488bd52fcfb1",
+          "file": "laneb.spec.ts",
+          "line": 249,
+          "column": 1
+        },
+        {
+          "title": "J10 never-issued client links are invalid, no form, noindex",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 6336,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:33.665Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 7,
+                  "parallelIndex": 3,
+                  "status": "passed",
+                  "duration": 5268,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:42.821Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 15,
+                  "parallelIndex": 3,
+                  "status": "passed",
+                  "duration": 4494,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:53.568Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiLCJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "50bad358aa45444afe45-5e831f080867513de086",
+          "file": "laneb.spec.ts",
+          "line": 269,
+          "column": 1
+        },
+        {
+          "title": "J10z public invoice waits ten seconds without vendor sales or help assistant",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 1,
+                  "status": "failed",
+                  "duration": 11271,
+                  "error": {
+                    "message": "Error: vendor assistant shown to client: Invoice unavailable\n\nInvoice not found\n\nContact the business that sent this invoice for a new link.\n\nDrag to move Margot out of the way, or press the arrow keys while she is focused.\n\nexpect(received).toBeFalsy()\n\nReceived: true",
+                    "stack": "Error: vendor assistant shown to client: Invoice unavailable\n\nInvoice not found\n\nContact the business that sent this invoice for a new link.\n\nDrag to move Margot out of the way, or press the arrow keys while she is focused.\n\nexpect(received).toBeFalsy()\n\nReceived: true\n    at laneb/pw/laneb.spec.ts:317:94",
+                    "location": {
+                      "file": "laneb/pw/laneb.spec.ts",
+                      "column": 94,
+                      "line": 317
+                    },
+                    "snippet": "  315 |   const named =\n  316 |     /margot|help assistant|sales assistant|chat with us|ask how to create reports/i.test(text);\n> 317 |   expect(assistantVisible || named, `vendor assistant shown to client: ${text.slice(-400)}`).toBeFalsy();\n      |                                                                                              ^\n  318 |   await noSidewaysScroll(page);\n  319 | });\n  320 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "laneb/pw/laneb.spec.ts",
+                        "column": 94,
+                        "line": 317
+                      },
+                      "message": "Error: vendor assistant shown to client: Invoice unavailable\n\nInvoice not found\n\nContact the business that sent this invoice for a new link.\n\nDrag to move Margot out of the way, or press the arrow keys while she is focused.\n\nexpect(received).toBeFalsy()\n\nReceived: true\n\n  315 |   const named =\n  316 |     /margot|help assistant|sales assistant|chat with us|ask how to create reports/i.test(text);\n> 317 |   expect(assistantVisible || named, `vendor assistant shown to client: ${text.slice(-400)}`).toBeFalsy();\n      |                                                                                              ^\n  318 |   await noSidewaysScroll(page);\n  319 | });\n  320 |\n    at laneb/pw/laneb.spec.ts:317:94"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:36.510Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "laneb/pw/pw-out/laneb-J10z-public-invoice--d35b9-dor-sales-or-help-assistant-desktop/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "laneb/pw/pw-out/laneb-J10z-public-invoice--d35b9-dor-sales-or-help-assistant-desktop/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "laneb/pw/laneb.spec.ts",
+                    "column": 94,
+                    "line": 317
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "tablet",
+              "projectName": "tablet",
+              "results": [
+                {
+                  "workerIndex": 10,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 11290,
+                  "error": {
+                    "message": "Error: vendor assistant shown to client: Invoice unavailable\n\nInvoice not found\n\nContact the business that sent this invoice for a new link.\n\nDrag to move Margot out of the way, or press the arrow keys while she is focused.\n\nexpect(received).toBeFalsy()\n\nReceived: true",
+                    "stack": "Error: vendor assistant shown to client: Invoice unavailable\n\nInvoice not found\n\nContact the business that sent this invoice for a new link.\n\nDrag to move Margot out of the way, or press the arrow keys while she is focused.\n\nexpect(received).toBeFalsy()\n\nReceived: true\n    at laneb/pw/laneb.spec.ts:317:94",
+                    "location": {
+                      "file": "laneb/pw/laneb.spec.ts",
+                      "column": 94,
+                      "line": 317
+                    },
+                    "snippet": "  315 |   const named =\n  316 |     /margot|help assistant|sales assistant|chat with us|ask how to create reports/i.test(text);\n> 317 |   expect(assistantVisible || named, `vendor assistant shown to client: ${text.slice(-400)}`).toBeFalsy();\n      |                                                                                              ^\n  318 |   await noSidewaysScroll(page);\n  319 | });\n  320 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "laneb/pw/laneb.spec.ts",
+                        "column": 94,
+                        "line": 317
+                      },
+                      "message": "Error: vendor assistant shown to client: Invoice unavailable\n\nInvoice not found\n\nContact the business that sent this invoice for a new link.\n\nDrag to move Margot out of the way, or press the arrow keys while she is focused.\n\nexpect(received).toBeFalsy()\n\nReceived: true\n\n  315 |   const named =\n  316 |     /margot|help assistant|sales assistant|chat with us|ask how to create reports/i.test(text);\n> 317 |   expect(assistantVisible || named, `vendor assistant shown to client: ${text.slice(-400)}`).toBeFalsy();\n      |                                                                                              ^\n  318 |   await noSidewaysScroll(page);\n  319 | });\n  320 |\n    at laneb/pw/laneb.spec.ts:317:94"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:44.125Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "laneb/pw/pw-out/laneb-J10z-public-invoice--d35b9-dor-sales-or-help-assistant-tablet/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "laneb/pw/pw-out/laneb-J10z-public-invoice--d35b9-dor-sales-or-help-assistant-tablet/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "laneb/pw/laneb.spec.ts",
+                    "column": 94,
+                    "line": 317
+                  }
+                }
+              ],
+              "status": "unexpected"
+            },
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "mobile",
+              "projectName": "mobile",
+              "results": [
+                {
+                  "workerIndex": 12,
+                  "parallelIndex": 1,
+                  "status": "failed",
+                  "duration": 10826,
+                  "error": {
+                    "message": "Error: vendor assistant shown to client: Invoice unavailable\n\nInvoice not found\n\nContact the business that sent this invoice for a new link.\n\nDrag to move Margot out of the way, or press the arrow keys while she is focused.\n\nexpect(received).toBeFalsy()\n\nReceived: true",
+                    "stack": "Error: vendor assistant shown to client: Invoice unavailable\n\nInvoice not found\n\nContact the business that sent this invoice for a new link.\n\nDrag to move Margot out of the way, or press the arrow keys while she is focused.\n\nexpect(received).toBeFalsy()\n\nReceived: true\n    at laneb/pw/laneb.spec.ts:317:94",
+                    "location": {
+                      "file": "laneb/pw/laneb.spec.ts",
+                      "column": 94,
+                      "line": 317
+                    },
+                    "snippet": "  315 |   const named =\n  316 |     /margot|help assistant|sales assistant|chat with us|ask how to create reports/i.test(text);\n> 317 |   expect(assistantVisible || named, `vendor assistant shown to client: ${text.slice(-400)}`).toBeFalsy();\n      |                                                                                              ^\n  318 |   await noSidewaysScroll(page);\n  319 | });\n  320 |"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "laneb/pw/laneb.spec.ts",
+                        "column": 94,
+                        "line": 317
+                      },
+                      "message": "Error: vendor assistant shown to client: Invoice unavailable\n\nInvoice not found\n\nContact the business that sent this invoice for a new link.\n\nDrag to move Margot out of the way, or press the arrow keys while she is focused.\n\nexpect(received).toBeFalsy()\n\nReceived: true\n\n  315 |   const named =\n  316 |     /margot|help assistant|sales assistant|chat with us|ask how to create reports/i.test(text);\n> 317 |   expect(assistantVisible || named, `vendor assistant shown to client: ${text.slice(-400)}`).toBeFalsy();\n      |                                                                                              ^\n  318 |   await noSidewaysScroll(page);\n  319 | });\n  320 |\n    at laneb/pw/laneb.spec.ts:317:94"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-21T01:06:53.676Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "watch.json",
+                      "contentType": "application/json",
+                      "body": "eyJibG9ja2VkIjpbXSwiY29uc29sZUVycm9ycyI6WyJGYWlsZWQgdG8gbG9hZCByZXNvdXJjZTogdGhlIHNlcnZlciByZXNwb25kZWQgd2l0aCBhIHN0YXR1cyBvZiA0MDQgKCkiXSwiYmFkUmVzcG9uc2VzIjpbXX0="
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "laneb/pw/pw-out/laneb-J10z-public-invoice--d35b9-dor-sales-or-help-assistant-mobile/error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "laneb/pw/pw-out/laneb-J10z-public-invoice--d35b9-dor-sales-or-help-assistant-mobile/trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "laneb/pw/laneb.spec.ts",
+                    "column": 94,
+                    "line": 317
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "50bad358aa45444afe45-ea4c8fba7bab1ce38cc4",
+          "file": "laneb.spec.ts",
+          "line": 308,
+          "column": 1
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-21T01:06:29.884Z",
+    "duration": 34837.343,
+    "expected": 15,
+    "skipped": 0,
+    "unexpected": 9,
+    "flaky": 0
+  }
+}

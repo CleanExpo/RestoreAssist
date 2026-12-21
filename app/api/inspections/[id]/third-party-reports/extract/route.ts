@@ -21,9 +21,15 @@ import {
 import { apiError, fromException } from "@/lib/api-errors";
 import { requireActiveSubscription } from "@/lib/billing/subscription-gate";
 import { applyRateLimit } from "@/lib/rate-limiter";
-import { checkWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { reserveWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { budgetRefusalResponse } from "@/lib/ai/budget-refusal-response";
+import { failedWithoutBilling } from "@/lib/ai/call-cost";
 import { getResourceTenant } from "@/lib/organization-credits";
-import { logAiUsage, estimateCostUsd } from "@/lib/usage/log-usage";
+import {
+  settleAiUsage,
+  estimateCostUsd,
+  type AiUsageLogInput,
+} from "@/lib/usage/log-usage";
 import {
   resolveAgentAiKey,
   PlatformKeyRefusedError,
@@ -34,6 +40,8 @@ import {
   extractLabReport,
   getPdfPageCount,
   LAB_EXTRACT_MODEL,
+  labReadHeldInputTokens,
+  labReadHoldUsd,
   MAX_PDF_BYTES,
   sha256Hex,
   usageFromFailure,
@@ -45,21 +53,9 @@ import {
   signProposal,
 } from "@/lib/third-party-report/proposal-token";
 
-// A document block of a few pages costs well under this; used for the
-// pre-call workspace budget check only. Actual cost is logged after the call.
-const READ_COST_ESTIMATE_USD = 0.05;
 const MAX_REQUEST_BYTES = MAX_PDF_BYTES + 1024 * 1024;
 const RATE_LIMIT_MAX = 5;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
-
-// The provider refused the call before doing any work (bad key, throttled,
-// overloaded): nothing was billed. Anything else may have been.
-const NO_SPEND_REASONS: readonly ExtractLabReason[] = [
-  "KEY_MISSING",
-  "KEY_INVALID",
-  "RATE_LIMITED",
-  "MODEL_OVERLOADED",
-];
 
 const REASON_STATUS: Record<ExtractLabReason, number> = {
   KEY_MISSING: 402,
@@ -69,6 +65,8 @@ const REASON_STATUS: Record<ExtractLabReason, number> = {
   TIMEOUT: 504,
   PARSE_FAILED: 502,
   API_ERROR: 502,
+  INPUT_OVER_HOLD: 413,
+  INPUT_UNCOUNTED: 503,
 };
 
 export async function POST(
@@ -235,23 +233,32 @@ export async function POST(
     const workspaceId = resolved.workspaceId;
     const apiKey = resolved.apiKey;
 
-    const budget = await checkWorkspaceBudget({
+    // Check and reserve the estimate in one locked step, so simultaneous
+    // reads can't both pass the daily cap; settled with real usage below.
+    const holdUsd = labReadHoldUsd(pageCount);
+    const budget = await reserveWorkspaceBudget({
       workspaceId,
-      estimatedCostUsd: READ_COST_ESTIMATE_USD,
+      estimatedCostUsd: holdUsd,
+      provider: "ANTHROPIC",
+      model: LAB_EXTRACT_MODEL,
+      taskType: "third_party_report_extract",
+      metadata: { inspectionId },
     });
-    if (!budget.ok) {
-      return NextResponse.json(
-        {
-          error: budget.error,
-          remainingUsd: budget.remainingUsd,
-          budgetUsd: budget.budgetUsd,
-        },
-        { status: 429 },
-      );
-    }
+    if (!budget.ok) return budgetRefusalResponse(budget);
+
+    const reservationId = budget.reservationId;
+    const recordUsage = (usage: AiUsageLogInput) =>
+      settleAiUsage(reservationId, usage);
+    // The input the hold covers: the reader refuses, unbilled, a document
+    // that counts more, so the hold stays the worst case (RA-9232).
 
     const callStart = Date.now();
-    const result = await extractLabReport({ apiKey, pdf, pageCount });
+    const result = await extractLabReport({
+      apiKey,
+      pdf,
+      pageCount,
+      maxInputTokens: labReadHeldInputTokens(pageCount),
+    });
 
     if (!result.ok) {
       console.error("[ThirdPartyReportExtract]", {
@@ -263,10 +270,7 @@ export async function POST(
       // unusable. Charge the usage it reported, or the bounded estimate when
       // none came back (a timeout), so the daily ceiling sees the spend.
       const billed = usageFromFailure(result.cause);
-      // Allow-list of reasons that prove the provider did no billable work;
-      // every other reason, including any added later, is charged.
-      const provedNoSpend = NO_SPEND_REASONS.includes(result.reason);
-      logAiUsage({
+      await recordUsage({
         workspaceId,
         provider: "ANTHROPIC",
         model: LAB_EXTRACT_MODEL,
@@ -280,9 +284,9 @@ export async function POST(
               billed.inputTokens,
               billed.outputTokens,
             )
-          : provedNoSpend
+          : failedWithoutBilling(result)
             ? 0
-            : READ_COST_ESTIMATE_USD,
+            : holdUsd,
         latencyMs: Date.now() - callStart,
         success: false,
         errorType: result.reason,
@@ -298,20 +302,18 @@ export async function POST(
       );
     }
 
-    const { inputTokens, outputTokens } = result.data.usage;
-    logAiUsage({
+    // Usage that cannot prove the cost (null) keeps the full hold.
+    const billedRead = result.data.usage;
+    await recordUsage({
       workspaceId,
       provider: "ANTHROPIC",
       model: LAB_EXTRACT_MODEL,
       taskType: "third_party_report_extract",
-      inputTokens,
-      outputTokens,
-      estimatedCostUsd: estimateCostUsd(
-        "ANTHROPIC",
-        LAB_EXTRACT_MODEL,
-        inputTokens,
-        outputTokens,
-      ),
+      inputTokens: billedRead?.inputTokens ?? 0,
+      outputTokens: billedRead?.outputTokens ?? 0,
+      estimatedCostUsd: billedRead
+        ? estimateCostUsd("ANTHROPIC", LAB_EXTRACT_MODEL, billedRead.inputTokens, billedRead.outputTokens)
+        : holdUsd,
       latencyMs: Date.now() - callStart,
       success: true,
       metadata: { inspectionId },

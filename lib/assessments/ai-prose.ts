@@ -22,19 +22,35 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { resolveWorkspaceAiKey } from "@/lib/ai/resolve-workspace-ai-key";
-import { checkWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { reserveWorkspaceBudget } from "@/lib/ai/budget-guard";
+import { settleAiUsage } from "@/lib/usage/log-usage";
+import { estimateModelCostUsd } from "@/lib/usage/model-pricing";
+import { billedUsage, maxTextTokens, refusedWithoutBilling, retryUnbilledRefusals } from "@/lib/ai/call-cost";
 import type { ReportSection, AssessmentDomain } from "./types";
 import { apiErrorMessage } from "@/lib/api-error-message";
 
 const PROSE_MODEL = "claude-haiku-4-5-20251001";
-// Estimate the worst-case spend per assessment generation. Used by the
-// budget-guard pre-check; the real spend is recorded after the call.
-const PROSE_COST_ESTIMATE_USD = 0.01;
+const PROSE_MAX_OUTPUT_TOKENS = 400;
+// The least held per section on Haiku 4.5 ($1/$5 per MTok): ~2,000 input
+// tokens and the output cap. The real cost replaces it when the call finishes.
+const PROSE_SECTION_ESTIMATE_USD = 0.004;
+
+/** What to hold for one section: its worst case, and never under the floor. */
+function sectionHoldUsd(systemPrompt: string, userPrompt: string): number {
+  return Math.max(
+    PROSE_SECTION_ESTIMATE_USD,
+    estimateModelCostUsd(PROSE_MODEL, maxTextTokens(systemPrompt, userPrompt), PROSE_MAX_OUTPUT_TOKENS),
+  );
+}
 
 export interface EnhanceProseArgs {
   domain: AssessmentDomain;
   sections: ReportSection[];
-  /** Workspace footing the bill; null skips the budget check (legacy). */
+  /**
+   * The caller's workspace, kept for the signature. The budget is always
+   * held against the workspace that owns the resolved key (it pays), so null
+   * does not skip the check.
+   */
   workspaceId: string | null;
   /** User who triggered the generation — used to fetch their BYOK key. */
   userId: string;
@@ -48,7 +64,12 @@ export interface EnhanceProseResult {
   enhanced: boolean;
   /** Reason returned to the caller when `enhanced=false`. */
   degradedReason?: string;
-  /** Best-effort actual cost for usage logging; null when no call ran. */
+  /**
+   * What these calls count against the budget, the same figure the workspace
+   * hold is settled at: billed usage, plus each section's hold where the cost
+   * is unknown (a failure that may be billed, or unusable usage). Null when no
+   * call ran.
+   */
   costUsd: number | null;
   /** Wall-clock ms for the AI call; null when no call ran. */
   latencyMs: number | null;
@@ -122,30 +143,15 @@ export async function enhanceReportProse(
 ): Promise<EnhanceProseResult> {
   const original = args.sections;
 
-  // 1. Budget check (skipped for legacy null workspace).
-  if (args.workspaceId && !args.pilotAccounting) {
-    const budget = await checkWorkspaceBudget({
-      workspaceId: args.workspaceId,
-      estimatedCostUsd: PROSE_COST_ESTIMATE_USD,
-    });
-    if (!budget.ok) {
-      return {
-        sections: original,
-        enhanced: false,
-        degradedReason: `BUDGET_EXCEEDED: ${apiErrorMessage(budget.error)}`,
-        costUsd: null,
-        latencyMs: null,
-        modelUsed: null,
-      };
-    }
-  }
-
-  // 2. Resolve the workspace's own BYOK Anthropic key (RA-6963, P1). Never the
+  // 1. Resolve the workspace's own BYOK Anthropic key (RA-6963, P1). Never the
   // platform ANTHROPIC_API_KEY. No key (NoWorkspaceKeyError) degrades to the
   // original sections, exactly as before — no HTTP change.
   let apiKey: string;
+  let keyWorkspaceId: string;
   try {
-    apiKey = (await resolveWorkspaceAiKey(args.userId, "ANTHROPIC")).apiKey;
+    const resolved = await resolveWorkspaceAiKey(args.userId, "ANTHROPIC");
+    apiKey = resolved.apiKey;
+    keyWorkspaceId = resolved.workspaceId;
   } catch {
     return {
       sections: original,
@@ -157,31 +163,75 @@ export async function enhanceReportProse(
     };
   }
 
-  const client = new Anthropic({ apiKey });
+  // 2. Reserve the most these rewrites can cost against the workspace that
+  // owns the key (it pays), so the daily budget can't be overrun. Skipped for
+  // pilot accounting and when there is nothing to rewrite.
+  const startedAt = Date.now();
   const tone = DOMAIN_TONE[args.domain] ?? "restoration assessor";
   const systemPrompt = `You are a ${tone}. ${SYSTEM_PROMPT_BASE}`;
+  const calls = original.map((section) => {
+    const userPrompt = `Rewrite this report section per the rules. Input:\n\n${buildUserPayload(section)}`;
+    return { section, userPrompt, holdUsd: sectionHoldUsd(systemPrompt, userPrompt) };
+  });
+  let reservationId: string | null = null;
+  if (!args.pilotAccounting && original.length > 0) {
+    const budget = await reserveWorkspaceBudget({
+      workspaceId: keyWorkspaceId,
+      estimatedCostUsd: calls.reduce((sum, c) => sum + c.holdUsd, 0),
+      provider: "ANTHROPIC",
+      model: PROSE_MODEL,
+      taskType: "assessment_prose",
+    });
+    if (!budget.ok) {
+      return {
+        sections: original,
+        enhanced: false,
+        degradedReason:
+          budget.reason === "check_unavailable"
+            ? `BUDGET_UNAVAILABLE: ${apiErrorMessage(budget.error)}`
+            : `BUDGET_EXCEEDED: ${apiErrorMessage(budget.error)}`,
+        costUsd: null,
+        latencyMs: null,
+        modelUsed: null,
+      };
+    }
+    reservationId = budget.reservationId;
+  }
+
+  // One attempt per hold: retryUnbilledRefusals repeats only unbilled refusals.
+  const client = new Anthropic({ apiKey, maxRetries: 0 });
 
   const start = Date.now();
   const enhanced: ReportSection[] = [];
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
+  let billedUsd = 0;
   let allOk = true;
+  // Sections whose cost is unknown: a failure that may still have been
+  // billed, or a reply whose usage cannot prove what it cost.
+  let uncertainUsd = 0;
 
-  for (const section of original) {
+  for (const { section, userPrompt, holdUsd } of calls) {
     try {
-      const message = await client.messages.create({
+      const message = await retryUnbilledRefusals(() => client.messages.create({
         model: PROSE_MODEL,
-        max_tokens: 400,
+        max_tokens: PROSE_MAX_OUTPUT_TOKENS,
         system: systemPrompt,
         messages: [
           {
             role: "user",
-            content: `Rewrite this report section per the rules. Input:\n\n${buildUserPayload(section)}`,
+            content: userPrompt,
           },
         ],
-      });
-      totalInputTokens += message.usage.input_tokens ?? 0;
-      totalOutputTokens += message.usage.output_tokens ?? 0;
+      }));
+      const billed = billedUsage(message.usage);
+      if (billed) {
+        totalInputTokens += billed.inputTokens;
+        totalOutputTokens += billed.outputTokens;
+        billedUsd += estimateModelCostUsd(PROSE_MODEL, billed.inputTokens, billed.outputTokens);
+      } else {
+        uncertainUsd += holdUsd;
+      }
       const textBlock = message.content.find((b) => b.type === "text");
       const raw = textBlock && textBlock.type === "text" ? textBlock.text : "";
       const parsed = tryParseBody(raw);
@@ -194,6 +244,7 @@ export async function enhanceReportProse(
         allOk = false;
       }
     } catch (err) {
+      if (!refusedWithoutBilling(err)) uncertainUsd += holdUsd;
       console.error("[ai-prose] section enhancement failed", err);
       enhanced.push(section);
       allOk = false;
@@ -201,9 +252,23 @@ export async function enhanceReportProse(
   }
 
   const latencyMs = Date.now() - start;
-  // Haiku 4.5 pricing: $1/MTok input, $5/MTok output (Apr 2026 reference).
-  const costUsd =
-    (totalInputTokens / 1_000_000) * 1 + (totalOutputTokens / 1_000_000) * 5;
+  // Real usage replaces the reserved estimate, plus the hold for any section
+  // whose cost is unknown. The receipt gets the same figure (RA-9232).
+  const costUsd = billedUsd + uncertainUsd;
+  if (reservationId) {
+    await settleAiUsage(reservationId, {
+      workspaceId: keyWorkspaceId,
+      provider: "ANTHROPIC",
+      model: PROSE_MODEL,
+      taskType: "assessment_prose",
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      estimatedCostUsd: costUsd,
+      latencyMs: Date.now() - startedAt,
+      success: allOk,
+      errorType: allOk ? undefined : "PARTIAL_PARSE_FAIL",
+    });
+  }
 
   return {
     sections: enhanced,

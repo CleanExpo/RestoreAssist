@@ -20,6 +20,11 @@ import {
   parseEnumList,
 } from "@/lib/validation/parse-enum-list";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  invoiceSequenceScope,
+  issueInvoiceNumber,
+  resyncInvoiceSequence,
+} from "@/lib/invoices/invoice-number";
 
 export async function GET(request: NextRequest) {
   try {
@@ -398,26 +403,16 @@ export async function POST(request: NextRequest) {
       const totalIncGST = subtotalExGST + gstAmount;
       const year = new Date().getFullYear();
 
+      // One number sequence per business, not per staff member.
+      const sequenceScope = await invoiceSequenceScope(userId);
+
       const runCreate = async () => {
         return prisma.$transaction(async (tx) => {
-          const sequence = await tx.invoiceSequence.upsert({
-            where: {
-              userId_year: {
-                userId,
-                year,
-              },
-            },
-            update: {
-              lastNumber: { increment: 1 },
-            },
-            create: {
-              userId,
-              year,
-              prefix: "RA",
-              lastNumber: 1,
-            },
-          });
-          const invoiceNumber = `${sequence.prefix}-${year}-${String(sequence.lastNumber).padStart(4, "0")}`;
+          const { invoiceNumber } = await issueInvoiceNumber(
+            tx,
+            sequenceScope,
+            year,
+          );
 
           const newInvoice = await (tx.invoice as any).create({
             data: {
@@ -500,35 +495,8 @@ export async function POST(request: NextRequest) {
         invoice = await runCreate();
       } catch (firstError: any) {
         if (firstError?.code === "P2002") {
-          // Sync sequence in case it was behind (e.g. existing invoices from import)
-          const prefix = "RA";
-          const latestInvoice = await prisma.invoice.findFirst({
-            where: {
-              userId,
-              invoiceNumber: { startsWith: `${prefix}-${year}-` },
-            },
-            select: { invoiceNumber: true },
-            orderBy: { invoiceNumber: "desc" },
-          });
-          const latestNumber = latestInvoice
-            ? parseInt(
-                latestInvoice.invoiceNumber.replace(`${prefix}-${year}-`, ""),
-                10,
-              )
-            : 0;
-          const maxNum = Number.isNaN(latestNumber) ? 0 : latestNumber;
-          await prisma.invoiceSequence.upsert({
-            where: {
-              userId_year: { userId, year },
-            },
-            update: { lastNumber: maxNum },
-            create: {
-              userId,
-              year,
-              prefix: "RA",
-              lastNumber: maxNum,
-            },
-          });
+          // Sync the business's sequence in case it was behind (e.g. imported invoices)
+          await resyncInvoiceSequence(sequenceScope, year);
           try {
             invoice = await runCreate();
           } catch (secondError) {

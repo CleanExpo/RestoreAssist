@@ -56,6 +56,10 @@ owner; do not re-derive the value.
   on push to `main` (about 16 minutes); `/api/health` reports the live
   `deploymentSha`. `deploy-production.yml` is not the release path.
 
+## Release sign-off
+
+Before signing off a release, run /full-journey-audit from the skills library; standard LIVE AND PROVEN.
+
 ## Australian and New Zealand English
 
 Product copy, comments and documentation use AU/NZ spelling — `organisation`,

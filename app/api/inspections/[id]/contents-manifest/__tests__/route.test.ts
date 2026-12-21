@@ -130,4 +130,50 @@ describe("POST /api/inspections/[id]/contents-manifest", () => {
     });
     expect(workspaceRouteAiRequest).not.toHaveBeenCalled();
   });
+
+  // RA-9232: a budget refusal is the caller's limit, not a server fault.
+  it("returns 429 with the remaining budget when the daily AI budget is spent", async () => {
+    const { BudgetExceededError } = await import("@/lib/ai/budget-guard");
+    workspaceRouteAiRequest.mockRejectedValueOnce(
+      new BudgetExceededError({
+        message: "Daily AI budget exceeded",
+        budgetUsd: 50,
+        spentTodayUsd: 50,
+        remainingUsd: 0,
+        reason: "over_budget",
+      }),
+    );
+
+    const response = await post();
+
+    expect(response.status).toBe(429);
+    // Not replayed by withIdempotency once the budget resets or is raised.
+    expect(response.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe(
+      "true",
+    );
+    const body = await response.json();
+    expect(JSON.stringify(body)).toContain("Today's AI budget is used up");
+    expect(inspectionUpdate).not.toHaveBeenCalled();
+  });
+
+  it("returns 503, not 429, when the budget check itself is unavailable", async () => {
+    const { BudgetExceededError } = await import("@/lib/ai/budget-guard");
+    workspaceRouteAiRequest.mockRejectedValueOnce(
+      new BudgetExceededError({
+        message: "Budget check unavailable",
+        budgetUsd: 0,
+        spentTodayUsd: 0,
+        remainingUsd: 0,
+        reason: "check_unavailable",
+      }),
+    );
+
+    const response = await post();
+
+    expect(response.status).toBe(503);
+    const body = await response.json();
+    expect(JSON.stringify(body)).toContain("GOVERNOR_UNAVAILABLE");
+    expect(JSON.stringify(body)).not.toContain("used up");
+    expect(inspectionUpdate).not.toHaveBeenCalled();
+  });
 });

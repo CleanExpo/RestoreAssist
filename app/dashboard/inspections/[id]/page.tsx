@@ -2638,6 +2638,10 @@ export default function InspectionDetailPage({
               sketchReloadToken={sketchReloadToken}
               focusSketchRoomId={sketchFocusRoomId}
               mapMoistureForRoom={sketchMapMoisture}
+              roomSeeds={affectedAreas.map((a) => ({
+                name: a.roomZoneId,
+                areaM2: a.affectedAreaSqm,
+              }))}
               className="w-full"
             />
             <aside className="hidden xl:flex flex-col gap-3 sticky top-4">
