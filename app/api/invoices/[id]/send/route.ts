@@ -14,6 +14,7 @@ import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   INVOICE_SELLER_USER_SELECT,
   invoiceSeller,
+  missingRequiredAbn,
 } from "@/lib/invoices/invoice-seller";
 
 function isEmailConfigError(message: string): boolean {
@@ -88,6 +89,16 @@ export async function POST(
           code: "VALIDATION",
           message: "Invoice cannot be sent in current status",
           status: 400,
+        });
+      }
+
+      // RA-7649: an Australian tax invoice must show the seller's ABN.
+      if (missingRequiredAbn(invoice.user, invoice.currency)) {
+        return apiError(request, {
+          code: "CONFLICT",
+          message:
+            "Add your business's ABN in Settings > Organisation before sending. An Australian tax invoice must show it.",
+          status: 409,
         });
       }
 
