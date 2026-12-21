@@ -22,6 +22,12 @@ import {
 import { INTEGRATION_IMPORT_FAILURE_MESSAGE } from "@/lib/integrations/sync-error";
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
+import {
+  chargeTrialReport,
+  refundCreditsAndTrackUsage,
+  trialReportLimitRefusal,
+  type ReportCharge,
+} from "@/lib/report-limits";
 
 export async function GET(
   request: NextRequest,
@@ -226,6 +232,10 @@ export async function POST(
     let firstCreatedReportId: string | null = null;
 
     for (const externalJob of externalJobs) {
+      // Founder ruling R6: each imported report counts against the free
+      // trial's report limit. Paid plans are untouched (chargeTrialReport).
+      let charge: ReportCharge | null = null;
+      let reportCreated = false;
       try {
         // Idempotent re-import: if this external job is already linked to a
         // Report that still exists, don't create a duplicate (RA-6968 — a
@@ -262,6 +272,7 @@ export async function POST(
         }
 
         // Create a report for this job
+        charge = await chargeTrialReport(session.user.id);
         const report = await prisma.report.create({
           data: {
             userId: session.user.id,
@@ -274,6 +285,7 @@ export async function POST(
             jobType: "WATER_DAMAGE", // Default - can be updated
           } as any,
         });
+        reportCreated = true;
         firstCreatedReportId ??= report.id;
 
         // Link external job to the report
@@ -287,6 +299,17 @@ export async function POST(
 
         imported.push(externalJob.externalId);
       } catch (err) {
+        if (charge && !reportCreated) {
+          await refundCreditsAndTrackUsage(session.user.id, charge);
+        }
+        if (err instanceof Error && err.message === "INSUFFICIENT_CREDITS") {
+          // The trial's report limit is reached: stop, and say so.
+          errors.push({
+            id: externalJob.externalId,
+            error: trialReportLimitRefusal().reason,
+          });
+          break;
+        }
         console.error("External job import error:", err);
         errors.push({
           id: externalJob.externalId,

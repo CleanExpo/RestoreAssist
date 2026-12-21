@@ -31,6 +31,8 @@ import { isComplimentaryEntitlement } from "@/lib/billing/founding-trial-grant";
 import { isCurrentTrial } from "@/lib/billing/trial-expired-pay-route";
 import { FLOORPLAN_UNDERLAY_SKU } from "@/lib/billing/floorplan-underlay-addon";
 import { isUnderlayUrlImportEnabled } from "@/lib/sketch/underlay-import-flag";
+import { PAYMENTS_SKU } from "@/lib/billing/payments-addon";
+import { isInvoiceOnlinePaymentEnabled } from "@/lib/invoices/online-payment";
 
 export type AddonLabel =
   | "included"
@@ -251,6 +253,21 @@ export const NO_BUSINESS_REASON =
 export function addonFeatureLive(sku: string): boolean {
   if (sku === FLOORPLAN_UNDERLAY_SKU) return isUnderlayUrlImportEnabled();
   return true;
+}
+
+/** The label every surface prints on a pack that is sold before its feature is on. */
+export const ADDON_COMING_SOON_LABEL = "Coming soon";
+
+/**
+ * Founder ruling R5, Phill McGurk, 21/12/2026: the Payments add-on stays on
+ * sale while online card payments are switched off, and is labelled
+ * "Coming soon". The one owner of that label: the catalogue sends it on every
+ * pack, every card drawing and the add-on guide read it. It changes nothing
+ * about price or checkout (addonFeatureLive stays true for PAYMENTS).
+ */
+export function addonComingSoon(sku: string): boolean {
+  if (sku === PAYMENTS_SKU) return !isInvoiceOnlinePaymentEnabled();
+  return false;
 }
 
 export function holdingFor(row: AddonHoldingRow | null | undefined): AddonHolding {

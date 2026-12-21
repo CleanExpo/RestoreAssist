@@ -79,7 +79,9 @@ describe("canCreateReport — trial report-credit cap", () => {
   // Trial full plan (founder ruling 30/11/2026): an in-period trial is no
   // longer refused at 0 credits. The cap still refuses a TRIAL with no valid
   // end date, because the rule fails closed.
-  it("BLOCKS a dateless TRIAL user whose credits are exhausted (0); an in-period one goes ahead", async () => {
+  // Founder ruling R6 (21/12/2026) overrules the 30/11/2026 trial full plan for
+  // report credits: an in-period trial at zero credits is now refused too.
+  it("BLOCKS a dateless TRIAL user whose credits are exhausted (0), and an in-period one too (R6)", async () => {
     getEffectiveSubscription.mockResolvedValue({
       id: "admin-1",
       subscriptionStatus: "TRIAL",
@@ -89,7 +91,7 @@ describe("canCreateReport — trial report-credit cap", () => {
 
     const res = await canCreateReport("user-1");
     expect(res.allowed).toBe(false);
-    expect(res.reason).toMatch(/trial report limit reached/i);
+    expect(res.reason).toMatch(/free trial includes \d+ reports/i);
 
     getEffectiveSubscription.mockResolvedValue({
       id: "admin-1",
@@ -97,7 +99,7 @@ describe("canCreateReport — trial report-credit cap", () => {
       creditsRemaining: 0,
       trialEndsAt: FUTURE,
     });
-    expect(await canCreateReport("user-1")).toEqual({ allowed: true });
+    expect((await canCreateReport("user-1")).allowed).toBe(false);
   });
 
   it("ALLOWS an in-period TRIAL user with credits remaining", async () => {
@@ -154,8 +156,11 @@ describe("canCreateReport — trial report-credit cap", () => {
 
     const res = await canCreateReport("user-1");
     expect(res.allowed).toBe(false);
-    expect(res.payRoute).toBeUndefined();
-    expect(res.code).toBeUndefined();
+    // R6: the report-limit refusal points at the plans page, never the
+    // trial-expired pay route.
+    expect(res.code).toBe("TRIAL_REPORT_LIMIT");
+    expect(res.code).not.toBe("TRIAL_EXPIRED");
+    expect(res.payRoute).toBe("/dashboard/pricing");
   });
 
   it("does NOT apply the trial cap to ACTIVE subscribers (uses monthly limits)", async () => {

@@ -35,6 +35,7 @@ import { addonCheckoutHasWorkspace } from "@/lib/billing/addon-checkout-workspac
 import { canOpenDashboardPage } from "@/lib/auth/dashboard-page-access";
 import {
   addonAccess,
+  addonComingSoon,
   addonFeatureLive,
   holdingFor,
   type AddonAccess,
@@ -64,6 +65,8 @@ export async function GET(req: NextRequest) {
       currency: a.currency,
       interval: a.interval,
       perSeat: a.perSeat ?? false,
+      // Founder ruling R5: sold, and labelled "Coming soon" until its feature is on.
+      comingSoon: addonComingSoon(a.sku),
     }));
 
     // RA-8667 item 2: answered before any entitlement is read, so a preview
