@@ -11,11 +11,15 @@ const { inspectionUpdateMany, inspectionFindFirst, onNextAction } = vi.hoisted(
 
 const verifyAdminFromDb = vi.hoisted(() => vi.fn());
 const assertInspectionTenancy = vi.hoisted(() => vi.fn());
+const assertInspectionAssignedWrite = vi.hoisted(() => vi.fn());
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/admin-auth", () => ({ verifyAdminFromDb }));
-vi.mock("@/lib/auth/assert-tenancy", () => ({ assertInspectionTenancy }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({
+  assertInspectionTenancy,
+  assertInspectionAssignedWrite,
+}));
 vi.mock("@prisma/client", () => ({
   InspectionStatus: {
     SUBMITTED: "SUBMITTED",
@@ -53,6 +57,70 @@ describe("inspection sign lifecycle", () => {
     mockSession.mockResolvedValue({ user: { id: "u1" } } as never);
     inspectionUpdateMany.mockResolvedValue({ count: 1 });
     onNextAction.mockResolvedValue(undefined);
+    // The office's own reach (the creator here): the write filter the guard proved.
+    assertInspectionAssignedWrite.mockResolvedValue({
+      ok: true,
+      data: {
+        inspectionWhere: { id: "i1", OR: [{ userId: "u1" }] },
+        inspectionManyWhere: { id: "i1", OR: [{ userId: "u1" }] },
+        childInspectionFilter: { OR: [{ userId: "u1" }] },
+        viaAssignment: false,
+      },
+    });
+  });
+
+  const sign = () =>
+    POST(
+      new NextRequest("http://localhost/api/inspections/i1/sign", {
+        method: "POST",
+        body: JSON.stringify({ signatoryName: "Test Technician" }),
+      }),
+      { params: Promise.resolve({ id: "i1" }) },
+    );
+
+  it("lets the technician assigned to an office-created job sign it off", async () => {
+    mockSession.mockResolvedValue({ user: { id: "tech1" } } as never);
+    assertInspectionAssignedWrite.mockResolvedValue({
+      ok: true,
+      data: {
+        inspectionWhere: { id: "i1", technicianId: "tech1", user: { organizationId: "org1" } },
+        inspectionManyWhere: { id: "i1", technicianId: "tech1", user: { organizationId: "org1" } },
+        childInspectionFilter: { technicianId: "tech1", user: { organizationId: "org1" } },
+        viaAssignment: true,
+      },
+    });
+
+    const response = await sign();
+
+    expect(response.status).toBe(200);
+    expect(assertInspectionAssignedWrite).toHaveBeenCalledWith(
+      expect.objectContaining({ user: { id: "tech1" } }),
+      "i1",
+    );
+    // The assignment is re-checked inside the write, not only before it.
+    expect(inspectionUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: "i1",
+          technicianId: "tech1",
+          user: { organizationId: "org1" },
+          signedAt: null,
+        }),
+      }),
+    );
+  });
+
+  it("refuses a caller who neither reaches nor is assigned to the job, without writing", async () => {
+    assertInspectionAssignedWrite.mockResolvedValue({
+      ok: false,
+      status: 404,
+      reason: "Inspection not found",
+    });
+
+    const response = await sign();
+
+    expect(response.status).toBe(404);
+    expect(inspectionUpdateMany).not.toHaveBeenCalled();
   });
 
   it("only signs completed work and normalises it to SUBMITTED", async () => {
@@ -69,7 +137,7 @@ describe("inspection sign lifecycle", () => {
       expect.objectContaining({
         where: expect.objectContaining({
           id: "i1",
-          userId: "u1",
+          OR: [{ userId: "u1" }],
           signedAt: null,
           status: { in: ["ESTIMATED", "COMPLETED", "SUBMITTED"] },
         }),

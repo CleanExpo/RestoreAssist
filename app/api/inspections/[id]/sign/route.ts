@@ -19,7 +19,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { verifyAdminFromDb } from "@/lib/admin-auth";
-import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import {
+  assertInspectionAssignedWrite,
+  assertInspectionTenancy,
+} from "@/lib/auth/assert-tenancy";
 import { withIdempotency } from "@/lib/idempotency";
 import { onNextAction } from "@/lib/lifecycle/subscribers/next-action";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -76,13 +79,24 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
         ? `${signatoryName.trim()} (${role.trim()})`
         : signatoryName.trim();
 
+      // The office's reach, plus the technician assigned to the job (D-028):
+      // the office books the job and the technician on site signs it off.
+      // The returned filter re-checks that reach inside the update itself.
+      const write = await assertInspectionAssignedWrite(session, inspectionId);
+      if (!write.ok) {
+        return apiError(request, {
+          code: write.status === 401 ? "UNAUTHORIZED" : "NOT_FOUND",
+          message: write.status === 401 ? "Unauthorized" : "Inspection not found",
+          status: write.status === 401 ? 401 : 404,
+        });
+      }
+
       const signedAt = new Date();
 
       // Atomic CAS — updateMany with signedAt: null prevents double-signature TOCTOU race
       const result = await prisma.inspection.updateMany({
         where: {
-          id: inspectionId,
-          userId: userId,
+          ...write.data.inspectionManyWhere,
           ...({ signedAt: null } as any),
           status: {
             in: [...SIGN_OFF_INSPECTION_STATUSES],
@@ -111,7 +125,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       if (result.count === 0) {
         // Distinguish "not found" from "already signed" for correct HTTP status
         const exists = await prisma.inspection.findFirst({
-          where: { id: inspectionId, userId: userId },
+          where: write.data.inspectionManyWhere,
           select: { id: true, status: true, signedAt: true },
         });
         if (!exists) {
