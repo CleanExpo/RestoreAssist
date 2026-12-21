@@ -9,6 +9,8 @@ const resolveWorkspaceAiKey = vi.fn();
 const generateScopeStream = vi.fn();
 const assessS500IntakeComplete = vi.fn();
 const getClaimTypePrompt = vi.fn((..._args: unknown[]) => "system prompt");
+const getEffectiveSubscription = vi.fn();
+const assertInspectionAssignedWrite = vi.fn();
 
 vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
@@ -58,6 +60,15 @@ vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
   NoWorkspaceKeyError: class NoWorkspaceKeyError extends Error {},
 }));
 
+vi.mock("@/lib/organization-credits", () => ({
+  getEffectiveSubscription: (...args: unknown[]) => getEffectiveSubscription(...args),
+}));
+vi.mock("@/lib/auth/assert-tenancy", () => ({
+  assertInspectionAssignedWrite: (...args: unknown[]) =>
+    assertInspectionAssignedWrite(...args),
+}));
+vi.mock("@/lib/auth/redact-money", () => ({ canSeeMoney: async () => false }));
+
 import { POST } from "../route";
 
 beforeEach(() => {
@@ -69,7 +80,22 @@ beforeEach(() => {
   generateScopeStream.mockReset();
   assessS500IntakeComplete.mockReset();
   getClaimTypePrompt.mockClear();
+  getEffectiveSubscription.mockReset();
+  assertInspectionAssignedWrite.mockReset();
   assessS500IntakeComplete.mockResolvedValue({ ok: true });
+  getEffectiveSubscription.mockResolvedValue({
+    id: "user_1",
+    subscriptionStatus: "ACTIVE",
+  });
+  assertInspectionAssignedWrite.mockResolvedValue({
+    ok: true,
+    data: {
+      inspectionWhere: { id: "inspection_1", OR: [{ userId: "user_1" }] },
+      inspectionManyWhere: { id: "inspection_1", OR: [{ userId: "user_1" }] },
+      childInspectionFilter: { OR: [{ userId: "user_1" }] },
+      viaAssignment: false,
+    },
+  });
 
   getServerSession.mockResolvedValue({ user: { id: "user_1" } });
   userFindUnique.mockResolvedValue({
@@ -111,6 +137,50 @@ function emptyStream() {
 }
 
 describe("POST /api/inspections/[id]/generate-scope", () => {
+  it("lets the assigned technician generate scope under the business's plan", async () => {
+    getServerSession.mockResolvedValue({ user: { id: "tech_1" } });
+    // The technician's own row has no plan; the owner's effective plan is active.
+    userFindUnique.mockResolvedValue({ id: "tech_1", subscriptionStatus: null });
+    getEffectiveSubscription.mockResolvedValue({ id: "owner_1", subscriptionStatus: "ACTIVE" });
+    const assigned = { id: "inspection_1", technicianId: "tech_1", user: { organizationId: "org_1" } };
+    assertInspectionAssignedWrite.mockResolvedValue({
+      ok: true,
+      data: {
+        inspectionWhere: assigned,
+        inspectionManyWhere: assigned,
+        childInspectionFilter: { technicianId: "tech_1", user: { organizationId: "org_1" } },
+        viaAssignment: true,
+      },
+    });
+    generateScopeStream.mockResolvedValue({ ok: true, data: emptyStream() });
+
+    const response = await POST(postRequest(), {
+      params: Promise.resolve({ id: "inspection_1" }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(getEffectiveSubscription).toHaveBeenCalledWith("tech_1");
+    expect(inspectionFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: assigned }),
+    );
+  });
+
+  it("refuses a caller with no reach to the job before any AI call", async () => {
+    assertInspectionAssignedWrite.mockResolvedValue({
+      ok: false,
+      status: 404,
+      reason: "Inspection not found",
+    });
+
+    const response = await POST(postRequest(), {
+      params: Promise.resolve({ id: "inspection_1" }),
+    });
+
+    expect(response.status).toBe(404);
+    expect(inspectionFindFirst).not.toHaveBeenCalled();
+    expect(generateScopeStream).not.toHaveBeenCalled();
+  });
+
   it("returns 402 with the NoWorkspaceKeyError shape when the workspace has no key", async () => {
     const { NoWorkspaceKeyError } = await import(
       "@/lib/ai/resolve-workspace-ai-key"
