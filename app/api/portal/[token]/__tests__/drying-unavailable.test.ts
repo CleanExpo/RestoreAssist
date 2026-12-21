@@ -1,22 +1,9 @@
-/**
- * Review P1 on PR 2899: the day-by-day drying loader ran inside Promise.all
- * with no catch, so one loader error failed the whole portal API and the
- * homeowner saw nothing. A drying failure must degrade only that section,
- * and must say it is unavailable rather than look like "no readings yet".
- */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const loader = vi.hoisted(() => ({ fn: vi.fn() }));
-
-vi.mock("@/lib/portal/drying-progress", () => ({
-  loadPortalDryingProgress: loader.fn,
-}));
+const readingsQuery = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/rate-limiter", () => ({
   applyRateLimit: vi.fn(async () => null),
-}));
-vi.mock("@/lib/portal-token", () => ({
-  verifyPortalToken: vi.fn(() => ({ inspectionId: "insp_1" })),
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -35,6 +22,7 @@ vi.mock("@/lib/prisma", () => ({
     affectedArea: { count: vi.fn(async () => 1) },
     scopeItem: { count: vi.fn(async () => 1) },
     moistureReading: {
+      findMany: readingsQuery,
       count: vi.fn(async () => 3),
       findFirst: vi.fn(async () => ({
         recordedAt: new Date("2026-11-02T00:00:00Z"),
@@ -43,20 +31,35 @@ vi.mock("@/lib/prisma", () => ({
   },
 }));
 
+import { getDryStandard } from "@/lib/iicrc-dry-standards";
+import { generatePortalToken } from "@/lib/portal-token";
 import { GET } from "../route";
 
-const params = { params: Promise.resolve({ token: "tok" }) };
-const req = () => new NextRequest("http://localhost/api/portal/tok");
+const params = (token: string) => ({ params: Promise.resolve({ token }) });
+const req = (token: string) => new NextRequest(`http://localhost/api/portal/${token}`);
 
 beforeEach(() => {
-  loader.fn.mockReset();
-  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.stubEnv("PORTAL_SECRET", "synthetic-uni-4249-test-only");
+  const dry = getDryStandard("plasterboard").dryThreshold;
+  const common = {
+    sketchRoom: { name: "Kitchen" },
+    surfaceType: "plasterboard",
+    unit: null,
+    invalidatedAt: null,
+    isBaseline: false,
+  };
+  readingsQuery.mockReset();
+  readingsQuery.mockResolvedValue([
+    { ...common, location: "Spot A", moistureLevel: dry + 5, recordedAt: new Date("2026-11-01T00:00:00Z") },
+    { ...common, location: "Spot B", moistureLevel: dry, recordedAt: new Date("2026-11-02T00:00:00Z") },
+  ]);
 });
+afterEach(() => vi.unstubAllEnvs());
 
-describe("portal API when the drying loader fails", () => {
-  it("still returns every other section and marks drying progress unavailable", async () => {
-    loader.fn.mockRejectedValue(new Error("db timeout"));
-    const res = await GET(req(), params);
+describe("UNI-4249: the token API pauses day-by-day drying progress", () => {
+  it("retains the authorised job summary and report while never reading or returning the paused status", async () => {
+    const token = generatePortalToken("insp_1");
+    const res = await GET(req(token), params(token));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.inspectionNumber).toBe("INS-1");
@@ -64,19 +67,16 @@ describe("portal API when the drying loader fails", () => {
     expect(body.scopeItems).toHaveLength(1);
     expect(body.progressChecks.completedCheckCount).toBe(3);
     expect(body.reportReady).toBe(true);
-    // Unavailable, never an empty list that reads as "no drying yet".
     expect(body.dryingProgress).toBeNull();
     expect(body.dryingProgressAvailable).toBe(false);
-    // The failure is logged, not swallowed.
-    expect(console.error).toHaveBeenCalled();
+    expect(readingsQuery).not.toHaveBeenCalled();
   });
 
-  it("marks drying progress available when the loader succeeds", async () => {
-    loader.fn.mockResolvedValue([]);
-    const res = await GET(req(), params);
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.dryingProgress).toEqual([]);
-    expect(body.dryingProgressAvailable).toBe(true);
+  it("still refuses an invalid link", async () => {
+    const token = "not-an-issued-link";
+    const res = await GET(req(token), params(token));
+    expect(res.status).toBe(401);
+    expect(await res.text()).not.toContain("INS-1");
+    expect(readingsQuery).not.toHaveBeenCalled();
   });
 });

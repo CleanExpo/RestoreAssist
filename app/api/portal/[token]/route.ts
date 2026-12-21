@@ -7,7 +7,6 @@ import {
   MAX_PORTAL_AFFECTED_AREAS,
   PORTAL_AFFECTED_AREAS_INCLUDE,
 } from "@/lib/portal/portal-affected-areas";
-import { loadPortalDryingProgress } from "@/lib/portal/drying-progress";
 
 const MAX_PORTAL_SCOPE_ITEMS = 200;
 
@@ -42,7 +41,6 @@ export async function GET(
       latestMoisture,
       affectedAreaCount,
       scopeItemCount,
-      dryingProgress,
     ] = await Promise.all([
       prisma.inspection.findUnique({
         where: { id: inspectionId },
@@ -73,17 +71,6 @@ export async function GET(
       prisma.affectedArea.count({ where: { inspectionId } }),
       prisma.scopeItem.count({
         where: { inspectionId, isSelected: true },
-      }),
-      // Day-by-day drying per room; voided readings excluded, bounded.
-      // An optional section: if it fails, log it and return the rest of the
-      // portal with drying marked unavailable (null, never an empty list that
-      // would read as "no drying recorded yet").
-      loadPortalDryingProgress(inspectionId).catch((error: unknown) => {
-        console.error("Portal drying progress unavailable:", {
-          stage: "portal/token:get:drying-progress",
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return null;
       }),
     ]);
 
@@ -129,8 +116,10 @@ export async function GET(
             ? "Your technician is recording drying progress."
             : "No drying progress checks have been recorded yet.",
       },
-      dryingProgress,
-      dryingProgressAvailable: dryingProgress !== null,
+      // UNI-4249: the latest reading may be from a different spot. Pause
+      // this optional result; null means unavailable, not no readings.
+      dryingProgress: null,
+      dryingProgressAvailable: false,
       reportReady: inspection.report?.status === "COMPLETED",
     };
 
