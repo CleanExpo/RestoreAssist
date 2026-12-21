@@ -8,7 +8,10 @@ import {
   STANDARD_DESIGNATION_IN_PROSE,
 } from "../authority-catalogue";
 import { buildProvenanceBlock, provenanceLines } from "../provenance";
-import { STANDARDS_VERSIONS } from "../../nir-standards-mapping";
+import {
+  AS_IICRC_ADOPTIONS,
+  STANDARDS_VERSIONS,
+} from "../../nir-standards-mapping";
 
 /**
  * The IICRC standards are a SECOND source of truth with the SAME jurisdiction
@@ -35,24 +38,25 @@ describe("the certificate names the standard that governs THIS job", () => {
     expect(resolved.every((r) => r.isAustralianAdoption)).toBe(true);
   });
 
-  it("uses the ANSI publication on a New Zealand job", () => {
-    // New Zealand has no adoption. Serving it the Australian designation would
-    // name a document that does not govern the job.
+  // Founder ruling R7 (21/12/2026): NZ cites the same water standard as AU,
+  // AS-IICRC S500:2025. The ruling names the water standard only, so NZ mould
+  // work keeps the ANSI publication. (Replaces "uses the ANSI publication on a
+  // New Zealand job", which R7 overrules for S500.)
+  it("cites AS-IICRC S500:2025 for water and the ANSI S520 on a New Zealand job", () => {
     const resolved = citedStandards(cert(), "NZ");
     expect(resolved.map((r) => r.designation)).toEqual([
-      STANDARDS_VERSIONS.S500.designation,
+      AS_IICRC_ADOPTIONS.S500.designation,
       STANDARDS_VERSIONS.S520.designation,
     ]);
-    expect(resolved.some((r) => r.isAustralianAdoption)).toBe(false);
   });
 
-  it("keeps the two countries' designations genuinely different", () => {
-    // The property, not just the strings: if these ever coincide, the test
-    // above would pass while proving nothing about jurisdiction-awareness.
+  it("keeps the countries' designations different where the rulings differ", () => {
+    // Water is the same by ruling (R7); mould still proves the resolver is
+    // jurisdiction-aware.
     const au = citedStandards(cert(), "AU").map((r) => r.designation);
     const nz = citedStandards(cert(), "NZ").map((r) => r.designation);
-    expect(au).not.toEqual(nz);
-    for (let i = 0; i < au.length; i++) expect(au[i]).not.toBe(nz[i]);
+    expect(au[0]).toBe(nz[0]);
+    expect(au[1]).not.toBe(nz[1]);
   });
 
   it("names nothing when the job's country was never recorded", () => {

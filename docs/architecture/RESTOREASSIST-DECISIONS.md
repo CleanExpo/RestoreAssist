@@ -357,4 +357,23 @@ Append-only record of resolved product and architecture decisions. New decisions
 
 ---
 
+### D-039 — Reports, PDFs and AI prompts cite the water standard as AS-IICRC S500:2025
+
+- **Status:** Completes D-036 (its "still to rule on" list) and the founder ruling of 14/12/2026 ("Never S500:2021").
+- **Decision:** Founder ruling R4, Phill McGurk, 21/12/2026, in chat: reports, PDFs and the AI's own prompts and instructions switch from S500:2021 to AS-IICRC S500:2025, not just customer pages.
+- **Consequences:** The owner, `lib/nir-standards-mapping.ts`, now answers with the Australian adoption for water: `standardCite("S500", §)` → "AS-IICRC S500:2025 §…", `standardDesignation("S500")`, `WATER_STANDARD`, and the new `standardLabel()` (names the publisher once; replaces every `IICRC ${standardCite(…)}`, which would have printed "IICRC AS-IICRC"). The report footer names AS-IICRC S500:2025 once. Hand-typed "S500:2021" literals in 112 shipped files under lib/, app/ and components/ were rewritten mechanically to the same string; `lib/__tests__/water-standard-everywhere.r4-r7.test.ts` fails the build if S500:2021 returns anywhere there, or if any AS-IICRC S500 year differs from the owner's. The one allowed internal file is the registry itself (it records that AS-IICRC S500:2025 adopts ANSI/IICRC S500:2021). References stored before the ruling still resolve: `normaliseWaterCitation()` (clause lookups) and `rewriteLegacyWaterCitations()` (the AI close summary rewrites a model's legacy citation). The copyright guard is unchanged: cite, never quote. Clause numbers are carried over unchanged from the ANSI fifth edition that the adoption adopts; that numbering has not been checked against the licensed AS-IICRC text. Not in scope: docs/, marketing drafts and video scripts, which are not shipped code.
+- **Evidence:** `lib/__tests__/water-standard-everywhere.r4-r7.test.ts`; 30 existing test files updated from the overruled citation across the stacked PRs; `npm run check:standards`. **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
+### D-040 — New Zealand cites the same water standard as Australia
+
+- **Status:** Overrides, for S500, the AS_IICRC_ADOPTIONS rule that NZ falls back to the ANSI publication.
+- **Decision:** Founder ruling R7, Phill McGurk, 21/12/2026, in chat: "NZ uses the same citation as AU: AS-IICRC S500:2025 everywhere."
+- **Reason:** Asked what NZ pages should say, given that New Zealand has not formally adopted AS-IICRC S500:2025 and normally cites the US (ANSI) edition, the founder answered "Same as AU". This is RestoreAssist's citation policy, not a claim that Standards New Zealand has adopted it.
+- **Consequences:** `hasAsAdoption("S500", "NZ")` is true, so `applicableStandard("S500", "NZ")` → "AS-IICRC S500:2025" on NZ reports, certificates, workflow guides and evidence checklists. The ruling names the water standard only, so S520 on an NZ job still cites ANSI/IICRC S520-2024. Tests that asserted NZ → ANSI for S500 were updated (`lib/documents/__tests__/standards-citation.test.ts`, `lib/evidence/__tests__/ra-9020-s500-refs.test.ts`, `lib/evidence/__tests__/workflow-stage-checks.test.ts`, `app/api/inspections/[id]/workflow/__tests__/route.test.ts`, `lib/__tests__/report-footer-standards.test.ts`). `lib/knowledge-factory` is not on this branch; on `feat/knowledge-factory-slice-1` its test "AU cites the AS-IICRC adoption; NZ cites the ANSI original" must be flipped when that branch takes this change.
+- **Evidence:** `lib/__tests__/water-standard-everywhere.r4-r7.test.ts` (R7 block). **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
 _Non-blocking owner inputs still open (do not block V1 start): authorised drying-goal methodology source; the full per-stage water-damage completeness rule list (baseline minimum is specified; engine scaffolds now); per-organisation completeness baseline content; the approved retention matrix (D-017 — legal/privacy review before any automated destruction); pilot-partner selection. Tracked here, not escalated._

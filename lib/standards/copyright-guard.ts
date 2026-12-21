@@ -368,7 +368,7 @@ function buildGuidance(
 export const COPYRIGHT_GROUNDING_INSTRUCTION = [
   "COPYRIGHT — IICRC standard text is copyrighted and licensed only via IICRC/CARSI membership.",
   "Ground your answer on the provided standard text, but express every requirement in your OWN words.",
-  "Cite the clause (edition + section, e.g. S500:2021 §12.5), never reproduce the standard's wording verbatim.",
+  "Cite the clause (edition + section, e.g. AS-IICRC S500:2025 §12.5), never reproduce the standard's wording verbatim.",
   "Do not paste sentences or passages from the standard into the output.",
   "If a user needs the exact source text, direct them to IICRC/CARSI membership — do not redistribute it.",
 ].join("\n");

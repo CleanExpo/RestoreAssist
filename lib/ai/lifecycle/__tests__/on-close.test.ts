@@ -231,7 +231,7 @@ describe("buildCloseSummary — IICRC citation guard", () => {
     expect(out.ok).toBe(true);
     if (out.ok) {
       // Citation guard must append S500 reference for water claims.
-      expect(out.draft.text).toContain("S500:2021");
+      expect(out.draft.text).toContain("AS-IICRC S500:2025"); // founder ruling R4
     }
   });
 });

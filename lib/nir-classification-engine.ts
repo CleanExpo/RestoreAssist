@@ -348,7 +348,7 @@ export interface InspectionClassification {
 
 export const MANUAL_OVERRIDE_JUSTIFICATION =
   "Technician manual classification override recorded during inspection review.";
-export const MANUAL_OVERRIDE_REFERENCE = "IICRC S500:2021 §7.1";
+export const MANUAL_OVERRIDE_REFERENCE = "AS-IICRC S500:2025 §7.1";
 
 /**
  * Classify every affected area, then take the worst category and the worst

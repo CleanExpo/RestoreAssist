@@ -1601,10 +1601,10 @@ import {
 } from "../workflow-definitions";
 
 describe("RA-9007: edition labels come from applicableStandard (RA-8956)", () => {
-  it("names AS-IICRC S500:2025 for AU, the ANSI edition for NZ, none when unknown", () => {
+  it("names AS-IICRC S500:2025 for AU and NZ (R7), none when unknown", () => {
     const ref = { std: "S500" as const, section: "12.2.5" };
     expect(formatStandardRef(ref, "AU")).toBe("AS-IICRC S500:2025 §12.2.5");
-    expect(formatStandardRef(ref, "NZ")).toBe("ANSI/IICRC S500-2021 §12.2.5");
+    expect(formatStandardRef(ref, "NZ")).toBe("AS-IICRC S500:2025 §12.2.5"); // founder ruling R7: NZ same as AU
     expect(formatStandardRef(ref, null)).toBe("IICRC S500 §12.2.5");
   });
 

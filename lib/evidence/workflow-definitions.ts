@@ -13,9 +13,9 @@
 import type { EvidenceClass } from "@/lib/types/evidence";
 import {
   applicableStandard,
-  standardCite,
   type StandardKey,
   type StandardsJurisdiction,
+  standardLabel
 } from "@/lib/nir-standards-mapping";
 import { ASBESTOS_PRESUMPTION_YEAR } from "@/lib/compliance/asbestos-era";
 
@@ -333,7 +333,7 @@ const STEP_FIRE_EQUIPMENT_DEPLOYMENT: WorkflowStepDefinition = {
     "odour is present) and any odour control equipment. Photograph each piece " +
     "of equipment in position showing serial number/asset tag. Record " +
     "equipment type, serial number, and placement location. " +
-    `Per IICRC ${standardCite("S700")}.`,
+    `Per ${standardLabel("S700")}.`,
   // Air filtration is fire work, needed with or without water.
   waterOnly: false,
   // RA-9007: cites S700 in its own wording; it must not inherit S500 drying refs.
@@ -387,7 +387,7 @@ const STEP_FIRE_COMPLETION_VERIFICATION: WorkflowStepDefinition = {
     "Repeat the residue test in each treated room and record the odour " +
     "clearance result against the baseline. Photograph restored areas " +
     "showing completion standard. Obtain client sign-off on completed works. " +
-    `Per IICRC ${standardCite("S700")}.`,
+    `Per ${standardLabel("S700")}.`,
   stepDescriptionShort:
     "Clearance residue + odour results + completion photos + client sign-off.",
   requiredEvidenceClasses: ["PHOTO_COMPLETION", "AUTHORITY_FORM"],
@@ -1477,8 +1477,9 @@ export function stageCheckStepKeys(jobType: JobType): string[] {
 
 /**
  * The citation for a clause on a specific job. The edition comes from
- * `applicableStandard()` (RA-8956): an AU job names the Australian adoption, an
- * NZ job the ANSI publication. With no recorded country the edition is left
+ * `applicableStandard()` (RA-8956): an AU job names the Australian adoption; an
+ * NZ job does too for water (founder ruling R7), and the ANSI publication
+ * otherwise. With no recorded country the edition is left
  * out rather than assuming Australia (see `citedStandards()`).
  */
 export function formatStandardRef(
