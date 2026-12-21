@@ -41,7 +41,8 @@ export const PAYMENTS_ADDON_SUBSCRIPTION_TYPE = "payments_addon" as const;
 export const PAYMENTS_ADDON = {
   sku: PAYMENTS_SKU,
   name: "Payments Collection",
-  description: "Record client payments against invoices via bank deposit.",
+  description:
+    "Take card payments online through your own Stripe account. Recording bank transfer, cash and cheque payments is included in every licence.",
   /** Dollars, AUD, GST-inclusive. */
   amount: 11.0,
   currency: "AUD",

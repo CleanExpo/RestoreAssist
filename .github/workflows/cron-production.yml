@@ -32,6 +32,8 @@ on:
     - cron: "11 19 * * *"
     # daily@20 cron-watchdog
     - cron: "11 20 * * *"
+    # daily@21 invoice-reminders
+    - cron: "11 21 * * *"
     # daily@22 trial-reminders
     - cron: "11 22 * * *"
     # daily@23 winback
@@ -50,6 +52,7 @@ on:
           - none
           - pricing-setup-reminders
           - cron-watchdog
+          - invoice-reminders
           - trial-reminders
           - winback
       probe_production:

@@ -83,6 +83,12 @@ interface InvoiceData {
   lineItems: InvoiceLineItem[];
   payments?: InvoicePayment[];
   businessInfo?: BusinessInfo;
+  /**
+   * "How to pay" lines from the business's payment settings
+   * (lib/invoices/payment-settings.ts howToPayLines). Printed only while
+   * money is still owing.
+   */
+  howToPay?: string[];
 }
 
 /**
@@ -311,6 +317,22 @@ async function renderInvoicePage(
       margin,
     });
     yPosition -= 20;
+  }
+
+  // How to pay (founder ruling 17/12/2026: each business sets how it is paid)
+  if (data.howToPay && data.howToPay.length > 0 && data.invoice.amountDue > 0) {
+    const after = renderHowToPay(lastPage, {
+      helvetica,
+      helveticaBold,
+      colors,
+      lines: data.howToPay,
+      yPosition,
+      width,
+      margin,
+      addPage,
+    });
+    lastPage = after.page;
+    yPosition = after.yPosition - 20;
   }
 
   // Terms (no notes — see InvoiceData.invoice above)
@@ -1142,6 +1164,56 @@ async function renderPaymentsSection(
 }
 
 /**
+ * Render the "How to pay" block. Continues on a new page rather than running
+ * into the footer, and returns the page it finished on.
+ */
+function renderHowToPay(
+  page: PDFPage,
+  options: {
+    helvetica: PDFFont;
+    helveticaBold: PDFFont;
+    colors: any;
+    lines: string[];
+    yPosition: number;
+    width: number;
+    margin: number;
+    addPage: () => PDFPage;
+  },
+): { page: PDFPage; yPosition: number } {
+  const { helvetica, helveticaBold, colors, width, margin } = options;
+  let yPosition = options.yPosition;
+  const ensureRoom = () => {
+    if (yPosition < FOOTER_CLEARANCE) {
+      page = options.addPage();
+      yPosition = page.getSize().height - margin;
+    }
+  };
+  ensureRoom();
+  page.drawText("HOW TO PAY", {
+    x: margin,
+    y: yPosition,
+    size: 10,
+    font: helveticaBold,
+    color: colors.darkGray,
+  });
+  yPosition -= 15;
+  for (const raw of options.lines) {
+    for (const line of wrapText(raw, width - 2 * margin, helvetica, 9)) {
+      ensureRoom();
+      page.drawText(sanitizeTextForPDF(line), {
+        x: margin,
+        y: yPosition,
+        size: 9,
+        font: helvetica,
+        color: colors.black,
+      });
+      yPosition -= 12;
+    }
+  }
+  return { page, yPosition };
+}
+
+/**
  * Render payment terms.
  *
  * The customer-facing PDF does NOT render Invoice.notes — `notes` is
@@ -1362,7 +1434,13 @@ function wrapText(
   font: PDFFont,
   fontSize: number,
 ): string[] {
-  const words = text.split(" ");
+  // The font cannot measure a line break or a character it has no glyph for:
+  // it throws, and the whole PDF fails (RA-9211). Break first, then clean.
+  const parts = text.split(/\r\n|\r|\n/);
+  if (parts.length > 1) {
+    return parts.flatMap((part) => wrapText(part, maxWidth, font, fontSize));
+  }
+  const words = sanitizeTextForPDF(text).split(" ");
   const lines: string[] = [];
   let currentLine = "";
 
@@ -1391,10 +1469,14 @@ function wrapText(
 function sanitizeTextForPDF(text: string): string {
   // Replace smart quotes and other problematic characters
   return text
+    // Keep the letter when only its accent or macron has no glyph ("Māori").
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
     .replace(/[\u2018\u2019]/g, "'") // Smart single quotes
     .replace(/[\u201C\u201D]/g, '"') // Smart double quotes
     .replace(/[\u2013\u2014]/g, "-") // En/Em dashes
     .replace(/[\u2026]/g, "...") // Ellipsis
     .replace(/[\u00A0]/g, " ") // Non-breaking space
+    .replace(new RegExp(String.raw`[\x00-\x1F\x7F]`, "g"), " ") // Tabs and other control characters
     .replace(new RegExp(String.raw`[^\x00-\x7F]`, "g"), ""); // Remove non-ASCII
 }

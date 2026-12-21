@@ -28,6 +28,7 @@ import {
   getStatusConfig,
   isDraft,
   isCancelled,
+  isAwaitingPayment,
   type InvoiceStatus,
 } from "@/lib/invoice-status";
 import { getVariationAmountDisplay } from "@/lib/invoices/variation-amount";
@@ -60,6 +61,8 @@ interface Payment {
   paymentDate: string;
   reference?: string;
   notes?: string;
+  externalPushStatus?: string | null;
+  externalPushError?: string | null;
 }
 
 interface AuditLog {
@@ -502,7 +505,7 @@ export default function InvoiceDetailPage({
   const canEdit = draft;
   const canDelete = draft || cancelled;
   const canSend = draft;
-  const canRecordPayment = !draft && !cancelled && invoice.amountDue > 0;
+  const canRecordPayment = isAwaitingPayment(invoice);
 
   return (
     <div className="space-y-6 pb-12">
@@ -932,6 +935,14 @@ export default function InvoiceDetailPage({
                           {payment.paymentMethod.replace(/_/g, " ")}
                           {payment.reference && ` • ${payment.reference}`}
                         </div>
+                        {payment.externalPushStatus === "SENT" && (
+                          <div className="text-xs text-slate-500">Sent to Xero</div>
+                        )}
+                        {payment.externalPushStatus === "FAILED" && (
+                          <div className="text-xs text-red-600 dark:text-red-400">
+                            Not yet in Xero: {payment.externalPushError ?? "unknown error"}. RestoreAssist tries again automatically.
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className="text-sm text-slate-600 dark:text-slate-400">

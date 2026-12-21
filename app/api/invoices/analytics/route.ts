@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import {
   EXCLUDED_FROM_REVENUE,
   OUTSTANDING_STATUSES,
+  overdueInvoiceWhere,
 } from "@/lib/invoice-status";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveTotalsReach } from "@/lib/auth/assert-tenancy";
@@ -48,11 +49,6 @@ export async function GET(request: NextRequest) {
 
     // Calculate date ranges
     const now = new Date();
-    const startOfToday = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-    );
     const firstDayOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
 
@@ -98,10 +94,7 @@ export async function GET(request: NextRequest) {
       }),
       prisma.invoice.aggregate({
         where: {
-          ...where,
-          dueDate: { lt: startOfToday },
-          amountDue: { gt: 0 },
-          status: { in: [...OUTSTANDING_STATUSES] },
+          AND: [where, overdueInvoiceWhere(now)],
         },
         _sum: { amountDue: true },
       }),

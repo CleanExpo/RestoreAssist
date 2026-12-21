@@ -8,6 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
+import { howToPayForInvoice } from "@/lib/invoices/payment-settings";
 import {
   PUBLIC_INVOICE_SELECT,
   type PublicInvoiceDto,
@@ -141,7 +142,22 @@ export async function GET(
         .catch(() => undefined);
     }
 
-    return NextResponse.json({ invoice: toPublicInvoiceDto(invoice!) });
+    // How to pay: the owner id is read here, server-side, and never emitted.
+    const payee = await prisma.invoice.findUnique({
+      where: { id: invoice!.id },
+      select: {
+        userId: true,
+        createdAt: true,
+        invoiceNumber: true,
+        status: true,
+        amountDue: true,
+      },
+    });
+    const howToPay = payee ? await howToPayForInvoice(payee) : [];
+
+    return NextResponse.json({
+      invoice: { ...toPublicInvoiceDto(invoice!), howToPay },
+    });
   } catch (err) {
     return fromException(request, err, { stage: "invoice-public-get" });
   }
