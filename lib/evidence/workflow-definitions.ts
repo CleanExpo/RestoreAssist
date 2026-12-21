@@ -1477,8 +1477,8 @@ export function stageCheckStepKeys(jobType: JobType): string[] {
 
 /**
  * The citation for a clause on a specific job. The edition comes from
- * `applicableStandard()` (RA-8956): an AU job names the Australian adoption; an
- * NZ job does too for water (founder ruling R7), and the ANSI publication
+ * `applicableStandard()` (RA-8956): an AU job names the Australian adoption, and
+ * so does an NZ job (founder rulings R7 and R8); the ANSI publication
  * otherwise. With no recorded country the edition is left
  * out rather than assuming Australia (see `citedStandards()`).
  */

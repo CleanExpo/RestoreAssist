@@ -15,8 +15,9 @@ import { REPORT_CREATION_CREDITS_ROUTE } from "@/lib/billing/trial-expired-pay-r
 import type { WorkspaceAiKeySource } from "@/lib/ai/resolve-workspace-ai-key";
 
 /**
- * What a report charge did. `charged: false` means nothing was charged: only
- * chargeTrialReport returns it, for a plan other than a trial. Since founder
+ * What a report charge did. `charged: false` means nothing was charged:
+ * chargeDeferredReport returns it for a report whose charge was already taken
+ * (or that was never deferred). Since founder
  * ruling R6 (21/12/2026) a trial with no credits left is refused, never let
  * through uncharged. A refund is owed only for a charge that was made: pass
  * this back to refundCreditsAndTrackUsage.
@@ -43,12 +44,6 @@ export interface ReportChargeOptions {
    * callers can record the source.
    */
   aiKeySource?: WorkspaceAiKeySource;
-  /**
-   * Charge only a trial; a paid plan's monthly counter is left alone. For the
-   * create paths that never counted against a paid plan (a new job's report,
-   * an integration import): see chargeTrialReport.
-   */
-  trialOnly?: boolean;
 }
 
 /**
@@ -73,6 +68,47 @@ export function trialReportLimitRefusal(): {
     code: TRIAL_REPORT_LIMIT_CODE,
     payRoute: REPORT_CREATION_CREDITS_ROUTE,
   };
+}
+
+/**
+ * Founder ruling R9, Phill McGurk, 21/12/2026: every report counts toward a
+ * paid plan's monthly allowance, including reports started from the inspection
+ * form and reports created by integration imports. At the allowance the
+ * customer is told so and sent to the add-on packs / upgrade page. Recorded as
+ * D-042. The reason text is the one the create routes already showed.
+ */
+export const MONTHLY_REPORT_LIMIT_CODE = "MONTHLY_REPORT_LIMIT" as const;
+export const MONTHLY_REPORT_LIMIT_REASON =
+  "Monthly report limit reached. Please purchase an add-on pack to create more reports.";
+
+export function monthlyReportLimitRefusal(): {
+  allowed: false;
+  reason: string;
+  code: typeof MONTHLY_REPORT_LIMIT_CODE;
+  payRoute: string;
+} {
+  return {
+    allowed: false,
+    reason: MONTHLY_REPORT_LIMIT_REASON,
+    code: MONTHLY_REPORT_LIMIT_CODE,
+    payRoute: REPORT_CREATION_CREDITS_ROUTE,
+  };
+}
+
+/**
+ * The refusal to show after the owner's charge threw INSUFFICIENT_CREDITS:
+ * the trial's limit on a trial (R6), the monthly allowance on a paid plan (R9).
+ */
+export async function reportLimitRefusalFor(userId: string): Promise<{
+  allowed: false;
+  reason: string;
+  code: typeof TRIAL_REPORT_LIMIT_CODE | typeof MONTHLY_REPORT_LIMIT_CODE;
+  payRoute: string;
+}> {
+  const sub = await getEffectiveSubscription(userId).catch(() => null);
+  return sub?.subscriptionStatus === "TRIAL"
+    ? trialReportLimitRefusal()
+    : monthlyReportLimitRefusal();
 }
 
 /**
@@ -326,11 +362,7 @@ export async function canCreateReport(
     if (limits.availableReports > 0) {
       return { allowed: true };
     }
-    return {
-      allowed: false,
-      reason:
-        "Monthly report limit reached. Please purchase an add-on pack to create more reports.",
-    };
+    return monthlyReportLimitRefusal();
   }
 
   return {
@@ -474,7 +506,8 @@ export async function incrementReportUsage(userId: string): Promise<void> {
 export async function deductCreditsAndTrackUsage(
   creatorUserId: string,
   transactionClient?: Prisma.TransactionClient,
-  options: ReportChargeOptions = {},
+  // Recorded by callers; no longer changes the charge (R6, R9).
+  _options: ReportChargeOptions = {},
 ): Promise<ReportCharge> {
   const db = transactionClient ?? prisma;
   // Get the organization owner (Admin) - they own the subscription
@@ -534,8 +567,6 @@ export async function deductCreditsAndTrackUsage(
       throw new Error("INSUFFICIENT_CREDITS");
     }
     counter = "trial";
-  } else if (options.trialOnly) {
-    return { charged: false, counter: null };
   } else if (admin.subscriptionStatus === "ACTIVE") {
     // RA-6968 — the paid monthly cap is enforced ATOMICALLY here, not by the
     // caller's earlier canCreateReport() check. That check-then-increment split
@@ -629,21 +660,103 @@ export async function deductCreditsAndTrackUsage(
 }
 
 /**
- * Founder ruling R6: charge one trial report credit for a create path that has
- * never counted against a paid plan (a new job's report from the inspection
- * form, a report imported from an integration job). A trial at its limit is
- * refused with INSUFFICIENT_CREDITS; any other plan is left untouched and
- * `{ charged: false }` is returned, so paid plans are unchanged. Pass the
- * transaction client when the report is created inside one, so a failed
- * create rolls the charge back with it.
+ * Founder ruling R10, Phill McGurk, 21/12/2026 (D-043): starting a job from
+ * the inspection form with a client costs nothing. Its shell report is created
+ * with `reportChargePending: true`, and the charge (a trial credit, or a paid
+ * plan's monthly slot, R9) is taken here, once, when the report is first
+ * generated or written.
+ *
+ * Race-safe: the pending flag is cleared by a guarded updateMany, so of any
+ * number of concurrent first generations exactly one wins and is charged; the
+ * rest get `{ charged: false }`. A report that was never deferred (charged when
+ * it was created, or made before the ruling) is never charged here. If the
+ * charge is refused (INSUFFICIENT_CREDITS) the flag is put back, so the report
+ * stays owed and can be charged once the customer tops up.
+ *
+ * Pass the transaction client that writes the report, so a failed write rolls
+ * the charge back with it.
  */
-export async function chargeTrialReport(
+export async function chargeDeferredReport(
+  reportId: string,
   creatorUserId: string,
   transactionClient?: Prisma.TransactionClient,
 ): Promise<ReportCharge> {
-  return deductCreditsAndTrackUsage(creatorUserId, transactionClient, {
-    trialOnly: true,
+  const db = transactionClient ?? prisma;
+  const claimed = await db.report.updateMany({
+    where: { id: reportId, reportChargePending: true },
+    data: { reportChargePending: false },
   });
+  if (claimed.count === 0) return { charged: false, counter: null };
+  try {
+    return await deductCreditsAndTrackUsage(creatorUserId, transactionClient);
+  } catch (error) {
+    await db.report.updateMany({
+      where: { id: reportId, reportChargePending: false },
+      data: { reportChargePending: true },
+    });
+    throw error;
+  }
+}
+
+/**
+ * Give back a deferred first-report charge (R10) whose report write then
+ * failed outside a transaction: the credit or slot is refunded and the report
+ * is marked as owing its charge again. Best-effort, never throws (as
+ * refundCreditsAndTrackUsage).
+ */
+export async function refundDeferredReportCharge(
+  reportId: string,
+  creatorUserId: string,
+  charge: ReportCharge,
+): Promise<void> {
+  if (!charge.charged) return;
+  await refundCreditsAndTrackUsage(creatorUserId, charge);
+  await prisma.report
+    .updateMany({
+      where: { id: reportId, reportChargePending: false },
+      data: { reportChargePending: true },
+    })
+    .catch((err: unknown) => {
+      console.error(
+        `[refundDeferredReportCharge] could not re-mark report ${reportId} as owing its charge:`,
+        err instanceof Error ? err.message : err,
+      );
+    });
+}
+
+/**
+ * The early, friendly refusal for a report that still owes its first-report
+ * charge (R10) when the account has no report left: checked before AI tokens
+ * are spent. Null when the report owes nothing or the account can pay. The
+ * atomic charge is still chargeDeferredReport.
+ */
+export async function deferredReportRefusal(
+  reportChargePending: boolean | null | undefined,
+  userId: string,
+): Promise<{ reason: string; code: string; payRoute: string } | null> {
+  if (reportChargePending !== true) return null;
+  const can = await canCreateReport(userId);
+  if (can.allowed) return null;
+  const fallback = await reportLimitRefusalFor(userId);
+  return {
+    reason: can.reason ?? fallback.reason,
+    code: can.code ?? fallback.code,
+    payRoute: can.payRoute ?? fallback.payRoute,
+  };
+}
+
+/**
+ * The 402 body every route sends when a report charge is refused: the reason,
+ * the code and the upgrade / top-up path (R6, R9).
+ */
+export async function reportLimitResponseBody(userId: string): Promise<{
+  error: string;
+  code: string;
+  payRoute: string;
+  upgradeRequired: true;
+}> {
+  const r = await reportLimitRefusalFor(userId);
+  return { error: r.reason, code: r.code, payRoute: r.payRoute, upgradeRequired: true };
 }
 
 /**

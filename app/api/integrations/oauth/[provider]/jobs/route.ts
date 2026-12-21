@@ -23,9 +23,9 @@ import { INTEGRATION_IMPORT_FAILURE_MESSAGE } from "@/lib/integrations/sync-erro
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordFirstReportSaved } from "@/lib/analytics/first-report-saved";
 import {
-  chargeTrialReport,
+  deductCreditsAndTrackUsage,
   refundCreditsAndTrackUsage,
-  trialReportLimitRefusal,
+  reportLimitRefusalFor,
   type ReportCharge,
 } from "@/lib/report-limits";
 
@@ -230,10 +230,12 @@ export async function POST(
     const imported: string[] = [];
     const errors: Array<{ id: string; error: string }> = [];
     let firstCreatedReportId: string | null = null;
+    let limitReached: Awaited<ReturnType<typeof reportLimitRefusalFor>> | null =
+      null;
 
-    for (const externalJob of externalJobs) {
-      // Founder ruling R6: each imported report counts against the free
-      // trial's report limit. Paid plans are untouched (chargeTrialReport).
+    for (const [index, externalJob] of externalJobs.entries()) {
+      // Founder rulings R6 and R9 (21/12/2026): each imported report counts,
+      // against the trial's report limit or the paid plan's monthly allowance.
       let charge: ReportCharge | null = null;
       let reportCreated = false;
       try {
@@ -272,7 +274,7 @@ export async function POST(
         }
 
         // Create a report for this job
-        charge = await chargeTrialReport(session.user.id);
+        charge = await deductCreditsAndTrackUsage(session.user.id);
         const report = await prisma.report.create({
           data: {
             userId: session.user.id,
@@ -303,11 +305,12 @@ export async function POST(
           await refundCreditsAndTrackUsage(session.user.id, charge);
         }
         if (err instanceof Error && err.message === "INSUFFICIENT_CREDITS") {
-          // The trial's report limit is reached: stop, and say so.
-          errors.push({
-            id: externalJob.externalId,
-            error: trialReportLimitRefusal().reason,
-          });
+          // The report limit is reached (R6 trial, R9 paid): stop, and list
+          // this job and every one after it as not imported, with the reason.
+          limitReached = await reportLimitRefusalFor(session.user.id);
+          for (const notImported of externalJobs.slice(index)) {
+            errors.push({ id: notImported.externalId, error: limitReached.reason });
+          }
           break;
         }
         console.error("External job import error:", err);
@@ -341,9 +344,25 @@ export async function POST(
         errors,
         message:
           `Imported ${imported.length} jobs as reports from ${PROVIDER_CONFIG[provider].name}` +
-          (failed > 0 ? `; ${failed} could not be imported` : ""),
+          (failed > 0 ? `; ${failed} could not be imported` : "") +
+          (limitReached ? `. ${limitReached.reason}` : ""),
+        // R9: at the report limit the caller gets the reason, a code and the
+        // upgrade / top-up path, never a silently shortened import.
+        ...(limitReached
+          ? {
+              upgradeRequired: true,
+              limitReached: {
+                code: limitReached.code,
+                reason: limitReached.reason,
+                payRoute: limitReached.payRoute,
+              },
+            }
+          : {}),
       },
-      { status: nothingImported ? 422 : 200 },
+      {
+        status:
+          nothingImported && limitReached ? 402 : nothingImported ? 422 : 200,
+      },
     );
   } catch (error) {
     return fromException(request, error, { stage: "integration-jobs-import" });
