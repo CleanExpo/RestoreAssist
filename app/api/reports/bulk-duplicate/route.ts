@@ -166,8 +166,7 @@ export async function POST(request: NextRequest) {
         );
       }
       creditsRemaining = reservation.creditsRemaining;
-      // Trial full plan: a trial with too few credits is reserved uncharged
-      // (charged 0), so a failed duplication refunds exactly what was taken.
+      // A failed duplication refunds exactly what the reservation took.
       creditsUsed = reservation.charged;
     }
 

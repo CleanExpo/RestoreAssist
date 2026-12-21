@@ -29,6 +29,10 @@ import {
   parseEnumList,
 } from "@/lib/validation/parse-enum-list";
 import { scheduleZohoInspectionPush } from "@/lib/integrations/zoho/queue";
+import {
+  chargeTrialReport,
+  trialReportLimitRefusal,
+} from "@/lib/report-limits";
 
 class ReportClientChangedError extends Error {}
 class IdempotencyReservationLostError extends Error {}
@@ -768,6 +772,10 @@ export async function POST(request: NextRequest) {
           if (linked.count !== 1) throw new ReportClientChangedError();
         }
         if (client && !reportId) {
+          // Founder ruling R6: a new job's report counts against the free
+          // trial's report limit, charged in this transaction so a failed
+          // insert rolls the charge back. Paid plans are untouched.
+          await chargeTrialReport(userId, tx);
           const shell = await tx.report.create({
             data: {
               userId,
@@ -865,6 +873,18 @@ export async function POST(request: NextRequest) {
         ...(creationKey ? { headers: { "X-RestoreAssist-Idempotency-Completed-In-Transaction": "true" } } : {}),
       });
     } catch (error) {
+      if (error instanceof Error && error.message === "INSUFFICIENT_CREDITS") {
+        const refusal = trialReportLimitRefusal();
+        return NextResponse.json(
+          {
+            error: refusal.reason,
+            code: refusal.code,
+            payRoute: refusal.payRoute,
+            upgradeRequired: true,
+          },
+          { status: 402 },
+        );
+      }
       if (error instanceof IdempotencyReservationLostError) {
         const response = apiError(request, {
           code: "CONFLICT",

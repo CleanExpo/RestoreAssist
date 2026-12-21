@@ -20,7 +20,10 @@ import {
 import { isMyobEnabled, isQuickBooksEnabled } from "@/lib/flags/one-crm-flags";
 import { isUnderlayUrlImportEnabled } from "@/lib/sketch/underlay-import-flag";
 import { PRICING_CONFIG } from "@/lib/pricing";
-import { isInvoiceOnlinePaymentEnabled } from "@/lib/invoices/online-payment";
+import {
+  ADDON_COMING_SOON_LABEL,
+  addonComingSoon,
+} from "@/lib/billing/addon-access";
 
 export interface CoreCrmStep {
   key: "job" | "evidence" | "report" | "invoice";
@@ -151,9 +154,9 @@ export const ADDON_GUIDE: Readonly<Record<string, AddonGuideEntry>> = {
       "Recording a bank transfer or cash payment does not need this pack: every licence can mark an invoice paid.",
     needs:
       "Your own Stripe account, which you connect once. Card payments go straight to it.",
-    comingSoon: isInvoiceOnlinePaymentEnabled()
-      ? null
-      : "Online card payments are not switched on yet.",
+    comingSoon: addonComingSoon("PAYMENTS")
+      ? `${ADDON_COMING_SOON_LABEL}: online card payments are not switched on yet.`
+      : null,
   },
   CLIENT_COMMS: {
     purpose: "Send clients automatic Restoration Pulse emails about where their job is up to.",

@@ -339,4 +339,22 @@ Append-only record of resolved product and architecture decisions. New decisions
 
 ---
 
+### D-037 — The free trial is a hard limit of 10 reports, whatever AI key is used
+
+- **Status:** Supersedes D-030 for report credits only (the line "running out of report credits no longer refuses its work", the uncharged own-key report and the partial bulk charge) and the D-034 note that D-030 is unchanged. D-030 still governs add-ons, technician seats and integrations on a trial. Paid plans are unchanged.
+- **Decision:** Founder ruling R6, Phill McGurk, 21/12/2026, in chat: "The free trial is a hard limit of 10 reports, whatever AI key is used." A trial account cannot create an 11th report, even on its own key.
+- **Consequences:** The limit is the owner's trial credit counter (10 for new sign-ups, D-034), charged by one owner, `lib/report-limits.ts`: `canCreateReport` and `canCreateBulkReports` refuse a trial at its limit with `trialReportLimitRefusal()` (code `TRIAL_REPORT_LIMIT`, the plans page as the upgrade path); `deductCreditsAndTrackUsage` throws `INSUFFICIENT_CREDITS` on any AI key; `deductBulkCredits` is all-or-nothing. The two create paths that never charged anything now charge a trial through `chargeTrialReport` (a no-op for paid plans): a new job's report from the inspection form (inside the create transaction) and a report imported from an integration job (refunded if the create fails; the import stops at the limit and says so). Every charge is a guarded `updateMany` (`creditsRemaining >= n`), never read-then-write, so concurrent creates cannot pass the limit. Not report creation, and unchanged: the AI client summary on an existing report and lifecycle AI drafts on an inspection (they spend a credit on RestoreAssist's key path, or fall back to a template); the onboarding sample report (`isSample`), admin demo seed and test seed.
+- **Evidence:** `lib/__tests__/trial-hard-limit.r6.test.ts` (including 25 concurrent creates on 10 credits: exactly 10 charged); `lib/__tests__/trial-full-plan-credits.test.ts`, `lib/__tests__/trial-full-plan-bulk.test.ts`, `app/api/reports/bulk-duplicate/__tests__/trial-full-plan-route.test.ts`, `lib/__tests__/trial-report-cap.test.ts`, `lib/__tests__/report-limits.lifetime-access.test.ts` (updated from the overruled behaviour). **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
+### D-038 — The Payments add-on stays on sale, labelled "Coming soon", while card payments are off
+
+- **Status:** Amends D-035 (the add-on card's "not switched on yet" wording).
+- **Decision:** Founder ruling R5, Phill McGurk, 21/12/2026, in chat: keep selling the A$11 Payments add-on while online card payments are switched off; it is labelled "Coming soon".
+- **Consequences:** `addonComingSoon(sku)` and `ADDON_COMING_SOON_LABEL` in `lib/billing/addon-access.ts` are the one owner: true for PAYMENTS while `INVOICE_ONLINE_PAYMENT_ENABLED` is not "true". `GET /api/addons/catalog` sends `comingSoon` on every pack; every add-on card drawing (in-context offer, compact strip, full deck), the /pricing add-on table and the add-on guide show the label. Price (A$11/month), checkout and the buy button are unchanged (`addonFeatureLive` stays true for PAYMENTS). Known limit: /pricing and the guide are client code and read the server-only flag as off, so when the founder switches card payments on, those two still say "Coming soon" until they read it from the server.
+- **Evidence:** `lib/billing/__tests__/payments-addon-coming-soon.r5.test.ts`. **Date:** 2026-12-21. **Owner:** Phill McGurk.
+
+---
+
 _Non-blocking owner inputs still open (do not block V1 start): authorised drying-goal methodology source; the full per-stage water-damage completeness rule list (baseline minimum is specified; engine scaffolds now); per-organisation completeness baseline content; the approved retention matrix (D-017 — legal/privacy review before any automated destruction); pilot-partner selection. Tracked here, not escalated._

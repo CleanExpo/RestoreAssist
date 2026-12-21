@@ -15,6 +15,14 @@ vi.mock("next-auth", () => ({
   getServerSession: (...args: unknown[]) => getServerSession(...args),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+// Founder ruling R6: report creation charges the trial's report limit
+// (lib/report-limits.ts, tested in lib/__tests__/trial-hard-limit.r6.test.ts).
+// These tests are about the route; the owner is a paid plan here, untouched.
+vi.mock("@/lib/report-limits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/report-limits")>()),
+  chargeTrialReport: vi.fn(async () => ({ charged: false, counter: null })),
+  refundCreditsAndTrackUsage: vi.fn(async () => ({ refunded: true })),
+}));
 vi.mock("@/lib/integrations/subscription-guard", () => ({
   checkIntegrationAccess: (...args: unknown[]) =>
     checkIntegrationAccess(...args),
