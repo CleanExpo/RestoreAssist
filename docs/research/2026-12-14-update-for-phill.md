@@ -157,7 +157,7 @@ These are actions only you can authorise.
 | C1 | **Release the 32 saved changes to customers** | Everything in section 1 goes live. The site updates about 16 minutes after release. | Yes, with one walk-through straight after. |
 | C2 | **The credit-note database change** | Makes credit-note numbers unique per business, so no numbers are skipped. | Yes. It is small, and it removes the trade-off described in 1.4. |
 | C3 | **Merge your own safety work** (error tracking, health monitoring, data breach plan) | This is your `ra-ops-safety` work, which is ready and does not conflict with mine. | Yes. The breach plan matters for privacy law obligations. |
-| C4 | **The water damage standard's name on customer pages** | Your ruling says the edition is S500:2025, but an earlier decision (RA-8844) keeps the IICRC name off customer pages until you rule. Two customer-facing places still say "S500:2021": a line on the pricing page, and the instructions the AI follows when it writes scopes. | Rule on RA-8844 so both can be fixed. |
+| C4 | **The water damage standard's name on customer pages** | Your ruling says the edition is AS-IICRC S500:2025, but an earlier decision (RA-8844) keeps the IICRC name off customer pages until you rule. Two customer-facing places still say "S500:2021": a line on the pricing page, and the instructions the AI follows when it writes scopes. | Rule on RA-8844 so both can be fixed. |
 
 ---
 
@@ -210,7 +210,7 @@ database:
 | P10 | **A catastrophe surge option?** | Consider a short-term per-job option during declared disasters. In 2025, 255,000 of Australia's 294,000 weather claims were in Queensland, concentrated in a few events. |
 | P11 | **Existing and founding customers when prices change** | Keep current paying customers on their price for at least 12 months, and honour the founding customers' 60-day promise as made. |
 | P12 | **The A$22 lifetime option** | It is shown only to your own email address and looks like a test. Can we remove it? |
-| P13 | **The pricing page line "Reports structured on IICRC S500:2021 sections"** | Remove it, update it to S500:2025, or reword it without the standard's name? This depends on your RA-8844 ruling (C4). |
+| P13 | **The pricing page line "Reports structured on IICRC S500:2021 sections"** | Remove it, update it to AS-IICRC S500:2025, or reword it without the standard's name? This depends on your RA-8844 ruling (C4). |
 
 ---
 
