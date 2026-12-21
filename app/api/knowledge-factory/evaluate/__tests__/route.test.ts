@@ -7,6 +7,7 @@ vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: vi.fn().mockResolvedValue
 
 import { getServerSession } from "next-auth";
 import { applyRateLimit } from "@/lib/rate-limiter";
+import { FACTS } from "@/lib/knowledge-factory/facts";
 import { POST } from "../route";
 
 const session = getServerSession as unknown as ReturnType<typeof vi.fn>;
@@ -62,5 +63,34 @@ describe("POST /api/knowledge-factory/evaluate", () => {
     expect((await POST(req({ jurisdiction: "US", facts: {} }))).status).toBe(400);
     expect((await POST(req({ jurisdiction: "AU", facts: { yearBuilt: { $gt: 1 } } }))).status).toBe(400);
     expect((await POST(req("{not json", true))).status).toBe(400);
+  });
+
+  it("rejects a value the catalogue does not allow for that fact", async () => {
+    const post = async (facts: Record<string, unknown>) =>
+      (await POST(req({ jurisdiction: "NZ", facts }))).status;
+    // A mistyped activity used to pass, and the clearance plan silently lost its sampling step.
+    expect(
+      await post({ clandestineSuspected: true, propertyUse: "rental_residential", clandestineActivity: "typo" }),
+    ).toBe(400);
+    expect(await post({ waterCategory: 3 })).toBe(400);
+    expect(await post({ yearBuilt: "1960" })).toBe(400);
+    expect(await post({ clandestineSuspected: "true" })).toBe(400);
+  });
+
+  it("rejects a name inherited from Object, which is not a catalogue fact", async () => {
+    for (const name of ["constructor", "toString", "hasOwnProperty"]) {
+      const res = await POST(req({ jurisdiction: "AU", facts: { [name]: true } }));
+      expect(res.status, name).toBe(400);
+    }
+  });
+
+  it("accepts every value the catalogue offers", async () => {
+    for (const spec of Object.values(FACTS)) {
+      const values = spec.type === "enum" ? spec.options! : spec.type === "number" ? [0, 1995] : [true, false];
+      for (const value of values) {
+        const res = await POST(req({ jurisdiction: "AU", facts: { [spec.key]: value } }));
+        expect(res.status, `${spec.key}=${value}`).toBe(200);
+      }
+    }
   });
 });
