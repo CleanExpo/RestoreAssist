@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isDraft, isCancelled } from "@/lib/invoice-status";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import {
   InvoiceNotMutableError,
   lockInvoiceForMutation,
@@ -519,6 +520,7 @@ export async function PUT(
 
         return updated;
       });
+      await closeStaleCheckouts(id);
 
       await recordMutationAudit({
         resource: "invoice",
@@ -593,6 +595,7 @@ export async function PUT(
 
         return updated;
       });
+      await closeStaleCheckouts(id);
 
       await recordMutationAudit({
         resource: "invoice",
@@ -664,6 +667,9 @@ export async function DELETE(
         status: 409,
       });
     }
+
+    // First, while the rows naming its payment pages still exist.
+    await closeStaleCheckouts(id);
 
     // Delete invoice (cascade will handle related records). RA-8273: the
     // status is re-checked under the row lock; the read above is only an early
