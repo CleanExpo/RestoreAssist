@@ -200,7 +200,7 @@ export async function POST(
           class: damageClass,
           justification: finalJustification,
           standardReference:
-            standardReference ?? "IICRC S500:2021 §7.1 (technician recorded)",
+            standardReference ?? "AS-IICRC S500:2025 §7.1 (technician recorded)",
           confidence: confidence ?? 100,
           inputData: JSON.stringify({
             source: "manual_classification_tab",

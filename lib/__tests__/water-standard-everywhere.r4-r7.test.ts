@@ -134,62 +134,6 @@ const ALLOWED: Record<string, string> = {
     "the registry records the ANSI edition the Australian adoption adopts (AS_IICRC_ADOPTIONS.S500.adopts) and the history of the edition check",
 };
 
-/**
- * Files whose hand-typed S500:2021 literals are rewritten in the stacked PR on
- * top of this one (the repository's PR scope check stops one PR at 100 files).
- * That PR deletes this list; nothing may be added to it.
- */
-const PENDING_SWEEP_IN_NEXT_PR = new Set<string>([
-  "app/api/admin/seed-demo/route.ts",
-  "app/api/ai/vision/route.ts",
-  "app/api/inspections/[id]/classification/route.ts",
-  "app/api/inspections/[id]/classify/route.ts",
-  "app/api/inspections/[id]/dispute-pack/route.ts",
-  "app/api/inspections/[id]/generate-scope/route.ts",
-  "app/api/inspections/[id]/group-readings/route.ts",
-  "app/api/inspections/[id]/photos/[photoId]/labels/route.ts",
-  "app/api/inspections/[id]/route.ts",
-  "app/api/inspections/[id]/submit/route.ts",
-  "app/api/inspections/[id]/voice/checklist/route.ts",
-  "app/api/interviews/[id]/validate/route.ts",
-  "app/api/onboarding/status/route.ts",
-  "app/api/reports/generate-inspection-report/route.ts",
-  "app/compliance/page.tsx",
-  "app/dashboard/inspections/[id]/photos/page.tsx",
-  "components/DryingPlanTemplates.tsx",
-  "components/EquipmentSizingGuidelines.tsx",
-  "components/IICRCComplianceHelper.tsx",
-  "components/forms/guided-interview/InterviewValidationPanel.tsx",
-  "components/sketch/SketchMoistureLayer.tsx",
-  "lib/ai/claim-type-prompts.ts",
-  "lib/assessments/ai-prose.ts",
-  "lib/assessments/domains/biohazard.ts",
-  "lib/assessments/domains/storm.ts",
-  "lib/assessments/domains/water.ts",
-  "lib/assessments/types.ts",
-  "lib/documents/authority-catalogue.ts",
-  "lib/drying/material-mc-targets.ts",
-  "lib/drying/target-curve.ts",
-  "lib/equipment-calculator-storm.ts",
-  "lib/equipment-calculator.ts",
-  "lib/evidence/evidence-classes.ts",
-  "lib/evidence/step-reachability.ts",
-  "lib/export/scope-narrative.ts",
-  "lib/iicrc-checklists.ts",
-  "lib/live-teacher/tools/fill-scope-item.ts",
-  "lib/nir-jurisdictional-matrix.ts",
-  "lib/nir-scope-determination.ts",
-  "lib/nir-tiered-completion.ts",
-  "lib/portal/drying-timeline.ts",
-  "lib/reports/moisture-map.ts",
-  "lib/scope-biohazard.ts",
-  "lib/scope-narrative-prompts.ts",
-  "lib/scope-prelims.ts",
-  "lib/scope-storm.ts",
-  "lib/services/ai/validate-interview-response.ts",
-  "lib/swms/auto-generator.ts",
-]);
-
 function walk(dir: string, acc: string[] = []): string[] {
   let entries: string[];
   try {
@@ -224,7 +168,7 @@ describe("R4 guard — no S500:2021 in report, PDF, AI-prompt or page code", () 
     const offenders: string[] = [];
     for (const f of files) {
       const rel = relative(repoRoot, f);
-      if (rel in ALLOWED || PENDING_SWEEP_IN_NEXT_PR.has(rel)) continue;
+      if (rel in ALLOWED) continue;
       readFileSync(f, "utf8")
         .split("\n")
         .forEach((line, i) => {
@@ -238,7 +182,6 @@ describe("R4 guard — no S500:2021 in report, PDF, AI-prompt or page code", () 
     const want = standards.AS_IICRC_ADOPTIONS.S500.year;
     const offenders: string[] = [];
     for (const f of files) {
-      if (PENDING_SWEEP_IN_NEXT_PR.has(relative(repoRoot, f))) continue;
       for (const m of readFileSync(f, "utf8").matchAll(AS_CITE)) {
         if (Number(m[1]) !== want) offenders.push(`${relative(repoRoot, f)} ${m[0]}`);
       }

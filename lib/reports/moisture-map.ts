@@ -9,7 +9,7 @@
  * turn the persisted overlay into typed pins the PDF generator overlays on the
  * same page as the structural sketch, so both are "included" per the ticket.
  *
- * IICRC S500:2021 §8.1 moisture class + colour is the single source of truth
+ * AS-IICRC S500:2025 §8.1 moisture class + colour is the single source of truth
  * (lib/sketch/iicrc-utils), so the PDF map is faithful to the on-screen overlay.
  */
 
@@ -27,7 +27,7 @@ export interface MoistureMapPin {
   y: number;
   /** Wood-moisture-equivalent % reading. */
   wme: number;
-  /** IICRC S500:2021 §8.1 class, recomputed from `wme` for integrity. */
+  /** AS-IICRC S500:2025 §8.1 class, recomputed from `wme` for integrity. */
   iicrClass: IicrClass;
   /** Hex colour for the class (from the IICRC SSOT). */
   color: string;

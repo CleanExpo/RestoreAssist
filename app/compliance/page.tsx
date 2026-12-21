@@ -188,7 +188,7 @@ export default function CompliancePage() {
         </div>
       </section>
 
-      {/* What is S500:2021 */}
+      {/* What is AS-IICRC S500:2025 */}
       <section className="py-16 px-6">
         <div className="max-w-5xl mx-auto">
           <div className={`rounded-xl border p-8 ${card}`}>
