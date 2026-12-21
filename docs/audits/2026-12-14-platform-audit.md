@@ -339,7 +339,7 @@ information requests per claim go down once evidence lives in one place.
 
 ## Sources
 
-- Standards Australia, [AS-IICRC S500:2025](https://store.standards.org.au/product/as-iicrc-s500-2025); [Cleanfax: Australia standard published](https://cleanfax.com/australia-standard-published-as-iicrc-s500-standard-for-professional-water-damage-restoration/); [IICRC S500](https://iicrc.org/s500/)
+- Standards Australia, AS-IICRC S500:2025 (listed on store.standards.org.au); [Cleanfax: Australia standard published](https://cleanfax.com/australia-standard-published-as-iicrc-s500-standard-for-professional-water-damage-restoration/); [IICRC S500](https://iicrc.org/s500/)
 - Safe Work Australia, [Managing asbestos risks](https://safeworkaustralia.gov.au/safety-topic/hazards/asbestos/managing-risks) and [Asbestos registers guide, August 2023](https://www.safeworkaustralia.gov.au/sites/default/files/2023-09/guidance_material_-_asbestos_registers_guide_-_august_2023.pdf); [SafeWork NSW asbestos registers](https://www.safework.nsw.gov.au/resource-library/asbestos-publications/asbestos-registers-and-management-plans-fact-sheet)
 - ATO, [Tax invoices](https://www.ato.gov.au/businesses-and-organisations/gst-excise-and-indirect-taxes/gst/tax-invoices)
 - OAIC, [Notifiable data breach scheme](https://www.oaic.gov.au/privacy/privacy-guidance-for-organisations-and-government-agencies/preventing-preparing-for-and-responding-to-data-breaches/data-breach-preparation-and-response/part-4-notifiable-data-breach-ndb-scheme)

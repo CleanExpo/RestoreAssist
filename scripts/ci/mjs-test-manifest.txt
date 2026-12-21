@@ -46,6 +46,7 @@ scripts/ci/__tests__/gate-entry-symlink.test.mjs                  run
 scripts/ci/__tests__/cli-entry-exit.test.mjs                      run
 scripts/ci/__tests__/no-argv-guard.test.mjs                       run
 scripts/ci/__tests__/test-with-db-guard.test.mjs                  run
+scripts/ci/__tests__/migration-roundtrip-cleanup.test.mjs         run
 scripts/ci/__tests__/verify-database-identity.test.mjs            run
 scripts/ci/__tests__/verify-production-environment.test.mjs       run
 scripts/ci/__tests__/verify-release-gate-run.test.mjs             run

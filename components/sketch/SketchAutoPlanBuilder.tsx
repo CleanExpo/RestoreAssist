@@ -10,14 +10,14 @@
 
 import { useId, useMemo, useState } from "react";
 import {
-  AlertTriangle,
-  ArrowLeft,
-  DoorOpen,
-  ListPlus,
-  Loader2,
-  Ruler,
-  Wand2,
-} from "lucide-react";
+  ChromeAlertTriangle,
+  ChromeArrowLeft,
+  ChromeDoor,
+  ChromePlus,
+  ChromeRuler,
+  ChromeSparkle,
+  ChromeSpinner,
+} from "@/components/brand/chrome-icons";
 import { cn } from "@/lib/utils";
 import { parseRoomList, type RoomZone } from "@/lib/sketch/room-list-parser";
 import {
@@ -145,7 +145,7 @@ export function SketchAutoPlanBuilder({
           className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/12 text-white/70 hover:bg-white/5"
           aria-label="Back to start options"
         >
-          <ArrowLeft size={16} />
+          <ChromeArrowLeft size={16} />
         </button>
         <div className="space-y-1">
           <h2 className="text-lg font-semibold text-white tracking-tight">
@@ -168,7 +168,7 @@ export function SketchAutoPlanBuilder({
                 onClick={() => setText(seedText)}
                 className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-brand-cta/20 border border-brand-harbour-light/40 px-3 text-xs font-medium text-white hover:bg-brand-cta/30"
               >
-                <ListPlus size={14} />
+                <ChromePlus size={14} />
                 Use the {seedCount} room{seedCount === 1 ? "" : "s"} on this job
               </button>
             )}
@@ -249,7 +249,7 @@ export function SketchAutoPlanBuilder({
               <LayoutPreview layout={layout} />
             ) : (
               <div className="flex h-40 flex-col items-center justify-center gap-2 text-center text-xs text-white/40">
-                <Wand2 size={20} className="text-brand-harbour-light" />
+                <ChromeSparkle size={20} className="text-brand-harbour-light" />
                 The plan appears here as you type.
               </div>
             )}
@@ -258,11 +258,11 @@ export function SketchAutoPlanBuilder({
           {layout && (
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-white/70 tabular-nums">
               <span className="inline-flex items-center gap-1">
-                <Ruler size={13} /> {layout.rooms.length} room
+                <ChromeRuler size={13} /> {layout.rooms.length} room
                 {layout.rooms.length === 1 ? "" : "s"} · {fmt(layout.totalAreaM2)} m²
               </span>
               <span className="inline-flex items-center gap-1">
-                <DoorOpen size={13} /> {doors} door{doors === 1 ? "" : "s"}
+                <ChromeDoor size={13} /> {doors} door{doors === 1 ? "" : "s"}
                 {gaps > 0 ? ` · ${gaps} open-plan` : ""}
               </span>
             </div>
@@ -302,14 +302,14 @@ export function SketchAutoPlanBuilder({
             <div role="status" className="space-y-1 rounded-xl border border-amber-400/25 bg-amber-500/8 p-2.5 text-[11px] leading-snug text-amber-50/90">
               {parsed.needsSize.length > 0 && (
                 <p className="flex gap-1.5">
-                  <AlertTriangle size={13} className="mt-px shrink-0 text-amber-300" />
+                  <ChromeAlertTriangle size={13} className="mt-px shrink-0 text-amber-300" />
                   Add a size for {parsed.needsSize.join(", ")}. Rooms without a
                   size are left out.
                 </p>
               )}
               {squared.length > 0 && (
                 <p className="flex gap-1.5">
-                  <AlertTriangle size={13} className="mt-px shrink-0 text-amber-300" />
+                  <ChromeAlertTriangle size={13} className="mt-px shrink-0 text-amber-300" />
                   Only an area was given for {squared.join(", ")}, so{" "}
                   {squared.length === 1 ? "it is" : "they are"} drawn square.
                   Replace with length x width for the true shape.
@@ -317,13 +317,13 @@ export function SketchAutoPlanBuilder({
               )}
               {parsed.problems.map((p) => (
                 <p key={p} className="flex gap-1.5">
-                  <AlertTriangle size={13} className="mt-px shrink-0 text-amber-300" />
+                  <ChromeAlertTriangle size={13} className="mt-px shrink-0 text-amber-300" />
                   {p}
                 </p>
               ))}
               {layout && layout.noAccess.length > 0 && (
                 <p className="flex gap-1.5">
-                  <DoorOpen size={13} className="mt-px shrink-0 text-amber-300" />
+                  <ChromeDoor size={13} className="mt-px shrink-0 text-amber-300" />
                   No sensible door was found for {layout.noAccess.join(", ")}.
                   Add one with the Door tool.
                 </p>
@@ -347,7 +347,7 @@ export function SketchAutoPlanBuilder({
           disabled={!layout || building}
           className="flex flex-1 items-center justify-center gap-2 min-h-11 rounded-xl bg-brand-cta text-white text-sm font-semibold hover:bg-brand-cta-hover disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          {building ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
+          {building ? <ChromeSpinner size={15} className="animate-spin" /> : <ChromeSparkle size={15} />}
           {building
             ? "Building plan…"
             : layout
