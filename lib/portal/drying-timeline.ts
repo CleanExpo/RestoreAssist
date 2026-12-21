@@ -20,7 +20,7 @@ import {
 
 const DEFAULT_CATEGORY = "Category 2";
 const DEFAULT_CLASS = "Class 2";
-// S500:2021 §12.2.2 reference conditions used by the target-curve model
+// AS-IICRC S500:2025 §12.2.2 reference conditions used by the target-curve model
 // (see lib/drying/target-curve.ts REF_ROOM_M3 / REF_DEHU_LPD) — the portal
 // has no per-area room-volume/dehumidifier-capacity fields to draw on, so it
 // projects against the same reference conditions the drying-goal route falls

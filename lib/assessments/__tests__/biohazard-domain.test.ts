@@ -71,7 +71,7 @@ describe("biohazardDomain — happy paths per type", () => {
     ]);
 
     // Citations include S500:2021 + state EPA.
-    expect(r.data.citations.some((c) => c.standard === "IICRC S500:2021")).toBe(
+    expect(r.data.citations.some((c) => c.standard === "AS-IICRC S500:2025" /* founder ruling R4 */)).toBe(
       true,
     );
     expect(r.data.citations.some((c) => c.standard.includes("EPA"))).toBe(true);

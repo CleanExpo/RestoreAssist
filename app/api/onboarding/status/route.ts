@@ -171,7 +171,7 @@ export async function GET(request: NextRequest) {
         required: false, // Informational — produced from an inspection
         title: "Generate your first report",
         description:
-          "Produce an IICRC S500:2021 draft from the evidence you captured; you review and approve before it goes to the client.",
+          "Produce an AS-IICRC S500:2025 draft from the evidence you captured; you review and approve before it goes to the client.",
         route: "/dashboard/reports/new",
       },
       business_profile: {

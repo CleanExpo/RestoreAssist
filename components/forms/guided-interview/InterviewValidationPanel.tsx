@@ -1,9 +1,9 @@
 /**
- * RA-1214 — IICRC S500:2021 Validation Panel
+ * RA-1214 — AS-IICRC S500:2025 Validation Panel
  *
  * Advisory-only panel rendered on the interview summary screen. User presses
  * "Run IICRC validation" to POST their answers to Claude Haiku, which returns
- * findings with S500:2021 section citations. Red alerts for errors, amber for
+ * findings with AS-IICRC S500:2025 section citations. Red alerts for errors, amber for
  * warnings. Empty findings list shows a clean confirmation.
  *
  * Does NOT block report generation — purely guidance.
