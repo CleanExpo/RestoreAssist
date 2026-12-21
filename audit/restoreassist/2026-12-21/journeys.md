@@ -99,13 +99,13 @@ flowchart LR
   A -->|invoice.payment_failed| PD[PAST_DUE → AI calls 402]
   A -->|subscription.deleted| CX[CANCELED]
   T -->|trialEndsAt passed| EX[EXPIRED → paywall /subscribe]
-  RS[cron reconcile-stripe daily] --> A
 ```
 
 Return pages: `/dashboard/success` (subscription, add-ons, lifetime). Crons: `trial-reminders`,
-`winback`, `reconcile-stripe`, `retry-failed-webhooks`. Scheduler: GitHub `cron-production.yml`
-plus the app's own five-minute scheduler (D-033); all 32 cron routes are in
-`lib/cron/production-schedule.ts` (checked).
+`winback`, `retry-failed-webhooks`. Scheduler: GitHub `cron-production.yml`
+plus the app's own five-minute scheduler (D-033); all 32 cron routes are listed in
+`lib/cron/production-schedule.ts` (checked): 9 run in production, 23 are excluded. `reconcile-stripe` is excluded, so no
+daily job corrects a licence when a Stripe webhook is missed.
 
 ## J9. Add-on purchase → entitlement → feature unlocked
 

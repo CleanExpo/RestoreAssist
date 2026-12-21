@@ -30,7 +30,7 @@ safety rule.
 1. **Trial gives 50 report credits, not 10** (D-01). Live on /pricing and /signup.
 2. **A A$99 customer paid by bank transfer cannot mark the invoice paid or close the job** without buying the A$11 Payments add-on (D-02). Your 17/12 ruling says every licence can.
 3. **Customer pages still say "IICRC S500:2021"** (D-06), against your 14/12 ruling.
-4. **Test-only "sign in as anyone" routes rely on one switch in production**, because the second safety check looks for Vercel and the app runs on DigitalOcean (D-03). Not switched on today.
+4. **Test-only "sign in as anyone" routes rely on one switch in production**, because the second safety check looks for Vercel and the app runs on DigitalOcean (D-03). Whether it is switched on in production is UNVERIFIED.
 5. **Trial credits get eaten by AI summaries and drafts**, not just reports (D-04), so a trial user sees fewer reports than promised.
 
 ## What needs your GO

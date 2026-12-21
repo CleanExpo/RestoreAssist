@@ -92,6 +92,17 @@ test("J1c New Zealand visitor can switch pricing and sign-up to New Zealand", as
     if (path === "/pricing") await shot(page, "J1c", info.project.name);
   }
   expect(seen).toEqual({ "/pricing": true, "/signup": true });
+  // A label is not a working switch: use it, and the page must then show New Zealand dollars.
+  for (const path of ["/pricing", "/signup"]) {
+    await page.goto(path);
+    const nz = /New Zealand|\bNZ\b|NZD/;
+    const list = page.locator("select").filter({ hasText: nz });
+    if (await list.count()) {
+      const option = await list.first().locator("option").filter({ hasText: nz }).first().getAttribute("value");
+      await list.first().selectOption(option);
+    } else await page.locator("button, a, label, [role=switch], [role=radio]").filter({ hasText: nz }).first().click();
+    await expect(page.locator("main, body").first()).toContainText(/NZD \$?\d|NZ\$\s?\d|\$\d+ NZD/);
+  }
 });
 
 test("J1d trial credits on pricing and sign-up match the founder ruling of 10", async ({ page }) => {

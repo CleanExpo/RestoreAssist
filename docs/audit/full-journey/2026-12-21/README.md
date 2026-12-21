@@ -49,8 +49,19 @@ J1c, J1d and J10z already fail on the live site.
 
 ```bash
 cd docs/audit/full-journey/2026-12-21/__tests__
-PROD_SHA=<deploymentSha from /api/health> LANE=lane-a npx playwright test -c playwright.config.ts production.spec.ts
+PROD_SHA=<deploymentSha from /api/health> LANE=lane-a-rerun npx playwright test -c playwright.config.ts production.spec.ts
 python3 ../check_evidence.py
 ```
+
+`LANE` names the evidence folder. Use a new name each time, as above: `lane-a` and `lane-b` hold the results the matrix
+quotes for commit `5414ec69`, and must not be overwritten. `check_evidence.py` checks those committed results. To replace
+them, run both lanes on the new commit and update the matrix in the same change.
+
+Screen sizes are Playwright's iPad Pro 11 (834 wide) and iPhone 15 (393 wide), and 1440 for desktop. 768 and 390 were not tested.
+
+Lane B's spec is kept as Cursor wrote it. Fix two gaps before its next run:
+
+- J1c looks for a New Zealand control but does not use it. It failed because there is none; a label alone must not pass.
+- J10 accepts "Too many requests" after the refresh. The first load of each link is checked properly.
 
 These specs check production, so they are not in the pull request checks.

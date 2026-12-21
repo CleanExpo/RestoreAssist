@@ -12,6 +12,12 @@ from pathlib import Path
 DEVICES = ("desktop", "tablet", "mobile")
 
 
+def report_targets(path):
+    """{device: site address} the run was pointed at, as Playwright recorded it."""
+    ran = json.loads(path.read_text())["config"].get("filteredProjects", [])
+    return {p["name"]: (p.get("use", {}).get("baseURL") or "").rstrip("/") for p in ran}
+
+
 def report_results(path):
     """{(row id, device): "PASS" | "FAIL"} from a Playwright JSON report. A row fails if any of its tests fail."""
     out = {}
@@ -38,6 +44,7 @@ def check(base):
     sha = m["production"]["sha"]
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         fails.append("production sha is not a full commit")
+    url = m["production"]["url"].rstrip("/")
     lanes = {}
     for lane, info in m["lanes"].items():
         if info["status"] != "run":
@@ -47,6 +54,10 @@ def check(base):
         lanes[lane] = report_results(base / info["report"])
         if not lanes[lane]:
             fails.append(f"{lane} report holds no journey tests")
+        targets = report_targets(base / info["report"])
+        for d in DEVICES:
+            if targets.get(d) != url:
+                fails.append(f"{lane} {d}: the report's target is {targets.get(d) or 'not recorded'}, not {url}")
     if any(lanes.get("lane-a", {}).get(("CONTROL", d)) != "PASS" for d in DEVICES):
         fails.append("lane-a write-block control did not pass on every device")
 
@@ -73,8 +84,23 @@ def check(base):
                 if not f.is_file() or f.stat().st_size == 0:
                     fails.append(f"{row['id']}: evidence missing or empty: {e}")
 
+    # The other direction: a check the report holds must not be left out of the matrix.
+    for lane, seen in lanes.items():
+        claimed = {row["id"] for row in m["checks"] if lane in row["lanes"]}
+        for missing in sorted({row_id for row_id, _ in seen} - claimed - {"CONTROL"}):
+            fails.append(f"{missing}: in the {lane} report but not in the matrix")
+
     for j in m["journeys"]:
         for who, v in j["verdicts"].items():
+            if v["result"] != "NOT RUN":
+                if v["sha"] != sha:
+                    fails.append(f"{j['id']}: {who} verdict is for {v['sha']}, not production {sha}")
+                if not v["evidence"]:
+                    fails.append(f"{j['id']}: {who} verdict lists no evidence")
+                for e in v["evidence"]:
+                    f = base / e
+                    if not f.is_file() or f.stat().st_size == 0:
+                        fails.append(f"{j['id']}: {who} verdict evidence missing or empty: {e}")
             if v["result"] == "PASS" and (j["not_tested"] or set(rows.get(j["id"], ["none"])) != {"PASS"}):
                 fails.append(f"{j['id']}: {who} says PASS but part of the journey failed or was not tested")
     return fails, len(m["checks"])

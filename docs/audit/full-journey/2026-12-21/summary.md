@@ -2,7 +2,9 @@
 
 **0 of 10 journeys are LIVE AND PROVEN. RestoreAssist is not signed off.** The baseline was also 0 of 10.
 
-Sign-off gate: `signoff_gate.py exit 1` (not proven).
+Sign-off gate: `signoff_gate.py exit 1` (not proven). The gate is in the `full-journey-audit` skill (CleanExpo/skills-library,
+PR #474), not in this repository: `python3 <skill folder>/scripts/signoff_gate.py coverage-matrix.json`. The separate
+`check_evidence.py` here only proves that the matrix matches the test reports.
 
 ## What was tested
 

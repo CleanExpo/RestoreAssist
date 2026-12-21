@@ -62,8 +62,8 @@ P3 = tidy-up. No code was changed this round except the D-11 doc line.
   The RA-6940 invariant "forging a session on the real production app needs TWO env
   misconfigurations" is therefore one: `ALLOW_TEST_HELPERS=true` alone enables session forging,
   and `INTEGRATION_DEV_MODE=true` alone enables mock OAuth in production.
-- **Today:** neither flag is in `.do/app.yaml`, so this is latent, not exploited. The live
-  environment's variables were not read (owner-only). `lib/stripe.ts` and
+- **Today:** neither flag is in `.do/app.yaml`, but the live environment's variables were not
+  read (owner-only). Whether either flag is on in production, or was ever used, is UNVERIFIED. `lib/stripe.ts` and
   `lib/credential-vault.ts` fall back to `NODE_ENV` and are not affected.
 - **Fix:** one `isProductionDeployment()` helper (true on DigitalOcean production by an explicit
   `DEPLOY_ENV=production` or the `restoreassist.app` host), used by all four guards; a guard test
@@ -79,8 +79,9 @@ P3 = tidy-up. No code was changed this round except the D-11 doc line.
 - **Code:** `lib/pricing.ts:81,126`, `components/pricing/TierComparison.tsx:204,207`,
   `app/solutions/page.tsx:47`, `app/compliance/page.tsx:134,298`; 139 non-test source files contain
   `S500:2021` (some are internal and may be allowed).
-- **Fix:** Phill confirms which ruling applies to customer pages; then route every customer
-  string through `standardCite()` and add a guard test over customer-facing files.
+- **Fix:** Phill confirms which ruling applies to customer pages; then either
+  remove the reference or use the citation the ruling allows, and add a guard test over customer-facing files.
+  `standardCite("S500")` returns `S500:2021` today, so using it alone would keep the wrong year.
 
 ## D-04 (P2) Trial report credits are spent by non-report AI actions
 
@@ -130,7 +131,8 @@ P3 = tidy-up. No code was changed this round except the D-11 doc line.
 
 ## Checked and found sound (static unless stated)
 
-- All 32 cron routes are scheduled (`lib/cron/production-schedule.ts`).
+- All 32 cron routes are accounted for in `lib/cron/production-schedule.ts`: 9 run in production and 23 are excluded,
+  each with a reason. `reconcile-stripe` is one of the excluded.
 - Five token routes serve `noindex` from their layouts; live `robots.txt` does not Disallow them (observed).
 - Bad public-invoice token shows a clear error (observed live).
 - All four signup writers grant the same trial from one constant (J2).
