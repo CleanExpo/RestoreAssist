@@ -6,6 +6,9 @@ import { assertInspectionAssignedWrite } from "@/lib/auth/assert-tenancy";
 import { uploadToCloudinary } from "@/lib/cloudinary";
 import { apiError, fromException } from "@/lib/api-errors";
 
+/** Matches the evidence photo cap (app/api/inspections/[id]/evidence/route.ts). */
+const MAX_FLOOR_PLAN_BYTES = 20 * 1024 * 1024;
+
 // POST - Upload floor plan image
 export async function POST(
   request: NextRequest,
@@ -55,6 +58,16 @@ export async function POST(
         code: "VALIDATION",
         message: "File is required",
         status: 400,
+      });
+    }
+
+    // Guard before arrayBuffer() — multipart bypasses Next.js body size
+    // limits, so without this any size was read into server memory.
+    if (file.size > MAX_FLOOR_PLAN_BYTES) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Floor plan too large — maximum 20 MB",
+        status: 413,
       });
     }
 
