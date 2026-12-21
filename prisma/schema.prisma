@@ -242,6 +242,7 @@ model User {
   creditNotes       CreditNote[]       @relation("UserCreditNotes")
   recurringInvoices RecurringInvoice[] @relation("UserRecurringInvoices")
   invoiceSequences  InvoiceSequence[]  @relation("UserInvoiceSequences")
+  creditNoteSequences CreditNoteSequence[] @relation("UserCreditNoteSequences")
   invoiceAuditLogs  InvoiceAuditLog[]  @relation("UserInvoiceAuditLogs")
 
   // User feedback (trial / product feedback)
@@ -5402,7 +5403,7 @@ model InvoicePaymentAllocation {
 model CreditNote {
   id String @id @default(cuid())
 
-  creditNoteNumber String           @unique // "CN-2024-0001"
+  creditNoteNumber String // "CN-2024-0001", unique per owner (RA-8069)
   status           CreditNoteStatus @default(DRAFT)
 
   // Dates
@@ -5442,9 +5443,24 @@ model CreditNote {
   // Relations
   lineItems CreditNoteLineItem[]
 
-  @@index([userId, creditNoteNumber])
+  @@unique([userId, creditNoteNumber])
   @@index([invoiceId])
   @@index([status])
+}
+
+// One credit-note counter per business per year (RA-8069). Keyed on the
+// business owner, so every member of a business draws from one sequence.
+model CreditNoteSequence {
+  id         String @id @default(cuid())
+  year       Int
+  lastNumber Int    @default(0)
+  userId     String
+  user       User   @relation("UserCreditNoteSequences", fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, year])
 }
 
 // Credit Note Line Items
