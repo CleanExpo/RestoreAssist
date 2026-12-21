@@ -107,13 +107,6 @@ function owner(plan: Record<string, unknown>, credits: number) {
 }
 const onTrial = { subscriptionStatus: "TRIAL", trialEndsAt: at(10) };
 
-type ChargeTrialReport = (
-  creatorUserId: string,
-  db?: unknown,
-) => Promise<{ charged: boolean; counter?: string | null }>;
-const chargeTrialReport = (limits as unknown as { chargeTrialReport?: ChargeTrialReport })
-  .chargeTrialReport;
-
 beforeEach(() => {
   vi.clearAllMocks();
   users.clear();
@@ -182,49 +175,46 @@ describe("R6 — the limit holds under concurrency", () => {
   });
 });
 
-describe("R6 — chargeTrialReport, for create paths that do not charge a paid plan", () => {
-  it("exists in the one owner", () => {
-    expect(typeof chargeTrialReport).toBe("function");
-  });
+// Founder rulings R9 and R10 (21/12/2026) overrule the trial-only charge
+// these paths used: an inspection-form report and an imported report now count
+// on paid plans too (R9), and a job's report is charged when it is first
+// created, not when the job is started (R10). The four chargeTrialReport tests
+// that stood here ("exists in the one owner", "charges a trial one credit",
+// "refuses a trial with no credits left", "leaves a paid plan untouched") are
+// replaced by lib/__tests__/report-allowance.r9-r10.test.ts. A trial is still
+// held to its limit on both paths:
+describe("R6 — still held on the paths R9 and R10 changed", () => {
+  type Deferred = (reportId: string, userId: string, db?: unknown) => Promise<{ charged: boolean; counter?: string | null }>;
+  const chargeDeferredReport = (limits as unknown as { chargeDeferredReport?: Deferred }).chargeDeferredReport;
 
-  it("charges a trial one credit", async () => {
-    const row = owner(onTrial, 3);
-    await expect(chargeTrialReport!("owner")).resolves.toMatchObject({
-      charged: true,
-      counter: "trial",
-    });
-    expect(row.creditsRemaining).toBe(2);
-  });
-
-  it("refuses a trial with no credits left", async () => {
+  it("an imported report on a trial with no credits left is refused", async () => {
     owner(onTrial, 0);
-    await expect(chargeTrialReport!("owner")).rejects.toThrow("INSUFFICIENT_CREDITS");
+    await expect(limits.deductCreditsAndTrackUsage("owner")).rejects.toThrow("INSUFFICIENT_CREDITS");
   });
 
-  it("leaves a paid plan untouched", async () => {
-    const row = owner({ subscriptionStatus: "ACTIVE", trialEndsAt: null }, 0);
-    await expect(chargeTrialReport!("owner")).resolves.toEqual({
-      charged: false,
-      counter: null,
-    });
-    expect(row.monthlyReportsUsed).toBe(0);
+  it("a job's first report is charged through the owner when it is first created", () => {
+    expect(typeof chargeDeferredReport).toBe("function");
   });
 });
 
 describe("R6 — every path that creates a report is held to the limit", () => {
-  it("a new job's report (inspection with a client) is charged inside its transaction", () => {
+  // R10 overrules "a new job's report (inspection with a client) is charged
+  // inside its transaction": starting a job now costs nothing; the shell is
+  // marked for a deferred charge instead.
+  it("a new job's report (inspection with a client) is marked for a deferred charge, not charged at the start", () => {
     const src = read("app/api/inspections/route.ts");
     const shell = src.indexOf("const shell = await tx.report.create");
     expect(shell).toBeGreaterThan(0);
-    const before = src.slice(Math.max(0, shell - 600), shell);
-    expect(before).toMatch(/chargeTrialReport\(\s*userId,\s*tx\s*\)/);
+    expect(src.slice(Math.max(0, shell - 600), shell)).not.toMatch(/chargeTrialReport\(|deductCreditsAndTrackUsage\(/);
+    expect(src.slice(shell, shell + 900)).toMatch(/reportChargePending:\s*true/);
   });
 
+  // R9 overrules the trial-only charge here: the full owner charge applies.
   it("a report imported from an integration job is charged, and refunded if the create fails", () => {
     const src = read("app/api/integrations/oauth/[provider]/jobs/route.ts");
     const create = src.indexOf("const report = await prisma.report.create");
     expect(create).toBeGreaterThan(0);
-    expect(src.slice(Math.max(0, create - 600), create)).toMatch(/chargeTrialReport\(/);
+    expect(src.slice(Math.max(0, create - 600), create)).toMatch(/deductCreditsAndTrackUsage\(/);
     expect(src).toMatch(/refundCreditsAndTrackUsage\(/);
   });
 

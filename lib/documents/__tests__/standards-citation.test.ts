@@ -38,25 +38,26 @@ describe("the certificate names the standard that governs THIS job", () => {
     expect(resolved.every((r) => r.isAustralianAdoption)).toBe(true);
   });
 
-  // Founder ruling R7 (21/12/2026): NZ cites the same water standard as AU,
-  // AS-IICRC S500:2025. The ruling names the water standard only, so NZ mould
-  // work keeps the ANSI publication. (Replaces "uses the ANSI publication on a
-  // New Zealand job", which R7 overrules for S500.)
-  it("cites AS-IICRC S500:2025 for water and the ANSI S520 on a New Zealand job", () => {
+  // Founder rulings R7 and R8 (21/12/2026): NZ cites the same standards as
+  // AU, AS-IICRC S500:2025 for water and AS-IICRC S520:2025 for mould. (R8
+  // replaces "cites AS-IICRC S500:2025 for water and the ANSI S520 on a New
+  // Zealand job" and "keeps the countries' designations different where the
+  // rulings differ".)
+  it("cites the Australian adoptions on a New Zealand job, the same as AU (R7, R8)", () => {
     const resolved = citedStandards(cert(), "NZ");
     expect(resolved.map((r) => r.designation)).toEqual([
       AS_IICRC_ADOPTIONS.S500.designation,
-      STANDARDS_VERSIONS.S520.designation,
+      AS_IICRC_ADOPTIONS.S520.designation,
     ]);
+    expect(resolved.map((r) => r.designation)).not.toContain(STANDARDS_VERSIONS.S520.designation);
   });
 
-  it("keeps the countries' designations different where the rulings differ", () => {
-    // Water is the same by ruling (R7); mould still proves the resolver is
-    // jurisdiction-aware.
+  it("still resolves by jurisdiction: an INTL job keeps the ANSI publications", () => {
     const au = citedStandards(cert(), "AU").map((r) => r.designation);
     const nz = citedStandards(cert(), "NZ").map((r) => r.designation);
-    expect(au[0]).toBe(nz[0]);
-    expect(au[1]).not.toBe(nz[1]);
+    const intl = citedStandards(cert(), "INTL").map((r) => r.designation);
+    expect(nz).toEqual(au);
+    expect(intl).not.toEqual(au);
   });
 
   it("names nothing when the job's country was never recorded", () => {
