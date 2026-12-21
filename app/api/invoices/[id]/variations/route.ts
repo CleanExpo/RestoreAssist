@@ -388,6 +388,13 @@ export async function POST(
             customerPhone: originalInvoice.customerPhone,
             customerAddress: originalInvoice.customerAddress,
             customerABN: originalInvoice.customerABN,
+            // RA-8070: the variation is in the parent's currency. Without this
+            // the column default "AUD" applied, and Stripe checkout, Xero sync,
+            // draft edits and credit notes all read the stored currency.
+            currency: originalInvoice.currency,
+            ...(originalInvoice.exchangeRate != null
+              ? { exchangeRate: originalInvoice.exchangeRate }
+              : {}),
             subtotalExGST: subtotal,
             gstAmount: gst,
             totalIncGST: total,
