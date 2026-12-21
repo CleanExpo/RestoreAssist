@@ -37,6 +37,12 @@ vi.mock("@/lib/report-limits", async (importOriginal) => {
     ),
   };
 });
+vi.mock("@/lib/services/integrations/select-oauth", () => ({
+  selectOAuthIntegration: vi.fn(async () => ({
+    ok: true,
+    data: { id: "integration_1", workspaceId: null },
+  })),
+}));
 vi.mock("@/lib/integrations/subscription-guard", () => ({
   checkIntegrationAccess: (...args: unknown[]) => checkIntegrationAccess(...args),
   createSubscriptionRequiredResponse: (result: unknown) => ({ error: "Subscription required", result }),

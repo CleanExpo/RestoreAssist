@@ -731,6 +731,11 @@ model Report {
   insuranceType   String
   totalCost       Float?
   isSample        Boolean      @default(false) // RA-1239: seeded demo row
+  // Founder ruling R10 (21/12/2026, D-043): a job started from the inspection
+  // form with a client gets this shell report uncharged. The report credit or
+  // monthly slot is taken once, by chargeDeferredReport() in
+  // lib/report-limits.ts, when the report is first generated or written.
+  reportChargePending Boolean @default(false)
 
   // RA-1192: AI-generated one-line synopsis for the reports table row.
   // Plain text, <= 20 words, Australian English. Generated on demand via

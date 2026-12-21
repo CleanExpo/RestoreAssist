@@ -877,8 +877,9 @@ export type StandardKey = keyof typeof STANDARDS_VERSIONS;
  * "Australia/New Zealand", but that is template text, not a joint designation —
  * docs/marketing/pillar-c/icp-nz.md:144 records the same finding from independent
  * NZ research. NZ therefore fell back to the ANSI publication until founder
- * ruling R7 (21/12/2026, D-040): NZ now cites AS-IICRC S500:2025 for water, as a
- * citation policy (see `hasAsAdoption`). S520 in NZ still falls back to ANSI.
+ * rulings R7 and R8 (21/12/2026, D-040, D-041): NZ now cites the Australian
+ * adoptions, AS-IICRC S500:2025 and AS-IICRC S520:2025, the same as AU, as a
+ * citation policy (see `hasAsAdoption`).
  *
  * Verified 2026-08-31 against the Standards Australia catalogue and the IICRC's
  * own publication announcement (iicrc.org/wp-content/uploads/2025/04/
@@ -918,19 +919,19 @@ export type StandardsJurisdiction = "AU" | "NZ" | "INTL";
 
 /**
  * Is there a Standards Australia adoption of this standard that governs in the
- * given jurisdiction? Australia for every adoption; New Zealand for S500 only
- * (founder ruling R7). INTL falls back to the ANSI publication.
+ * given jurisdiction? Australia and New Zealand alike, for every adoption
+ * (founder rulings R7 and R8). INTL falls back to the ANSI publication.
  */
 export function hasAsAdoption(
   std: StandardKey,
   jurisdiction: StandardsJurisdiction,
 ): std is AsIicrcKey & StandardKey {
-  if (jurisdiction === "AU") return std in AS_IICRC_ADOPTIONS;
-  // Founder ruling R7, Phill McGurk, 21/12/2026 (D-040): New Zealand cites the
-  // same water standard as Australia, AS-IICRC S500:2025. This is a citation
-  // policy, not a claim that Standards New Zealand has adopted it. Only S500:
-  // the ruling names the water standard, so NZ mould work keeps the ANSI S520.
-  if (jurisdiction === "NZ") return std === "S500";
+  // Founder rulings R7 and R8, Phill McGurk, 21/12/2026 (D-040, D-041): New
+  // Zealand cites the same standards as Australia, AS-IICRC S500:2025 for water
+  // and AS-IICRC S520:2025 for mould. This is a citation policy, not a claim
+  // that Standards New Zealand has adopted them.
+  if (jurisdiction === "AU" || jurisdiction === "NZ")
+    return std in AS_IICRC_ADOPTIONS;
   return false;
 }
 
@@ -1133,10 +1134,11 @@ export function reportStandardsFooterLine(
   // Water: AS-IICRC S500:2025 for every job (founder rulings R4 and R7).
   const parts: string[] = [WATER_STANDARD];
 
-  // Mould: an AU job names the Australian adoption, which carries Appendix ZZ
-  // for mould work, alongside the ANSI edition it adopts. NZ and INTL cite the
-  // ANSI S520 (R7 covers the water standard only).
-  if (jurisdiction === "AU") parts.push(AS_IICRC_ADOPTIONS.S520.designation);
+  // Mould: an AU or NZ job names the Australian adoption, which carries
+  // Appendix ZZ for mould work, alongside the ANSI edition it adopts (founder
+  // ruling R8: NZ same as AU). INTL cites the ANSI S520 only.
+  if (hasAsAdoption("S520", jurisdiction))
+    parts.push(applicableStandard("S520", jurisdiction));
   parts.push(
     `S520 ${standardEdition("S520")} (${STANDARDS_VERSIONS.S520.year})`,
     `S700 ${standardEdition("S700")} (${STANDARDS_VERSIONS.S700.year})`,

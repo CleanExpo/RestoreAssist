@@ -209,6 +209,8 @@ export async function POST(request: NextRequest) {
       let storedAddress: string | null = null;
       let inspectionCountry: string | null = null;
       let inspectionPostcode: string | null = null;
+      // R10: a job's shell report still owes its first-report charge.
+      let existingChargePending = false;
       if (reportId) {
         const existingReport = await prisma.report.findUnique({
           where: { id: reportId, userId },
@@ -216,6 +218,7 @@ export async function POST(request: NextRequest) {
             propertyPostcode: true,
             propertyAddress: true,
             hazardType: true,
+            reportChargePending: true,
             inspection: {
               select: {
                 propertyCountry: true,
@@ -245,6 +248,27 @@ export async function POST(request: NextRequest) {
           },
         );
         if (claimWriterRefusal) return claimWriterRefusal;
+        // Founder rulings R9 and R10 (21/12/2026): a job's shell report is
+        // charged when its report is first generated. Refuse before the model
+        // call when the account has no report left; the atomic charge is at
+        // the save below.
+        existingChargePending = existingReport.reportChargePending === true;
+        const owed = existingChargePending
+          ? await (
+              await import("@/lib/report-limits")
+            ).deferredReportRefusal(existingChargePending, userId)
+          : null;
+        if (owed) {
+          return NextResponse.json(
+            {
+              error: owed.reason,
+              code: owed.code,
+              payRoute: owed.payRoute,
+              upgradeRequired: true,
+            },
+            { status: 402 },
+          );
+        }
         storedPostcode = existingReport?.propertyPostcode ?? null;
         storedAddress = existingReport?.propertyAddress ?? null;
         inspectionCountry =
@@ -352,12 +376,14 @@ export async function POST(request: NextRequest) {
       // Save or update report
       let savedReport;
       if (reportId) {
-        // Update existing report - don't deduct credits
+        // Update existing report - don't deduct credits, except a job's shell
+        // report, whose first-report charge is taken in the same transaction
+        // (R10, chargeDeferredReport).
         // RA-6961: scope by userId — an unscoped `where: { id: reportId }`
         // let any authenticated caller overwrite another tenant's report.
         // A foreign/missing id now throws P2025, mapped to 404 by the
-        // fromException handler below.
-        savedReport = await prisma.report.update({
+        // fromException handler below; a charge rolls back with it.
+        const existingWrite = {
           where: { id: reportId, userId },
           data: {
             detailedReport: enhancedReport,
@@ -374,7 +400,30 @@ export async function POST(request: NextRequest) {
             }),
             ...aiDraftResetOnGenerate(),
           },
-        });
+        };
+        if (existingChargePending) {
+          const { chargeDeferredReport, reportLimitResponseBody } =
+            await import("@/lib/report-limits");
+          const existingId = reportId;
+          try {
+            savedReport = await prisma.$transaction(async (tx) => {
+              await chargeDeferredReport(existingId, userId, tx);
+              return tx.report.update(existingWrite);
+            });
+          } catch (chargeError) {
+            if (
+              chargeError instanceof Error &&
+              chargeError.message === "INSUFFICIENT_CREDITS"
+            ) {
+              return NextResponse.json(await reportLimitResponseBody(userId), {
+                status: 402,
+              });
+            }
+            throw chargeError;
+          }
+        } else {
+          savedReport = await prisma.report.update(existingWrite);
+        }
       } else {
         // RA-6982 — charge BEFORE creating the report. The canCreateReport
         // pre-check above is advisory (and avoids burning AI tokens for an
