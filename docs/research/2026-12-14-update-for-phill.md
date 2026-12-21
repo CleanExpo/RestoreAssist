@@ -140,7 +140,7 @@ the platform audit, the market strategy, and the question list. All are named at
     The eighth is an unreliable check that passes on most runs and is in an area I did not
     touch.
 - **Nothing reached customers.** No change has gone live, no customer data was touched and no
-  database was changed. All of it is saved as 31 separate, labelled changes, ready for your
+  database was changed. All of it is saved as 32 separate, labelled changes, ready for your
   approval.
 - **Nothing I could not verify is claimed as done.** There is no test database on this
   computer, so I could not walk the ten-step job flow by hand. I recommend one walk-through
@@ -154,7 +154,7 @@ These are actions only you can authorise.
 
 | # | Approval | What it does | My recommendation |
 | --- | --- | --- | --- |
-| C1 | **Release the 31 saved changes to customers** | Everything in section 1 goes live. The site updates about 16 minutes after release. | Yes, with one walk-through straight after. |
+| C1 | **Release the 32 saved changes to customers** | Everything in section 1 goes live. The site updates about 16 minutes after release. | Yes, with one walk-through straight after. |
 | C2 | **The credit-note database change** | Makes credit-note numbers unique per business, so no numbers are skipped. | Yes. It is small, and it removes the trade-off described in 1.4. |
 | C3 | **Merge your own safety work** (error tracking, health monitoring, data breach plan) | This is your `ra-ops-safety` work, which is ready and does not conflict with mine. | Yes. The breach plan matters for privacy law obligations. |
 | C4 | **The water damage standard's name on customer pages** | Your ruling says the edition is S500:2025, but an earlier decision (RA-8844) keeps the IICRC name off customer pages until you rule. Two customer-facing places still say "S500:2021": a line on the pricing page, and the instructions the AI follows when it writes scopes. | Rule on RA-8844 so both can be fixed. |
@@ -218,10 +218,10 @@ database:
 
 | # | Decision | Today | Options |
 | --- | --- | --- | --- |
-| B1 | **May the assigned technician sign off a job, and generate its scope?** | Only the office can. Your decision, which I respected. So the record of who signed shows the office person, not the technician who was on site. | (a) keep as is; (b) the technician signs off, scope stays with the office; (c) both |
+| B1 | **May the assigned technician sign off a job, and generate its scope?** | Only the office can. Your decision, which I respected. So the record of who signed shows the office person, not the technician who was on site. | (a) keep as is; (b) the technician signs off, scope stays with the office; (c) both. I suggest (b): scope generation spends the owner's AI key. |
 | B2 | **When a team member leaves, what happens to their open jobs?** | They lose access, which is correct, but their open jobs stay assigned to them until the office notices. | (a) unassign automatically; (b) a new person must be chosen first; (c) offer the choice when removing. I suggest (c). |
 | B3 | **One job record, not two** | "Make a Report" and "My Jobs" are two separate kinds of job record, each with its own long entry form. A job started one way does not appear in the other. | Approve one job record, with reports produced from it. This is the foundation for everything in the strategy. |
-| B4 | **Recurring invoices: build or remove?** | Customers can set them up, but no invoice is ever produced. Customers may think it works. | Build it properly, or remove it. |
+| B4 | **Recurring invoices: build or remove?** | Customers can set them up, but no invoice is ever produced. Customers may think it works. | Build it properly, or remove it. I suggest removing it from view now and building it later if customers ask. |
 | B5 | **Phone notifications when a technician is assigned a job** | Phones are registered, but no notification is ever sent. | Which notification service and account do we use, and who holds the Apple and Google access? |
 | B6 | **An Accounts role** | There are three roles: technician, manager and admin. | Add a role that sees money but cannot change site records. That is how many offices are staffed. |
 | B7 | **Security certification** | We have none. Loop Logics claims ISO 27001. Insurers ask about this before features. | Start ISO 27001 or SOC 2 preparation? With what budget? |
