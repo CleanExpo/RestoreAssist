@@ -65,6 +65,8 @@ export interface Judgement {
 export interface Judge {
   readonly name: JudgeName;
   judge(job: JudgeJob, result: FactoryResult): Promise<Judgement>;
+  /** A judge that costs money: why it may not start this many more requests, or null. */
+  budgetStop?(requests: number): string | null;
 }
 
 export interface JobScore {

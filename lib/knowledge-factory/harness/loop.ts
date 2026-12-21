@@ -309,9 +309,12 @@ export async function runLearningLoop(judge: Judge, options: LoopOptions = {}, r
       });
     };
 
+    let budgetStop: string | null = null;
     while (processed < o.jobsPerRound) {
       if (callsThisRun >= o.maxJudgeCalls) break;
       const n = Math.min(o.concurrency, o.jobsPerRound - processed, o.maxJudgeCalls - callsThisRun);
+      budgetStop = judge.budgetStop?.(n) ?? null;
+      if (budgetStop) break;
       const batch = Array.from({ length: n }, (_, k) => generateJob(trainSeed, processed + k, gen));
       await Promise.all(batch.map(judgeOne));
       processed += n;
@@ -330,7 +333,7 @@ export async function runLearningLoop(judge: Judge, options: LoopOptions = {}, r
     }
     if (processed < o.jobsPerRound) {
       state.partial = { round, processed, acc };
-      state.stopReason = `judge call cap (${o.maxJudgeCalls}) reached mid-round ${round}; resume from checkpoint`;
+      state.stopReason = `${budgetStop ?? `judge call cap (${o.maxJudgeCalls})`} reached mid-round ${round}; resume from checkpoint`;
       await hooks.onCheckpoint?.(state);
       break;
     }

@@ -40,10 +40,21 @@ export const JEV_ROUTES: Record<JevRoute, { url: string; model: string; keyName:
 
 export const DEFAULT_JEV_ROUTE: JevRoute = "typesafe";
 
+/**
+ * Dollar stop. TypeSafe's list price, the same on both routes: US$0.042 per
+ * million input tokens, output free, at most 64,000 tokens per request
+ * (docs.typesafe.ai/pricing and the gateway's model page, read 21/12/2026).
+ * Re-read them if the model changes: the limit is only as right as the price.
+ */
+export const JEV_USD_PER_INPUT_TOKEN = 0.042 / 1_000_000;
+export const JEV_MAX_REQUEST_TOKENS = 64_000;
+/** The most one run may spend. A run can ask for less, never more. */
+export const JEV_MAX_USD_PER_RUN = 5;
+
 export class JevError extends Error {
   constructor(
     message: string,
-    readonly kind: "auth" | "request" | "unavailable" | "contract",
+    readonly kind: "auth" | "request" | "unavailable" | "contract" | "budget",
     readonly status?: number,
   ) {
     super(message);
@@ -69,6 +80,8 @@ export interface JevJudgeOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Verdict threshold on Jev's calibrated probability. Default 0.5. */
   threshold?: number;
+  /** Dollar limit for this judge's lifetime. Default and ceiling JEV_MAX_USD_PER_RUN. */
+  maxUsd?: number;
 }
 
 export interface JevUsage {
@@ -185,10 +198,15 @@ export class JevJudge implements Judge {
   private readonly apiKey: string;
   private readonly opts: Required<Pick<JevJudgeOptions, "maxRetries" | "baseDelayMs" | "maxDelayMs" | "timeoutMs" | "threshold">>;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly maxUsd: number;
+  private committedTokens = 0;
 
   constructor(o: JevJudgeOptions) {
     if (!o.apiKey) throw new JevError("Jev needs an API key", "auth");
     this.apiKey = o.apiKey;
+    this.maxUsd = o.maxUsd ?? JEV_MAX_USD_PER_RUN;
+    if (!(this.maxUsd > 0 && this.maxUsd <= JEV_MAX_USD_PER_RUN))
+      throw new JevError(`The Jev dollar limit must be above 0 and at most US$${JEV_MAX_USD_PER_RUN}`, "budget");
     this.route = o.route ?? DEFAULT_JEV_ROUTE;
     this.fetchImpl = o.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
     this.opts = {
@@ -206,9 +224,36 @@ export class JevJudge implements Judge {
     return { route: this.route, url: r.url, model: r.model };
   }
 
+  /** What this judge may spend and what it has committed, at list price. */
+  get spend() {
+    return { maxUsd: this.maxUsd, committedUsd: this.committedTokens * JEV_USD_PER_INPUT_TOKEN };
+  }
+
+  budgetStop(requests: number): string | null {
+    const tokens = this.committedTokens + requests * JEV_MAX_REQUEST_TOKENS;
+    return tokens * JEV_USD_PER_INPUT_TOKEN > this.maxUsd
+      ? `Jev dollar limit (US$${this.maxUsd}, US$${this.spend.committedUsd.toFixed(4)} committed)`
+      : null;
+  }
+
+  /**
+   * Replace a request's reservation with what Jev reported. Without a usable
+   * count the full reservation stands: unknown is never treated as free.
+   */
+  private settle(raw: unknown) {
+    const tokens = (raw as { usage?: { input_tokens?: unknown } } | null)?.usage?.input_tokens;
+    if (typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0)
+      this.committedTokens += tokens - JEV_MAX_REQUEST_TOKENS;
+  }
+
   private async post(body: unknown): Promise<unknown> {
     const { url } = JEV_ROUTES[this.route];
     for (let attempt = 0; ; attempt++) {
+      // Reserve the most this attempt can cost before sending it. A retry, an
+      // error or a timeout keeps its reservation, because it may still be billed.
+      const stop = this.budgetStop(1);
+      if (stop) throw new JevError(`${stop}; request not sent`, "budget");
+      this.committedTokens += JEV_MAX_REQUEST_TOKENS;
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs);
       let status = 0;
@@ -221,7 +266,11 @@ export class JevJudge implements Judge {
           signal: ctrl.signal,
         });
         status = res.status;
-        if (res.ok) return await res.json();
+        if (res.ok) {
+          const raw = await res.json();
+          this.settle(raw);
+          return raw;
+        }
         if (status === 401 || status === 403) throw new JevError(`Jev refused the key (HTTP ${status})`, "auth", status);
         if (!RETRYABLE.has(status)) throw new JevError(`Jev rejected the request (HTTP ${status})`, "request", status);
         const ra = res.headers.get("retry-after");

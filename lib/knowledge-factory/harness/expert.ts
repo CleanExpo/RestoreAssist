@@ -99,7 +99,7 @@ export const EXPERT_ADDITIONS: readonly ExpertRule[] = [
     origin: "addition:nz-bio-disinfection",
   },
   {
-    key: "cat2-porous-removal",
+    key: "cat2-porous",
     itemType: "water_cat2_porous_removal",
     description: "Remove wet underlay and assess Category 2-affected porous materials for removal or cleaning",
     domain: "water",
@@ -107,7 +107,7 @@ export const EXPERT_ADDITIONS: readonly ExpertRule[] = [
     jurisdictions: ["AU", "NZ"],
     when: { all: [cat("2"), { fact: "porousMaterialsAffected", op: "truthy" }] },
     sources: ["iicrc.s500"],
-    origin: "addition:cat2-porous-removal",
+    origin: "addition:cat2-porous",
   },
   {
     key: "cat2-deteriorates",

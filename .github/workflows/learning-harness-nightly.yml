@@ -14,7 +14,9 @@ name: Learning harness (nightly, Jev)
 # environment it runs nothing, makes no call and posts a notice.
 # The key is passed only to the one step that needs it and is never printed.
 # COST: Jev is billed per token on the TypeSafe account (see the doc for the
-# per-night estimate). max_judge_calls caps calls per run.
+# per-night estimate). Each run stops at HARNESS_MAX_USD and the next resumes
+# from its checkpoint; the "Daily dollar check" step refuses a run once the
+# last 24 hours of runs could reach US$20. max_judge_calls also caps calls.
 
 on:
   schedule:
@@ -37,7 +39,12 @@ on:
 
 permissions:
   contents: read
-  actions: read # to fetch the previous run's checkpoint artifact
+  actions: read # to fetch the previous run's checkpoint artifact and count recent runs
+
+env:
+  # Hard dollar limit per run (the CLI refuses more than 5). Not an input: the
+  # daily check multiplies it by the number of recent runs.
+  HARNESS_MAX_USD: "5"
 
 concurrency:
   group: learning-harness
@@ -72,6 +79,16 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      - name: Daily dollar check (under US$20 across the last 24 hours of runs)
+        id: day_budget
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run list -R "$GITHUB_REPOSITORY" --workflow learning-harness-nightly.yml --limit 100 --json databaseId,createdAt > "$RUNNER_TEMP/runs.json"
+          node scripts/learning-harness-day-budget.mjs < "$RUNNER_TEMP/runs.json" | tee -a "$GITHUB_OUTPUT"
+
       - name: Install dependencies
         if: steps.gate.outputs.ready == 'true'
         env:
@@ -91,7 +108,7 @@ jobs:
           fi
 
       - name: Run the harness with Jev
-        if: steps.gate.outputs.ready == 'true'
+        if: steps.gate.outputs.ready == 'true' && steps.day_budget.outputs.ok == 'true'
         env:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           ROUNDS: ${{ github.event.inputs.rounds || '10' }}
@@ -100,6 +117,7 @@ jobs:
         run: |
           npx tsx scripts/learning-harness-run.ts --judge jev --route typesafe \
             --rounds "$ROUNDS" --per-round "$PER_ROUND" --max-judge-calls "$MAX_CALLS" \
+            --max-usd "$HARNESS_MAX_USD" \
             --checkpoint .learning-harness/jev/checkpoint.json --out harness-out
 
       - name: Upload metrics (JSON + CSV learning curve)

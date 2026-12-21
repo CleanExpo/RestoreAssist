@@ -16,6 +16,8 @@
  *   --seed N                         default 20261220
  *   --judge-noise P                  reference judge noise, default 0.05
  *   --max-judge-calls N              judge calls allowed this run (default: no cap; Jev default 10000)
+ *   --max-usd N                      Jev only: dollars this run may spend, default and most 5. The run
+ *                                    stops there and the next one resumes from the checkpoint
  *   --concurrency N                  parallel judge calls (Jev default 4)
  *   --no-early-stop                  run every round even when gains flatten
  *   --out DIR                        default docs/harness-runs/<YYYY-MM-DD>/<judge> (Brisbane date)
@@ -37,6 +39,7 @@ import {
   BASE_ENGINES,
   EXPERT_ADDITIONS,
   EXPERT_CORRECTIONS,
+  JEV_MAX_USD_PER_RUN,
   JEV_ROUTES,
   RandomJudge,
   ReferenceJudge,
@@ -69,7 +72,7 @@ async function main() {
   let judge: Judge;
   let jevUsage: (() => unknown) | undefined;
   if (judgeName === "jev") {
-    const jev = jevJudgeFromEnv(route);
+    const jev = jevJudgeFromEnv(route, { maxUsd: num("max-usd", JEV_MAX_USD_PER_RUN) });
     if (!jev) {
       console.log(
         `NOTICE: Jev judge requested but ${JEV_ROUTES[route].keyName} is not set. Nothing was run and no call was made (fail closed).`,
@@ -77,7 +80,7 @@ async function main() {
       return;
     }
     judge = jev;
-    jevUsage = () => ({ ...jev.usage, ...jev.routeInfo });
+    jevUsage = () => ({ ...jev.usage, ...jev.spend, ...jev.routeInfo });
   } else if (judgeName === "random") judge = new RandomJudge();
   else if (judgeName === "reference") judge = new ReferenceJudge({ noise: num("judge-noise", 0.05) });
   else throw new Error(`Unknown judge ${judgeName}`);

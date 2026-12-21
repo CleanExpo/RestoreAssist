@@ -181,7 +181,13 @@ op run --env-file=.env.harness -- npx tsx scripts/learning-harness-run.ts --judg
 - Checkpoints to `.learning-harness/jev/checkpoint.json` (git-ignored) every
   1,000 jobs and resumes from it on the next run. `--fresh` starts again.
 - Default cap: 10,000 Jev calls per run, so ten nights = 100,000.
-  `--max-judge-calls 100000` does it in one go.
+  `--max-judge-calls 100000` lifts the call cap; the dollar limit below still
+  applies, so 100,000 calls take about two runs.
+- Hard dollar limit: US$5 a run (`--max-usd` can lower it, never raise it). Each
+  request reserves the most it can cost (64,000 tokens) before it is sent, then
+  is charged what Jev reports. A retry, an error, a timeout or an answer with no
+  token count keeps the full reservation. At the limit the run stops, saves its
+  checkpoint and the next run carries on.
 - Backs off on 429/5xx (honours `Retry-After`, up to 6 retries), 4 calls in
   parallel (`--concurrency`); stops closed, learning nothing from the round,
   if more than 20% of calls fail.
@@ -192,16 +198,20 @@ op run --env-file=.env.harness -- npx tsx scripts/learning-harness-run.ts --judg
 plus a manual run with `rounds`, `per_round`, `max_judge_calls`, `fresh`.
 Read-only permissions; the key comes from the secret `TYPESAFE_API_KEY` in a
 `learning-harness` environment; with no secret it posts a notice and runs
-nothing. The checkpoint passes from night to night as an artifact; metrics are
+nothing. Before the paid step it counts the workflow's runs in the last 24 hours
+and refuses once their limits could add up to US$20 (so at most three runs a
+day), and it refuses a re-run. It does not see spend from other tools or from
+the Mac Mini command on the same account. The checkpoint passes from night to night as an artifact; metrics are
 uploaded as the `learning-harness-metrics` artifact. **It only becomes active
 once merged to `main`** (GitHub runs schedules from the default branch).
 
 ### Cost estimate (UNVERIFIED until the first real call)
 
 About 1,800 input tokens and 12 typed answers per job (measured from the
-request builder over 2,000 jobs; largest 2,700). At the US$0.04 per million
-tokens quoted to the founder: about 18 million tokens, roughly US$0.72, per
-10,000-job night, and about US$7 for 100,000. Read the real number from `jevUsage` in `metrics.json` after
+request builder over 2,000 jobs; largest 2,700). At TypeSafe's list price of
+US$0.042 per million input tokens, output free (docs.typesafe.ai/pricing, read
+21/12/2026): about 18 million tokens, roughly US$0.76, per 10,000-job night, and
+about US$7.60 for 100,000. Read the real number from `jevUsage` in `metrics.json` after
 night one.
 
 ## What Jev changes versus the reference judge
