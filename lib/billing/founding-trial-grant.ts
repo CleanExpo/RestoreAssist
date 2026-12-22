@@ -11,7 +11,7 @@
  * COMPLIMENTARY_PRICE_ID. That marker is what keeps the grant free:
  *   - `/api/addons/checkout` refuses to sell an add-on held complimentary,
  *     and checks again after creating a session, withholding its link if
- *     the grant committed in between;
+ *     the grant started or landed in between (foundingTrialAddonBlock);
  *   - `applyRecurringAddonSubscription` will not overwrite or deactivate it,
  *     so a checkout left open before the grant cannot replace it.
  * Nothing else reads `stripePriceId`, so the marker needs no schema change.
@@ -21,8 +21,9 @@
  * loses cleanly to a concurrent Stripe write, so a paid row that appears
  * between planning and writing is skipped and reported, not overwritten.
  *
- * `runFoundingTrialGrant` wraps the grant in Stripe checks so it is never
- * applied while the business has add-on billing in flight (see there).
+ * `runFoundingTrialGrant` checks Stripe first and writes the grant last, so it
+ * is never applied while the business has add-on billing in flight, and there
+ * is never a grant to undo (see there).
  *
  * Founder ruling 23/12/2026: the $99/month base plan is ALSO free for 90 days,
  * with full access (it was 60 days from 28/09/2026, and briefly 15), counted
@@ -62,21 +63,12 @@ export function isComplimentaryEntitlement(
   return row?.stripePriceId === COMPLIMENTARY_PRICE_ID;
 }
 
-/** A row's state before the grant wrote it; null when there was no row. */
-export type PriorEntitlement = {
-  active: boolean;
-  seats: number | null;
-  stripePriceId: string | null;
-} | null;
-
 export interface FoundingTrialGrantResult {
   workspaceId: string;
   /** SKUs written (or that would be written, on a dry run). */
   granted: AddonSku[];
   /** SKUs skipped because a Stripe subscription backs the row. */
   skippedPaid: AddonSku[];
-  /** For each granted SKU, what the row held before, so it can be put back. */
-  prior: Partial<Record<AddonSku, PriorEntitlement>>;
   applied: boolean;
 }
 
@@ -84,23 +76,6 @@ export class FoundingTrialGrantError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "FoundingTrialGrantError";
-  }
-}
-
-/**
- * RA-8664 (discovery sweep): the second Stripe check, after the grant
- * committed, could not finish. The grant cannot prove the business is not
- * also paying, so it was put back as it was before this error was thrown.
- * `settleError` is what the Stripe read threw.
- */
-export class FoundingTrialSettleCheckError extends Error {
-  readonly settleError: unknown;
-  constructor(settleError: unknown) {
-    super(
-      "The second billing check could not finish, so the Founding Trial grant was put back as it was.",
-    );
-    this.name = "FoundingTrialSettleCheckError";
-    this.settleError = settleError;
   }
 }
 
@@ -338,12 +313,12 @@ async function stripeConflicts(
 }
 
 /**
- * How long the grant waits after writing before it checks Stripe again.
- * Correctness does not rest on this wait. Checkout re-reads the row after
- * creating a session, so a session created after the grant committed never
- * has its link handed out; one created before is already listable when the
- * second check runs. The wait is margin, letting a request already under way
- * finish so the second check sees its outcome.
+ * How long a run holds the workspace's add-on checkout before it checks Stripe
+ * again and writes the grant. Correctness does not rest on this wait. Checkout
+ * re-reads the hold after creating a session, so a session created after the
+ * hold committed never has its link handed out; one created before is already
+ * listable when the second check runs. The wait is margin, letting a request
+ * already under way finish so the second check sees its outcome.
  */
 export const GRANT_SETTLE_MS = 5 * 60 * 1000;
 
@@ -356,10 +331,9 @@ export type FoundingTrialRunOutcome =
       overridable: boolean;
     }
   | { status: "identity_changed"; organizationId: string; reason: string }
-  /** Another grant for the same owner has not settled yet; nothing written. */
+  /** Another grant holds the workspace, or this one lost its hold; nothing written. */
   | { status: "in_progress"; organizationId: string; reason: string }
   | { status: "refused"; workspaceId: string; conflicts: BillingConflict[] }
-  | { status: "reverted"; workspaceId: string; conflicts: BillingConflict[] }
   | {
       status: "dry_run" | "granted";
       entity: VerifiedAbrEntity;
@@ -386,58 +360,115 @@ const IDENTITY_CHANGED =
 const GRANT_IN_PROGRESS =
   "Another grant for this business's owner is still being checked. Nothing " +
   "was written. Preview again in a few minutes.";
+const GRANT_HOLD_LOST =
+  "This grant took too long and was stopped. Nothing was written. Preview again.";
 
 /**
- * How long past its settle wait a run may hold its claim. Longer than an HTTP
- * request can live, so only a run that died leaves a claim to expire.
+ * How long past its settle wait a run may keep its hold. A run that died
+ * leaves nothing granted, only a hold that ends by itself.
  */
-const GRANT_CLAIM_MARGIN_MS = 30 * 60 * 1000;
+const GRANT_HOLD_MARGIN_MS = 15 * 60 * 1000;
+/**
+ * The grant must land this long before its hold ends, so checkout never reads
+ * the hold as over while the grant is still committing.
+ */
+const GRANT_HOLD_FENCE_MS = 60 * 1000;
 
-const grantClaimKey = (ownerId: string) => `founding-trial-grant:${ownerId}`;
+const grantHoldKey = (workspaceId: string) => `founding-trial-grant:${workspaceId}`;
 
 /**
- * One unsettled grant per owner. A grant that is later put back restores what
- * it found, so a second grant landing in between would be undone with it. The
- * claim is per owner, not per organisation, because the base plan and the
- * workspace belong to the owner. It is a row, not a database lock, because the
+ * Hold a workspace's add-on checkout while a grant is checked. One run per
+ * workspace, so also per owner: every business of one owner resolves to the
+ * same workspace and base plan. It is a row, not a database lock, because the
  * settle wait runs outside any transaction. The unique key makes the insert
  * the check: a concurrent insert waits for this one, then writes nothing.
  */
-async function claimGrant(
-  db: GrantDb,
-  ownerId: string,
+async function takeGrantHold(
+  db: PrismaClient,
+  workspaceId: string,
   token: string,
   settleMs: number,
 ): Promise<boolean> {
-  const cacheKey = grantClaimKey(ownerId);
+  const cacheKey = grantHoldKey(workspaceId);
   const now = Date.now();
   await db.idempotencyRecord.deleteMany({
     where: { cacheKey, expiresAt: { lt: new Date(now) } },
   });
-  const claimed = await db.idempotencyRecord.createMany({
+  const taken = await db.idempotencyRecord.createMany({
     data: [
       {
         cacheKey,
         scope: "founding-trial-grant",
-        key: ownerId,
+        key: workspaceId,
         fingerprint: token,
-        expiresAt: new Date(now + settleMs + GRANT_CLAIM_MARGIN_MS),
+        expiresAt: new Date(now + settleMs + GRANT_HOLD_MARGIN_MS),
       },
     ],
     skipDuplicates: true,
   });
-  return claimed.count === 1;
+  return taken.count === 1;
 }
 
-/** Release this run's own claim; another run's token never matches. */
-async function releaseGrantClaim(
-  db: GrantDb,
-  ownerId: string,
+/**
+ * End this run's hold in the transaction that writes the grant. False when the
+ * hold is gone or about to end: another run may own the workspace, or checkout
+ * may be selling again, so the caller must write nothing.
+ */
+async function spendGrantHold(
+  tx: Prisma.TransactionClient,
+  workspaceId: string,
+  token: string,
+): Promise<boolean> {
+  const spent = await tx.idempotencyRecord.deleteMany({
+    where: {
+      cacheKey: grantHoldKey(workspaceId),
+      fingerprint: token,
+      expiresAt: { gt: new Date(Date.now() + GRANT_HOLD_FENCE_MS) },
+    },
+  });
+  return spent.count === 1;
+}
+
+/**
+ * End the hold of a run that grants nothing. Best effort: a hold that cannot
+ * be deleted ends by itself, and until then only delays the next grant and
+ * add-on checkout.
+ */
+async function dropGrantHold(
+  db: PrismaClient,
+  workspaceId: string,
   token: string,
 ): Promise<void> {
-  await db.idempotencyRecord.deleteMany({
-    where: { cacheKey: grantClaimKey(ownerId), fingerprint: token },
+  try {
+    await db.idempotencyRecord.deleteMany({
+      where: { cacheKey: grantHoldKey(workspaceId), fingerprint: token },
+    });
+  } catch (err) {
+    console.error("[founding-trial] could not end the grant hold", workspaceId, err);
+  }
+}
+
+/**
+ * Why add-on checkout must not sell this add-on: the workspace holds it free,
+ * or a grant is being checked right now. The hold is read before the row: the
+ * grant ends its hold and writes the row in one transaction, so a reader that
+ * finds no hold afterwards finds the row.
+ */
+export async function foundingTrialAddonBlock(
+  db: GrantDb,
+  workspaceId: string,
+  sku: AddonSku,
+): Promise<"held_free" | "grant_in_progress" | null> {
+  const hold = await db.idempotencyRecord.findUnique({
+    where: { cacheKey: grantHoldKey(workspaceId) },
+    select: { expiresAt: true },
   });
+  if (hold && hold.expiresAt.getTime() > Date.now()) return "grant_in_progress";
+  const row = await db.featureEntitlement.findUnique({
+    where: { workspaceId_sku: { workspaceId, sku } },
+    select: { stripePriceId: true },
+  });
+  return isComplimentaryEntitlement(row) ? "held_free" : null;
 }
 
 /**
@@ -598,12 +629,6 @@ export const FOUNDING_TRIAL_BASE_PLAN_DAYS = 90;
  */
 export const FOUNDING_TRIAL_REPORT_CREDITS = 999;
 
-export type BasePlanPrior = {
-  subscriptionStatus: SubscriptionStatus | null;
-  trialEndsAt: Date | null;
-  creditsRemaining: number | null;
-};
-
 export interface FoundingTrialBasePlanResult {
   ownerId: string;
   /**
@@ -623,10 +648,6 @@ export interface FoundingTrialBasePlanResult {
     | "skipped_lifetime"
     | "skipped_changed";
   trialEndsAt: Date | null;
-  /** The row before the write, when the grant wrote it. */
-  prior: BasePlanPrior | null;
-  /** What the grant wrote, so a revert only undoes its own write. */
-  written: { trialEndsAt: Date; creditsRemaining: number } | null;
   applied: boolean;
 }
 
@@ -651,7 +672,7 @@ export async function grantFoundingTrialBasePlan(
   const end = new Date(
     now.getTime() + FOUNDING_TRIAL_BASE_PLAN_DAYS * 24 * 60 * 60 * 1000,
   );
-  const base = { ownerId, prior: null, written: null, applied: opts.apply };
+  const base = { ownerId, applied: opts.apply };
 
   const owner = await db.user.findUnique({
     where: { id: ownerId },
@@ -720,79 +741,18 @@ export async function grantFoundingTrialBasePlan(
   if (updated.count !== 1) {
     return { ...base, outcome: "skipped_changed", trialEndsAt: null };
   }
-  return {
-    ownerId,
-    outcome,
-    trialEndsAt,
-    prior: {
-      subscriptionStatus: owner.subscriptionStatus,
-      trialEndsAt: owner.trialEndsAt,
-      creditsRemaining: owner.creditsRemaining,
-    },
-    written: { trialEndsAt, creditsRemaining },
-    applied: true,
-  };
+  return { ...base, outcome, trialEndsAt };
 }
 
 /**
- * Undo the base-plan write, only while the owner still holds exactly what the
- * grant wrote and has no Stripe subscription. Only the credits the grant added
- * are taken back, so a report charged or refunded meanwhile still counts: an
- * owner raised from 50 to 999 who made one report goes back to 49. The balance
- * never goes below zero. Run it in a transaction: the first write locks the
- * row, so no charge lands between the steps.
- */
-export async function revertFoundingTrialBasePlan(
-  db: GrantDb,
-  result: FoundingTrialBasePlanResult,
-): Promise<void> {
-  if (!result.applied || !result.prior || !result.written) return;
-  const reverted = await db.user.updateMany({
-    where: {
-      id: result.ownerId,
-      subscriptionId: null,
-      subscriptionStatus: "TRIAL",
-      trialEndsAt: result.written.trialEndsAt,
-    },
-    data: {
-      subscriptionStatus: result.prior.subscriptionStatus,
-      trialEndsAt: result.prior.trialEndsAt,
-    },
-  });
-  if (reverted.count !== 1) return;
-
-  // Untouched since the grant: back to exactly what it was, null included.
-  const untouched = await db.user.updateMany({
-    where: {
-      id: result.ownerId,
-      creditsRemaining: result.written.creditsRemaining,
-    },
-    data: { creditsRemaining: result.prior.creditsRemaining },
-  });
-  if (untouched.count === 1) return;
-
-  const added =
-    result.written.creditsRemaining - (result.prior.creditsRemaining ?? 0);
-  const takenBack = await db.user.updateMany({
-    where: { id: result.ownerId, creditsRemaining: { gte: added } },
-    data: { creditsRemaining: { decrement: added } },
-  });
-  if (takenBack.count === 1) return;
-  await db.user.updateMany({
-    where: { id: result.ownerId, creditsRemaining: { lt: added } },
-    data: { creditsRemaining: 0 },
-  });
-}
-
-/**
- * Check Stripe, write the grant, wait (GRANT_SETTLE_MS), then check again.
- * From the moment the grant commits, checkout refuses every granted add-on
- * (409) and withholds the link of any session it created after that instant,
- * so a payable conflict can only be a session created before the commit; the
- * second check sees it and the grant is put back as it was. The business is
- * never left holding a free add-on it is also paying for, and the grant
- * touches nothing in Stripe. Until a run settles or is put back, another run
- * for the same owner writes nothing (claimGrant).
+ * Check Stripe, hold the workspace's add-on checkout, wait (GRANT_SETTLE_MS),
+ * check Stripe again, and only then write the grant, in the same transaction
+ * that ends the hold. From the moment the hold commits, checkout refuses every
+ * add-on (409) and withholds the link of any session it created after that
+ * instant, so a payable conflict can only be a session created before the
+ * hold; the second check sees it and nothing is granted. The business is never
+ * left holding a free add-on it is also paying for, a run that stops part-way
+ * has granted nothing, and the grant touches nothing in Stripe.
  */
 export async function runFoundingTrialGrant(deps: {
   db: PrismaClient;
@@ -850,149 +810,102 @@ export async function runFoundingTrialGrant(deps: {
   }
 
   const settleMs = deps.settleMs ?? GRANT_SETTLE_MS;
-  const claimToken = randomUUID();
-  const written = await db.$transaction(async (tx) => {
-    // The ABR check above ran before the Stripe reads. Lock the organisation
-    // and its ABR lookup for the rest of this transaction, then check again,
-    // so a setup/hydrate or setup/state write cannot swap the ABN or fail the
-    // lookup between the check and the grant (review r1 P1-ABR-IDENTITY-RACE).
-    await tx.$queryRaw(
-      Prisma.sql`SELECT "id" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`,
-    );
-    await tx.$queryRaw(
-      Prisma.sql`SELECT "id" FROM "HydrationJob" WHERE "organizationId" = ${organizationId} AND "kind" = 'ABR' FOR UPDATE`,
-    );
-    const still = await grantIdentity(tx, organizationId, abnOverride);
-    if (!still.ok) {
-      return {
-        ok: false as const,
-        status: "unverified_abn" as const,
-        reason: still.reason,
-        overridable: still.code === "not_confirmed",
-      };
-    }
-    // Bound to what the operator confirmed on Preview, or, with no preview,
-    // to what this run checked before the Stripe reads.
-    const expected = confirmed ?? entity;
-    if (
-      still.entity.abn !== expected.abn ||
-      still.entity.legalName !== expected.legalName
-    ) {
-      return { ok: false as const, status: "identity_changed" as const, reason: IDENTITY_CHANGED };
-    }
-    // Last thing before the first write, so no refusal above leaves a claim,
-    // and before the grant reads what it may later have to put back.
-    if (!(await claimGrant(tx, ownerId, claimToken, settleMs))) {
-      return { ok: false as const, status: "in_progress" as const, reason: GRANT_IN_PROGRESS };
-    }
-    const result = await grantFoundingTrial(tx, organizationId, {
-      apply: true,
-      expectWorkspaceId: workspaceId,
-    });
-    const basePlan = await grantFoundingTrialBasePlan(tx, ownerId, {
-      apply: true,
-      now: deps.now,
-    });
-    if (still.entity.source === "founder_override" && abnOverride) {
-      await tx.subscriptionEvent.create({
-        data: {
-          userId: ownerId,
-          eventType: ABN_OVERRIDE_EVENT,
-          payload: {
-            organizationId,
-            workspaceId,
-            abn: still.entity.abn,
-            legalName: still.entity.legalName,
-            reason: abnOverride.reason.trim(),
-            operatorUserId: abnOverride.operatorUserId,
-            grantedAt: (deps.now ?? new Date()).toISOString(),
-          },
-        },
-      });
-    }
-    return { ok: true as const, result, basePlan };
-  });
-  if (!written.ok) {
-    return written.status === "unverified_abn"
-      ? {
-          status: written.status,
-          organizationId,
-          reason: written.reason,
-          overridable: written.overridable,
-        }
-      : { status: written.status, organizationId, reason: written.reason };
-  }
-  const { result, basePlan } = written;
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  await sleep(settleMs);
-
-  // One way back for both reasons the grant cannot stand: Stripe shows a
-  // payable conflict, or Stripe could not be read to prove there is none.
-  const putBack = (payload: Record<string, unknown>) =>
-    db.$transaction(async (tx) => {
-      await revertFoundingTrial(tx, result);
-      await revertFoundingTrialBasePlan(tx, basePlan);
-      await releaseGrantClaim(tx, ownerId, claimToken);
-      if (entity.source === "founder_override") {
-        await tx.subscriptionEvent.create({
-          data: {
-            userId: ownerId,
-            eventType: ABN_OVERRIDE_REVERTED_EVENT,
-            payload: { organizationId, workspaceId, ...payload },
-          },
-        });
-      }
-    });
-
-  let after: { conflicts: BillingConflict[]; checkedBy: BillingCheckedBy };
-  try {
-    after = await currentConflicts(db, stripe, scope, deps.now);
-  } catch (err) {
-    // If the put-back itself fails, that error propagates instead, so no
-    // caller is ever told the grant was put back when it was not.
-    await putBack({ conflicts: [], settleCheckFailed: true });
-    throw new FoundingTrialSettleCheckError(err);
+  const token = randomUUID();
+  if (!(await takeGrantHold(db, workspaceId, token, settleMs))) {
+    return { status: "in_progress", organizationId, reason: GRANT_IN_PROGRESS };
   }
-  if (!after.conflicts.length) {
-    // The grant stands whether or not this delete lands; an unreleased claim
-    // only delays the owner's next grant until it expires.
-    await releaseGrantClaim(db, ownerId, claimToken).catch(() => undefined);
+  try {
+    await sleep(settleMs);
+    const after = await currentConflicts(db, stripe, scope, deps.now);
+    if (after.conflicts.length) {
+      return { status: "refused", workspaceId, conflicts: after.conflicts };
+    }
+    const written = await writeGrant();
+    if (!written.ok) {
+      return written.status === "unverified_abn"
+        ? {
+            status: written.status,
+            organizationId,
+            reason: written.reason,
+            overridable: written.overridable,
+          }
+        : { status: written.status, organizationId, reason: written.reason };
+    }
     return {
       status: "granted",
       entity,
-      result,
-      basePlan,
+      result: written.result,
+      basePlan: written.basePlan,
       billingCheckedBy:
         before.checkedBy === "stripe" && after.checkedBy === "stripe" ? "stripe" : "database",
     };
+  } finally {
+    // Already gone after a grant; otherwise this run granted nothing.
+    await dropGrantHold(db, workspaceId, token);
   }
-  await putBack({ conflicts: after.conflicts.map((c) => c.id) });
-  return { status: "reverted", workspaceId, conflicts: after.conflicts };
-}
 
-/**
- * Put back every row this grant wrote, as it was before. Each write is
- * conditional on the row still being the untouched free grant, so a row
- * Stripe has since linked to a subscription is left alone.
- */
-export async function revertFoundingTrial(
-  db: GrantDb,
-  result: FoundingTrialGrantResult,
-): Promise<void> {
-  for (const sku of result.granted) {
-    const where = {
-      workspaceId: result.workspaceId,
-      sku,
-      stripePriceId: COMPLIMENTARY_PRICE_ID,
-      stripeSubscriptionId: null,
-    };
-    const prior = result.prior[sku];
-    if (prior) {
-      await db.featureEntitlement.updateMany({ where, data: prior });
-    } else {
-      await db.featureEntitlement.deleteMany({ where });
-    }
+  function writeGrant() {
+    return db.$transaction(async (tx) => {
+      if (!(await spendGrantHold(tx, workspaceId, token))) {
+        return { ok: false as const, status: "in_progress" as const, reason: GRANT_HOLD_LOST };
+      }
+      // The ABR check above ran before the Stripe reads. Lock the organisation
+      // and its ABR lookup for the rest of this transaction, then check again,
+      // so a setup/hydrate or setup/state write cannot swap the ABN or fail the
+      // lookup between the check and the grant (review r1 P1-ABR-IDENTITY-RACE).
+      await tx.$queryRaw(
+        Prisma.sql`SELECT "id" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`,
+      );
+      await tx.$queryRaw(
+        Prisma.sql`SELECT "id" FROM "HydrationJob" WHERE "organizationId" = ${organizationId} AND "kind" = 'ABR' FOR UPDATE`,
+      );
+      const still = await grantIdentity(tx, organizationId, abnOverride);
+      if (!still.ok) {
+        return {
+          ok: false as const,
+          status: "unverified_abn" as const,
+          reason: still.reason,
+          overridable: still.code === "not_confirmed",
+        };
+      }
+      // Bound to what the operator confirmed on Preview, or, with no preview,
+      // to what this run checked before the Stripe reads.
+      const expected = confirmed ?? entity;
+      if (
+        still.entity.abn !== expected.abn ||
+        still.entity.legalName !== expected.legalName
+      ) {
+        return { ok: false as const, status: "identity_changed" as const, reason: IDENTITY_CHANGED };
+      }
+      const result = await grantFoundingTrial(tx, organizationId, {
+        apply: true,
+        expectWorkspaceId: workspaceId,
+      });
+      const basePlan = await grantFoundingTrialBasePlan(tx, ownerId, {
+        apply: true,
+        now: deps.now,
+      });
+      if (still.entity.source === "founder_override" && abnOverride) {
+        await tx.subscriptionEvent.create({
+          data: {
+            userId: ownerId,
+            eventType: ABN_OVERRIDE_EVENT,
+            payload: {
+              organizationId,
+              workspaceId,
+              abn: still.entity.abn,
+              legalName: still.entity.legalName,
+              reason: abnOverride.reason.trim(),
+              operatorUserId: abnOverride.operatorUserId,
+              grantedAt: (deps.now ?? new Date()).toISOString(),
+            },
+          },
+        });
+      }
+      return { ok: true as const, result, basePlan };
+    });
   }
 }
 
@@ -1063,15 +976,11 @@ export async function grantFoundingTrial(
 
   const granted: AddonSku[] = [];
   const skippedPaid: AddonSku[] = [];
-  const prior: FoundingTrialGrantResult["prior"] = {};
 
   const existing = await db.featureEntitlement.findMany({
     where: { workspaceId },
     select: {
       sku: true,
-      active: true,
-      seats: true,
-      stripePriceId: true,
       stripeSubscriptionId: true,
     },
   });
@@ -1083,16 +992,9 @@ export async function grantFoundingTrial(
     for (const sku of Object.values(AddonSku)) {
       (paid.has(sku) ? skippedPaid : granted).push(sku);
     }
-    return { workspaceId, granted, skippedPaid, prior, applied: false };
+    return { workspaceId, granted, skippedPaid, applied: false };
   }
 
-  // Snapshot the values now, before any write, so a revert restores them.
-  const before = new Map<AddonSku, NonNullable<PriorEntitlement>>(
-    existing.map((e) => [
-      e.sku,
-      { active: e.active, seats: e.seats, stripePriceId: e.stripePriceId },
-    ]),
-  );
   for (const sku of Object.values(AddonSku)) {
     const data = {
       active: true,
@@ -1106,7 +1008,6 @@ export async function grantFoundingTrial(
       data,
     });
     if (updated.count === 1) {
-      prior[sku] = before.get(sku) ?? null;
       granted.push(sku);
       continue;
     }
@@ -1120,14 +1021,13 @@ export async function grantFoundingTrial(
       skipDuplicates: true,
     });
     if (created.count === 1) {
-      prior[sku] = null;
       granted.push(sku);
     } else {
       skippedPaid.push(sku);
     }
   }
 
-  return { workspaceId, granted, skippedPaid, prior, applied: true };
+  return { workspaceId, granted, skippedPaid, applied: true };
 }
 
 /**

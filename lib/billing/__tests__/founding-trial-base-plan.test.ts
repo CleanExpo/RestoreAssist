@@ -18,7 +18,6 @@ import {
   FOUNDING_TRIAL_BASE_PLAN_DAYS,
   FOUNDING_TRIAL_REPORT_CREDITS,
   grantFoundingTrialBasePlan,
-  revertFoundingTrialBasePlan,
 } from "../founding-trial-grant";
 
 type UserRow = {
@@ -40,10 +39,8 @@ function matches(row: Record<string, unknown>, where: Where): boolean {
     if (cond === null) return v === null;
     if (cond instanceof Date) return v instanceof Date && v.getTime() === cond.getTime();
     if (typeof cond === "object") {
-      const c = cond as { in?: unknown[]; lt?: Date | number; gte?: number };
+      const c = cond as { in?: unknown[]; lt?: Date };
       if (c.in) return c.in.includes(v);
-      if (typeof c.gte === "number") return typeof v === "number" && v >= c.gte;
-      if (typeof c.lt === "number") return typeof v === "number" && v < c.lt;
       if (c.lt) return v instanceof Date && v.getTime() < c.lt.getTime();
       throw new Error(`unsupported condition on ${k}: ${JSON.stringify(cond)}`);
     }
@@ -78,13 +75,7 @@ function makeUserDb(
         async ({ where, data }: { where: Where; data: Partial<UserRow> }) => {
           opts.beforeWrite?.(user);
           if (!matches(user as never, where)) return { count: 0 };
-          const credits = data.creditsRemaining as unknown;
-          if (credits && typeof credits === "object") {
-            const { decrement } = credits as { decrement: number };
-            user.creditsRemaining = (user.creditsRemaining ?? 0) - decrement;
-          } else {
-            Object.assign(user, data);
-          }
+          Object.assign(user, data);
           return { count: 1 };
         },
       ),
@@ -141,10 +132,6 @@ describe("grantFoundingTrialBasePlan (founder ruling 23/12: base plan free 90 da
     expect(res.outcome).toBe("kept_longer");
     expect(user.trialEndsAt?.toISOString()).toBe(longer.toISOString());
     expect(user.creditsRemaining).toBe(FLOOR);
-
-    await revertFoundingTrialBasePlan(db as never, res);
-    expect(user.trialEndsAt?.toISOString()).toBe(longer.toISOString());
-    expect(user.creditsRemaining).toBe(3);
   });
 
   it("a trial ending exactly 90 days out with no credits left gets the reports", async () => {
@@ -161,7 +148,7 @@ describe("grantFoundingTrialBasePlan (founder ruling 23/12: base plan free 90 da
       creditsRemaining: FLOOR,
     });
     const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
-    expect(res).toMatchObject({ outcome: "kept_longer", prior: null, written: null });
+    expect(res).toMatchObject({ outcome: "kept_longer" });
     expect(db.user.updateMany).not.toHaveBeenCalled();
   });
 
@@ -253,34 +240,6 @@ describe("grantFoundingTrialBasePlan (founder ruling 23/12: base plan free 90 da
     expect(user.creditsRemaining).toBe(FLOOR + 50);
   });
 
-  it("revert does not hand back credits spent after the grant", async () => {
-    const { db, user } = makeUserDb({
-      subscriptionStatus: "TRIAL",
-      trialEndsAt: new Date(NOW.getTime() + 5 * DAY),
-      creditsRemaining: FLOOR + 50,
-    });
-    const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
-    user.creditsRemaining = FLOOR + 49; // one report created meanwhile
-    await revertFoundingTrialBasePlan(db as never, res);
-    expect(user.trialEndsAt?.getTime()).toBe(NOW.getTime() + 5 * DAY);
-    expect(user.creditsRemaining).toBe(FLOOR + 49);
-  });
-
-  it.each([
-    { name: "one report made", before: 50, now: FLOOR - 1, after: 49 },
-    { name: "every credit it had, and more, spent", before: 1, now: FLOOR - 3, after: 0 },
-    { name: "no credits before, one report made", before: 0, now: FLOOR - 1, after: 0 },
-    { name: "credits never set, one report made", before: null, now: FLOOR - 1, after: 0 },
-    { name: "a refund landed", before: 50, now: FLOOR + 1, after: 51 },
-    { name: "untouched and never set", before: null, now: FLOOR, after: null },
-  ])("revert takes back only the credits the grant added: $name", async ({ before, now, after }) => {
-    const { db, user } = makeUserDb({ creditsRemaining: before });
-    const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
-    user.creditsRemaining = now;
-    await revertFoundingTrialBasePlan(db as never, res);
-    expect(user.creditsRemaining).toBe(after);
-  });
-
   it("leaves lifetime access alone", async () => {
     const { db } = makeUserDb({ lifetimeAccess: true, subscriptionStatus: "ACTIVE" });
     const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
@@ -299,22 +258,5 @@ describe("grantFoundingTrialBasePlan (founder ruling 23/12: base plan free 90 da
     expect(res.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
     expect(db.user.updateMany).not.toHaveBeenCalled();
     expect(user).toEqual(before);
-  });
-
-  it("revert puts the owner back exactly as before", async () => {
-    const { db, user } = makeUserDb({});
-    const before = { ...user };
-    const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
-    await revertFoundingTrialBasePlan(db as never, res);
-    expect(user).toEqual(before);
-  });
-
-  it("revert leaves alone an owner who started paying after the grant", async () => {
-    const { db, user } = makeUserDb({});
-    const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
-    Object.assign(user, { subscriptionStatus: "ACTIVE", subscriptionId: "sub_new" });
-    await revertFoundingTrialBasePlan(db as never, res);
-    expect(user).toMatchObject({ subscriptionStatus: "ACTIVE", subscriptionId: "sub_new" });
-    expect(user.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
   });
 });

@@ -415,8 +415,8 @@ function makeRunDb(members: Array<string | null | Member> = []) {
     },
     // Row locks taken inside the write transaction (SELECT ... FOR UPDATE).
     $queryRaw: vi.fn(async (_sql: unknown) => [{}]),
-    // One unsettled grant per owner; proven on Postgres in the run
-    // integration test.
+    // The hold on add-on checkout; who may take or spend it is proven on
+    // Postgres in the run integration test.
     idempotencyRecord: {
       createMany: vi.fn(async (_args: unknown) => ({ count: 1 })),
       deleteMany: vi.fn(async (_args: unknown) => ({ count: 1 })),
@@ -514,7 +514,7 @@ describe("runFoundingTrialGrant — never free while the business is also paying
     expect(rows.size).toBe(0);
   });
 
-  it("P1-PREFLIGHT-NOT-A-DRAIN: a checkout opened after the check is caught after the wait, and the grant is put back as it was", async () => {
+  it("P1-PREFLIGHT-NOT-A-DRAIN: a checkout opened after the check is caught after the wait, and nothing is granted", async () => {
     const { db, rows, get } = makeRunDb();
     rows.set("ws_1:VOICE", {
       workspaceId: "ws_1",
@@ -528,12 +528,13 @@ describe("runFoundingTrialGrant — never free while the business is also paying
     const { stripe } = makeStripe(sessions, []);
     const out = await run(db, stripe, {
       duringSettle: () => {
-        // The grant has committed: every add-on is held free, so checkout now 409s.
-        expect(get(AddonSku.TECHNICIAN_SEATS)?.stripePriceId).toBe(COMPLIMENTARY_PRICE_ID);
+        // Checkout is held, and nothing is free until the second check passes.
+        expect(db.idempotencyRecord.createMany).toHaveBeenCalledTimes(1);
+        expect([...rows.keys()]).toEqual(["ws_1:VOICE"]);
         sessions.push(seatCheckout("cs_racing", "cus_owner"));
       },
     });
-    expect(out).toMatchObject({ status: "reverted", conflicts: [{ id: "cs_racing" }] });
+    expect(out).toMatchObject({ status: "refused", conflicts: [{ id: "cs_racing" }] });
     expect([...rows.keys()]).toEqual(["ws_1:VOICE"]);
     expect(get(AddonSku.VOICE)).toMatchObject({
       active: false,
@@ -542,21 +543,26 @@ describe("runFoundingTrialGrant — never free while the business is also paying
     });
   });
 
-  it("the revert leaves alone a row Stripe linked during the wait", async () => {
-    const { db, get } = makeRunDb();
-    const sessions: Session[] = [];
-    const { stripe } = makeStripe(sessions, []);
-    await run(db, stripe, {
+  it("a row Stripe linked during the wait is left as paid", async () => {
+    const { db, rows, get } = makeRunDb();
+    const { stripe } = makeStripe([], []);
+    const out = await run(db, stripe, {
       duringSettle: () => {
-        Object.assign(get(AddonSku.VOICE)!, {
+        rows.set("ws_1:VOICE", {
+          workspaceId: "ws_1",
+          sku: AddonSku.VOICE,
+          active: true,
+          seats: null,
           stripeSubscriptionId: "sub_voice",
           stripePriceId: "price_voice",
         });
-        sessions.push(seatCheckout("cs_racing", "cus_owner"));
       },
     });
-    expect(get(AddonSku.VOICE)).toMatchObject({ stripeSubscriptionId: "sub_voice", active: true });
-    expect(get(AddonSku.TECHNICIAN_SEATS)).toBeUndefined();
+    expect(out).toMatchObject({ status: "granted", result: { skippedPaid: [AddonSku.VOICE] } });
+    expect(get(AddonSku.VOICE)).toMatchObject({
+      stripeSubscriptionId: "sub_voice",
+      stripePriceId: "price_voice",
+    });
   });
 
   it("with nothing in flight the grant stands; Stripe is listed account-wide before and after", async () => {
@@ -610,7 +616,7 @@ describe("runFoundingTrialGrant — never free while the business is also paying
         subs.push(seatSub("sub_member", "cus_member"));
       },
     });
-    expect(out).toMatchObject({ status: "reverted", conflicts: [{ id: "sub_member" }] });
+    expect(out).toMatchObject({ status: "refused", conflicts: [{ id: "sub_member" }] });
     expect(rows.size).toBe(0);
   });
 
@@ -633,7 +639,7 @@ describe("runFoundingTrialGrant — never free while the business is also paying
     expect(rows.size).toBe(0);
   });
 
-  it("P1-DRAIN-MISSES-DELETED-PAYER-CHECKOUTS: a deleted user's checkout completing during the wait is reverted", async () => {
+  it("P1-DRAIN-MISSES-DELETED-PAYER-CHECKOUTS: a deleted user's checkout completing during the wait refuses", async () => {
     const { db, rows } = makeRunDb();
     const subs: Sub[] = [];
     const { stripe } = makeStripe([], subs);
@@ -642,7 +648,7 @@ describe("runFoundingTrialGrant — never free while the business is also paying
         subs.push(seatSub("sub_deleted", "cus_deleted_user"));
       },
     });
-    expect(out).toMatchObject({ status: "reverted", conflicts: [{ id: "sub_deleted" }] });
+    expect(out).toMatchObject({ status: "refused", conflicts: [{ id: "sub_deleted" }] });
     expect(rows.size).toBe(0);
   });
 });
@@ -708,17 +714,18 @@ describe("runFoundingTrialGrant — the base plan travels with the grant (founde
     expect(owner.trialEndsAt?.toISOString()).toBe(LOCKED_OUT);
   });
 
-  it("reverted: the owner's base plan is put back with the add-ons", async () => {
+  it("refused after the wait: the owner's base plan was never touched", async () => {
     const { db, owner } = makeRunDb();
     const sessions: Session[] = [];
     const { stripe } = makeStripe(sessions, []);
     const out = await run(db, stripe, {
       duringSettle: () => {
-        expect(owner.subscriptionStatus).toBe("TRIAL");
+        expect(owner.subscriptionStatus).toBe("EXPIRED");
         sessions.push(seatCheckout("cs_racing", "cus_owner"));
       },
     });
-    expect(out.status).toBe("reverted");
+    expect(out.status).toBe("refused");
+    expect(db.user.updateMany).not.toHaveBeenCalled();
     expect(owner).toMatchObject({ subscriptionStatus: "EXPIRED", creditsRemaining: 0 });
     expect(owner.trialEndsAt?.toISOString()).toBe(LOCKED_OUT);
   });
@@ -1105,7 +1112,7 @@ describe("runFoundingTrialGrant - founder override for an ABN check that never f
     expect(create).not.toHaveBeenCalled();
   });
 
-  it("RA-8664: an override grant put back after the settle check is recorded as reverted", async () => {
+  it("RA-8664: an override refused by the second check records no override", async () => {
     const { h, create } = lookupErrored();
     const sessions: Session[] = [];
     const { stripe } = makeStripe(sessions, []);
@@ -1113,48 +1120,31 @@ describe("runFoundingTrialGrant - founder override for an ABN check that never f
       reason: REASON,
       duringSettle: () => sessions.push(seatCheckout("cs_racing", "cus_owner")),
     });
-    expect(out).toMatchObject({ status: "reverted", conflicts: [{ id: "cs_racing" }] });
-    expect(create.mock.calls.map((c) => c[0].data.eventType)).toEqual([
-      "FOUNDING_TRIAL_ABN_OVERRIDE",
-      "FOUNDING_TRIAL_ABN_OVERRIDE_REVERTED",
-    ]);
+    expect(out).toMatchObject({ status: "refused", conflicts: [{ id: "cs_racing" }] });
+    expect(h.rows.size).toBe(0);
+    expect(create).not.toHaveBeenCalled();
   });
 
-  it("RA-8664: a second Stripe check that cannot finish puts the grant back and says so", async () => {
+  it("RA-8664: a second Stripe check that cannot finish grants nothing and ends the hold", async () => {
     const { h, create } = lookupErrored();
-    const statusBefore = h.owner.subscriptionStatus;
     const { stripe, sessionsList } = makeStripe([], []);
-    let granted = false;
     const unreachable = Object.assign(new Error("socket hang up"), {
       type: "StripeConnectionError",
     });
-    const { FoundingTrialSettleCheckError } = await import("../founding-trial-grant");
     await expect(
       runWith(h, stripe, {
         reason: REASON,
         duringSettle: () => {
-          granted = h.rows.size > 0 && h.owner.subscriptionStatus === "TRIAL";
           sessionsList.mockImplementation(() => {
             throw unreachable;
           });
         },
       }),
-    ).rejects.toSatisfy(
-      (e: unknown) =>
-        e instanceof FoundingTrialSettleCheckError && e.settleError === unreachable,
-    );
-    // The grant had committed, and is now put back as it was.
-    expect(granted).toBe(true);
+    ).rejects.toBe(unreachable);
     expect(h.rows.size).toBe(0);
-    expect(h.owner.subscriptionStatus).toBe(statusBefore);
-    expect(create.mock.calls.map((c) => c[0].data.eventType)).toEqual([
-      "FOUNDING_TRIAL_ABN_OVERRIDE",
-      "FOUNDING_TRIAL_ABN_OVERRIDE_REVERTED",
-    ]);
-    expect(create.mock.calls[1][0].data.payload).toMatchObject({
-      conflicts: [],
-      settleCheckFailed: true,
-    });
+    expect(h.db.user.updateMany).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(h.db.idempotencyRecord.deleteMany).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -1292,20 +1282,14 @@ describe("runFoundingTrialGrant - Stripe refuses the key (RA-8664b)", () => {
     expect(h.get("TECHNICIAN_SEATS")?.active).toBe(true);
   });
 
-  it("RA-8664b: after the wait, a refused key with Stripe billing now on record puts the grant back", async () => {
+  it("RA-8664b: after the wait, a refused key with Stripe billing now on record grants nothing", async () => {
     const h = makeRunDb();
     const { stripe } = failingStripe(keyRefused);
-    let granted = false;
-    const { FoundingTrialSettleCheckError, FoundingTrialBillingUncheckedError } = await import(
-      "../founding-trial-grant"
-    );
+    const { FoundingTrialBillingUncheckedError } = await import("../founding-trial-grant");
     const err = await grant(h, stripe, true, () => {
-      granted = h.rows.size > 0 && h.owner.subscriptionStatus === "TRIAL";
       h.history.users.push({ id: "owner_1", stripeCustomerId: "cus_new" });
     }).catch((e: unknown) => e);
-    expect(granted).toBe(true);
-    expect(err).toBeInstanceOf(FoundingTrialSettleCheckError);
-    expect((err as { settleError: unknown }).settleError).toBeInstanceOf(FoundingTrialBillingUncheckedError);
+    expect(err).toBeInstanceOf(FoundingTrialBillingUncheckedError);
     expect(h.rows.size).toBe(0);
     expect(h.owner.subscriptionStatus).toBe("EXPIRED");
   });

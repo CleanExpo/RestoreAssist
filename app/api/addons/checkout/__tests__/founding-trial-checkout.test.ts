@@ -41,6 +41,7 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: vi.fn(), update: vi.fn() },
     featureEntitlement: { findUnique: vi.fn(), update: vi.fn() },
+    idempotencyRecord: { findUnique: vi.fn(async () => null) },
     workspace: { findFirst: vi.fn(async () => ({ id: "ws_9" })) },
   },
 }));
@@ -73,6 +74,7 @@ function makeRequest(body: unknown) {
 describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-7721)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(prisma.idempotencyRecord.findUnique).mockResolvedValue(null);
     vi.mocked(getServerSession).mockResolvedValue({
       user: { id: "u1", email: "owner@example.com", name: "Owner" },
     } as never);
@@ -114,6 +116,33 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     expect(res.status).toBe(200);
     expect(stripeMock.checkout.sessions.create).toHaveBeenCalledTimes(1);
     expect(stripeMock.checkout.sessions.expire).not.toHaveBeenCalled();
+  });
+
+  it("sells nothing while a grant is being checked, and sells again once the hold has ended", async () => {
+    vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(null);
+    const holdUntil = (ms: number) =>
+      vi
+        .mocked(prisma.idempotencyRecord.findUnique)
+        .mockResolvedValue({ expiresAt: new Date(Date.now() + ms) } as never);
+    holdUntil(60_000);
+    const held = await POST(makeRequest({ addonKey: "BOOKKEEPING" }));
+    expect(held.status).toBe(409);
+    expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    holdUntil(-1_000);
+    expect((await POST(makeRequest({ addonKey: "BOOKKEEPING" }))).status).toBe(200);
+  });
+
+  it("withholds the link when a grant starts while the session is being created", async () => {
+    vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(null);
+    vi.mocked(prisma.idempotencyRecord.findUnique).mockImplementation((async () =>
+      stripeMock.checkout.sessions.create.mock.calls.length
+        ? { expiresAt: new Date(Date.now() + 60_000) }
+        : null) as never);
+    stripeMock.checkout.sessions.expire.mockResolvedValue({});
+    const res = await POST(makeRequest({ addonKey: "VOICE" }));
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).not.toContain("checkout.stripe.com");
+    expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_1");
   });
 
   // Codex r7 P1-DRAIN-UNBOUNDED-INFLIGHT: a request that passed the check
@@ -161,6 +190,10 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
           let reached!: () => void;
           const stalled = new Promise<void>((r) => (reached = r));
           let calls = 0;
+          let hold: { expiresAt: Date } | null = null;
+          vi.mocked(prisma.idempotencyRecord.findUnique).mockImplementation(
+            (async () => hold) as never,
+          );
           vi.mocked(prisma.featureEntitlement.findUnique).mockImplementation((async (
             args: { where: { workspaceId_sku: { sku: string } } },
           ) => {
@@ -207,8 +240,15 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
             },
             $queryRaw: async () => [{}],
             idempotencyRecord: {
-              createMany: async () => ({ count: 1 }),
-              deleteMany: async () => ({ count: 1 }),
+              createMany: async ({ data }: { data: Array<{ expiresAt: Date }> }) => {
+                hold = { expiresAt: data[0].expiresAt };
+                return { count: 1 };
+              },
+              deleteMany: async () => {
+                const count = hold ? 1 : 0;
+                hold = null;
+                return { count };
+              },
             },
             user: {
               findUnique: async ({ where }: { where: { id: string } }) => (where.id === "u1" ? { ...owner } : null),

@@ -40,6 +40,8 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: vi.fn(), update: vi.fn() },
     featureEntitlement: { findUnique: vi.fn(async () => null) },
+    // No Founding Trial grant is being checked for this workspace.
+    idempotencyRecord: { findUnique: async () => null },
   },
 }));
 
