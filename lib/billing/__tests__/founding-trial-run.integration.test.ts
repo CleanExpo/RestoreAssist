@@ -22,6 +22,7 @@ import { prisma } from "@/lib/prisma";
 import { AddonSku } from "@prisma/client";
 import {
   COMPLIMENTARY_PRICE_ID,
+  FoundingTrialGrantError,
   FOUNDING_TRIAL_REPORT_CREDITS,
   foundingTrialAddonBlock,
   foundingTrialCurrentState,
@@ -290,6 +291,23 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect(await prisma.featureEntitlement.count({ where: { workspaceId: b.workspaceId } })).toBe(0);
   });
 
+  it("the workspace changes owner in another transaction during the write: nothing is written", async () => {
+    const other = await business();
+    const { b, before, out, waitedOnLock } = await grantDuring(
+      (async (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0], orgId: string) => {
+        const { ownerId } = await tx.organization.findUniqueOrThrow({ where: { id: orgId } });
+        await tx.workspace.updateMany({ where: { ownerId }, data: { ownerId: other.ownerId } });
+      }) as never,
+    ).catch((err: unknown) => ({ b: null, before: null, out: err, waitedOnLock: true }));
+    // The grant finds no workspace of this owner's any more and stops.
+    expect(waitedOnLock).toBe(true);
+    expect(out).toBeInstanceOf(FoundingTrialGrantError);
+    expect(b ?? before).toBeNull();
+    const moved = created.at(-1)!;
+    expect(await ownerRow(moved.ownerId)).toMatchObject({ subscriptionStatus: "EXPIRED", creditsRemaining: 0 });
+    expect(await prisma.featureEntitlement.count({ where: { workspaceId: moved.workspaceId } })).toBe(0);
+  }, 30_000);
+
   it("a business paying for every add-on is still known as a Founding Trial", async () => {
     const b = await business();
     await prisma.featureEntitlement.createMany({
@@ -304,6 +322,10 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     const out = await grant(b.organizationId);
     expect(out).toMatchObject({ status: "granted", result: { granted: [] }, basePlan: { outcome: "extended" } });
     expect(await ownerHasFoundingTrial(prisma as unknown as PrismaClient, b.ownerId)).toBe(true);
+    await prisma.user.update({ where: { id: b.ownerId }, data: { trialEndsAt: new Date(Date.now() + DAY) } });
+    expect(
+      await foundingTrialCurrentState(prisma as unknown as PrismaClient, b.organizationId),
+    ).toMatchObject({ foundingTrialAddons: [], onFoundingTrial: true });
   });
 
   it("P1-PREVIEW-IDENTITY-NOT-BOUND: re-verified as another business between Preview and Apply — Apply writes nothing", async () => {

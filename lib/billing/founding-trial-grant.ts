@@ -915,7 +915,8 @@ export async function runFoundingTrialGrant(deps: {
     }
     return {
       status: "granted",
-      entity,
+      // As re-read in the write: the register may have answered meanwhile.
+      entity: written.entity,
       result: written.result,
       basePlan: written.basePlan,
       billingCheckedBy:
@@ -947,7 +948,12 @@ export async function runFoundingTrialGrant(deps: {
         Prisma.sql`SELECT "id" FROM "User" WHERE "id" = ${ownerId} FOR UPDATE`,
       );
       // The base plan goes to the owner this run checked, so that person must
-      // still own the business. grantFoundingTrial below checks the workspace.
+      // still own the business. The workspace is locked for the same reason:
+      // grantFoundingTrial below finds it by its owner and writes only to the
+      // one that was checked, and its owner cannot change after that read.
+      await tx.$queryRaw(
+        Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`,
+      );
       if ((await organisationOwnerId(tx, organizationId)) !== ownerId) {
         return { ok: false as const, status: "identity_changed" as const, reason: IDENTITY_CHANGED };
       }
@@ -1011,7 +1017,7 @@ export async function runFoundingTrialGrant(deps: {
           },
         });
       }
-      return { ok: true as const, result, basePlan };
+      return { ok: true as const, entity: still.entity, result, basePlan };
     });
   }
 }
@@ -1150,6 +1156,11 @@ export interface FoundingTrialCurrentState {
   activeAddons: AddonSku[];
   /** Of those, the ones a Founding Trial grant holds free (no Stripe subscription). */
   foundingTrialAddons: AddonSku[];
+  /**
+   * This business was granted a Founding Trial and the owner's trial is still
+   * running. True with nothing held free when it pays for every add-on.
+   */
+  onFoundingTrial: boolean;
   /** Of those, the ones a Stripe subscription pays for. */
   paidAddons: AddonSku[];
   /** The organisation owner's base plan, as the User row holds it. */
@@ -1209,7 +1220,13 @@ export async function foundingTrialCurrentState(
     db.subscriptionEvent.findMany({
       where: {
         userId: org.ownerId,
-        eventType: { in: [ABN_OVERRIDE_EVENT, ABN_OVERRIDE_REVERTED_EVENT] },
+        eventType: {
+          in: [
+            ABN_OVERRIDE_EVENT,
+            ABN_OVERRIDE_REVERTED_EVENT,
+            FOUNDING_TRIAL_GRANTED_EVENT,
+          ],
+        },
         payload: { path: ["organizationId"], equals: organizationId },
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -1235,6 +1252,12 @@ export async function foundingTrialCurrentState(
     workspaceId: workspace?.id ?? null,
     activeAddons,
     foundingTrialAddons,
+    onFoundingTrial:
+      foundingTrialAddons.length > 0 ||
+      (owner?.subscriptionStatus === "TRIAL" &&
+        !!owner.trialEndsAt &&
+        owner.trialEndsAt.getTime() > Date.now() &&
+        events.some((e) => e.eventType === FOUNDING_TRIAL_GRANTED_EVENT)),
     paidAddons,
     owner: owner
       ? {

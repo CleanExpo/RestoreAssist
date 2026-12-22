@@ -48,6 +48,7 @@ interface Outcome {
 /** What the business holds now, as a Preview read it (route `current`). */
 interface CurrentState {
   foundingTrialAddons: string[];
+  onFoundingTrial: boolean;
   paidAddons: string[];
   owner: {
     subscriptionStatus: string | null;
@@ -111,7 +112,9 @@ function currentStateText(current: CurrentState): string {
   const lead =
     free > 0
       ? `Already on the Founding Trial: ${addonCount(free)} free`
-      : "Not on the Founding Trial now: no add-ons held free";
+      : current.onFoundingTrial
+        ? "Already on the Founding Trial: no add-ons held free, because every one is paid for"
+        : "Not on the Founding Trial now: no add-ons held free";
   const paid =
     current.paidAddons.length > 0
       ? ` ${addonCount(current.paidAddons.length)} paid through Stripe.`
@@ -338,7 +341,7 @@ export default function FoundingTrialPage() {
               {/* "Not granted" only when the read shows nothing held free: a
                   failed read, or a grant already in place, must not read as
                   the business holding nothing. */}
-              {current && current.foundingTrialAddons.length === 0
+              {current && !current.onFoundingTrial && current.foundingTrialAddons.length === 0
                 ? "Not granted."
                 : "A new grant cannot run from this Preview."}{" "}
               {outcome.reason}

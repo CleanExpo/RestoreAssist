@@ -137,6 +137,29 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     expect(withIdempotency).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["an add-on held free", { addonKey: "VOICE" }, 409],
+    ["an invalid seat count", { addonKey: "TECHNICIAN_SEATS", quantity: 0 }, 400],
+  ])("refusing %s creates no Stripe customer", async (_name, body, status) => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      role: "ADMIN",
+      subscriptionStatus: "ACTIVE",
+      stripeCustomerId: null,
+    } as never);
+    vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(
+      (status === 409 ? { stripePriceId: "complimentary:founding-trial" } : null) as never,
+    );
+    expect((await POST(makeRequest(body))).status).toBe(status);
+    expect(stripeMock.customers.create).not.toHaveBeenCalled();
+  });
+
+  it("answers in plain words when the grant check itself fails", async () => {
+    vi.mocked(prisma.idempotencyRecord.findFirst).mockRejectedValueOnce(new Error("db down"));
+    const res = await POST(makeRequest({ addonKey: "VOICE" }));
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(await res.json())).not.toContain("db down");
+  });
+
   it("still sells an add-on the business does not hold free", async () => {
     vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(null);
     const res = await POST(makeRequest({ addonKey: "BOOKKEEPING" }));

@@ -90,11 +90,17 @@ export async function POST(request: NextRequest) {
   });
   if (rateLimited) return rateLimited;
 
-  // While a Founding Trial grant is being checked, nothing is sold. Asked
-  // before the idempotency cache, so a retry is not handed the link saved from
-  // an earlier request, and before a Stripe customer is created.
-  if (await foundingTrialGrantInProgress(prisma, userId)) {
-    return foundingTrialBlocked(request, "grant_in_progress");
+  // While a Founding Trial grant is being checked, nothing is sold, report
+  // packs included: the trial covers reports too. Asked before the idempotency
+  // cache, so a retry is not handed the link saved from an earlier request. If
+  // a grant starts after this check, that link is for a session created before
+  // it, which the grant's own second Stripe check finds and refuses on.
+  try {
+    if (await foundingTrialGrantInProgress(prisma, userId)) {
+      return foundingTrialBlocked(request, "grant_in_progress");
+    }
+  } catch (err) {
+    return fromException(request, err, { stage: "checkout" });
   }
 
   // RA-1266: idempotency prevents duplicate addon purchases + stranded
@@ -267,10 +273,9 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      let customerId = user.stripeCustomerId;
-
-      // If no Stripe customer ID exists, create one
-      if (!customerId) {
+      // The buyer's Stripe customer, created only once nothing is left to refuse.
+      const ensureCustomer = async (): Promise<string | NextResponse> => {
+        if (user.stripeCustomerId) return user.stripeCustomerId;
         try {
           const stripeCustomer = await stripe.customers.create({
             email: session.user.email!,
@@ -279,18 +284,17 @@ export async function POST(request: NextRequest) {
               userId: userId,
             },
           });
-          customerId = stripeCustomer.id;
-
           await prisma.user.update({
             where: { id: userId },
-            data: { stripeCustomerId: customerId },
+            data: { stripeCustomerId: stripeCustomer.id },
           });
+          return stripeCustomer.id;
         } catch (stripeError) {
           return fromException(request, stripeError, {
             stage: "stripe-customer-create",
           });
         }
-      }
+      };
 
       // RA-6920 B0 — recurring subscription checkout, built entirely from the
       // registry descriptor (no per-SKU branch). Priced inline (subscription
@@ -350,6 +354,9 @@ export async function POST(request: NextRequest) {
           }
           quantity = requested;
         }
+
+        const customerId = await ensureCustomer();
+        if (typeof customerId !== "string") return customerId;
 
         // J-09: one seat subscription per business. The entitlement row holds
         // a single subscription id and seat count, so a second checkout would
@@ -633,6 +640,9 @@ export async function POST(request: NextRequest) {
           status: 400,
         });
       }
+
+      const customerId = await ensureCustomer();
+      if (typeof customerId !== "string") return customerId;
 
       // Create one-time payment checkout session for add-on
       try {

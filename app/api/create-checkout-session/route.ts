@@ -1,5 +1,5 @@
 import { refuseNonOwner } from "@/lib/billing/require-billing-owner";
-import { TECHNICIAN_SEATS_ADDON_SUBSCRIPTION_TYPE } from "@/lib/billing/technician-seats-addon";
+import { getRecurringAddonBySubscriptionType } from "@/lib/billing/addon-registry";
 import {
   parseCheckoutReturn,
   planReturnUrls,
@@ -61,12 +61,12 @@ function resolveCheckoutPriceId(body: {
     };
   }
 
-  if (body.plan) {
+  if (body.plan !== undefined) {
     if (body.plan === "monthly") return { priceId: monthly };
     return { error: "Unknown or unsupported plan" };
   }
 
-  if (body.priceId) {
+  if (body.priceId !== undefined) {
     if (body.priceId === monthly) return { priceId: monthly };
     // Historical client bug: browser sent pricing.ts fallback string.
     if (body.priceId === CLIENT_PRICE_PLACEHOLDER) {
@@ -148,9 +148,15 @@ export async function POST(request: NextRequest) {
   // A grant being checked right now is about to move the trial end this
   // checkout would bill from. Read before the user row, as the grant ends its
   // hold and moves the trial together, and before the idempotency cache, so a
-  // retry is not handed the link saved from an earlier request.
-  if (await foundingTrialGrantInProgress(prisma, userId)) {
-    return trialChanging(request);
+  // retry is not handed the link saved from an earlier request. If a grant
+  // starts after this check, that link is for a session created before it,
+  // which the grant's own second Stripe check finds and refuses on.
+  try {
+    if (await foundingTrialGrantInProgress(prisma, userId)) {
+      return trialChanging(request);
+    }
+  } catch (err) {
+    return fromException(request, err, { stage: "create-checkout-session" });
   }
 
   // RA-1266: subscription checkout — retried POST leaves stranded
@@ -302,12 +308,12 @@ export async function POST(request: NextRequest) {
         customer: customerId,
         status: "all",
       });
-      // A trial owner who bought a technician seat holds a live seat subscription
-      // and must still be able to buy the plan.
+      // A paid add-on (a technician seat, or one bought before a Founding Trial)
+      // is its own subscription, and its owner must still be able to buy the plan.
       const hasLiveSub = existingSubs.data.some(
         (sub) =>
           (sub.status === "active" || sub.status === "trialing") &&
-          sub.metadata?.type !== TECHNICIAN_SEATS_ADDON_SUBSCRIPTION_TYPE,
+          !getRecurringAddonBySubscriptionType(sub.metadata?.type ?? ""),
       );
       if (hasLiveSub) {
         let portalUrl: string | null = null;

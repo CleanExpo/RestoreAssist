@@ -52,6 +52,7 @@ vi.mock("@/lib/prisma", () => ({
 import { POST } from "../route";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
+import { getRecurringAddonBySubscriptionType } from "@/lib/billing/addon-registry";
 
 const MONTHLY = PRICING_CONFIG.prices.monthly;
 
@@ -233,6 +234,33 @@ describe("POST /api/create-checkout-session", () => {
         address: { country: "AU" },
       }),
     );
+  });
+
+  it.each(["technician_seats_addon", "bookkeeping_addon", "voice_addon"])(
+    "a paid add-on (%s) is not a plan, so the monthly plan can still be bought",
+    async (type) => {
+      expect(getRecurringAddonBySubscriptionType(type)).toBeDefined();
+      stripeMock.subscriptions.list.mockResolvedValue({
+        data: [{ status: "active", metadata: { type } }],
+      });
+      expect((await POST(makeRequest({ plan: "monthly" }))).status).toBe(200);
+      expect(stripeMock.checkout.sessions.create).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([{ plan: "" }, { plan: null }, { plan: 0 }, { priceId: "" }])(
+    "refuses a blank or invalid plan choice: %j",
+    async (body) => {
+      expect((await POST(makeRequest(body as never))).status).toBe(400);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it("answers in plain words when the grant check itself fails", async () => {
+    vi.mocked(prisma.workspace.findMany).mockRejectedValueOnce(new Error("db down"));
+    const res = await POST(makeRequest({ plan: "monthly" }));
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(await res.json())).not.toContain("db down");
   });
 
   it("E1: blocks a second subscription (409) and returns the portal URL when a live Stripe sub exists", async () => {
