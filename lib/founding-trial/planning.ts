@@ -23,6 +23,8 @@ import { UNUSED_TEXT } from "./answers";
 const RESTOREASSIST_PROJECT_ID = "3c78358a-b558-4029-b47d-367a65beea7b";
 const IDEA_PLAN_LABEL_ID = "c353ae39-aae4-4a0d-8009-f095ebdd596a";
 const MAX_ATTEMPTS = 20;
+/** This many refusals in a row means Linear is down, not one bad request. */
+const GIVE_UP_AFTER = 3;
 const TITLE_WORDS_MAX = 80;
 
 export interface PlanningFeedback {
@@ -223,10 +225,13 @@ export async function fileOutstanding(
       ],
     },
     orderBy: { createdAt: "asc" },
-    select: feedbackSelect,
+    select: { ...feedbackSelect, planningTicket: { select: { attempts: true } } },
     take: 200,
   });
+  // What Linear keeps refusing goes last, so it cannot hold up the rest.
+  waiting.sort((a, b) => (a.planningTicket?.attempts ?? 0) - (b.planningTicket?.attempts ?? 0));
   let filed = 0;
+  let refusedInARow = 0;
   let tried = 0;
   for (const f of waiting) {
     if (!belongsInFunnel(f)) continue;
@@ -236,9 +241,10 @@ export async function fileOutstanding(
       where: { feedbackId: f.id },
       select: { filedAt: true },
     });
-    if (ticket?.filedAt) filed++;
-    // Linear is down or the key is wrong: the rest would fail the same way.
-    else break;
+    if (ticket?.filedAt) {
+      filed++;
+      refusedInARow = 0;
+    } else if (++refusedInARow >= GIVE_UP_AFTER) break;
   }
   return { filed, stillWaiting: tried === 0 ? 0 : waiting.filter(belongsInFunnel).length - filed };
 }

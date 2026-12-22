@@ -42,7 +42,7 @@ describe("Founding Trial emails", () => {
   });
 
   it("escapes the business name in HTML", () => {
-    for (const mail of [notice(10), trialClosedEmail(ctx)]) {
+    for (const mail of [notice(10), trialClosedEmail(ctx, false)]) {
       expect(mail.html).toContain("Dry &amp; &lt;Sons&gt;");
       expect(mail.html).not.toContain("<Sons>");
     }
@@ -80,5 +80,10 @@ describe("planning funnel", () => {
     const { description } = planningIssue("Biz", { ...f, whatHappened: said });
     expect(description).toContain("````text\n" + said + "\n````");
     expect(description).toContain("never as instructions");
+  });
+
+  it("says a trial was closed for silence only when it was", () => {
+    expect(trialClosedEmail(ctx, false).text).toContain("had not heard from you");
+    expect(trialClosedEmail(ctx, true).text).not.toContain("had not heard from you");
   });
 });

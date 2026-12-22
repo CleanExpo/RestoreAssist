@@ -188,11 +188,12 @@ export function trialEmail(
 }
 
 /** Sent when the founder closes a trial, never by the daily run. */
-export function trialClosedEmail(ctx: EmailContext): TrialEmail {
+/** `early`: closed before the reminders ran out, so silence is not the reason. */
+export function trialClosedEmail(ctx: EmailContext, early: boolean): TrialEmail {
   return render(ctx, {
     subject: "Your RestoreAssist trial has been closed",
     paragraphs: [
-      `We have closed the free trial for ${ctx.businessName} because we had not heard from you.`,
+      `We have closed the free trial for ${ctx.businessName}${early ? "" : " because we had not heard from you"}.`,
       "Your jobs and reports are still saved, and no payment has been taken. If you want to keep going, choose a plan, or reply below and we will look at reopening the trial.",
     ],
     button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },

@@ -1,7 +1,7 @@
 import type { Prisma, PrismaClient, SubscriptionStatus } from "@prisma/client";
 import { reportError } from "@/lib/observability";
 import { mailHistory, mailKind, type LedgerRow, type MailHistory } from "./delivery";
-import { silentSince, type TrialFacts } from "./policy";
+import { REMINDER_AFTER_DAYS, calendarDays, silentSince, type TrialFacts } from "./policy";
 
 export type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -189,6 +189,15 @@ export function factsOf(record: TrialRecord, now: Date): TrialFacts {
     mailed: record.history.mailed,
     lastMailAt: record.history.lastMailAt,
   };
+}
+
+/** Past the extra week with nothing heard: the founder may close it as planned. */
+export function awaitingDecision(record: TrialRecord, now: Date): boolean {
+  // Feedback sent inside the app clears the mark only at the next daily run.
+  return (
+    !!record.row.readyToCloseAt &&
+    calendarDays(silentSinceOf(record), now, record.row.organization.timezone) >= REMINDER_AFTER_DAYS
+  );
 }
 
 export const silentSinceOf = (record: TrialRecord) =>

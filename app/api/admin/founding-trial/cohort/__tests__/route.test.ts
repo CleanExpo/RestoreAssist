@@ -42,9 +42,19 @@ describe("/api/admin/founding-trial/cohort", () => {
 
   it("carries out a known decision and refuses anything else", async () => {
     expect((await post({ organizationId: "o1", action: "extra_week" })).status).toBe(200);
-    expect(applyFounderDecision).toHaveBeenCalledWith({}, "o1", "extra_week");
+    expect(applyFounderDecision.mock.calls[0].slice(0, 3)).toEqual([{}, "o1", "extra_week"]);
     expect((await post({ organizationId: "o1", action: "delete" })).status).toBe(400);
     expect((await post({ action: "close" })).status).toBe(400);
+  });
+
+  it("passes on what the founder saw when closing", async () => {
+    const seenFeedbackAt = "2027-01-01T00:00:00.000Z";
+    await post({ organizationId: "o1", action: "close", early: true, seenFeedbackAt });
+    await post({ organizationId: "o1", action: "close" });
+    expect(applyFounderDecision.mock.calls.map((c) => c[4])).toEqual([
+      { early: true, seenFeedbackAt },
+      { early: false, seenFeedbackAt: null },
+    ]);
   });
 
   it("says why when a decision cannot stand", async () => {

@@ -2,7 +2,15 @@ import type { PrismaClient } from "@prisma/client";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/complimentary";
 import { UNUSED_TEXT } from "./answers";
 import { REMINDER_AFTER_DAYS, calendarDays, feedbackKey } from "./policy";
-import { SAYS_SOMETHING, hasSubscribed, onTrial, silentSinceOf, trialRecords, type TrialRecord } from "./records";
+import {
+  SAYS_SOMETHING,
+  awaitingDecision,
+  hasSubscribed,
+  onTrial,
+  silentSinceOf,
+  trialRecords,
+  type TrialRecord,
+} from "./records";
 
 /** What the founder sees: every trial business, worst first. */
 
@@ -59,7 +67,7 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
   if (!onTrial(owner, now)) return ["ended", "Trial ended without subscribing"];
   const since = silentSinceOf(record);
   const silent = calendarDays(since, now, timezone);
-  if (row.readyToCloseAt) {
+  if (awaitingDecision(record, now)) {
     // Silent is not the same as gone: a firm running jobs is a likely customer.
     const advice = record.jobs
       ? `They have set up ${record.jobs} job${record.jobs === 1 ? "" : "s"}, so ring before you close it`
@@ -72,7 +80,7 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
   if (history.lastRefused) {
     return ["email_problem", "Our last email to them was refused. Check the address or call"];
   }
-  if (row.finalWeekUntil) {
+  if (row.finalWeekUntil && silent >= REMINDER_AFTER_DAYS) {
     const left = Math.max(0, calendarDays(now, row.finalWeekUntil, timezone));
     return ["extra_week", `In the extra week, ${left} day${left === 1 ? "" : "s"} to go`];
   }

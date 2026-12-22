@@ -2,7 +2,7 @@ import { AddonSku, Prisma, type PrismaClient } from "@prisma/client";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/complimentary";
 import type { FoundingTrialBasePlanResult } from "@/lib/billing/founding-trial-grant";
 import { finalWeekEnd } from "./policy";
-import { onTrial } from "./records";
+import { awaitingDecision, onTrial, trialRecords } from "./records";
 
 /** Putting a business on the programme, and the founder's decisions about it. */
 
@@ -103,6 +103,14 @@ interface ClosedPrior {
   addons: Array<{ workspaceId: string; sku: AddonSku }>;
 }
 
+/** What the founder was looking at when they pressed Close. */
+export interface CloseView {
+  /** They were told the business has not had every reminder, and chose to go on. */
+  early: boolean;
+  /** The latest feedback on their screen, null for none. Not checked when absent. */
+  seenFeedbackAt?: string | null;
+}
+
 const refuse = (reason: string): DecisionResult => ({ ok: false, reason });
 
 export async function applyFounderDecision(
@@ -110,6 +118,7 @@ export async function applyFounderDecision(
   organizationId: string,
   decision: FounderDecision,
   now: Date = new Date(),
+  closing: CloseView = { early: false },
 ): Promise<DecisionResult> {
   return db.$transaction(async (tx) => {
     // One decision at a time per business, so two clicks cannot interleave.
@@ -188,6 +197,14 @@ export async function applyFounderDecision(
       if (!onTrial(owner, now)) {
         return refuse("This business is paying, or its trial has already ended. Nothing was changed.");
       }
+      const [record] = await trialRecords(tx, { openOnly: true, organizationId, take: 1 });
+      const heard = record?.lastFeedbackAt?.toISOString() ?? null;
+      if (closing.seenFeedbackAt !== undefined && heard !== closing.seenFeedbackAt) {
+        return refuse("This business has given feedback since you opened the page. Read it before you close the trial.");
+      }
+      if (!closing.early && !(record && awaitingDecision(record, now))) {
+        return refuse("This business has not had every reminder and the extra week. Check it again before you close the trial.");
+      }
       const addons = await tx.featureEntitlement.findMany({
         where: { ...complimentary, active: true },
         select: { id: true, workspaceId: true, sku: true },
@@ -200,6 +217,7 @@ export async function applyFounderDecision(
           id: org!.ownerId,
           subscriptionStatus: "TRIAL",
           subscriptionId: null,
+          OR: [{ lifetimeAccess: null }, { lifetimeAccess: false }],
           trialEndsAt: owner.trialEndsAt,
           creditsRemaining: owner.creditsRemaining,
         },
@@ -227,7 +245,12 @@ export async function applyFounderDecision(
       const closedFor = now.getTime() - enrolment!.closedAt.getTime();
       const trialEndsAt = new Date(new Date(prior.trialEndsAt).getTime() + closedFor);
       const back = await tx.user.updateMany({
-        where: { id: org!.ownerId, subscriptionStatus: "EXPIRED", subscriptionId: null },
+        where: {
+          id: org!.ownerId,
+          subscriptionStatus: "EXPIRED",
+          subscriptionId: null,
+          OR: [{ lifetimeAccess: null }, { lifetimeAccess: false }],
+        },
         data: { subscriptionStatus: "TRIAL", trialEndsAt, creditsRemaining: prior.creditsRemaining },
       });
       if (back.count !== 1) return refuse("This business has since subscribed or changed plan.");

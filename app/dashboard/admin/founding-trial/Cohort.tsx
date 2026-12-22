@@ -52,7 +52,7 @@ const ratingText = (f: CohortRow["feedback"][number]) =>
           ? "OK"
           : "Good";
 
-type Act = (organizationId: string, action: string, extra?: Record<string, string>) => Promise<boolean>;
+type Act = (organizationId: string, action: string, extra?: Record<string, string | boolean | null>) => Promise<boolean>;
 
 function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean }) {
   const [answer, setAnswer] = useState("");
@@ -196,13 +196,25 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
           <AlertDialogHeader>
             <AlertDialogTitle>Close the trial for {row.businessName}?</AlertDialogTitle>
             <AlertDialogDescription>
+              {row.state !== "decide" && (
+                <strong className="mb-2 block font-medium text-neutral-900 dark:text-white">
+                  {row.lastFeedbackAt
+                    ? `They last gave feedback on ${shortDate(row.lastFeedbackAt)}, and are not due to be closed.`
+                    : "They have not had every reminder and the extra week yet."}
+                </strong>
+              )}
               Their free access ends now and we email {row.ownerEmail} to say so. Their jobs and
               reports stay saved, and you can reopen the trial later.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep the trial</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void act(row.organizationId, "close")}>
+            <AlertDialogAction onClick={() => 
+                void act(row.organizationId, "close", {
+                  early: row.state !== "decide",
+                  seenFeedbackAt: row.lastFeedbackAt,
+                })
+              }>
               Close trial and email them
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -246,6 +258,7 @@ export default function Cohort({ refreshKey }: { refreshKey: number }) {
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
+        await load();
         setError(apiErrorMessage(body) ?? "That did not work. Nothing was changed.");
         return false;
       }

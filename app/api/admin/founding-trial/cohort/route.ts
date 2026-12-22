@@ -41,6 +41,7 @@ export async function GET(request: NextRequest) {
 /**
  * POST { organizationId, action } where action is a founder decision, or
  * "add_feedback" with { answer, text } for what a business said on the phone.
+ * "close" also takes { early, seenFeedbackAt }, see CloseView.
  */
 export async function POST(request: NextRequest) {
   const csrfErr = validateCsrf(request);
@@ -89,11 +90,15 @@ export async function POST(request: NextRequest) {
       return apiError(request, { code: "VALIDATION", message: "Unknown action.", status: 400 });
     }
     const action = body!.action as FounderDecision;
-    const result = await applyFounderDecision(prisma, organizationId, action);
+    const early = body?.early === true;
+    const result = await applyFounderDecision(prisma, organizationId, action, new Date(), {
+      early,
+      seenFeedbackAt: typeof body?.seenFeedbackAt === "string" ? body.seenFeedbackAt : null,
+    });
     if (!result.ok) {
       return apiError(request, { code: "CONFLICT", message: result.reason, status: 409 });
     }
-    const emailed = action === "close" ? await emailClosed(organizationId) : undefined;
+    const emailed = action === "close" ? await emailClosed(organizationId, early) : undefined;
     return NextResponse.json({ data: { ok: true, emailed } });
   } catch (err) {
     return fromException(request, err, { stage: "admin.founding-trial.decision" });
@@ -101,7 +106,7 @@ export async function POST(request: NextRequest) {
 }
 
 /** The trial is already closed; a failed email is reported, not undone. */
-async function emailClosed(organizationId: string): Promise<boolean> {
+async function emailClosed(organizationId: string, early: boolean): Promise<boolean> {
   try {
     const [record] = await trialRecords(prisma, { openOnly: false, organizationId, take: 1 });
     await deliverTrialMail({
@@ -109,7 +114,7 @@ async function emailClosed(organizationId: string): Promise<boolean> {
       key: `closed:${record.row.closedAt?.toISOString()}`,
       secondAttempt: false,
       mail: {
-        ...trialClosedEmail(emailContext(record, new Date())),
+        ...trialClosedEmail(emailContext(record, new Date()), early),
         to: record.row.organization.owner.email,
         organizationId,
       },
