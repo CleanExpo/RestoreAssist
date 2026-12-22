@@ -11,11 +11,16 @@
  *  - recordExternalInvoicePayment: one payment and its amount (QuickBooks, MYOB).
  *  - applyExternalBalance: the invoice's running totals (Xero).
  *
+ * Both close any online payment page opened for the old balance, whatever the
+ * outcome: "already recorded" can be the retry of a run that saved the money
+ * and stopped before closing. Callers need not repeat it.
+ *
  * lib/__tests__/xero-paid-one-owner-guard.test.ts refuses a Xero file that
  * sets an invoice to PAID by itself.
  */
 
 import { InvoiceStatus, Prisma, type IntegrationProvider } from "@prisma/client";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { prisma } from "@/lib/prisma";
 
 interface ExternalInvoiceRef {
@@ -124,33 +129,37 @@ export async function recordExternalInvoicePayment(
   const { payment, invoice } = input;
   const where = { ...input.invoiceScope, id: input.invoiceId };
 
-  return prisma.$transaction(async (tx) => {
-    if (await findRecorded(tx, input, payment.externalPaymentId)) return null;
+  try {
+    return await prisma.$transaction(async (tx) => {
+      if (await findRecorded(tx, input, payment.externalPaymentId)) return null;
 
-    const created = await createPaymentRow(tx, input, invoice, payment);
+      const created = await createPaymentRow(tx, input, invoice, payment);
 
-    // Atomic increment: avoids a stale read-modify-write across concurrent webhooks.
-    const updated = await tx.invoice.update({
-      where,
-      data: {
-        amountPaid: { increment: payment.amountCents },
-        amountDue: { decrement: payment.amountCents },
-      },
-      select: { amountDue: true },
+      // Atomic increment: avoids a stale read-modify-write across concurrent webhooks.
+      const updated = await tx.invoice.update({
+        where,
+        data: {
+          amountPaid: { increment: payment.amountCents },
+          amountDue: { decrement: payment.amountCents },
+        },
+        select: { amountDue: true },
+      });
+
+      // Clamp amountDue to 0 and set PAID if fully settled.
+      await tx.invoice.update({
+        where,
+        data:
+          updated.amountDue <= 0
+            ? { amountDue: 0, status: InvoiceStatus.PAID, paidDate: new Date() }
+            : { status: InvoiceStatus.PARTIALLY_PAID },
+      });
+
+      await auditPayment(tx, input, invoice.userId, payment, created.id);
+      return created;
     });
-
-    // Clamp amountDue to 0 and set PAID if fully settled.
-    await tx.invoice.update({
-      where,
-      data:
-        updated.amountDue <= 0
-          ? { amountDue: 0, status: InvoiceStatus.PAID, paidDate: new Date() }
-          : { status: InvoiceStatus.PARTIALLY_PAID },
-    });
-
-    await auditPayment(tx, input, invoice.userId, payment, created.id);
-    return created;
-  });
+  } finally {
+    await closeStaleCheckouts(input.invoiceId);
+  }
 }
 
 export interface ExternalBalance {
@@ -201,56 +210,60 @@ export async function applyExternalBalance(
   }
   const where = { ...input.invoiceScope, id: invoiceId };
 
-  return prisma.$transaction(async (tx): Promise<ExternalBalanceOutcome> => {
-    await tx.$queryRaw(
-      Prisma.sql`SELECT "id" FROM "Invoice" WHERE "id" = ${invoiceId} FOR UPDATE`,
-    );
-    const invoice = await tx.invoice.findFirst({
-      where,
-      select: { status: true, amountPaid: true, currency: true, userId: true },
+  try {
+    return await prisma.$transaction(async (tx): Promise<ExternalBalanceOutcome> => {
+      await tx.$queryRaw(
+        Prisma.sql`SELECT "id" FROM "Invoice" WHERE "id" = ${invoiceId} FOR UPDATE`,
+      );
+      const invoice = await tx.invoice.findFirst({
+        where,
+        select: { status: true, amountPaid: true, currency: true, userId: true },
+      });
+      if (!invoice) throw new Error(`Invoice ${invoiceId} is no longer in scope`);
+      if (invoice.status === InvoiceStatus.PAID) return "unchanged";
+      if (payment && (await findRecorded(tx, input, payment.externalPaymentId))) {
+        return "unchanged";
+      }
+
+      const unrecorded = Math.max(0, balance.totalPaidCents - invoice.amountPaid);
+      const credit = payment
+        ? Math.min(payment.amountCents, unrecorded)
+        : unrecorded;
+      const amountDue = balance.amountDueCents + (unrecorded - credit);
+      // Nothing new in this payment, and more is still owed: leave the invoice alone.
+      if (credit === 0 && amountDue > 0) return "unchanged";
+      const settled = amountDue === 0;
+
+      await tx.invoice.update({
+        where,
+        data: {
+          amountPaid: invoice.amountPaid + credit,
+          amountDue,
+          ...(settled
+            ? { status: InvoiceStatus.PAID, paidDate: balance.paidAt }
+            : { status: InvoiceStatus.PARTIALLY_PAID }),
+        },
+      });
+
+      // No row for $0: an invoice cleared only by a credit note had no payment.
+      if (credit > 0) {
+        const row: PaymentRow = {
+          // With no payment id, the row is keyed by the provider's invoice id.
+          externalPaymentId:
+            payment?.externalPaymentId ?? `invoice-paid:${input.externalInvoiceId}`,
+          amountCents: credit,
+          paymentDate: balance.paidAt,
+          reference: payment?.reference ?? null,
+          notes: payment
+            ? `Automatically recorded from ${input.provider}`
+            : `Automatically recorded: ${input.provider} reported the invoice as paid`,
+        };
+        const created = await createPaymentRow(tx, input, invoice, row);
+        await auditPayment(tx, input, invoice.userId, row, created.id);
+      }
+      return settled ? "settled" : "part-paid";
     });
-    if (!invoice) throw new Error(`Invoice ${invoiceId} is no longer in scope`);
-    if (invoice.status === InvoiceStatus.PAID) return "unchanged";
-    if (payment && (await findRecorded(tx, input, payment.externalPaymentId))) {
-      return "unchanged";
-    }
-
-    const unrecorded = Math.max(0, balance.totalPaidCents - invoice.amountPaid);
-    const credit = payment
-      ? Math.min(payment.amountCents, unrecorded)
-      : unrecorded;
-    const amountDue = balance.amountDueCents + (unrecorded - credit);
-    // Nothing new in this payment, and more is still owed: leave the invoice alone.
-    if (credit === 0 && amountDue > 0) return "unchanged";
-    const settled = amountDue === 0;
-
-    await tx.invoice.update({
-      where,
-      data: {
-        amountPaid: invoice.amountPaid + credit,
-        amountDue,
-        ...(settled
-          ? { status: InvoiceStatus.PAID, paidDate: balance.paidAt }
-          : { status: InvoiceStatus.PARTIALLY_PAID }),
-      },
-    });
-
-    // No row for $0: an invoice cleared only by a credit note had no payment.
-    if (credit > 0) {
-      const row: PaymentRow = {
-        // With no payment id, the row is keyed by the provider's invoice id.
-        externalPaymentId:
-          payment?.externalPaymentId ?? `invoice-paid:${input.externalInvoiceId}`,
-        amountCents: credit,
-        paymentDate: balance.paidAt,
-        reference: payment?.reference ?? null,
-        notes: payment
-          ? `Automatically recorded from ${input.provider}`
-          : `Automatically recorded: ${input.provider} reported the invoice as paid`,
-      };
-      const created = await createPaymentRow(tx, input, invoice, row);
-      await auditPayment(tx, input, invoice.userId, row, created.id);
-    }
-    return settled ? "settled" : "part-paid";
-  });
+  } finally {
+    await closeStaleCheckouts(input.invoiceId);
+  }
 }

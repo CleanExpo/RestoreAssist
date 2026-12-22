@@ -506,13 +506,8 @@ async function recordInvoiceAllocation(
       },
     });
   } catch (err: any) {
-    if (err.code === "P2002") {
-      console.log(
-        `[Webhook Processor] Payment already exists: ${externalPaymentId}`,
-      );
-      return;
-    }
-    throw err;
+    if (err.code !== "P2002") throw err;
+    payment = null; // Another delivery of this event recorded it first.
   }
 
   if (!payment) {

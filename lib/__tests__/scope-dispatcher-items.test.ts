@@ -119,6 +119,21 @@ describe("generateScopeItems", () => {
     expect(types).not.toContain("mud_silt_removal");
   });
 
+  it("MOULD mouldCondition wins over the legacy area class (Condition 2 on 80 m² removes nothing)", () => {
+    const items = generateScopeItems({
+      damageType: "MOULD",
+      affectedAreaM2: 80,
+      estimatedDays: 3,
+      mouldCondition: 2,
+      contaminationClass: 3,
+      pricingConfig: MOCK_PRICING,
+    });
+    const types = items.map((i) => i.itemType);
+    expect(types).toContain("damp_wipe_clean");
+    expect(types).not.toContain("negative_air_machine");
+    expect(types).not.toContain("mould_physical_removal");
+  });
+
   it("MOULD without contaminationClass → prelims only", () => {
     const items = generateScopeItems({
       damageType: "MOULD",

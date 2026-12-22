@@ -11,6 +11,10 @@ import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
 import { sendTransactionalEmail } from "@/lib/email/send-transactional";
 import { getFromEmail, withEmailTimeout } from "@/lib/email";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  INVOICE_SELLER_USER_SELECT,
+  invoiceSeller,
+} from "@/lib/invoices/invoice-seller";
 
 function isEmailConfigError(message: string): boolean {
   const m = message.toLowerCase();
@@ -65,14 +69,7 @@ export async function POST(
             select: { id: true },
           },
           user: {
-            select: {
-              name: true,
-              email: true,
-              businessName: true,
-              businessEmail: true,
-              businessPhone: true,
-              organizationId: true,
-            },
+            select: { ...INVOICE_SELLER_USER_SELECT, organizationId: true },
           },
         },
       });
@@ -123,10 +120,10 @@ export async function POST(
         newRotatedAt = minted.rotatedAt;
       }
 
-      const displayName =
-        invoice.user.businessName || invoice.user.name || "RestoreAssist";
-      const replyTo =
-        invoice.user.businessEmail || invoice.user.email || undefined;
+      // The business sends the invoice, whoever on staff raised it.
+      const seller = invoiceSeller(invoice.user);
+      const displayName = seller.businessName;
+      const replyTo = seller.businessEmail || undefined;
 
       // Always send from the verified Mailtrap sender. Using the
       // technician's personal/business mailbox as `from` fails delivery
@@ -142,8 +139,8 @@ export async function POST(
         customerName: invoice.customerName,
         publicToken,
         businessName: displayName,
-        businessEmail: invoice.user.businessEmail || undefined,
-        businessPhone: invoice.user.businessPhone || undefined,
+        businessEmail: seller.businessEmail || undefined,
+        businessPhone: seller.businessPhone || undefined,
         appUrl: process.env.NEXT_PUBLIC_APP_URL || "https://restoreassist.app",
       });
 

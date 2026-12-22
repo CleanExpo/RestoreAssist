@@ -59,7 +59,7 @@ vi.mock("@/lib/prisma", () => ({
       findFirst: async () => ({ status: "SENT", amountPaid: 0, currency: "AUD", userId: "paid" }),
     },
     invoicePayment: { create: async () => ({ id: "payment-row" }) },
-    invoiceAuditLog: { create: async () => ({}) },
+    invoiceAuditLog: { create: async () => ({}), findMany: async () => [] },
     $queryRaw: async () => [],
     cronJobRun: {
       findFirst: async () => null,

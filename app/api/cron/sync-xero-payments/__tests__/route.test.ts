@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
+const closeLeftOpenCheckouts = vi.fn();
 const processXeroWebhookBatch = vi.fn();
 const getValidXeroAccessToken = vi.fn();
 const integrationFindMany = vi.fn();
@@ -20,6 +21,9 @@ const cronJobRunFindFirst = vi.fn();
 const cronJobRunCreate = vi.fn();
 const cronJobRunUpdate = vi.fn();
 
+vi.mock("@/lib/invoices/left-open-checkouts", () => ({
+  closeLeftOpenCheckouts: () => closeLeftOpenCheckouts(),
+}));
 vi.mock("@/lib/integrations/xero/webhook-processor", () => ({
   processXeroWebhookBatch: (...a: unknown[]) => processXeroWebhookBatch(...a),
 }));
@@ -89,6 +93,7 @@ beforeEach(() => {
   cronJobRunFindFirst.mockResolvedValue(null);
   cronJobRunCreate.mockResolvedValue({ id: "run_1" });
   cronJobRunUpdate.mockResolvedValue({});
+  closeLeftOpenCheckouts.mockResolvedValue(0);
   processXeroWebhookBatch.mockResolvedValue({ processed: 0, failed: 0, skipped: 0 });
   getValidXeroAccessToken.mockResolvedValue({ ok: true, data: "xero-token" });
   integrationFindMany.mockResolvedValue([
@@ -160,6 +165,33 @@ it("uses exact personal workspace scope and does not treat a malformed response 
   await GET(authorisedRequest());
   expect(invoiceFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ workspaceId: null, userId: "user-1", externalSyncProvider: { in: ["XERO", "xero"] } }) }));
   expect(invoiceUpdate).not.toHaveBeenCalled();
+});
+
+describe("payment pages left open by a stopped writer", () => {
+  it("are checked for every business, whether or not any uses Xero", async () => {
+    integrationFindMany.mockResolvedValue([]);
+    closeLeftOpenCheckouts.mockResolvedValue(3);
+    const body = await (await GET(authorisedRequest())).json();
+    expect(closeLeftOpenCheckouts).toHaveBeenCalledTimes(1);
+    expect(body.metadata.checkoutsChecked).toBe(3);
+  });
+
+  it("are checked before anything that can fail or run long", async () => {
+    integrationFindMany.mockRejectedValue(new Error("database unavailable"));
+    await expect(GET(authorisedRequest())).rejects.toThrow(/failed/);
+    expect(closeLeftOpenCheckouts.mock.invocationCallOrder[0]).toBeLessThan(
+      processXeroWebhookBatch.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("when they cannot be checked: payments still sync, and the run is recorded as failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    closeLeftOpenCheckouts.mockRejectedValue(new Error("audit log unavailable"));
+    xeroReturns({ Status: "PAID", AmountPaid: 10, AmountDue: 0 });
+    await expect(GET(authorisedRequest())).rejects.toThrow(/failed/);
+    expect(invoiceUpdate).toHaveBeenCalledTimes(1);
+    expect(cronJobRunUpdate.mock.calls.at(-1)?.[0]?.data.status).toBe("failed");
+  });
 });
 
 // RA-8446: the readiness owner (getOAuthReadiness), not status === CONNECTED, picks the rows.

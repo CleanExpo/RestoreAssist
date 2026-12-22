@@ -1583,15 +1583,17 @@ export default function InspectionDetailPage({
             className="hidden sm:block w-px h-6 bg-neutral-200 dark:bg-slate-700 mx-0.5"
             aria-hidden="true"
           />
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleShareWithClient}
-            disabled={shareLoading}
-            className="gap-1.5"
-          >
-            Send to Client
-          </Button>
+          {!moneyWithheld && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleShareWithClient}
+              disabled={shareLoading}
+              className="gap-1.5"
+            >
+              Send to Client
+            </Button>
+          )}
           <Button variant="outline" size="sm" className="gap-1.5" asChild>
             <Link href={`/dashboard/inspections/${inspection.id}/voice`}>
               <Mic className="h-4 w-4" />
@@ -2090,6 +2092,7 @@ export default function InspectionDetailPage({
               <PortalInvitePanel
                 inspectionId={inspection.id}
                 preselectedClientId={inspection.clientId ?? null}
+                moneyWithheld={moneyWithheld}
               />
             </div>
           </div>
@@ -2638,6 +2641,10 @@ export default function InspectionDetailPage({
               sketchReloadToken={sketchReloadToken}
               focusSketchRoomId={sketchFocusRoomId}
               mapMoistureForRoom={sketchMapMoisture}
+              roomSeeds={affectedAreas.map((a) => ({
+                name: a.roomZoneId,
+                areaM2: a.affectedAreaSqm,
+              }))}
               className="w-full"
             />
             <aside className="hidden xl:flex flex-col gap-3 sticky top-4">
@@ -2675,7 +2682,10 @@ export default function InspectionDetailPage({
             </div>
           </details>
           <div className="space-y-3 flex-shrink-0">
-            <ClientPortalLinkButton inspectionId={inspection.id} />
+            <ClientPortalLinkButton
+              inspectionId={inspection.id}
+              moneyWithheld={moneyWithheld}
+            />
             <ClientEvidenceReviewPanel inspectionId={inspection.id} />
             <SketchMeasurementChecklistLoader
               inspectionId={inspection.id}

@@ -18,6 +18,7 @@ import type { Integration } from "@prisma/client";
 import { isReadyOAuthCandidate, OAUTH_CREDENTIAL_PRESENT_WHERE } from "@/lib/services/integrations/select-oauth";
 import { MAX_WEBHOOK_CANDIDATES, resolveReadyWebhookIntegration, type NotReadyReason } from "@/lib/integrations/webhook-binding";
 import { reclaimStaleWebhookEvents } from "@/lib/jobs/webhook-reclaim";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { prisma } from "@/lib/prisma";
 import {
   OWNER_NO_INTEGRATION_ACCESS_MESSAGE,
@@ -321,7 +322,9 @@ async function handleInvoicePaid(
   }
 
   if (invoice.status === "PAID") {
-    // Already marked paid — idempotent skip
+    // Already marked paid — idempotent skip. The run that marked it may have
+    // stopped before it closed the payment page.
+    await closeStaleCheckouts(invoice.id);
     return;
   }
 
@@ -418,8 +421,10 @@ async function handlePaymentCreated(
     select: { id: true, status: true },
   });
 
-  if (!invoice || invoice.status === "PAID") {
-    return; // Not found or already paid — idempotent
+  if (!invoice) return;
+  if (invoice.status === "PAID") {
+    await closeStaleCheckouts(invoice.id); // As in handleInvoicePaid.
+    return;
   }
 
   const amountCents = xeroDollarsToCents(xeroPayment.Amount);

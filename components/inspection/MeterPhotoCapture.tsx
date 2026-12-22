@@ -39,6 +39,11 @@ import type { MeterReadingResult } from "@/lib/vision/meter-prompts";
 import { queueWrite } from "@/lib/nir-sync-queue";
 import { prepareInspectionPhoto, uploadInspectionPhoto } from "@/lib/inspection-photo-upload";
 import { queueEvidenceUpload, retryQueuedEvidence } from "@/lib/evidence-upload-queue";
+import {
+  meterBrandToVendor,
+  meterPhotoChecks,
+  meterUnitToRecordUnit,
+} from "@/lib/finishing-engine/meter-photo-checks";
 
 // ── Vision extraction plumbing ────────────────────────────────────────────────
 
@@ -83,6 +88,13 @@ export function meterReadingToExtraction(
     materialType: null,
     rawText: reading.displayText,
     confidence: reading.confidence,
+    // Finishing Engine PHO-02: the meter that took the reading is part of the
+    // record. Previously read by the vision route and then dropped here.
+    deviceVendor: meterBrandToVendor(reading.brand),
+    // The route reply is JSON from the network, so check the type here too:
+    // a non-string model must become null, never a thrown error.
+    deviceModel:
+      typeof reading.model === "string" ? reading.model.trim() || null : null,
   };
 }
 
@@ -279,6 +291,17 @@ function MoistureConfirm({
   );
   const [surfaceType, setSurfaceType] = useState(extraction.materialType ?? "");
   const [location, setLocation] = useState("");
+  // Finishing Engine meter-photo checks (PHO-*), re-run as the tech edits.
+  const missingChecks = meterPhotoChecks({
+    confidence: extraction.confidence,
+    rawText: extraction.rawText,
+    deviceVendor: extraction.deviceVendor,
+    deviceModel: extraction.deviceModel,
+    extractedValue: extraction.moisturePercent,
+    recordUnit: meterUnitToRecordUnit(extraction.unit),
+    enteredValue: moisture,
+    material: surfaceType,
+  }).filter((check) => !check.passed);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [readingSaved, setReadingSaved] = useState(false);
@@ -356,6 +379,10 @@ function MoistureConfirm({
       // audit trail. Without this the route defaults it to "manual".
       source: "ocr",
       notes: `Captured via meter photo OCR. Meter display read: "${extraction.rawText}"`,
+      // Previously read off the photo and then dropped before save.
+      unit: meterUnitToRecordUnit(extraction.unit) ?? undefined,
+      deviceVendor: extraction.deviceVendor ?? undefined,
+      deviceModel: extraction.deviceModel ?? undefined,
     };
     const endpoint = `/api/inspections/${inspectionId}/moisture`;
     const mutationId =
@@ -497,6 +524,26 @@ function MoistureConfirm({
           />
         </div>
       </div>
+
+      {!readingSaved && missingChecks.length > 0 && (
+        <div
+          role="status"
+          aria-label="Before you save"
+          className="rounded-lg border bg-warning-subtle p-3"
+        >
+          <p className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-warning-subtle-foreground">
+            <AlertTriangle size={14} aria-hidden="true" />
+            Before you save, fix on site
+          </p>
+          <ul className="list-disc space-y-1 pl-5 text-xs text-warning-subtle-foreground">
+            {missingChecks.map((check) => (
+              <li key={check.questionId} data-question-id={check.questionId}>
+                {check.fix}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="text-xs text-destructive">

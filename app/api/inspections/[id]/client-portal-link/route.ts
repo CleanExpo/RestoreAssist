@@ -5,11 +5,13 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { resolveClientRecipient } from "@/lib/client-recipient";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
+import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isDemoOrReservedRecipient } from "@/lib/email/reserved-recipient";
 import { loadBusinessContactForJob } from "@/lib/portal/business-contact";
 import { sendEmail } from "@/lib/email-send";
 import { getAppUrl } from "@/lib/app-url";
+import { CLIENT_LINK_MANAGERS_ONLY } from "@/lib/portal/client-link-permission";
 import {
   buildClientPortalInviteEmailHtml,
   clientPortalInviteSubject,
@@ -34,6 +36,17 @@ export async function POST(
         status: 401,
       });
     }
+    // D-023: the client portal shows prices, so only a caller who may see money
+    // can create or be handed its link. Before any read, so nothing is learned.
+    const priceGate = await assertMoneyViewer(session);
+    if (!priceGate.ok) {
+      return apiError(request, {
+        code: priceGate.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+        message: CLIENT_LINK_MANAGERS_ONLY,
+        status: priceGate.status,
+      });
+    }
+
     const { id } = await params;
     const tenancy = await assertInspectionTenancy(session, id);
     if (!tenancy.ok) {

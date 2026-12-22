@@ -91,6 +91,9 @@ vi.mock("@/lib/integrations/myob/client", () => ({
   })),
 }));
 
+const closeStaleCheckouts = vi.hoisted(() => vi.fn(async (_invoiceId: string) => {}));
+vi.mock("@/lib/invoices/checkout-session", () => ({ closeStaleCheckouts }));
+
 import { prisma } from "@/lib/prisma";
 import { processWebhookEvent } from "../webhook-processor";
 
@@ -695,6 +698,13 @@ describe("processWebhookEvent — QUICKBOOKS payment resolution via the QBO API"
     // No new payment row, no balance increment — the retry is a no-op credit.
     expect(txInvoicePaymentCreate).not.toHaveBeenCalled();
     expect(txInvoiceUpdate).not.toHaveBeenCalled();
+    // The first run may have stopped before it closed the payment page.
+    expect(closeStaleCheckouts).toHaveBeenCalledWith("local-r");
+
+    closeStaleCheckouts.mockClear();
+    mockTransaction.mockRejectedValueOnce(Object.assign(new Error("duplicate"), { code: "P2002" }));
+    await processWebhookEvent("evt-qbo-retry");
+    expect(closeStaleCheckouts).toHaveBeenCalledWith("local-r");
   });
 });
 

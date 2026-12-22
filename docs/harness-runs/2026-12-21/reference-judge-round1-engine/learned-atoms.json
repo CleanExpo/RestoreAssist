@@ -1,0 +1,507 @@
+[
+  {
+    "id": "learned.water-cat2-porous-removal.au@1",
+    "domain": "water",
+    "title": "Learned: Remove wet underlay and assess Category 2-affected porous materials for removal or cleaning",
+    "jurisdictions": [
+      "AU"
+    ],
+    "when": {
+      "all": [
+        {
+          "fact": "waterCategory",
+          "op": "eq",
+          "value": "2"
+        },
+        {
+          "fact": "porousMaterialsAffected",
+          "op": "truthy"
+        }
+      ]
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "water_cat2_porous_removal",
+      "description": "Remove wet underlay and assess Category 2-affected porous materials for removal or cleaning"
+    },
+    "mechanism": "Learned in round 1 from 216 judged AU jobs: reviewers required this line whenever waterCategory is 2 and porousMaterialsAffected is yes (precision 95.9%, recall 97.2%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s500",
+      "ext.ncsu-water-damaged-carpets"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "learned.water-cat2-porous-removal.nz@1",
+    "domain": "water",
+    "title": "Learned: Remove wet underlay and assess Category 2-affected porous materials for removal or cleaning",
+    "jurisdictions": [
+      "NZ"
+    ],
+    "when": {
+      "all": [
+        {
+          "fact": "waterCategory",
+          "op": "eq",
+          "value": "2"
+        },
+        {
+          "fact": "porousMaterialsAffected",
+          "op": "truthy"
+        }
+      ]
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "water_cat2_porous_removal",
+      "description": "Remove wet underlay and assess Category 2-affected porous materials for removal or cleaning"
+    },
+    "mechanism": "Learned in round 1 from 128 judged NZ jobs: reviewers required this line whenever waterCategory is 2 and porousMaterialsAffected is yes (precision 96.2%, recall 99.2%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s500",
+      "ext.ncsu-water-damaged-carpets"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "learned.water-category-reassessment.au@1",
+    "domain": "water",
+    "title": "Learned: Re-assess water category; treat as Category 2 unless evidence shows otherwise",
+    "jurisdictions": [
+      "AU"
+    ],
+    "when": {
+      "all": [
+        {
+          "fact": "hoursSinceLoss",
+          "op": "gt",
+          "value": 48
+        },
+        {
+          "fact": "waterCategory",
+          "op": "in",
+          "value": [
+            "1",
+            "2"
+          ]
+        }
+      ]
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "water_category_reassessment",
+      "description": "Re-assess water category; treat as Category 2 unless evidence shows otherwise"
+    },
+    "mechanism": "Learned in round 1 from 227 judged AU jobs: reviewers required this line whenever hoursSinceLoss > 48 and waterCategory is one of 1/2 (precision 95.8%, recall 97.5%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s500"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "learned.bio-disinfection.nz@1",
+    "domain": "biohazard",
+    "title": "Learned: Clean, then disinfect with a product whose specific claim is listed on the ARTG",
+    "jurisdictions": [
+      "NZ"
+    ],
+    "when": {
+      "fact": "bloodOrBodyFluids",
+      "op": "truthy"
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "bio_disinfection",
+      "description": "Clean, then disinfect with a product whose specific claim is listed on the ARTG"
+    },
+    "mechanism": "Learned in round 1 from 626 judged NZ jobs: reviewers required this line whenever bloodOrBodyFluids is yes (precision 96.3%, recall 98.9%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s540"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "learned.mould-hepa-damp-wipe.au@1",
+    "domain": "mould",
+    "title": "Learned: HEPA vacuum and damp-wipe surfaces carrying settled spores and fragments (Condition 2 — nothing removed)",
+    "jurisdictions": [
+      "AU"
+    ],
+    "when": {
+      "fact": "mouldCondition",
+      "op": "eq",
+      "value": "2"
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "mould_hepa_damp_wipe",
+      "description": "HEPA vacuum and damp-wipe surfaces carrying settled spores and fragments (Condition 2 — nothing removed)"
+    },
+    "mechanism": "Learned in round 1 from 356 judged AU jobs: reviewers required this line whenever mouldCondition is 2 (precision 93.6%, recall 98.3%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s520",
+      "au.wa-health-mould-2024"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "learned.sewage-disinfection.nz@1",
+    "domain": "sewage",
+    "title": "Learned: Clean, then apply a disinfectant whose label claim (e.g. virucidal) is listed on the ARTG",
+    "jurisdictions": [
+      "NZ"
+    ],
+    "when": {
+      "fact": "waterCategory",
+      "op": "eq",
+      "value": "3"
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "sewage_disinfection",
+      "description": "Clean, then apply a disinfectant whose label claim (e.g. virucidal) is listed on the ARTG"
+    },
+    "mechanism": "Learned in round 1 from 481 judged NZ jobs: reviewers required this line whenever waterCategory is 3 (precision 94.4%, recall 98.3%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s500"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "learned.water-category-reassessment.nz@1",
+    "domain": "water",
+    "title": "Learned: Re-assess water category; treat as Category 2 unless evidence shows otherwise",
+    "jurisdictions": [
+      "NZ"
+    ],
+    "when": {
+      "all": [
+        {
+          "fact": "hoursSinceLoss",
+          "op": "gt",
+          "value": 48
+        },
+        {
+          "fact": "waterCategory",
+          "op": "in",
+          "value": [
+            "1",
+            "2"
+          ]
+        }
+      ]
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "water_category_reassessment",
+      "description": "Re-assess water category; treat as Category 2 unless evidence shows otherwise"
+    },
+    "mechanism": "Learned in round 1 from 132 judged NZ jobs: reviewers required this line whenever hoursSinceLoss > 48 and waterCategory is one of 1/2 (precision 96.2%, recall 98.4%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s500"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "learned.mould-hepa-damp-wipe.nz@1",
+    "domain": "mould",
+    "title": "Learned: HEPA vacuum and damp-wipe surfaces carrying settled spores and fragments (Condition 2 — nothing removed)",
+    "jurisdictions": [
+      "NZ"
+    ],
+    "when": {
+      "fact": "mouldCondition",
+      "op": "eq",
+      "value": "2"
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "mould_hepa_damp_wipe",
+      "description": "HEPA vacuum and damp-wipe surfaces carrying settled spores and fragments (Condition 2 — nothing removed)"
+    },
+    "mechanism": "Learned in round 1 from 215 judged NZ jobs: reviewers required this line whenever mouldCondition is 2 (precision 96.8%, recall 99.1%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s520",
+      "nz.worksafe-mould"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "learned.mould-containment-negative-air.nz@1",
+    "domain": "mould",
+    "title": "Learned: Polythene containment under negative pressure with HEPA air filtration exhausted outside the containment",
+    "jurisdictions": [
+      "NZ"
+    ],
+    "when": {
+      "all": [
+        {
+          "fact": "mouldCondition",
+          "op": "eq",
+          "value": "3"
+        },
+        {
+          "any": [
+            {
+              "fact": "affectedAreaM2",
+              "op": "gt",
+              "value": 1
+            },
+            {
+              "fact": "hvacAffected",
+              "op": "truthy"
+            }
+          ]
+        }
+      ]
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "mould_containment_negative_air",
+      "description": "Polythene containment under negative pressure with HEPA air filtration exhausted outside the containment"
+    },
+    "mechanism": "Learned in round 1 from 54 judged NZ jobs: reviewers required this line whenever (mouldCondition is 3 and affectedAreaM2 > 1) or (mouldCondition is 3 and hvacAffected is yes) (precision 93.5%, recall 96.8%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s520",
+      "nz.esr-mould-decontamination-2019"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "learned.mould-containment-negative-air.au@1",
+    "domain": "mould",
+    "title": "Learned: Polythene containment under negative pressure with HEPA air filtration exhausted outside the containment",
+    "jurisdictions": [
+      "AU"
+    ],
+    "when": {
+      "all": [
+        {
+          "fact": "mouldCondition",
+          "op": "eq",
+          "value": "3"
+        },
+        {
+          "any": [
+            {
+              "fact": "affectedAreaM2",
+              "op": "gt",
+              "value": 1
+            },
+            {
+              "fact": "hvacAffected",
+              "op": "truthy"
+            }
+          ]
+        }
+      ]
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "mould_containment_negative_air",
+      "description": "Polythene containment under negative pressure with HEPA air filtration exhausted outside the containment"
+    },
+    "mechanism": "Learned in round 1 from 76 judged AU jobs: reviewers required this line whenever (mouldCondition is 3 and affectedAreaM2 > 1) or (mouldCondition is 3 and hvacAffected is yes) (precision 96.8%, recall 97.7%). Needs hygienist wording before it ships.",
+    "sources": [
+      "iicrc.s520",
+      "au.wa-health-mould-2024",
+      "au.worksafe-qld-mould"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "mould.physical-removal@2",
+    "domain": "mould",
+    "title": "Condition 3: remove actual growth physically — biocide alone is not remediation",
+    "jurisdictions": [
+      "AU"
+    ],
+    "when": {
+      "all": [
+        {
+          "fact": "visibleMouldGrowth",
+          "op": "truthy"
+        },
+        {
+          "fact": "mouldCondition",
+          "op": "eq",
+          "value": "3"
+        }
+      ]
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "mould_physical_removal",
+      "description": "Physically remove mould growth and contaminated porous materials; clean remaining surfaces",
+      "unit": "m²",
+      "quantityFact": "affectedAreaM2"
+    },
+    "mechanism": "Condition 3 means fungi are actually growing on or in the material, with hyphae rooted below the surface of porous linings. Dead mould and spores are still allergenic and can carry mycotoxins, so killing growth in place does not make a room safe; the goal is to return it to normal background fungal ecology by removal. Growth that cannot be cleaned out of a porous material is cut out and bagged. Surfaces carrying only settled spores (Condition 2) are cleaned instead, never removed. [Learned narrowing, round 1: reviewers judged this line not warranted on 161 of 745 AU jobs; it now also needs mouldCondition is 3. Needs hygienist sign-off.]",
+    "verification": {
+      "method": "Visual and HEPA-vacuum wipe check of all treated surfaces",
+      "criterion": "No visible growth, staining or settled dust on treated surfaces"
+    },
+    "sources": [
+      "iicrc.s520",
+      "au.wa-health-mould-2024"
+    ],
+    "tier": "field_outcome",
+    "agents": [
+      "fungal spores",
+      "mycotoxins",
+      "MVOCs"
+    ]
+  },
+  {
+    "id": "mould.physical-removal@3",
+    "domain": "mould",
+    "title": "Condition 3: remove actual growth physically — biocide alone is not remediation",
+    "jurisdictions": [
+      "NZ"
+    ],
+    "when": {
+      "all": [
+        {
+          "fact": "visibleMouldGrowth",
+          "op": "truthy"
+        },
+        {
+          "fact": "mouldCondition",
+          "op": "eq",
+          "value": "3"
+        }
+      ]
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "mould_physical_removal",
+      "description": "Physically remove mould growth and contaminated porous materials; clean remaining surfaces",
+      "unit": "m²",
+      "quantityFact": "affectedAreaM2"
+    },
+    "mechanism": "Condition 3 means fungi are actually growing on or in the material, with hyphae rooted below the surface of porous linings. Dead mould and spores are still allergenic and can carry mycotoxins, so killing growth in place does not make a room safe; the goal is to return it to normal background fungal ecology by removal. Growth that cannot be cleaned out of a porous material is cut out and bagged. Surfaces carrying only settled spores (Condition 2) are cleaned instead, never removed. [Learned narrowing, round 1: reviewers judged this line not warranted on 91 of 409 NZ jobs; it now also needs mouldCondition is 3. Needs hygienist sign-off.]",
+    "verification": {
+      "method": "Visual and HEPA-vacuum wipe check of all treated surfaces",
+      "criterion": "No visible growth, staining or settled dust on treated surfaces"
+    },
+    "sources": [
+      "iicrc.s520",
+      "nz.esr-mould-decontamination-2019"
+    ],
+    "tier": "field_outcome",
+    "agents": [
+      "fungal spores",
+      "mycotoxins",
+      "MVOCs"
+    ]
+  },
+  {
+    "id": "mould.containment-negative-air@2",
+    "domain": "mould",
+    "title": "Condition 3 over 1 m², or with the HVAC involved: contain and run negative air",
+    "jurisdictions": [
+      "AU"
+    ],
+    "when": {
+      "all": [
+        {
+          "all": [
+            {
+              "fact": "visibleMouldGrowth",
+              "op": "truthy"
+            },
+            {
+              "any": [
+                {
+                  "fact": "affectedAreaM2",
+                  "op": "gt",
+                  "value": 1
+                },
+                {
+                  "fact": "hvacAffected",
+                  "op": "truthy"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "fact": "mouldCondition",
+          "op": "eq",
+          "value": "3"
+        }
+      ]
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "mould_containment_negative_air",
+      "description": "Polythene containment under negative pressure with HEPA air filtration exhausted outside the containment",
+      "unit": "day"
+    },
+    "mechanism": "Cutting out actual growth (Condition 3) releases far more spores and fragments than cleaning settled dust does. Past about 1 m² the release is enough to spread through the house, and if the air-conditioning system is involved it will carry spores to every room it serves whatever the area — so either branch alone calls for containment. Negative pressure makes air flow into the work zone, never out, and HEPA filtration removes particles down to spore size. Condition 2 cleaning does not need it. The trigger does not depend on growth being visible: hidden growth found in a cavity is disturbed the same way. [Learned narrowing, round 1: reviewers judged this line not warranted on 112 of 596 AU jobs; it now also needs mouldCondition is 3. Needs hygienist sign-off.]",
+    "verification": {
+      "method": "Manometer reading across the containment boundary, logged each day",
+      "criterion": "Containment stays at negative pressure relative to adjoining rooms for the whole job"
+    },
+    "sources": [
+      "iicrc.s520",
+      "au.wa-health-mould-2024",
+      "au.worksafe-qld-mould"
+    ],
+    "tier": "field_outcome"
+  },
+  {
+    "id": "mould.containment-negative-air@3",
+    "domain": "mould",
+    "title": "Condition 3 over 1 m², or with the HVAC involved: contain and run negative air",
+    "jurisdictions": [
+      "NZ"
+    ],
+    "when": {
+      "all": [
+        {
+          "all": [
+            {
+              "fact": "visibleMouldGrowth",
+              "op": "truthy"
+            },
+            {
+              "any": [
+                {
+                  "fact": "affectedAreaM2",
+                  "op": "gt",
+                  "value": 1
+                },
+                {
+                  "fact": "hvacAffected",
+                  "op": "truthy"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "fact": "mouldCondition",
+          "op": "eq",
+          "value": "3"
+        }
+      ]
+    },
+    "severity": "required",
+    "action": {
+      "itemType": "mould_containment_negative_air",
+      "description": "Polythene containment under negative pressure with HEPA air filtration exhausted outside the containment",
+      "unit": "day"
+    },
+    "mechanism": "Cutting out actual growth (Condition 3) releases far more spores and fragments than cleaning settled dust does. Past about 1 m² the release is enough to spread through the house, and if the air-conditioning system is involved it will carry spores to every room it serves whatever the area — so either branch alone calls for containment. Negative pressure makes air flow into the work zone, never out, and HEPA filtration removes particles down to spore size. Condition 2 cleaning does not need it. The trigger does not depend on growth being visible: hidden growth found in a cavity is disturbed the same way. [Learned narrowing, round 1: reviewers judged this line not warranted on 78 of 337 NZ jobs; it now also needs mouldCondition is 3. Needs hygienist sign-off.]",
+    "verification": {
+      "method": "Manometer reading across the containment boundary, logged each day",
+      "criterion": "Containment stays at negative pressure relative to adjoining rooms for the whole job"
+    },
+    "sources": [
+      "iicrc.s520",
+      "nz.esr-mould-decontamination-2019"
+    ],
+    "tier": "field_outcome"
+  }
+]

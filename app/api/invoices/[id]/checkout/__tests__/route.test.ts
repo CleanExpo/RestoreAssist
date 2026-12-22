@@ -28,7 +28,7 @@ vi.mock("@/lib/idempotency", () => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     invoice: { findUnique: vi.fn() },
-    invoiceAuditLog: { create: vi.fn() },
+    invoiceAuditLog: { create: vi.fn(), findMany: vi.fn(async () => []) },
   },
 }));
 
@@ -57,6 +57,8 @@ beforeEach(() => {
     id: "inv_1",
     userId: "u_1",
     status: "SENT",
+    totalIncGST: 11000,
+    amountPaid: 0,
     amountDue: 11000,
     currency: "AUD",
     invoiceNumber: "INV-0001",

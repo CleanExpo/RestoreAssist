@@ -3,9 +3,11 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
-import { isDraft, isCancelled } from "@/lib/invoice-status";
+import { getStatusConfig, isDraft, isFinal } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
+import { isChargeable } from "@/lib/invoices/chargeable";
+import { openInvoiceCheckout } from "@/lib/invoices/checkout-session";
 import {
   INVOICE_ONLINE_PAYMENT_UNAVAILABLE_MESSAGE,
   isInvoiceOnlinePaymentEnabled,
@@ -51,9 +53,9 @@ export async function POST(
   const userId = session.user.id;
   const { id } = await params;
 
-  // RA-1266: Idempotency-Key prevents creating duplicate Stripe checkout
-  // sessions when a client retries — each session.create is a billable
-  // Stripe API call and leaves stranded session objects on the account.
+  // RA-1266: an Idempotency-Key, when sent, replays the answer to a repeated
+  // request. It is optional; openInvoiceCheckout is what keeps one payable
+  // session per invoice.
   return withIdempotency(request, userId, async () => {
     try {
       // Check if invoice exists and belongs to user
@@ -80,7 +82,7 @@ export async function POST(
         });
       }
 
-      // Can't create checkout for draft or fully paid invoices
+      // isChargeable is the rule; the checks before it only give a clearer reason.
       if (isDraft(invoice.status)) {
         return apiError(request, {
           code: "VALIDATION",
@@ -90,7 +92,7 @@ export async function POST(
         });
       }
 
-      if (invoice.status === "PAID" || invoice.amountDue <= 0) {
+      if (invoice.status === "PAID") {
         return apiError(request, {
           code: "VALIDATION",
           message: "This invoice has already been paid",
@@ -98,16 +100,27 @@ export async function POST(
         });
       }
 
-      if (isCancelled(invoice.status)) {
+      if (isFinal(invoice.status)) {
         return apiError(request, {
           code: "VALIDATION",
-          message: "Cannot create checkout for cancelled invoices",
+          message: `This invoice is ${getStatusConfig(invoice.status).label.toLowerCase()}, so it cannot be paid online`,
+          status: 400,
+        });
+      }
+
+      if (!isChargeable(invoice)) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message:
+            invoice.amountDue <= 0
+              ? "This invoice has nothing owing"
+              : "The amount paid and the amount owing do not add up to the invoice total, so a card payment could not be recorded. Record the payment on the invoice instead.",
           status: 400,
         });
       }
 
       // P1-MNY-01: the money must go to the firm. Only the invoice's own
-      // workspace counts, and it needs the PAYMENTS add-on and a connected
+      // business counts, and it needs the PAYMENTS add-on and a connected
       // Stripe account with charges enabled.
       const onlinePayment = await getInvoiceOnlinePayment(invoice);
       if (!onlinePayment.available) {
@@ -120,36 +133,30 @@ export async function POST(
 
       // Direct charge on the firm's connected account ({ stripeAccount }),
       // with no application fee: RestoreAssist takes nothing from it.
-      const checkoutSession = await stripe.checkout.sessions.create({
-        mode: "payment",
-        customer_email: invoice.customerEmail,
-        line_items: [
-          {
-            price_data: {
-              currency: invoice.currency.toLowerCase(),
-              unit_amount: invoice.amountDue, // Already in cents
-              product_data: {
-                name: `Invoice ${invoice.invoiceNumber}`,
-                description: `Payment for invoice ${invoice.invoiceNumber} - ${invoice.customerName}`,
-                metadata: {
-                  invoiceId: invoice.id,
-                  invoiceNumber: invoice.invoiceNumber,
+      const checkout = await openInvoiceCheckout({
+        stripe,
+        stripeAccountId: onlinePayment.stripeAccountId,
+        invoice,
+        params: {
+          mode: "payment",
+          customer_email: invoice.customerEmail,
+          line_items: [
+            {
+              price_data: {
+                currency: invoice.currency.toLowerCase(),
+                unit_amount: invoice.amountDue, // Already in cents
+                product_data: {
+                  name: `Invoice ${invoice.invoiceNumber}`,
+                  description: `Payment for invoice ${invoice.invoiceNumber} - ${invoice.customerName}`,
+                  metadata: {
+                    invoiceId: invoice.id,
+                    invoiceNumber: invoice.invoiceNumber,
+                  },
                 },
               },
+              quantity: 1,
             },
-            quantity: 1,
-          },
-        ],
-        metadata: {
-          type: "invoice",
-          invoiceId: invoice.id,
-          invoiceNumber: invoice.invoiceNumber,
-          userId,
-          workspaceId: onlinePayment.workspaceId,
-        },
-        success_url: `${APP_URL}/dashboard/invoices/${invoice.id}?payment=success`,
-        cancel_url: `${APP_URL}/dashboard/invoices/${invoice.id}?payment=cancelled`,
-        payment_intent_data: {
+          ],
           metadata: {
             type: "invoice",
             invoiceId: invoice.id,
@@ -157,27 +164,37 @@ export async function POST(
             userId,
             workspaceId: onlinePayment.workspaceId,
           },
-        },
-      }, { stripeAccount: onlinePayment.stripeAccountId });
-
-      // Create audit log
-      await prisma.invoiceAuditLog.create({
-        data: {
-          invoiceId: id,
-          userId,
-          action: "checkout_created",
-          description: `Stripe checkout session created for online payment`,
-          metadata: {
-            sessionId: checkoutSession.id,
-            amount: invoice.amountDue,
-            connectedAccountId: onlinePayment.stripeAccountId,
+          success_url: `${APP_URL}/dashboard/invoices/${invoice.id}?payment=success`,
+          cancel_url: `${APP_URL}/dashboard/invoices/${invoice.id}?payment=cancelled`,
+          payment_intent_data: {
+            metadata: {
+              type: "invoice",
+              invoiceId: invoice.id,
+              invoiceNumber: invoice.invoiceNumber,
+              userId,
+              workspaceId: onlinePayment.workspaceId,
+            },
           },
         },
+        audit: {
+          userId,
+          description: "Stripe checkout session created for online payment",
+        },
       });
+      if (!checkout.ok) {
+        const conflict = apiError(request, {
+          code: "CONFLICT",
+          message: checkout.message,
+          status: 409,
+        });
+        // It may be different in a minute: do not replay this answer.
+        conflict.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+        return conflict;
+      }
 
       return NextResponse.json({
-        sessionId: checkoutSession.id,
-        url: checkoutSession.url,
+        sessionId: checkout.sessionId,
+        url: checkout.url,
       });
     } catch (error: any) {
       console.error("Error creating checkout session:", error);

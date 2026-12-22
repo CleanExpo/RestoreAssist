@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import toast from "react-hot-toast";
 import { apiErrorMessage } from "@/lib/api-error-message";
+import { CLIENT_LINK_MANAGERS_ONLY } from "@/lib/portal/client-link-permission";
 
 interface PortalInvitationSectionProps {
   clientId: string;
@@ -22,7 +23,6 @@ interface PortalInvitationSectionProps {
 interface Invitation {
   id: string;
   email: string;
-  token: string;
   status: string;
   expiresAt: string;
   acceptedAt: string | null;
@@ -35,6 +35,7 @@ export default function PortalInvitationSection({
   clientName,
 }: PortalInvitationSectionProps) {
   const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [canInvite, setCanInvite] = useState(false);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
@@ -48,6 +49,7 @@ export default function PortalInvitationSection({
       if (response.ok) {
         const data = await response.json();
         setInvitations(data.invitations);
+        setCanInvite(data.canInvite === true);
       }
     } catch (error) {
       console.error("Error fetching invitations:", error);
@@ -145,7 +147,7 @@ export default function PortalInvitationSection({
           <Key className="text-purple-400" size={20} />
           Client Portal Access
         </h3>
-        {!hasActiveInvitation && (
+        {canInvite && !hasActiveInvitation && (
           <button
             onClick={() => setShowInviteModal(true)}
             className="flex items-center gap-2 px-4 py-2 bg-purple-500 text-white rounded-lg hover:bg-purple-600 transition-colors text-sm"
@@ -155,6 +157,10 @@ export default function PortalInvitationSection({
           </button>
         )}
       </div>
+
+      {!loading && !canInvite && !hasActiveInvitation && (
+        <p className="mb-4 text-sm text-slate-400">{CLIENT_LINK_MANAGERS_ONLY}</p>
+      )}
 
       {loading ? (
         <div className="text-center py-4">
@@ -185,10 +191,12 @@ export default function PortalInvitationSection({
           <p className="text-slate-400 text-sm">
             No portal invitations sent yet.
           </p>
-          <p className="text-slate-500 text-xs mt-1">
-            Send an invitation to give this client access to their restoration
-            reports.
-          </p>
+          {canInvite && (
+            <p className="text-slate-500 text-xs mt-1">
+              Send an invitation to give this client access to their restoration
+              reports.
+            </p>
+          )}
         </div>
       ) : (
         <div className="space-y-3">
@@ -218,7 +226,7 @@ export default function PortalInvitationSection({
                   )}
                 </div>
               </div>
-              {invitation.status === "PENDING" && (
+              {canInvite && invitation.status === "PENDING" && (
                 <button
                   onClick={() => handleResendInvitation(invitation.id)}
                   className="flex items-center gap-1 px-3 py-1 text-xs text-purple-400 hover:bg-purple-500/20 rounded transition-colors"
@@ -227,7 +235,7 @@ export default function PortalInvitationSection({
                   Resend
                 </button>
               )}
-              {invitation.status === "EXPIRED" && (
+              {canInvite && invitation.status === "EXPIRED" && (
                 <button
                   onClick={() => setShowInviteModal(true)}
                   className="flex items-center gap-1 px-3 py-1 text-xs text-purple-400 hover:bg-purple-500/20 rounded transition-colors"

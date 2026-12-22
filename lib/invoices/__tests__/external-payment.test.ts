@@ -18,6 +18,10 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const holder = vi.hoisted(() => ({ client: null as unknown }));
+const expire = vi.hoisted(() => vi.fn(async () => ({})));
+vi.mock("@/lib/stripe", () => ({
+  stripe: { checkout: { sessions: { expire, retrieve: vi.fn() } } },
+}));
 vi.mock("@/lib/prisma", () => ({
   get prisma() {
     return holder.client;
@@ -53,7 +57,7 @@ const SQL_TYPES: Record<string, string> = {
   DateTime: "timestamp(3)",
   Json: "jsonb",
 };
-const MODELS = ["Invoice", "InvoicePayment", "InvoiceAuditLog", "WebhookEvent", "Integration"];
+const MODELS = ["Invoice", "InvoicePayment", "InvoiceAuditLog", "WebhookEvent", "Integration", "Workspace"];
 
 function schemaSql(): string {
   const enums = new Set<string>();
@@ -113,6 +117,7 @@ beforeEach(async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   for (const table of MODELS) await db.$executeRawUnsafe(`DELETE FROM "${table}"`);
   xero = {};
+  expire.mockClear();
   vi.stubGlobal("fetch", async (url: string) => {
     const path = String(url).split("/api.xro/2.0/")[1];
     const body = xero[path];
@@ -228,6 +233,25 @@ describe("each Xero path records the payment it settles", () => {
       paymentDate: new Date("2025-12-01T00:00:00.000Z"),
     });
     expect(await db.invoiceAuditLog.count({ where: { action: "payment_received" } })).toBe(1);
+  });
+});
+
+describe("an online payment page opened for the old balance", () => {
+  // The owner closes it, so no caller has to remember to (main's #2902 rule).
+  it.each([
+    ["the invoice-paid event", { "pay-1": 1100 }, invoicePaid],
+    ["the payment-created event, part paid", { "pay-1": 400 }, () => paymentCreated("pay-1")],
+    ["the backstop poll", { "pay-1": 1100 }, poll],
+  ])("is closed by %s", async (_name, payments, run) => {
+    await db.invoiceAuditLog.create({
+      data: {
+        id: "audit-page", invoiceId: "inv-1", action: "checkout_created", description: "opened",
+        metadata: { sessionId: "cs_old", connectedAccountId: "acct_firm", amount: 110_000 },
+      },
+    });
+    xeroHolds(payments);
+    await run();
+    expect(expire).toHaveBeenCalledWith("cs_old", {}, expect.objectContaining({ stripeAccount: "acct_firm" }));
   });
 });
 

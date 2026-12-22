@@ -1,0 +1,1515 @@
+{
+ "app": "restoreassist",
+ "production": {
+  "url": "https://restoreassist.app",
+  "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+  "sha_source": "https://restoreassist.app/api/health deploymentSha: 20 reads in a row before the run and 20 after, and once per worker inside it"
+ },
+ "lanes": {
+  "lane-a": {
+   "tool": "Claude Code",
+   "model": "claude-opus-5-5",
+   "status": "run",
+   "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+   "report": "evidence/lane-a/results.json"
+  },
+  "lane-b": {
+   "tool": "Cursor CLI",
+   "model": null,
+   "status": "queued",
+   "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+   "report": null
+  }
+ },
+ "journeys": [
+  {
+   "id": "J1",
+   "name": "Visitor to sign-up, trial and dashboard",
+   "roles": [
+    "visitor",
+    "owner"
+   ],
+   "viewports": [
+    "desktop",
+    "tablet",
+    "mobile"
+   ],
+   "handoffs": [
+    {
+     "from": "sign-up form",
+     "to": "User and Organisation rows",
+     "check": "not run on production",
+     "status": "unproven"
+    }
+   ],
+   "not_tested": "creating the account, the welcome email, first sign-in, the dashboard",
+   "built_by": "claude",
+   "verdicts": {
+    "claude": {
+     "result": "FAIL",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": [
+      "evidence/lane-a/J1a-desktop.jpg",
+      "evidence/lane-a/J1a-mobile.jpg",
+      "evidence/lane-a/J1a-tablet.jpg",
+      "evidence/lane-a/J1b-desktop.jpg",
+      "evidence/lane-a/J1b-mobile.jpg",
+      "evidence/lane-a/J1b-tablet.jpg",
+      "evidence/lane-a/J1c-desktop.jpg",
+      "evidence/lane-a/J1c-mobile.jpg",
+      "evidence/lane-a/J1c-tablet.jpg",
+      "evidence/lane-a/J1e-desktop.jpg",
+      "evidence/lane-a/J1e-mobile.jpg",
+      "evidence/lane-a/J1e-tablet.jpg",
+      "evidence/lane-a/J1f-desktop.jpg",
+      "evidence/lane-a/J1f-mobile.jpg",
+      "evidence/lane-a/J1f-tablet.jpg",
+      "evidence/lane-a/J1g-desktop.jpg",
+      "evidence/lane-a/J1g-mobile.jpg",
+      "evidence/lane-a/J1g-tablet.jpg",
+      "evidence/lane-a/J1h-contact-desktop.jpg",
+      "evidence/lane-a/J1h-contact-mobile.jpg",
+      "evidence/lane-a/J1h-contact-tablet.jpg",
+      "evidence/lane-a/J1h-forgot-password-desktop.jpg",
+      "evidence/lane-a/J1h-forgot-password-mobile.jpg",
+      "evidence/lane-a/J1h-forgot-password-tablet.jpg",
+      "evidence/lane-a/J1h-home-desktop.jpg",
+      "evidence/lane-a/J1h-home-mobile.jpg",
+      "evidence/lane-a/J1h-home-tablet.jpg",
+      "evidence/lane-a/J1h-login-desktop.jpg",
+      "evidence/lane-a/J1h-login-mobile.jpg",
+      "evidence/lane-a/J1h-login-tablet.jpg",
+      "evidence/lane-a/J1h-pricing-desktop.jpg",
+      "evidence/lane-a/J1h-pricing-mobile.jpg",
+      "evidence/lane-a/J1h-pricing-tablet.jpg",
+      "evidence/lane-a/J1h-signup-desktop.jpg",
+      "evidence/lane-a/J1h-signup-mobile.jpg",
+      "evidence/lane-a/J1h-signup-tablet.jpg",
+      "evidence/lane-a/results.json"
+     ],
+     "viewport_evidence": {
+      "desktop": [
+       "evidence/lane-a/J1a-desktop.jpg",
+       "evidence/lane-a/J1b-desktop.jpg",
+       "evidence/lane-a/J1c-desktop.jpg",
+       "evidence/lane-a/J1e-desktop.jpg",
+       "evidence/lane-a/J1f-desktop.jpg",
+       "evidence/lane-a/J1g-desktop.jpg",
+       "evidence/lane-a/J1h-contact-desktop.jpg",
+       "evidence/lane-a/J1h-forgot-password-desktop.jpg",
+       "evidence/lane-a/J1h-home-desktop.jpg",
+       "evidence/lane-a/J1h-login-desktop.jpg",
+       "evidence/lane-a/J1h-pricing-desktop.jpg",
+       "evidence/lane-a/J1h-signup-desktop.jpg"
+      ],
+      "tablet": [
+       "evidence/lane-a/J1a-tablet.jpg",
+       "evidence/lane-a/J1b-tablet.jpg",
+       "evidence/lane-a/J1c-tablet.jpg",
+       "evidence/lane-a/J1e-tablet.jpg",
+       "evidence/lane-a/J1f-tablet.jpg",
+       "evidence/lane-a/J1g-tablet.jpg",
+       "evidence/lane-a/J1h-contact-tablet.jpg",
+       "evidence/lane-a/J1h-forgot-password-tablet.jpg",
+       "evidence/lane-a/J1h-home-tablet.jpg",
+       "evidence/lane-a/J1h-login-tablet.jpg",
+       "evidence/lane-a/J1h-pricing-tablet.jpg",
+       "evidence/lane-a/J1h-signup-tablet.jpg"
+      ],
+      "mobile": [
+       "evidence/lane-a/J1a-mobile.jpg",
+       "evidence/lane-a/J1b-mobile.jpg",
+       "evidence/lane-a/J1c-mobile.jpg",
+       "evidence/lane-a/J1e-mobile.jpg",
+       "evidence/lane-a/J1f-mobile.jpg",
+       "evidence/lane-a/J1g-mobile.jpg",
+       "evidence/lane-a/J1h-contact-mobile.jpg",
+       "evidence/lane-a/J1h-forgot-password-mobile.jpg",
+       "evidence/lane-a/J1h-home-mobile.jpg",
+       "evidence/lane-a/J1h-login-mobile.jpg",
+       "evidence/lane-a/J1h-pricing-mobile.jpg",
+       "evidence/lane-a/J1h-signup-mobile.jpg"
+      ]
+     }
+    },
+    "cursor": {
+     "result": "NOT RUN",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": []
+    }
+   },
+   "blocked": [
+    "owner steps: the owner log-in: Phill to add 'RestoreAssist audit owner' to 1Password"
+   ]
+  },
+  {
+   "id": "J2",
+   "name": "Sign-up with Google or Apple gives the same trial",
+   "roles": [
+    "visitor"
+   ],
+   "viewports": [
+    "desktop",
+    "tablet",
+    "mobile"
+   ],
+   "handoffs": [
+    {
+     "from": "Google or Apple sign-in",
+     "to": "User row",
+     "check": "not run on production",
+     "status": "unproven"
+    }
+   ],
+   "not_tested": "completing a Google or Apple sign-up and comparing the trial",
+   "built_by": "claude",
+   "verdicts": {
+    "claude": {
+     "result": "PARTIAL",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": [
+      "evidence/lane-a/J2a-desktop.jpg",
+      "evidence/lane-a/J2a-mobile.jpg",
+      "evidence/lane-a/J2a-tablet.jpg",
+      "evidence/lane-a/results.json"
+     ],
+     "viewport_evidence": {
+      "desktop": [
+       "evidence/lane-a/J2a-desktop.jpg"
+      ],
+      "tablet": [
+       "evidence/lane-a/J2a-tablet.jpg"
+      ],
+      "mobile": [
+       "evidence/lane-a/J2a-mobile.jpg"
+      ]
+     }
+    },
+    "cursor": {
+     "result": "NOT RUN",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": []
+    }
+   },
+   "blocked": []
+  },
+  {
+   "id": "J3",
+   "name": "First job booked and given to a technician",
+   "roles": [
+    "owner",
+    "technician"
+   ],
+   "viewports": [
+    "desktop",
+    "tablet",
+    "mobile"
+   ],
+   "handoffs": [
+    {
+     "from": "new job form",
+     "to": "Inspection row",
+     "check": "not run on production",
+     "status": "unproven"
+    },
+    {
+     "from": "Inspection row",
+     "to": "technician job list",
+     "check": "not run on production",
+     "status": "unproven"
+    }
+   ],
+   "not_tested": "everything after sign-in",
+   "built_by": "claude",
+   "verdicts": {
+    "claude": {
+     "result": "PARTIAL",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": [
+      "evidence/lane-a/J3a-desktop.jpg",
+      "evidence/lane-a/J3a-mobile.jpg",
+      "evidence/lane-a/J3a-tablet.jpg",
+      "evidence/lane-a/J3b-desktop.jpg",
+      "evidence/lane-a/J3b-mobile.jpg",
+      "evidence/lane-a/J3b-tablet.jpg",
+      "evidence/lane-a/results.json"
+     ],
+     "viewport_evidence": {
+      "desktop": [
+       "evidence/lane-a/J3a-desktop.jpg",
+       "evidence/lane-a/J3b-desktop.jpg"
+      ],
+      "tablet": [
+       "evidence/lane-a/J3a-tablet.jpg",
+       "evidence/lane-a/J3b-tablet.jpg"
+      ],
+      "mobile": [
+       "evidence/lane-a/J3a-mobile.jpg",
+       "evidence/lane-a/J3b-mobile.jpg"
+      ]
+     }
+    },
+    "cursor": {
+     "result": "NOT RUN",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": []
+    }
+   },
+   "blocked": [
+    "owner steps: the owner log-in: Phill to add 'RestoreAssist audit owner' to 1Password",
+    "technician steps: not authorised by Phill (owner only, 21/12)"
+   ]
+  },
+  {
+   "id": "J4",
+   "name": "Site capture and moisture readings",
+   "roles": [
+    "technician",
+    "client"
+   ],
+   "viewports": [
+    "desktop",
+    "tablet",
+    "mobile"
+   ],
+   "handoffs": [
+    {
+     "from": "readings and photos",
+     "to": "report",
+     "check": "not run on production",
+     "status": "unproven"
+    }
+   ],
+   "not_tested": "everything after sign-in",
+   "built_by": "claude",
+   "verdicts": {
+    "claude": {
+     "result": "PARTIAL",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": [
+      "evidence/lane-a/J4a-desktop.jpg",
+      "evidence/lane-a/J4a-mobile.jpg",
+      "evidence/lane-a/J4a-tablet.jpg",
+      "evidence/lane-a/results.json"
+     ],
+     "viewport_evidence": {
+      "desktop": [
+       "evidence/lane-a/J4a-desktop.jpg"
+      ],
+      "tablet": [
+       "evidence/lane-a/J4a-tablet.jpg"
+      ],
+      "mobile": [
+       "evidence/lane-a/J4a-mobile.jpg"
+      ]
+     }
+    },
+    "cursor": {
+     "result": "NOT RUN",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": []
+    }
+   },
+   "blocked": [
+    "owner steps: the owner log-in: Phill to add 'RestoreAssist audit owner' to 1Password",
+    "technician and client steps: not authorised by Phill (owner only, 21/12)"
+   ]
+  },
+  {
+   "id": "J5",
+   "name": "Report and PDF",
+   "roles": [
+    "owner"
+   ],
+   "viewports": [
+    "desktop",
+    "tablet",
+    "mobile"
+   ],
+   "handoffs": [
+    {
+     "from": "job data",
+     "to": "report PDF",
+     "check": "not run on production",
+     "status": "unproven"
+    },
+    {
+     "from": "report",
+     "to": "trial credits",
+     "check": "not run on production",
+     "status": "unproven"
+    }
+   ],
+   "not_tested": "everything after sign-in",
+   "built_by": "claude",
+   "verdicts": {
+    "claude": {
+     "result": "PARTIAL",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": [
+      "evidence/lane-a/J5a-desktop.jpg",
+      "evidence/lane-a/J5a-mobile.jpg",
+      "evidence/lane-a/J5a-tablet.jpg",
+      "evidence/lane-a/results.json"
+     ],
+     "viewport_evidence": {
+      "desktop": [
+       "evidence/lane-a/J5a-desktop.jpg"
+      ],
+      "tablet": [
+       "evidence/lane-a/J5a-tablet.jpg"
+      ],
+      "mobile": [
+       "evidence/lane-a/J5a-mobile.jpg"
+      ]
+     }
+    },
+    "cursor": {
+     "result": "NOT RUN",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": []
+    }
+   },
+   "blocked": [
+    "owner steps: the owner log-in: Phill to add 'RestoreAssist audit owner' to 1Password"
+   ]
+  },
+  {
+   "id": "J6",
+   "name": "Scope, estimate and invoice",
+   "roles": [
+    "owner"
+   ],
+   "viewports": [
+    "desktop",
+    "tablet",
+    "mobile"
+   ],
+   "handoffs": [
+    {
+     "from": "scope",
+     "to": "estimate",
+     "check": "not run on production",
+     "status": "unproven"
+    },
+    {
+     "from": "estimate",
+     "to": "invoice with GST",
+     "check": "not run on production",
+     "status": "unproven"
+    }
+   ],
+   "not_tested": "everything after sign-in",
+   "built_by": "claude",
+   "verdicts": {
+    "claude": {
+     "result": "PARTIAL",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": [
+      "evidence/lane-a/J6a-desktop.jpg",
+      "evidence/lane-a/J6a-mobile.jpg",
+      "evidence/lane-a/J6a-tablet.jpg",
+      "evidence/lane-a/results.json"
+     ],
+     "viewport_evidence": {
+      "desktop": [
+       "evidence/lane-a/J6a-desktop.jpg"
+      ],
+      "tablet": [
+       "evidence/lane-a/J6a-tablet.jpg"
+      ],
+      "mobile": [
+       "evidence/lane-a/J6a-mobile.jpg"
+      ]
+     }
+    },
+    "cursor": {
+     "result": "NOT RUN",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": []
+    }
+   },
+   "blocked": [
+    "owner steps: the owner log-in: Phill to add 'RestoreAssist audit owner' to 1Password"
+   ]
+  },
+  {
+   "id": "J7",
+   "name": "Invoice sent, paid and job closed",
+   "roles": [
+    "owner",
+    "client"
+   ],
+   "viewports": [
+    "desktop",
+    "tablet",
+    "mobile"
+   ],
+   "handoffs": [
+    {
+     "from": "invoice",
+     "to": "client email",
+     "check": "not run on production",
+     "status": "unproven"
+    },
+    {
+     "from": "payment",
+     "to": "job close-out",
+     "check": "not run on production",
+     "status": "unproven"
+    }
+   ],
+   "not_tested": "everything after sign-in",
+   "built_by": "claude",
+   "verdicts": {
+    "claude": {
+     "result": "PARTIAL",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": [
+      "evidence/lane-a/J7a-desktop.jpg",
+      "evidence/lane-a/J7a-mobile.jpg",
+      "evidence/lane-a/J7a-tablet.jpg",
+      "evidence/lane-a/results.json"
+     ],
+     "viewport_evidence": {
+      "desktop": [
+       "evidence/lane-a/J7a-desktop.jpg"
+      ],
+      "tablet": [
+       "evidence/lane-a/J7a-tablet.jpg"
+      ],
+      "mobile": [
+       "evidence/lane-a/J7a-mobile.jpg"
+      ]
+     }
+    },
+    "cursor": {
+     "result": "NOT RUN",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": []
+    }
+   },
+   "blocked": [
+    "owner steps: the owner log-in: Phill to add 'RestoreAssist audit owner' to 1Password",
+    "client steps: not authorised by Phill (owner only, 21/12)"
+   ]
+  },
+  {
+   "id": "J8",
+   "name": "Trial to paid licence, renewal and lapse",
+   "roles": [
+    "owner"
+   ],
+   "viewports": [
+    "desktop",
+    "tablet",
+    "mobile"
+   ],
+   "handoffs": [
+    {
+     "from": "Stripe checkout",
+     "to": "licence status",
+     "check": "not run on production",
+     "status": "unproven"
+    }
+   ],
+   "not_tested": "checkout, renewal, failed payment, cancellation",
+   "built_by": "claude",
+   "verdicts": {
+    "claude": {
+     "result": "PARTIAL",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": [
+      "evidence/lane-a/J8a-desktop.jpg",
+      "evidence/lane-a/J8a-mobile.jpg",
+      "evidence/lane-a/J8a-tablet.jpg",
+      "evidence/lane-a/results.json"
+     ],
+     "viewport_evidence": {
+      "desktop": [
+       "evidence/lane-a/J8a-desktop.jpg"
+      ],
+      "tablet": [
+       "evidence/lane-a/J8a-tablet.jpg"
+      ],
+      "mobile": [
+       "evidence/lane-a/J8a-mobile.jpg"
+      ]
+     }
+    },
+    "cursor": {
+     "result": "NOT RUN",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": []
+    }
+   },
+   "blocked": [
+    "owner steps: the owner log-in: Phill to add 'RestoreAssist audit owner' to 1Password"
+   ]
+  },
+  {
+   "id": "J9",
+   "name": "Add-on bought and feature unlocked",
+   "roles": [
+    "owner"
+   ],
+   "viewports": [
+    "desktop",
+    "tablet",
+    "mobile"
+   ],
+   "handoffs": [
+    {
+     "from": "Stripe checkout",
+     "to": "feature entitlement",
+     "check": "not run on production",
+     "status": "unproven"
+    }
+   ],
+   "not_tested": "everything after sign-in",
+   "built_by": "claude",
+   "verdicts": {
+    "claude": {
+     "result": "PARTIAL",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": [
+      "evidence/lane-a/J9a-desktop.jpg",
+      "evidence/lane-a/J9a-mobile.jpg",
+      "evidence/lane-a/J9a-tablet.jpg",
+      "evidence/lane-a/results.json"
+     ],
+     "viewport_evidence": {
+      "desktop": [
+       "evidence/lane-a/J9a-desktop.jpg"
+      ],
+      "tablet": [
+       "evidence/lane-a/J9a-tablet.jpg"
+      ],
+      "mobile": [
+       "evidence/lane-a/J9a-mobile.jpg"
+      ]
+     }
+    },
+    "cursor": {
+     "result": "NOT RUN",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": []
+    }
+   },
+   "blocked": [
+    "owner steps: the owner log-in: Phill to add 'RestoreAssist audit owner' to 1Password"
+   ]
+  },
+  {
+   "id": "J10",
+   "name": "Links sent to clients and team members",
+   "roles": [
+    "client",
+    "team member"
+   ],
+   "viewports": [
+    "desktop",
+    "tablet",
+    "mobile"
+   ],
+   "handoffs": [
+    {
+     "from": "signing link",
+     "to": "signature",
+     "check": "not run on production",
+     "status": "unproven"
+    },
+    {
+     "from": "capture link",
+     "to": "job evidence",
+     "check": "not run on production",
+     "status": "unproven"
+    },
+    {
+     "from": "invite link",
+     "to": "membership",
+     "check": "not run on production",
+     "status": "unproven"
+    }
+   ],
+   "not_tested": "links that were really issued: signing, uploading, accepting, viewing an invoice or a job, paying from the job link (#2902)",
+   "built_by": "claude",
+   "verdicts": {
+    "claude": {
+     "result": "FAIL",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": [
+      "evidence/lane-a/J10-capture-desktop.jpg",
+      "evidence/lane-a/J10-capture-mobile.jpg",
+      "evidence/lane-a/J10-capture-tablet.jpg",
+      "evidence/lane-a/J10-invite-desktop.jpg",
+      "evidence/lane-a/J10-invite-mobile.jpg",
+      "evidence/lane-a/J10-invite-tablet.jpg",
+      "evidence/lane-a/J10-invoice-desktop.jpg",
+      "evidence/lane-a/J10-invoice-mobile.jpg",
+      "evidence/lane-a/J10-invoice-tablet.jpg",
+      "evidence/lane-a/J10-portal-desktop.jpg",
+      "evidence/lane-a/J10-portal-mobile.jpg",
+      "evidence/lane-a/J10-portal-tablet.jpg",
+      "evidence/lane-a/J10-sign-desktop.jpg",
+      "evidence/lane-a/J10-sign-mobile.jpg",
+      "evidence/lane-a/J10-sign-tablet.jpg",
+      "evidence/lane-a/J10z-desktop.jpg",
+      "evidence/lane-a/J10z-mobile.jpg",
+      "evidence/lane-a/J10z-tablet.jpg",
+      "evidence/lane-a/results.json"
+     ],
+     "viewport_evidence": {
+      "desktop": [
+       "evidence/lane-a/J10-capture-desktop.jpg",
+       "evidence/lane-a/J10-invite-desktop.jpg",
+       "evidence/lane-a/J10-invoice-desktop.jpg",
+       "evidence/lane-a/J10-portal-desktop.jpg",
+       "evidence/lane-a/J10-sign-desktop.jpg",
+       "evidence/lane-a/J10z-desktop.jpg"
+      ],
+      "tablet": [
+       "evidence/lane-a/J10-capture-tablet.jpg",
+       "evidence/lane-a/J10-invite-tablet.jpg",
+       "evidence/lane-a/J10-invoice-tablet.jpg",
+       "evidence/lane-a/J10-portal-tablet.jpg",
+       "evidence/lane-a/J10-sign-tablet.jpg",
+       "evidence/lane-a/J10z-tablet.jpg"
+      ],
+      "mobile": [
+       "evidence/lane-a/J10-capture-mobile.jpg",
+       "evidence/lane-a/J10-invite-mobile.jpg",
+       "evidence/lane-a/J10-invoice-mobile.jpg",
+       "evidence/lane-a/J10-portal-mobile.jpg",
+       "evidence/lane-a/J10-sign-mobile.jpg",
+       "evidence/lane-a/J10z-mobile.jpg"
+      ]
+     }
+    },
+    "cursor": {
+     "result": "NOT RUN",
+     "sha": "11f8789178330e024ad407525eaf901599d9ad73",
+     "url": "https://restoreassist.app",
+     "evidence": []
+    }
+   },
+   "blocked": [
+    "owner steps: the owner log-in: Phill to add 'RestoreAssist audit owner' to 1Password",
+    "client and team member steps: not authorised by Phill (owner only, 21/12)"
+   ]
+  }
+ ],
+ "checks": [
+  {
+   "id": "J1a",
+   "journey": "J1",
+   "role": "visitor",
+   "expected": "Pricing leads to a working sign-up form, which survives a refresh",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J1a-desktop.jpg",
+      "evidence/lane-a/J1a-tablet.jpg",
+      "evidence/lane-a/J1a-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J1b",
+   "journey": "J1",
+   "role": "visitor",
+   "expected": "Sign-up refuses a bad email, mismatched passwords and a short password, and sends nothing",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J1b-desktop.jpg",
+      "evidence/lane-a/J1b-tablet.jpg",
+      "evidence/lane-a/J1b-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J1c",
+   "journey": "J1",
+   "role": "visitor (NZ)",
+   "expected": "Pricing and sign-up can be switched to New Zealand",
+   "defect": "D-10",
+   "lanes": {
+    "lane-a": {
+     "result": "FAIL",
+     "devices": {
+      "desktop": "FAIL",
+      "tablet": "FAIL",
+      "mobile": "FAIL"
+     },
+     "evidence": [
+      "evidence/lane-a/J1c-desktop.jpg",
+      "evidence/lane-a/J1c-tablet.jpg",
+      "evidence/lane-a/J1c-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J1d",
+   "journey": "J1",
+   "role": "visitor",
+   "expected": "The trial promises 10 report credits",
+   "defect": "D-01",
+   "lanes": {
+    "lane-a": {
+     "result": "FAIL",
+     "devices": {
+      "desktop": "FAIL",
+      "tablet": "FAIL",
+      "mobile": "FAIL"
+     },
+     "evidence": [
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J1e",
+   "journey": "J1",
+   "role": "visitor",
+   "expected": "Password reset refuses a bad email, and a request that cannot reach the server never says a code was sent",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J1e-desktop.jpg",
+      "evidence/lane-a/J1e-tablet.jpg",
+      "evidence/lane-a/J1e-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J1f",
+   "journey": "J1",
+   "role": "visitor",
+   "expected": "Sign-up that cannot reach the server says so and keeps the name and email",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J1f-desktop.jpg",
+      "evidence/lane-a/J1f-tablet.jpg",
+      "evidence/lane-a/J1f-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J1g",
+   "journey": "J1",
+   "role": "visitor",
+   "expected": "Every page in the sitemap, and every internal link on the main pages, opens",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J1g-desktop.jpg",
+      "evidence/lane-a/J1g-tablet.jpg",
+      "evidence/lane-a/J1g-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J1h",
+   "journey": "J1",
+   "role": "visitor",
+   "expected": "Home, pricing, sign-up, log-in, reset and contact have no serious accessibility fault or console error",
+   "defect": "D-13, D-15, D-16",
+   "lanes": {
+    "lane-a": {
+     "result": "FAIL",
+     "devices": {
+      "desktop": "FAIL",
+      "tablet": "FAIL",
+      "mobile": "FAIL"
+     },
+     "evidence": [
+      "evidence/lane-a/J1h-contact-desktop.jpg",
+      "evidence/lane-a/J1h-forgot-password-desktop.jpg",
+      "evidence/lane-a/J1h-home-desktop.jpg",
+      "evidence/lane-a/J1h-login-desktop.jpg",
+      "evidence/lane-a/J1h-pricing-desktop.jpg",
+      "evidence/lane-a/J1h-signup-desktop.jpg",
+      "evidence/lane-a/J1h-contact-tablet.jpg",
+      "evidence/lane-a/J1h-forgot-password-tablet.jpg",
+      "evidence/lane-a/J1h-home-tablet.jpg",
+      "evidence/lane-a/J1h-login-tablet.jpg",
+      "evidence/lane-a/J1h-pricing-tablet.jpg",
+      "evidence/lane-a/J1h-signup-tablet.jpg",
+      "evidence/lane-a/J1h-contact-mobile.jpg",
+      "evidence/lane-a/J1h-forgot-password-mobile.jpg",
+      "evidence/lane-a/J1h-home-mobile.jpg",
+      "evidence/lane-a/J1h-login-mobile.jpg",
+      "evidence/lane-a/J1h-pricing-mobile.jpg",
+      "evidence/lane-a/J1h-signup-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J2a",
+   "journey": "J2",
+   "role": "visitor",
+   "expected": "Google sign-up is offered on sign-up and log-in, and the live site has it set up",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J2a-desktop.jpg",
+      "evidence/lane-a/J2a-tablet.jpg",
+      "evidence/lane-a/J2a-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J3a",
+   "journey": "J3",
+   "role": "visitor",
+   "expected": "Signed-in pages send a signed-out visitor to log in and keep the way back",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J3a-desktop.jpg",
+      "evidence/lane-a/J3a-tablet.jpg",
+      "evidence/lane-a/J3a-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J3b",
+   "journey": "J3",
+   "role": "visitor",
+   "expected": "Job booking and clients ask for a log-in, keep the way back, and refuse their data",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J3b-desktop.jpg",
+      "evidence/lane-a/J3b-tablet.jpg",
+      "evidence/lane-a/J3b-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J4a",
+   "journey": "J4",
+   "role": "visitor",
+   "expected": "Field and media pages ask for a log-in, and jobs and notifications refuse their data",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J4a-desktop.jpg",
+      "evidence/lane-a/J4a-tablet.jpg",
+      "evidence/lane-a/J4a-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J5a",
+   "journey": "J5",
+   "role": "visitor",
+   "expected": "New report asks for a log-in, and the reports data is refused",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J5a-desktop.jpg",
+      "evidence/lane-a/J5a-tablet.jpg",
+      "evidence/lane-a/J5a-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J6a",
+   "journey": "J6",
+   "role": "visitor",
+   "expected": "New invoice and quote ask for a log-in, and the invoice data is refused",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J6a-desktop.jpg",
+      "evidence/lane-a/J6a-tablet.jpg",
+      "evidence/lane-a/J6a-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J7a",
+   "journey": "J7",
+   "role": "visitor",
+   "expected": "Invoice payments asks for a log-in, and the invoice data is refused",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J7a-desktop.jpg",
+      "evidence/lane-a/J7a-tablet.jpg",
+      "evidence/lane-a/J7a-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J8a",
+   "journey": "J8",
+   "role": "visitor",
+   "expected": "The subscribe page asks a signed-out visitor to log in, then returns to the plan",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J8a-desktop.jpg",
+      "evidence/lane-a/J8a-tablet.jpg",
+      "evidence/lane-a/J8a-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J9a",
+   "journey": "J9",
+   "role": "visitor",
+   "expected": "Add-ons asks for a log-in, and the subscription data is refused",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J9a-desktop.jpg",
+      "evidence/lane-a/J9a-tablet.jpg",
+      "evidence/lane-a/J9a-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J10",
+   "journey": "J10",
+   "role": "client",
+   "expected": "Sign, capture, invite, invoice and portal links that were never issued are refused, show no form and are hidden from search",
+   "defect": null,
+   "lanes": {
+    "lane-a": {
+     "result": "PASS",
+     "devices": {
+      "desktop": "PASS",
+      "tablet": "PASS",
+      "mobile": "PASS"
+     },
+     "evidence": [
+      "evidence/lane-a/J10-capture-desktop.jpg",
+      "evidence/lane-a/J10-invite-desktop.jpg",
+      "evidence/lane-a/J10-invoice-desktop.jpg",
+      "evidence/lane-a/J10-portal-desktop.jpg",
+      "evidence/lane-a/J10-sign-desktop.jpg",
+      "evidence/lane-a/J10-capture-tablet.jpg",
+      "evidence/lane-a/J10-invite-tablet.jpg",
+      "evidence/lane-a/J10-invoice-tablet.jpg",
+      "evidence/lane-a/J10-portal-tablet.jpg",
+      "evidence/lane-a/J10-sign-tablet.jpg",
+      "evidence/lane-a/J10-capture-mobile.jpg",
+      "evidence/lane-a/J10-invite-mobile.jpg",
+      "evidence/lane-a/J10-invoice-mobile.jpg",
+      "evidence/lane-a/J10-portal-mobile.jpg",
+      "evidence/lane-a/J10-sign-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  },
+  {
+   "id": "J10z",
+   "journey": "J10",
+   "role": "client",
+   "expected": "The client invoice page does not show the RestoreAssist sales assistant",
+   "defect": "D-09",
+   "lanes": {
+    "lane-a": {
+     "result": "FAIL",
+     "devices": {
+      "desktop": "FAIL",
+      "tablet": "FAIL",
+      "mobile": "FAIL"
+     },
+     "evidence": [
+      "evidence/lane-a/J10z-desktop.jpg",
+      "evidence/lane-a/J10z-tablet.jpg",
+      "evidence/lane-a/J10z-mobile.jpg",
+      "evidence/lane-a/results.json"
+     ]
+    },
+    "lane-b": {
+     "result": "NOT RUN",
+     "devices": {
+      "desktop": "NOT RUN",
+      "tablet": "NOT RUN",
+      "mobile": "NOT RUN"
+     },
+     "evidence": []
+    }
+   }
+  }
+ ],
+ "defects": [
+  {
+   "id": "D-01",
+   "severity": "P1",
+   "ticket": "UNI-4179",
+   "title": "Trial promises 50 report credits; the ruling is 10",
+   "found_by": "both lanes, production",
+   "status": "open",
+   "fix": "#2961"
+  },
+  {
+   "id": "D-02",
+   "severity": "P1",
+   "ticket": "RA-9211",
+   "title": "A base licence cannot mark an invoice paid without the Payments add-on",
+   "found_by": "round 1, code reading",
+   "status": "open",
+   "fix": "#2961, #2912"
+  },
+  {
+   "id": "D-03",
+   "severity": "P1",
+   "ticket": "UNI-4182",
+   "title": "Production safety guards look for Vercel; production is DigitalOcean",
+   "found_by": "round 1, code reading",
+   "status": "open",
+   "fix": "#2961"
+  },
+  {
+   "id": "D-04",
+   "severity": "P2",
+   "ticket": "UNI-4183",
+   "title": "AI summaries and drafts use up trial report credits",
+   "found_by": "round 1, code reading",
+   "status": "open",
+   "fix": "none"
+  },
+  {
+   "id": "D-05",
+   "severity": "P2",
+   "ticket": "RA-8274",
+   "title": "An invoice email can carry a link that was never saved",
+   "found_by": "round 1, code reading",
+   "status": "open",
+   "fix": "#2961"
+  },
+  {
+   "id": "D-06",
+   "severity": "P1",
+   "ticket": "RA-8956",
+   "title": "Customer pages still name IICRC S500:2021",
+   "found_by": "lane A, production",
+   "status": "open",
+   "fix": "#2961, #2905 to #2910"
+  },
+  {
+   "id": "D-07",
+   "severity": "P2",
+   "ticket": "UNI-4184",
+   "title": "Nothing links to the paid Job File Audit page",
+   "found_by": "round 1, code reading",
+   "status": "open",
+   "fix": "none"
+  },
+  {
+   "id": "D-08",
+   "severity": "P3",
+   "ticket": "UNI-4185",
+   "title": "/billing/success is an unused copy",
+   "found_by": "round 1, code reading",
+   "status": "open",
+   "fix": "none"
+  },
+  {
+   "id": "D-09",
+   "severity": "P3",
+   "ticket": "UNI-4181",
+   "title": "The sales assistant shows on the client invoice page",
+   "found_by": "both lanes, production",
+   "status": "open",
+   "fix": "#2961"
+  },
+  {
+   "id": "D-10",
+   "severity": "P2",
+   "ticket": "UNI-4180",
+   "title": "No New Zealand option on pricing or sign-up",
+   "found_by": "both lanes, production",
+   "status": "open",
+   "fix": "none"
+  },
+  {
+   "id": "D-11",
+   "severity": "P3",
+   "ticket": "UNI-4148",
+   "title": "RULES.md rule 8 names a status that does not exist",
+   "found_by": "round 1, code reading",
+   "status": "fixed",
+   "fix": "#2957",
+   "fixed_by": "claude",
+   "regression_test": null,
+   "note": "wording fix, live in #2957; not yet checked by lane B"
+  },
+  {
+   "id": "D-12",
+   "severity": "P1",
+   "ticket": "UNI-4187",
+   "title": "Visit limits on signing links and sign-up may be shared between visitors (cause not proven)",
+   "found_by": "lane B, production",
+   "status": "open",
+   "fix": "none"
+  },
+  {
+   "id": "D-13",
+   "severity": "P3",
+   "ticket": "RA-8586",
+   "title": "Margot's button is named 'Open Margot' but holds other words, on wide screens",
+   "found_by": "lane A, production, round 2",
+   "status": "open",
+   "fix": "none"
+  },
+  {
+   "id": "D-14",
+   "severity": "P2",
+   "ticket": "UNI-4244",
+   "title": "Account made but automatic log-in fails: the page says sign-up failed",
+   "found_by": "lane A, production, round 2",
+   "status": "open",
+   "fix": "none"
+  },
+  {
+   "id": "D-15",
+   "severity": "P3",
+   "ticket": "UNI-4245",
+   "title": "The two pricing tables cannot be scrolled with a keyboard on tablet and phone",
+   "found_by": "lane A, production, round 2",
+   "status": "open",
+   "fix": "none"
+  },
+  {
+   "id": "D-16",
+   "severity": "P3",
+   "ticket": "UNI-4246",
+   "title": "The trial line on sign-up is slightly too faint",
+   "found_by": "lane A, production, round 2",
+   "status": "open",
+   "fix": "none"
+  }
+ ],
+ "disagreements": [],
+ "blocked_external": [
+  {
+   "item": "owner journeys after sign-in",
+   "needs": "Phill adds the owner log-in to 1Password as 'RestoreAssist audit owner'"
+  },
+  {
+   "item": "technician and client journeys",
+   "needs": "not authorised by Phill (owner only, 21/12)"
+  }
+ ]
+}
