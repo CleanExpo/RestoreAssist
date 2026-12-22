@@ -78,6 +78,9 @@ vi.mock("@/lib/stripe", () => {
 vi.mock("@/lib/auth/redact-money");
 vi.mock("next-auth", () => ({ getServerSession: vi.fn(async () => ({ user: { id: "u_owner" } })) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/auth/own-records", () =>
+  import("@/lib/auth/__tests__/helpers/own-records-current-member"),
+);
 vi.mock("@/lib/idempotency", () => ({
   withIdempotency: (_req: unknown, _scope: string, fn: () => unknown) => fn(),
 }));
