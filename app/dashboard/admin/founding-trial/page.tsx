@@ -371,7 +371,7 @@ export default function FoundingTrialPage() {
 
           {outcome && outcome.status === "refused" && (
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
-              Not granted: this business has an add-on payment in progress
+              Not granted: this business has a plan or add-on payment in progress
               ({outcome.conflicts?.map((c) => c.id).join(", ")}). Try again once
               it has finished or expired.
             </div>

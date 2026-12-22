@@ -108,7 +108,7 @@ async function main() {
   }
   if (out.status === "refused") {
     console.error(
-      "REFUSED, nothing written: this business has add-on billing in Stripe that " +
+      "REFUSED, nothing written: this business has plan or add-on billing in Stripe that " +
         "the grant would clash with. Once each checkout has expired or been " +
         "abandoned, and each subscription is resolved by the owner, run this again:",
     );

@@ -43,7 +43,10 @@ const stripeMock = vi.hoisted(() => ({
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
+  prisma: {
+    user: { findUnique: vi.fn(), update: vi.fn() },
+    workspace: { findMany: vi.fn(async () => []) },
+  },
 }));
 
 import { POST } from "../route";

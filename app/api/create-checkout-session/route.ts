@@ -15,7 +15,10 @@ import { withIdempotency } from "@/lib/idempotency";
 import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { apiError, fromException } from "@/lib/api-errors";
 import { PRICING_CONFIG } from "@/lib/pricing";
-import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
+import {
+  COMPLIMENTARY_PRICE_ID,
+  foundingTrialGrantInProgress,
+} from "@/lib/billing/founding-trial-grant";
 import {
   assertCatalogPrice,
   billingCountryFromOrg,
@@ -231,6 +234,13 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      // A grant being checked right now is about to move the trial end this
+      // checkout would bill from. Read before the user row, as the grant ends
+      // its hold and moves the trial together.
+      if (await foundingTrialGrantInProgress(prisma, userId)) {
+        return trialChanging(request);
+      }
+
       // Get user's Stripe customer ID + org country for AU/NZ presentment.
       const user = await prisma.user.findUnique({
         where: { id: userId },
@@ -358,6 +368,32 @@ export async function POST(request: NextRequest) {
         customer_update: { name: "auto", address: "auto" },
       });
 
+      // The session's first charge date is fixed at creation. If a grant has
+      // started or landed since the date was read, never hand the link out. A
+      // session created before a grant took its hold is found by the grant's
+      // own second Stripe check instead.
+      const grantStarted = await foundingTrialGrantInProgress(prisma, userId);
+      const userNow = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { subscriptionStatus: true, trialEndsAt: true },
+      });
+      if (
+        grantStarted ||
+        (await foundingTrialEndFor(userId, userNow)) !== foundingTrialEnd
+      ) {
+        // Tidy-up only: the withheld link is what keeps it unpaid.
+        await stripe.checkout.sessions
+          .expire(checkoutSession.id)
+          .catch((err: unknown) =>
+            console.error(
+              "[create-checkout-session] could not expire withheld session",
+              checkoutSession.id,
+              err,
+            ),
+          );
+        return trialChanging(request);
+      }
+
       return NextResponse.json({
         sessionId: checkoutSession.id,
         url: checkoutSession.url,
@@ -371,6 +407,18 @@ export async function POST(request: NextRequest) {
       });
     }
   });
+}
+
+/** Not saved for retries: the same request succeeds once the trial is settled. */
+function trialChanging(request: NextRequest): NextResponse {
+  const response = apiError(request, {
+    code: "CONFLICT",
+    message:
+      "Your free trial is being updated. Try again in a few minutes. Nothing was charged.",
+    status: 409,
+  });
+  response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+  return response;
 }
 
 // Stripe refuses a trial_end less than 48 hours away.

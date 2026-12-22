@@ -682,6 +682,32 @@ describe("addonBillingConflicts — what counts as billing in flight", () => {
     );
     expect(found.map((c) => c.id)).toEqual(["sub_unpaid"]);
   });
+
+  it("counts the owner's own monthly plan, but not one already recorded or another person's", async () => {
+    const { addonBillingConflicts } = await import("../founding-trial-grant");
+    const mine = { userId: "u_owner" };
+    const open = { customer: "cus_owner", status: "open", mode: "subscription" };
+    const live = { customer: "cus_owner", status: "active" };
+    const { stripe } = makeStripe(
+      [
+        { ...open, id: "cs_plan", metadata: mine },
+        { ...open, id: "cs_other", metadata: { userId: "u_other" } },
+        { ...open, id: "cs_once", mode: "payment", metadata: mine },
+      ] as never,
+      [
+        { ...live, id: "sub_plan", metadata: mine },
+        { ...live, id: "sub_known", metadata: mine },
+        { ...live, id: "sub_ended", status: "canceled", metadata: mine },
+        { ...live, id: "sub_other", metadata: { userId: "u_other" } },
+        { ...live, id: "sub_bare", metadata: {} },
+      ] as never,
+    );
+    const found = await addonBillingConflicts(stripe as never, "ws_1", new Set(), {
+      id: "u_owner",
+      subscriptionId: "sub_known",
+    });
+    expect(found.map((c) => c.id)).toEqual(["cs_plan", "sub_plan"]);
+  });
 });
 
 describe("runFoundingTrialGrant — the base plan travels with the grant (founder ruling 28/09)", () => {

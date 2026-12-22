@@ -43,6 +43,23 @@ const FOUNDING_TRIAL_BLOCK_MESSAGE = {
     "Your Founding Trial is being set up, and add-ons are included free. Check again in a few minutes. Nothing was charged.",
 } as const;
 
+function foundingTrialBlocked(
+  request: NextRequest,
+  block: keyof typeof FOUNDING_TRIAL_BLOCK_MESSAGE,
+) {
+  const response = apiError(request, {
+    code: "CONFLICT",
+    message: FOUNDING_TRIAL_BLOCK_MESSAGE[block],
+    status: 409,
+  });
+  // A grant in progress ends within minutes, so a retry with the same key must
+  // be checked again rather than answered from the saved reply.
+  if (block === "grant_in_progress") {
+    response.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+  }
+  return response;
+}
+
 export async function POST(request: NextRequest) {
   // RA-1842 Path B — fail-closed for iOS Capacitor.
   const iosBlocked = rejectIfIOSCapacitor(request);
@@ -87,7 +104,15 @@ export async function POST(request: NextRequest) {
         addingTechnician?: unknown;
       } = {};
       try {
-        parsedBody = rawBody ? JSON.parse(rawBody) : {};
+        const raw: unknown = rawBody ? JSON.parse(rawBody) : {};
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: "Request body must be a JSON object",
+            status: 400,
+          });
+        }
+        parsedBody = raw as typeof parsedBody;
       } catch {
         return apiError(request, {
           code: "VALIDATION",
@@ -291,11 +316,7 @@ export async function POST(request: NextRequest) {
           recurringAddon.sku,
         );
         if (block) {
-          return apiError(request, {
-            code: "CONFLICT",
-            message: FOUNDING_TRIAL_BLOCK_MESSAGE[block],
-            status: 409,
-          });
+          return foundingTrialBlocked(request, block);
         }
 
         // RA-6920 B6 — quantity-based (per-seat) add-ons accept a buyer-supplied
@@ -535,11 +556,7 @@ export async function POST(request: NextRequest) {
                   err,
                 ),
               );
-            return apiError(request, {
-              code: "CONFLICT",
-              message: FOUNDING_TRIAL_BLOCK_MESSAGE[blockNow],
-              status: 409,
-            });
+            return foundingTrialBlocked(request, blockNow);
           }
 
           if (recurringAddon.perSeat) {

@@ -110,6 +110,12 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     },
   );
 
+  it.each([null, [], "VOICE"])("refuses a body that is not an object: %j", async (body) => {
+    const res = await POST(makeRequest(body));
+    expect(res.status).toBe(400);
+    expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
   it("still sells an add-on the business does not hold free", async () => {
     vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(null);
     const res = await POST(makeRequest({ addonKey: "BOOKKEEPING" }));
@@ -127,6 +133,8 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     holdUntil(60_000);
     const held = await POST(makeRequest({ addonKey: "BOOKKEEPING" }));
     expect(held.status).toBe(409);
+    // Not saved, so a retry with the same key is checked again.
+    expect(held.headers.get("X-RestoreAssist-Idempotency-No-Cache")).toBe("true");
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
     holdUntil(-1_000);
     expect((await POST(makeRequest({ addonKey: "BOOKKEEPING" }))).status).toBe(200);

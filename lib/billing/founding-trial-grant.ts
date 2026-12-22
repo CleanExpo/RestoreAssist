@@ -172,11 +172,13 @@ export async function stripeHistoryOnRecord(
 }
 
 /**
- * Stripe billing for this business that the grant would collide with: an
- * add-on Checkout not yet finished, or a live add-on subscription that no
- * entitlement row records yet (its checkout completed but the webhook has not
- * landed). Either one would leave the business paying for an add-on it holds
- * free, so the grant refuses while any exist and names them.
+ * Stripe billing for this business that the grant would collide with: a
+ * Checkout not yet finished, or a live subscription that RestoreAssist does
+ * not record yet (its checkout completed but the webhook has not landed). It
+ * covers add-ons and the owner's monthly plan, whose Checkout fixed its first
+ * charge from the trial as it stood before the grant. Either one would leave
+ * the business paying for something it holds free, so the grant refuses while
+ * any exist and names them.
  */
 export interface BillingConflict {
   kind: "open_checkout" | "live_subscription";
@@ -195,6 +197,7 @@ export type BillingReader = {
         limit: number;
       }): AsyncIterable<{
         id: string;
+        mode?: string | null;
         customer: string | { id: string } | null;
         metadata?: Metadata;
       }>;
@@ -226,40 +229,49 @@ const customerId = (c: string | { id: string } | null) =>
  * can trail. Every add-on Checkout the app creates carries the workspace id
  * (/api/addons/checkout), and an unfinished session expires within 24 hours,
  * so every live add-on session carries it.
+ *
+ * The monthly plan is matched on `owner` instead: /api/create-checkout-session
+ * stamps its session and subscription with the buyer's user id and no `type`,
+ * and only the owner may buy it.
  */
 export async function addonBillingConflicts(
   stripe: BillingReader,
   workspaceId: string,
   linkedSubscriptionIds: ReadonlySet<string>,
+  owner?: { id: string; subscriptionId: string | null },
 ): Promise<BillingConflict[]> {
   const conflicts: BillingConflict[] = [];
+  const isOwnersPlan = (m: Metadata) => !!owner && !m?.type && m?.userId === owner.id;
   for await (const s of stripe.checkout.sessions.list({
     status: "open",
     limit: 100,
   })) {
     const m = s.metadata;
-    if (m?.type !== "addon_subscription" || m.workspaceId !== workspaceId) {
-      continue;
-    }
+    const addon = m?.type === "addon_subscription" && m.workspaceId === workspaceId;
+    const plan = s.mode === "subscription" && isOwnersPlan(m);
+    if (!addon && !plan) continue;
     conflicts.push({
       kind: "open_checkout",
       id: s.id,
       customer: customerId(s.customer),
-      sku: m.sku ?? null,
+      sku: m?.sku ?? null,
     });
   }
   // Without a status filter Stripe lists every subscription not cancelled.
   for await (const sub of stripe.subscriptions.list({ limit: 100 })) {
     const m = sub.metadata;
-    if (m?.workspaceId !== workspaceId) continue;
-    if (!getRecurringAddonBySubscriptionType(m.type ?? "")) continue;
+    const addon =
+      m?.workspaceId === workspaceId &&
+      !!getRecurringAddonBySubscriptionType(m.type ?? "");
+    if (!addon && !isOwnersPlan(m)) continue;
     if (FINISHED_SUBSCRIPTION.has(sub.status)) continue;
     if (linkedSubscriptionIds.has(sub.id)) continue;
+    if (sub.id === owner?.subscriptionId) continue;
     conflicts.push({
       kind: "live_subscription",
       id: sub.id,
       customer: customerId(sub.customer),
-      sku: m.sku ?? null,
+      sku: m?.sku ?? null,
     });
   }
   return conflicts;
@@ -284,7 +296,7 @@ async function currentConflicts(
 ): Promise<{ conflicts: BillingConflict[]; checkedBy: BillingCheckedBy }> {
   try {
     return {
-      conflicts: await stripeConflicts(db, stripe, scope.workspaceId),
+      conflicts: await stripeConflicts(db, stripe, scope),
       checkedBy: "stripe",
     };
   } catch (err) {
@@ -298,8 +310,12 @@ async function currentConflicts(
 async function stripeConflicts(
   db: GrantDb,
   stripe: BillingReader,
-  workspaceId: string,
+  { workspaceId, ownerId }: BillingScope,
 ): Promise<BillingConflict[]> {
+  const owner = await db.user.findUnique({
+    where: { id: ownerId },
+    select: { subscriptionId: true },
+  });
   const rows = await db.featureEntitlement.findMany({
     where: { workspaceId },
     select: { stripeSubscriptionId: true },
@@ -309,7 +325,10 @@ async function stripeConflicts(
       .map((r) => r.stripeSubscriptionId)
       .filter((id): id is string => !!id),
   );
-  return addonBillingConflicts(stripe, workspaceId, linked);
+  return addonBillingConflicts(stripe, workspaceId, linked, {
+    id: ownerId,
+    subscriptionId: owner?.subscriptionId ?? null,
+  });
 }
 
 /**
@@ -360,6 +379,9 @@ const IDENTITY_CHANGED =
 const GRANT_IN_PROGRESS =
   "Another grant for this business's owner is still being checked. Nothing " +
   "was written. Preview again in a few minutes.";
+const OWNER_CHANGED =
+  "The owner's account changed while the grant was being written. Nothing was " +
+  "written. Preview again.";
 const GRANT_HOLD_LOST =
   "This grant took too long and was stopped. Nothing was written. Preview again.";
 
@@ -469,6 +491,32 @@ export async function foundingTrialAddonBlock(
     select: { stripePriceId: true },
   });
   return isComplimentaryEntitlement(row) ? "held_free" : null;
+}
+
+/**
+ * True while a grant is being checked for a business of this owner. Monthly
+ * plan checkout asks, because its first charge date comes from the trial the
+ * grant is about to change. Read this before the owner's row: the grant ends
+ * its hold and moves the trial in one transaction, so a reader that finds no
+ * hold afterwards finds the new trial.
+ */
+export async function foundingTrialGrantInProgress(
+  db: GrantDb,
+  ownerId: string,
+): Promise<boolean> {
+  const workspaces = await db.workspace.findMany({
+    where: { ownerId },
+    select: { id: true },
+  });
+  if (workspaces.length === 0) return false;
+  const hold = await db.idempotencyRecord.findFirst({
+    where: {
+      cacheKey: { in: workspaces.map((w) => grantHoldKey(w.id)) },
+      expiresAt: { gt: new Date() },
+    },
+    select: { id: true },
+  });
+  return hold !== null;
 }
 
 /**
@@ -745,7 +793,7 @@ export async function grantFoundingTrialBasePlan(
 }
 
 /**
- * Check Stripe, hold the workspace's add-on checkout, wait (GRANT_SETTLE_MS),
+ * Check Stripe, hold the workspace's add-on and plan checkout, wait (GRANT_SETTLE_MS),
  * check Stripe again, and only then write the grant, in the same transaction
  * that ends the hold. From the moment the hold commits, checkout refuses every
  * add-on (409) and withholds the link of any session it created after that
@@ -861,6 +909,11 @@ export async function runFoundingTrialGrant(deps: {
       await tx.$queryRaw(
         Prisma.sql`SELECT "id" FROM "HydrationJob" WHERE "organizationId" = ${organizationId} AND "kind" = 'ABR' FOR UPDATE`,
       );
+      // Lock the owner too, so a trial that expires or a report charged at this
+      // moment is either already in the row read below or waits for the grant.
+      await tx.$queryRaw(
+        Prisma.sql`SELECT "id" FROM "User" WHERE "id" = ${ownerId} FOR UPDATE`,
+      );
       const still = await grantIdentity(tx, organizationId, abnOverride);
       if (!still.ok) {
         return {
@@ -887,6 +940,10 @@ export async function runFoundingTrialGrant(deps: {
         apply: true,
         now: deps.now,
       });
+      if (basePlan.outcome === "skipped_changed") {
+        // Throwing rolls back the add-ons too: never half a grant.
+        throw new FoundingTrialGrantError(OWNER_CHANGED);
+      }
       if (still.entity.source === "founder_override" && abnOverride) {
         await tx.subscriptionEvent.create({
           data: {

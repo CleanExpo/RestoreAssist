@@ -25,6 +25,7 @@ import {
   FOUNDING_TRIAL_REPORT_CREDITS,
   foundingTrialAddonBlock,
   foundingTrialCurrentState,
+  foundingTrialGrantInProgress,
   runFoundingTrialGrant,
   type BillingReader,
 } from "../founding-trial-grant";
@@ -136,8 +137,9 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
    */
   async function grantDuring(
     change: (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0], orgId: string) => Promise<void>,
+    owner: Record<string, unknown> = {},
   ) {
-    const b = await business();
+    const b = await business(owner);
     const before = await ownerRow(b.ownerId);
     let releaseWriter!: () => void;
     const writerMayCommit = new Promise<void>((r) => (releaseWriter = r));
@@ -200,6 +202,70 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
       expect(await prisma.featureEntitlement.count({ where: { workspaceId: b.workspaceId } })).toBe(0);
       expect(await ownerRow(b.ownerId)).toEqual(before);
     }, 30_000);
+  }
+
+  for (const [name, change] of [
+    ["the trial expires", { subscriptionStatus: "EXPIRED", creditsRemaining: 0 }],
+    ["a report is charged", { creditsRemaining: { decrement: 1 } }],
+    ["the trial is extended", { trialEndsAt: new Date(NOW.getTime() + 20 * DAY) }],
+  ] as const) {
+    it(`the owner's row changes during the grant (${name}): the grant waits, then gives the whole trial`, async () => {
+      const { b, out, waitedOnLock } = await grantDuring(
+        (async (tx: Parameters<Parameters<typeof prisma.$transaction>[0]>[0], orgId: string) => {
+          const { ownerId } = await tx.organization.findUniqueOrThrow({ where: { id: orgId } });
+          await tx.user.update({ where: { id: ownerId }, data: change });
+        }) as never,
+        { subscriptionStatus: "TRIAL", trialEndsAt: new Date(NOW.getTime() + DAY), creditsRemaining: 2 },
+      );
+      expect(waitedOnLock).toBe(true);
+      expect(out).toMatchObject({ status: "granted", basePlan: { outcome: "extended" } });
+      expect(await ownerRow(b.ownerId)).toEqual({
+        subscriptionStatus: "TRIAL",
+        trialEndsAt: TRIAL_END,
+        creditsRemaining: FOUNDING_TRIAL_REPORT_CREDITS,
+        subscriptionId: null,
+      });
+    }, 30_000);
+  }
+
+  for (const kind of ["open checkout", "unrecorded subscription"] as const) {
+    it(`the owner's monthly plan has an ${kind} at the second check: nothing is written`, async () => {
+      const b = await business();
+      const before = await ownerRow(b.ownerId);
+      let waited = false;
+      const metadata = { userId: b.ownerId };
+      const stripe = {
+        checkout: {
+          sessions: {
+            list: async function* () {
+              if (waited && kind === "open checkout")
+                yield { id: "cs_plan", mode: "subscription", customer: null, metadata };
+            },
+          },
+        },
+        subscriptions: {
+          list: async function* () {
+            if (waited && kind === "unrecorded subscription")
+              yield { id: "sub_plan", status: "active", customer: "cus_1", metadata };
+          },
+        },
+      } as unknown as BillingReader;
+      const out = await runFoundingTrialGrant({
+        db: prisma as unknown as PrismaClient,
+        stripe,
+        organizationId: b.organizationId,
+        apply: true,
+        now: NOW,
+        sleep: async () => {
+          expect(await foundingTrialGrantInProgress(prisma as unknown as PrismaClient, b.ownerId)).toBe(true);
+          waited = true;
+        },
+      });
+      expect(out.status).toBe("refused");
+      expect(await ownerRow(b.ownerId)).toEqual(before);
+      expect(await prisma.featureEntitlement.count({ where: { workspaceId: b.workspaceId } })).toBe(0);
+      expect(await foundingTrialGrantInProgress(prisma as unknown as PrismaClient, b.ownerId)).toBe(false);
+    });
   }
 
   it("P1-PREVIEW-IDENTITY-NOT-BOUND: re-verified as another business between Preview and Apply — Apply writes nothing", async () => {
