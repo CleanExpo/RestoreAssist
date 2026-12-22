@@ -3,7 +3,7 @@
  *
  * The unit suites model Prisma; this runs it, through the whole orchestration
  * (ABR check, Stripe checks, locked write transaction, add-ons + base plan):
- *   - an ABR-verified business gets every add-on free and a 15-day TRIAL;
+ *   - an ABR-verified business gets every add-on free and a 90-day TRIAL;
  *   - a second transaction that swaps the ABN and fails the ABR lookup while
  *     the grant is running makes it write nothing. That transaction holds its
  *     row locks, uncommitted, before the grant starts and commits while the
@@ -36,7 +36,7 @@ const HAS_DB = !!process.env.DATABASE_URL;
 const S = `ra7721r-${Date.now().toString(36)}`;
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date("2026-09-28T00:00:00.000Z");
-const TRIAL_END = new Date(NOW.getTime() + 15 * DAY);
+const TRIAL_END = new Date(NOW.getTime() + 90 * DAY);
 
 /** Stripe with no add-on billing anywhere. */
 const noBilling = {
@@ -114,7 +114,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     }
   });
 
-  it("an ABR-verified business gets every add-on free and the base plan to 15 days", async () => {
+  it("an ABR-verified business gets every add-on free and the base plan to 90 days", async () => {
     const b = await business();
     const out = await grant(b.organizationId);
     expect(out.status).toBe("granted");
@@ -238,8 +238,8 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect(await ownerRow(b.ownerId)).toEqual(before);
   });
 
-  it("a trial already running past 15 days is not shortened", async () => {
-    const longer = new Date(NOW.getTime() + 90 * DAY);
+  it("a trial already running past 90 days is not shortened", async () => {
+    const longer = new Date(NOW.getTime() + 120 * DAY);
     const b = await business({ subscriptionStatus: "TRIAL", trialEndsAt: longer, creditsRemaining: 7 });
     const out = await grant(b.organizationId);
     expect(out).toMatchObject({ status: "granted", basePlan: { outcome: "kept_longer" } });

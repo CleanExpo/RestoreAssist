@@ -24,10 +24,10 @@
  * `runFoundingTrialGrant` wraps the grant in Stripe checks so it is never
  * applied while the business has add-on billing in flight (see there).
  *
- * Founder rulings 28/09/2026 and 22/12/2026: the $99/month base plan is ALSO
- * free for 15 days (the first ruling said 60; the second shortened it)
+ * Founder ruling 23/12/2026: the $99/month base plan is ALSO free for 90 days,
+ * with full access (it was 60 days from 28/09/2026, and briefly 15), counted
  * from the grant, then $99/month. The base plan rides the existing trial: the
- * organisation owner's User row goes to TRIAL with trialEndsAt 15 days out
+ * organisation owner's User row goes to TRIAL with trialEndsAt 90 days out
  * (members inherit it through getEffectiveSubscription), and report credits
  * are restored, because the day-16 lockout zeroed them. See
  * grantFoundingTrialBasePlan.
@@ -528,14 +528,15 @@ async function grantIdentity(
 }
 
 /** Length of the free base plan for a Founding Trial business. */
-export const FOUNDING_TRIAL_BASE_PLAN_DAYS = 15;
+export const FOUNDING_TRIAL_BASE_PLAN_DAYS = 90;
 
 /**
- * Inspection reports a Founding Trial business gets. Stated here, not read from
- * PRICING_CONFIG.free, so a change to the public free trial's credits does not
- * shorten the Founding Trial: these businesses are asked to run real jobs.
+ * Report credits for a Founding Trial: effectively unlimited, like the seats,
+ * because the trial is full access (founder ruling 23/12/2026). Stated here,
+ * not read from PRICING_CONFIG.free, so a limit on the public free trial never
+ * closes report creation to these businesses.
  */
-export const FOUNDING_TRIAL_REPORT_CREDITS = 50;
+export const FOUNDING_TRIAL_REPORT_CREDITS = 999;
 
 export type BasePlanPrior = {
   subscriptionStatus: SubscriptionStatus | null;
@@ -547,7 +548,7 @@ export interface FoundingTrialBasePlanResult {
   ownerId: string;
   /**
    * extended          owner is (or, on a dry run, would be) on TRIAL to trialEndsAt
-   * kept_longer       an existing trial already runs past 15 days; left alone
+   * kept_longer       an existing trial already runs past 90 days; left alone
    * skipped_paying    the owner pays for the base plan (or has a Stripe
    *                   subscription, or a non-trial status); left alone
    * skipped_lifetime  lifetime access; left alone
@@ -570,7 +571,7 @@ export interface FoundingTrialBasePlanResult {
 const TRIAL_STATUSES: SubscriptionStatus[] = ["TRIAL", "EXPIRED"];
 
 /**
- * Put the owner on the base plan, free, until 15 days from `now`.
+ * Put the owner on the base plan, free, until 90 days from `now`.
  * Never shortens a longer trial, never touches a Stripe payer, lifetime access,
  * or any status other than TRIAL / EXPIRED / none. The write is one
  * conditional update carrying every one of those guards, so a subscription or

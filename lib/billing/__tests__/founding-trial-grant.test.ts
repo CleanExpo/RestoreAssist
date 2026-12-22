@@ -675,7 +675,7 @@ describe("addonBillingConflicts — what counts as billing in flight", () => {
 describe("runFoundingTrialGrant — the base plan travels with the grant (founder ruling 28/09)", () => {
   const LOCKED_OUT = "2026-09-15T00:00:00.000Z";
 
-  it("a granted business's owner is back on TRIAL for 15 days", async () => {
+  it("a granted business's owner is back on TRIAL for 90 days", async () => {
     const { db, owner } = makeRunDb();
     const { stripe } = makeStripe([], []);
     const { runFoundingTrialGrant } = await import("../founding-trial-grant");
@@ -690,7 +690,7 @@ describe("runFoundingTrialGrant — the base plan travels with the grant (founde
     });
     expect(out).toMatchObject({ status: "granted", basePlan: { outcome: "extended" } });
     expect(owner.subscriptionStatus).toBe("TRIAL");
-    expect(owner.trialEndsAt?.toISOString()).toBe("2026-10-13T00:00:00.000Z");
+    expect(owner.trialEndsAt?.toISOString()).toBe("2026-12-27T00:00:00.000Z");
   });
 
   it("refused: the owner's base plan is not touched either", async () => {

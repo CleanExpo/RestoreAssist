@@ -3,7 +3,7 @@
  * reports; Enhanced / Optimised depth, tier saves, and PDF import require ACTIVE.
  *
  * Founding Trial (RA-7721) is the exception: the grant writes TRIAL plus
- * trialEndsAt 15 days out, and stamps FeatureEntitlement.stripePriceId with
+ * trialEndsAt 90 days out, and stamps FeatureEntitlement.stripePriceId with
  * COMPLIMENTARY_PRICE_ID. That workspace was promised the $99 base plan free
  * until trialEndsAt, so it must pass this gate while the window is current.
  * Plain TRIAL (no complimentary row) stays on L-2. PAST_DUE / CANCELED /
