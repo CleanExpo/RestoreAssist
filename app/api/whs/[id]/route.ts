@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 
 const STATUSES = [
@@ -48,7 +49,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
 
     const existing = await prisma.wHSIncident.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       select: { id: true },
     });
     if (!existing) {
@@ -61,7 +62,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
 
     if (parsed.data.inspectionId) {
       const inspection = await prisma.inspection.findFirst({
-        where: { id: parsed.data.inspectionId, userId: session.user.id },
+        where: { id: parsed.data.inspectionId, ...(await ownRecords(session.user.id)) },
         select: { id: true },
       });
       if (!inspection) {

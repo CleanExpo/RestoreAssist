@@ -16,6 +16,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { validateCsrf } from "@/lib/csrf";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -59,7 +60,7 @@ export async function POST(
   const { id } = await params;
   try {
     const invoice = await prisma.invoice.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       select: { id: true, invoiceNumber: true },
     });
     if (!invoice) {
@@ -73,7 +74,7 @@ export async function POST(
     const { token, expiresAt, rotatedAt } = mintPublicToken();
 
     await prisma.invoice.update({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       data: {
         publicToken: token,
         publicTokenExpiresAt: expiresAt,

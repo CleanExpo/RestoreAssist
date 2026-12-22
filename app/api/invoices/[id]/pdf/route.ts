@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { generateInvoicePDF } from "@/lib/invoices/pdf-generator";
 import { uploadPDFToCloudinary } from "@/lib/cloudinary";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -39,7 +40,7 @@ export async function GET(
     const invoice = await prisma.invoice.findUnique({
       where: {
         id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
       include: {
         lineItems: {
@@ -134,7 +135,7 @@ export async function GET(
 
       // Update invoice with PDF URL
       await prisma.invoice.update({
-        where: { id, userId: session.user.id },
+        where: { id, ...(await ownRecords(session.user.id)) },
         data: {
           pdfUrl,
           pdfGeneratedAt: new Date(),
