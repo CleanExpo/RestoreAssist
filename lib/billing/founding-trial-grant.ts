@@ -45,7 +45,6 @@ import {
   type PrismaClient,
   type SubscriptionStatus,
 } from "@prisma/client";
-import { PRICING_CONFIG } from "@/lib/pricing";
 import { getRecurringAddonBySubscriptionType } from "./addon-registry";
 
 type GrantDb = PrismaClient | Prisma.TransactionClient;
@@ -531,6 +530,13 @@ async function grantIdentity(
 /** Length of the free base plan for a Founding Trial business. */
 export const FOUNDING_TRIAL_BASE_PLAN_DAYS = 15;
 
+/**
+ * Inspection reports a Founding Trial business gets. Stated here, not read from
+ * PRICING_CONFIG.free, so a change to the public free trial's credits does not
+ * shorten the Founding Trial: these businesses are asked to run real jobs.
+ */
+export const FOUNDING_TRIAL_REPORT_CREDITS = 50;
+
 export type BasePlanPrior = {
   subscriptionStatus: SubscriptionStatus | null;
   trialEndsAt: Date | null;
@@ -614,7 +620,7 @@ export async function grantFoundingTrialBasePlan(
 
   const creditsRemaining = Math.max(
     owner.creditsRemaining ?? 0,
-    PRICING_CONFIG.free.trialReportCredits,
+    FOUNDING_TRIAL_REPORT_CREDITS,
   );
   if (!opts.apply) {
     return { ...base, outcome: "extended", trialEndsAt: end };

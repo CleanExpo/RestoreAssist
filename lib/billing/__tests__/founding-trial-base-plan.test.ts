@@ -14,9 +14,9 @@
  * query.
  */
 import { describe, expect, it, vi } from "vitest";
-import { PRICING_CONFIG } from "@/lib/pricing";
 import {
   FOUNDING_TRIAL_BASE_PLAN_DAYS,
+  FOUNDING_TRIAL_REPORT_CREDITS,
   grantFoundingTrialBasePlan,
   revertFoundingTrialBasePlan,
 } from "../founding-trial-grant";
@@ -52,7 +52,7 @@ function matches(row: Record<string, unknown>, where: Where): boolean {
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date("2026-09-28T00:00:00.000Z");
 const TRIAL_END = new Date(NOW.getTime() + 15 * DAY);
-const FLOOR = PRICING_CONFIG.free.trialReportCredits;
+const FLOOR = FOUNDING_TRIAL_REPORT_CREDITS;
 
 function makeUserDb(
   owner: Partial<UserRow>,
@@ -102,6 +102,10 @@ describe("grantFoundingTrialBasePlan (founder ruling 22/12: base plan free 15 da
     expect(user.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
     // Without credits canCreateReport still refuses a TRIAL owner.
     expect(user.creditsRemaining).toBe(FLOOR);
+  });
+
+  it("grants 50 reports, stated apart from the public free trial's credits", () => {
+    expect(FOUNDING_TRIAL_REPORT_CREDITS).toBe(50);
   });
 
   it("never lowers a higher credit balance", async () => {

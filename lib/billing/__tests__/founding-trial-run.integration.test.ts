@@ -19,10 +19,10 @@
 import { afterAll, describe, expect, it } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { PRICING_CONFIG } from "@/lib/pricing";
 import { AddonSku } from "@prisma/client";
 import {
   COMPLIMENTARY_PRICE_ID,
+  FOUNDING_TRIAL_REPORT_CREDITS,
   foundingTrialCurrentState,
   runFoundingTrialGrant,
   type BillingReader,
@@ -124,7 +124,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect(await ownerRow(b.ownerId)).toEqual({
       subscriptionStatus: "TRIAL",
       trialEndsAt: TRIAL_END,
-      creditsRemaining: PRICING_CONFIG.free.trialReportCredits,
+      creditsRemaining: FOUNDING_TRIAL_REPORT_CREDITS,
       subscriptionId: null,
     });
   });
