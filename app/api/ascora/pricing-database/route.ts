@@ -33,7 +33,7 @@ import {
 async function refuseNonOperator(request: NextRequest) {
   const session = await getServerSession(authOptions);
   const auth = await verifyAdminFromDb(session);
-  const gate = auth.response ? auth : verifyPlatformSupportOperator(auth);
+  const gate = auth.response ? auth : await verifyPlatformSupportOperator(auth);
   if (!gate.response) return null;
   const status = gate.response.status;
   return apiError(request, {

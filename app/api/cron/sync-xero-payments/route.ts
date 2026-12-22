@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
+import { closeLeftOpenCheckouts } from "@/lib/invoices/left-open-checkouts";
 import { prisma } from "@/lib/prisma";
 import { isReadyOAuthCandidate, OAUTH_CANDIDATE_WHERE, OAUTH_READY_PREFILTER_WHERE } from "@/lib/services/integrations/select-oauth";
 import { verifyCronAuth } from "@/lib/cron/auth";
@@ -30,6 +32,9 @@ function xeroDollarsToCents(value: unknown): number | null {
  *   1. Processes any PENDING WebhookEvent rows via the webhook-processor (RA-871).
  *   2. Polls Xero for AUTHORISED invoices that should now be PAID (up to 50 per run).
  *
+ * Before both, and for every business with or without Xero, it closes payment
+ * pages that no longer match their invoice (lib/invoices/left-open-checkouts.ts).
+ *
  * Called by Vercel Cron (every 15 min): * /15 * * * * (RA-6964 — wired into
  * vercel.json; the route existed but was never scheduled, so this queue
  * only drained on a manual trigger).
@@ -37,7 +42,8 @@ function xeroDollarsToCents(value: unknown): number | null {
  *
  * Integration rule: sync failures NEVER block user-facing operations.
  * This route returns 200 with structured stats, except when the stale-claim
- * reclaim fails (RA-8481): that fails the run so monitoring sees it.
+ * reclaim fails (RA-8481) or the payment pages cannot be checked: those fail
+ * the run so monitoring sees it.
  */
 export async function GET(request: NextRequest) {
   const authError = verifyCronAuth(request);
@@ -62,6 +68,7 @@ export async function GET(request: NextRequest) {
 
 async function syncXeroPaymentsOnce() {
   const stats = {
+    checkoutsChecked: 0,
     webhookEventsProcessed: 0,
     webhookEventsFailed: 0,
     webhookEventsSkipped: 0,
@@ -70,6 +77,17 @@ async function syncXeroPaymentsOnce() {
     integrationErrors: 0,
     invoiceErrors: 0,
   };
+
+  // ── Phase 0: Close payment pages a stopped writer left open ──────────────
+  // First, so nothing below can delay it or stop it. Its own failure must not
+  // stop payments syncing, so it is rethrown at the end.
+  let checkoutError: unknown = null;
+  try {
+    stats.checkoutsChecked = await closeLeftOpenCheckouts();
+  } catch (err) {
+    console.error("[Xero Payment Sync] Could not check open payment pages:", err);
+    checkoutError = err ?? new Error("Open payment pages could not be checked");
+  }
 
   // RA-8481 — a failed stale-claim reclaim is not a per-event problem: dead
   // claims stay PROCESSING and are never retried. The polling phase still
@@ -203,6 +221,7 @@ async function syncXeroPaymentsOnce() {
                 amountDue: xeroDollarsToCents(xeroInvoice.AmountDue) ?? 0,
               },
             });
+            await closeStaleCheckouts(invoice.id);
             stats.invoicesMarkedPaid++;
             console.log(
               `[Xero Payment Sync] Polled PAID → invoice ${invoice.id} (Xero ${invoice.externalInvoiceId})`,
@@ -228,6 +247,7 @@ async function syncXeroPaymentsOnce() {
   }
 
   if (reclaimError) throw reclaimError;
+  if (checkoutError) throw checkoutError;
 
   return {
     itemsProcessed: stats.webhookEventsProcessed + stats.invoicesMarkedPaid,

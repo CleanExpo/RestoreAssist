@@ -41,6 +41,7 @@ const RECEIPT_STEPS = [
   'Checkout PR head (read only)',
   'Remove PR-supplied Codex configuration',
   'Setup Node.js',
+  'Decide whether a review is needed',
   'Mark receipt pending',
   'Install Codex',
   'Write sandbox config',
@@ -48,6 +49,7 @@ const RECEIPT_STEPS = [
   'Prepare runner for the sandbox',
   'Sandbox preflight',
   'Codex review of the diff',
+  'Classify an unavailable reviewer',
   'Scrub credentials from the verdict',
   'Post receipt',
   'Publish finding counts to the PR',
@@ -99,6 +101,17 @@ export function sandboxProblems(yamlText, wf) {
     problems.push('the review step has settings beyond the reviewed shape');
   for (const n of ['Scrub credentials from the verdict', 'Post receipt', 'Publish finding counts to the PR'])
     if (step(n).if !== ALWAYS_IF) problems.push(`"${n}" no longer runs after a failure`);
+  // RA-9235: drafts and already-passed heads spend no review, an unavailable reviewer is
+  // "not reviewed yet", and a skipped run never overwrites the receipt on the head.
+  const UNAVAIL = 'node trusted/scripts/ci/nexus-receipt/unavailable.mjs';
+  if (!run('Decide whether a review is needed').includes(`${UNAVAIL} skip "$DRAFT"`))
+    problems.push('the skip rule is not decided by its owner (unavailable.mjs skip)');
+  if (!run('Classify an unavailable reviewer').includes(`${UNAVAIL} classify "$RUNNER_TEMP/codex.log"`))
+    problems.push('an unavailable reviewer is not classified by its owner before the log is removed');
+  if (!run('Post receipt').includes('if [ "${SKIP_REVIEW:-}" = 1 ]; then exit 0; fi'))
+    problems.push('a skipped review can overwrite the receipt on the head');
+  if (!/REVIEW_UNAVAILABLE:-\}" \]; then\s+gh api [^\n]*-f state=pending /.test(run('Post receipt')))
+    problems.push('an unavailable reviewer is not posted as pending');
   return problems;
 }
 
@@ -325,6 +338,13 @@ test('each way of loosening the review sandbox is caught (RA-8676)', () => {
       '      - name: Scrub credentials from the verdict', `${stripBlock}      - name: Scrub credentials from the verdict`),
     'PR .codex removal softened': mutate(good, 'run: rm -rf pr/.codex', 'run: rm -rf pr/.codex || true'),
     'PR .codex removal aimed elsewhere': mutate(good, 'run: rm -rf pr/.codex', 'run: rm -rf .codex'),
+    'skip rule copied inline instead of its owner (RA-9235)': mutate(good,
+      'node trusted/scripts/ci/nexus-receipt/unavailable.mjs skip "$DRAFT"', 'echo skip "$DRAFT"'),
+    'skipped review overwrites the receipt (RA-9235)': mutate(good,
+      '          if [ "${SKIP_REVIEW:-}" = 1 ]; then exit 0; fi\n', ''),
+    'unavailable reviewer posted as failure again (RA-9235)': mutate(good,
+      'statuses/$HEAD_SHA" -f state=pending \\\n              -f context=nexus/release-receipt -f description="${REVIEW_UNAVAILABLE',
+      'statuses/$HEAD_SHA" -f state=failure \\\n              -f context=nexus/release-receipt -f description="${REVIEW_UNAVAILABLE'),
     'scrub no longer runs after a failure': mutate(good,
       `      - name: Scrub credentials from the verdict\n        if: ${ALWAYS_IF}`,
       `      - name: Scrub credentials from the verdict\n        if: steps.cred.outputs.mode != 'none'`),

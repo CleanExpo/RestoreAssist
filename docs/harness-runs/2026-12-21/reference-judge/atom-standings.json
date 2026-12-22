@@ -1,0 +1,497 @@
+[
+  {
+    "atomId": "cross.au.asbestos-presumption@2",
+    "belief": {
+      "alpha": 27239,
+      "beta": 1422
+    },
+    "jobs": 28641,
+    "mean": 0.950385541327937,
+    "lowerBound": 0.9478715900041488,
+    "status": "trusted"
+  },
+  {
+    "atomId": "cross.nz.asbestos-presumption@2",
+    "belief": {
+      "alpha": 14403,
+      "beta": 720
+    },
+    "jobs": 15103,
+    "mean": 0.9523903987304106,
+    "lowerBound": 0.9489966669654119,
+    "status": "trusted"
+  },
+  {
+    "atomId": "cross.au.lead-presumption@2",
+    "belief": {
+      "alpha": 7309,
+      "beta": 449
+    },
+    "jobs": 7738,
+    "mean": 0.9421242588295953,
+    "lowerBound": 0.9369284211912475,
+    "status": "trusted"
+  },
+  {
+    "atomId": "cross.nz.lead-presumption@2",
+    "belief": {
+      "alpha": 4644,
+      "beta": 259
+    },
+    "jobs": 4883,
+    "mean": 0.9471751988578422,
+    "lowerBound": 0.9409146135898957,
+    "status": "trusted"
+  },
+  {
+    "atomId": "cross.electrical-isolation@1",
+    "belief": {
+      "alpha": 10403,
+      "beta": 544
+    },
+    "jobs": 10942,
+    "mean": 0.9503060199141318,
+    "lowerBound": 0.9462352898186627,
+    "status": "trusted"
+  },
+  {
+    "atomId": "cross.sagging-ceiling@1",
+    "belief": {
+      "alpha": 5046,
+      "beta": 289
+    },
+    "jobs": 5330,
+    "mean": 0.9458294283036551,
+    "lowerBound": 0.939755966820519,
+    "status": "trusted"
+  },
+  {
+    "atomId": "water.category-deteriorates-with-time@1",
+    "belief": {
+      "alpha": 5028,
+      "beta": 266
+    },
+    "jobs": 5274,
+    "mean": 0.9497544389875331,
+    "lowerBound": 0.9438703720453169,
+    "status": "trusted"
+  },
+  {
+    "atomId": "water.grey-water-deteriorates@1",
+    "belief": {
+      "alpha": 3474,
+      "beta": 175
+    },
+    "jobs": 3629,
+    "mean": 0.9520416552480132,
+    "lowerBound": 0.9451094772249745,
+    "status": "trusted"
+  },
+  {
+    "atomId": "water.cat2-porous-removal@1",
+    "belief": {
+      "alpha": 3443,
+      "beta": 157
+    },
+    "jobs": 3580,
+    "mean": 0.9563888888888888,
+    "lowerBound": 0.949718358800446,
+    "status": "trusted"
+  },
+  {
+    "atomId": "water.class4-specialty-drying@1",
+    "belief": {
+      "alpha": 3801,
+      "beta": 172
+    },
+    "jobs": 3953,
+    "mean": 0.9567077774981123,
+    "lowerBound": 0.9503802107785866,
+    "status": "trusted"
+  },
+  {
+    "atomId": "water.dry-standard-reference@1",
+    "belief": {
+      "alpha": 44719,
+      "beta": 2360
+    },
+    "jobs": 47059,
+    "mean": 0.9498714925975488,
+    "lowerBound": 0.9479003744428469,
+    "status": "trusted"
+  },
+  {
+    "atomId": "water.daily-monitoring@1",
+    "belief": {
+      "alpha": 44676,
+      "beta": 2403
+    },
+    "jobs": 47059,
+    "mean": 0.9489581341999618,
+    "lowerBound": 0.94697009638328,
+    "status": "trusted"
+  },
+  {
+    "atomId": "water.wet-ceiling-insulation@1",
+    "belief": {
+      "alpha": 3553,
+      "beta": 193
+    },
+    "jobs": 3741,
+    "mean": 0.9484783769353977,
+    "lowerBound": 0.9414001788876151,
+    "status": "trusted"
+  },
+  {
+    "atomId": "sewage.porous-removal@1",
+    "belief": {
+      "alpha": 10726,
+      "beta": 564
+    },
+    "jobs": 11270,
+    "mean": 0.950044286979628,
+    "lowerBound": 0.9460258757941655,
+    "status": "trusted"
+  },
+  {
+    "atomId": "sewage.containment@1",
+    "belief": {
+      "alpha": 14730,
+      "beta": 792
+    },
+    "jobs": 15502,
+    "mean": 0.9489756474681098,
+    "lowerBound": 0.9455139865278214,
+    "status": "trusted"
+  },
+  {
+    "atomId": "sewage.ppe@1",
+    "belief": {
+      "alpha": 14745,
+      "beta": 777
+    },
+    "jobs": 15502,
+    "mean": 0.9499420177812138,
+    "lowerBound": 0.9465115490793854,
+    "status": "trusted"
+  },
+  {
+    "atomId": "sewage.au.artg-disinfectant@1",
+    "belief": {
+      "alpha": 9686,
+      "beta": 495
+    },
+    "jobs": 10161,
+    "mean": 0.9513800216088792,
+    "lowerBound": 0.9472024498423021,
+    "status": "trusted"
+  },
+  {
+    "atomId": "sewage.vulnerable-occupants@1",
+    "belief": {
+      "alpha": 4866,
+      "beta": 250
+    },
+    "jobs": 5096,
+    "mean": 0.9511336982017201,
+    "lowerBound": 0.9452266041768839,
+    "status": "trusted"
+  },
+  {
+    "atomId": "bio.treat-as-infectious@1",
+    "belief": {
+      "alpha": 16074,
+      "beta": 833
+    },
+    "jobs": 16887,
+    "mean": 0.9507304666706098,
+    "lowerBound": 0.9474681367309546,
+    "status": "trusted"
+  },
+  {
+    "atomId": "bio.porous-removal@1",
+    "belief": {
+      "alpha": 9127,
+      "beta": 484
+    },
+    "jobs": 9591,
+    "mean": 0.9496410363125585,
+    "lowerBound": 0.9452691655107887,
+    "status": "trusted"
+  },
+  {
+    "atomId": "bio.decomposition-migration@1",
+    "belief": {
+      "alpha": 4924,
+      "beta": 251
+    },
+    "jobs": 5155,
+    "mean": 0.9514975845410628,
+    "lowerBound": 0.9456450435217078,
+    "status": "trusted"
+  },
+  {
+    "atomId": "bio.au.artg-disinfectant@1",
+    "belief": {
+      "alpha": 10401,
+      "beta": 547
+    },
+    "jobs": 10928,
+    "mean": 0.9500365363536719,
+    "lowerBound": 0.9459555488391003,
+    "status": "trusted"
+  },
+  {
+    "atomId": "mould.fix-source-first@1",
+    "belief": {
+      "alpha": 3899,
+      "beta": 186
+    },
+    "jobs": 4065,
+    "mean": 0.954467564259486,
+    "lowerBound": 0.9480754001100155,
+    "status": "trusted"
+  },
+  {
+    "atomId": "mould.condition2-hepa-damp-wipe@1",
+    "belief": {
+      "alpha": 5519,
+      "beta": 290
+    },
+    "jobs": 5789,
+    "mean": 0.9500774660010329,
+    "lowerBound": 0.9444773654533737,
+    "status": "trusted"
+  },
+  {
+    "atomId": "mould.physical-removal@2",
+    "belief": {
+      "alpha": 8998,
+      "beta": 450
+    },
+    "jobs": 9428,
+    "mean": 0.9523708721422524,
+    "lowerBound": 0.948076471950363,
+    "status": "trusted"
+  },
+  {
+    "atomId": "mould.containment-negative-air@2",
+    "belief": {
+      "alpha": 8434,
+      "beta": 456
+    },
+    "jobs": 8870,
+    "mean": 0.9487064116985376,
+    "lowerBound": 0.9441210011582497,
+    "status": "trusted"
+  },
+  {
+    "atomId": "mould.hidden-investigation@1",
+    "belief": {
+      "alpha": 2163,
+      "beta": 108
+    },
+    "jobs": 2251,
+    "mean": 0.952443857331572,
+    "lowerBound": 0.9436925101971649,
+    "status": "trusted"
+  },
+  {
+    "atomId": "mould.independent-clearance@1",
+    "belief": {
+      "alpha": 6174,
+      "beta": 338
+    },
+    "jobs": 6492,
+    "mean": 0.9480958230958231,
+    "lowerBound": 0.9427082546196612,
+    "status": "trusted"
+  },
+  {
+    "atomId": "fire.protein-residue@1",
+    "belief": {
+      "alpha": 4035,
+      "beta": 222
+    },
+    "jobs": 4237,
+    "mean": 0.9478505990133897,
+    "lowerBound": 0.941172576953005,
+    "status": "trusted"
+  },
+  {
+    "atomId": "fire.synthetic-corrosion@1",
+    "belief": {
+      "alpha": 3699,
+      "beta": 222
+    },
+    "jobs": 3901,
+    "mean": 0.9433817903596021,
+    "lowerBound": 0.9361486967239102,
+    "status": "trusted"
+  },
+  {
+    "atomId": "fire.dry-clean-first@1",
+    "belief": {
+      "alpha": 8865,
+      "beta": 465
+    },
+    "jobs": 9310,
+    "mean": 0.9501607717041801,
+    "lowerBound": 0.9457453094217178,
+    "status": "trusted"
+  },
+  {
+    "atomId": "fire.soot-respiratory-protection@1",
+    "belief": {
+      "alpha": 15826,
+      "beta": 817
+    },
+    "jobs": 16623,
+    "mean": 0.9509102926155141,
+    "lowerBound": 0.9476278872522153,
+    "status": "trusted"
+  },
+  {
+    "atomId": "fire.ozone-unoccupied-only@1",
+    "belief": {
+      "alpha": 5977,
+      "beta": 297
+    },
+    "jobs": 6254,
+    "mean": 0.9526617787695251,
+    "lowerBound": 0.9474073616693073,
+    "status": "trusted"
+  },
+  {
+    "atomId": "fire.hvac-clean@1",
+    "belief": {
+      "alpha": 4444,
+      "beta": 244
+    },
+    "jobs": 4668,
+    "mean": 0.9479522184300341,
+    "lowerBound": 0.9415943682420731,
+    "status": "trusted"
+  },
+  {
+    "atomId": "clan.hazard-assessment-first@1",
+    "belief": {
+      "alpha": 15916,
+      "beta": 865
+    },
+    "jobs": 16761,
+    "mean": 0.9484536082474226,
+    "lowerBound": 0.9451082595341794,
+    "status": "trusted"
+  },
+  {
+    "atomId": "clan.manufacture-full-chemical-scope@1",
+    "belief": {
+      "alpha": 6708,
+      "beta": 326
+    },
+    "jobs": 7014,
+    "mean": 0.9536536821154393,
+    "lowerBound": 0.948740905880864,
+    "status": "trusted"
+  },
+  {
+    "atomId": "clan.porous-removal@1",
+    "belief": {
+      "alpha": 9090,
+      "beta": 499
+    },
+    "jobs": 9569,
+    "mean": 0.9479612055480238,
+    "lowerBound": 0.9435158585861075,
+    "status": "trusted"
+  },
+  {
+    "atomId": "clan.presumptive-is-screen-only@1",
+    "belief": {
+      "alpha": 7482,
+      "beta": 390
+    },
+    "jobs": 7862,
+    "mean": 0.9504573170731707,
+    "lowerBound": 0.9456639353494967,
+    "status": "trusted"
+  },
+  {
+    "atomId": "clan.au.meth-residential-hil@1",
+    "belief": {
+      "alpha": 7778,
+      "beta": 893
+    },
+    "jobs": 8651,
+    "mean": 0.8970130319455657,
+    "lowerBound": 0.8906158758291247,
+    "status": "trusted"
+  },
+  {
+    "atomId": "clan.au.meth-commercial-il@1",
+    "belief": {
+      "alpha": 1436,
+      "beta": 150
+    },
+    "jobs": 1566,
+    "mean": 0.905422446406053,
+    "lowerBound": 0.8910249401975604,
+    "status": "trusted"
+  },
+  {
+    "atomId": "clan.nz.rental-max-acceptable@1",
+    "belief": {
+      "alpha": 762,
+      "beta": 94
+    },
+    "jobs": 836,
+    "mean": 0.8901869158878505,
+    "lowerBound": 0.8692538274530679,
+    "status": "trusted"
+  },
+  {
+    "atomId": "clan.nz.nzs8510-high-use@1",
+    "belief": {
+      "alpha": 4275,
+      "beta": 465
+    },
+    "jobs": 4720,
+    "mean": 0.9018987341772152,
+    "lowerBound": 0.8934315835064279,
+    "status": "trusted"
+  },
+  {
+    "atomId": "learned.bio-disinfection.nz@1",
+    "belief": {
+      "alpha": 5038,
+      "beta": 280
+    },
+    "jobs": 5316,
+    "mean": 0.9473486273034976,
+    "lowerBound": 0.9413465602843523,
+    "status": "promote"
+  },
+  {
+    "atomId": "learned.sewage-disinfection.nz@1",
+    "belief": {
+      "alpha": 4597,
+      "beta": 245
+    },
+    "jobs": 4840,
+    "mean": 0.94940107393639,
+    "lowerBound": 0.943228101385878,
+    "status": "promote"
+  },
+  {
+    "atomId": "learned.fire-dry-soot-removal.au@1",
+    "belief": {
+      "alpha": 1,
+      "beta": 1
+    },
+    "jobs": 0,
+    "mean": 0.5,
+    "lowerBound": 0,
+    "status": "learning"
+  }
+]

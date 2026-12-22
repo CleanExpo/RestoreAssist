@@ -29,6 +29,7 @@ const events = vi.hoisted(
 
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    invoice: tx.invoice,
     stripeWebhookEvent: {
       create: vi.fn(
         async ({

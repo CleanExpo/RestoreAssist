@@ -90,7 +90,7 @@ const GROUPS: readonly FeatureGroup[] = [
       {
         label: "6 Australian insurer profiles",
         detail:
-          "IAG, Suncorp, QBE, Allianz, Zurich and AIG, each with its own expected section set and page guidance.",
+          "Each profile carries its own expected section set and page guidance. They are RestoreAssist's working templates, not formats approved or endorsed by an insurer.",
       },
     ],
   },

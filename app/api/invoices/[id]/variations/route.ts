@@ -17,6 +17,10 @@ import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertFinancialWriter } from "@/lib/auth/assert-tenancy";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
+import {
+  invoiceSequenceScope,
+  issueInvoiceNumber,
+} from "@/lib/invoices/invoice-number";
 
 // GET /api/invoices/[id]/variations - Get invoice variations
 export async function GET(
@@ -366,16 +370,12 @@ export async function POST(
         ? dollarsToCents(parseFloat(shippingAmount))
         : 0;
 
-      const variation = await prisma.$transaction(async (tx) => {
-        const sequence = await tx.invoiceSequence.upsert({
-          where: { userId_year: { userId, year } },
-          update: { lastNumber: { increment: 1 } },
-          create: { userId, year, prefix: "RA", lastNumber: 1 },
-        });
+      // One number sequence per business, not per staff member.
+      const sequenceScope = await invoiceSequenceScope(userId);
 
-        const invoiceNumber = `${sequence.prefix}-${year}-${String(
-          sequence.lastNumber,
-        ).padStart(4, "0")}-V`;
+      const variation = await prisma.$transaction(async (tx) => {
+        const issued = await issueInvoiceNumber(tx, sequenceScope, year);
+        const invoiceNumber = `${issued.invoiceNumber}-V`;
 
         const created = await tx.invoice.create({
           data: {

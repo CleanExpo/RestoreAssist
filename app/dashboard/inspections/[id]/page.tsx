@@ -238,6 +238,7 @@ const ADVANCED_INSPECTION_TABS: Tab[] = [
 interface Inspection {
   id: string;
   inspectionNumber: string;
+  jobNumber?: string | null;
   propertyAddress: string;
   propertyPostcode: string;
   technicianName: string | null;
@@ -1495,7 +1496,7 @@ export default function InspectionDetailPage({
           <div className="flex-1 min-w-0 space-y-3">
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <h1 className="text-xl sm:text-2xl font-bold text-neutral-900 dark:text-white tracking-tight">
-                {inspection.inspectionNumber}
+                {inspection.jobNumber ?? inspection.inspectionNumber}
               </h1>
               {classification && (
                 <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-warning-subtle text-warning-subtle-foreground">
@@ -1507,6 +1508,11 @@ export default function InspectionDetailPage({
                 {formatWorkflowStatusLabel(inspection.status)}
               </span>
             </div>
+            {inspection.jobNumber && (
+              <p className="text-xs text-neutral-500 dark:text-slate-400">
+                Inspection {inspection.inspectionNumber}
+              </p>
+            )}
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-neutral-600 dark:text-slate-400">
               <span className="flex items-center gap-1.5 min-w-0">
                 <MapPin size={14} className="shrink-0" aria-hidden="true" />
@@ -1584,15 +1590,17 @@ export default function InspectionDetailPage({
             className="hidden sm:block w-px h-6 bg-neutral-200 dark:bg-slate-700 mx-0.5"
             aria-hidden="true"
           />
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleShareWithClient}
-            disabled={shareLoading}
-            className="gap-1.5"
-          >
-            Send to Client
-          </Button>
+          {!moneyWithheld && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleShareWithClient}
+              disabled={shareLoading}
+              className="gap-1.5"
+            >
+              Send to Client
+            </Button>
+          )}
           <Button variant="outline" size="sm" className="gap-1.5" asChild>
             <Link href={`/dashboard/inspections/${inspection.id}/voice`}>
               <Mic className="h-4 w-4" />
@@ -2091,6 +2099,7 @@ export default function InspectionDetailPage({
               <PortalInvitePanel
                 inspectionId={inspection.id}
                 preselectedClientId={inspection.clientId ?? null}
+                moneyWithheld={moneyWithheld}
               />
             </div>
           </div>
@@ -2639,6 +2648,10 @@ export default function InspectionDetailPage({
               sketchReloadToken={sketchReloadToken}
               focusSketchRoomId={sketchFocusRoomId}
               mapMoistureForRoom={sketchMapMoisture}
+              roomSeeds={affectedAreas.map((a) => ({
+                name: a.roomZoneId,
+                areaM2: a.affectedAreaSqm,
+              }))}
               className="w-full"
             />
             <aside className="hidden xl:flex flex-col gap-3 sticky top-4">
@@ -2676,7 +2689,10 @@ export default function InspectionDetailPage({
             </div>
           </details>
           <div className="space-y-3 flex-shrink-0">
-            <ClientPortalLinkButton inspectionId={inspection.id} />
+            <ClientPortalLinkButton
+              inspectionId={inspection.id}
+              moneyWithheld={moneyWithheld}
+            />
             <MeetTechnicianLinkButton key={inspection.id} inspectionId={inspection.id} />
             <ClientEvidenceReviewPanel inspectionId={inspection.id} />
             <SketchMeasurementChecklistLoader

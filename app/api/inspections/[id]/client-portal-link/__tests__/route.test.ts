@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("@/lib/portal/business-contact", () => ({ loadBusinessContactForJob: vi.fn() }));
 vi.mock("@/lib/auth/assert-tenancy", () => ({
   assertInspectionTenancy: vi.fn(async () => ({ ok: true })),
 }));
@@ -12,6 +13,10 @@ vi.mock("@/lib/app-url", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    // A manager: the price rule has its own test in money-viewer-only.test.ts.
+    user: {
+      findUnique: vi.fn(async () => ({ role: "MANAGER", organizationId: "org_1", organization: null })),
+    },
     inspection: { findUnique: vi.fn() },
     clientPortalAccount: {
       findFirst: vi.fn(),
@@ -25,6 +30,7 @@ vi.mock("@/lib/prisma", () => ({
 import { getServerSession } from "next-auth";
 import { assertInspectionTenancy } from "@/lib/auth/assert-tenancy";
 import { sendEmail } from "@/lib/email-send";
+import { loadBusinessContactForJob } from "@/lib/portal/business-contact";
 import { prisma } from "@/lib/prisma";
 import { POST } from "../route";
 
@@ -41,15 +47,19 @@ const p = prisma as unknown as {
   auditLog: { create: ReturnType<typeof vi.fn> };
 };
 
+const job = { userId: "creator", createdAt: new Date("2026-06-01T00:00:00Z") };
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(loadBusinessContactForJob).mockResolvedValue({ name: "Acme Restore", phone: null });
   mSession.mockResolvedValue({ user: { id: "u_1" } });
   mTenancy.mockResolvedValue({ ok: true });
   p.inspection.findUnique.mockResolvedValue({
+    ...job,
     propertyAddress: "12 Test St",
     inspectionNumber: "INSP-1",
     report: { client: { id: "c_1", email: "client@x.com", name: "Sam" } },
-    user: { businessName: "Acme Restore", organization: { name: "Acme Restore" } },
+    user: { businessName: "Personal", organization: { name: "Acme Restore" } },
   });
   p.clientPortalAccount.findFirst.mockResolvedValue(null);
   p.clientPortalAccount.create.mockResolvedValue({ token: "NEWTOK" });
@@ -104,6 +114,8 @@ describe("POST /api/inspections/[id]/client-portal-link", () => {
 
   it("uses inspection.client when report has no client (P3 spine)", async () => {
     p.inspection.findUnique.mockResolvedValueOnce({
+      ...job,
+      user: { businessName: null, organization: null },
       clientId: "c_spine",
       client: { id: "c_spine", email: "spine@restoreassist.com.au" },
       report: { client: null },
@@ -113,6 +125,16 @@ describe("POST /api/inspections/[id]/client-portal-link", () => {
     expect(mEmail).toHaveBeenCalledWith(
       expect.objectContaining({ to: "spine@restoreassist.com.au" }),
     );
+  });
+
+  it("uses the original tenant's name and phone for the invite", async () => {
+    vi.mocked(loadBusinessContactForJob).mockResolvedValueOnce({ name: "Original", phone: "07 5555 1234" });
+    await POST(req(), params);
+    expect(loadBusinessContactForJob).toHaveBeenCalledWith(job.userId, job.createdAt);
+    expect(mEmail).toHaveBeenCalledWith(expect.objectContaining({
+      subject: expect.stringContaining("Original"),
+      html: expect.stringContaining("Questions? Call Original on 07 5555 1234."),
+    }));
   });
 
   it("mints a token, emails the /portal link, returns it", async () => {
@@ -127,6 +149,7 @@ describe("POST /api/inspections/[id]/client-portal-link", () => {
       expect.objectContaining({
         to: "client@x.com",
         subject: expect.stringContaining("Acme Restore"),
+        html: expect.not.stringContaining("Questions? Call"),
       }),
     );
     expect(p.auditLog.create).toHaveBeenCalledWith(

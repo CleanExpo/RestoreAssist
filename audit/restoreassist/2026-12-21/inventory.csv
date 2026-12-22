@@ -1,0 +1,858 @@
+id,type,path,role,status,evidence,source_file
+P001,page,/about,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/about/page.tsx
+P002,page,/billing/success,public visitor,ORPHANED,confirmed: no success_url or link points here; checkouts return to /dashboard/success (lib/billing/checkout-return.ts),app/billing/success/page.tsx
+P003,page,/billing/upgrade,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/billing/upgrade/page.tsx
+P004,page,/blog/[slug],public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/blog/[slug]/page.tsx
+P005,page,/blog,public visitor,PLACEHOLDER?,file text matches placeholder pattern: Coming Soon,app/blog/page.tsx
+P006,page,/capture/[token],anonymous token-holder,UNVERIFIED,static scan; not exercised in a browser this round,app/capture/[token]/page.tsx
+P007,page,/compliance-library,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/compliance-library/page.tsx
+P008,page,/compliance,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/compliance/page.tsx
+P009,page,/contact,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/contact/page.tsx
+P010,page,/contractors/[slug],public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/contractors/[slug]/page.tsx
+P011,page,/contractors,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/contractors/page.tsx
+P012,page,/dashboard/addons,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/addons/page.tsx
+P013,page,/dashboard/admin/ai-lab,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/ai-lab/page.tsx
+P014,page,/dashboard/admin/blocked-customers,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/blocked-customers/page.tsx
+P015,page,/dashboard/admin/business,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/business/page.tsx
+P016,page,/dashboard/admin/content-gate,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/content-gate/page.tsx
+P017,page,/dashboard/admin/cron-jobs,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/cron-jobs/page.tsx
+P018,page,/dashboard/admin/cron-runs,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/cron-runs/page.tsx
+P019,page,/dashboard/admin/evidence-review,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/evidence-review/page.tsx
+P020,page,/dashboard/admin/founding-trial,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/founding-trial/page.tsx
+P021,page,/dashboard/admin/live-teacher,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/live-teacher/page.tsx
+P022,page,/dashboard/admin,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/page.tsx
+P023,page,/dashboard/admin/pilot/claim-002,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/pilot/claim-002/page.tsx
+P024,page,/dashboard/admin/pilot/claim-003,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/pilot/claim-003/page.tsx
+P025,page,/dashboard/admin/pilot/claim-004,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/pilot/claim-004/page.tsx
+P026,page,/dashboard/admin/pilot,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/pilot/page.tsx
+P027,page,/dashboard/admin/portal-content,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/portal-content/page.tsx
+P028,page,/dashboard/admin/rag,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/rag/page.tsx
+P029,page,/dashboard/admin/restoration-insights,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/restoration-insights/page.tsx
+P030,page,/dashboard/admin/usage,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/usage/page.tsx
+P031,page,/dashboard/admin/users,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/users/page.tsx
+P032,page,/dashboard/admin/video-analytics,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/video-analytics/page.tsx
+P033,page,/dashboard/admin/workflows,ADMIN (verifyAdminFromDb),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/admin/workflows/page.tsx
+P034,page,/dashboard/analytics,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/analytics/page.tsx
+P035,page,/dashboard/assistant,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/assistant/page.tsx
+P036,page,/dashboard/billing,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/billing/page.tsx
+P037,page,/dashboard/change-password,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/change-password/page.tsx
+P038,page,/dashboard/claims-analysis/export,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/claims-analysis/export/page.tsx
+P039,page,/dashboard/claims-analysis,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/claims-analysis/page.tsx
+P040,page,/dashboard/claims/[reportId],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/claims/[reportId]/page.tsx
+P041,page,/dashboard/claims,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/claims/page.tsx
+P042,page,/dashboard/clients/[id]/edit,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/clients/[id]/edit/page.tsx
+P043,page,/dashboard/clients/[id],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/clients/[id]/page.tsx
+P044,page,/dashboard/clients/[id]/portal,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/clients/[id]/portal/page.tsx
+P045,page,/dashboard/clients,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/clients/page.tsx
+P046,page,/dashboard/contractors/certifications,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/contractors/certifications/page.tsx
+P047,page,/dashboard/contractors/equipment,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/contractors/equipment/page.tsx
+P048,page,/dashboard/contractors,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/contractors/page.tsx
+P049,page,/dashboard/contractors/profile,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/contractors/profile/page.tsx
+P050,page,/dashboard/contractors/reviews,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/contractors/reviews/page.tsx
+P051,page,/dashboard/contractors/service-areas,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/contractors/service-areas/page.tsx
+P052,page,/dashboard/cost-libraries/[id]/bulk-editor,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/cost-libraries/[id]/bulk-editor/page.tsx
+P053,page,/dashboard/cost-libraries/[id],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/cost-libraries/[id]/page.tsx
+P054,page,/dashboard/cost-libraries,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/cost-libraries/page.tsx
+P055,page,/dashboard/credits,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/credits/page.tsx
+P056,page,/dashboard/feedback,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/feedback/page.tsx
+P057,page,/dashboard/field/bluetooth-pair,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/field/bluetooth-pair/page.tsx
+P058,page,/dashboard/field,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/field/page.tsx
+P059,page,/dashboard/form-templates/[id],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/form-templates/[id]/page.tsx
+P060,page,/dashboard/form-templates/new,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/form-templates/new/page.tsx
+P061,page,/dashboard/form-templates,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/form-templates/page.tsx
+P062,page,/dashboard/forms/authority,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/forms/authority/page.tsx
+P063,page,/dashboard/forms/interview,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/forms/interview/page.tsx
+P064,page,/dashboard/forms/submissions,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/forms/submissions/page.tsx
+P065,page,/dashboard/forms/templates,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/forms/templates/page.tsx
+P066,page,/dashboard/governance,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/governance/page.tsx
+P067,page,/dashboard/help/[category]/[slug],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/help/[category]/[slug]/page.tsx
+P068,page,/dashboard/help/[category],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/help/[category]/page.tsx
+P069,page,/dashboard/help/contact,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/help/contact/page.tsx
+P070,page,/dashboard/help,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/help/page.tsx
+P071,page,/dashboard/inspections/[id]/assessments,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/assessments/page.tsx
+P072,page,/dashboard/inspections/[id]/audit,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/audit/page.tsx
+P073,page,/dashboard/inspections/[id]/capture,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/capture/page.tsx
+P074,page,/dashboard/inspections/[id]/contents-manifest,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/contents-manifest/page.tsx
+P075,page,/dashboard/inspections/[id]/contents,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/contents/page.tsx
+P076,page,/dashboard/inspections/[id]/field,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/field/page.tsx
+P077,page,/dashboard/inspections/[id]/insurer-profile,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/insurer-profile/page.tsx
+P078,page,/dashboard/inspections/[id]/invoice,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/invoice/page.tsx
+P079,page,/dashboard/inspections/[id]/monitoring,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/monitoring/page.tsx
+P080,page,/dashboard/inspections/[id],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/page.tsx
+P081,page,/dashboard/inspections/[id]/photos,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/photos/page.tsx
+P082,page,/dashboard/inspections/[id]/print,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/print/page.tsx
+P083,page,/dashboard/inspections/[id]/scope-items,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/scope-items/page.tsx
+P084,page,/dashboard/inspections/[id]/sketch-preview,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/sketch-preview/page.tsx
+P085,page,/dashboard/inspections/[id]/voice,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/[id]/voice/page.tsx
+P086,page,/dashboard/inspections/intake,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/intake/page.tsx
+P087,page,/dashboard/inspections/new,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/new/page.tsx
+P088,page,/dashboard/inspections,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/page.tsx
+P089,page,/dashboard/inspections/schedule,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/inspections/schedule/page.tsx
+P090,page,/dashboard/integrations/health,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/integrations/health/page.tsx
+P091,page,/dashboard/integrations,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/integrations/page.tsx
+P092,page,/dashboard/integrations/sync-errors,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/integrations/sync-errors/page.tsx
+P093,page,/dashboard/integrations/sync-history,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/integrations/sync-history/page.tsx
+P094,page,/dashboard/integrations/webhooks,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/integrations/webhooks/page.tsx
+P095,page,/dashboard/interview-analytics,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/interview-analytics/page.tsx
+P096,page,/dashboard/interviews/[id],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/interviews/[id]/page.tsx
+P097,page,/dashboard/interviews/new,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/interviews/new/page.tsx
+P098,page,/dashboard/interviews,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/interviews/page.tsx
+P099,page,/dashboard/invoices/[id]/edit,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/[id]/edit/page.tsx
+P100,page,/dashboard/invoices/[id],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/[id]/page.tsx
+P101,page,/dashboard/invoices/[id]/variations,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/[id]/variations/page.tsx
+P102,page,/dashboard/invoices/analytics,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/analytics/page.tsx
+P103,page,/dashboard/invoices/credit-notes/new,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/credit-notes/new/page.tsx
+P104,page,/dashboard/invoices/credit-notes,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/credit-notes/page.tsx
+P105,page,/dashboard/invoices/new,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/new/page.tsx
+P106,page,/dashboard/invoices,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/page.tsx
+P107,page,/dashboard/invoices/payments,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/payments/page.tsx
+P108,page,/dashboard/invoices/recurring/new,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/recurring/new/page.tsx
+P109,page,/dashboard/invoices/recurring,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/recurring/page.tsx
+P110,page,/dashboard/invoices/templates,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/invoices/templates/page.tsx
+P111,page,/dashboard/leads,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/leads/page.tsx
+P112,page,/dashboard/learn,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/learn/page.tsx
+P113,page,/dashboard/margot/home,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/margot/home/page.tsx
+P114,page,/dashboard/margot,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/margot/page.tsx
+P115,page,/dashboard/margot/social,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/margot/social/page.tsx
+P116,page,/dashboard/media,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/media/page.tsx
+P117,page,/dashboard/notifications,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/notifications/page.tsx
+P118,page,/dashboard/onboarding,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/onboarding/page.tsx
+P119,page,/dashboard/operations/completeness-inbox,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/operations/completeness-inbox/page.tsx
+P120,page,/dashboard,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/page.tsx
+P121,page,/dashboard/pricing-config,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/pricing-config/page.tsx
+P122,page,/dashboard/pricing,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/pricing/page.tsx
+P123,page,/dashboard/property-lookup,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/property-lookup/page.tsx
+P124,page,/dashboard/quote,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/quote/page.tsx
+P125,page,/dashboard/reports/[id]/authority-forms/[formId],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/reports/[id]/authority-forms/[formId]/page.tsx
+P126,page,/dashboard/reports/[id]/completeness,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/reports/[id]/completeness/page.tsx
+P127,page,/dashboard/reports/[id]/edit,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/reports/[id]/edit/page.tsx
+P128,page,/dashboard/reports/[id],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/reports/[id]/page.tsx
+P129,page,/dashboard/reports/[id]/preview,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/reports/[id]/preview/page.tsx
+P130,page,/dashboard/reports/[id]/share,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/reports/[id]/share/page.tsx
+P131,page,/dashboard/reports/[id]/version-history,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/reports/[id]/version-history/page.tsx
+P132,page,/dashboard/reports/completeness-check,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/reports/completeness-check/page.tsx
+P133,page,/dashboard/reports/new,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/reports/new/page.tsx
+P134,page,/dashboard/reports,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/reports/page.tsx
+P135,page,/dashboard/restoration-documents/invoice/[id],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/restoration-documents/invoice/[id]/page.tsx
+P136,page,/dashboard/restoration-documents/invoice/new,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/restoration-documents/invoice/new/page.tsx
+P137,page,/dashboard/restoration-documents,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/restoration-documents/page.tsx
+P138,page,/dashboard/scope-templates,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/scope-templates/page.tsx
+P139,page,/dashboard/search,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/search/page.tsx
+P140,page,/dashboard/security,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/security/page.tsx
+P141,page,/dashboard/settings/ai-providers,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/ai-providers/page.tsx
+P142,page,/dashboard/settings/cloud-mirror,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/cloud-mirror/page.tsx
+P143,page,/dashboard/settings/connections,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/connections/page.tsx
+P144,page,/dashboard/settings/credentials,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/credentials/page.tsx
+P145,page,/dashboard/settings/email-templates,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/email-templates/page.tsx
+P146,page,/dashboard/settings/email,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/email/page.tsx
+P147,page,/dashboard/settings/floor-plan,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/floor-plan/page.tsx
+P148,page,/dashboard/settings/health,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/health/page.tsx
+P149,page,/dashboard/settings/insurer-profiles,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/insurer-profiles/page.tsx
+P150,page,/dashboard/settings,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/page.tsx
+P151,page,/dashboard/settings/storage,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/storage/page.tsx
+P152,page,/dashboard/settings/xero-mapping,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/settings/xero-mapping/page.tsx
+P153,page,/dashboard/subscription,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/subscription/page.tsx
+P154,page,/dashboard/success,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/success/page.tsx
+P155,page,/dashboard/support,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/support/page.tsx
+P156,page,/dashboard/team/[id],org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/team/[id]/page.tsx
+P157,page,/dashboard/team,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/team/page.tsx
+P158,page,/dashboard/telemetry,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/telemetry/page.tsx
+P159,page,/dashboard/training,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/training/page.tsx
+P160,page,/dashboard/whs,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/dashboard/whs/page.tsx
+P161,page,/demo,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/demo/page.tsx
+P162,page,/dev/report-experience/[reportId],public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/dev/report-experience/[reportId]/page.tsx
+P163,page,/dev/report-experience/canary,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/dev/report-experience/canary/page.tsx
+P164,page,/dev/report-experience,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/dev/report-experience/page.tsx
+P165,page,/dev/report-experience/visuals,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/dev/report-experience/visuals/page.tsx
+P166,page,/evidence-score,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/evidence-score/page.tsx
+P167,page,/faq,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/faq/page.tsx
+P168,page,/features,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/features/page.tsx
+P169,page,/forgot-password,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/forgot-password/page.tsx
+P170,page,/help/[category]/[slug],public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/help/[category]/[slug]/page.tsx
+P171,page,/help,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/help/page.tsx
+P172,page,/how-it-works,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/how-it-works/page.tsx
+P173,page,/invite/[token],anonymous token-holder,UNVERIFIED,static scan; not exercised in a browser this round,app/invite/[token]/page.tsx
+P174,page,/invoices/public/[token],anonymous token-holder,WORKS (invalid-token path only),live: bad token shows 'Invoice unavailable' after ~1s spinner; valid-token path UNVERIFIED,app/invoices/public/[token]/page.tsx
+P175,page,/job-file-audit/intake,public visitor,ORPHANED?,"no string literal link to ""/job-file-audit/intake"" found in app/components/lib/hooks",app/job-file-audit/intake/page.tsx
+P176,page,/job-file-audit,public visitor,ORPHANED,confirmed: paid Stripe offer with no inbound link and absent from app/sitemap.ts,app/job-file-audit/page.tsx
+P177,page,/landing/claim-folio,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/landing/claim-folio/page.tsx
+P178,page,/landing/dawn-split,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/landing/dawn-split/page.tsx
+P179,page,/landing/operator-atlas,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/landing/operator-atlas/page.tsx
+P180,page,/login,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/login/page.tsx
+P181,page,/mcp,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/mcp/page.tsx
+P182,page,/offline,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/offline/page.tsx
+P183,page,/onboarding/account-type,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/onboarding/account-type/page.tsx
+P184,page,/,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/page.tsx
+P185,page,/pilot/adjuster-review,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/pilot/adjuster-review/page.tsx
+P186,page,/portal/[token]/learn,anonymous token-holder,UNVERIFIED,static scan; not exercised in a browser this round,app/portal/[token]/learn/page.tsx
+P187,page,/portal/[token],anonymous token-holder,UNVERIFIED,static scan; not exercised in a browser this round,app/portal/[token]/page.tsx
+P188,page,/portal/help/[slug],client (portal login),UNVERIFIED,static scan; not exercised in a browser this round,app/portal/help/[slug]/page.tsx
+P189,page,/portal/help,client (portal login),UNVERIFIED,static scan; not exercised in a browser this round,app/portal/help/page.tsx
+P190,page,/portal/insurer/[token],anonymous token-holder,UNVERIFIED,static scan; not exercised in a browser this round,app/portal/insurer/[token]/page.tsx
+P191,page,/portal/login,client (portal login),UNVERIFIED,static scan; not exercised in a browser this round,app/portal/login/page.tsx
+P192,page,/portal,client (portal login),UNVERIFIED,static scan; not exercised in a browser this round,app/portal/page.tsx
+P193,page,/portal/recovery,client (portal login),UNVERIFIED,static scan; not exercised in a browser this round,app/portal/recovery/page.tsx
+P194,page,/portal/reports/[id],client (portal login),UNVERIFIED,static scan; not exercised in a browser this round,app/portal/reports/[id]/page.tsx
+P195,page,/portal/reset-password,client (portal login),UNVERIFIED,static scan; not exercised in a browser this round,app/portal/reset-password/page.tsx
+P196,page,/portal/signup,client (portal login),UNVERIFIED,static scan; not exercised in a browser this round,app/portal/signup/page.tsx
+P197,page,/pricing,public visitor,WORKS (render only),rendered live at 1440/768 (evidence/prod-pricing-*.jpg); content defects D-01 D-02 D-03,app/pricing/page.tsx
+P198,page,/privacy,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/privacy/page.tsx
+P199,page,/pulse/unsubscribe,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/pulse/unsubscribe/page.tsx
+P200,page,/reports/[id]/view,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/reports/[id]/view/page.tsx
+P201,page,/resources/[slug],public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/resources/[slug]/page.tsx
+P202,page,/resources/avian-influenza-site-documentation,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/resources/avian-influenza-site-documentation/page.tsx
+P203,page,/resources,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/resources/page.tsx
+P204,page,/seat-required,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/seat-required/page.tsx
+P205,page,/setup,org user (ADMIN/MANAGER/USER),UNVERIFIED,static scan; not exercised in a browser this round,app/setup/page.tsx
+P206,page,/sign/[token],anonymous token-holder,UNVERIFIED,static scan; not exercised in a browser this round,app/sign/[token]/page.tsx
+P207,page,/signup,anonymous token-holder,WORKS (render only),rendered live at 768; submit not run (owner-gated); evidence/prod-signup-768.jpg,app/signup/page.tsx
+P208,page,/solutions,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/solutions/page.tsx
+P209,page,/status,public visitor,ORPHANED?,"no string literal link to ""/status"" found in app/components/lib/hooks",app/status/page.tsx
+P210,page,/subscribe,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/subscribe/page.tsx
+P211,page,/support,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/support/page.tsx
+P212,page,/terms,public visitor,UNVERIFIED,static scan; not exercised in a browser this round,app/terms/page.tsx
+A001,api,/api/account/delete,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/account/delete/route.ts
+A002,api,/api/addons/catalog,mixed (see guard),UNVERIFIED,methods=GET/PUT; static scan only,app/api/addons/catalog/route.ts
+A003,api,/api/addons/check-pending,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/addons/check-pending/route.ts
+A004,api,/api/addons/checkout,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/addons/checkout/route.ts
+A005,api,/api/addons/purchases,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/addons/purchases/route.ts
+A006,api,/api/addons/verify,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/addons/verify/route.ts
+A007,api,/api/admin/blocked-customers,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/blocked-customers/route.ts
+A008,api,/api/admin/business-metrics,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/business-metrics/route.ts
+A009,api,/api/admin/clients/[clientId]/portal-account,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/clients/[clientId]/portal-account/route.ts
+A010,api,/api/admin/cron-jobs,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET/POST; static scan only,app/api/admin/cron-jobs/route.ts
+A011,api,/api/admin/cron-runs,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/cron-runs/route.ts
+A012,api,/api/admin/evaluation,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/evaluation/route.ts
+A013,api,/api/admin/evidence-review,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/evidence-review/route.ts
+A014,api,/api/admin/founding-trial,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/founding-trial/route.ts
+A015,api,/api/admin/impersonate/log,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/impersonate/log/route.ts
+A016,api,/api/admin/impersonate,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/impersonate/route.ts
+A017,api,/api/admin/impersonate/stop,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/impersonate/stop/route.ts
+A018,api,/api/admin/integrations/abr/ping,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/integrations/abr/ping/route.ts
+A019,api,/api/admin/live-teacher/gate-metrics,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/live-teacher/gate-metrics/route.ts
+A020,api,/api/admin/migrate-v2,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/migrate-v2/route.ts
+A021,api,/api/admin/optimize-prompts,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/optimize-prompts/route.ts
+A022,api,/api/admin/portal-accounts/[id]/revoke,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/portal-accounts/[id]/revoke/route.ts
+A023,api,/api/admin/portal-accounts/[id]/rotate,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/portal-accounts/[id]/rotate/route.ts
+A024,api,/api/admin/portal-content/[id],ADMIN (verifyAdminFromDb),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/admin/portal-content/[id]/route.ts
+A025,api,/api/admin/portal-content,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET/POST; static scan only,app/api/admin/portal-content/route.ts
+A026,api,/api/admin/publish/app-store,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET/POST; static scan only,app/api/admin/publish/app-store/route.ts
+A027,api,/api/admin/publish/assets,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET/POST; static scan only,app/api/admin/publish/assets/route.ts
+A028,api,/api/admin/publish/google-play,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET/POST; static scan only,app/api/admin/publish/google-play/route.ts
+A029,api,/api/admin/rag/ingest,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/rag/ingest/route.ts
+A030,api,/api/admin/rag/probe,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/rag/probe/route.ts
+A031,api,/api/admin/rag/status,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/rag/status/route.ts
+A032,api,/api/admin/restoration-insights/annual-report,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/restoration-insights/annual-report/route.ts
+A033,api,/api/admin/restoration-insights,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/restoration-insights/route.ts
+A034,api,/api/admin/seed-demo,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/seed-demo/route.ts
+A035,api,/api/admin/stats,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/stats/route.ts
+A036,api,/api/admin/stripe-diagnostics,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/stripe-diagnostics/route.ts
+A037,api,/api/admin/usage,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/usage/route.ts
+A038,api,/api/admin/users/[id],ADMIN (verifyAdminFromDb),UNVERIFIED,methods=PATCH; static scan only,app/api/admin/users/[id]/route.ts
+A039,api,/api/admin/users,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=GET; static scan only,app/api/admin/users/route.ts
+A040,api,/api/admin/vectorise,ADMIN (verifyAdminFromDb),UNVERIFIED,methods=POST; static scan only,app/api/admin/vectorise/route.ts
+A041,api,/api/agents/[slug],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/agents/[slug]/route.ts
+A042,api,/api/agents,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/agents/route.ts
+A043,api,/api/agents/tasks/[id],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/agents/tasks/[id]/route.ts
+A044,api,/api/agents/workflows/[id]/execute,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/agents/workflows/[id]/execute/route.ts
+A045,api,/api/agents/workflows/[id]/resume,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/agents/workflows/[id]/resume/route.ts
+A046,api,/api/agents/workflows/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET; static scan only,app/api/agents/workflows/[id]/route.ts
+A047,api,/api/agents/workflows/[id]/tasks/[taskId]/approve,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/agents/workflows/[id]/tasks/[taskId]/approve/route.ts
+A048,api,/api/agents/workflows,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/agents/workflows/route.ts
+A049,api,/api/ai/auto-classify-photo/[photoId],mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/ai/auto-classify-photo/[photoId]/route.ts
+A050,api,/api/ai/vision,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/ai/vision/route.ts
+A051,api,/api/ai/voice-note-transcribe,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/ai/voice-note-transcribe/route.ts
+A052,api,/api/analytics/activation-funnel,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/activation-funnel/route.ts
+A053,api,/api/analytics/activity-feed,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/activity-feed/route.ts
+A054,api,/api/analytics/billing-overview,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/billing-overview/route.ts
+A055,api,/api/analytics/completion-metrics,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/completion-metrics/route.ts
+A056,api,/api/analytics/dashboard-stats,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/dashboard-stats/route.ts
+A057,api,/api/analytics/export,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/analytics/export/route.ts
+A058,api,/api/analytics/insights,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/insights/route.ts
+A059,api,/api/analytics/monthly-volume,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/monthly-volume/route.ts
+A060,api,/api/analytics/narrative,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/narrative/route.ts
+A061,api,/api/analytics/revenue-leakage,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/revenue-leakage/route.ts
+A062,api,/api/analytics/revenue-projections,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/revenue-projections/route.ts
+A063,api,/api/analytics,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/analytics/route.ts
+A064,api,/api/ascora/connect,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/ascora/connect/route.ts
+A065,api,/api/ascora/pricing-database,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/ascora/pricing-database/route.ts
+A066,api,/api/ascora/sync,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/ascora/sync/route.ts
+A067,api,/api/assistant/chat,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/assistant/chat/route.ts
+A068,api,/api/auth/2fa/disable,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/2fa/disable/route.ts
+A069,api,/api/auth/2fa/enable,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/2fa/enable/route.ts
+A070,api,/api/auth/2fa/recovery-codes,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/2fa/recovery-codes/route.ts
+A071,api,/api/auth/2fa/setup,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/2fa/setup/route.ts
+A072,api,/api/auth/2fa/status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/auth/2fa/status/route.ts
+A073,api,/api/auth/[...nextauth],mixed (see guard),UNVERIFIED,methods=; static scan only,app/api/auth/[...nextauth]/route.ts
+A074,api,/api/auth/change-password,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/change-password/route.ts
+A075,api,/api/auth/dev-login,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/auth/dev-login/route.ts
+A076,api,/api/auth/forgot-password,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/forgot-password/route.ts
+A077,api,/api/auth/google-session,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/google-session/route.ts
+A078,api,/api/auth/google-signin,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/google-signin/route.ts
+A079,api,/api/auth/handoff/initiate,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/auth/handoff/initiate/route.ts
+A080,api,/api/auth/native-nonce,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/native-nonce/route.ts
+A081,api,/api/auth/native-token-exchange,mixed (see guard),PLACEHOLDER?,methods=POST; static scan only; placeholder text: todo,app/api/auth/native-token-exchange/route.ts
+A082,api,/api/auth/offline-context,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/auth/offline-context/route.ts
+A083,api,/api/auth/register,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/register/route.ts
+A084,api,/api/auth/reset-password,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/reset-password/route.ts
+A085,api,/api/auth/revoke-sessions,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/auth/revoke-sessions/route.ts
+A086,api,/api/authorisations/most-recent,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/authorisations/most-recent/route.ts
+A087,api,/api/authorisations,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/authorisations/route.ts
+A088,api,/api/authority-forms/[id]/pdf,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/authority-forms/[id]/pdf/route.ts
+A089,api,/api/authority-forms/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PUT; static scan only,app/api/authority-forms/[id]/route.ts
+A090,api,/api/authority-forms/[id]/send-completed,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/authority-forms/[id]/send-completed/route.ts
+A091,api,/api/authority-forms/[id]/send-signature-request,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/authority-forms/[id]/send-signature-request/route.ts
+A092,api,/api/authority-forms/[id]/signatures/[signatureId],mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/authority-forms/[id]/signatures/[signatureId]/route.ts
+A093,api,/api/authority-forms/[id]/signatures,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/authority-forms/[id]/signatures/route.ts
+A094,api,/api/authority-forms,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/authority-forms/route.ts
+A095,api,/api/authority-forms/sign/[token],mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/authority-forms/sign/[token]/route.ts
+A096,api,/api/authority-forms/templates,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/authority-forms/templates/route.ts
+A097,api,/api/billing/connect/onboard,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/billing/connect/onboard/route.ts
+A098,api,/api/billing/connect/return,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/billing/connect/return/route.ts
+A099,api,/api/billing/trial-status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/billing/trial-status/route.ts
+A100,api,/api/calculate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/calculate/route.ts
+A101,api,/api/cancel-subscription,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/cancel-subscription/route.ts
+A102,api,/api/capture/[token],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/capture/[token]/route.ts
+A103,api,/api/capture/[token]/sketch,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/capture/[token]/sketch/route.ts
+A104,api,/api/chatbot,mixed (see guard),PLACEHOLDER?,methods=GET/POST; static scan only; placeholder text: coming soon,app/api/chatbot/route.ts
+A105,api,/api/check-active-subscription,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/check-active-subscription/route.ts
+A106,api,/api/checkout-lifetime,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/checkout-lifetime/route.ts
+A107,api,/api/claims/analyses/latest,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/claims/analyses/latest/route.ts
+A108,api,/api/claims/analyses,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/claims/analyses/route.ts
+A109,api,/api/claims/analyze-batch,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/claims/analyze-batch/route.ts
+A110,api,/api/claims/document/[fileId],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/claims/document/[fileId]/route.ts
+A111,api,/api/claims/drive-folders,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/claims/drive-folders/route.ts
+A112,api,/api/claims/google-drive-token,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/claims/google-drive-token/route.ts
+A113,api,/api/claims/list-files,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/claims/list-files/route.ts
+A114,api,/api/claims/missing-elements,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/claims/missing-elements/route.ts
+A115,api,/api/claims/templates,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/claims/templates/route.ts
+A116,api,/api/clients/[id]/duplicate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/clients/[id]/duplicate/route.ts
+A117,api,/api/clients/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PATCH/PUT; static scan only,app/api/clients/[id]/route.ts
+A118,api,/api/clients/[id]/timeline,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/clients/[id]/timeline/route.ts
+A119,api,/api/clients/bulk-delete,mixed (see guard),UNVERIFIED,methods=DELETE; static scan only,app/api/clients/bulk-delete/route.ts
+A120,api,/api/clients,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/clients/route.ts
+A121,api,/api/clients/search,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/clients/search/route.ts
+A122,api,/api/content/gate-check,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/content/gate-check/route.ts
+A123,api,/api/contractors/[slug],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/contractors/[slug]/route.ts
+A124,api,/api/contractors/certifications/[id],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/contractors/certifications/[id]/route.ts
+A125,api,/api/contractors/certifications,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/contractors/certifications/route.ts
+A126,api,/api/contractors/profile,mixed (see guard),UNVERIFIED,methods=GET/PUT; static scan only,app/api/contractors/profile/route.ts
+A127,api,/api/contractors/reviews/[id]/dispute,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/contractors/reviews/[id]/dispute/route.ts
+A128,api,/api/contractors/reviews/[id],mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/contractors/reviews/[id]/route.ts
+A129,api,/api/contractors/reviews,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/contractors/reviews/route.ts
+A130,api,/api/contractors,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/contractors/route.ts
+A131,api,/api/contractors/service-areas/[id],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/contractors/service-areas/[id]/route.ts
+A132,api,/api/contractors/service-areas,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/contractors/service-areas/route.ts
+A133,api,/api/cost-items/[id],mixed (see guard),UNVERIFIED,methods=DELETE/PUT; static scan only,app/api/cost-items/[id]/route.ts
+A134,api,/api/cost-items,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/cost-items/route.ts
+A135,api,/api/cost-libraries/[id]/import,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/cost-libraries/[id]/import/route.ts
+A136,api,/api/cost-libraries/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PUT; static scan only,app/api/cost-libraries/[id]/route.ts
+A137,api,/api/cost-libraries/promote,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/cost-libraries/promote/route.ts
+A138,api,/api/cost-libraries,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/cost-libraries/route.ts
+A139,api,/api/cost-libraries/search,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/cost-libraries/search/route.ts
+A140,api,/api/create-checkout-session,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/create-checkout-session/route.ts
+A141,api,/api/credits/use,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/credits/use/route.ts
+A142,cron,/api/cron/advance-workflows,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/advance-workflows/route.ts
+A143,cron,/api/cron/backfill-progress,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/backfill-progress/route.ts
+A144,cron,/api/cron/board-meeting,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/board-meeting/route.ts
+A145,cron,/api/cron/brand-ambassador,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/brand-ambassador/route.ts
+A146,cron,/api/cron/cleanup-expired-files,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/cleanup-expired-files/route.ts
+A147,cron,/api/cron/cleanup,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/cleanup/route.ts
+A148,cron,/api/cron/cron-watchdog,scheduler (CRON_SECRET),UNVERIFIED,methods=GET/POST; static scan only,app/api/cron/cron-watchdog/route.ts
+A149,cron,/api/cron/dead-letter-review,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/dead-letter-review/route.ts
+A150,cron,/api/cron/design-system-onboarding,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/design-system-onboarding/route.ts
+A151,cron,/api/cron/dr-nrpg-liveness,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/dr-nrpg-liveness/route.ts
+A152,cron,/api/cron/google-token-refresh,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/google-token-refresh/route.ts
+A153,cron,/api/cron/ingest-standards,scheduler (CRON_SECRET),UNVERIFIED,methods=GET/POST; static scan only,app/api/cron/ingest-standards/route.ts
+A154,cron,/api/cron/media-cleanup,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/media-cleanup/route.ts
+A155,cron,/api/cron/override-governance,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/override-governance/route.ts
+A156,cron,/api/cron/pricing-setup-reminders,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/pricing-setup-reminders/route.ts
+A157,cron,/api/cron/process-emails,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/process-emails/route.ts
+A158,cron,/api/cron/provision-tenant-db,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/provision-tenant-db/route.ts
+A159,cron,/api/cron/prune-webhook-events,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/prune-webhook-events/route.ts
+A160,cron,/api/cron/pulse-digest,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/pulse-digest/route.ts
+A161,cron,/api/cron/reconcile-stripe,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/reconcile-stripe/route.ts
+A162,cron,/api/cron/retry-failed-webhooks,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/retry-failed-webhooks/route.ts
+A163,cron,/api/cron/scout,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/scout/route.ts
+A164,cron,/api/cron/storage-mirror-recovery,scheduler (CRON_SECRET),UNVERIFIED,methods=GET/POST; static scan only,app/api/cron/storage-mirror-recovery/route.ts
+A165,cron,/api/cron/storage-mirror,scheduler (CRON_SECRET),UNVERIFIED,methods=GET/POST; static scan only,app/api/cron/storage-mirror/route.ts
+A166,cron,/api/cron/storage-restore,scheduler (CRON_SECRET),UNVERIFIED,methods=GET/POST; static scan only,app/api/cron/storage-restore/route.ts
+A167,cron,/api/cron/sync-ascora-historical,scheduler (CRON_SECRET),UNVERIFIED,methods=GET/POST; static scan only,app/api/cron/sync-ascora-historical/route.ts
+A168,cron,/api/cron/sync-ascora-labour,scheduler (CRON_SECRET),UNVERIFIED,methods=GET/POST; static scan only,app/api/cron/sync-ascora-labour/route.ts
+A169,cron,/api/cron/sync-invoices,scheduler (CRON_SECRET),UNVERIFIED,methods=GET/POST; static scan only,app/api/cron/sync-invoices/route.ts
+A170,cron,/api/cron/sync-qbo-myob-payments,scheduler (CRON_SECRET),UNVERIFIED,methods=GET/POST; static scan only,app/api/cron/sync-qbo-myob-payments/route.ts
+A171,cron,/api/cron/sync-xero-payments,scheduler (CRON_SECRET),UNVERIFIED,methods=GET/POST; static scan only,app/api/cron/sync-xero-payments/route.ts
+A172,cron,/api/cron/trial-reminders,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/trial-reminders/route.ts
+A173,cron,/api/cron/winback,scheduler (CRON_SECRET),UNVERIFIED,methods=GET; static scan only,app/api/cron/winback/route.ts
+A174,api,/api/dashboard/home-counts,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/dashboard/home-counts/route.ts
+A175,api,/api/dashboard/stats,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/dashboard/stats/route.ts
+A176,api,/api/devices/signing-key,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/devices/signing-key/route.ts
+A177,api,/api/dr-nrpg/connect,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/dr-nrpg/connect/route.ts
+A178,api,/api/elevenlabs/sfx,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/elevenlabs/sfx/route.ts
+A179,api,/api/elevenlabs/voice,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/elevenlabs/voice/route.ts
+A180,api,/api/email/platform-status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/email/platform-status/route.ts
+A181,api,/api/estimates/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET; static scan only,app/api/estimates/[id]/route.ts
+A182,api,/api/estimates/[id]/status,mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/estimates/[id]/status/route.ts
+A183,api,/api/estimates,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/estimates/route.ts
+A184,api,/api/feedback,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/feedback/route.ts
+A185,api,/api/form-templates/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PATCH; static scan only,app/api/form-templates/[id]/route.ts
+A186,api,/api/form-templates,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/form-templates/route.ts
+A187,api,/api/form-templates/seed,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/form-templates/seed/route.ts
+A188,api,/api/forms/interview/analytics,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/forms/interview/analytics/route.ts
+A189,api,/api/forms/interview/answer,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/forms/interview/answer/route.ts
+A190,api,/api/forms/interview/complete,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/forms/interview/complete/route.ts
+A191,api,/api/forms/interview/start,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/forms/interview/start/route.ts
+A192,api,/api/forms/submissions,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/forms/submissions/route.ts
+A193,api,/api/forms/submit,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/forms/submit/route.ts
+A194,api,/api/gst-treatment,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/gst-treatment/route.ts
+A195,api,/api/harness/brief-templates,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/harness/brief-templates/route.ts
+A196,api,/api/harness/gate-check,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/harness/gate-check/route.ts
+A197,api,/api/health/migrations,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/health/migrations/route.ts
+A198,api,/api/health/reference-data,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/health/reference-data/route.ts
+A199,api,/api/health,mixed (see guard),WORKS,"observed live 2026-12-21: status ok, db ok, deploymentSha fea8e651 = main HEAD (evidence/prod-api-health-1040.jpg)",app/api/health/route.ts
+A200,api,/api/heygen,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/heygen/route.ts
+A201,api,/api/inspections/[id]/accept,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/accept/route.ts
+A202,api,/api/inspections/[id]/activity,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/activity/route.ts
+A203,api,/api/inspections/[id]/affected-areas/[areaId],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/inspections/[id]/affected-areas/[areaId]/route.ts
+A204,api,/api/inspections/[id]/affected-areas,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/affected-areas/route.ts
+A205,api,/api/inspections/[id]/apply-checklist,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/apply-checklist/route.ts
+A206,api,/api/inspections/[id]/appointments/[appointmentId],mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/inspections/[id]/appointments/[appointmentId]/route.ts
+A207,api,/api/inspections/[id]/appointments,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/appointments/route.ts
+A208,api,/api/inspections/[id]/assessments/[type]/generate,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/assessments/[type]/generate/route.ts
+A209,api,/api/inspections/[id]/assessments/[type]/pdf,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/assessments/[type]/pdf/route.ts
+A210,api,/api/inspections/[id]/audit,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/audit/route.ts
+A211,api,/api/inspections/[id]/australian-compliance,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/inspections/[id]/australian-compliance/route.ts
+A212,api,/api/inspections/[id]/biohazard-assessment,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/inspections/[id]/biohazard-assessment/route.ts
+A213,api,/api/inspections/[id]/canonical,mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/inspections/[id]/canonical/route.ts
+A214,api,/api/inspections/[id]/capture-invite,mixed (see guard),UNVERIFIED,methods=DELETE/POST; static scan only,app/api/inspections/[id]/capture-invite/route.ts
+A215,api,/api/inspections/[id]/carpet-restoration,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/inspections/[id]/carpet-restoration/route.ts
+A216,api,/api/inspections/[id]/circuit-assessment,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/circuit-assessment/route.ts
+A217,api,/api/inspections/[id]/claim-context,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/claim-context/route.ts
+A218,api,/api/inspections/[id]/classification,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/classification/route.ts
+A219,api,/api/inspections/[id]/classify,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/classify/route.ts
+A220,api,/api/inspections/[id]/client-portal-link,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/client-portal-link/route.ts
+A221,api,/api/inspections/[id]/close-summary,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/close-summary/route.ts
+A222,api,/api/inspections/[id]/close,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/close/route.ts
+A223,api,/api/inspections/[id]/comms-readiness,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/comms-readiness/route.ts
+A224,api,/api/inspections/[id]/completeness,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/completeness/route.ts
+A225,api,/api/inspections/[id]/contents-manifest,mixed (see guard),UNVERIFIED,methods=GET/PATCH/POST; static scan only,app/api/inspections/[id]/contents-manifest/route.ts
+A226,api,/api/inspections/[id]/contents-pack-out/[itemId],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/inspections/[id]/contents-pack-out/[itemId]/route.ts
+A227,api,/api/inspections/[id]/contents-pack-out/export,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/contents-pack-out/export/route.ts
+A228,api,/api/inspections/[id]/contents-pack-out,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/contents-pack-out/route.ts
+A229,api,/api/inspections/[id]/cost-estimates,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/cost-estimates/route.ts
+A230,api,/api/inspections/[id]/disposal-authority,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/disposal-authority/route.ts
+A231,api,/api/inspections/[id]/dispute-pack,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/dispute-pack/route.ts
+A232,api,/api/inspections/[id]/draft-snapshot,mixed (see guard),UNVERIFIED,methods=PUT; static scan only,app/api/inspections/[id]/draft-snapshot/route.ts
+A233,api,/api/inspections/[id]/drying-goal,mixed (see guard),UNVERIFIED,methods=GET/POST/PUT; static scan only,app/api/inspections/[id]/drying-goal/route.ts
+A234,api,/api/inspections/[id]/drying-status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/drying-status/route.ts
+A235,api,/api/inspections/[id]/environmental,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/environmental/route.ts
+A236,api,/api/inspections/[id]/equipment-calculator,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/equipment-calculator/route.ts
+A237,api,/api/inspections/[id]/evidence/batch,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/evidence/batch/route.ts
+A238,api,/api/inspections/[id]/evidence/client-submissions,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/evidence/client-submissions/route.ts
+A239,api,/api/inspections/[id]/evidence/promote-client,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/evidence/promote-client/route.ts
+A240,api,/api/inspections/[id]/evidence/qa-scores,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/evidence/qa-scores/route.ts
+A241,api,/api/inspections/[id]/evidence,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/inspections/[id]/evidence/route.ts
+A242,api,/api/inspections/[id]/export-data,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/export-data/route.ts
+A243,api,/api/inspections/[id]/field-assist,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/field-assist/route.ts
+A244,api,/api/inspections/[id]/field-evidence-checklist,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/field-evidence-checklist/route.ts
+A245,api,/api/inspections/[id]/fire-smoke-assessment,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/inspections/[id]/fire-smoke-assessment/route.ts
+A246,api,/api/inspections/[id]/floor-plan,mixed (see guard),UNVERIFIED,methods=POST/PUT; static scan only,app/api/inspections/[id]/floor-plan/route.ts
+A247,api,/api/inspections/[id]/generate-invoice,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/generate-invoice/route.ts
+A248,api,/api/inspections/[id]/generate-scope,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/generate-scope/route.ts
+A249,api,/api/inspections/[id]/group-readings,mixed (see guard),UNVERIFIED,methods=PATCH/POST; static scan only,app/api/inspections/[id]/group-readings/route.ts
+A250,api,/api/inspections/[id]/guidewire,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/guidewire/route.ts
+A251,api,/api/inspections/[id]/handover,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/handover/route.ts
+A252,api,/api/inspections/[id]/homeowner-capture-status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/homeowner-capture-status/route.ts
+A253,api,/api/inspections/[id]/hvac-assessment,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/inspections/[id]/hvac-assessment/route.ts
+A254,api,/api/inspections/[id]/insurer-profile,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/insurer-profile/route.ts
+A255,api,/api/inspections/[id]/make-safe,mixed (see guard),UNVERIFIED,methods=GET/PATCH/POST; static scan only,app/api/inspections/[id]/make-safe/route.ts
+A256,api,/api/inspections/[id]/media,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/media/route.ts
+A257,api,/api/inspections/[id]/moisture/[readingId]/invalidate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/moisture/[readingId]/invalidate/route.ts
+A258,api,/api/inspections/[id]/moisture/[readingId],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/inspections/[id]/moisture/[readingId]/route.ts
+A259,api,/api/inspections/[id]/moisture,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/moisture/route.ts
+A260,api,/api/inspections/[id]/monitoring-report,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/monitoring-report/route.ts
+A261,api,/api/inspections/[id]/mould-remediation,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/inspections/[id]/mould-remediation/route.ts
+A262,api,/api/inspections/[id]/next-service,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/next-service/route.ts
+A263,api,/api/inspections/[id]/photos/[photoId]/classification-review,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/photos/[photoId]/classification-review/route.ts
+A264,api,/api/inspections/[id]/photos/[photoId]/labels,mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/inspections/[id]/photos/[photoId]/labels/route.ts
+A265,api,/api/inspections/[id]/photos/[photoId],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/inspections/[id]/photos/[photoId]/route.ts
+A266,api,/api/inspections/[id]/photos,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/photos/route.ts
+A267,api,/api/inspections/[id]/psychrometric,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/psychrometric/route.ts
+A268,api,/api/inspections/[id]/reopen,mixed (see guard),PLACEHOLDER?,methods=POST; static scan only; placeholder text: TODO,app/api/inspections/[id]/reopen/route.ts
+A269,api,/api/inspections/[id]/report-prefill,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/report-prefill/route.ts
+A270,api,/api/inspections/[id]/report,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/report/route.ts
+A271,api,/api/inspections/[id]/room-observations,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/room-observations/route.ts
+A272,api,/api/inspections/[id]/roomplan-custody,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/roomplan-custody/route.ts
+A273,api,/api/inspections/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PATCH; static scan only,app/api/inspections/[id]/route.ts
+A274,api,/api/inspections/[id]/scope-items/[itemId],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/inspections/[id]/scope-items/[itemId]/route.ts
+A275,api,/api/inspections/[id]/scope-items,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/scope-items/route.ts
+A276,api,/api/inspections/[id]/scope-variations,mixed (see guard),UNVERIFIED,methods=GET/PATCH/POST; static scan only,app/api/inspections/[id]/scope-variations/route.ts
+A277,api,/api/inspections/[id]/sign,mixed (see guard),UNVERIFIED,methods=DELETE/POST; static scan only,app/api/inspections/[id]/sign/route.ts
+A278,api,/api/inspections/[id]/similar-jobs,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/similar-jobs/route.ts
+A279,api,/api/inspections/[id]/sketches/[sketchId]/evidence-pins/[pinId],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/inspections/[id]/sketches/[sketchId]/evidence-pins/[pinId]/route.ts
+A280,api,/api/inspections/[id]/sketches/[sketchId]/evidence-pins,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/sketches/[sketchId]/evidence-pins/route.ts
+A281,api,/api/inspections/[id]/sketches/[sketchId]/hazards,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/sketches/[sketchId]/hazards/route.ts
+A282,api,/api/inspections/[id]/sketches/[sketchId]/insurance-context,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/sketches/[sketchId]/insurance-context/route.ts
+A283,api,/api/inspections/[id]/sketches/[sketchId]/moisture-readings,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/sketches/[sketchId]/moisture-readings/route.ts
+A284,api,/api/inspections/[id]/sketches/[sketchId],mixed (see guard),UNVERIFIED,methods=DELETE/PUT; static scan only,app/api/inspections/[id]/sketches/[sketchId]/route.ts
+A285,api,/api/inspections/[id]/sketches/estimate,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/sketches/estimate/route.ts
+A286,api,/api/inspections/[id]/sketches/import-from-image,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/sketches/import-from-image/route.ts
+A287,api,/api/inspections/[id]/sketches/pdf,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/sketches/pdf/route.ts
+A288,api,/api/inspections/[id]/sketches/promote-homeowner,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/sketches/promote-homeowner/route.ts
+A289,api,/api/inspections/[id]/sketches/render,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/sketches/render/route.ts
+A290,api,/api/inspections/[id]/sketches,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/sketches/route.ts
+A291,api,/api/inspections/[id]/sketches/scope-export,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/sketches/scope-export/route.ts
+A292,api,/api/inspections/[id]/sketches/scope-narrative,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/sketches/scope-narrative/route.ts
+A293,api,/api/inspections/[id]/sketches/scope-report,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/sketches/scope-report/route.ts
+A294,api,/api/inspections/[id]/sketches/underlay,mixed (see guard),UNVERIFIED,methods=DELETE/POST; static scan only,app/api/inspections/[id]/sketches/underlay/route.ts
+A295,api,/api/inspections/[id]/storm-damage,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/inspections/[id]/storm-damage/route.ts
+A296,api,/api/inspections/[id]/submit,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/submit/route.ts
+A297,api,/api/inspections/[id]/swms,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/swms/route.ts
+A298,api,/api/inspections/[id]/swms/sign,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/swms/sign/route.ts
+A299,api,/api/inspections/[id]/third-party-reports/confirm,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/third-party-reports/confirm/route.ts
+A300,api,/api/inspections/[id]/third-party-reports/extract,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/third-party-reports/extract/route.ts
+A301,api,/api/inspections/[id]/validate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/validate/route.ts
+A302,api,/api/inspections/[id]/vectorise-jobs,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/vectorise-jobs/route.ts
+A303,api,/api/inspections/[id]/visits/[visitId],mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/inspections/[id]/visits/[visitId]/route.ts
+A304,api,/api/inspections/[id]/visits/[visitId]/submit,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/visits/[visitId]/submit/route.ts
+A305,api,/api/inspections/[id]/visits,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/visits/route.ts
+A306,api,/api/inspections/[id]/voice/checklist,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/voice/checklist/route.ts
+A307,api,/api/inspections/[id]/voice/fire-walkthrough,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/[id]/voice/fire-walkthrough/route.ts
+A308,api,/api/inspections/[id]/voice/observation,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/[id]/voice/observation/route.ts
+A309,api,/api/inspections/[id]/voice/session,mixed (see guard),UNVERIFIED,methods=DELETE/POST; static scan only,app/api/inspections/[id]/voice/session/route.ts
+A310,api,/api/inspections/[id]/water-damage-classification,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/inspections/[id]/water-damage-classification/route.ts
+A311,api,/api/inspections/[id]/workflow,mixed (see guard),UNVERIFIED,methods=GET/PATCH/POST; static scan only,app/api/inspections/[id]/workflow/route.ts
+A312,api,/api/inspections/[id]/workflow/validate,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/[id]/workflow/validate/route.ts
+A313,api,/api/inspections/bulk-delete,mixed (see guard),UNVERIFIED,methods=DELETE/POST; static scan only,app/api/inspections/bulk-delete/route.ts
+A314,api,/api/inspections/checklists,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/checklists/route.ts
+A315,api,/api/inspections/classify,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/classify/route.ts
+A316,api,/api/inspections/contents-manifest,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/contents-manifest/route.ts
+A317,api,/api/inspections/export,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/export/route.ts
+A318,api,/api/inspections/inbound-jobs,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/inspections/inbound-jobs/route.ts
+A319,api,/api/inspections/intake,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/inspections/intake/route.ts
+A320,api,/api/inspections/intake/settings,mixed (see guard),UNVERIFIED,methods=GET/PATCH; static scan only,app/api/inspections/intake/settings/route.ts
+A321,api,/api/inspections,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/inspections/route.ts
+A322,api,/api/insurer-profiles/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PATCH; static scan only,app/api/insurer-profiles/[id]/route.ts
+A323,api,/api/insurer-profiles,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/insurer-profiles/route.ts
+A324,api,/api/integrations/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PUT; static scan only,app/api/integrations/[id]/route.ts
+A325,api,/api/integrations/google/refresh,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/integrations/google/refresh/route.ts
+A326,api,/api/integrations/health,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/integrations/health/route.ts
+A327,api,/api/integrations/metrics,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/integrations/metrics/route.ts
+A328,api,/api/integrations/nir-sync,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/integrations/nir-sync/route.ts
+A329,api,/api/integrations/oauth/[provider]/callback,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/integrations/oauth/[provider]/callback/route.ts
+A330,api,/api/integrations/oauth/[provider]/clients,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/integrations/oauth/[provider]/clients/route.ts
+A331,api,/api/integrations/oauth/[provider]/connect,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/integrations/oauth/[provider]/connect/route.ts
+A332,api,/api/integrations/oauth/[provider]/disconnect,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/integrations/oauth/[provider]/disconnect/route.ts
+A333,api,/api/integrations/oauth/[provider]/jobs,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/integrations/oauth/[provider]/jobs/route.ts
+A334,api,/api/integrations/oauth/[provider]/sync,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/integrations/oauth/[provider]/sync/route.ts
+A335,api,/api/integrations,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/integrations/route.ts
+A336,api,/api/integrations/sync-errors,mixed (see guard),UNVERIFIED,methods=DELETE/GET; static scan only,app/api/integrations/sync-errors/route.ts
+A337,api,/api/integrations/xero/sync-status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/integrations/xero/sync-status/route.ts
+A338,api,/api/internal/send-reengagement,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/internal/send-reengagement/route.ts
+A339,api,/api/interviews/[id]/inspection-prefill,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/interviews/[id]/inspection-prefill/route.ts
+A340,api,/api/interviews/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PATCH; static scan only,app/api/interviews/[id]/route.ts
+A341,api,/api/interviews/[id]/suggest-next,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/interviews/[id]/suggest-next/route.ts
+A342,api,/api/interviews/[id]/validate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/interviews/[id]/validate/route.ts
+A343,api,/api/interviews/bulk-delete,mixed (see guard),UNVERIFIED,methods=DELETE/POST; static scan only,app/api/interviews/bulk-delete/route.ts
+A344,api,/api/interviews,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/interviews/route.ts
+A345,api,/api/invites/[token]/check-password,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/invites/[token]/check-password/route.ts
+A346,api,/api/invites/[token],mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/invites/[token]/route.ts
+A347,api,/api/invites/oauth-complete,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/invites/oauth-complete/route.ts
+A348,api,/api/invoices/[id]/checkout,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/invoices/[id]/checkout/route.ts
+A349,api,/api/invoices/[id]/payments,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/invoices/[id]/payments/route.ts
+A350,api,/api/invoices/[id]/pdf,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/invoices/[id]/pdf/route.ts
+A351,api,/api/invoices/[id]/retry-sync,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/invoices/[id]/retry-sync/route.ts
+A352,api,/api/invoices/[id]/rotate-public-token,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/invoices/[id]/rotate-public-token/route.ts
+A353,api,/api/invoices/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PUT; static scan only,app/api/invoices/[id]/route.ts
+A354,api,/api/invoices/[id]/send,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/invoices/[id]/send/route.ts
+A355,api,/api/invoices/[id]/sync,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/invoices/[id]/sync/route.ts
+A356,api,/api/invoices/[id]/variations,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/invoices/[id]/variations/route.ts
+A357,api,/api/invoices/analytics,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/invoices/analytics/route.ts
+A358,api,/api/invoices/credit-notes,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/invoices/credit-notes/route.ts
+A359,api,/api/invoices/payments/[id],mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/invoices/payments/[id]/route.ts
+A360,api,/api/invoices/payments,mixed (see guard),UNVERIFIED,methods=GET/PATCH; static scan only,app/api/invoices/payments/route.ts
+A361,api,/api/invoices/public/[token],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/invoices/public/[token]/route.ts
+A362,api,/api/invoices/recurring,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/invoices/recurring/route.ts
+A363,api,/api/invoices,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/invoices/route.ts
+A364,api,/api/invoices/templates/[id]/duplicate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/invoices/templates/[id]/duplicate/route.ts
+A365,api,/api/invoices/templates/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PUT; static scan only,app/api/invoices/templates/[id]/route.ts
+A366,api,/api/invoices/templates,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/invoices/templates/route.ts
+A367,api,/api/leads/[id]/history,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/leads/[id]/history/route.ts
+A368,api,/api/leads/[id]/jobs,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/leads/[id]/jobs/route.ts
+A369,api,/api/leads/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PATCH; static scan only,app/api/leads/[id]/route.ts
+A370,api,/api/leads/orphans,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/leads/orphans/route.ts
+A371,api,/api/leads,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/leads/route.ts
+A372,api,/api/live-teacher/audit/[sessionId],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/live-teacher/audit/[sessionId]/route.ts
+A373,api,/api/live-teacher/hazard/confirm,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/live-teacher/hazard/confirm/route.ts
+A374,api,/api/live-teacher/session,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/live-teacher/session/route.ts
+A375,api,/api/live-teacher/turn,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/live-teacher/turn/route.ts
+A376,api,/api/live-teacher/utterance/override,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/live-teacher/utterance/override/route.ts
+A377,api,/api/margot/access,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/margot/access/route.ts
+A378,api,/api/margot/chat,mixed (see guard),PLACEHOLDER?,methods=POST; static scan only; placeholder text: Todo,app/api/margot/chat/route.ts
+A379,api,/api/margot/corpus/status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/margot/corpus/status/route.ts
+A380,api,/api/margot/health,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/margot/health/route.ts
+A381,api,/api/margot/hermes-proxy,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/margot/hermes-proxy/route.ts
+A382,api,/api/margot/linear/top,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/margot/linear/top/route.ts
+A383,api,/api/margot/public-chat,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/margot/public-chat/route.ts
+A384,api,/api/margot/schedules,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/margot/schedules/route.ts
+A385,api,/api/margot/social-relevance,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/margot/social-relevance/route.ts
+A386,api,/api/margot/telegram/recent,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/margot/telegram/recent/route.ts
+A387,api,/api/margot/voice,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/margot/voice/route.ts
+A388,api,/api/materials,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/materials/route.ts
+A389,api,/api/mcp,mixed (see guard),UNVERIFIED-NOAUTH,methods=GET/OPTIONS/POST; static scan only; no recognisable auth/guard call in file (may be public by design),app/api/mcp/route.ts
+A390,api,/api/media/[id]/seo,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/media/[id]/seo/route.ts
+A391,api,/api/media,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/media/route.ts
+A392,api,/api/media/stats,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/media/stats/route.ts
+A393,api,/api/messaging/link-code,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/messaging/link-code/route.ts
+A394,api,/api/mobile/beta-signup,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/mobile/beta-signup/route.ts
+A395,api,/api/notifications/[id]/read,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/notifications/[id]/read/route.ts
+A396,api,/api/notifications/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET; static scan only,app/api/notifications/[id]/route.ts
+A397,api,/api/notifications/email,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/notifications/email/route.ts
+A398,api,/api/notifications/read-all,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/notifications/read-all/route.ts
+A399,api,/api/notifications,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/notifications/route.ts
+A400,api,/api/oauth/google-drive/callback,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/oauth/google-drive/callback/route.ts
+A401,api,/api/oauth/google-drive/disconnect,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/oauth/google-drive/disconnect/route.ts
+A402,api,/api/oauth/google-drive/start,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/oauth/google-drive/start/route.ts
+A403,api,/api/oauth/google-drive/status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/oauth/google-drive/status/route.ts
+A404,api,/api/oauth/microsoft-onedrive/callback,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/oauth/microsoft-onedrive/callback/route.ts
+A405,api,/api/oauth/microsoft-onedrive/start,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/oauth/microsoft-onedrive/start/route.ts
+A406,api,/api/oauth/microsoft-onedrive/status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/oauth/microsoft-onedrive/status/route.ts
+A407,api,/api/observability/client-error,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/observability/client-error/route.ts
+A408,api,/api/onboarding/account-type,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/onboarding/account-type/route.ts
+A409,api,/api/onboarding/database,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/onboarding/database/route.ts
+A410,api,/api/onboarding/first-run,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/onboarding/first-run/route.ts
+A411,api,/api/onboarding/status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/onboarding/status/route.ts
+A412,api,/api/operations/appointments-calendar,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/operations/appointments-calendar/route.ts
+A413,api,/api/operations/completeness-inbox,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/operations/completeness-inbox/route.ts
+A414,api,/api/organization/locale,mixed (see guard),UNVERIFIED,methods=GET/PATCH; static scan only,app/api/organization/locale/route.ts
+A415,api,/api/organization/profile,mixed (see guard),UNVERIFIED,methods=GET/PATCH; static scan only,app/api/organization/profile/route.ts
+A416,api,/api/organization/review-link,mixed (see guard),UNVERIFIED,methods=GET/PATCH; static scan only,app/api/organization/review-link/route.ts
+A417,api,/api/pilot-tester/adjuster/recovery/[receiptId],mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/pilot-tester/adjuster/recovery/[receiptId]/route.ts
+A418,api,/api/pilot-tester/budget/reservations/[reservationId]/reconcile,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/pilot-tester/budget/reservations/[reservationId]/reconcile/route.ts
+A419,api,/api/pilot-tester/budget/reservations,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/pilot-tester/budget/reservations/route.ts
+A420,api,/api/pilot-tester/generation/recovery/[receiptId],mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/pilot-tester/generation/recovery/[receiptId]/route.ts
+A421,api,/api/pilot-tester/judge/recovery/[receiptId],mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/pilot-tester/judge/recovery/[receiptId]/route.ts
+A422,api,/api/pilot-tester/judge,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/pilot-tester/judge/route.ts
+A423,api,/api/pilot/adjuster-session,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/pilot/adjuster-session/route.ts
+A424,api,/api/pilot/observations,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/pilot/observations/route.ts
+A425,api,/api/pilot/readiness,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/pilot/readiness/route.ts
+A426,api,/api/pilot/survey-status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/pilot/survey-status/route.ts
+A427,api,/api/portal/[token]/authorities,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/portal/[token]/authorities/route.ts
+A428,api,/api/portal/[token]/evidence,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/portal/[token]/evidence/route.ts
+A429,api,/api/portal/[token]/pdf,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/portal/[token]/pdf/route.ts
+A430,api,/api/portal/[token],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/portal/[token]/route.ts
+A431,api,/api/portal/[token]/updates,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/portal/[token]/updates/route.ts
+A432,api,/api/portal/auth/login,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/portal/auth/login/route.ts
+A433,api,/api/portal/auth/me,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/portal/auth/me/route.ts
+A434,api,/api/portal/auth/reset-password,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/portal/auth/reset-password/route.ts
+A435,api,/api/portal/generate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/portal/generate/route.ts
+A436,api,/api/portal/invitations/[id]/resend,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/portal/invitations/[id]/resend/route.ts
+A437,api,/api/portal/invitations/[id],mixed (see guard),UNVERIFIED,methods=DELETE; static scan only,app/api/portal/invitations/[id]/route.ts
+A438,api,/api/portal/invitations/accept,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/portal/invitations/accept/route.ts
+A439,api,/api/portal/invitations,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/portal/invitations/route.ts
+A440,api,/api/portal/invitations/verify,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/portal/invitations/verify/route.ts
+A441,api,/api/portal/recovery/request,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/portal/recovery/request/route.ts
+A442,api,/api/portal/reports/[id]/approvals,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/portal/reports/[id]/approvals/route.ts
+A443,api,/api/portal/reports/[id]/download,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/portal/reports/[id]/download/route.ts
+A444,api,/api/portal/reports/[id],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/portal/reports/[id]/route.ts
+A445,api,/api/portal/reports,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/portal/reports/route.ts
+A446,api,/api/pricing-config,mixed (see guard),UNVERIFIED,methods=GET/PUT; static scan only,app/api/pricing-config/route.ts
+A447,api,/api/progress/[reportId]/attest,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/progress/[reportId]/attest/route.ts
+A448,api,/api/progress/[reportId]/documents/[type],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/progress/[reportId]/documents/[type]/route.ts
+A449,api,/api/progress/[reportId]/init,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/progress/[reportId]/init/route.ts
+A450,api,/api/progress/[reportId]/pre-attest,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/progress/[reportId]/pre-attest/route.ts
+A451,api,/api/progress/[reportId],mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/progress/[reportId]/route.ts
+A452,api,/api/progress/[reportId]/transition,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/progress/[reportId]/transition/route.ts
+A453,api,/api/progress/governance,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/progress/governance/route.ts
+A454,api,/api/properties/scrape/health,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/properties/scrape/health/route.ts
+A455,api,/api/properties/scrape,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/properties/scrape/route.ts
+A456,api,/api/property/lookup,mixed (see guard),UNVERIFIED,methods=DELETE/GET; static scan only,app/api/property/lookup/route.ts
+A457,api,/api/property/parse,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/property/parse/route.ts
+A458,api,/api/pulse/unsubscribe,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/pulse/unsubscribe/route.ts
+A459,api,/api/push/subscribe,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/push/subscribe/route.ts
+A460,api,/api/reactivate-subscription,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reactivate-subscription/route.ts
+A461,api,/api/releases/[id]/seen,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/releases/[id]/seen/route.ts
+A462,api,/api/releases/unseen,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/releases/unseen/route.ts
+A463,api,/api/reports/[id]/acknowledge-ownership,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/acknowledge-ownership/route.ts
+A464,api,/api/reports/[id]/approvals/[approvalId]/respond,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/approvals/[approvalId]/respond/route.ts
+A465,api,/api/reports/[id]/approvals,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/reports/[id]/approvals/route.ts
+A466,api,/api/reports/[id]/authority-forms,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/reports/[id]/authority-forms/route.ts
+A467,api,/api/reports/[id]/authority-forms/suggestions,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/authority-forms/suggestions/route.ts
+A468,api,/api/reports/[id]/client-summary,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/client-summary/route.ts
+A469,api,/api/reports/[id]/delivery-facts,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/delivery-facts/route.ts
+A470,api,/api/reports/[id]/download-cost-estimation,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/download-cost-estimation/route.ts
+A471,api,/api/reports/[id]/download-enhanced,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/download-enhanced/route.ts
+A472,api,/api/reports/[id]/download-inspection-report,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/download-inspection-report/route.ts
+A473,api,/api/reports/[id]/download-json,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/download-json/route.ts
+A474,api,/api/reports/[id]/download-scope,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/download-scope/route.ts
+A475,api,/api/reports/[id]/download,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/download/route.ts
+A476,api,/api/reports/[id]/duplicate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/duplicate/route.ts
+A477,api,/api/reports/[id]/equipment,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/reports/[id]/equipment/route.ts
+A478,api,/api/reports/[id]/export-excel,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/export-excel/route.ts
+A479,api,/api/reports/[id]/export-package,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/export-package/route.ts
+A480,api,/api/reports/[id]/generate-detailed,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/generate-detailed/route.ts
+A481,api,/api/reports/[id]/generate-forensic-pdf,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/generate-forensic-pdf/route.ts
+A482,api,/api/reports/[id]/insurer-link,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/insurer-link/route.ts
+A483,api,/api/reports/[id]/nir-data,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/reports/[id]/nir-data/route.ts
+A484,api,/api/reports/[id]/pdf,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/pdf/route.ts
+A485,api,/api/reports/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PUT; static scan only,app/api/reports/[id]/route.ts
+A486,api,/api/reports/[id]/sections,mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/reports/[id]/sections/route.ts
+A487,api,/api/reports/[id]/send,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/send/route.ts
+A488,api,/api/reports/[id]/share-access/[accessId]/revoke,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/share-access/[accessId]/revoke/route.ts
+A489,api,/api/reports/[id]/share-access,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/[id]/share-access/route.ts
+A490,api,/api/reports/[id]/share-link,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/share-link/route.ts
+A491,api,/api/reports/[id]/synopsis,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/synopsis/route.ts
+A492,api,/api/reports/[id]/version-history,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/reports/[id]/version-history/route.ts
+A493,api,/api/reports/[id]/weakness-check,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/[id]/weakness-check/route.ts
+A494,api,/api/reports/analyze-technician-report,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/analyze-technician-report/route.ts
+A495,api,/api/reports/bulk-delete,mixed (see guard),UNVERIFIED,methods=DELETE; static scan only,app/api/reports/bulk-delete/route.ts
+A496,api,/api/reports/bulk-duplicate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/bulk-duplicate/route.ts
+A497,api,/api/reports/bulk-export-excel-list,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/bulk-export-excel-list/route.ts
+A498,api,/api/reports/bulk-export-excel,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/bulk-export-excel/route.ts
+A499,api,/api/reports/bulk-export-zip,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/bulk-export-zip/route.ts
+A500,api,/api/reports/bulk-status,mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/reports/bulk-status/route.ts
+A501,api,/api/reports/check-credits,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/check-credits/route.ts
+A502,api,/api/reports/completeness-check,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/completeness-check/route.ts
+A503,api,/api/reports/generate-cost-estimation,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/generate-cost-estimation/route.ts
+A504,api,/api/reports/generate-enhanced,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/generate-enhanced/route.ts
+A505,api,/api/reports/generate-inspection-report,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/generate-inspection-report/route.ts
+A506,api,/api/reports/generate-question,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/generate-question/route.ts
+A507,api,/api/reports/generate-scope-of-works,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/generate-scope-of-works/route.ts
+A508,api,/api/reports/initial-entry,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/reports/initial-entry/route.ts
+A509,api,/api/reports/parse-pdf,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/parse-pdf/route.ts
+A510,api,/api/reports,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/reports/route.ts
+A511,api,/api/reports/save-tier-responses,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/save-tier-responses/route.ts
+A512,api,/api/reports/search,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/reports/search/route.ts
+A513,api,/api/reports/upload,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/reports/upload/route.ts
+A514,api,/api/restoration-documents/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PUT; static scan only,app/api/restoration-documents/[id]/route.ts
+A515,api,/api/restoration-documents,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/restoration-documents/route.ts
+A516,api,/api/restoration-documents/seed,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/restoration-documents/seed/route.ts
+A517,api,/api/revenue/job-file-audit/checkout,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/revenue/job-file-audit/checkout/route.ts
+A518,api,/api/revenue/job-file-audit/intake,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/revenue/job-file-audit/intake/route.ts
+A519,api,/api/scope-templates/[id],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/scope-templates/[id]/route.ts
+A520,api,/api/scope-templates,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/scope-templates/route.ts
+A521,api,/api/scopes/[id],mixed (see guard),UNVERIFIED,methods=DELETE/GET/PATCH; static scan only,app/api/scopes/[id]/route.ts
+A522,api,/api/scopes,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/scopes/route.ts
+A523,api,/api/search,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/search/route.ts
+A524,api,/api/setup/activate,mixed (see guard),PLACEHOLDER?,methods=POST; static scan only; placeholder text: TODO,app/api/setup/activate/route.ts
+A525,api,/api/setup/checks,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/setup/checks/route.ts
+A526,api,/api/setup/hydrate,mixed (see guard),PLACEHOLDER?,methods=POST; static scan only; placeholder text: TODO,app/api/setup/hydrate/route.ts
+A527,api,/api/setup/hydrate/stream,mixed (see guard),PLACEHOLDER?,methods=GET; static scan only; placeholder text: TODO,app/api/setup/hydrate/stream/route.ts
+A528,api,/api/setup/pricing,mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/setup/pricing/route.ts
+A529,api,/api/setup/state,mixed (see guard),UNVERIFIED,methods=GET/PATCH; static scan only,app/api/setup/state/route.ts
+A530,api,/api/sketch/underlay-attestation,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/sketch/underlay-attestation/route.ts
+A531,api,/api/storage/file,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/storage/file/route.ts
+A532,api,/api/storage/mirror-jobs/retry/[jobId],mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/storage/mirror-jobs/retry/[jobId]/route.ts
+A533,api,/api/storage/mirror-jobs,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/storage/mirror-jobs/route.ts
+A534,api,/api/storage/restore/[jobId]/retry,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/storage/restore/[jobId]/retry/route.ts
+A535,api,/api/storage/restore,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/storage/restore/route.ts
+A536,api,/api/storage/thumbnail,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/storage/thumbnail/route.ts
+A537,api,/api/subscription/portal,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/subscription/portal/route.ts
+A538,api,/api/subscription,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/subscription/route.ts
+A539,api,/api/support/tickets/[id]/draft,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/support/tickets/[id]/draft/route.ts
+A540,api,/api/support/tickets/[id]/reply,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/support/tickets/[id]/reply/route.ts
+A541,api,/api/support/tickets/[id],mixed (see guard),UNVERIFIED,methods=GET/PATCH; static scan only,app/api/support/tickets/[id]/route.ts
+A542,api,/api/support/tickets/mine,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/support/tickets/mine/route.ts
+A543,api,/api/support/tickets,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/support/tickets/route.ts
+A544,api,/api/swms/activities/[activityId],mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/swms/activities/[activityId]/route.ts
+A545,api,/api/swms/activities,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/swms/activities/route.ts
+A546,api,/api/synced/clients,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/synced/clients/route.ts
+A547,api,/api/synced/jobs,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/synced/jobs/route.ts
+A548,api,/api/team/activity,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/team/activity/route.ts
+A549,api,/api/team/assignees,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/team/assignees/route.ts
+A550,api,/api/team/invites/[id]/resend,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/team/invites/[id]/resend/route.ts
+A551,api,/api/team/invites,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/team/invites/route.ts
+A552,api,/api/team/members/[id],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/team/members/[id]/route.ts
+A553,api,/api/team/members,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/team/members/route.ts
+A554,api,/api/team/training-records/[id],mixed (see guard),UNVERIFIED,methods=DELETE/PATCH; static scan only,app/api/team/training-records/[id]/route.ts
+A555,api,/api/team/training-records,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/team/training-records/route.ts
+A556,api,/api/team/training-records/staff,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/team/training-records/staff/route.ts
+A557,api,/api/test/seed-authorisation,test harness only,UNVERIFIED,methods=POST; static scan only,app/api/test/seed-authorisation/route.ts
+A558,api,/api/test/seed-inspection,test harness only,UNVERIFIED,methods=POST; static scan only,app/api/test/seed-inspection/route.ts
+A559,api,/api/test/seed-org-with-manager,test harness only,UNVERIFIED,methods=POST; static scan only,app/api/test/seed-org-with-manager/route.ts
+A560,api,/api/test/seed-trial-user,test harness only,UNVERIFIED,methods=POST; static scan only,app/api/test/seed-trial-user/route.ts
+A561,api,/api/test/seed-v1-reference-claim,test harness only,UNVERIFIED,methods=POST; static scan only,app/api/test/seed-v1-reference-claim/route.ts
+A562,api,/api/test/sign-in-as,test harness only,UNVERIFIED,methods=POST; static scan only,app/api/test/sign-in-as/route.ts
+A563,api,/api/test/sign-in-google-as,test harness only,UNVERIFIED,methods=POST; static scan only,app/api/test/sign-in-google-as/route.ts
+A564,api,/api/test/sketch-pdf-embed,test harness only,UNVERIFIED,methods=POST; static scan only,app/api/test/sketch-pdf-embed/route.ts
+A565,api,/api/test/v1-reference-claim/finalize-exit,test harness only,UNVERIFIED,methods=POST; static scan only,app/api/test/v1-reference-claim/finalize-exit/route.ts
+A566,api,/api/test/v1-reference-claim/issue-invoice,test harness only,UNVERIFIED,methods=POST; static scan only,app/api/test/v1-reference-claim/issue-invoice/route.ts
+A567,api,/api/upload/logo,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/upload/logo/route.ts
+A568,api,/api/upload,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/upload/route.ts
+A569,api,/api/user/change-password,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/user/change-password/route.ts
+A570,api,/api/user/cloud-mirror,mixed (see guard),PLACEHOLDER?,methods=GET/POST; static scan only; placeholder text: coming soon,app/api/user/cloud-mirror/route.ts
+A571,api,/api/user/experience-mode,mixed (see guard),UNVERIFIED,methods=GET/PATCH; static scan only,app/api/user/experience-mode/route.ts
+A572,api,/api/user/export,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/user/export/route.ts
+A573,api,/api/user/product-tour,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/user/product-tour/route.ts
+A574,api,/api/user/profile,mixed (see guard),UNVERIFIED,methods=GET/PUT; static scan only,app/api/user/profile/route.ts
+A575,api,/api/user/quick-fill-credits,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/user/quick-fill-credits/route.ts
+A576,api,/api/user/trial-status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/user/trial-status/route.ts
+A577,api,/api/v1/connections/status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/v1/connections/status/route.ts
+A578,api,/api/verify-subscription,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/verify-subscription/route.ts
+A579,api,/api/video/analytics,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/video/analytics/route.ts
+A580,api,/api/video/engagement,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/video/engagement/route.ts
+A581,api,/api/vision/extract-reading,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/vision/extract-reading/route.ts
+A582,api,/api/weather/snapshot,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/weather/snapshot/route.ts
+A583,webhook,/api/webhooks/ascora,external provider (signed),UNVERIFIED,methods=POST; static scan only,app/api/webhooks/ascora/route.ts
+A584,webhook,/api/webhooks/dr-nrpg,external provider (signed),UNVERIFIED,methods=GET/POST; static scan only,app/api/webhooks/dr-nrpg/route.ts
+A585,webhook,/api/webhooks/github,external provider (signed),UNVERIFIED,methods=POST; static scan only,app/api/webhooks/github/route.ts
+A586,webhook,/api/webhooks/logs/[id]/retry,external provider (signed),UNVERIFIED,methods=POST; static scan only,app/api/webhooks/logs/[id]/retry/route.ts
+A587,webhook,/api/webhooks/logs,external provider (signed),UNVERIFIED,methods=GET; static scan only,app/api/webhooks/logs/route.ts
+A588,webhook,/api/webhooks/messaging/[channel],external provider (signed),UNVERIFIED-NOAUTH,methods=POST; static scan only; no recognisable auth/guard call in file (may be public by design),app/api/webhooks/messaging/[channel]/route.ts
+A589,webhook,/api/webhooks/myob,external provider (signed),UNVERIFIED,methods=POST; static scan only,app/api/webhooks/myob/route.ts
+A590,webhook,/api/webhooks/process,external provider (signed),UNVERIFIED,methods=GET/POST; static scan only,app/api/webhooks/process/route.ts
+A591,webhook,/api/webhooks/quickbooks,external provider (signed),UNVERIFIED,methods=POST; static scan only,app/api/webhooks/quickbooks/route.ts
+A592,webhook,/api/webhooks/servicem8,external provider (signed),UNVERIFIED,methods=POST; static scan only,app/api/webhooks/servicem8/route.ts
+A593,webhook,/api/webhooks/stripe-connect,external provider (signed),UNVERIFIED,methods=POST; static scan only,app/api/webhooks/stripe-connect/route.ts
+A594,webhook,/api/webhooks/stripe,external provider (signed),UNVERIFIED,methods=POST; static scan only,app/api/webhooks/stripe/route.ts
+A595,webhook,/api/webhooks/xero,external provider (signed),UNVERIFIED,methods=POST; static scan only,app/api/webhooks/xero/route.ts
+A596,api,/api/whs/[id]/actions/[actionId],mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/whs/[id]/actions/[actionId]/route.ts
+A597,api,/api/whs/[id]/actions,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/whs/[id]/actions/route.ts
+A598,api,/api/whs/[id],mixed (see guard),UNVERIFIED,methods=PATCH; static scan only,app/api/whs/[id]/route.ts
+A599,api,/api/whs,mixed (see guard),UNVERIFIED,methods=GET/POST; static scan only,app/api/whs/route.ts
+A600,api,/api/workspace/email-provider,mixed (see guard),UNVERIFIED,methods=DELETE/GET/PUT; static scan only,app/api/workspace/email-provider/route.ts
+A601,api,/api/workspace/openrouter-models,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/workspace/openrouter-models/route.ts
+A602,api,/api/workspace/provider-connections,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/workspace/provider-connections/route.ts
+A603,api,/api/workspace/provider-connections/validate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/workspace/provider-connections/validate/route.ts
+A604,api,/api/workspace/scraping-provider-connections,mixed (see guard),UNVERIFIED,methods=DELETE/GET/POST; static scan only,app/api/workspace/scraping-provider-connections/route.ts
+A605,api,/api/workspace/scraping-provider-connections/validate,mixed (see guard),UNVERIFIED,methods=POST; static scan only,app/api/workspace/scraping-provider-connections/validate/route.ts
+A606,api,/api/workspace/settings,mixed (see guard),UNVERIFIED,methods=GET/PATCH; static scan only,app/api/workspace/settings/route.ts
+A607,api,/api/workspace/status,mixed (see guard),UNVERIFIED,methods=GET; static scan only,app/api/workspace/status/route.ts
+A608,api,/api/xero-account-mapping,mixed (see guard),UNVERIFIED,methods=DELETE/GET/PUT; static scan only,app/api/xero-account-mapping/route.ts
+R001,role,"Role.ADMIN (business owner, self-registered firm)",ADMIN,UNVERIFIED,prisma enum Role; register route grants ADMIN + TRIAL,prisma/schema.prisma
+R002,role,Role.MANAGER (office),MANAGER,UNVERIFIED,prisma enum Role,prisma/schema.prisma
+R003,role,Role.USER (technician),USER,UNVERIFIED,prisma enum Role; JOB-FLOW-WALK step 1,prisma/schema.prisma
+R004,role,Client (portal login),client,UNVERIFIED,app/portal/login + requireClientAuth,lib/portal/require-client-auth.ts
+R005,role,Anonymous token holder (/sign /capture /invite /invoices/public /portal/<token>),anonymous,UNVERIFIED,noindex layouts present for all five (static); robots.txt live does not Disallow them (observed),app/*/[token]/layout.tsx
+R006,role,Platform admin (verifyAdminFromDb),ADMIN,UNVERIFIED,RULES.md rule 3,lib/admin-auth.ts
+T001,plan,"Free Trial: 15 days, 50 report credits, 30 Quick Fill",TRIAL,BROKEN,live /pricing and /signup say 50 credits; founder ruling 17/12/2026 says 10 (see D-01),lib/pricing.ts:10
+T002,plan,"Monthly A$99 incl GST, 50 reports/month, +10 first-month bonus",ACTIVE,UNVERIFIED,live /pricing observed; checkout not run (owner-gated),lib/pricing.ts
+T003,plan,"Report packs 8/$20, 25/$50, 60/$100",ACTIVE,UNVERIFIED,live /pricing observed,lib/pricing.ts
+T004,plan,Lifetime (stored plan mapped to ACTIVE),ACTIVE,UNVERIFIED,/api/checkout-lifetime exists,lib/lifetime-pricing.ts
+AD01,addon,Floor Plan Underlay (not on sale),ADMIN (billing owner),UNVERIFIED,listed on live /pricing; checkout not run (owner-gated),lib/billing/addon-registry.ts
+AD02,addon,Online Bookkeeping Connection (Xero) A$11,ADMIN (billing owner),UNVERIFIED,listed on live /pricing; checkout not run (owner-gated),lib/billing/addon-registry.ts
+AD03,addon,Migrate from Ascora A$11,ADMIN (billing owner),UNVERIFIED,listed on live /pricing; checkout not run (owner-gated),lib/billing/addon-registry.ts
+AD04,addon,Payments Collection A$11,ADMIN (billing owner),BROKEN,gates manual mark-paid; conflicts with 17/12/2026 ruling (D-02),lib/billing/addon-registry.ts
+AD05,addon,Restoration Pulse Client Comms A$11,ADMIN (billing owner),UNVERIFIED,listed on live /pricing; checkout not run (owner-gated),lib/billing/addon-registry.ts
+AD06,addon,ElevenLabs Voice A$11,ADMIN (billing owner),UNVERIFIED,listed on live /pricing; checkout not run (owner-gated),lib/billing/addon-registry.ts
+AD07,addon,Field Technician Seat A$11/seat,ADMIN (billing owner),UNVERIFIED,listed on live /pricing; checkout not run (owner-gated),lib/billing/addon-registry.ts
+AD08,addon,Client Education Library A$11,ADMIN (billing owner),UNVERIFIED,listed on live /pricing; checkout not run (owner-gated),lib/billing/addon-registry.ts
+AD09,addon,Margot AI Co-pilot A$11,ADMIN (billing owner),UNVERIFIED,listed on live /pricing; checkout not run (owner-gated),lib/billing/addon-registry.ts
+I01,integration,"Stripe (subscriptions, packs, add-ons)",system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I02,integration,Stripe Connect (client invoice payments),system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I03,integration,Mailtrap (transactional email),system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I04,integration,Xero,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I05,integration,QuickBooks,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I06,integration,MYOB,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I07,integration,ServiceM8,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I08,integration,Ascora,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I09,integration,Zoho,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I10,integration,ABR (ABN lookup),system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I11,integration,Google OAuth sign-in,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I12,integration,Google Drive / Microsoft OneDrive storage,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I13,integration,Anthropic / OpenAI (platform + BYOK),system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I14,integration,Cloudinary (media),system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I15,integration,ElevenLabs,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I16,integration,HeyGen,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I17,integration,GitHub webhook,system,UNVERIFIED,code present; no sandbox/test-mode run this round,
+I18,integration,Apple / Google Play billing (native),system,UNVERIFIED,code present; no sandbox/test-mode run this round,

@@ -58,7 +58,7 @@ import { CancellationCountdownBanner } from "@/components/billing/CancellationCo
 import TrialCountdownBanner from "@/components/billing/TrialCountdownBanner";
 import CreditExhaustModal from "@/components/billing/CreditExhaustModal";
 import { AiProviderBanner } from "@/components/dashboard/AiProviderBanner";
-import { SimpleModeExploreBanner } from "@/components/dashboard/SimpleModeExploreBanner";
+import { SimpleWorkspaceContext } from "@/app/dashboard/simple-workspace-context";
 
 const Chatbot = dynamic(() => import("@/components/Chatbot"), { ssr: false });
 import GlobalSearch from "@/components/GlobalSearch";
@@ -900,6 +900,15 @@ export default function DashboardShell({
             </div>
 
             <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+              <button
+                type="button"
+                aria-label="Search help"
+                title="Search help"
+                onClick={() => window.dispatchEvent(new CustomEvent("open-help-search"))}
+                className="inline-flex size-11 items-center justify-center rounded-lg text-neutral-700 hover:bg-neutral-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <HelpCircle size={20} aria-hidden />
+              </button>
               <NirSyncStatusBadge />
               <div
                 className={cn(
@@ -1020,13 +1029,6 @@ export default function DashboardShell({
                 cuids so the trail never shows a raw 25-char id. */}
             <MobilePullToRefresh>
               <div className="relative min-w-0">
-                {!isTechnician && !advanced && (
-                  <SimpleModeExploreBanner
-                    onSwitchToAdvanced={() => void toggleExperienceMode()}
-                    switching={savingMode}
-                    isManager={isManager}
-                  />
-                )}
                 {!isTechnician && advanced && (
                   <p className="mb-4 text-xs font-medium text-muted-foreground">
                     <span className="text-brand-harbour-700 dark:text-brand-harbour-400">
@@ -1038,7 +1040,18 @@ export default function DashboardShell({
                   </p>
                 )}
                 <AutoBreadcrumbs className="text-xs" />
-                {children}
+                <SimpleWorkspaceContext.Provider
+                  value={
+                    !isTechnician && experienceMode !== null && !advanced
+                      ? {
+                          switchToAdvanced: () => void toggleExperienceMode(),
+                          switching: savingMode,
+                        }
+                      : null
+                  }
+                >
+                  {children}
+                </SimpleWorkspaceContext.Provider>
               </div>
             </MobilePullToRefresh>
           </main>
@@ -1053,8 +1066,7 @@ export default function DashboardShell({
       {/* SP-3 T16 — credit-exhaustion modal. Listens for the
           `credit-exhausted` event; self-portals via fixed positioning. */}
       {!hideBillingNav && <CreditExhaustModal />}
-      {/* SP-8 T12 — global ⌘K help search modal. Self-portals via fixed
-          positioning; listens for the ⌘K / Ctrl+K shortcut. */}
+      {/* Opened from the Search help button. Ctrl/Cmd+K belongs to GlobalSearch. */}
       <HelpSearchModal />
     </>
   );

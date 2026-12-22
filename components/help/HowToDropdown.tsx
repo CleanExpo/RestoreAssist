@@ -106,9 +106,6 @@ export default function HowToDropdown() {
             >
               <ChromeSearch className="h-3.5 w-3.5" aria-hidden />
               Search
-              <kbd className="rounded border border-white/20 px-1 text-[10px]">
-                ⌘K
-              </kbd>
             </button>
           </div>
 

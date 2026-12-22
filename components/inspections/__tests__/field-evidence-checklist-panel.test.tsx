@@ -164,8 +164,11 @@ describe("FieldEvidenceChecklistPanel", () => {
       screen.getByRole("link", { name: /start guided capture/i }),
     ).toHaveAttribute("href", "/dashboard/inspections/insp-1/capture");
     // Nothing is known about required evidence, so the readiness figure on the
-    // job page must not claim any.
-    expect(onRequiredProgress).toHaveBeenLastCalledWith(null);
+    // job page must not claim any. The panel reports this in an effect, which
+    // can run after the text above is on screen (RA-9104).
+    await waitFor(() =>
+      expect(onRequiredProgress).toHaveBeenLastCalledWith(null),
+    );
   });
 
   it("shows progress summary first and opens required gaps by default", async () => {

@@ -147,7 +147,7 @@ export async function GET(request: NextRequest) {
     // starts empty, so this returns every observation on the platform —
     // including the free-text notes and the context Json, which carries
     // adjuster and company names. Platform-support staff only.
-    const operator = verifyPlatformSupportOperator(auth);
+    const operator = await verifyPlatformSupportOperator(auth);
     if (operator.response) return operator.response;
 
     const { searchParams } = new URL(request.url);

@@ -55,6 +55,7 @@ vi.mock("@/lib/prisma", () => ({
       findMany: (...a: unknown[]) => h.invoiceFindMany(...a),
       update: (...a: unknown[]) => h.invoiceUpdate(...a),
     },
+    invoiceAuditLog: { findMany: async () => [] },
     cronJobRun: {
       findFirst: async () => null,
       create: async () => ({ id: "run_1" }),

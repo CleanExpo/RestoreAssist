@@ -39,8 +39,8 @@ export function HomeAddons() {
   });
   return (
     <BillingGate fallback={null}>
-      <section aria-labelledby="home-addons-heading" className="space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <section aria-labelledby="home-addons-heading" className="space-y-2">
+        <div className="flex min-h-11 flex-wrap items-center justify-between gap-2">
           <h2
             id="home-addons-heading"
             className="text-lg font-semibold text-brand-navy dark:text-slate-100"
@@ -51,7 +51,7 @@ export function HomeAddons() {
           {showPageLink && (
             <Link
               href="/dashboard/addons"
-              className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+              className="text-sm font-medium text-primary underline-offset-4 hover:underline inline-flex min-h-11 items-center"
             >
               See all add-ons
             </Link>
@@ -59,6 +59,7 @@ export function HomeAddons() {
         </div>
         <AddonCardDeck
           returnTo="addons"
+          compactRow
           intro={{
             owner: HOME_ADDONS_OWNER_INTRO,
             staff: HOME_ADDONS_STAFF_INTRO,

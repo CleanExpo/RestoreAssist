@@ -117,7 +117,7 @@ export async function POST(req: NextRequest) {
         if (auth.response) return auth.response;
         // RA-7647: every self-signup is ADMIN, so the role alone let any
         // trial business mail anyone from RestoreAssist's verified sender.
-        const operator = verifyPlatformSupportOperator(auth);
+        const operator = await verifyPlatformSupportOperator(auth);
         if (operator.response) return operator.response;
 
         const baseUrl = process.env.NEXTAUTH_URL ?? "https://restoreassist.app";

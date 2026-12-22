@@ -14,7 +14,10 @@ import {
   Droplets,
   ImageIcon,
   Loader2,
+  Wand2,
 } from "lucide-react";
+import { SketchAutoPlanBuilder } from "@/components/sketch/SketchAutoPlanBuilder";
+import type { AutoLayoutResult } from "@/lib/sketch/auto-layout";
 import { prepareUnderlayFile } from "@/lib/sketch/prepare-underlay-file";
 import {
   commitUnderlayImport,
@@ -44,6 +47,11 @@ export interface SketchStartOverlayProps {
   inspectionId?: string;
   floorNumber?: number;
   onPlaceMoisture: () => void;
+  /** Build a whole plan from a typed room list. Hidden when absent. */
+  onBuildFromRoomList?: (layout: AutoLayoutResult) => void | Promise<void>;
+  /** Room list pre-filled from rooms already recorded on the job. */
+  roomListSeed?: string;
+  roomListSeedCount?: number;
   className?: string;
 }
 
@@ -57,8 +65,13 @@ export function SketchStartOverlay({
   inspectionId,
   floorNumber = 0,
   onPlaceMoisture,
+  onBuildFromRoomList,
+  roomListSeed,
+  roomListSeedCount = 0,
   className,
 }: SketchStartOverlayProps) {
+  const [roomListMode, setRoomListMode] = useState(false);
+  const [buildingPlan, setBuildingPlan] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [preparing, setPreparing] = useState(false);
@@ -169,7 +182,29 @@ export function SketchStartOverlay({
       role="region"
       aria-label="Start floor plan"
     >
-      <div className="pointer-events-auto mx-4 w-full max-w-2xl rounded-2xl border border-white/12 bg-[#0E1518]/96 backdrop-blur-md shadow-2xl p-5 sm:p-6 space-y-5">
+      <div
+        className={cn(
+          "pointer-events-auto mx-4 w-full rounded-2xl border border-white/12 bg-[#0E1518]/96 backdrop-blur-md shadow-2xl p-5 sm:p-6 space-y-5 max-h-[calc(100%-2rem)] overflow-y-auto",
+          roomListMode ? "max-w-4xl" : "max-w-2xl",
+        )}
+      >
+        {roomListMode && onBuildFromRoomList ? (
+          <SketchAutoPlanBuilder
+            seedText={roomListSeed}
+            seedCount={roomListSeedCount}
+            building={buildingPlan}
+            onBack={() => setRoomListMode(false)}
+            onBuild={async (layout) => {
+              setBuildingPlan(true);
+              try {
+                await onBuildFromRoomList(layout);
+              } finally {
+                setBuildingPlan(false);
+              }
+            }}
+          />
+        ) : (
+        <>
         <div className="space-y-1">
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand-harbour-light">
             Floor plan
@@ -273,6 +308,32 @@ export function SketchStartOverlay({
           </div>
         ) : (
           <>
+            {onBuildFromRoomList && (
+              <button
+                type="button"
+                onClick={() => setRoomListMode(true)}
+                className="group w-full rounded-xl border border-brand-harbour-light/45 bg-brand-cta/15 p-4 text-left transition-colors hover:bg-brand-cta/22"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-white">
+                    <Wand2 size={18} className="shrink-0 text-brand-harbour-light" />
+                    <span className="text-sm font-semibold">Build from a room list</span>
+                    <span className="rounded-full bg-brand-harbour-light/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-brand-harbour-light">
+                      Fastest
+                    </span>
+                  </div>
+                  {roomListSeedCount > 0 && (
+                    <span className="text-[11px] text-white/55">
+                      {roomListSeedCount} room{roomListSeedCount === 1 ? "" : "s"} on this job
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-[12px] text-white/55 leading-relaxed">
+                  Type or dictate rooms and sizes. The whole plan is laid out
+                  with shared walls and doors, ready to adjust.
+                </p>
+              </button>
+            )}
             <div className="grid gap-3 sm:grid-cols-2">
               <div
                 onDragOver={(e) => {
@@ -364,6 +425,9 @@ export function SketchStartOverlay({
               </button>
             </div>
           </>
+        )}
+
+        </>
         )}
 
         <input

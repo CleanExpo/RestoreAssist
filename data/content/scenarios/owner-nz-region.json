@@ -1,0 +1,27 @@
+{
+  "id": "owner-nz-region",
+  "title": "Choose a New Zealand region during business setup",
+  "persona": "owner",
+  "claimType": "storm",
+  "country": "NZ",
+  "region": "Auckland",
+  "steps": [
+    {
+      "action": "Open Business details for a storm restoration business and select New Zealand.",
+      "expected": "The Region field offers a list of New Zealand regions including Auckland."
+    },
+    {
+      "action": "Try to enter Akl as a new region.",
+      "expected": "The field only accepts a region from the list. Akl cannot be saved as a separate value."
+    },
+    {
+      "action": "Select Auckland, complete the other required fields and save. Reopen Business details.",
+      "expected": "New Zealand and Auckland are still selected."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-owner.md",
+    "finding": 19
+  },
+  "status": "capability"
+}

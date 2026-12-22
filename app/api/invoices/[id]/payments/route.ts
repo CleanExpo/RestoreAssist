@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { closeStaleCheckouts } from "@/lib/invoices/checkout-session";
 import { prisma } from "@/lib/prisma";
 import { PaymentMethod } from "@prisma/client";
 import { isDraft, isCancelled } from "@/lib/invoice-status";
@@ -314,12 +315,18 @@ export async function POST(
         });
       }
       if (result.kind === "over-allocation") {
+        // This can be the retry of a payment that was saved just before the
+        // server stopped, with the page for the old balance still open.
+        await closeStaleCheckouts(id);
         return apiError(request, {
           code: "VALIDATION",
           message: "Payment amount exceeds amount due",
           status: 400,
         });
       }
+
+      // The balance has changed, so a payment page for the old one must go.
+      await closeStaleCheckouts(id);
 
       return NextResponse.json(
         {

@@ -90,6 +90,8 @@ const ENV_NAMES = new Set([
   "PILOT_TESTER_JUDGE_API_KEY",
   "ELEVENLABS_API_KEY",
   "HEYGEN_API_KEY",
+  // Jev (TypeSafe System One), the learning harness judge.
+  "TYPESAFE_API_KEY",
   // Read by the installed SDKs themselves.
   "ANTHROPIC_AUTH_TOKEN",
   "OPENAI_ADMIN_KEY",
@@ -582,8 +584,11 @@ describe("who can reach a key that RestoreAssist pays for", () => {
       "lib/heygen/client.ts": 4,
       // Presence checks and the variable catalogue: no model call.
       "lib/connections/status.ts": 1,
-      "lib/env.ts": 13,
+      "lib/env.ts": 15,
       "lib/workspace/provider-connections.ts": 1,
+      // Learning harness judge (Jev). Run only by scripts/learning-harness-run.ts
+      // and the nightly workflow; no route imports it; dark without its key.
+      "lib/knowledge-factory/harness/jev-judge.ts": 4,
     });
   });
 
@@ -754,7 +759,8 @@ describe("who can reach a key that RestoreAssist pays for", () => {
       "lib/services/ai/import-sketch-from-image.ts": ["sketch-reader-fallback"],
       // Model router and hosted client: existing paths, not changed here.
       "lib/ai/adjuster-agent.ts": ["restoreassist-ai-client"],
-      "lib/ai/contents-manifest.ts": ["model-router"],
+      // lib/ai/contents-manifest.ts no longer imports the router: its caller
+      // passes the workspace dispatcher (budget enforced, usage logged).
       "lib/ai/index.ts": ["model-router", "restoreassist-ai-client"],
       "lib/ai/lifecycle/on-close.ts": ["model-router"],
       "lib/ai/model-router.ts": ["gemma-client", "restoreassist-ai-client"],

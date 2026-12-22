@@ -5,7 +5,10 @@ import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { resolveInspectionReach } from "@/lib/auth/assert-tenancy";
 
-/** GET — org-scoped scheduled visits for the calendar (P5 JobAppointment.startsAt). */
+/**
+ * GET — org-scoped visits on at any time from `from` to `to`. A visit that started
+ * before the range and is still going is included.
+ */
 export async function GET(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
@@ -50,7 +53,8 @@ export async function GET(request: NextRequest) {
     const rows = await prisma.jobAppointment.findMany({
       where: {
         status: { not: "CANCELLED" },
-        startsAt: { gte: from, lte: to },
+        startsAt: { lte: to },
+        endsAt: { gt: from },
         inspection: reach.data,
       },
       orderBy: { startsAt: "asc" },

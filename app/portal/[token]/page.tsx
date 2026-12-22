@@ -1,4 +1,5 @@
 import { resolvePortalAccess } from "@/lib/portal/resolve-portal-inspection";
+import { loadBusinessContactForJob, loadBusinessContactForPortalToken, telHref } from "@/lib/portal/business-contact";
 import { PortalLinkExpired } from "@/components/portal/PortalLinkExpired";
 import { PortalTokenAccessFallback } from "@/components/portal/PortalTokenAccessFallback";
 import { prisma } from "@/lib/prisma";
@@ -26,6 +27,7 @@ import {
   ClientPortalShell,
 } from "@/components/portal/ClientPortalShell";
 import { ClientPortalReportReady } from "@/components/portal/ClientPortalReportReady";
+import { PortalPaySection } from "@/components/portal/PortalPaySection";
 import { ClientPortalPanel } from "@/components/portal/ClientPortalPanel";
 import { clientPortalPanelPadding } from "@/lib/portal/client-portal-theme";
 import { formatAttendanceDateEnAuLong } from "@/lib/inspections/format-attendance-date";
@@ -41,7 +43,12 @@ export default async function ClientPortalPage({ params }: PageProps) {
 
   const resolved = await resolvePortalAccess(token);
   if (resolved.kind !== "inspection") {
-    return <PortalTokenAccessFallback resolved={resolved} />;
+    return (
+      <PortalTokenAccessFallback
+        resolved={resolved}
+        business={await loadBusinessContactForPortalToken(token)}
+      />
+    );
   }
   const inspectionId = resolved.inspectionId;
   const showInteractiveActions = resolved.accessMode === "INTERACTIVE";
@@ -76,7 +83,7 @@ export default async function ClientPortalPage({ params }: PageProps) {
   });
 
   if (!inspection) {
-    return <PortalLinkExpired />;
+    return <PortalLinkExpired business={await loadBusinessContactForPortalToken(token)} />;
   }
 
   const reportReady = inspection.report?.status === "COMPLETED";
@@ -100,6 +107,7 @@ export default async function ClientPortalPage({ params }: PageProps) {
     : null;
 
   const org = inspection.user.organization;
+  const contact = await loadBusinessContactForJob(inspection.userId, inspection.createdAt);
 
   const inspectionDate =
     formatAttendanceDateEnAuLong(inspection.inspectionDate) ?? undefined;
@@ -130,15 +138,20 @@ export default async function ClientPortalPage({ params }: PageProps) {
         <ClientPortalPanel role="status">
           <p className="text-sm font-semibold text-white/90">View only</p>
           <p className="mt-1 text-sm text-slate-400">
-            This link cannot be used to upload or sign. Ask your restoration
-            team for a new link if you need to respond on this job.
+            This link cannot be used to upload or sign. Ask{" "}
+            {contact?.name || "your restoration team"} for a new link if you need to respond.
           </p>
+          {contact?.phone && (
+            <a className="mt-2 inline-block text-sm underline" href={telHref(contact.phone)}>
+              Contact {contact.name || "your restoration team"} on {contact.phone}
+            </a>
+          )}
         </ClientPortalPanel>
       )}
 
       {showInteractiveActions && (
         <div id={PORTAL_SECTION_IDS.approvals} className="scroll-mt-6">
-          <ClientPortalAuthorities token={token} />
+          <ClientPortalAuthorities token={token} businessPhone={contact?.phone} />
         </div>
       )}
 
@@ -181,8 +194,9 @@ export default async function ClientPortalPage({ params }: PageProps) {
       )}
 
       {reportReady && (
-        <div id={PORTAL_SECTION_IDS.report} className="scroll-mt-6">
+        <div id={PORTAL_SECTION_IDS.report} className="scroll-mt-6 space-y-5">
           <ClientPortalReportReady token={token} />
+          <PortalPaySection token={token} />
         </div>
       )}
 

@@ -33,27 +33,23 @@ describe("ClaimContextBanner (RA-8337)", () => {
     stubClaimContext(["client", "s500", "loss_date", "baseline"]);
     render(<ClaimContextBanner inspectionId="insp-1" />);
 
-    const client = await screen.findByRole("link", {
-      name: "Customer linked to job",
-    });
-    expect(client).toHaveAttribute(
-      "href",
-      "/dashboard/inspections/insp-1?tab=insurer",
-    );
     expect(
-      screen.getByRole("link", { name: "Water category and class" }),
+      await screen.findByRole("link", { name: "Water category and class" }),
     ).toHaveAttribute("href", "/dashboard/inspections/insp-1?tab=classification");
     expect(
       screen.getByRole("link", { name: "Baseline moisture" }),
-    ).toHaveAttribute("href", "/dashboard/inspections/insp-1?tab=moisture");
+    ).toHaveAttribute("href", "/dashboard/inspections/insp-1/field#readings");
     expect(screen.queryByText(/client, s500/)).not.toBeInTheDocument();
     expect(screen.queryByText(/\bloss_date\b/)).not.toBeInTheDocument();
   });
 
-  it("does not link date of loss to a tab that cannot set it", async () => {
-    stubClaimContext(["loss_date"]);
+  it.each([
+    ["loss_date", /Date of loss/],
+    ["client", /Customer linked to job/],
+  ])("does not link %s to a tab that cannot set it", async (id, label) => {
+    stubClaimContext([id]);
     render(<ClaimContextBanner inspectionId="insp-1" />);
-    expect(await screen.findByText(/Date of loss/)).toBeInTheDocument();
+    expect(await screen.findByText(label)).toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 });

@@ -7,11 +7,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { apiError, fromException } from "@/lib/api-errors";
 import { applyRateLimit } from "@/lib/rate-limiter";
+import { isChargeable } from "@/lib/invoices/chargeable";
 import { isPublicTokenValid } from "@/lib/invoices/public-token";
+import { getInvoiceOnlinePayment } from "@/lib/invoices/online-payment-availability";
+import { getFinancePartnerUrl } from "@/lib/invoices/finance-link";
 import {
   PUBLIC_INVOICE_SELECT,
   type PublicInvoiceDto,
 } from "@/lib/invoices/public-invoice-dto";
+import { invoiceSeller } from "@/lib/invoices/invoice-seller";
 
 type SelectedInvoice = NonNullable<
   Awaited<ReturnType<typeof prisma.invoice.findFirst<{ select: typeof PUBLIC_INVOICE_SELECT }>>>
@@ -59,17 +63,22 @@ function toPublicInvoiceDto(invoice: SelectedInvoice): PublicInvoiceDto {
       total: li.total,
       sortOrder: li.sortOrder,
     })),
-    contractor: invoice.user
-      ? {
-          businessName: invoice.user.businessName,
-          businessABN: invoice.user.businessABN,
-          businessAddress: invoice.user.businessAddress,
-          businessPhone: invoice.user.businessPhone,
-          businessEmail: invoice.user.businessEmail,
-          businessLogo: invoice.user.businessLogo,
-        }
-      : null,
+    // Reshaped to the same six business fields as before; only the source
+    // changed, from the staff member to the business (invoiceSeller).
+    contractor: invoice.user ? publicContractor(invoice.user) : null,
     expiresAt: invoice.publicTokenExpiresAt,
+  };
+}
+
+function publicContractor(user: Parameters<typeof invoiceSeller>[0]) {
+  const seller = invoiceSeller(user);
+  return {
+    businessName: seller.businessName,
+    businessABN: seller.businessABN,
+    businessAddress: seller.businessAddress,
+    businessPhone: seller.businessPhone,
+    businessEmail: seller.businessEmail,
+    businessLogo: seller.businessLogo,
   };
 }
 
@@ -135,7 +144,35 @@ export async function GET(
         .catch(() => undefined);
     }
 
-    return NextResponse.json({ invoice: toPublicInvoiceDto(invoice!) });
+    // Payment options for the person holding the link: a yes/no for online
+    // payment (never the reason, which is the restorer's business) and the
+    // optional finance partner link. Kept beside the DTO, not in it, so the
+    // allowlisted invoice shape is unchanged.
+    const dto = toPublicInvoiceDto(invoice!);
+    // The checkout's own rule, so Pay now never shows on an invoice it refuses.
+    const payable = isChargeable(dto);
+    // Best-effort: a failed payment lookup hides Pay now; it never stops the
+    // homeowner seeing the invoice.
+    let online = false;
+    if (payable) {
+      try {
+        const owner = await prisma.invoice.findUnique({
+          where: { id: dto.id },
+          select: { workspaceId: true, userId: true, createdAt: true },
+        });
+        online = owner ? (await getInvoiceOnlinePayment(owner)).available : false;
+      } catch (err) {
+        console.error("[invoice-public] payment availability lookup failed:", err);
+        online = false;
+      }
+    }
+    return NextResponse.json({
+      invoice: dto,
+      payment: {
+        online,
+        financeUrl: payable ? getFinancePartnerUrl(dto.amountDue, dto.currency) : null,
+      },
+    });
   } catch (err) {
     return fromException(request, err, { stage: "invoice-public-get" });
   }

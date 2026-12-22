@@ -1,0 +1,27 @@
+{
+  "id": "owner-job-number",
+  "title": "Find a contents job by the number given to the caller",
+  "persona": "owner",
+  "claimType": "contents",
+  "country": "AU",
+  "region": "VIC",
+  "steps": [
+    {
+      "action": "Log a contents job and note the job number on the confirmation.",
+      "expected": "The confirmation gives a business job number that can be read back to the caller."
+    },
+    {
+      "action": "Search My Jobs using that number alone.",
+      "expected": "The matching job appears with the business job number first and the inspection reference underneath."
+    },
+    {
+      "action": "Open the result and search again using its inspection reference.",
+      "expected": "The job heading uses the original business number and the second search returns the same job."
+    }
+  ],
+  "sourceFinding": {
+    "file": "walkthrough-astra-navigation.md",
+    "finding": 1
+  },
+  "status": "capability"
+}

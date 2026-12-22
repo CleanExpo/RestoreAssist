@@ -11,20 +11,40 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // Child client components are stubbed so this test stays focused on the
 // server component's own render output.
 vi.mock("next/navigation", () => ({ notFound: vi.fn() }));
+vi.mock("@/lib/entitlements", () => ({ isAddonEntitledForResource: vi.fn().mockResolvedValue(false) }));
+vi.mock("@/lib/portal/business-contact", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  loadBusinessContactForJob: vi.fn(),
+}));
 vi.mock("@/lib/portal-token", () => ({ verifyPortalToken: vi.fn() }));
 vi.mock("@/lib/portal/lookup-portal-account", () => ({
   lookupPortalAccount: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
+    clientPortalAccount: { findUnique: vi.fn().mockResolvedValue(null) },
     inspection: { findFirst: vi.fn(), findUnique: vi.fn() },
   },
+}));
+const pausedDryingLoader = vi.hoisted(() => vi.fn().mockResolvedValue([
+  { room: "Kitchen", summary: "Kitchen: at the dry standard", days: [] },
+]));
+vi.mock("@/lib/portal/drying-progress", () => ({
+  loadPortalDryingProgress: pausedDryingLoader,
+}));
+vi.mock("@/components/portal/PortalDryingProgress", () => ({
+  PortalDryingProgress: () => <div>Kitchen: at the dry standard</div>,
 }));
 vi.mock("@/components/portal/ClientPortalLiveHub", () => ({
   ClientPortalLiveHub: () => null,
 }));
+vi.mock("@/components/portal/PortalPaySection", () => ({
+  PortalPaySection: () => null,
+}));
 vi.mock("@/components/portal/ClientPortalAuthorities", () => ({
-  ClientPortalAuthorities: () => <div data-testid="portal-authorities" />,
+  ClientPortalAuthorities: ({ businessPhone }: { businessPhone?: string | null }) => (
+    <div data-testid="portal-authorities">{businessPhone}</div>
+  ),
 }));
 vi.mock("@/components/portal/ClientPortalUpload", () => ({
   ClientPortalUpload: () => <div data-testid="portal-upload" />,
@@ -41,6 +61,7 @@ vi.mock("@/components/portal/PortalContentHub", () => ({
 }));
 
 import { verifyPortalToken } from "@/lib/portal-token";
+import { loadBusinessContactForJob } from "@/lib/portal/business-contact";
 import { lookupPortalAccount } from "@/lib/portal/lookup-portal-account";
 import { prisma } from "@/lib/prisma";
 import { MAX_PORTAL_AFFECTED_AREAS } from "@/lib/portal/portal-affected-areas";
@@ -59,16 +80,18 @@ const p = prisma as unknown as {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(loadBusinessContactForJob).mockResolvedValue({ name: "Acme", phone: "07 5555 1234" });
   mLookup.mockResolvedValue(null);
   mVerify.mockReturnValue({ inspectionId: "insp_1" });
   p.inspection.findFirst.mockResolvedValue(null);
   p.inspection.findUnique.mockResolvedValue({
     id: "insp_1",
+    userId: "creator",
     inspectionNumber: "INSP-001",
     createdAt: new Date("2026-06-01T00:00:00Z"),
     propertyAddress: "12 Test St, Brisbane",
     technicianName: "Alex Tech",
-    user: { organization: null },
+    user: { organization: { name: "Later employer" } },
     affectedAreas: [
       {
         id: "area_1",
@@ -94,8 +117,8 @@ describe("ClientPortalPage — expired token recovery (RA-7551)", () => {
     render(jsx);
 
     expect(screen.getByTestId("portal-link-expired")).toBeInTheDocument();
-    expect(screen.getByText(/job link has expired/i)).toBeInTheDocument();
-    const inviteLinks = screen.getAllByRole("link", {
+    expect(screen.getByText(/this job link has expired/i)).toBeInTheDocument();
+    const inviteLinks = screen.queryAllByRole("link", {
       name: /request a new invite/i,
     });
     expect(inviteLinks.length).toBeGreaterThan(0);
@@ -152,10 +175,21 @@ describe("ClientPortalPage — view-only links (RA-7634)", () => {
   it("a legacy HMAC link is view-only too", async () => {
     render(await ClientPortalPage({ params }));
 
+    expect(loadBusinessContactForJob).toHaveBeenCalledWith("creator", new Date("2026-06-01T00:00:00Z"));
+    expect(screen.getByRole("link", { name: "Contact Acme on 07 5555 1234" }))
+      .toHaveAttribute("href", "tel:0755551234");
+
     expect(screen.getByText("12 Test St, Brisbane")).toBeInTheDocument();
     expect(screen.getByText("View only")).toBeInTheDocument();
     expect(screen.queryByTestId("portal-authorities")).not.toBeInTheDocument();
     expect(screen.queryByTestId("portal-upload")).not.toBeInTheDocument();
+  });
+
+  it("shows generic instructions without a phone when the tenant is unknown", async () => {
+    vi.mocked(loadBusinessContactForJob).mockResolvedValueOnce(null);
+    render(await ClientPortalPage({ params }));
+    expect(screen.getByText(/Ask your restoration team for a new link/)).toBeInTheDocument();
+    expect(document.querySelector('a[href^="tel:"]')).toBeNull();
   });
 
   it("an expiring account link keeps approvals and uploads", async () => {
@@ -166,7 +200,7 @@ describe("ClientPortalPage — view-only links (RA-7634)", () => {
     render(await ClientPortalPage({ params }));
 
     expect(screen.queryByText("View only")).not.toBeInTheDocument();
-    expect(screen.getByTestId("portal-authorities")).toBeInTheDocument();
+    expect(screen.getByTestId("portal-authorities")).toHaveTextContent("07 5555 1234");
     expect(screen.getByTestId("portal-upload")).toBeInTheDocument();
   });
 });
@@ -179,6 +213,26 @@ describe("ClientPortalPage — scope copy (audit)", () => {
     expect(
       screen.queryByText("Restoration work item included"),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("UNI-4249: the homeowner page pauses the new drying panel", () => {
+  it("does not load or render the indicator, and retains report, scope and contact", async () => {
+    const fixture = await p.inspection.findUnique();
+    p.inspection.findUnique.mockResolvedValueOnce({
+      ...fixture,
+      report: { status: "COMPLETED", id: "r_1" },
+    });
+
+    render(await ClientPortalPage({ params }));
+
+    expect(screen.queryByText(/at the dry standard/i)).not.toBeInTheDocument();
+    expect(pausedDryingLoader).not.toHaveBeenCalled();
+    expect(screen.getByText("Extract standing water")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View report (PDF)" }))
+      .toHaveAttribute("href", "/api/portal/tok/pdf");
+    expect(screen.getByRole("link", { name: "Contact Acme on 07 5555 1234" }))
+      .toHaveAttribute("href", "tel:0755551234");
   });
 });
 
