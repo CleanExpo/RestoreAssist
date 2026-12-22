@@ -41,13 +41,23 @@ function appendUnsubscribeText(text: string, unsubscribeUrl?: string): string {
   return `${text}\n\nStop automated progress emails: ${unsubscribeUrl}`;
 }
 
+/** Left out when the portal could not show this job yet. */
+function progressLine(portalUrl: string | null): string {
+  return portalUrl ? `View live progress: ${portalUrl}\n\n` : "";
+}
+
 function shell(
   title: string,
   bodyHtml: string,
-  portalUrl: string,
+  portalUrl: string | null,
   unsubscribeUrl?: string,
 ): string {
-  const safeUrl = escapeHtml(portalUrl);
+  const button = portalUrl
+    ? `
+      <div style="text-align: center; margin: 32px 0 8px;">
+        <a href="${escapeHtml(portalUrl)}" style="display: inline-block; background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%); color: #ffffff; text-decoration: none; padding: 14px 32px; border-radius: 10px; font-weight: 600; font-size: 15px;">View live progress</a>
+      </div>`
+    : "";
   return `<!DOCTYPE html>
 <html>
   <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #f8fafc;">
@@ -56,10 +66,7 @@ function shell(
       <p style="color: rgba(255,255,255,0.95); margin: 8px 0 0; font-size: 15px;">${escapeHtml(title)}</p>
     </div>
     <div style="background: #ffffff; border-radius: 0 0 16px 16px; padding: 32px;">
-      ${bodyHtml}
-      <div style="text-align: center; margin: 32px 0 8px;">
-        <a href="${safeUrl}" style="display: inline-block; background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 100%); color: #ffffff; text-decoration: none; padding: 14px 32px; border-radius: 10px; font-weight: 600; font-size: 15px;">View live progress</a>
-      </div>
+      ${bodyHtml}${button}
       <p style="font-size: 13px; color: #64748b; margin-top: 24px;">This is an automated update from ${escapeHtml(BRAND_NAME)}. Please do not reply to this email.</p>
       ${unsubscribeFooterHtml(unsubscribeUrl)}
     </div>
@@ -74,7 +81,7 @@ function shell(
  */
 export function renderStepTransitionEmail(
   feed: ClientFeed,
-  portalUrl: string,
+  portalUrl: string | null,
   unsubscribeUrl?: string,
 ): RenderedPulseEmail {
   const stage = feed.currentStep;
@@ -105,9 +112,7 @@ There is an update on your restoration job. It is now at the "${stage}" stage �
 
 ${textSteps}
 
-View live progress: ${portalUrl}
-
-This is an automated update from ${BRAND_NAME}. Please do not reply to this email.`;
+${progressLine(portalUrl)}This is an automated update from ${BRAND_NAME}. Please do not reply to this email.`;
 
   return {
     templateKey: "pulse-step-transition",
@@ -129,7 +134,7 @@ const DRYING_STATUS_LABEL: Record<AreaDryingState["status"], string> = {
  */
 export function renderDryingUpdateEmail(
   areas: AreaDryingState[],
-  portalUrl: string,
+  portalUrl: string | null,
   unsubscribeUrl?: string,
 ): RenderedPulseEmail {
   const subject = "Drying update for your property";
@@ -163,9 +168,7 @@ Here is the latest on the drying progress at your property.
 
 ${textRows}
 
-View live progress: ${portalUrl}
-
-This is an automated update from ${BRAND_NAME}. Please do not reply to this email.`;
+${progressLine(portalUrl)}This is an automated update from ${BRAND_NAME}. Please do not reply to this email.`;
 
   return {
     templateKey: "pulse-drying-update",
@@ -182,7 +185,7 @@ This is an automated update from ${BRAND_NAME}. Please do not reply to this emai
  */
 export function renderDailyDigestEmail(
   digest: DailyDigestData,
-  portalUrl: string,
+  portalUrl: string | null,
   unsubscribeUrl?: string,
 ): RenderedPulseEmail {
   const subject = `Drying update — ${digest.areasAtGoal} of ${digest.totalAreas} areas at drying goal`;
@@ -206,9 +209,7 @@ Hello,
 Here is today's drying update for your property: ${digest.areasAtGoal} of ${digest.totalAreas} areas are at drying goal.
 ${nextVisitText}
 
-View live progress: ${portalUrl}
-
-This is an automated update from ${BRAND_NAME}. Please do not reply to this email.`;
+${progressLine(portalUrl)}This is an automated update from ${BRAND_NAME}. Please do not reply to this email.`;
 
   return {
     templateKey: "pulse-daily-digest",
@@ -227,7 +228,7 @@ This is an automated update from ${BRAND_NAME}. Please do not reply to this emai
  */
 export function renderCodeOfPracticeUpdateEmail(
   feed: ClientFeed,
-  portalUrl: string,
+  portalUrl: string | null,
   unsubscribeUrl?: string,
 ): RenderedPulseEmail {
   const stage = feed.currentStep;
@@ -244,9 +245,7 @@ Hello,
 
 It has been a little while since your last update, so here is where things stand. Your claim is at the "${stage}" stage — ${pct}% of the way through.
 
-View live progress: ${portalUrl}
-
-This is an automated update from ${BRAND_NAME}. Please do not reply to this email.`;
+${progressLine(portalUrl)}This is an automated update from ${BRAND_NAME}. Please do not reply to this email.`;
 
   return {
     templateKey: "pulse-cop-update",

@@ -14,12 +14,13 @@ const mocks = vi.hoisted(() => ({
   transaction: vi.fn(), inspectionFind: vi.fn(), inspectionUpdate: vi.fn(), inspectionWrite: vi.fn(),
   idemComplete: vi.fn(), idemFind: vi.fn(), reportFind: vi.fn(),
 }));
+vi.mock("@/lib/clients/client-write-lock", () => ({ lockClientWrites: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: mocks.session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
   $transaction: mocks.transaction,
   user: { findUnique: mocks.user },
-  client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+  client: { findFirst: mocks.clientFind, createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
   report: { create: mocks.create, findFirst: mocks.reportFind },
   inspection: { findFirst: mocks.inspectionFind, updateMany: mocks.inspectionUpdate },
   idempotencyRecord: { updateMany: mocks.idemComplete, findUnique: mocks.idemFind },
@@ -36,7 +37,7 @@ vi.mock("@/lib/report-limits", () => ({
   refundCreditsAndTrackUsage: mocks.refund,
 }));
 vi.mock("@/lib/analytics/first-report-saved", () => ({ recordFirstReportSaved: mocks.firstSaved }));
-vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveReportFinancialReach: vi.fn(), resolveInspectionWrite: mocks.inspectionWrite }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveReportFinancialReach: vi.fn(), resolveInspectionWrite: mocks.inspectionWrite, resolveClientMatchScope: async () => ({ workspaceId: null }) }));
 vi.mock("@/lib/services/ai/generate-enhanced-report", () => ({
   enhancedReportJurisdiction: vi.fn(), resolveEnhancedReportStateInfo: vi.fn(),
 }));
@@ -83,8 +84,9 @@ beforeEach(() => {
   mocks.deduct.mockResolvedValue(undefined);
   mocks.refund.mockResolvedValue({ refunded: true });
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
-    report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate },
-    client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+    report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate, findFirst: async () => ({ clientId: "synthetic-job-client" }) },
+    client: { findFirst: mocks.clientFind, createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
+    $queryRaw: async () => [],
     idempotencyRecord: { updateMany: mocks.idemComplete },
   }));
   mocks.idemComplete.mockResolvedValue({ count: 1 });

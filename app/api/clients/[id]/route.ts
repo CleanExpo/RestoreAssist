@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { sanitizeString } from "@/lib/sanitize";
+import { lockClientWrites } from "@/lib/clients/client-write-lock";
+import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
+import { lowerPlainEmail } from "@/lib/validation/email";
+import { sanitizeForPostgresText, sanitizeString } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
@@ -19,7 +22,6 @@ import { scheduleZohoCustomerPush } from "@/lib/integrations/zoho/queue";
 import {
   recordPulseAddressLock,
   recordPulseOptOut,
-  type PulseConsentDb,
 } from "@/lib/pulse/opt-out";
 import { moneySafe } from "@/lib/auth/redact-money";
 
@@ -163,7 +165,9 @@ export async function PUT(
     const { id } = await params;
     const body = await request.json();
     const name = sanitizeString(body.name, 200);
-    const email = sanitizeString(body.email, 320).toLowerCase();
+    // Kept as typed: an encoded apostrophe is an address mail cannot reach.
+    const typedEmail = typeof body.email === "string" ? body.email.trim() : "";
+    const email = lowerPlainEmail(typedEmail);
     const phone = sanitizeString(body.phone, 50);
     const address = sanitizeString(body.address, 500);
     const company = sanitizeString(body.company, 200);
@@ -180,6 +184,15 @@ export async function PUT(
       });
     }
     const notes = notesResult.value;
+    // Refused, not cleaned: cleaning could turn it into someone else's address.
+    if (email.length > 320 || sanitizeForPostgresText(typedEmail) !== typedEmail) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "Enter a valid email address",
+        status: 400,
+        fields: { email: "Enter a valid email address" },
+      });
+    }
 
     if (!name || !email) {
       return apiError(request, {
@@ -239,30 +252,44 @@ export async function PUT(
       });
     }
 
+    const staleResponse = () =>
+      apiError(request, {
+        code: "CONFLICT",
+        message: "Someone else just changed this client. Reload the page and try again.",
+        status: 409,
+      });
+    // The address the form was opened with. If it has changed since, saving
+    // the form would put the old address back.
+    if (typeof body.loadedEmail === "string" && body.loadedEmail !== existingClient.email) {
+      return staleResponse();
+    }
+
     // Check if email is being changed and if it conflicts with another client
     // RA-8535: compared without case, so "Jo@X.com" and "jo@x.com" are one
     // person. The stored value is whatever this request sends.
-    if (email !== existingClient.email) {
-      const emailConflict = await prisma.client.findFirst({
+    const emailChanged = email !== existingClient.email;
+    const findEmailConflict = (db: Pick<typeof prisma, "client">) =>
+      db.client.findFirst({
         where: {
           email: { equals: email, mode: "insensitive" },
           userId: session.user.id,
           id: { not: id },
         },
       });
-
-      if (emailConflict) {
-        return apiError(request, {
-          code: "CONFLICT",
-          message: "Client with this email already exists",
-          status: 409,
-        });
-      }
+    const emailConflictResponse = () =>
+      apiError(request, {
+        code: "CONFLICT",
+        message: "Client with this email already exists",
+        status: 409,
+      });
+    if (emailChanged && (await findEmailConflict(prisma))) {
+      return emailConflictResponse();
     }
 
-    const clientData = {
+    const clientData = (emailChanged: boolean) => ({
       name,
-      email,
+      // Left out when unchanged, so a slow save cannot undo a newer address.
+      ...(emailChanged ? { email } : {}),
       phone,
       address,
       company,
@@ -277,11 +304,13 @@ export async function PUT(
       // null clears it (back to RA defaults at render time).
       ...(brandLogoUrl !== undefined ? { brandLogoUrl } : {}),
       ...(brandPrimaryColor !== undefined ? { brandPrimaryColor } : {}),
-    };
-    const writeClient = (db: Pick<typeof prisma, "client">) =>
+    });
+    const writeClient = (db: Pick<typeof prisma, "client">, emailChanged: boolean) =>
       db.client.update({
-        where: { id, userId: session.user.id },
-        data: clientData,
+        // Writers that skip the lock below, such as an import, may have changed
+        // the address: then nothing matches and nothing is saved.
+        where: { id, userId: session.user.id, email: existingClient.email },
+        data: clientData(emailChanged),
         include: {
           _count: {
             select: { reports: true },
@@ -289,43 +318,64 @@ export async function PUT(
         },
       });
 
-    const lockReplacedAddress =
-      existingClient.pulseOptOut && email !== existingClient.email;
+    const staleOrThrow = (error: unknown) => {
+      if ((error as { code?: string } | null)?.code === "P2025") return "stale" as const;
+      throw error;
+    };
 
-    let client;
-    if (lockReplacedAddress) {
-      // Lock the withdrawn address and replace the email in one transaction:
-      // a missing writer must not leave the old address free to mail.
-      const lockThenReplace = async (db: PulseConsentDb) => {
-        await recordPulseAddressLock({
-          ownerUserId: session.user.id,
-          email: existingClient.email,
-          sourceClientId: id,
-          requireOrganisation: true,
-          db,
-        });
-        return writeClient(db);
-      };
-      client =
-        typeof prisma.$transaction === "function"
-          ? await prisma.$transaction(lockThenReplace)
-          : await lockThenReplace(prisma);
-    } else if (body.pulseOptOut === true && !existingClient.pulseOptOut) {
-      console.info("[pulse:opt-out]", {
-        clientId: id,
-        source: "contractor",
-        userId: session.user.id,
-      });
-      await recordPulseOptOut({
-        clientId: id,
-        ownerUserId: session.user.id,
-        email,
-        optOutNamedClient: true,
-      });
-      client = await writeClient(prisma);
-    } else {
-      client = await writeClient(prisma);
-    }
+    // One transaction, so a refused or failed edit records nothing. Replacing
+    // an email: check it again once no other screen can add it, and lock a
+    // withdrawn address, because a missing writer must not leave the old
+    // address free to mail.
+    const client =
+      emailChanged || (body.pulseOptOut === true && !existingClient.pulseOptOut)
+        ? await prisma.$transaction(async (tx) => {
+            await lockClientWrites(tx, session.user.id);
+            // Read again under the lock: another edit may have replaced the
+            // address or recorded a withdrawal since the first read.
+            const current = await tx.client.findFirst({
+              where: { id, userId: session.user.id },
+              select: { email: true, pulseOptOut: true },
+            });
+            // A withdrawal belongs to the address it was given for, so never
+            // carry one over to an address another edit has just put in.
+            if (!current || current.email !== existingClient.email) return "stale" as const;
+            const optingOut = body.pulseOptOut === true && !current.pulseOptOut;
+            if (
+              emailChanged &&
+              ((await findEmailConflict(tx)) ||
+                (await clientsHoldingEmail(tx, session.user.id, email)).some((held) => held.id !== id))
+            ) {
+              return null;
+            }
+            if (optingOut) {
+              console.info("[pulse:opt-out]", {
+                clientId: id,
+                source: "contractor",
+                userId: session.user.id,
+              });
+              await recordPulseOptOut({
+                clientId: id,
+                ownerUserId: session.user.id,
+                email: emailChanged ? email : current.email,
+                optOutNamedClient: true,
+                db: tx,
+              });
+            }
+            if (emailChanged && current.pulseOptOut) {
+              await recordPulseAddressLock({
+                ownerUserId: session.user.id,
+                email: current.email,
+                sourceClientId: id,
+                requireOrganisation: true,
+                db: tx,
+              });
+            }
+            return writeClient(tx, emailChanged);
+          }).catch(staleOrThrow)
+        : await writeClient(prisma, false).catch(staleOrThrow);
+    if (client === "stale") return staleResponse();
+    if (!client) return emailConflictResponse();
 
     scheduleZohoCustomerPush(session.user.id, {
       id: client.id,

@@ -1,3 +1,6 @@
+import { onlyEmailInText } from "@/lib/contact-email";
+import { lowerPlainEmail } from "@/lib/validation/email";
+
 /**
  * The one rule for which client a job's email goes to (RA-7997).
  *
@@ -7,10 +10,14 @@
  * because it is the record the report itself is addressed to. A linked report
  * client with a blank address means no recipient, never the job's client: the
  * two links are independent, so that could send one client's report to another.
+ * For the same reason, a report with no client of its own but written for
+ * another email (or two, or one that can't be read) also means no recipient.
  */
 export interface ClientRecipientSources<C extends { email?: string | null }> {
   reportClient?: C | null;
   inspectionClient?: C | null;
+  /** The contact text typed on the report. Always pass it when there is one. */
+  reportContactDetails: string | null | undefined;
 }
 
 export interface ResolvedClientRecipient<C> {
@@ -23,5 +30,10 @@ export function resolveClientRecipient<C extends { email?: string | null }>(
 ): ResolvedClientRecipient<C> | null {
   const client = sources.reportClient ?? sources.inspectionClient;
   const email = client?.email?.trim();
-  return client && email ? { client, email } : null;
+  if (!client || !email) return null;
+  if (!sources.reportClient && sources.reportContactDetails?.includes("@")) {
+    const writtenFor = onlyEmailInText(sources.reportContactDetails);
+    if (!writtenFor || lowerPlainEmail(writtenFor) !== lowerPlainEmail(email)) return null;
+  }
+  return { client, email };
 }

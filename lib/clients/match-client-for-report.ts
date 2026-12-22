@@ -1,4 +1,7 @@
 import type { Prisma } from "@prisma/client";
+import { lockClientWrites } from "@/lib/clients/client-write-lock";
+import type { ClientMatchScope } from "@/lib/auth/assert-tenancy";
+import { clientsHoldingEmail, usableClient } from "@/lib/clients/match-client-for-intake";
 
 export interface ReportClientInput {
   name: string;
@@ -28,18 +31,37 @@ export async function matchClientForReport(
   tx: Prisma.TransactionClient,
   userId: string,
   input: ReportClientInput,
+  scope: ClientMatchScope,
 ): Promise<ReportClientMatch> {
   const name = input.name.trim();
-  const existing = input.email
-    ? await tx.client.findFirst({
-        where: {
-          userId,
-          isSample: false,
-          email: { equals: input.email, mode: "insensitive" },
-        },
-        select: { id: true, phone: true },
-      })
-    : null;
+  if (input.email) await lockClientWrites(tx, userId);
+  // The same matching as intake, or a job and its report end up with
+  // different clients.
+  let all = input.email ? await clientsHoldingEmail(tx, userId, input.email) : [];
+  // An import may have added a second one while this waited for the first.
+  if (all.length === 1 && input.email) all = await clientsHoldingEmail(tx, userId, input.email);
+  const held = all.filter((client) => usableClient(client, scope));
+  if (all.length > 0 && held.length === 0) {
+    return {
+      clientId: null,
+      warning: "Report saved without a client link, because a client with this email can't be used.",
+    };
+  }
+  const [existing, another] = held;
+  if (another) {
+    return {
+      clientId: null,
+      warning:
+        "Report saved without a client link, because more than one client has this email. Check the customer's record in Clients.",
+    };
+  }
+  if (existing && !existing.asTyped) {
+    return {
+      clientId: null,
+      warning:
+        "Report saved without a client link, because this customer's email is stored incorrectly in Clients. Correct it there first.",
+    };
+  }
   if (existing) {
     if (!existing.phone && input.phone) {
       await tx.client.update({
@@ -50,22 +72,38 @@ export async function matchClientForReport(
     return { clientId: existing.id };
   }
   if (input.email) {
-    const created = await tx.client.create({
-      data: {
-        name,
-        email: input.email,
-        phone: input.phone || null,
-        address: input.address.trim() || null,
-        status: "ACTIVE",
-        userId,
-      },
+    // Skips, rather than fails the report, if an import just saved this email.
+    const [created] = await tx.client.createManyAndReturn({
+      data: [
+        {
+          name,
+          email: input.email,
+          phone: input.phone || null,
+          address: input.address.trim() || null,
+          status: "ACTIVE",
+          userId,
+        },
+      ],
+      skipDuplicates: true,
       select: { id: true },
     });
+    // An import may have saved the same address, in other capitals, meanwhile.
+    if (
+      !created ||
+      (await clientsHoldingEmail(tx, userId, input.email)).some((client) => client.id !== created.id)
+    ) {
+      if (created) await tx.client.delete({ where: { id: created.id, userId } });
+      return {
+        clientId: null,
+        warning:
+          "Report saved without a client link, because this client was being added somewhere else. Check the customer's record in Clients.",
+      };
+    }
     return { clientId: created.id };
   }
   return {
     clientId: null,
     warning:
-      "Report saved without a client link. Add the client's email to create their client record.",
+      "Report saved without a client link. Enter one complete email address for the client to create their client record.",
   };
 }

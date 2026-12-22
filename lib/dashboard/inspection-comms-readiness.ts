@@ -12,6 +12,8 @@ export type InspectionCommsReadiness = {
   emailServiceConfigured: boolean;
   clientHasEmail: boolean;
   clientEmail: string | null;
+  /** The portal opens on the report's client, so a link needs one. */
+  portalClientReady: boolean;
   reportId: string | null;
   reportStatus: string | null;
   reportPdfReady: boolean;
@@ -31,7 +33,7 @@ export type InspectionCommsReadiness = {
 export function buildClientPortalLinkChecklist(
   input: Pick<
     InspectionCommsReadiness,
-    "emailServiceConfigured" | "clientHasEmail" | "clientEmail"
+    "emailServiceConfigured" | "clientHasEmail" | "clientEmail" | "portalClientReady"
   >,
 ): ClientSendChecklistItem[] {
   return [
@@ -42,6 +44,14 @@ export function buildClientPortalLinkChecklist(
       hint: input.clientHasEmail
         ? `Will send to ${input.clientEmail}`
         : "Add the client's email on the client record or insurer tab.",
+    },
+    {
+      id: "report-client",
+      label: "Report made for this client",
+      ok: input.portalClientReady,
+      hint: input.portalClientReady
+        ? "The portal will open on this client's report."
+        : "The portal shows this client's report. Create it with the client's email; if the job already has a report, RestoreAssist support can link the client to it.",
     },
     {
       id: "mailtrap",

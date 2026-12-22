@@ -67,6 +67,7 @@ const m = vi.hoisted(() => {
   };
   const db = {
     idempotencyRecord,
+    workspaceMember: { findMany: async () => [] },
     user: { findUnique: vi.fn() },
     inspection: { create: vi.fn() },
     auditLog: { create: vi.fn(async () => ({})) },
@@ -83,6 +84,10 @@ const m = vi.hoisted(() => {
 
 vi.mock("next-auth", () => ({ getServerSession: (...a: unknown[]) => m.getServerSession(...a) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+// Client matching has its own tests (lib/clients/__tests__); here it links.
+vi.mock("@/lib/clients/match-client-for-intake", () => ({
+  matchClientForIntake: vi.fn(async () => ({ status: "linked", clientId: "client-1", matchedBy: "email" })),
+}));
 vi.mock("@/lib/prisma", () => ({ prisma: m.db }));
 vi.mock("@/lib/jobs/job-number", async () => {
   const real = await vi.importActual<typeof import("@/lib/jobs/job-number")>("@/lib/jobs/job-number");

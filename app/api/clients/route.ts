@@ -3,7 +3,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { getApiSession } from "@/lib/auth/get-api-session";
 import { prisma } from "@/lib/prisma";
+import { lockClientWrites } from "@/lib/clients/client-write-lock";
+import { clientsHoldingEmail } from "@/lib/clients/match-client-for-intake";
 import { withIdempotency } from "@/lib/idempotency";
+import { sanitizeForPostgresText } from "@/lib/sanitize";
 import { validateClientNotes } from "@/lib/clients/notes";
 import { apiError, fromException } from "@/lib/api-errors";
 import {
@@ -195,7 +198,7 @@ export async function POST(request: NextRequest) {
       }
       const {
         name,
-        email,
+        email: typedEmail,
         phone,
         address,
         company,
@@ -204,11 +207,22 @@ export async function POST(request: NextRequest) {
         status,
       } = body;
 
+      const email = typeof typedEmail === "string" ? typedEmail.trim() : typedEmail;
+
       if (!name || !email) {
         return apiError(request, {
           code: "VALIDATION",
           message: "Name and email are required",
           status: 400,
+        });
+      }
+
+      if (typeof email !== "string" || email.length > 320 || sanitizeForPostgresText(email) !== email) {
+        return apiError(request, {
+          code: "VALIDATION",
+          message: "Enter a valid email address",
+          status: 400,
+          fields: { email: "Enter a valid email address" },
         });
       }
 
@@ -225,40 +239,43 @@ export async function POST(request: NextRequest) {
       // RA-8535: matched without case, as matchClientForReport and the Zoho
       // mirror already do, so the same person cannot be added twice under a
       // different capitalisation. The email is stored as typed.
-      const existingClient = await prisma.client.findFirst({
-        where: {
-          userId,
-          email: { equals: email, mode: "insensitive" },
-        },
-        select: { id: true },
+      const client = await prisma.$transaction(async (tx) => {
+        await lockClientWrites(tx, userId);
+        const existingClient = await tx.client.findFirst({
+          where: {
+            userId,
+            email: { equals: email, mode: "insensitive" },
+          },
+          select: { id: true },
+        });
+        if (existingClient || (await clientsHoldingEmail(tx, userId, email)).length > 0) return null;
+        return tx.client.create({
+          data: {
+            name,
+            email,
+            phone,
+            address,
+            company,
+            contactPerson,
+            notes: notesResult.value,
+            status: status || "ACTIVE",
+            userId,
+          },
+          include: {
+            _count: {
+              select: { reports: true },
+            },
+          },
+        });
       });
 
-      if (existingClient) {
+      if (!client) {
         return apiError(request, {
           code: "CONFLICT",
           message: "Client with this email already exists",
           status: 400,
         });
       }
-
-      const client = await prisma.client.create({
-        data: {
-          name,
-          email,
-          phone,
-          address,
-          company,
-          contactPerson,
-          notes: notesResult.value,
-          status: status || "ACTIVE",
-          userId,
-        },
-        include: {
-          _count: {
-            select: { reports: true },
-          },
-        },
-      });
 
       scheduleZohoCustomerPush(userId, {
         id: client.id,

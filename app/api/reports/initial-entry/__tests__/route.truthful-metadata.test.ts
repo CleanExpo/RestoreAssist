@@ -1,19 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const mocks = vi.hoisted(() => ({
+const mocks = vi.hoisted(() => ({ clientScope: vi.fn(async (): Promise<unknown> => ({ workspaceId: null })),
+  jobFind: vi.fn(), clientRaw: vi.fn(),
   session: vi.fn(), user: vi.fn(), clientFind: vi.fn(), clientCreate: vi.fn(),
   clientUpdate: vi.fn(), create: vi.fn(), reportFind: vi.fn(), reportUpdate: vi.fn(),
   deduct: vi.fn(), refund: vi.fn(), firstSaved: vi.fn(),
   transaction: vi.fn(), inspectionFind: vi.fn(), inspectionUpdate: vi.fn(), inspectionWrite: vi.fn(),
   idemComplete: vi.fn(), idemFind: vi.fn(),
 }));
+vi.mock("@/lib/clients/client-write-lock", () => ({ lockClientWrites: vi.fn() }));
 vi.mock("next-auth", () => ({ getServerSession: mocks.session }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
 vi.mock("@/lib/prisma", () => ({ prisma: {
   $transaction: mocks.transaction,
   user: { findUnique: mocks.user },
-  client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+  client: { findFirst: mocks.clientFind, createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
   report: { create: mocks.create, findFirst: mocks.reportFind, update: mocks.reportUpdate },
   inspection: { findFirst: mocks.inspectionFind, updateMany: mocks.inspectionUpdate },
   idempotencyRecord: { updateMany: mocks.idemComplete, findUnique: mocks.idemFind },
@@ -30,7 +32,7 @@ vi.mock("@/lib/report-limits", () => ({
   refundCreditsAndTrackUsage: mocks.refund,
 }));
 vi.mock("@/lib/analytics/first-report-saved", () => ({ recordFirstReportSaved: mocks.firstSaved }));
-vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveReportFinancialReach: vi.fn(), resolveInspectionWrite: mocks.inspectionWrite }));
+vi.mock("@/lib/auth/assert-tenancy", () => ({ resolveReportFinancialReach: vi.fn(), resolveInspectionWrite: mocks.inspectionWrite, resolveClientMatchScope: mocks.clientScope }));
 vi.mock("@/lib/services/ai/generate-enhanced-report", () => ({
   enhancedReportJurisdiction: vi.fn(), resolveEnhancedReportStateInfo: vi.fn(),
 }));
@@ -50,13 +52,16 @@ beforeEach(() => {
   mocks.session.mockResolvedValue({ user: { id: "synthetic-owner" } });
   mocks.user.mockResolvedValue({ id: "synthetic-owner", subscriptionStatus: "TRIAL", trialEndsAt: new Date("2099-01-01") });
   mocks.clientFind.mockResolvedValue(null);
+  mocks.jobFind.mockResolvedValue({ clientId: "synthetic-job-client", clientType: "CLIENT" });
+  mocks.clientRaw.mockResolvedValue([]);
   mocks.clientCreate.mockResolvedValue({ id: "synthetic-client" });
   mocks.create.mockResolvedValue({ id: "synthetic-report" });
   mocks.deduct.mockResolvedValue(undefined);
   mocks.refund.mockResolvedValue({ refunded: true });
   mocks.transaction.mockImplementation(async (callback: (tx: unknown) => Promise<unknown>) => callback({
-    report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate },
-    client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+    report: { create: mocks.create }, inspection: { updateMany: mocks.inspectionUpdate, findFirst: mocks.jobFind },
+    $queryRaw: mocks.clientRaw,
+    client: { findFirst: mocks.clientFind, createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
     idempotencyRecord: { updateMany: mocks.idemComplete },
   }));
   mocks.idemComplete.mockResolvedValue({ count: 1 });
@@ -124,7 +129,7 @@ describe("truthful initial-entry metadata", () => {
     const response = await POST(request(base));
     expect(response.status).toBe(200);
     // WP-02: no email means no lookup at all. A name is never an identity.
-    expect(mocks.clientFind).not.toHaveBeenCalled();
+    expect(mocks.clientRaw).not.toHaveBeenCalled();
     expect(mocks.clientCreate).not.toHaveBeenCalled();
     expect(mocks.create.mock.calls[0][0].data.clientId).toBeNull();
     expect((await response.json()).clientLinkWarning).toMatch(/without a client link/);
@@ -139,19 +144,51 @@ describe("truthful initial-entry metadata", () => {
   });
   it("looks an existing client up by email only, never by name (WP-02)", async () => {
     await saved({ clientContactDetails: "Contact known@example.test" });
-    const where = mocks.clientFind.mock.calls[0][0].where;
-    expect(where.OR).toBeUndefined();
-    expect(where.name).toBeUndefined();
-    expect(where.email).toEqual({ equals: "known@example.test", mode: "insensitive" });
+    const [sql, owner, emails] = mocks.clientRaw.mock.calls[0];
+    expect(sql.join("?")).not.toMatch(/"name"/);
+    expect(owner).toBe("synthetic-owner");
+    expect(emails).toEqual(["known@example.test"]);
     expect(mocks.clientCreate.mock.calls[0][0].data.email).toBe("known@example.test");
   });
+  it.each([
+    ["john12345@example.test", null],
+    ["o&#x27;brien12345@example.test", null],
+    ["0412 345 678,john98765@example.test", "0412 345 678"],
+  ])("never takes a phone number out of the email address in %s", async (clientContactDetails, phone) => {
+    await saved({ clientContactDetails });
+    expect(mocks.clientCreate.mock.calls[0][0].data.phone || null).toBe(phone);
+  });
   it("links a client matched by email and never rewrites its email or address (WP-02)", async () => {
-    mocks.clientFind.mockResolvedValue({ id: "known-client", phone: "0400 111 222" });
+    mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: "0400 111 222" }]);
     const data = await saved({ clientContactDetails: "known@example.test" });
     expect(data.clientId).toBe("known-client");
     expect(mocks.clientUpdate).not.toHaveBeenCalled();
     expect(mocks.clientCreate).not.toHaveBeenCalled();
   });
+  it("never links a client made for a business the person has left", async () => {
+    mocks.clientScope.mockResolvedValueOnce({
+      workspaceId: null, leftWindow: { from: new Date("2026-01-01"), until: new Date("2026-06-01") },
+    });
+    mocks.clientRaw.mockResolvedValue([
+      { id: "old-employer", email: "known@example.test", phone: null, createdAt: new Date("2026-03-01") },
+    ]);
+    const data = await saved({ clientContactDetails: "known@example.test 0412 345 678" });
+    expect(data.clientId).toBeNull();
+    expect(mocks.clientUpdate).not.toHaveBeenCalled();
+    expect(mocks.clientCreate).not.toHaveBeenCalled();
+  });
+  it.each([["ws-other", null], ["ws-mine", "imported"]])(
+    "links a client imported into %s only when that is the person's workspace",
+    async (workspaceId, linked) => {
+      mocks.clientScope.mockResolvedValueOnce({ workspaceId: "ws-mine" });
+      mocks.clientRaw.mockResolvedValue([
+        { id: "imported", email: "known@example.test", phone: "1", workspaceId, createdAt: new Date() },
+      ]);
+      const data = await saved({ clientContactDetails: "known@example.test" });
+      expect(data.clientId ?? null).toBe(linked);
+      expect(mocks.clientCreate).not.toHaveBeenCalled();
+    },
+  );
   it("rolls back the whole report transaction if client creation fails", async () => {
     mocks.clientCreate.mockRejectedValue({ code: "P2002" });
     const response = await POST(request({ ...base, clientContactDetails: "known@example.test" }));
@@ -160,7 +197,7 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.transaction).toHaveBeenCalledOnce();
   });
   it("rolls back the whole report transaction if client detail update fails", async () => {
-    mocks.clientFind.mockResolvedValue({ id: "known-client", phone: null });
+    mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: null }]);
     mocks.clientUpdate.mockRejectedValue(new Error("synthetic update failure"));
     const response = await POST(request({ ...base, clientContactDetails: "known@example.test 0412 345 678" }));
     expect(response.status).toBe(500);
@@ -171,7 +208,7 @@ describe("truthful initial-entry metadata", () => {
     mocks.session.mockResolvedValue(null);
     expect((await POST(request(base))).status).toBe(401);
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.clientFind).not.toHaveBeenCalled();
+    expect(mocks.clientRaw).not.toHaveBeenCalled();
     expect(mocks.clientCreate).not.toHaveBeenCalled();
     expect(mocks.deduct).not.toHaveBeenCalled();
     expect(mocks.refund).not.toHaveBeenCalled();
@@ -180,7 +217,7 @@ describe("truthful initial-entry metadata", () => {
     mocks.deduct.mockRejectedValue(new Error("INSUFFICIENT_CREDITS"));
     expect((await POST(request(base))).status).toBe(402);
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.clientFind).not.toHaveBeenCalled();
+    expect(mocks.clientRaw).not.toHaveBeenCalled();
     expect(mocks.clientCreate).not.toHaveBeenCalled();
     expect(mocks.refund).not.toHaveBeenCalled();
   });
@@ -208,7 +245,7 @@ describe("truthful initial-entry metadata", () => {
     expect((await POST(request({ ...base, inspectionId: "synthetic-inspection" }))).status).toBe(409);
     expect(mocks.deduct).toHaveBeenCalledOnce();
     expect(mocks.create).toHaveBeenCalledOnce();
-    expect(mocks.clientFind).not.toHaveBeenCalled();
+    expect(mocks.clientRaw).not.toHaveBeenCalled();
     expect(mocks.inspectionUpdate.mock.calls[0][0].where.AND[1]).toEqual({
       userId: "synthetic-owner", reportId: null,
       propertyAddress: "1 Test Street", propertyPostcode: "4000",
@@ -216,11 +253,55 @@ describe("truthful initial-entry metadata", () => {
     expect(mocks.refund).not.toHaveBeenCalled();
   });
   it("links the matching owner job in the same transaction", async () => {
-    const response = await POST(request({ ...base, inspectionId: "synthetic-inspection" }));
+    mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: "0400 111 222" }]);
+    const response = await POST(request({ ...base, clientContactDetails: "known@example.test", inspectionId: "synthetic-inspection" }));
     expect(response.status).toBe(200);
-    expect((await response.json()).inspectionLinked).toBe(true);
+    const body = await response.json();
+    expect(body.inspectionLinked).toBe(true);
+    // The job keeps its own client, and the person saving is told.
+    expect(body.clientLinkWarning).toMatch(/different client/);
     expect(mocks.inspectionUpdate).toHaveBeenCalledOnce();
+    expect(mocks.inspectionUpdate.mock.calls[0][0].data).not.toHaveProperty("clientId");
     expect(mocks.deduct.mock.calls[0][1]).toBeDefined();
+  });
+  it("says a report with no email would go to the job's client", async () => {
+    const response = await POST(request({ ...base, clientContactDetails: "0400 111 222", inspectionId: "synthetic-inspection" }));
+    expect((await response.json()).clientLinkWarning).toMatch(/sent to the job's client/);
+  });
+  it("keeps the reason when two clients hold the report's email", async () => {
+    mocks.clientRaw.mockResolvedValue([
+      { id: "one", email: "known@example.test", phone: null },
+      { id: "two", email: "Known@example.test", phone: null },
+    ]);
+    const response = await POST(request({ ...base, clientContactDetails: "known@example.test", inspectionId: "synthetic-inspection" }));
+    expect((await response.json()).clientLinkWarning).toMatch(/more than one client/);
+  });
+  it("warns when an insurer job has no client of its own", async () => {
+    mocks.jobFind.mockResolvedValue({ clientId: null, clientType: "INSURANCE_COMPANY" });
+    mocks.clientRaw.mockResolvedValue([{ id: "known-client", email: "known@example.test", phone: "0400 111 222" }]);
+    const response = await POST(request({ ...base, clientContactDetails: "known@example.test", inspectionId: "synthetic-inspection" }));
+    expect((await response.json()).clientLinkWarning).toMatch(/would be made out to the person on this report/);
+  });
+  it("links no client when two hold the same email apart from spaces", async () => {
+    mocks.clientRaw.mockResolvedValue([
+      { id: "one", email: "known@example.test", phone: null },
+      { id: "two", email: "Known@example.test", phone: null },
+    ]);
+    const data = await saved({ clientContactDetails: "known@example.test" });
+    expect(data.clientId).toBeNull();
+    expect(mocks.clientCreate).not.toHaveBeenCalled();
+  });
+  it("neither links nor duplicates a client whose stored email is encoded", async () => {
+    mocks.clientRaw.mockResolvedValue([{ id: "encoded", email: "o&#x27;brien@example.test", phone: null }]);
+    const data = await saved({ clientContactDetails: "o'brien@example.test" });
+    expect(data.clientId).toBeNull();
+    expect(mocks.clientCreate).not.toHaveBeenCalled();
+  });
+  it("finds a client whose email was saved with spaces around it", async () => {
+    mocks.clientRaw.mockResolvedValue([{ id: "padded-client", email: " known@example.test ", phone: "0400 111 222" }]);
+    const data = await saved({ clientContactDetails: "known@example.test" });
+    expect(data.clientId).toBe("padded-client");
+    expect(mocks.clientCreate).not.toHaveBeenCalled();
   });
   it("completes the owner-scoped success cache inside the charge and report transaction", async () => {
     expect((await POST(request(base))).status).toBe(200);
@@ -253,7 +334,7 @@ describe("truthful initial-entry metadata", () => {
       let pendingCharges = 0;
       const tx = {
         report: { create: async () => { pendingReports++; return { id: "synthetic-report" }; } },
-        client: { findFirst: mocks.clientFind, create: mocks.clientCreate, update: mocks.clientUpdate },
+        client: { findFirst: mocks.clientFind, createManyAndReturn: async (a: { data: unknown[] }) => [await mocks.clientCreate({ ...a, data: a.data[0] })], update: mocks.clientUpdate },
         inspection: { updateMany: mocks.inspectionUpdate },
         idempotencyRecord: { updateMany: mocks.idemComplete },
       };

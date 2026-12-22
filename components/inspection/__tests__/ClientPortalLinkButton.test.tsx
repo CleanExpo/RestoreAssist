@@ -10,6 +10,7 @@ const readiness = {
   emailServiceConfigured: true,
   clientHasEmail: true,
   clientEmail: "client@example.com",
+  portalClientReady: true,
   reportId: null,
   reportStatus: null,
   reportPdfReady: false,

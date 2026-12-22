@@ -300,13 +300,16 @@ export async function recordPulseOptOut(input: {
   email?: string | null;
   addressTag?: string | null;
   optOutNamedClient?: boolean;
+  /** Join an existing transaction, so a refused client edit records nothing. */
+  db?: Db;
 }): Promise<{ records: number; organizationId: string | null }> {
+  const db = input.db ?? prisma;
   const optOutNamedClient = input.optOutNamedClient !== false;
   const email = input.email?.trim() || null;
   const addressTag = input.addressTag ?? (email ? tagFor(email) : null);
-  const organizationId = await resolvePulseOrganisationId(input.ownerUserId);
+  const organizationId = await resolvePulseOrganisationId(input.ownerUserId, db);
   const memberIds = organizationId
-    ? await pulseOrganisationMemberIds(organizationId)
+    ? await pulseOrganisationMemberIds(organizationId, db)
     : [];
   const scopeUserIds =
     memberIds && memberIds.length > 0 ? memberIds : [input.ownerUserId];
@@ -316,11 +319,12 @@ export async function recordPulseOptOut(input: {
     email,
     addressTag,
     sourceClientId: input.clientId,
+    db,
   });
 
   let records = 0;
   if (email) {
-    const updated = await prisma.client.updateMany({
+    const updated = await db.client.updateMany({
       where: {
         userId: { in: scopeUserIds },
         email: { equals: email, mode: "insensitive" },
@@ -329,7 +333,7 @@ export async function recordPulseOptOut(input: {
     });
     records += updated.count;
   } else if (addressTag) {
-    const held = await prisma.client.findMany({
+    const held = await db.client.findMany({
       where: { userId: { in: scopeUserIds } },
       select: { id: true, email: true },
       take: MEMBER_SCAN_CAP,
@@ -338,7 +342,7 @@ export async function recordPulseOptOut(input: {
       .filter((row) => row.email && tagFor(row.email) === addressTag)
       .map((row) => row.id);
     if (ids.length) {
-      const updated = await prisma.client.updateMany({
+      const updated = await db.client.updateMany({
         where: { id: { in: ids }, userId: { in: scopeUserIds } },
         data: { pulseOptOut: true },
       });
@@ -347,7 +351,7 @@ export async function recordPulseOptOut(input: {
   }
 
   if (optOutNamedClient) {
-    const named = await prisma.client.updateMany({
+    const named = await db.client.updateMany({
       where: { id: input.clientId, userId: input.ownerUserId },
       data: { pulseOptOut: true },
     });
