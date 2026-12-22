@@ -50,6 +50,8 @@
  *    after expiry, opened at the daily slot so a late run leaves no gap.
  *  - pricing-setup-reminders: once per owner (pricingReminderSentAt), off
  *    unless PRICING_REMINDER_ENABLED is "true", lapsed trials skipped.
+ *  - founding-trial: email ledger key per business and notice; what is due is
+ *    worked out from what was sent, so a late or missed run is caught up.
  *  - storage-mirror: jobs are locked by a conditional update before work.
  *  - storage-mirror-recovery: only FAILED jobs at 5+ attempts, once each (the
  *    flip to DEAD_LETTER is conditional, so two passes at once notify once).
@@ -108,6 +110,7 @@ export const PRODUCTION_ENABLED: readonly ProductionCron[] = [
   // vercel.json 20:50 UTC.
   { path: "cron-watchdog", cadence: "daily@20" },
   { path: "trial-reminders", cadence: "daily@22", supportsDryRun: true },
+  { path: "founding-trial", cadence: "daily@22", supportsDryRun: true },
   { path: "winback", cadence: "daily@23" },
   { path: "pricing-setup-reminders", cadence: "daily@19" },
 ];

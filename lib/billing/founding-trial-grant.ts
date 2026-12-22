@@ -45,6 +45,7 @@ import {
   type PrismaClient,
   type SubscriptionStatus,
 } from "@prisma/client";
+import { enrolWithGrant, undoEnrolment } from "@/lib/founding-trial/enrolment";
 import { getRecurringAddonBySubscriptionType } from "./addon-registry";
 
 type GrantDb = PrismaClient | Prisma.TransactionClient;
@@ -798,6 +799,14 @@ export async function runFoundingTrialGrant(deps: {
       apply: true,
       now: deps.now,
     });
+    // On the programme exactly when it holds the trial: end-of-trial notices
+    // and weekly feedback start with the grant (founder ruling 23/12/2026).
+    const enrolment = await enrolWithGrant(
+      tx,
+      organizationId,
+      basePlan,
+      deps.now ?? new Date(),
+    );
     if (still.entity.source === "founder_override" && abnOverride) {
       await tx.subscriptionEvent.create({
         data: {
@@ -815,7 +824,7 @@ export async function runFoundingTrialGrant(deps: {
         },
       });
     }
-    return { ok: true as const, result, basePlan };
+    return { ok: true as const, result, basePlan, enrolment };
   });
   if (!written.ok) {
     return written.status === "unverified_abn"
@@ -827,7 +836,7 @@ export async function runFoundingTrialGrant(deps: {
         }
       : { status: written.status, organizationId, reason: written.reason };
   }
-  const { result, basePlan } = written;
+  const { result, basePlan, enrolment } = written;
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   await sleep(deps.settleMs ?? GRANT_SETTLE_MS);
@@ -838,6 +847,7 @@ export async function runFoundingTrialGrant(deps: {
     db.$transaction(async (tx) => {
       await revertFoundingTrial(tx, result);
       await revertFoundingTrialBasePlan(tx, basePlan);
+      await undoEnrolment(tx, organizationId, enrolment);
       if (entity.source === "founder_override") {
         await tx.subscriptionEvent.create({
           data: {

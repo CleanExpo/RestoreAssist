@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import {
+  calendarDays,
+  endNoticeKey,
+  feedbackKey,
+  finalWeekEnd,
+  whatIsDue,
+  type TrialFacts,
+} from "../policy";
+
+const TZ = "Australia/Brisbane";
+// Monday 4 January 2027, 8:11 am in Brisbane.
+const START = new Date("2027-01-03T22:11:00Z");
+const day = (n: number, from = START) => new Date(from.getTime() + n * 24 * 60 * 60 * 1000);
+const END = day(90);
+
+const facts = (over: Partial<TrialFacts>): TrialFacts => ({
+  now: START,
+  timezone: TZ,
+  startedAt: START,
+  endsAt: END,
+  lastFeedbackAt: null,
+  silenceResetAt: null,
+  feedbackPaused: false,
+  finalWeekUntil: null,
+  readyToCloseAt: null,
+  mailed: new Map(),
+  lastMailAt: null,
+  ...over,
+});
+
+/** Runs every morning, treating each email as delivered. */
+function everyDay(over: Partial<TrialFacts> = {}) {
+  const mailed = new Map<string, Date>();
+  const log: string[] = [];
+  let state = facts({ ...over, mailed });
+  for (let n = 1; n < 90; n++) {
+    const now = day(n);
+    const due = whatIsDue({ ...state, now });
+    if (due.kind === "ready_to_close") state = { ...state, readyToCloseAt: now };
+    if (due.kind === "end_notice" || due.kind === "feedback") {
+      mailed.set(due.key, now);
+      state = { ...state, lastMailAt: now };
+      if (due.kind === "feedback" && due.step === "final_week") {
+        state = { ...state, finalWeekUntil: finalWeekEnd(now) };
+      }
+    }
+    if (due.kind !== "nothing") {
+      log.push(`${n}:${due.kind === "end_notice" ? due.notice : due.kind === "feedback" ? due.step : due.kind}`);
+    }
+  }
+  return log;
+}
+
+describe("Founding Trial policy", () => {
+  it("tells a business that answers nothing exactly this, and never closes it", () => {
+    expect(everyDay()).toEqual([
+      "7:weekly",
+      "14:reminder",
+      "21:weekly_after_reminder",
+      "28:final_week",
+      "32:final_nudge",
+      "35:ready_to_close",
+      "75:15",
+      "80:10",
+      "85:5",
+      "87:3",
+      "88:2",
+      "89:1",
+    ]);
+  });
+
+  it("sends only the end notices while feedback emails are paused", () => {
+    expect(everyDay({ feedbackPaused: true })).toEqual(["75:15", "80:10", "85:5", "87:3", "88:2", "89:1"]);
+  });
+
+  it("counts days on the business's calendar, so the last chance is always the day before", () => {
+    // Ends 5 pm: 33 hours away, but a person calls that tomorrow.
+    const endsAt = new Date("2027-04-04T07:00:00Z");
+    const now = new Date("2027-04-02T22:11:00Z");
+    expect(calendarDays(now, endsAt, TZ)).toBe(1);
+    expect(whatIsDue(facts({ now, endsAt }))).toMatchObject({ kind: "end_notice", notice: 1, daysLeft: 1 });
+  });
+
+  it("catches up a missed notice with the true days left, and only the tightest one", () => {
+    expect(whatIsDue(facts({ now: day(86) }))).toMatchObject({ notice: 5, daysLeft: 4 });
+    const sent = new Map([[endNoticeKey(END, 5), day(85)]]);
+    expect(whatIsDue(facts({ now: day(86), mailed: sent, feedbackPaused: true }))).toEqual({
+      kind: "nothing",
+    });
+  });
+
+  it("restarts the clock on feedback", () => {
+    expect(whatIsDue(facts({ now: day(14), lastFeedbackAt: day(10) }))).toEqual({ kind: "nothing" });
+    expect(whatIsDue(facts({ now: day(17), lastFeedbackAt: day(10) }))).toMatchObject({ step: "weekly" });
+  });
+
+  it("drops the extra week when feedback arrives in it", () => {
+    const mailed = new Map([[feedbackKey(START, "final_week"), day(28)]]);
+    const state = { now: day(30), mailed, finalWeekUntil: day(35) };
+    expect(whatIsDue(facts(state)).kind).not.toBe("back_in_touch");
+    expect(whatIsDue(facts({ ...state, lastFeedbackAt: day(29) }))).toEqual({ kind: "back_in_touch" });
+  });
+
+  it("counts the two further weeks from when the reminder really went", () => {
+    const mailed = new Map([[feedbackKey(START, "reminder"), day(22)]]);
+    expect(whatIsDue(facts({ now: day(29), mailed, lastMailAt: day(22) }))).toMatchObject({
+      step: "weekly_after_reminder",
+    });
+    expect(whatIsDue(facts({ now: day(36), mailed, lastMailAt: day(29) }))).toMatchObject({ step: "final_week" });
+  });
+
+  it("never asks for feedback at a weekend or the day after another email", () => {
+    expect(whatIsDue(facts({ now: day(12) }))).toEqual({ kind: "nothing" }); // Saturday
+    expect(whatIsDue(facts({ now: day(11), lastMailAt: day(10) }))).toEqual({ kind: "nothing" });
+    expect(whatIsDue(facts({ now: day(11) }))).toMatchObject({ step: "weekly" });
+  });
+
+  it("does not start an extra week that would run into the 15-day notice", () => {
+    const mailed = new Map([[feedbackKey(START, "reminder"), day(50)]]);
+    expect(whatIsDue(facts({ now: day(67), mailed }))).toMatchObject({ step: "final_week" });
+    expect(whatIsDue(facts({ now: day(70), mailed }))).toEqual({ kind: "nothing" });
+  });
+
+  it("says nothing once the trial has ended", () => {
+    expect(whatIsDue(facts({ now: day(91) }))).toEqual({ kind: "nothing" });
+  });
+
+  it("still works for a business record with an unknown timezone", () => {
+    expect(whatIsDue(facts({ now: day(75), timezone: "Nowhere/Here" }))).toMatchObject({ notice: 15 });
+  });
+});

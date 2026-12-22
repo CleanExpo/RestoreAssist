@@ -217,6 +217,10 @@ function shouldBypassSetupGate(pathname: string, method: string): boolean {
   if (pathname === "/pulse/unsubscribe" || pathname === "/api/pulse/unsubscribe") {
     return true;
   }
+  // Exact paths: the emailed trial feedback form works without signing in.
+  if (pathname === "/trial-feedback" || pathname === "/api/trial-feedback") {
+    return true;
+  }
   return (
     SETUP_GATE_BYPASS.some((prefix) => pathname.startsWith(prefix)) ||
     isWizardDestination(pathname) ||

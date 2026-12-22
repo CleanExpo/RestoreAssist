@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { sendTrialExpiringEmail } from "@/lib/email";
+import { ownersInProgramme } from "@/lib/founding-trial/records";
 import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
 import {
   DAILY_RUN_MAX_LATENESS_MINUTES,
@@ -134,11 +135,17 @@ export async function sendTrialReminders(
       take: 1000, // CLAUDE.md rule 4
     });
 
+    // Founding Trial businesses get their own notices (lib/founding-trial).
+    const inProgramme = await ownersInProgramme(
+      prisma,
+      candidates.map((c) => c.id),
+    );
+
     let sentInWindow = 0;
     let skippedDuplicate = 0;
 
     for (const user of candidates) {
-      if (!user.email || !user.trialEndsAt) continue;
+      if (!user.email || !user.trialEndsAt || inProgramme.has(user.id)) continue;
 
       // RA-1363: short-circuit if we already sent this window's reminder recently.
       const stored =

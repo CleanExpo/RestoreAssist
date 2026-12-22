@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const userFindMany = vi.fn();
 const userUpdate = vi.fn();
+const enrolmentFindMany = vi.fn().mockResolvedValue([]);
 const sendTrialExpiringEmail = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
@@ -9,6 +10,9 @@ vi.mock("@/lib/prisma", () => ({
     user: {
       findMany: (...args: unknown[]) => userFindMany(...args),
       update: (...args: unknown[]) => userUpdate(...args),
+    },
+    foundingTrialEnrolment: {
+      findMany: (...args: unknown[]) => enrolmentFindMany(...args),
     },
   },
 }));
@@ -46,6 +50,22 @@ describe("sendTrialReminders delivery receipts", () => {
         },
       ])
       .mockResolvedValueOnce([]);
+  });
+
+  it("leaves a Founding Trial business to its own notices", async () => {
+    enrolmentFindMany.mockResolvedValueOnce([{ organization: { ownerId: "trial_1" } }]);
+
+    const result = await sendTrialReminders();
+
+    expect(result.itemsProcessed).toBe(0);
+    expect(deliverEmailOnce).not.toHaveBeenCalled();
+  });
+
+  it("still sends the ordinary reminder when the programme cannot be read", async () => {
+    enrolmentFindMany.mockRejectedValueOnce(new Error("no such table"));
+    deliverEmailOnce.mockResolvedValueOnce({ messageId: "m1", replayed: false });
+
+    expect((await sendTrialReminders()).itemsProcessed).toBe(1);
   });
 
   it("does not count or stamp a null email result", async () => {

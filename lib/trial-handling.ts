@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { TRIAL_DAYS, T_MINUS_BANNER_DAYS } from "@/lib/billing/constants";
+import { END_NOTICE_DAYS } from "@/lib/founding-trial/policy";
+import { ownersInProgramme } from "@/lib/founding-trial/records";
 
 export interface TrialStatus {
   isTrialActive: boolean;
@@ -7,7 +9,7 @@ export interface TrialStatus {
   trialEndsAt: Date | null;
   hasTrialExpired: boolean;
   creditsRemaining: number;
-  /** True when on TRIAL and 0 < daysRemaining <= T_MINUS_BANNER_DAYS. Drives <TrialCountdownBanner>. */
+  /** True when on TRIAL and the end is close: T_MINUS_BANNER_DAYS, or 15 for a Founding Trial. Drives <TrialCountdownBanner>. */
   showCountdownBanner: boolean;
   /** Kept for callers; always false after RA-7439 (dashboard stays open). */
   showHardWall: boolean;
@@ -77,10 +79,17 @@ export async function getTrialStatus(
         (trialEndsAt.getTime() - now.getTime()) / (24 * 60 * 60 * 1000),
       );
 
-  const showCountdownBanner =
+  // A Founding Trial business sees the countdown from its first notice, so the
+  // app and the email never disagree. Read only in the days it could matter.
+  const bannerDays =
     !hasTrialExpired &&
-    daysRemaining > 0 &&
-    daysRemaining <= T_MINUS_BANNER_DAYS;
+    daysRemaining > T_MINUS_BANNER_DAYS &&
+    daysRemaining <= END_NOTICE_DAYS[0] &&
+    (await ownersInProgramme(prisma, [userId])).has(userId)
+      ? END_NOTICE_DAYS[0]
+      : T_MINUS_BANNER_DAYS;
+  const showCountdownBanner =
+    !hasTrialExpired && daysRemaining > 0 && daysRemaining <= bannerDays;
   // RA-7439: an expired trial keeps the dashboard. The wall is at
   // report creation (RA-7462), not a hard redirect.
   const showHardWall = false;

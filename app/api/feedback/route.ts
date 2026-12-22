@@ -5,12 +5,14 @@
  *        own business's feedback; only allowlisted platform staff see every business.
  */
 
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { applyRateLimit } from "@/lib/rate-limiter";
+import { fileFeedbackById } from "@/lib/founding-trial/planning";
+import { reportError } from "@/lib/observability";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { isPlatformSupportOperator } from "@/lib/auth/assert-tenancy";
@@ -64,6 +66,14 @@ export async function POST(request: NextRequest) {
           page: typeof page === "string" ? page.slice(0, 500) : null,
         },
       });
+
+      // Trial businesses' feedback also goes to the planning board. The person
+      // is not kept waiting on it; the daily founding-trial run retries a miss.
+      after(() =>
+        fileFeedbackById(prisma, feedback.id).catch((err) =>
+          reportError(err, { stage: "feedback.file-for-planning" }),
+        ),
+      );
 
       return NextResponse.json({ id: feedback.id, success: true });
     } catch (err) {

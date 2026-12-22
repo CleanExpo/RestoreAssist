@@ -1,0 +1,190 @@
+/**
+ * Founding Trial programme: which one message, if any, a business is due today.
+ *
+ * Founder ruling 23/12/2026: a 90-day trial tells the business it is ending at
+ * 15, 10, 5, 3 and 2 days and once more as a last chance; feedback is asked for
+ * weekly; two weeks of silence brings a reminder that feedback is part of the
+ * trial; two more weeks brings one extra week, or the trial is shut down.
+ *
+ * Pure: no database, no clock, no email. The runner (programme.ts) supplies the
+ * facts and carries out the answer, and the simulation drives this same code.
+ *
+ * Rules the simulation added to the literal ruling:
+ *  - One email per business per day. An end-of-trial notice always wins.
+ *  - Days are counted on the business's own calendar, so "2 days" means what a
+ *    person means by it, and "last chance" always arrives the day before.
+ *  - A step counts only once its email was accepted for delivery. A business is
+ *    never moved toward closing by a message it was not sent.
+ *  - Feedback emails wait for a weekday and leave two days after any other email.
+ *  - Nobody is asked to earn an extra week when the trial is about to end anyway.
+ *  - Nothing here closes a trial. It marks it ready and the founder decides.
+ */
+
+export const END_NOTICE_DAYS = [15, 10, 5, 3, 2, 1] as const;
+export type EndNoticeDay = (typeof END_NOTICE_DAYS)[number];
+
+export const WEEKLY_AFTER_DAYS = 7;
+export const REMINDER_AFTER_DAYS = 14;
+/** Counted from the reminder actually going out, not from the calendar. */
+export const FINAL_WEEK_AFTER_REMINDER_DAYS = 14;
+export const FINAL_WEEK_DAYS = 7;
+/** The nudge goes on the first weekday with this many days or fewer left. */
+export const FINAL_NUDGE_DAYS_LEFT = 3;
+/** Days clear between any email and the next feedback email. */
+export const FEEDBACK_EMAIL_GAP_DAYS = 2;
+/** With this many days or fewer left, only end-of-trial notices go. */
+export const NO_FEEDBACK_EMAIL_DAYS_LEFT = 3;
+/** No extra week starts unless it can finish before the 15-day notice. */
+export const NO_FINAL_WEEK_DAYS_LEFT = 15 + FINAL_WEEK_DAYS;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_TIMEZONE = "Australia/Brisbane";
+
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function dayFormatter(timezone: string): Intl.DateTimeFormat {
+  const known = formatters.get(timezone);
+  if (known) return known;
+  const options = { year: "numeric", month: "numeric", day: "numeric" } as const;
+  let made: Intl.DateTimeFormat;
+  try {
+    made = new Intl.DateTimeFormat("en-AU", { ...options, timeZone: timezone });
+  } catch {
+    // A business record with an unknown timezone still gets its notices.
+    made = new Intl.DateTimeFormat("en-AU", { ...options, timeZone: DEFAULT_TIMEZONE });
+  }
+  formatters.set(timezone, made);
+  return made;
+}
+
+/** The calendar day in the business's timezone, as a count of days. */
+export function localDay(at: Date, timezone: string): number {
+  const part: Record<string, number> = {};
+  for (const p of dayFormatter(timezone).formatToParts(at)) part[p.type] = Number(p.value);
+  return Date.UTC(part.year, part.month - 1, part.day) / DAY_MS;
+}
+
+/** Calendar days from `from` to `to`, as the business would count them. */
+export function calendarDays(from: Date, to: Date, timezone: string): number {
+  return localDay(to, timezone) - localDay(from, timezone);
+}
+
+function isWeekend(at: Date, timezone: string): boolean {
+  // Day 0 is 1 January 1970, a Thursday.
+  const weekday = (localDay(at, timezone) + 4) % 7;
+  return weekday === 0 || weekday === 6;
+}
+
+export interface TrialFacts {
+  now: Date;
+  timezone: string;
+  startedAt: Date;
+  endsAt: Date;
+  lastFeedbackAt: Date | null;
+  silenceResetAt: Date | null;
+  feedbackPaused: boolean;
+  finalWeekUntil: Date | null;
+  readyToCloseAt: Date | null;
+  /** Message key to when it went, for messages sent or possibly sent. */
+  mailed: ReadonlyMap<string, Date>;
+  /** The latest email that arrived, or may have, whatever it was. */
+  lastMailAt: Date | null;
+}
+
+export type FeedbackStep = "weekly" | "reminder" | "weekly_after_reminder" | "final_week" | "final_nudge";
+
+export type Due =
+  | { kind: "end_notice"; key: string; notice: EndNoticeDay; daysLeft: number }
+  | { kind: "feedback"; key: string; step: FeedbackStep; silentDays: number }
+  /** The business answered during its extra week: forget the extra week. */
+  | { kind: "back_in_touch" }
+  | { kind: "ready_to_close" }
+  | { kind: "nothing" };
+
+const NOTHING: Due = { kind: "nothing" };
+
+/** Silence runs from the latest of the start, the last feedback and a reset. */
+export function silentSince(
+  facts: Pick<TrialFacts, "startedAt" | "lastFeedbackAt" | "silenceResetAt">,
+): Date {
+  return new Date(
+    Math.max(
+      facts.startedAt.getTime(),
+      facts.lastFeedbackAt?.getTime() ?? 0,
+      facts.silenceResetAt?.getTime() ?? 0,
+    ),
+  );
+}
+
+export const endNoticeKey = (endsAt: Date, notice: EndNoticeDay) =>
+  `end:${endsAt.toISOString()}:${notice}`;
+
+export function feedbackKey(since: Date, step: FeedbackStep, finalWeekUntil?: Date | null): string {
+  // A second extra week given by the founder earns its own nudge.
+  const suffix = step === "final_nudge" && finalWeekUntil ? `:${finalWeekUntil.toISOString()}` : "";
+  return `feedback:${since.toISOString()}:${step}${suffix}`;
+}
+
+function endNoticeDue(facts: TrialFacts): Due | null {
+  const daysLeft = calendarDays(facts.now, facts.endsAt, facts.timezone);
+  // The tightest notice this many days falls under. A missed run is caught up
+  // by the next one, with the true number of days left in the email.
+  const notice = [...END_NOTICE_DAYS].reverse().find((d) => d >= daysLeft);
+  if (!notice) return null;
+  const key = endNoticeKey(facts.endsAt, notice);
+  return facts.mailed.has(key) ? null : { kind: "end_notice", key, notice, daysLeft };
+}
+
+export function whatIsDue(facts: TrialFacts): Due {
+  const { now, timezone, mailed } = facts;
+  if (facts.endsAt.getTime() <= now.getTime()) return NOTHING;
+
+  const since = silentSince(facts);
+  const finalKey = feedbackKey(since, "final_week");
+  if ((facts.finalWeekUntil || facts.readyToCloseAt) && !mailed.has(finalKey)) {
+    return { kind: "back_in_touch" };
+  }
+
+  const endNotice = endNoticeDue(facts);
+  if (endNotice) return endNotice;
+
+  if (facts.feedbackPaused || facts.readyToCloseAt) return NOTHING;
+  const daysLeft = calendarDays(now, facts.endsAt, timezone);
+  if (daysLeft <= NO_FEEDBACK_EMAIL_DAYS_LEFT) return NOTHING;
+
+  const silentDays = calendarDays(since, now, timezone);
+  const step = (name: FeedbackStep, key = feedbackKey(since, name)): Due =>
+    mailed.has(key) ? NOTHING : { kind: "feedback", key, step: name, silentDays };
+
+  if (facts.finalWeekUntil) {
+    if (now.getTime() >= facts.finalWeekUntil.getTime()) return { kind: "ready_to_close" };
+    if (isWeekend(now, timezone)) return NOTHING;
+    return calendarDays(now, facts.finalWeekUntil, timezone) <= FINAL_NUDGE_DAYS_LEFT
+      ? step("final_nudge", feedbackKey(since, "final_nudge", facts.finalWeekUntil))
+      : NOTHING;
+  }
+
+  if (silentDays < WEEKLY_AFTER_DAYS || isWeekend(now, timezone)) return NOTHING;
+  if (
+    facts.lastMailAt &&
+    calendarDays(facts.lastMailAt, now, timezone) < FEEDBACK_EMAIL_GAP_DAYS
+  ) {
+    return NOTHING;
+  }
+
+  if (silentDays < REMINDER_AFTER_DAYS) return step("weekly");
+  const remindedAt = mailed.get(feedbackKey(since, "reminder"));
+  if (!remindedAt) return step("reminder");
+
+  const sinceReminder = calendarDays(remindedAt, now, timezone);
+  if (sinceReminder >= FINAL_WEEK_AFTER_REMINDER_DAYS) {
+    if (daysLeft <= NO_FINAL_WEEK_DAYS_LEFT) return NOTHING;
+    return step("final_week");
+  }
+  return sinceReminder >= WEEKLY_AFTER_DAYS ? step("weekly_after_reminder") : NOTHING;
+}
+
+/** When an extra week that starts now runs out. */
+export function finalWeekEnd(now: Date): Date {
+  return new Date(now.getTime() + FINAL_WEEK_DAYS * DAY_MS);
+}
