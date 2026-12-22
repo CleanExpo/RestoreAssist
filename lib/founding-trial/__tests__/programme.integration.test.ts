@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AddonSku } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
-import { EmailDeliveryRejected } from "@/lib/email-delivery-errors";
+import { EmailDeliveryNotAttempted, EmailDeliveryRejected } from "@/lib/email-delivery-errors";
 import { getTrialStatus } from "@/lib/trial-handling";
 import { cohort } from "../cohort";
 import { mailKind, type OutgoingMail } from "../delivery";
@@ -91,7 +91,7 @@ const enrolmentOf = (id: string) => prisma.foundingTrialEnrolment.findUniqueOrTh
 
 describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
   beforeAll(() => {
-    vi.stubEnv("PORTAL_SECRET", "test-secret");
+    vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
   afterAll(async () => {
@@ -161,11 +161,11 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const b = await business({ started: 9 });
     const tech = await prisma.user.create({ data: { email: `${S}-tech@test.local`, organizationId: b.org.id } });
     made.push(tech.id);
-    await prisma.feedback.create({ data: { userId: tech.id, whatHappened: "", createdAt: ago(1) } });
+    await prisma.feedback.create({ data: { userId: tech.id, organizationId: b.org.id, whatHappened: "", createdAt: ago(1) } });
     expect((await run(b.owner.email)).sent[0]?.subject).toBe("How did RestoreAssist go this week?");
     const c = await business({ started: 9 });
     await prisma.user.update({ where: { id: tech.id }, data: { organizationId: c.org.id } });
-    await prisma.feedback.create({ data: { userId: tech.id, rating: 4, createdAt: ago(1) } });
+    await prisma.feedback.create({ data: { userId: tech.id, organizationId: c.org.id, rating: 4, createdAt: ago(1) } });
     expect((await run(c.owner.email)).sent).toEqual([]);
   });
 
@@ -205,7 +205,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
 
     await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { readyToCloseAt: ago(1) } });
     // Given inside the app, which leaves the mark until the next daily run.
-    await prisma.feedback.create({ data: { userId: b.owner.id, whatHappened: "Going well", createdAt: ago(0.1) } });
+    await prisma.feedback.create({ data: { userId: b.owner.id, organizationId: b.org.id, whatHappened: "Going well", createdAt: ago(0.1) } });
     expect(await close({ early: true, seenFeedbackAt: null })).toMatchObject({ ok: false });
     expect(await close({ early: false, seenFeedbackAt: ago(0.1).toISOString() })).toMatchObject({ ok: false });
     expect(await status()).toBe("TRIAL");
@@ -239,7 +239,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const b = await business();
     const at = (hours: number) => new Date(NOW.getTime() - hours * 60 * 60 * 1000);
     for (const [text, hours] of [["Refused by Linear", 3], ["Second request", 2], ["Third request", 1]] as const) {
-      await prisma.feedback.create({ data: { userId: b.owner.id, whatHappened: text, createdAt: at(hours) } });
+      await prisma.feedback.create({ data: { userId: b.owner.id, organizationId: b.org.id, whatHappened: text, createdAt: at(hours) } });
     }
     await fileOutstanding(prisma, NOW, async ({ id, title }) => {
       if (title.includes("Refused by Linear")) throw new Error("Linear API 400");
@@ -253,6 +253,78 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       "Second request",
       "Third request",
     ]);
+  });
+
+  it("keeps a technician's feedback with the business it was given for", async () => {
+    const [was, now] = [await business({ started: 9 }), await business({ started: 9 })];
+    const tech = await prisma.user.create({ data: { email: `${S}-mover@test.local`, organizationId: was.org.id } });
+    made.push(tech.id);
+    await prisma.feedback.create({
+      data: { userId: tech.id, organizationId: was.org.id, whatHappened: "Before the move", createdAt: ago(1) },
+    });
+    await prisma.user.update({ where: { id: tech.id }, data: { organizationId: now.org.id } });
+    expect((await run(now.owner.email)).sent).toHaveLength(1);
+    expect(await prisma.outboundEmailDelivery.count({ where: { kind: mailKind(was.enrolmentId) } })).toBe(0);
+    await fileOutstanding(prisma, NOW, async ({ id }) => ({ id, identifier: "RA-3", url: "https://linear.example/RA-3" }));
+    expect(await prisma.feedbackPlanningTicket.count({ where: { organizationId: was.org.id } })).toBe(1);
+    expect(await prisma.feedbackPlanningTicket.count({ where: { organizationId: now.org.id } })).toBe(0);
+  });
+
+  it("does not email a business that paid while the run was going", async () => {
+    // Enrolments are handled in id order, so the first one's send can change the second.
+    const pair = [await business({ endsIn: 15 }), await business({ endsIn: 15 })].sort((x, y) =>
+      x.enrolmentId < y.enrolmentId ? -1 : 1,
+    );
+    const sentTo: string[] = [];
+    await runFoundingTrialProgramme({
+      db: prisma,
+      now: NOW,
+      send: async (mail) => {
+        sentTo.push(mail.to);
+        if (mail.to === pair[0].owner.email) {
+          await prisma.user.update({ where: { id: pair[1].owner.id }, data: { subscriptionId: "sub_mid_run" } });
+        }
+        return { data: { id: "m" } };
+      },
+    });
+    expect(sentTo).toContain(pair[0].owner.email);
+    expect(sentTo).not.toContain(pair[1].owner.email);
+  });
+
+  it("still reaches a decision when a run died before saving the extra week", async () => {
+    const b = await business({ started: 40 });
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(40), "final_week"), ago(8));
+    await run(b.owner.email);
+    expect((await enrolmentOf(b.enrolmentId)).readyToCloseAt).toEqual(NOW);
+  });
+
+  it("says when email is not set up at all", async () => {
+    const b = await business({ endsIn: 15 });
+    const { result } = await run(b.owner.email, NOW, () => {
+      throw new EmailDeliveryNotAttempted("not configured");
+    });
+    expect(result.mailUnavailable).toBe(true);
+  });
+
+  it("reopening keeps credits given back since, and gives add-ons to nobody new", async () => {
+    const b = await business();
+    await applyFounderDecision(prisma, b.org.id, "close", NOW, { early: true });
+    await prisma.user.update({ where: { id: b.owner.id }, data: { creditsRemaining: { increment: 1 } } });
+    const buyer = await prisma.user.create({ data: { email: `${S}-buyer@test.local` } });
+    made.push(buyer.id);
+    await prisma.workspace.update({ where: { id: b.workspace.id }, data: { ownerId: buyer.id } });
+    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW)).toMatchObject({ ok: true });
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).creditsRemaining).toBe(701);
+    expect((await prisma.featureEntitlement.findFirstOrThrow({ where: { workspaceId: b.workspace.id } })).active).toBe(false);
+  });
+
+  it("files what a business says after its trial was closed", async () => {
+    const b = await business();
+    await applyFounderDecision(prisma, b.org.id, "close", NOW, { early: true });
+    const said = await recordTrialFeedback(prisma, { enrolmentId: b.enrolmentId, answer: "bad", text: "Too dear", now: NOW });
+    if (!said.ok) throw new Error(said.reason);
+    await fileFeedbackById(prisma, said.feedbackId, async ({ id }) => ({ id, identifier: "RA-4", url: "https://linear.example/RA-4" }));
+    expect(await prisma.feedbackPlanningTicket.count({ where: { feedbackId: said.feedbackId, filedAt: { not: null } } })).toBe(1);
   });
 
   it("leaves an earlier grant alone until the founder starts it", async () => {

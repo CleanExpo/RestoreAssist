@@ -1,7 +1,14 @@
 import type { Prisma, PrismaClient, SubscriptionStatus } from "@prisma/client";
 import { reportError } from "@/lib/observability";
 import { mailHistory, mailKind, type LedgerRow, type MailHistory } from "./delivery";
-import { REMINDER_AFTER_DAYS, calendarDays, silentSince, type TrialFacts } from "./policy";
+import {
+  REMINDER_AFTER_DAYS,
+  calendarDays,
+  feedbackKey,
+  finalWeekEnd,
+  silentSince,
+  type TrialFacts,
+} from "./policy";
 
 export type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -113,8 +120,8 @@ export async function trialRecords(
   };
   const [feedback, jobs, ledger] = await Promise.all([
     db.feedback.groupBy({
-      by: ["userId"],
-      where: { createdAt: { gte: earliest }, user: fromTheBusiness, ...SAYS_SOMETHING },
+      by: ["organizationId"],
+      where: { createdAt: { gte: earliest }, organizationId: { in: orgIds }, ...SAYS_SOMETHING },
       _max: { createdAt: true },
     }),
     db.inspection.groupBy({
@@ -130,7 +137,7 @@ export async function trialRecords(
     }),
   ]);
 
-  const seen = [...new Set([...feedback, ...jobs].map((g) => g.userId))];
+  const seen = [...new Set(jobs.map((g) => g.userId))];
   const people = seen.length
     ? await db.user.findMany({
         where: { id: { in: seen } },
@@ -144,18 +151,15 @@ export async function trialRecords(
 
   const mailByKind = new Map<string, LedgerRow[]>();
   for (const m of ledger) mailByKind.set(m.kind, [...(mailByKind.get(m.kind) ?? []), m]);
-  const feedbackByOrg = groupByBusiness(rows, feedback, belongs);
+  const lastFeedback = new Map(feedback.map((g) => [g.organizationId, g._max.createdAt]));
   const jobsByOrg = groupByBusiness(rows, jobs, belongs);
 
   return rows.map((row) => {
-    const latest = Math.max(
-      0,
-      ...(feedbackByOrg.get(row.id) ?? []).map((g) => g._max.createdAt?.getTime() ?? 0),
-    );
+    const latest = lastFeedback.get(row.organizationId) ?? null;
     return {
       row,
       businessName: row.organization.tradingName || row.organization.name,
-      lastFeedbackAt: latest >= row.startedAt.getTime() ? new Date(latest) : null,
+      lastFeedbackAt: latest && latest >= row.startedAt ? latest : null,
       jobs: (jobsByOrg.get(row.id) ?? []).reduce((n, g) => n + g._count._all, 0),
       history: mailHistory(row.id, mailByKind.get(mailKind(row.id)) ?? []),
     };
@@ -184,11 +188,23 @@ export function factsOf(record: TrialRecord, now: Date): TrialFacts {
     lastFeedbackAt: record.lastFeedbackAt,
     silenceResetAt: row.silenceResetAt,
     feedbackPaused: !!row.feedbackPausedAt,
-    finalWeekUntil: row.finalWeekUntil,
+    finalWeekUntil: finalWeekUntilOf(record),
     readyToCloseAt: row.readyToCloseAt,
     mailed: record.history.mailed,
     lastMailAt: record.history.lastMailAt,
   };
+}
+
+/**
+ * When the extra week runs out. A run that died between sending that email and
+ * saving the date would otherwise leave the business waiting for ever, so the
+ * email's own record stands in for a missing date.
+ */
+export function finalWeekUntilOf(record: TrialRecord): Date | null {
+  if (record.row.finalWeekUntil) return record.row.finalWeekUntil;
+  const key = feedbackKey(silentSinceOf(record), "final_week");
+  const sentAt = record.history.uncertain.has(key) ? undefined : record.history.mailed.get(key);
+  return sentAt ? finalWeekEnd(sentAt) : null;
 }
 
 /** Past the extra week with nothing heard: the founder may close it as planned. */

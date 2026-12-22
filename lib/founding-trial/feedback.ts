@@ -24,13 +24,14 @@ export async function recordTrialFeedback(
 
   const enrolment = await db.foundingTrialEnrolment.findUnique({
     where: { id: input.enrolmentId },
-    select: { id: true, organization: { select: { ownerId: true } } },
+    select: { id: true, organizationId: true, organization: { select: { ownerId: true } } },
   });
   if (!enrolment) return { ok: false, reason: "not_enrolled" };
 
   const now = input.now ?? new Date();
   const data = {
     userId: enrolment.organization.ownerId,
+    organizationId: enrolment.organizationId,
     rating: answer?.rating ?? null,
     whatDoing: answer?.value === "unused" ? UNUSED_TEXT : null,
     whatHappened: text || null,

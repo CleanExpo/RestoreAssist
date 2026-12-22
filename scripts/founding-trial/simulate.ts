@@ -295,12 +295,12 @@ class Real implements System {
   }
 
   async answer(b: Business, at: number, how: Business["plans"][number]["act"]) {
-    const { enrolment, owner } = this.ids.get(b.i)!;
+    const { enrolment, owner, org } = this.ids.get(b.i)!;
     const text = b.random() < 0.5 ? `Made-up request ${b.i}-${at}` : "";
     let id: string;
     if (how === "app") {
       const made = await prisma.feedback.create({
-        data: { userId: owner, rating: 4, whatHappened: text || null, createdAt: new Date(at) },
+        data: { userId: owner, organizationId: org, rating: 4, whatHappened: text || null, createdAt: new Date(at) },
         select: { id: true },
       });
       id = made.id;
@@ -394,6 +394,7 @@ function stickingPoints(all: Business[]) {
     "reached the end without a last-chance email": 0,
     "last chance arrived under 12 hours before the end": 0,
     "missed the 15-day notice altogether": 0,
+    "missed the 10, 5, 3 or 2-day notice altogether": 0,
     "chased for feedback in the last 3 days": 0,
     "extra week running into the end-of-trial countdown": 0,
   };
@@ -427,6 +428,12 @@ function stickingPoints(all: Business[]) {
       if (!last) add("reached the end without a last-chance email");
       else if (b.endsAt - last.at < 12 * HOUR) add("last chance arrived under 12 hours before the end");
       if (!got.some((m) => m.type.startsWith("end_") && m.daysLeft >= 11)) add("missed the 15-day notice altogether");
+      // A day the run was missed is made up the next, inside the same window.
+      for (const [from, to] of [[10, 6], [5, 4], [3, 3], [2, 2]]) {
+        if (!got.some((m) => m.type.startsWith("end_") && m.daysLeft <= from && m.daysLeft >= to)) {
+          add("missed the 10, 5, 3 or 2-day notice altogether");
+        }
+      }
     }
   }
   return count;

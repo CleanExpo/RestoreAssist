@@ -5,6 +5,7 @@ import { REMINDER_AFTER_DAYS, calendarDays, feedbackKey } from "./policy";
 import {
   SAYS_SOMETHING,
   awaitingDecision,
+  finalWeekUntilOf,
   hasSubscribed,
   onTrial,
   silentSinceOf,
@@ -80,8 +81,9 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
   if (history.lastRefused) {
     return ["email_problem", "Our last email to them was refused. Check the address or call"];
   }
-  if (row.finalWeekUntil && silent >= REMINDER_AFTER_DAYS) {
-    const left = Math.max(0, calendarDays(now, row.finalWeekUntil, timezone));
+  const finalWeekUntil = finalWeekUntilOf(record);
+  if (finalWeekUntil && silent >= REMINDER_AFTER_DAYS) {
+    const left = Math.max(0, calendarDays(now, finalWeekUntil, timezone));
     return ["extra_week", `In the extra week, ${left} day${left === 1 ? "" : "s"} to go`];
   }
   if (row.feedbackPausedAt) return ["on_track", "Feedback emails paused by you"];
@@ -110,12 +112,7 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
           where: {
             ...SAYS_SOMETHING,
             createdAt: { gte: new Date(Math.min(...records.map((r) => r.row.startedAt.getTime()))) },
-            user: {
-              OR: [
-                { organizationId: { in: records.map((r) => r.row.organizationId) } },
-                { id: { in: records.map((r) => r.row.organization.ownerId) } },
-              ],
-            },
+            organizationId: { in: records.map((r) => r.row.organizationId) },
           },
           orderBy: { createdAt: "desc" },
           take: 500,
@@ -125,8 +122,7 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
             rating: true,
             whatDoing: true,
             whatHappened: true,
-            userId: true,
-            user: { select: { organizationId: true } },
+            organizationId: true,
             planningTicket: {
               select: { linearUrl: true, linearIdentifier: true, filedAt: true, lastError: true },
             },
@@ -178,11 +174,7 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
       jobs: record.jobs,
       emailsSent: record.history.mailed.size,
       feedback: feedback
-        .filter(
-          (f) =>
-            f.createdAt >= row.startedAt &&
-            (f.user.organizationId === row.organizationId || f.userId === organization.ownerId),
-        )
+        .filter((f) => f.createdAt >= row.startedAt && f.organizationId === row.organizationId)
         .slice(0, 5)
         .map((f) => ({
           id: f.id,

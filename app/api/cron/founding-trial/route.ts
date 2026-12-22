@@ -11,12 +11,15 @@ import { prisma } from "@/lib/prisma";
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
+/** Filing in Linear stops here, leaving time for the founder's email. */
+const FILING_UNTIL_MS = 260_000;
+
 async function job(): Promise<CronJobResult> {
   const now = new Date();
   const run = await runFoundingTrialProgramme({ db: prisma, now });
   // The businesses' notices are out. A fault below must not mark the run failed
   // and lose that record, so each is reported and stepped over.
-  const planning = await fileOutstanding(prisma, now).catch((err) => {
+  const planning = await fileOutstanding(prisma, now, undefined, now.getTime() + FILING_UNTIL_MS).catch((err) => {
     reportError(err, { stage: "founding-trial.file-outstanding" });
     return null;
   });
@@ -24,6 +27,9 @@ async function job(): Promise<CronJobResult> {
     reportError(err, { stage: "founding-trial.founder-email" });
     return "failed" as const;
   });
+  // Recorded as failed, so it is seen and tried again. What went is not resent.
+  if (run.mailUnavailable) throw new Error("Founding Trial emails could not be sent: email is not configured");
+  if (run.outOfTime) throw new Error(`Founding Trial run out of time after ${run.checked} businesses`);
   return { itemsProcessed: run.sent, metadata: { ...run, planning, founder } };
 }
 

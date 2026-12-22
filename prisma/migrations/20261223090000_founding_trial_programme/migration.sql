@@ -2,7 +2,8 @@
 -- route from feedback to the planning board.
 --
 -- Additive only: two new tables with indexes, foreign keys and row-level
--- security. No existing table, column or type is changed.
+-- security, and one new nullable, indexed column on "Feedback". Nothing
+-- existing is changed.
 -- Reverse: down.sql in this folder (owner-gated).
 --
 -- OWNER-GATED: apply this before the code that uses it is merged. Production
@@ -13,6 +14,12 @@
 -- every query on "Organization" or "Feedback" queue behind it.
 
 SET lock_timeout = '5s';
+
+-- AlterTable
+ALTER TABLE "Feedback" ADD COLUMN "organizationId" TEXT;
+
+-- CreateIndex
+CREATE INDEX "Feedback_organizationId_createdAt_idx" ON "Feedback"("organizationId", "createdAt");
 
 -- CreateTable
 CREATE TABLE "FoundingTrialEnrolment" (

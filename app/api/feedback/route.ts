@@ -50,9 +50,14 @@ export async function POST(request: NextRequest) {
       }
       const { rating, whatDoing, whatHappened, page } = body;
 
+      const author = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { organizationId: true, ownedOrganizations: { select: { id: true }, take: 1 } },
+      });
       const feedback = await prisma.feedback.create({
         data: {
           userId,
+          organizationId: author?.organizationId ?? author?.ownedOrganizations[0]?.id ?? null,
           rating:
             typeof rating === "number" && rating >= 1 && rating <= 5
               ? rating

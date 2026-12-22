@@ -10,10 +10,10 @@ import { readEnv } from "@/lib/env";
 
 const PREFIX = "founding-trial-feedback";
 
+/** The one secret the app cannot run without, so no email waits on a setting. */
 function secret(): string {
-  const value =
-    readEnv("PORTAL_SECRET")?.trim() || readEnv("CLIENT_PORTAL_JWT_SECRET")?.trim();
-  if (!value) throw new Error("PORTAL_SECRET is required for Founding Trial feedback links");
+  const value = readEnv("NEXTAUTH_SECRET")?.trim();
+  if (!value) throw new Error("NEXTAUTH_SECRET is required for Founding Trial feedback links");
   return value;
 }
 

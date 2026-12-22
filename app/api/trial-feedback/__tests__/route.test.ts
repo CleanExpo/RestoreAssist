@@ -29,7 +29,7 @@ function post(token: string, fields: Record<string, string>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.stubEnv("PORTAL_SECRET", "test-secret");
+  vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
   recordTrialFeedback.mockResolvedValue({ ok: true, feedbackId: "f1", repeat: false });
 });
 

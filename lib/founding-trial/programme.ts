@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { EmailDeliveryPending } from "@/lib/email-delivery-ledger";
+import { EmailDeliveryNotAttempted } from "@/lib/email-delivery-errors";
 import { reportError } from "@/lib/observability";
 import {
   deliverTrialMail,
@@ -8,7 +9,7 @@ import {
 } from "./delivery";
 import { trialEmail, type EmailContext } from "./emails";
 import { finalWeekEnd, whatIsDue, type Due } from "./policy";
-import { factsOf, onTrial, trialRecords, type TrialRecord } from "./records";
+import { factsOf, finalWeekUntilOf, onTrial, trialRecords, type TrialRecord } from "./records";
 
 /**
  * The daily run of the Founding Trial programme. For each business on its trial
@@ -18,11 +19,17 @@ import { factsOf, onTrial, trialRecords, type TrialRecord } from "./records";
  */
 
 const PAGE = 200;
+/** No new business is started after this, inside the route's 300 seconds. */
+const RUN_FOR_MS = 220_000;
 
 export interface ProgrammeRunResult {
   checked: number;
   sent: number;
   failed: number;
+  /** Stopped early. The next run carries on: what was sent is not due again. */
+  outOfTime: boolean;
+  /** Email is not set up at all, so nothing can be sent to anyone. */
+  mailUnavailable: boolean;
   /** Businesses that became ready to close on this run. */
   newlyReady: number;
   /** Messages by notice or step, for the job log. No names or addresses. */
@@ -38,7 +45,7 @@ export function emailContext(record: TrialRecord, now: Date): EmailContext {
     timezone,
     endsAt: owner.trialEndsAt ?? now,
     jobs: record.jobs,
-    finalWeekUntil: record.row.finalWeekUntil ?? finalWeekEnd(now),
+    finalWeekUntil: finalWeekUntilOf(record) ?? finalWeekEnd(now),
   };
 }
 
@@ -52,11 +59,14 @@ export async function runFoundingTrialProgramme(deps: {
   send?: SendMail;
 }): Promise<ProgrammeRunResult> {
   const { db, dryRun = false, send = sendThroughProvider } = deps;
-  const now = deps.now ?? new Date();
+  const clock = () => deps.now ?? new Date();
+  const stopAt = Date.now() + RUN_FOR_MS;
   const result: ProgrammeRunResult = {
     checked: 0,
     sent: 0,
     failed: 0,
+    outOfTime: false,
+    mailUnavailable: false,
     newlyReady: 0,
     byMessage: {},
   };
@@ -65,13 +75,18 @@ export async function runFoundingTrialProgramme(deps: {
   for (;;) {
     const page = await trialRecords(db, { openOnly: true, after, take: PAGE });
     for (const record of page) {
-      if (!onTrial(record.row.organization.owner, now)) continue;
+      if (!onTrial(record.row.organization.owner, clock())) continue;
+      if (Date.now() >= stopAt) {
+        result.outOfTime = true;
+        return result;
+      }
       result.checked++;
       try {
         await handle(record);
       } catch (err) {
         // One business's failure never stops the others.
         result.failed++;
+        if (err instanceof EmailDeliveryNotAttempted) result.mailUnavailable = true;
         if (!(err instanceof EmailDeliveryPending)) {
           reportError(err, {
             stage: "founding-trial.run",
@@ -84,7 +99,17 @@ export async function runFoundingTrialProgramme(deps: {
     after = page[page.length - 1].row.id;
   }
 
-  async function handle(record: TrialRecord): Promise<void> {
+  async function handle(listed: TrialRecord): Promise<void> {
+    if (whatIsDue(factsOf(listed, clock())).kind === "nothing") return;
+    // The list was read a while ago. Look again before acting on it: they may
+    // have paid, given feedback or been closed since.
+    const [record] = await trialRecords(db, {
+      openOnly: true,
+      organizationId: listed.row.organizationId,
+      take: 1,
+    });
+    const now = clock();
+    if (!record || !onTrial(record.row.organization.owner, now)) return;
     const { row } = record;
     let due = whatIsDue(factsOf(record, now));
 
@@ -97,10 +122,9 @@ export async function runFoundingTrialProgramme(deps: {
     if (due.kind === "ready_to_close") {
       result.newlyReady++;
       if (!dryRun) {
-        await db.foundingTrialEnrolment.update({
-          where: { id: row.id },
+        await db.foundingTrialEnrolment.updateMany({
+          where: { id: row.id, closedAt: null, finalWeekUntil: row.finalWeekUntil },
           data: { readyToCloseAt: now },
-          select: { id: true },
         });
       }
       return;

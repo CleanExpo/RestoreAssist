@@ -166,19 +166,12 @@ export async function fileFeedbackById(
 ): Promise<void> {
   const row = await db.feedback.findUnique({
     where: { id: feedbackId },
-    select: { ...feedbackSelect, user: { select: { id: true, organizationId: true } } },
+    select: { ...feedbackSelect, organizationId: true },
   });
-  if (!row) return;
-  const enrolment = await db.foundingTrialEnrolment.findFirst({
-    where: {
-      closedAt: null,
-      organization: {
-        OR: [
-          { ownerId: row.user.id },
-          ...(row.user.organizationId ? [{ id: row.user.organizationId }] : []),
-        ],
-      },
-    },
+  if (!row?.organizationId) return;
+  // Closed trials too: why a business left is worth as much as anything else.
+  const enrolment = await db.foundingTrialEnrolment.findUnique({
+    where: { organizationId: row.organizationId },
     select: {
       id: true,
       organizationId: true,
@@ -202,23 +195,19 @@ export async function fileOutstanding(
   db: PrismaClient,
   now: Date,
   file?: FileIssue,
+  stopAt = Infinity,
 ): Promise<{ filed: number; stillWaiting: number }> {
   const since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
   const enrolled = await db.foundingTrialEnrolment.findMany({
-    where: { closedAt: null },
-    select: { organizationId: true, organization: { select: { ownerId: true } } },
+    select: { organizationId: true },
+    orderBy: { createdAt: "desc" },
     take: 1000,
   });
   if (!enrolled.length) return { filed: 0, stillWaiting: 0 };
   const waiting = await db.feedback.findMany({
     where: {
       createdAt: { gte: since },
-      user: {
-        OR: [
-          { organizationId: { in: enrolled.map((e) => e.organizationId) } },
-          { id: { in: enrolled.map((e) => e.organization.ownerId) } },
-        ],
-      },
+      organizationId: { in: enrolled.map((e) => e.organizationId) },
       AND: [
         { OR: [{ planningTicket: null }, { planningTicket: { filedAt: null, attempts: { lt: MAX_ATTEMPTS } } }] },
         { OR: [{ rating: { lte: 2 } }, { whatHappened: { not: null } }, { whatDoing: { not: null } }] },
@@ -232,10 +221,9 @@ export async function fileOutstanding(
   waiting.sort((a, b) => (a.planningTicket?.attempts ?? 0) - (b.planningTicket?.attempts ?? 0));
   let filed = 0;
   let refusedInARow = 0;
-  let tried = 0;
   for (const f of waiting) {
     if (!belongsInFunnel(f)) continue;
-    tried++;
+    if (Date.now() >= stopAt) break;
     await fileFeedbackById(db, f.id, file);
     const ticket = await db.feedbackPlanningTicket.findUnique({
       where: { feedbackId: f.id },
@@ -246,5 +234,5 @@ export async function fileOutstanding(
       refusedInARow = 0;
     } else if (++refusedInARow >= GIVE_UP_AFTER) break;
   }
-  return { filed, stillWaiting: tried === 0 ? 0 : waiting.filter(belongsInFunnel).length - filed };
+  return { filed, stillWaiting: waiting.filter(belongsInFunnel).length - filed };
 }

@@ -98,6 +98,7 @@ export const FOUNDER_DECISIONS: readonly FounderDecision[] = [
 export type DecisionResult = { ok: true; enrolmentId: string } | { ok: false; reason: string };
 
 interface ClosedPrior {
+  ownerId: string;
   trialEndsAt: string;
   creditsRemaining: number | null;
   addons: Array<{ workspaceId: string; sku: AddonSku }>;
@@ -231,6 +232,7 @@ export async function applyFounderDecision(
         data: { active: false, stripePriceId: null },
       });
       const prior: ClosedPrior = {
+        ownerId: org!.ownerId,
         trialEndsAt: owner.trialEndsAt!.toISOString(),
         creditsRemaining: owner.creditsRemaining,
         addons: addons.map(({ workspaceId, sku }) => ({ workspaceId, sku })),
@@ -241,6 +243,9 @@ export async function applyFounderDecision(
     async function reopen(): Promise<DecisionResult> {
       const prior = enrolment!.closedPrior as unknown as ClosedPrior | null;
       if (!enrolment!.closedAt || !prior) return refuse("This trial is not closed.");
+      if (prior.ownerId !== org!.ownerId) {
+        return refuse("This business has a new owner since the trial was closed. Grant a new trial instead.");
+      }
       // The days it was closed are given back.
       const closedFor = now.getTime() - enrolment!.closedAt.getTime();
       const trialEndsAt = new Date(new Date(prior.trialEndsAt).getTime() + closedFor);
@@ -251,12 +256,22 @@ export async function applyFounderDecision(
           subscriptionId: null,
           OR: [{ lifetimeAccess: null }, { lifetimeAccess: false }],
         },
-        data: { subscriptionStatus: "TRIAL", trialEndsAt, creditsRemaining: prior.creditsRemaining },
+        data: { subscriptionStatus: "TRIAL", trialEndsAt,
+          // Added, so credits given back while it was closed are kept.
+          creditsRemaining: prior.creditsRemaining === null ? null : { increment: prior.creditsRemaining },
+        },
       });
       if (back.count !== 1) return refuse("This business has since subscribed or changed plan.");
       for (const { workspaceId, sku } of prior.addons) {
         await tx.featureEntitlement.updateMany({
-          where: { workspaceId, sku, stripeSubscriptionId: null, active: false },
+          // Not to someone who has taken over the workspace since.
+          where: {
+            workspaceId,
+            sku,
+            stripeSubscriptionId: null,
+            active: false,
+            workspace: { ownerId: prior.ownerId },
+          },
           data: { active: true, stripePriceId: COMPLIMENTARY_PRICE_ID },
         });
       }

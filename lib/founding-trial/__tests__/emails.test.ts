@@ -5,7 +5,7 @@ import { belongsInFunnel, issueIdFor, planningIssue } from "../planning";
 import { UNUSED_TEXT } from "../answers";
 
 beforeAll(() => {
-  vi.stubEnv("PORTAL_SECRET", "test-secret");
+  vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
   vi.stubEnv("NEXTAUTH_URL", "https://app.example.test");
 });
 
