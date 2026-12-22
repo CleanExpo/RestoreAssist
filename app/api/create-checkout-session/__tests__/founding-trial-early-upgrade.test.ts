@@ -1,8 +1,8 @@
 /**
  * Founding Trial early upgrade — founder decision 02/10/2026 (product-readiness FT-R3).
  *
- * A founding customer was promised the base plan free for 60 days, then $99/month.
- * If they subscribe before day 60, the first charge must land when the free days
+ * A founding customer was promised the base plan free for 15 days, then $99/month.
+ * If they subscribe before day 15, the first charge must land when the free days
  * end: Checkout carries subscription_data.trial_end = User.trialEndsAt. A normal
  * (non-founding) trial user keeps today's behaviour, and a founding trial ending
  * inside Stripe's 48-hour minimum is charged at checkout rather than refused.
@@ -104,8 +104,8 @@ describe("POST /api/create-checkout-session — founding trial early upgrade", (
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
-  it("charges a founding customer on day 60, not on the upgrade day", async () => {
-    const trialEndsAt = new Date(Date.now() + 40 * DAY);
+  it("charges a founding customer on day 15, not on the upgrade day", async () => {
+    const trialEndsAt = new Date(Date.now() + 10 * DAY);
     setUser(trialEndsAt, true);
     const res = await POST(makeRequest());
     expect(res.status).toBe(200);

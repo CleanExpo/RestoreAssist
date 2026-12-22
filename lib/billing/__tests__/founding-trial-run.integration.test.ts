@@ -3,7 +3,7 @@
  *
  * The unit suites model Prisma; this runs it, through the whole orchestration
  * (ABR check, Stripe checks, locked write transaction, add-ons + base plan):
- *   - an ABR-verified business gets every add-on free and a 60-day TRIAL;
+ *   - an ABR-verified business gets every add-on free and a 15-day TRIAL;
  *   - a second transaction that swaps the ABN and fails the ABR lookup while
  *     the grant is running makes it write nothing. That transaction holds its
  *     row locks, uncommitted, before the grant starts and commits while the
@@ -36,7 +36,7 @@ const HAS_DB = !!process.env.DATABASE_URL;
 const S = `ra7721r-${Date.now().toString(36)}`;
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date("2026-09-28T00:00:00.000Z");
-const SIXTY = new Date(NOW.getTime() + 60 * DAY);
+const TRIAL_END = new Date(NOW.getTime() + 15 * DAY);
 
 /** Stripe with no add-on billing anywhere. */
 const noBilling = {
@@ -114,7 +114,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     }
   });
 
-  it("an ABR-verified business gets every add-on free and the base plan to 60 days", async () => {
+  it("an ABR-verified business gets every add-on free and the base plan to 15 days", async () => {
     const b = await business();
     const out = await grant(b.organizationId);
     expect(out.status).toBe("granted");
@@ -123,7 +123,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect(rows.every((r) => r.active && r.stripePriceId === COMPLIMENTARY_PRICE_ID)).toBe(true);
     expect(await ownerRow(b.ownerId)).toEqual({
       subscriptionStatus: "TRIAL",
-      trialEndsAt: SIXTY,
+      trialEndsAt: TRIAL_END,
       creditsRemaining: PRICING_CONFIG.free.trialReportCredits,
       subscriptionId: null,
     });
@@ -238,7 +238,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect(await ownerRow(b.ownerId)).toEqual(before);
   });
 
-  it("a trial already running past 60 days is not shortened", async () => {
+  it("a trial already running past 15 days is not shortened", async () => {
     const longer = new Date(NOW.getTime() + 90 * DAY);
     const b = await business({ subscriptionStatus: "TRIAL", trialEndsAt: longer, creditsRemaining: 7 });
     const out = await grant(b.organizationId);
@@ -292,7 +292,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect(state.workspaceId).toBe(b.workspaceId);
     expect([...state.foundingTrialAddons].sort()).toEqual([...Object.values(AddonSku)].sort());
     expect(state.paidAddons).toEqual([]);
-    expect(state.owner).toEqual({ subscriptionStatus: "TRIAL", trialEndsAt: SIXTY, lifetimeAccess: false });
+    expect(state.owner).toEqual({ subscriptionStatus: "TRIAL", trialEndsAt: TRIAL_END, lifetimeAccess: false });
     expect(state.founderOverride).not.toBeNull();
   });
 
@@ -314,7 +314,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect((await grant(b.organizationId)).status).toBe("granted");
     const state = await foundingTrialCurrentState(prisma, b.organizationId);
     expect(state.foundingTrialAddons).toHaveLength(Object.values(AddonSku).length);
-    expect(state.owner).toEqual({ subscriptionStatus: "TRIAL", trialEndsAt: SIXTY, lifetimeAccess: false });
+    expect(state.owner).toEqual({ subscriptionStatus: "TRIAL", trialEndsAt: TRIAL_END, lifetimeAccess: false });
     expect(state.founderOverride).toBeNull();
   });
 });
