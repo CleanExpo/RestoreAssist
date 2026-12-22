@@ -66,10 +66,10 @@ vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: vi.fn(), update: vi.fn() },
-    workspace: { findFirst: vi.fn() },
+    workspace: { findMany: vi.fn(async () => [{ id: "ws_9" }]), findFirst: vi.fn() },
     featureEntitlement: { findUnique: vi.fn(), update: vi.fn() },
     // No Founding Trial grant is being checked for this workspace.
-    idempotencyRecord: { findUnique: async () => null },
+    idempotencyRecord: { findFirst: vi.fn(async () => null), findUnique: async () => null },
   },
 }));
 

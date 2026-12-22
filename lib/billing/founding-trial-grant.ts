@@ -666,6 +666,38 @@ async function grantIdentity(
   };
 }
 
+/**
+ * Written on the owner with every grant that puts them on the free base plan.
+ * The add-on rows cannot carry this alone: a business that pays for every
+ * add-on keeps its own rows, so the grant leaves no complimentary one.
+ */
+export const FOUNDING_TRIAL_GRANTED_EVENT = "FOUNDING_TRIAL_GRANTED";
+
+/**
+ * Whether this owner was granted a Founding Trial. Says nothing about whether
+ * it is still running: callers check the trial's status and end date too.
+ * Grants made before the event existed are known by their complimentary rows.
+ */
+export async function ownerHasFoundingTrial(
+  db: GrantDb,
+  ownerId: string,
+): Promise<boolean> {
+  const row = await db.featureEntitlement.findFirst({
+    where: {
+      stripePriceId: COMPLIMENTARY_PRICE_ID,
+      active: true,
+      workspace: { ownerId },
+    },
+    select: { id: true },
+  });
+  if (row) return true;
+  const event = await db.subscriptionEvent.findFirst({
+    where: { userId: ownerId, eventType: FOUNDING_TRIAL_GRANTED_EVENT },
+    select: { id: true },
+  });
+  return event !== null;
+}
+
 /** Length of the free base plan for a Founding Trial business. */
 export const FOUNDING_TRIAL_BASE_PLAN_DAYS = 90;
 
@@ -914,6 +946,11 @@ export async function runFoundingTrialGrant(deps: {
       await tx.$queryRaw(
         Prisma.sql`SELECT "id" FROM "User" WHERE "id" = ${ownerId} FOR UPDATE`,
       );
+      // The base plan goes to the owner this run checked, so that person must
+      // still own the business. grantFoundingTrial below checks the workspace.
+      if ((await organisationOwnerId(tx, organizationId)) !== ownerId) {
+        return { ok: false as const, status: "identity_changed" as const, reason: IDENTITY_CHANGED };
+      }
       const still = await grantIdentity(tx, organizationId, abnOverride);
       if (!still.ok) {
         return {
@@ -943,6 +980,19 @@ export async function runFoundingTrialGrant(deps: {
       if (basePlan.outcome === "skipped_changed") {
         // Throwing rolls back the add-ons too: never half a grant.
         throw new FoundingTrialGrantError(OWNER_CHANGED);
+      }
+      if (basePlan.outcome === "extended" || basePlan.outcome === "kept_longer") {
+        await tx.subscriptionEvent.create({
+          data: {
+            userId: ownerId,
+            eventType: FOUNDING_TRIAL_GRANTED_EVENT,
+            payload: {
+              organizationId,
+              workspaceId,
+              trialEndsAt: basePlan.trialEndsAt?.toISOString() ?? null,
+            },
+          },
+        });
       }
       if (still.entity.source === "founder_override" && abnOverride) {
         await tx.subscriptionEvent.create({

@@ -61,6 +61,8 @@ const LIB_WRITER_FILES: Record<string, readonly string[]> = {
     "verifiedAbrEntity",
     "standingFounderOverride",
     "foundingTrialCurrentState",
+    "foundingTrialGrantInProgress",
+    "ownerHasFoundingTrial",
   ],
   "lib/billing/fulfill-recurring-addon.ts": [],
   "lib/billing/technician-seats.ts": [

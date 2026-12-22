@@ -65,6 +65,7 @@ vi.mock("@/lib/prisma", () => ({
     // RA-7721: checkout first checks for a free Founding Trial grant.
     featureEntitlement: { findUnique: vi.fn(async () => null) },
     // No Founding Trial grant is being checked for this workspace.
+    workspace: { findMany: async () => [] },
     idempotencyRecord: { findUnique: async () => null },
   },
 }));

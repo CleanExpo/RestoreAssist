@@ -26,6 +26,7 @@ import {
   foundingTrialAddonBlock,
   foundingTrialCurrentState,
   foundingTrialGrantInProgress,
+  ownerHasFoundingTrial,
   runFoundingTrialGrant,
   type BillingReader,
 } from "../founding-trial-grant";
@@ -267,6 +268,43 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
       expect(await foundingTrialGrantInProgress(prisma as unknown as PrismaClient, b.ownerId)).toBe(false);
     });
   }
+
+  it("the business changes owner during the wait: neither owner is given anything", async () => {
+    const b = await business();
+    const other = await business();
+    const before = await ownerRow(b.ownerId);
+    const out = await runFoundingTrialGrant({
+      db: prisma as unknown as PrismaClient,
+      stripe: noBilling,
+      organizationId: b.organizationId,
+      apply: true,
+      now: NOW,
+      sleep: async () => {
+        await prisma.organization.update({ where: { id: b.organizationId }, data: { ownerId: other.ownerId } });
+        await prisma.workspace.update({ where: { id: b.workspaceId }, data: { ownerId: other.ownerId } });
+      },
+    });
+    expect(out.status).toBe("identity_changed");
+    expect(await ownerRow(b.ownerId)).toEqual(before);
+    expect(await ownerRow(other.ownerId)).toEqual(before);
+    expect(await prisma.featureEntitlement.count({ where: { workspaceId: b.workspaceId } })).toBe(0);
+  });
+
+  it("a business paying for every add-on is still known as a Founding Trial", async () => {
+    const b = await business();
+    await prisma.featureEntitlement.createMany({
+      data: Object.values(AddonSku).map((sku) => ({
+        workspaceId: b.workspaceId,
+        sku,
+        active: true,
+        stripeSubscriptionId: `sub_${b.workspaceId}_${sku}`,
+      })),
+    });
+    expect(await ownerHasFoundingTrial(prisma as unknown as PrismaClient, b.ownerId)).toBe(false);
+    const out = await grant(b.organizationId);
+    expect(out).toMatchObject({ status: "granted", result: { granted: [] }, basePlan: { outcome: "extended" } });
+    expect(await ownerHasFoundingTrial(prisma as unknown as PrismaClient, b.ownerId)).toBe(true);
+  });
 
   it("P1-PREVIEW-IDENTITY-NOT-BOUND: re-verified as another business between Preview and Apply — Apply writes nothing", async () => {
     const b = await business();

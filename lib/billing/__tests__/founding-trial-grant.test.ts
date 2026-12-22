@@ -415,6 +415,7 @@ function makeRunDb(members: Array<string | null | Member> = []) {
     },
     // Row locks taken inside the write transaction (SELECT ... FOR UPDATE).
     $queryRaw: vi.fn(async (_sql: unknown) => [{}]),
+    subscriptionEvent: { create: vi.fn(async (_args: unknown) => ({})) },
     // The hold on add-on checkout; who may take or spend it is proven on
     // Postgres in the run integration test.
     idempotencyRecord: {
@@ -1077,8 +1078,12 @@ describe("runFoundingTrialGrant - founder override for an ABN check that never f
     });
     expect(h.rows.size).toBeGreaterThan(0);
     expect(h.owner.subscriptionStatus).toBe("TRIAL");
-    expect(create).toHaveBeenCalledTimes(1);
-    expect(create.mock.calls[0][0].data).toMatchObject({
+    // The grant's own event, then the override's.
+    expect(create.mock.calls.map(([a]) => a.data.eventType)).toEqual([
+      "FOUNDING_TRIAL_GRANTED",
+      "FOUNDING_TRIAL_ABN_OVERRIDE",
+    ]);
+    expect(create.mock.calls[1][0].data).toMatchObject({
       userId: "owner_1",
       eventType: "FOUNDING_TRIAL_ABN_OVERRIDE",
       payload: { organizationId: "org_1", abn: "51824753556", reason: REASON, operatorUserId: "operator_1" },

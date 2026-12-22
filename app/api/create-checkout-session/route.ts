@@ -16,8 +16,8 @@ import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { apiError, fromException } from "@/lib/api-errors";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import {
-  COMPLIMENTARY_PRICE_ID,
   foundingTrialGrantInProgress,
+  ownerHasFoundingTrial,
 } from "@/lib/billing/founding-trial-grant";
 import {
   assertCatalogPrice,
@@ -145,6 +145,14 @@ export async function POST(request: NextRequest) {
   });
   if (rateLimited) return rateLimited;
 
+  // A grant being checked right now is about to move the trial end this
+  // checkout would bill from. Read before the user row, as the grant ends its
+  // hold and moves the trial together, and before the idempotency cache, so a
+  // retry is not handed the link saved from an earlier request.
+  if (await foundingTrialGrantInProgress(prisma, userId)) {
+    return trialChanging(request);
+  }
+
   // RA-1266: subscription checkout — retried POST leaves stranded
   // Stripe sessions and double-bills when the user eventually completes.
   return withIdempotency(request, userId, async (rawBody) => {
@@ -232,13 +240,6 @@ export async function POST(request: NextRequest) {
               : descriptorErr,
           );
         }
-      }
-
-      // A grant being checked right now is about to move the trial end this
-      // checkout would bill from. Read before the user row, as the grant ends
-      // its hold and moves the trial together.
-      if (await foundingTrialGrantInProgress(prisma, userId)) {
-        return trialChanging(request);
       }
 
       // Get user's Stripe customer ID + org country for AU/NZ presentment.
@@ -438,13 +439,7 @@ async function foundingTrialEndFor(
   if (user?.subscriptionStatus !== "TRIAL" || !user.trialEndsAt) return null;
   const end = new Date(user.trialEndsAt).getTime();
   if (end - Date.now() < STRIPE_MIN_TRIAL_MS) return null;
-  const founding = await prisma.featureEntitlement.findFirst({
-    where: {
-      stripePriceId: COMPLIMENTARY_PRICE_ID,
-      active: true,
-      workspace: { ownerId: userId },
-    },
-    select: { id: true },
-  });
-  return founding ? Math.floor(end / 1000) : null;
+  return (await ownerHasFoundingTrial(prisma, userId))
+    ? Math.floor(end / 1000)
+    : null;
 }

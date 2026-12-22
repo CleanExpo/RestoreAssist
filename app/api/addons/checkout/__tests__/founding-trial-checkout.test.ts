@@ -41,8 +41,8 @@ vi.mock("@/lib/prisma", () => ({
   prisma: {
     user: { findUnique: vi.fn(), update: vi.fn() },
     featureEntitlement: { findUnique: vi.fn(), update: vi.fn() },
-    idempotencyRecord: { findUnique: vi.fn(async () => null) },
-    workspace: { findFirst: vi.fn(async () => ({ id: "ws_9" })) },
+    idempotencyRecord: { findFirst: vi.fn(async () => null), findUnique: vi.fn(async () => null) },
+    workspace: { findMany: vi.fn(async () => [{ id: "ws_9" }]), findFirst: vi.fn(async () => ({ id: "ws_9" })) },
   },
 }));
 
@@ -62,6 +62,7 @@ import { POST } from "../route";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
+import { withIdempotency } from "@/lib/idempotency";
 
 function makeRequest(body: unknown) {
   return new NextRequest("http://localhost/api/addons/checkout", {
@@ -114,6 +115,26 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     const res = await POST(makeRequest(body));
     expect(res.status).toBe(400);
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { addonKey: ["VOICE"] },
+    { addonKey: "constructor" },
+    { addonKey: "TECHNICIAN_SEATS", quantity: null },
+    { addonKey: "TECHNICIAN_SEATS", quantity: 1, expectedSeats: 1e300 },
+  ])("refuses %j", async (body) => {
+    vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(null);
+    expect((await POST(makeRequest(body))).status).toBe(400);
+    expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("while a grant is being checked, answers before the saved reply and creates no Stripe customer", async () => {
+    vi.mocked(prisma.idempotencyRecord.findFirst).mockResolvedValueOnce({ id: "hold" } as never);
+    const res = await POST(makeRequest({ addonKey: "VOICE" }));
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).toContain("being set up");
+    // The saved reply, the plan check and the Stripe customer are all inside it.
+    expect(withIdempotency).not.toHaveBeenCalled();
   });
 
   it("still sells an add-on the business does not hold free", async () => {
@@ -247,6 +268,7 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
                   : null,
             },
             $queryRaw: async () => [{}],
+            subscriptionEvent: { create: async () => ({}) },
             idempotencyRecord: {
               createMany: async ({ data }: { data: Array<{ expiresAt: Date }> }) => {
                 hold = { expiresAt: data[0].expiresAt };

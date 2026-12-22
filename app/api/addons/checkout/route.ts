@@ -13,7 +13,10 @@ import { getAppUrl } from "@/lib/app-url";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { getRecurringAddon } from "@/lib/billing/addon-registry";
 import { TECHNICIAN_SEATS_MAX_PER_CHECKOUT } from "@/lib/billing/technician-seats-addon";
-import { foundingTrialAddonBlock } from "@/lib/billing/founding-trial-grant";
+import {
+  foundingTrialAddonBlock,
+  foundingTrialGrantInProgress,
+} from "@/lib/billing/founding-trial-grant";
 import { CHECKOUT_CANCEL_PATH } from "@/lib/billing/checkout-presentation";
 import {
   parseAddonCheckoutReturn,
@@ -87,6 +90,13 @@ export async function POST(request: NextRequest) {
   });
   if (rateLimited) return rateLimited;
 
+  // While a Founding Trial grant is being checked, nothing is sold. Asked
+  // before the idempotency cache, so a retry is not handed the link saved from
+  // an earlier request, and before a Stripe customer is created.
+  if (await foundingTrialGrantInProgress(prisma, userId)) {
+    return foundingTrialBlocked(request, "grant_in_progress");
+  }
+
   // RA-1266: idempotency prevents duplicate addon purchases + stranded
   // Stripe sessions on client retry.
   return withIdempotency(request, userId, async (rawBody) => {
@@ -131,7 +141,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      if (!addonKey) {
+      if (!addonKey || typeof addonKey !== "string") {
         return apiError(request, {
           code: "VALIDATION",
           message: "Add-on key is required",
@@ -148,7 +158,7 @@ export async function POST(request: NextRequest) {
         expectedSeats !== undefined &&
         !(
           typeof expectedSeats === "number" &&
-          Number.isInteger(expectedSeats) &&
+          Number.isSafeInteger(expectedSeats) &&
           expectedSeats >= 0
         )
       ) {
@@ -167,9 +177,10 @@ export async function POST(request: NextRequest) {
       const recurringAddon = getRecurringAddon(addonKey);
 
       // Validate the one-time add-on key (recurring add-ons are priced below).
-      const addon = recurringAddon
-        ? undefined
-        : PRICING_CONFIG.addons[addonKey as keyof typeof PRICING_CONFIG.addons];
+      const addon =
+        recurringAddon || !Object.hasOwn(PRICING_CONFIG.addons, addonKey)
+          ? undefined
+          : PRICING_CONFIG.addons[addonKey as keyof typeof PRICING_CONFIG.addons];
       if (!recurringAddon && !addon) {
         return apiError(request, {
           code: "VALIDATION",
@@ -324,7 +335,8 @@ export async function POST(request: NextRequest) {
         // count at this system boundary before it reaches Stripe.
         let quantity = 1;
         if (recurringAddon.perSeat) {
-          const requested = parsedBody.quantity ?? 1;
+          const requested =
+            parsedBody.quantity === undefined ? 1 : parsedBody.quantity;
           if (
             !Number.isInteger(requested) ||
             requested < 1 ||
