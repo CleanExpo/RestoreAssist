@@ -377,7 +377,7 @@ export async function POST(request: NextRequest) {
 const STRIPE_MIN_TRIAL_MS = 48 * 60 * 60 * 1000;
 
 /**
- * Founding Trial customers were promised the base plan free for 60 days, then
+ * Founding Trial customers were promised the base plan free for 15 days, then
  * $99/month (founder decision 02/10/2026). If one subscribes early, the first
  * charge lands when the free days end, not on the upgrade day. Returns the Unix
  * trial_end for Checkout, or null to charge now (not a founding customer, or a

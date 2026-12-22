@@ -1,6 +1,6 @@
 /**
  * RA-7721 — Founding Trial base plan (founder ruling 28/09/2026): the $99/month
- * base plan is free for 60 days from the grant, then $99/month.
+ * base plan is free for 15 days from the grant (22/12/2026; was 60), then $99/month.
  *
  * The base plan rides the existing trial machinery: the organisation owner's
  * User row holds subscriptionStatus TRIAL and trialEndsAt; members inherit it
@@ -51,7 +51,7 @@ function matches(row: Record<string, unknown>, where: Where): boolean {
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date("2026-09-28T00:00:00.000Z");
-const SIXTY = new Date(NOW.getTime() + 60 * DAY);
+const TRIAL_END = new Date(NOW.getTime() + 15 * DAY);
 const FLOOR = PRICING_CONFIG.free.trialReportCredits;
 
 function makeUserDb(
@@ -85,21 +85,21 @@ function makeUserDb(
   return { db, user };
 }
 
-describe("grantFoundingTrialBasePlan (founder ruling 28/09: base plan free 60 days)", () => {
-  it("is 60 days", () => {
-    expect(FOUNDING_TRIAL_BASE_PLAN_DAYS).toBe(60);
+describe("grantFoundingTrialBasePlan (founder ruling 22/12: base plan free 15 days)", () => {
+  it("is 15 days", () => {
+    expect(FOUNDING_TRIAL_BASE_PLAN_DAYS).toBe(15);
   });
 
-  it("a firm locked out on day 16 gets TRIAL until exactly 60 days from the grant, with report credits restored", async () => {
+  it("a firm locked out on day 16 gets TRIAL until exactly 15 days from the grant, with report credits restored", async () => {
     const { db, user } = makeUserDb({});
     const res = await grantFoundingTrialBasePlan(db as never, "owner_1", {
       apply: true,
       now: NOW,
     });
     expect(res).toMatchObject({ outcome: "extended", applied: true });
-    expect(res.trialEndsAt?.toISOString()).toBe(SIXTY.toISOString());
+    expect(res.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
     expect(user.subscriptionStatus).toBe("TRIAL");
-    expect(user.trialEndsAt?.toISOString()).toBe(SIXTY.toISOString());
+    expect(user.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
     // Without credits canCreateReport still refuses a TRIAL owner.
     expect(user.creditsRemaining).toBe(FLOOR);
   });
@@ -112,10 +112,10 @@ describe("grantFoundingTrialBasePlan (founder ruling 28/09: base plan free 60 da
     });
     await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
     expect(user.creditsRemaining).toBe(FLOOR + 7);
-    expect(user.trialEndsAt?.toISOString()).toBe(SIXTY.toISOString());
+    expect(user.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
   });
 
-  it("does not shorten a trial that already runs past 60 days", async () => {
+  it("does not shorten a trial that already runs past 15 days", async () => {
     const longer = new Date(NOW.getTime() + 90 * DAY);
     const { db, user } = makeUserDb({
       subscriptionStatus: "TRIAL",
@@ -247,7 +247,7 @@ describe("grantFoundingTrialBasePlan (founder ruling 28/09: base plan free 60 da
       now: NOW,
     });
     expect(res).toMatchObject({ outcome: "extended", applied: false });
-    expect(res.trialEndsAt?.toISOString()).toBe(SIXTY.toISOString());
+    expect(res.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
     expect(db.user.updateMany).not.toHaveBeenCalled();
     expect(user).toEqual(before);
   });
@@ -266,6 +266,6 @@ describe("grantFoundingTrialBasePlan (founder ruling 28/09: base plan free 60 da
     Object.assign(user, { subscriptionStatus: "ACTIVE", subscriptionId: "sub_new" });
     await revertFoundingTrialBasePlan(db as never, res);
     expect(user).toMatchObject({ subscriptionStatus: "ACTIVE", subscriptionId: "sub_new" });
-    expect(user.trialEndsAt?.toISOString()).toBe(SIXTY.toISOString());
+    expect(user.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
   });
 });

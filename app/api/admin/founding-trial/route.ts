@@ -1,7 +1,7 @@
 /**
  * RA-7721 — operator grant of the Founding Trial (founder rulings 27/09 and
  * 28/09/2026): every technician seat and add-on free, and the $99/month base
- * plan free for 60 days from the grant.
+ * plan free for 15 days from the grant (shortened from 60 on 22/12/2026).
  *
  * POST { abn | organizationId, apply?: true }
  *   - dry run unless `apply` is exactly `true`;
