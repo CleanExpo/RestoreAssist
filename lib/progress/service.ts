@@ -38,6 +38,8 @@ import {
   recordTransitionSuccess,
 } from "@/lib/telemetry/progress";
 import { classifyGaps } from "./gate-policy";
+import type { GuardContext, GuardResult } from "./guards/types";
+import { isCloseConflict, lockCloseEvidence } from "./lock-close-evidence";
 import {
   assertInspectionTenancy,
   assertReportTenancy,
@@ -58,6 +60,7 @@ export type ServiceResult<T> =
         | "ALREADY_EXISTS"
         | "INTERNAL";
       message: string;
+      financial?: boolean;
     };
 
 export interface InitArgs {
@@ -296,41 +299,110 @@ export async function transition(
 
   // Run guard (M-21 v1 ships a minimal guard; M-2 Stage×Evidence contract
   // fleshes this out in a follow-up PR — see .claude/board-2026-04-18/00-board-minutes.md §5.2)
-  const guardSnapshot = await runGuard({
+  // An older claim may name only its report. Closing it and clearing a WHS hold
+  // read the job's records, so find that job and check this person can open it.
+  // Both are also checked again below, with those records locked.
+  const readsJob = args.key === "close_claim" || args.key === "whs_cleared";
+  let inspectionId = cp.inspectionId;
+  if (readsJob) {
+    inspectionId ??= (
+      await prisma.inspection.findFirst({
+        where: { reportId: cp.reportId },
+        select: { id: true },
+      })
+    )?.id ?? null;
+    if (inspectionId && !(await assertInspectionTenancy({ user: { id: args.actorUserId } }, inspectionId)).ok) {
+      void recordTransitionBlocked({
+        claimProgressId: cp.id,
+        transitionKey: args.key,
+        userId: args.actorUserId,
+        payload: { code: "FORBIDDEN", reason: "job_access" },
+      });
+      return {
+        ok: false,
+        code: "FORBIDDEN",
+        message: "You don't have access to this claim's job. Ask a manager to do this step.",
+      };
+    }
+  }
+  const context = {
     claimProgressId: cp.id,
     reportId: cp.reportId,
-    inspectionId: cp.inspectionId,
+    inspectionId,
     fromState: cp.currentState,
     toState,
     key: args.key,
-  });
-  if (!guardSnapshot.passed) {
+  };
+  const guardFailure = (guard: GuardResult): ServiceResult<ProgressTransition> => {
+    const financial = guard.financial || args.key === "issue_invoice" || args.key === "record_payment";
     void recordTransitionBlocked({
       claimProgressId: cp.id,
       transitionKey: args.key,
       userId: args.actorUserId,
       payload: {
         code: "GUARD_FAILED",
-        reason: guardSnapshot.reason ?? null,
+        reason: financial ? null : guard.reason ?? null,
       },
     });
     return {
       ok: false,
       code: "GUARD_FAILED",
-      message: guardSnapshot.reason ?? "Guard function rejected transition",
+      message: guard.reason ?? "Guard function rejected transition",
+      ...(financial && { financial: true }),
     };
-  }
+  };
+  const initial = await runGuard(prisma, context);
+  if (!initial.passed) return guardFailure(initial);
 
   // Optimistic-locked write (CLAUDE.md rule 9 analogue — never read-then-write).
   const expectedVersion = args.expectedVersion ?? cp.version;
   try {
     const result = await prisma.$transaction(async (tx) => {
+      let guardSnapshot = initial;
+      let linkInspectionId: string | null = null;
+      if (readsJob) {
+        const locked = await lockCloseEvidence(tx, context);
+        if (!locked) throw new StaleVersionError();
+        if (locked.wrongReport) {
+          return {
+            failed: {
+              passed: false,
+              reason: "The claim's job is linked to a different report. Check the report link first.",
+              snapshot: { gate: "report_link" },
+            } satisfies GuardResult,
+          };
+        }
+        guardSnapshot = await runGuard(tx, { ...context, inspectionId: locked.inspectionId });
+        if (!guardSnapshot.passed) return { failed: guardSnapshot };
+        // The steps after a cleared hold read the claim's own job link, so an
+        // older claim that names only its report is linked to its job here.
+        if (args.key === "whs_cleared" && !cp.inspectionId && locked.inspectionId) {
+          const other = await tx.claimProgress.findFirst({
+            where: { inspectionId: locked.inspectionId, id: { not: cp.id } },
+            select: { id: true },
+          });
+          if (other) {
+            return {
+              failed: {
+                passed: false,
+                reason: "This job is already linked to a different claim. Check the report link first.",
+                snapshot: { gate: "report_link" },
+              } satisfies GuardResult,
+            };
+          }
+          linkInspectionId = locked.inspectionId;
+        }
+      }
       const updated = await tx.claimProgress.updateMany({
-        where: { id: cp.id, version: expectedVersion },
+        where: {
+          id: cp.id, version: expectedVersion,
+          ...(readsJob && { inspectionId: cp.inspectionId, reportId: cp.reportId }),
+        },
         data: {
           currentState: toState,
           previousState: cp.currentState,
           version: { increment: 1 },
+          ...(linkInspectionId && { inspectionId: linkInspectionId }),
           ...(toState === "CLOSED" || toState === "WITHDRAWN"
             ? { closedAt: new Date() }
             : {}),
@@ -390,6 +462,7 @@ export async function transition(
 
       return { trans, buckets };
     });
+    if (result.failed) return guardFailure(result.failed);
 
     // M-17: success event — fire-and-forget, must not block return.
     void recordTransitionSuccess({
@@ -434,7 +507,7 @@ export async function transition(
 
     return { ok: true, data: result.trans };
   } catch (err) {
-    if (err instanceof StaleVersionError) {
+    if (err instanceof StaleVersionError || (readsJob && isCloseConflict(err))) {
       void recordTransitionBlocked({
         claimProgressId: cp.id,
         transitionKey: args.key,
@@ -552,17 +625,10 @@ function computeIntegrityHash(args: {
  * Guards implement the Stage × Required Evidence matrix from Board
  * minutes §5.2 — see lib/progress/guards/ for the 20 per-key handlers.
  */
-async function runGuard(ctx: {
-  claimProgressId: string;
-  reportId: string;
-  inspectionId: string | null;
-  fromState: ClaimState;
-  toState: ClaimState;
-  key: TransitionKey;
-}): Promise<import("./guards/types").GuardResult> {
+async function runGuard(db: Prisma.TransactionClient, ctx: GuardContext): Promise<GuardResult> {
   const { guardFor } = await import("./guards");
   const guard = guardFor(ctx.key);
-  return guard(prisma, ctx);
+  return guard(db, ctx);
 }
 
 async function dispatchIntegrations(transitionId: string, key: TransitionKey) {

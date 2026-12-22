@@ -97,6 +97,7 @@ const PAGE_SIZE = 25;
 
 export default function PaymentRegisterPage() {
   const [allPayments, setAllPayments] = useState<Payment[]>([]);
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
@@ -157,6 +158,7 @@ export default function PaymentRegisterPage() {
       );
 
       setAllPayments(normalised);
+      setTruncated(data.truncated === true);
     } catch (err) {
       setAllPayments([]);
       setFetchError(
@@ -669,6 +671,11 @@ export default function PaymentRegisterPage() {
         </div>
 
         {/* Pagination */}
+        {!loading && truncated && (
+          <p role="status" className="px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
+            Only the newest 200 payments are shown, and the figures on this page cover only those. Narrow the dates to see older ones.
+          </p>
+        )}
         {!loading && filtered.length > PAGE_SIZE && (
           <div className="flex items-center justify-between px-4 py-3 border-t">
             <p className="text-sm text-muted-foreground">

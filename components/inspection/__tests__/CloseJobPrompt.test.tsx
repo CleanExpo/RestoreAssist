@@ -238,6 +238,42 @@ describe("CloseJobPrompt — active state", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows the close guard's reasons on 409", async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          draft: { text: "draft", inspectionNumber: "NIR-1" },
+          source: "ai",
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 409,
+        json: async () => ({
+          error: "Job can't be closed yet",
+          missing: [],
+          reasons: ["1 high or critical WHS incident is still open."],
+        }),
+      });
+
+    render(<CloseJobPrompt {...baseProps} />);
+    await waitFor(() => screen.getByLabelText(/Close summary draft/i));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Looks right, close job/i }),
+    );
+    await waitFor(() => screen.getByText(/Confirm close/i));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm close/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("missing-preconditions")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(/1 high or critical WHS incident is still open/i),
+    ).toBeInTheDocument();
+  });
+
   it("happy-path confirm fires onClosed callback", async () => {
     fetchMock
       .mockResolvedValueOnce({

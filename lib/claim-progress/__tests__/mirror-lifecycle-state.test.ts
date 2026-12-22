@@ -41,6 +41,14 @@ describe("mirrorClaimProgressLifecycleState", () => {
     });
   });
 
+  it("refuses a replacement row even at the same version", async () => {
+    const t = tx({ id: "cp-2", version: 4 });
+    await expect(mirrorClaimProgressLifecycleState(t.client, {
+      ...args, expectedId: "cp-1", expectedVersion: 4,
+    })).rejects.toBeInstanceOf(ClaimProgressMirrorConflict);
+    expect(t.updateMany).not.toHaveBeenCalled();
+  });
+
   it("refuses when the row moved underneath (version drift)", async () => {
     const t = tx({ id: "cp-1", version: 4 }, 0);
     await expect(mirrorClaimProgressLifecycleState(t.client, args)).rejects.toBeInstanceOf(

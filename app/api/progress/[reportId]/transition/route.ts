@@ -14,6 +14,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { canSeeMoney } from "@/lib/auth/redact-money";
+import { fieldWorkTransition } from "@/lib/auth/job-history-visibility";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { validateCsrf } from "@/lib/csrf";
 import { getClientIp } from "@/lib/rate-limiter";
@@ -53,7 +55,7 @@ export async function POST(
   // RA-1266: progress transitions write append-only audit rows and fan
   // out to integrations (M-21). Retry without idempotency double-writes
   // the transition + double-fires downstream events.
-  return withIdempotency(request, userId, async (rawBody) => {
+  const response = await withIdempotency(request, userId, async (rawBody) => {
     try {
       let body: { key?: string; expectedVersion?: number; note?: string };
       try {
@@ -90,13 +92,19 @@ export async function POST(
         });
       }
 
+      const noCache = { "X-RestoreAssist-Idempotency-No-Cache": "true" };
+      const closing = body.key === "close_claim";
+      // What blocks these can clear, so the same request must be able to succeed.
+      const retryable = closing || body.key === "whs_cleared";
       const authority = await resolveProgressAuthority(session, reportId);
       if (!authority.ok) {
-        return apiError(request, {
+        const refusal = apiError(request, {
           code: authority.status === 401 ? "UNAUTHORIZED" : "NOT_FOUND",
           message: authority.reason,
           status: authority.status,
         });
+        if (retryable) refusal.headers.set("X-RestoreAssist-Idempotency-No-Cache", "true");
+        return refusal;
       }
 
       const result = await transition({
@@ -122,12 +130,21 @@ export async function POST(
                     result.code === "GUARD_FAILED"
                   ? 400
                   : 500;
+        const hideMoney = result.financial && !(await canSeeMoney(session));
+        const message = hideMoney
+          ? closing
+            ? "Ask the office to check the job before closing it."
+            : "Ask the office to check the job."
+          : result.message;
         return NextResponse.json(
           {
-            error: status === 500 ? "Internal server error" : result.message,
+            error: status === 500 ? "Internal server error" : message,
             code: result.code,
           },
-          { status },
+          {
+            status,
+            headers: retryable || result.financial ? noCache : undefined,
+          },
         );
       }
       return NextResponse.json({ data: result.data });
@@ -135,4 +152,12 @@ export async function POST(
       return fromException(request, error, { stage: "transition" });
     }
   });
+
+  // Recheck access on replay too. A successful write stays idempotent even
+  // if the caller has since lost permission to see the evidence snapshot.
+  if (response.ok && !(await canSeeMoney(session).catch(() => false))) {
+    const { data } = await response.json();
+    return NextResponse.json({ data: fieldWorkTransition(data) }, { headers: response.headers });
+  }
+  return response;
 }

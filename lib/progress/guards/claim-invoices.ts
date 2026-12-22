@@ -9,7 +9,9 @@
  * unpaid invoice was never looked at.
  *
  * Rules:
- *  - A claim's invoices are every Invoice row with the claim's reportId.
+ *  - A claim's invoices are every Invoice row with the claim's reportId,
+ *    whoever raised it. Attaching one needs access to the report, so a
+ *    manager's invoice counts as much as the owner's.
  *    A report can hold more than one (variation invoices copy reportId).
  *  - A CANCELLED invoice is not part of the claim's money.
  *  - "Issued" is ISSUED_STATUSES in lib/invoice-status.ts, not SENT.
@@ -22,6 +24,7 @@
  */
 
 import type { PrismaClient } from "@prisma/client";
+import { formatCurrencyCents } from "@/lib/formatters";
 import { isCancelled, isDraft, isIssued, isPaid } from "@/lib/invoice-status";
 
 /**
@@ -42,12 +45,16 @@ type Db = Pick<PrismaClient, "invoice" | "invoicePayment">;
 
 export interface ClaimInvoice {
   id: string;
+  /** The account the invoice sits under. */
+  raisedBy: string;
+  reportOwnerId: string | null;
   invoiceNumber: string | null;
   status: string;
   subtotalExGST: number;
   gstAmount: number;
   totalIncGST: number;
   amountDue: number;
+  currency: string;
 }
 
 /**
@@ -60,7 +67,7 @@ export type ClaimInvoices =
   | { overCap: false; invoices: ClaimInvoice[] };
 
 /** The name a person can find on the Invoices page. */
-export function invoiceLabel(invoice: ClaimInvoice): string {
+export function invoiceLabel(invoice: Pick<ClaimInvoice, "id" | "invoiceNumber">): string {
   return invoice.invoiceNumber || invoice.id;
 }
 
@@ -79,22 +86,28 @@ export async function loadClaimInvoices(
     take: CLAIM_INVOICE_READ_CAP + 1,
     select: {
       id: true,
+      userId: true,
+      report: { select: { userId: true } },
       invoiceNumber: true,
       status: true,
       subtotalExGST: true,
       gstAmount: true,
       totalIncGST: true,
       amountDue: true,
+      currency: true,
     },
   });
   if (rows.length > CLAIM_INVOICE_READ_CAP) return { overCap: true };
   const invoices = rows.map((row) => ({
     id: row.id,
+    raisedBy: row.userId,
+    reportOwnerId: row.report?.userId ?? null,
     invoiceNumber: row.invoiceNumber ?? null,
     status: String(row.status),
     subtotalExGST: Number(row.subtotalExGST),
     gstAmount: Number(row.gstAmount),
     totalIncGST: Number(row.totalIncGST),
+    currency: row.currency,
     amountDue: Number(row.amountDue ?? 0),
   }));
   return { overCap: false, invoices };
@@ -153,7 +166,7 @@ export type SettledRule = "paid_state" | "paid_or_nothing_due";
 
 export type Settlement =
   | { settled: true; invoices: ClaimInvoice[] }
-  | { settled: false; reason: string; invoice?: ClaimInvoice };
+  | { settled: false; /** Everything is paid; a payment still has to be reconciled. */ onlyReconcile?: true; reason: string; invoice?: ClaimInvoice };
 
 function isSettled(invoice: ClaimInvoice, rule: SettledRule): boolean {
   if (isPaid(invoice.status)) return true;
@@ -203,12 +216,56 @@ export function settlementOf(
       return {
         settled: false,
         invoice,
-        reason: `Invoice ${invoiceLabel(invoice)} not settled (status=${invoice.status}, amountDue=${invoice.amountDue})${who}`,
+        reason: `Invoice ${invoiceLabel(invoice)} is marked as ${invoice.status.toLowerCase().replace(/_/g, " ")} and is not settled. Amount due ${formatCurrencyCents(invoice.amountDue, { currency: invoice.currency })}${who}`,
       };
     }
   }
 
   return { settled: true, invoices: live };
+}
+
+export async function hasUnreconciledPayment(
+  db: Pick<PrismaClient, "invoicePayment">,
+  invoiceId: string | { in: string[] },
+): Promise<boolean> {
+  const payment = await db.invoicePayment.findFirst({
+    // Every payment this app records names its one invoice.
+    where: { invoiceId, reconciled: false },
+    select: { id: true },
+  });
+  return Boolean(payment);
+}
+
+/**
+ * Both close paths require reconciliation across all non-cancelled invoices.
+ * An invoice raised under an account we don't expect still blocks, because
+ * closing over unpaid money is worse, but its number and balance stay private.
+ */
+export async function settlementForClose(
+  db: unknown,
+  claim: ClaimInvoices,
+  knownAccounts: string[] = [],
+): Promise<Settlement> {
+  const settlement = settlementOf(claim, "paid_state");
+  if (!settlement.settled) {
+    const blocking = settlement.invoice;
+    if (!blocking || blocking.raisedBy === blocking.reportOwnerId || knownAccounts.includes(blocking.raisedBy)) {
+      return settlement;
+    }
+    return {
+      settled: false,
+      reason: "Someone else raised an invoice on this report and it isn't settled. Ask a manager or the business owner to check it.",
+    };
+  }
+  const ids = settlement.invoices.map((invoice) => invoice.id);
+  if (await hasUnreconciledPayment(db as Db, { in: ids })) {
+    return {
+      settled: false,
+      onlyReconcile: true,
+      reason: "Reconcile outstanding payments on this claim before closing.",
+    };
+  }
+  return settlement;
 }
 
 /**

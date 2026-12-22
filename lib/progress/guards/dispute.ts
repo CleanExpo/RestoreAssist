@@ -18,18 +18,20 @@
  *    - Every invoice of the Report that is not cancelled must be PAID
  *      (belt-and-braces check over invoice guard; RA-8806: which invoices
  *      belong to the claim is owned by ./claim-invoices)
- *    - No open WHSIncident HIGH/CRITICAL
- *    - No PENDING ScopeVariation
+ *    - When an inspection is linked (directly, or through the report by the service):
+ *      no unresolved WHSIncident HIGH/CRITICAL and no PENDING
+ *      ScopeVariation. Drying is recorded but never blocks.
+ *      These checks are shared with the Close Job route via ./close-readiness.
+ *    - With no linked inspection those checks have nothing to read (all
+ *      inspection-keyed), so the claim closes on settlement alone
  *
  *  any non-terminal → WITHDRAWN (withdraw)
  *    - State-machine already enforces NON_WITHDRAWABLE_STATES; no DB gate.
  */
 
-import type { PrismaClient } from "@prisma/client";
 import type { GuardFn } from "./types";
-import { loadClaimInvoices, settlementOf } from "./claim-invoices";
-
-type Db = Pick<PrismaClient, "scopeVariation" | "wHSIncident">;
+import { loadClaimInvoices, settlementForClose } from "./claim-invoices";
+import { closeReadinessChecks } from "./close-readiness";
 
 export const raiseDisputeGuard: GuardFn = async (_db, _ctx) => {
   // Evidence + reason enforced at API layer (min 20 char reason +
@@ -47,15 +49,16 @@ export const writeOffGuard: GuardFn = async (_db, _ctx) => {
 };
 
 export const closeClaimGuard: GuardFn = async (db, ctx) => {
-  const prisma = db as Db;
-
   const claim = await loadClaimInvoices(db, ctx.reportId);
-  const settlement = settlementOf(claim, "paid_state");
+  const settlement = await settlementForClose(db, claim);
 
   if (!settlement.settled) {
     return {
       passed: false,
-      reason: `Invoice must be PAID before claim can close: ${settlement.reason}`,
+      financial: true,
+      reason: settlement.onlyReconcile
+        ? settlement.reason
+        : `Invoice must be PAID before claim can close: ${settlement.reason}`,
       snapshot: {
         invoiceId: settlement.invoice?.id,
         status: settlement.invoice?.status,
@@ -64,9 +67,12 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
   }
   const invoice = settlement.invoices[0];
 
-  if (!ctx.inspectionId) {
-    // Without an inspection link we can't check WHS/variations — allow
-    // close given invoice is PAID, but note the gap.
+  // The service finds the job through the report when the claim doesn't name
+  // it, and checks access. Never look it up here: that job would be unchecked.
+  // With no inspection at all there can be no WHS incidents or variations (both
+  // inspection-keyed), so the claim closes on settlement, as before.
+  const { inspectionId } = ctx;
+  if (!inspectionId) {
     return {
       passed: true,
       snapshot: {
@@ -77,31 +83,12 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
     };
   }
 
-  const [pendingVariations, openWhs] = await Promise.all([
-    prisma.scopeVariation.count({
-      where: { inspectionId: ctx.inspectionId, status: "PENDING" },
-    }),
-    prisma.wHSIncident.count({
-      where: {
-        inspectionId: ctx.inspectionId,
-        severity: { in: ["HIGH", "CRITICAL"] },
-        status: "OPEN",
-      },
-    }),
-  ]);
-
-  if (pendingVariations > 0) {
+  const readiness = await closeReadinessChecks(db, inspectionId);
+  if (!readiness.passed) {
     return {
       passed: false,
-      reason: `${pendingVariations} PENDING ScopeVariation(s) must be resolved before claim close`,
-      snapshot: { invoiceId: invoice.id, pendingVariations },
-    };
-  }
-  if (openWhs > 0) {
-    return {
-      passed: false,
-      reason: `${openWhs} open HIGH/CRITICAL WHSIncident(s) must be resolved before claim close`,
-      snapshot: { invoiceId: invoice.id, openWhs },
+      reason: readiness.reason,
+      snapshot: { invoiceId: invoice.id, ...readiness.snapshot },
     };
   }
 
@@ -110,8 +97,7 @@ export const closeClaimGuard: GuardFn = async (db, ctx) => {
     snapshot: {
       invoiceId: invoice.id,
       status: invoice.status,
-      pendingVariations: 0,
-      openWhs: 0,
+      ...readiness.snapshot,
     },
   };
 };

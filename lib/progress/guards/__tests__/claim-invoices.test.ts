@@ -144,11 +144,13 @@ describe("settlementOf", () => {
     }
   });
 
-  it.each(["REFUNDED", "WRITTEN_OFF"])(
+  it.each([["REFUNDED", "refunded"], ["WRITTEN_OFF", "written off"]])(
     "a %s invoice is not settled under either rule",
-    async (status) => {
+    async (status, label) => {
       const claim = await claimOf([invoice({ status, amountDue: 0 })]);
-      expect(settlementOf(claim, "paid_state").settled).toBe(false);
+      expect(settlementOf(claim, "paid_state")).toMatchObject({
+        settled: false, reason: expect.stringContaining(label),
+      });
       expect(settlementOf(claim, "paid_or_nothing_due").settled).toBe(false);
     },
   );

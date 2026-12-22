@@ -188,8 +188,12 @@ function CloseJobPromptActive({
         const body = (await res.json()) as {
           error?: string;
           missing?: string[];
+          reasons?: string[];
         };
-        setMissingPreconditions(body.missing ?? []);
+        setMissingPreconditions([
+          ...(body.missing ?? []),
+          ...(body.reasons ?? []),
+        ]);
         setSubmitError(apiErrorMessage(body) ?? "Preconditions not met");
         setDialogOpen(false);
         return;
