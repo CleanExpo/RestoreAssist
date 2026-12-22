@@ -260,7 +260,7 @@ export default function FoundingTrialPage() {
           </h1>
           <p className="text-neutral-600 dark:text-neutral-400">
             Every technician seat and add-on free, and the base plan free for
-            60 days. Preview first; nothing changes until you apply.
+            15 days. Preview first; nothing changes until you apply.
           </p>
         </div>
         <Badge className="gap-1 bg-amber-500/10 text-amber-700 dark:text-amber-400">
