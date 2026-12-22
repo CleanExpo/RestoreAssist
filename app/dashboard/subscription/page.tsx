@@ -1,5 +1,6 @@
 "use client";
 
+import { planStatusForLocks } from "@/lib/billing/paid-base-plan-copy";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { standardCite } from "@/lib/nir-standards-mapping";
 import { useState, useEffect } from "react";
@@ -59,6 +60,7 @@ function SubscriptionPageContent() {
   // RA-1252: status-aware hero copy when there's no Stripe subscription
   const [userStatus, setUserStatus] = useState<{
     subscriptionStatus?: string;
+    basePlanIncluded?: boolean;
     creditsRemaining?: number;
     trialEndsAt?: string | null;
     /** Monthly report allowance of the account's plan (profile.planReportAllowance). */
@@ -83,6 +85,7 @@ function SubscriptionPageContent() {
         if (data?.profile) {
           setUserStatus({
             subscriptionStatus: data.profile.subscriptionStatus,
+            basePlanIncluded: data.profile.basePlanIncluded,
             creditsRemaining: data.profile.creditsRemaining,
             trialEndsAt: data.profile.trialEndsAt,
             // RA-7714: the allowance of the plan this account is on.
@@ -411,7 +414,7 @@ function SubscriptionPageContent() {
         />
 
         <PaidPlanFeatureNotice
-          subscriptionStatus={userStatus?.subscriptionStatus}
+          subscriptionStatus={planStatusForLocks(userStatus)}
         />
 
         {loadError && (
