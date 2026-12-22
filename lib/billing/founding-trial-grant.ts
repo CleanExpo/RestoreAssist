@@ -548,7 +548,9 @@ export interface FoundingTrialBasePlanResult {
   ownerId: string;
   /**
    * extended          owner is (or, on a dry run, would be) on TRIAL to trialEndsAt
-   * kept_longer       an existing trial already runs past 90 days; left alone
+   * kept_longer       an existing trial already runs past 90 days; its end
+   *                   date is kept, and its report credits are still raised
+   *                   to the Founding Trial's
    * skipped_paying    the owner pays for the base plan (or has a Stripe
    *                   subscription, or a non-trial status); left alone
    * skipped_lifetime  lifetime access; left alone
@@ -572,6 +574,9 @@ const TRIAL_STATUSES: SubscriptionStatus[] = ["TRIAL", "EXPIRED"];
 
 /**
  * Put the owner on the base plan, free, until 90 days from `now`.
+ * A trial already running longer keeps its end date but still gets the report
+ * credits. The credits are a floor, not a top-up: running the grant again
+ * restores them to the floor, on either path, because the trial is full access.
  * Never shortens a longer trial, never touches a Stripe payer, lifetime access,
  * or any status other than TRIAL / EXPIRED / none. The write is one
  * conditional update carrying every one of those guards, so a subscription or
@@ -611,20 +616,23 @@ export async function grantFoundingTrialBasePlan(
   ) {
     return { ...base, outcome: "skipped_paying", trialEndsAt: owner.trialEndsAt };
   }
-  if (
+  const longerEnd =
     owner.subscriptionStatus === "TRIAL" &&
     owner.trialEndsAt &&
     owner.trialEndsAt.getTime() >= end.getTime()
-  ) {
-    return { ...base, outcome: "kept_longer", trialEndsAt: owner.trialEndsAt };
-  }
+      ? owner.trialEndsAt
+      : null;
+  const outcome = longerEnd ? ("kept_longer" as const) : ("extended" as const);
+  const trialEndsAt = longerEnd ?? end;
 
   const creditsRemaining = Math.max(
     owner.creditsRemaining ?? 0,
     FOUNDING_TRIAL_REPORT_CREDITS,
   );
-  if (!opts.apply) {
-    return { ...base, outcome: "extended", trialEndsAt: end };
+  const nothingToWrite =
+    longerEnd !== null && owner.creditsRemaining === creditsRemaining;
+  if (!opts.apply || nothingToWrite) {
+    return { ...base, outcome, trialEndsAt };
   }
 
   const updated = await db.user.updateMany({
@@ -642,33 +650,37 @@ export async function grantFoundingTrialBasePlan(
             { subscriptionStatus: { in: TRIAL_STATUSES } },
           ],
         },
-        { OR: [{ trialEndsAt: null }, { trialEndsAt: { lt: end } }] },
+        longerEnd
+          ? { subscriptionStatus: "TRIAL", trialEndsAt: longerEnd }
+          : { OR: [{ trialEndsAt: null }, { trialEndsAt: { lt: end } }] },
       ],
     },
-    data: { subscriptionStatus: "TRIAL", trialEndsAt: end, creditsRemaining },
+    data: { subscriptionStatus: "TRIAL", trialEndsAt, creditsRemaining },
   });
   if (updated.count !== 1) {
     return { ...base, outcome: "skipped_changed", trialEndsAt: null };
   }
   return {
     ownerId,
-    outcome: "extended",
-    trialEndsAt: end,
+    outcome,
+    trialEndsAt,
     prior: {
       subscriptionStatus: owner.subscriptionStatus,
       trialEndsAt: owner.trialEndsAt,
       creditsRemaining: owner.creditsRemaining,
     },
-    written: { trialEndsAt: end, creditsRemaining },
+    written: { trialEndsAt, creditsRemaining },
     applied: true,
   };
 }
 
 /**
  * Undo the base-plan write, only while the owner still holds exactly what the
- * grant wrote and has no Stripe subscription. Credits go back only if nothing
- * has been charged against them since; a balance spent meanwhile is kept, so
- * the revert never refunds a report the business already made.
+ * grant wrote and has no Stripe subscription. Only the credits the grant added
+ * are taken back, so a report charged or refunded meanwhile still counts: an
+ * owner raised from 50 to 999 who made one report goes back to 49. The balance
+ * never goes below zero. Run it in a transaction: the first write locks the
+ * row, so no charge lands between the steps.
  */
 export async function revertFoundingTrialBasePlan(
   db: GrantDb,
@@ -688,12 +700,27 @@ export async function revertFoundingTrialBasePlan(
     },
   });
   if (reverted.count !== 1) return;
-  await db.user.updateMany({
+
+  // Untouched since the grant: back to exactly what it was, null included.
+  const untouched = await db.user.updateMany({
     where: {
       id: result.ownerId,
       creditsRemaining: result.written.creditsRemaining,
     },
     data: { creditsRemaining: result.prior.creditsRemaining },
+  });
+  if (untouched.count === 1) return;
+
+  const added =
+    result.written.creditsRemaining - (result.prior.creditsRemaining ?? 0);
+  const takenBack = await db.user.updateMany({
+    where: { id: result.ownerId, creditsRemaining: { gte: added } },
+    data: { creditsRemaining: { decrement: added } },
+  });
+  if (takenBack.count === 1) return;
+  await db.user.updateMany({
+    where: { id: result.ownerId, creditsRemaining: { lt: added } },
+    data: { creditsRemaining: 0 },
   });
 }
 

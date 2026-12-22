@@ -238,13 +238,61 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect(await ownerRow(b.ownerId)).toEqual(before);
   });
 
-  it("a trial already running past 90 days is not shortened", async () => {
+  it("a trial already running past 90 days keeps its end date and gets the reports", async () => {
     const longer = new Date(NOW.getTime() + 120 * DAY);
     const b = await business({ subscriptionStatus: "TRIAL", trialEndsAt: longer, creditsRemaining: 7 });
     const out = await grant(b.organizationId);
     expect(out).toMatchObject({ status: "granted", basePlan: { outcome: "kept_longer" } });
-    expect(await ownerRow(b.ownerId)).toMatchObject({ trialEndsAt: longer, creditsRemaining: 7 });
+    expect(await ownerRow(b.ownerId)).toMatchObject({
+      trialEndsAt: longer,
+      creditsRemaining: FOUNDING_TRIAL_REPORT_CREDITS,
+    });
   });
+
+  const openAddonCheckout = (workspaceId: string) => ({
+    id: `cs_${S}`,
+    customer: null,
+    metadata: { type: "addon_subscription", workspaceId },
+  });
+
+  for (const settle of ["finds a conflict", "cannot finish"] as const) {
+    it(`a report made during the wait still counts when the second check ${settle}`, async () => {
+      const b = await business({ creditsRemaining: 50 });
+      let waited = false;
+      const stripe = {
+        ...noBilling,
+        checkout: {
+          sessions: {
+            list: async function* () {
+              if (!waited) return;
+              if (settle === "cannot finish") throw new Error("Stripe unavailable");
+              yield openAddonCheckout(b.workspaceId);
+            },
+          },
+        },
+      } as unknown as BillingReader;
+      const run = runFoundingTrialGrant({
+        db: prisma as unknown as PrismaClient,
+        stripe,
+        organizationId: b.organizationId,
+        apply: true,
+        now: NOW,
+        sleep: async () => {
+          await prisma.user.update({
+            where: { id: b.ownerId },
+            data: { creditsRemaining: { decrement: 1 } },
+          });
+          waited = true;
+        },
+      });
+      if (settle === "cannot finish") await expect(run).rejects.toThrow("second billing check");
+      else expect((await run).status).toBe("reverted");
+      expect(await ownerRow(b.ownerId)).toMatchObject({
+        subscriptionStatus: "EXPIRED",
+        creditsRemaining: 49,
+      });
+    });
+  }
 
   it("a firm paying for the base plan through Stripe keeps its row exactly as it was", async () => {
     const b = await business({
