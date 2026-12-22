@@ -206,6 +206,10 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
                   : null,
             },
             $queryRaw: async () => [{}],
+            idempotencyRecord: {
+              createMany: async () => ({ count: 1 }),
+              deleteMany: async () => ({ count: 1 }),
+            },
             user: {
               findUnique: async ({ where }: { where: { id: string } }) => (where.id === "u1" ? { ...owner } : null),
               updateMany: async ({ where, data }: { where: { id: string }; data: object }) => {

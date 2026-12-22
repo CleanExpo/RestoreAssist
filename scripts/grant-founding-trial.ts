@@ -99,6 +99,10 @@ async function main() {
     console.error(`REFUSED, nothing written: ${out.reason}`);
     process.exit(6);
   }
+  if (out.status === "in_progress") {
+    console.error(`REFUSED, nothing written: ${out.reason}`);
+    process.exit(7);
+  }
   if (out.status === "unverified_abn") {
     console.error(`REFUSED, nothing written: ${out.reason}`);
     process.exit(5);

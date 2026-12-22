@@ -249,28 +249,136 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     });
   });
 
-  const openAddonCheckout = (workspaceId: string) => ({
-    id: `cs_${S}`,
-    customer: null,
-    metadata: { type: "addon_subscription", workspaceId },
+  /** Stripe with nothing in flight at first; after `fail()`, the second check fails. */
+  const failingLater = (workspaceId: string, settle: "finds a conflict" | "cannot finish") => {
+    let waited = false;
+    const stripe = {
+      ...noBilling,
+      checkout: {
+        sessions: {
+          list: async function* () {
+            if (!waited) return;
+            if (settle === "cannot finish") throw new Error("Stripe unavailable");
+            yield {
+              id: `cs_${S}`,
+              customer: null,
+              metadata: { type: "addon_subscription", workspaceId },
+            };
+          },
+        },
+      },
+    } as unknown as BillingReader;
+    return { stripe, fail: () => (waited = true) };
+  };
+
+  const claims = (ownerId: string) =>
+    prisma.idempotencyRecord.count({ where: { cacheKey: `founding-trial-grant:${ownerId}` } });
+
+  it("overlapping grants: the second writes nothing, so undoing the first undoes only itself", async () => {
+    const b = await business({
+      subscriptionStatus: "TRIAL",
+      trialEndsAt: new Date(NOW.getTime() + 120 * DAY),
+    });
+    const before = await ownerRow(b.ownerId);
+    const { stripe, fail } = failingLater(b.workspaceId, "finds a conflict");
+    const first = await runFoundingTrialGrant({
+      db: prisma as unknown as PrismaClient,
+      stripe,
+      organizationId: b.organizationId,
+      apply: true,
+      now: NOW,
+      sleep: async () => {
+        expect((await grant(b.organizationId)).status).toBe("in_progress");
+        fail();
+      },
+    });
+    expect(first.status).toBe("reverted");
+    expect(await ownerRow(b.ownerId)).toEqual(before);
+    expect(await prisma.featureEntitlement.count({ where: { workspaceId: b.workspaceId } })).toBe(0);
+    expect(await claims(b.ownerId)).toBe(0);
+
+    expect((await grant(b.organizationId)).status).toBe("granted");
+    expect((await ownerRow(b.ownerId)).creditsRemaining).toBe(FOUNDING_TRIAL_REPORT_CREDITS);
+  });
+
+  it("another business of the same owner waits too, because they share the base plan", async () => {
+    const b = await business();
+    const abn = abnFor();
+    const other = await prisma.organization.create({
+      data: { name: `${S}-second-org`, ownerId: b.ownerId, abn },
+    });
+    try {
+      await prisma.hydrationJob.create({
+        data: {
+          organizationId: other.id,
+          kind: "ABR",
+          status: "READY",
+          payload: { abn, status: "ACTIVE", legalName: "SECOND PTY LTD", tradingNames: [] },
+          completedAt: new Date(),
+        },
+      });
+      let during: string | undefined;
+      const first = await runFoundingTrialGrant({
+        db: prisma as unknown as PrismaClient,
+        stripe: noBilling,
+        organizationId: b.organizationId,
+        apply: true,
+        now: NOW,
+        sleep: async () => {
+          during = (await grant(other.id)).status;
+        },
+      });
+      expect(during).toBe("in_progress");
+      expect(first.status).toBe("granted");
+    } finally {
+      await prisma.hydrationJob.deleteMany({ where: { organizationId: other.id } });
+      await prisma.organization.delete({ where: { id: other.id } });
+    }
+  });
+
+  it("two grants started together: one is granted, the other writes nothing", async () => {
+    const b = await business();
+    const run = () =>
+      runFoundingTrialGrant({
+        db: prisma as unknown as PrismaClient,
+        stripe: noBilling,
+        organizationId: b.organizationId,
+        apply: true,
+        now: NOW,
+        sleep: () => new Promise((r) => setTimeout(r, 500)),
+      });
+    const out = await Promise.all([run(), run()]);
+    expect(out.map((o) => o.status).sort()).toEqual(["granted", "in_progress"]);
+    expect(await claims(b.ownerId)).toBe(0);
+    expect((await grant(b.organizationId)).status).toBe("granted");
+  });
+
+  it("a claim left by a run that died stops grants only until it expires", async () => {
+    const b = await business();
+    const leave = (expiresAt: Date) =>
+      prisma.idempotencyRecord.upsert({
+        where: { cacheKey: `founding-trial-grant:${b.ownerId}` },
+        update: { expiresAt },
+        create: {
+          cacheKey: `founding-trial-grant:${b.ownerId}`,
+          scope: "founding-trial-grant",
+          key: b.ownerId,
+          fingerprint: "a-run-that-died",
+          expiresAt,
+        },
+      });
+    const before = await ownerRow(b.ownerId);
+    await leave(new Date(Date.now() + 60_000));
+    expect((await grant(b.organizationId)).status).toBe("in_progress");
+    expect(await ownerRow(b.ownerId)).toEqual(before);
+    await leave(new Date(Date.now() - 1_000));
+    expect((await grant(b.organizationId)).status).toBe("granted");
   });
 
   for (const settle of ["finds a conflict", "cannot finish"] as const) {
     it(`a report made during the wait still counts when the second check ${settle}`, async () => {
       const b = await business({ creditsRemaining: 50 });
-      let waited = false;
-      const stripe = {
-        ...noBilling,
-        checkout: {
-          sessions: {
-            list: async function* () {
-              if (!waited) return;
-              if (settle === "cannot finish") throw new Error("Stripe unavailable");
-              yield openAddonCheckout(b.workspaceId);
-            },
-          },
-        },
-      } as unknown as BillingReader;
+      const { stripe, fail } = failingLater(b.workspaceId, settle);
       const run = runFoundingTrialGrant({
         db: prisma as unknown as PrismaClient,
         stripe,
@@ -282,7 +390,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
             where: { id: b.ownerId },
             data: { creditsRemaining: { decrement: 1 } },
           });
-          waited = true;
+          fail();
         },
       });
       if (settle === "cannot finish") await expect(run).rejects.toThrow("second billing check");

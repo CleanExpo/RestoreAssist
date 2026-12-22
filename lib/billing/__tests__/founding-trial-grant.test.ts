@@ -415,6 +415,12 @@ function makeRunDb(members: Array<string | null | Member> = []) {
     },
     // Row locks taken inside the write transaction (SELECT ... FOR UPDATE).
     $queryRaw: vi.fn(async (_sql: unknown) => [{}]),
+    // One unsettled grant per owner; proven on Postgres in the run
+    // integration test.
+    idempotencyRecord: {
+      createMany: vi.fn(async (_args: unknown) => ({ count: 1 })),
+      deleteMany: vi.fn(async (_args: unknown) => ({ count: 1 })),
+    },
     // RA-7721 (28/09): the owner's base-plan trial, written with the grant.
     user: {
       count: historyUserCount(history),

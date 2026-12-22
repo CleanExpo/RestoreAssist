@@ -327,6 +327,12 @@ export default function FoundingTrialPage() {
             </div>
           )}
 
+          {outcome && outcome.status === "in_progress" && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
+              {outcome.reason}
+            </div>
+          )}
+
           {outcome && outcome.status === "unverified_abn" && (
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300">
               {/* "Not granted" only when the read shows nothing held free: a

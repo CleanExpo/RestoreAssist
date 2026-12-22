@@ -72,6 +72,7 @@ const STATUS_CODE: Record<string, number> = {
   granted: 200,
   unverified_abn: 422,
   identity_changed: 409,
+  in_progress: 409,
   refused: 409,
   reverted: 409,
 };

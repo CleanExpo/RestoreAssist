@@ -39,6 +39,7 @@
  * name the ABN the organisation holds now. See verifiedAbrEntity.
  */
 
+import { randomUUID } from "node:crypto";
 import {
   AddonSku,
   Prisma,
@@ -355,6 +356,8 @@ export type FoundingTrialRunOutcome =
       overridable: boolean;
     }
   | { status: "identity_changed"; organizationId: string; reason: string }
+  /** Another grant for the same owner has not settled yet; nothing written. */
+  | { status: "in_progress"; organizationId: string; reason: string }
   | { status: "refused"; workspaceId: string; conflicts: BillingConflict[] }
   | { status: "reverted"; workspaceId: string; conflicts: BillingConflict[] }
   | {
@@ -379,6 +382,63 @@ export interface ConfirmedBusiness {
 
 const IDENTITY_CHANGED =
   "The business's details changed after Preview. Preview again before applying.";
+
+const GRANT_IN_PROGRESS =
+  "Another grant for this business's owner is still being checked. Nothing " +
+  "was written. Preview again in a few minutes.";
+
+/**
+ * How long past its settle wait a run may hold its claim. Longer than an HTTP
+ * request can live, so only a run that died leaves a claim to expire.
+ */
+const GRANT_CLAIM_MARGIN_MS = 30 * 60 * 1000;
+
+const grantClaimKey = (ownerId: string) => `founding-trial-grant:${ownerId}`;
+
+/**
+ * One unsettled grant per owner. A grant that is later put back restores what
+ * it found, so a second grant landing in between would be undone with it. The
+ * claim is per owner, not per organisation, because the base plan and the
+ * workspace belong to the owner. It is a row, not a database lock, because the
+ * settle wait runs outside any transaction. The unique key makes the insert
+ * the check: a concurrent insert waits for this one, then writes nothing.
+ */
+async function claimGrant(
+  db: GrantDb,
+  ownerId: string,
+  token: string,
+  settleMs: number,
+): Promise<boolean> {
+  const cacheKey = grantClaimKey(ownerId);
+  const now = Date.now();
+  await db.idempotencyRecord.deleteMany({
+    where: { cacheKey, expiresAt: { lt: new Date(now) } },
+  });
+  const claimed = await db.idempotencyRecord.createMany({
+    data: [
+      {
+        cacheKey,
+        scope: "founding-trial-grant",
+        key: ownerId,
+        fingerprint: token,
+        expiresAt: new Date(now + settleMs + GRANT_CLAIM_MARGIN_MS),
+      },
+    ],
+    skipDuplicates: true,
+  });
+  return claimed.count === 1;
+}
+
+/** Release this run's own claim; another run's token never matches. */
+async function releaseGrantClaim(
+  db: GrantDb,
+  ownerId: string,
+  token: string,
+): Promise<void> {
+  await db.idempotencyRecord.deleteMany({
+    where: { cacheKey: grantClaimKey(ownerId), fingerprint: token },
+  });
+}
 
 /**
  * The business the grant is for. `source` says who vouched for it: the
@@ -731,7 +791,8 @@ export async function revertFoundingTrialBasePlan(
  * so a payable conflict can only be a session created before the commit; the
  * second check sees it and the grant is put back as it was. The business is
  * never left holding a free add-on it is also paying for, and the grant
- * touches nothing in Stripe.
+ * touches nothing in Stripe. Until a run settles or is put back, another run
+ * for the same owner writes nothing (claimGrant).
  */
 export async function runFoundingTrialGrant(deps: {
   db: PrismaClient;
@@ -788,6 +849,8 @@ export async function runFoundingTrialGrant(deps: {
     };
   }
 
+  const settleMs = deps.settleMs ?? GRANT_SETTLE_MS;
+  const claimToken = randomUUID();
   const written = await db.$transaction(async (tx) => {
     // The ABR check above ran before the Stripe reads. Lock the organisation
     // and its ABR lookup for the rest of this transaction, then check again,
@@ -816,6 +879,11 @@ export async function runFoundingTrialGrant(deps: {
       still.entity.legalName !== expected.legalName
     ) {
       return { ok: false as const, status: "identity_changed" as const, reason: IDENTITY_CHANGED };
+    }
+    // Last thing before the first write, so no refusal above leaves a claim,
+    // and before the grant reads what it may later have to put back.
+    if (!(await claimGrant(tx, ownerId, claimToken, settleMs))) {
+      return { ok: false as const, status: "in_progress" as const, reason: GRANT_IN_PROGRESS };
     }
     const result = await grantFoundingTrial(tx, organizationId, {
       apply: true,
@@ -857,7 +925,7 @@ export async function runFoundingTrialGrant(deps: {
   const { result, basePlan } = written;
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  await sleep(deps.settleMs ?? GRANT_SETTLE_MS);
+  await sleep(settleMs);
 
   // One way back for both reasons the grant cannot stand: Stripe shows a
   // payable conflict, or Stripe could not be read to prove there is none.
@@ -865,6 +933,7 @@ export async function runFoundingTrialGrant(deps: {
     db.$transaction(async (tx) => {
       await revertFoundingTrial(tx, result);
       await revertFoundingTrialBasePlan(tx, basePlan);
+      await releaseGrantClaim(tx, ownerId, claimToken);
       if (entity.source === "founder_override") {
         await tx.subscriptionEvent.create({
           data: {
@@ -886,6 +955,9 @@ export async function runFoundingTrialGrant(deps: {
     throw new FoundingTrialSettleCheckError(err);
   }
   if (!after.conflicts.length) {
+    // The grant stands whether or not this delete lands; an unreleased claim
+    // only delays the owner's next grant until it expires.
+    await releaseGrantClaim(db, ownerId, claimToken).catch(() => undefined);
     return {
       status: "granted",
       entity,
