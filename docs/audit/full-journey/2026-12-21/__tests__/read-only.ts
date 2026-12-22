@@ -60,7 +60,7 @@ export const test = base.extend<{ watch: Watch }>({
 export async function shot(page: Page, id: string, device: string) {
   const lane = process.env.LANE || "lane-a";
   await page.screenshot({
-    path: path.join(here, "..", "evidence", lane, `${id}-${device}.jpg`),
+    path: path.join(process.env.AUDIT_DIR || path.join(here, ".."), "evidence", lane, `${id}-${device}.jpg`),
     type: "jpeg",
     quality: 55,
   });
