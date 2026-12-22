@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   getEffectiveSubscription,
   getOrganizationOwner,
@@ -273,7 +274,7 @@ export async function validateReportIds(
   const reports = await prisma.report.findMany({
     where: {
       id: { in: ids },
-      userId: userId,
+      ...(await ownRecords(userId)),
     },
     select: { id: true },
   });

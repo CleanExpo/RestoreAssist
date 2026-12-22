@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 
@@ -36,7 +37,7 @@ export async function GET(
     const { id } = await params;
 
     const report = await prisma.report.findUnique({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
     });
 
     if (!report) {
@@ -97,7 +98,7 @@ export async function POST(
     const { action, changes } = await request.json();
 
     const report = await prisma.report.findUnique({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
     });
 
     if (!report) {
@@ -126,7 +127,7 @@ export async function POST(
     const updatedHistory = [...existingHistory, newEntry];
 
     await prisma.report.update({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
       data: {
         versionHistory: JSON.stringify(updatedHistory),
         reportVersion: newVersion,

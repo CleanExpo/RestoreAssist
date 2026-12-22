@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import { moneySafe } from "@/lib/auth/redact-money";
 import { resolveReportPricing } from "@/lib/pricing/report-pricing";
@@ -45,7 +46,7 @@ export async function POST(
 
     // Verify report belongs to user
     const report = await prisma.report.findUnique({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
     });
 
     if (!report) {
@@ -108,7 +109,7 @@ export async function POST(
 
     // Update report with equipment data
     await prisma.report.update({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
       data: {
         psychrometricAssessment: body.psychrometricAssessment
           ? JSON.stringify(body.psychrometricAssessment)
@@ -176,7 +177,7 @@ export async function GET(
 
     // Get report with equipment data
     const report = await prisma.report.findUnique({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
     });
 
     if (!report) {

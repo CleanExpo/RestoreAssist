@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 
 // Delete multiple inspections (user must own all).
@@ -41,7 +42,7 @@ async function handleBulkDelete(request: NextRequest) {
     const deleted = await prisma.inspection.deleteMany({
       where: {
         id: { in: ids },
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
