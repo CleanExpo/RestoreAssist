@@ -6,6 +6,21 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 type Tx = Prisma.TransactionClient | PrismaClient;
 
+/** Never carry SMS consent across a change of client, including a clear. */
+export async function inspectionClientChange(
+  tx: Tx,
+  id: string,
+  userId: string,
+  clientId: string | null | undefined,
+) {
+  if (clientId === undefined) return {};
+  const current = await tx.inspection.findFirst({
+    where: { id, userId },
+    select: { clientId: true },
+  });
+  return current?.clientId === clientId ? {} : { clientId, smsUpdatesEnabled: false, smsConsentMobile: null };
+}
+
 /**
  * RA-8886: the one rule for "may this caller put this client on a job".
  * A client is linkable only when the caller owns it. The canonical route and
@@ -28,7 +43,8 @@ export async function userOwnsClient(
  *
  * `args.clientId` comes from a request body, so it is checked here, before any
  * write, and a client the caller does not own refuses the whole link
- * (`linked: false`, nothing written). When no client is named the report's own
+ * (`linked: false`, nothing written). Explicit null clears the link. Otherwise, when no client
+ * is named the report's own
  * client is copied; that value was validated when the report was created and
  * is not caller-supplied here, so it is not re-checked.
  */
@@ -57,6 +73,7 @@ export async function linkInspectionToReport(
     return { linked: false };
   }
 
+  const clientId = args.clientId === null ? null : requestedClientId || report.clientId || undefined;
   const updated = await tx.inspection.updateMany({
     where: {
       id: args.inspectionId,
@@ -65,7 +82,7 @@ export async function linkInspectionToReport(
     },
     data: {
       reportId: args.reportId,
-      clientId: requestedClientId || report.clientId || undefined,
+      ...(await inspectionClientChange(tx, args.inspectionId, args.userId, clientId)),
     },
   });
   return { linked: updated.count > 0 };

@@ -36,6 +36,36 @@ function stubFetch(visits: () => SiteVisitRow[], extra: (url: string, init?: Req
 beforeEach(() => vi.restoreAllMocks());
 
 describe("SiteVisitPanel (RA-8498)", () => {
+  it.each([
+    [429, "Rate limited", "Too many texts just now. Wait a minute and try again."],
+    [503, "Service unavailable", "Service unavailable"],
+    [403, { message: "Permission denied" }, "Permission denied"],
+  ] as const)("shows the SMS error for status %i", async (status, error, message) => {
+    stubFetch(() => [], url => url.endsWith("/on-the-way") ? json({ error }, status) : null);
+    render(<SiteVisitPanel inspectionId="i1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Text client: on my way" }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
+  it("still shows the text's answer when a visit was started meanwhile", async () => {
+    let list: SiteVisitRow[] = [];
+    let answer: (r: unknown) => void = () => {};
+    stubFetch(() => list, (url, init) => {
+      if (url.endsWith("/on-the-way")) return new Promise((r) => { answer = r; }) as never;
+      if (url.endsWith("/visits") && init?.method === "POST") {
+        list = [openVisit];
+        return json({ data: openVisit }, 201);
+      }
+      return null;
+    });
+    render(<SiteVisitPanel inspectionId="i1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Text client: on my way" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start visit" }));
+    await screen.findByRole("button", { name: /Submit visit/ });
+    answer(json({ error: { message: "The text could not be sent. Try again." } }, 502));
+    expect(await screen.findByText("The text could not be sent. Try again.")).toBeInTheDocument();
+  });
+
   it("shows the empty state and starts visit 1", async () => {
     let list: SiteVisitRow[] = [];
     const f = stubFetch(

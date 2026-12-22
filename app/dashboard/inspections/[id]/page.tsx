@@ -60,6 +60,8 @@ import {
   PULSE_JOB_TOGGLE_HINT,
   PULSE_JOB_TOGGLE_LABEL,
 } from "@/lib/pulse/pulse-inspection-ui-copy";
+import { TextClientSwitch } from "@/components/inspection/TextClientSwitch";
+import { textsAfterSwitch, type TextsShown } from "@/lib/sms/texts-after-switch";
 import { FloorPlanFieldGuide } from "@/components/inspection/FloorPlanFieldGuide";
 import EnvironmentalSummary from "@/components/inspection/EnvironmentalSummary";
 import {
@@ -255,8 +257,14 @@ interface Inspection {
   handoverPackageStorageKey: string | null;
   // RA-6949 — per-job Restoration Pulse notification toggle.
   pulseEnabled: boolean;
+  smsUpdatesEnabled?: boolean;
+  /** The server would accept this caller's change to the texts switch. */
+  canManageTexts?: boolean;
+  /** The server's answer now: would a text go, could it be turned on, and why not. */
+  texts?: TextsShown;
   reportId?: string | null;
   clientId?: string | null;
+  client?: { phone: string | null } | null;
   // RA-7713: the API returns an array (time series since RA-1383); the demo
   // inspection returns a single object. Read it via latestEnvironmentalReading.
   environmentalData: EnvironmentalReading | EnvironmentalReading[] | null;
@@ -1032,6 +1040,37 @@ export default function InspectionDetailPage({
     });
   };
 
+  // Per-job switch for texts to the client, same PATCH idiom as Pulse.
+  const handleToggleSms = async (next: boolean) => {
+    if (!inspection) return;
+    setPulseSaving(true);
+    try {
+      const res = await fetch(`/api/inspections/${inspection.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          smsUpdatesEnabled: next,
+          smsClientId: next ? inspection.clientId : undefined,
+          smsMobile: next ? inspection.client?.phone : undefined,
+        }),
+      });
+      if (!res.ok) {
+        toast.error(await failedResponseMessage(res, "Couldn't change texts for this job. Try again."));
+        return;
+      }
+      setInspection(prev => prev && prev.id === inspection.id ? {
+        ...prev,
+        smsUpdatesEnabled: next,
+        texts: textsAfterSwitch(prev, next),
+      } : prev);
+      toast.success(next ? "Texts to the client turned on" : "Texts to the client turned off");
+    } catch {
+      toast.error("Couldn't change texts for this job. Try again.");
+    } finally {
+      setPulseSaving(false);
+    }
+  };
+
   // RA-6949 — flip the per-job Pulse kill switch via the inspection PATCH idiom.
   const handleTogglePulse = async (next: boolean) => {
     if (!inspection) return;
@@ -1715,6 +1754,19 @@ export default function InspectionDetailPage({
             </DialogContent>
           </Dialog>
       </header>
+
+      {inspection.texts && (
+        <section className={cn(INSPECTION_HUB_CARD, "p-3 sm:p-4")}>
+          <TextClientSwitch
+            texts={inspection.texts}
+            phone={inspection.client?.phone}
+            savedOn={inspection.smsUpdatesEnabled === true}
+            canManage={inspection.canManageTexts === true}
+            saving={pulseSaving}
+            onChange={handleToggleSms}
+          />
+        </section>
+      )}
 
       <section className={cn(INSPECTION_HUB_CARD, "p-3 sm:p-4 space-y-3")}>
         <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-600 dark:text-slate-400 px-0.5">

@@ -5,7 +5,7 @@ describe("linkInspectionToReport", () => {
   const tx = {
     report: { findFirst: vi.fn() },
     client: { findFirst: vi.fn() },
-    inspection: { updateMany: vi.fn() },
+    inspection: { findFirst: vi.fn(async () => ({ clientId: null })), updateMany: vi.fn() },
   };
 
   beforeEach(() => {
@@ -77,7 +77,7 @@ describe("linkInspectionToReport", () => {
     });
     expect(tx.inspection.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { reportId: "r1", clientId: "c_mine" },
+        data: { reportId: "r1", clientId: "c_mine", smsUpdatesEnabled: false, smsConsentMobile: null },
       }),
     );
   });
@@ -95,7 +95,7 @@ describe("linkInspectionToReport", () => {
     expect(tx.client.findFirst).not.toHaveBeenCalled();
     expect(tx.inspection.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { reportId: "r1", clientId: "c_report" },
+        data: { reportId: "r1", clientId: "c_report", smsUpdatesEnabled: false, smsConsentMobile: null },
       }),
     );
   });

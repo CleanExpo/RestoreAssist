@@ -139,7 +139,9 @@ export async function POST(_req: NextRequest) {
           data: {
             name: "Sarah Thompson",
             email: "sarah.thompson@example.com",
-            phone: "0412 345 678",
+            // Reserved for fiction, so it is nobody's.
+            phone: "0491 570 006",
+            isSample: true,
             address: "42 Harbourside Drive, Manly NSW 2095",
             userId,
           },
@@ -148,6 +150,7 @@ export async function POST(_req: NextRequest) {
         // ── 3. Report ────────────────────────────────────────────────────────────
         const report = await tx.report.create({
           data: {
+            isSample: true,
             title:
               "Water Damage Restoration Report — 42 Harbourside Drive, Manly",
             description:
@@ -183,6 +186,7 @@ export async function POST(_req: NextRequest) {
         const inspection = await tx.inspection.create({
           data: {
             inspectionNumber,
+            isSample: true,
             propertyAddress: "42 Harbourside Drive, Manly NSW 2095",
             propertyPostcode: "2095",
             status: "COMPLETED",

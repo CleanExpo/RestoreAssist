@@ -2352,6 +2352,11 @@ model Inspection {
   // mid-dispute kill switch, judge AC6). Additive + defaulted → safe on
   // existing rows.
   pulseEnabled Boolean @default(false)
+  // A seeded demo job. No real text is ever sent for one (lib/sms/demo-job.ts).
+  isSample Boolean @default(false)
+  // Manual "On my way" texts require separate consent from email updates.
+  smsUpdatesEnabled Boolean @default(false)
+  smsConsentMobile  String?
 
   // RA-261: Claim type stamped by per-assessment routes (water/fire/mould/etc).
   // Backs columns in app/api/inspections/[id]/{carpet,biohazard,hvac,fire-smoke,
@@ -6801,6 +6806,8 @@ enum AiProvider {
   ELEVENLABS
   OPENROUTER
   META
+  /// Voice & SMS add-on: the client's own Twilio account (not an AI model).
+  TWILIO
 }
 
 enum ProviderConnectionStatus {
@@ -7926,6 +7933,7 @@ model ClientCommsLog {
   inspection        Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
   channel           String // "EMAIL" (SMS ships in P1)
   eventType         String // PulseEventType: STEP_TRANSITION | DRYING_GOAL_CHANGE
+  recipientClientId String?
   recipient         String // curated recipient address (homeowner email)
   status            String // "SENT" | "SUPPRESSED"
   suppressionReason String? // null when SENT; PulseSuppressionReason otherwise
@@ -7935,6 +7943,7 @@ model ClientCommsLog {
   createdAt         DateTime   @default(now())
 
   @@index([inspectionId])
+  @@index([recipientClientId])
   @@index([status])
   @@index([eventType])
   @@index([createdAt])

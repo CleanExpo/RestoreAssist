@@ -16,6 +16,8 @@ vi.mock("@/lib/rate-limiter", () => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     client: { findMany: vi.fn(), deleteMany: vi.fn() },
+    inspection: { updateMany: vi.fn() },
+    $transaction: vi.fn(async (work: unknown[]) => Promise.all(work)),
   },
 }));
 
@@ -48,5 +50,14 @@ describe("DELETE /api/clients/bulk-delete rate-limit key", () => {
       expect.anything(),
       expect.objectContaining({ key: "u1" }),
     );
+  });
+
+  it("ends text consent on the deleted clients' jobs in the same transaction", async () => {
+    await DELETE(makeRequest(["c1"]));
+    expect(prisma.inspection.updateMany).toHaveBeenCalledWith({
+      where: { clientId: { in: ["c1"] } },
+      data: { smsUpdatesEnabled: false, smsConsentMobile: null },
+    });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 });

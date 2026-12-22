@@ -64,6 +64,20 @@ describe("GET /api/clients/[id]/timeline (RA-8220)", () => {
     expect(inspectionFindMany.mock.calls[0][0].where).toEqual({ AND: [{ clientId: "c1" }, JOB_REACH] });
   });
 
+  it("scopes texts to the recipient and reachable jobs even after reassignment", async () => {
+    inspectionFindMany.mockResolvedValue([]);
+    commsFindMany.mockResolvedValue([{
+      inspectionId: "old", inspection: { inspectionNumber: "NIR-1" }, createdAt: new Date(),
+      channel: "SMS", eventType: "SMS_ON_THE_WAY", status: "SUBMITTED",
+    }]);
+    const { events } = await (await GET(req(), ctx)).json();
+    expect(commsFindMany.mock.calls[0][0].where.OR).toEqual([
+      { channel: "EMAIL", status: "SENT", inspectionId: { in: [] } },
+      { channel: "SMS", status: { in: ["SENT", "SUBMITTED"] }, recipientClientId: "c1", inspection: { is: JOB_REACH } },
+    ]);
+    expect(events.map((e: { kind: string }) => e.kind)).toEqual(["sms_sent"]);
+  });
+
   it("bounds every query", async () => {
     await GET(req(), ctx);
     expect(inspectionFindMany.mock.calls[0][0].take).toBeGreaterThan(0);

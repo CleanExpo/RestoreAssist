@@ -84,6 +84,9 @@ const GATED: Record<string, string[]> = {
   "visits/route.ts": ["POST"],
   "visits/[visitId]/route.ts": ["PATCH"],
   "visits/[visitId]/submit/route.ts": ["POST"],
+  // Voice + Phone + SMS: the assigned technician texts "on my way". No job
+  // data is written, only the message log.
+  "on-the-way/route.ts": ["POST"],
   "voice/observation/route.ts": ["POST"],
   "voice/session/route.ts": ["POST"],
   "water-damage-classification/route.ts": ["POST"],

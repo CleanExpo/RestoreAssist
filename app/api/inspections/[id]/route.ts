@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import type { Prisma } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { sanitizeString } from "@/lib/sanitize";
@@ -8,11 +9,22 @@ import {
   resolveInspectionWrite,
 } from "@/lib/auth/assert-tenancy";
 import { apiError, fromException } from "@/lib/api-errors";
+import { CLIENT_NOT_REACHABLE } from "@/lib/sms/texts-after-switch";
+import {
+  clientTextControls,
+  hasOwnerJobActions,
+  mayTextClient,
+  canReachClient,
+  SUPPRESS_MESSAGE,
+} from "@/lib/sms/text-permission";
 import { canSeeMoney, redactMoney } from "@/lib/auth/redact-money";
 import {
   auditRowsFor,
   withoutPackageKeys,
 } from "@/lib/auth/job-history-visibility";
+
+const CANNOT_CHANGE_TEXTS =
+  "Only the job owner, or a manager who can edit this job, can change texts for it.";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -507,11 +519,15 @@ export async function GET(request: NextRequest, context: RouteContext) {
     // RA-8683: `moneyWithheld` tells the job page that values were withheld,
     // so the Job Closed card can say the close summary is hidden instead of
     // looking like a job that never had one.
+    const visibleInspection = {
+      ...inspection,
+      ...(await clientTextControls(session, inspection)),
+    };
     if (seesMoney) {
-      return NextResponse.json({ inspection });
+      return NextResponse.json({ inspection: visibleInspection });
     }
     return NextResponse.json({
-      inspection: redactMoney(withoutPackageKeys(inspection)),
+      inspection: redactMoney(withoutPackageKeys(visibleInspection)),
       moneyWithheld: true,
     });
   } catch (error) {
@@ -622,6 +638,80 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     // only; ignored when absent so this stays additive to the existing idiom.
     if (typeof body.pulseEnabled === "boolean") {
       data.pulseEnabled = body.pulseEnabled;
+    }
+    // Per-job switch for texts to the client (Voice + Phone + SMS add-on).
+    if (typeof body.smsUpdatesEnabled === "boolean") {
+      const inspection = await prisma.inspection.findUnique({
+        where: tenancy.data.inspectionWhere,
+        select: { userId: true },
+      });
+      if (!inspection || !(await hasOwnerJobActions(session.user.id, inspection.userId))) {
+        return apiError(request, {
+          code: "FORBIDDEN",
+          message: CANNOT_CHANGE_TEXTS,
+          status: 403,
+        });
+      }
+      if (body.smsUpdatesEnabled) {
+        const { smsClientId, smsMobile } = body;
+        if (typeof smsClientId !== "string" || !smsClientId.trim()) {
+          return apiError(request, {
+            code: "VALIDATION",
+            message: "Link a client to this job before turning on texts.",
+            status: 400,
+          });
+        }
+        if (!(await canReachClient(session, smsClientId))) {
+          return apiError(request, { code: "NOT_FOUND", message: CLIENT_NOT_REACHABLE, status: 404 });
+        }
+        // Worked out again by the rule after its slow lookups, and used for the save.
+        const editable: { now: Prisma.InspectionWhereInput | null } = { now: null };
+        const stillEditable = async () => {
+          const [write, owner] = await Promise.all([
+            resolveInspectionWrite(session, id),
+            hasOwnerJobActions(session.user.id, inspection.userId),
+          ]);
+          editable.now = write.ok && owner ? write.data.inspectionManyWhere : null;
+          return editable.now;
+        };
+        // The same rule the sender uses, so texts are never on for a job it refuses.
+        const allowed = await mayTextClient({
+          inspectionId: id,
+          actorUserId: session.user.id,
+          scope: stillEditable,
+          agreeing: { clientId: smsClientId, mobile: typeof smsMobile === "string" ? smsMobile : null },
+        });
+        if (!editable.now) {
+          return apiError(request, { code: "FORBIDDEN", message: CANNOT_CHANGE_TEXTS, status: 403 });
+        }
+        if (!allowed.ok) {
+          const { reason } = allowed;
+          return apiError(request, {
+            code: reason === "NO_MOBILE" ? "VALIDATION" : "CONFLICT",
+            message:
+              reason === "NUMBER_CHANGED"
+                ? "The client's mobile changed. Refresh the page and check the number before turning texts on."
+                : reason === "ACCESS_CHANGED"
+                  ? "The client on this job changed. Refresh the page and check before turning texts on."
+                  : SUPPRESS_MESSAGE[reason],
+            status: reason === "NO_MOBILE" ? 400 : 409,
+          });
+        }
+        const { count } = await prisma.inspection.updateMany({
+          where: { ...editable.now, clientId: smsClientId, client: { phone: allowed.phone, pulseOptOut: false } },
+          data: { ...data, smsUpdatesEnabled: true, smsConsentMobile: allowed.mobile },
+        });
+        if (!count) {
+          return apiError(request, {
+            code: "CONFLICT",
+            message: "The client on this job changed. Refresh the page and check before turning texts on.",
+            status: 409,
+          });
+        }
+        return NextResponse.json({ success: true });
+      }
+      data.smsUpdatesEnabled = false;
+      data.smsConsentMobile = null;
     }
 
     if (Object.keys(data).length === 0) {
