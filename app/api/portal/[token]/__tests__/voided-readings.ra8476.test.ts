@@ -155,19 +155,14 @@ describe("RA-8476 portal hides voided readings", () => {
     expect(progressChecks.completedCheckCount).toBe(1);
     expect(progressChecks.latestCheckDate).toBe(KEPT.toISOString());
   });
-
-  it("the day-by-day drying view uses only live readings and never a raw value", async () => {
+  it("does not expose the paused status even when there are retained readings", async () => {
     const res = await portalGet(
       new NextRequest("http://localhost/api/portal/tok"),
       params,
     );
     const body = await res.json();
-    // Only the 2 November reading is live; the voided 3 November day must not appear.
-    expect(body.dryingProgress).toHaveLength(1);
-    expect(body.dryingProgress[0].days.map((d: { date: string }) => d.date)).toEqual([
-      "2026-11-02",
-    ]);
-    // No raw moisture number reaches the homeowner (0.5 or the voided 99).
-    expect(JSON.stringify(body.dryingProgress)).not.toMatch(/0\.5|99/);
+    expect(body.progressChecks.completedCheckCount).toBe(1);
+    expect(body.dryingProgress).toBeNull();
+    expect(body.dryingProgressAvailable).toBe(false);
   });
 });

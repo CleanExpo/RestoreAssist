@@ -18,8 +18,6 @@ import { CLIENT_EDUCATION_SKU } from "@/lib/billing/client-education-addon";
 import { fetchTechnicianIdentity } from "@/lib/portal/fetch-technician-identity";
 import { TechnicianIdentityCard } from "@/components/portal/TechnicianIdentityCard";
 import { PortalAffectedAreas } from "@/components/portal/PortalAffectedAreas";
-import { PortalDryingProgress } from "@/components/portal/PortalDryingProgress";
-import { loadPortalDryingProgress } from "@/lib/portal/drying-progress";
 import {
   PORTAL_AFFECTED_AREAS_INCLUDE,
   toPortalAffectedAreaItems,
@@ -108,8 +106,6 @@ export default async function ClientPortalPage({ params }: PageProps) {
       ).catch(() => null)
     : null;
 
-  const dryingProgress = await loadPortalDryingProgress(inspectionId).catch(() => []);
-
   const org = inspection.user.organization;
   const contact = await loadBusinessContactForJob(inspection.userId, inspection.createdAt);
 
@@ -162,8 +158,6 @@ export default async function ClientPortalPage({ params }: PageProps) {
       <PortalAffectedAreas
         areas={toPortalAffectedAreaItems(inspection.affectedAreas)}
       />
-
-      <PortalDryingProgress rooms={dryingProgress} />
 
       {inspection.scopeItems.length > 0 && (
         <div className={clientPortalPanelPadding}>
