@@ -47,20 +47,14 @@ import {
 } from "@prisma/client";
 import { enrolWithGrant, undoEnrolment } from "@/lib/founding-trial/enrolment";
 import { getRecurringAddonBySubscriptionType } from "./addon-registry";
+import { COMPLIMENTARY_PRICE_ID, isComplimentaryEntitlement } from "./complimentary";
+
+export { COMPLIMENTARY_PRICE_ID, isComplimentaryEntitlement };
 
 type GrantDb = PrismaClient | Prisma.TransactionClient;
 
 /** Seat count for a Founding Trial: effectively unlimited, still an Int. */
 export const FOUNDING_TRIAL_SEATS = 999;
-
-/** `stripePriceId` value that marks an entitlement as a free grant. */
-export const COMPLIMENTARY_PRICE_ID = "complimentary:founding-trial";
-
-export function isComplimentaryEntitlement(
-  row: { stripePriceId?: string | null } | null | undefined,
-): boolean {
-  return row?.stripePriceId === COMPLIMENTARY_PRICE_ID;
-}
 
 /** A row's state before the grant wrote it; null when there was no row. */
 export type PriorEntitlement = {

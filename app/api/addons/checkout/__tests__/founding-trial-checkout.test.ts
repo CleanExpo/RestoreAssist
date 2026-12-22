@@ -215,6 +215,11 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
               },
             },
             workspace: { findFirst: async () => ({ id: "ws_9" }) },
+            foundingTrialEnrolment: {
+              findUnique: async () => null,
+              create: async () => ({ id: "enr_1" }),
+              deleteMany: async () => ({ count: 1 }),
+            },
             featureEntitlement: {
               findMany: async () => [...rows.values()],
               updateMany: async ({ where, data }: { where: Record<string, unknown>; data: object }) => {

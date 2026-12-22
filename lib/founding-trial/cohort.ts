@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
-import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
+import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/complimentary";
 import { UNUSED_TEXT } from "./answers";
 import { REMINDER_AFTER_DAYS, calendarDays, feedbackKey } from "./policy";
 import { SAYS_SOMETHING, hasSubscribed, onTrial, silentSinceOf, trialRecords, type TrialRecord } from "./records";

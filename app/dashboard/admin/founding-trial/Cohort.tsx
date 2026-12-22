@@ -60,6 +60,7 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
   const id = `said-${row.organizationId}`;
   return (
     <form
+      method="post"
       className="space-y-3 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800"
       onSubmit={async (e) => {
         e.preventDefault();

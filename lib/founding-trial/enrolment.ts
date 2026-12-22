@@ -1,21 +1,19 @@
 import { AddonSku, Prisma, type PrismaClient } from "@prisma/client";
-import {
-  COMPLIMENTARY_PRICE_ID,
-  type FoundingTrialBasePlanResult,
-} from "@/lib/billing/founding-trial-grant";
+import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/complimentary";
+import type { FoundingTrialBasePlanResult } from "@/lib/billing/founding-trial-grant";
 import { finalWeekEnd } from "./policy";
 import { onTrial } from "./records";
 
 /** Putting a business on the programme, and the founder's decisions about it. */
 
-const flags = {
+const clearedFlags = () => ({
   silenceResetAt: null,
   feedbackPausedAt: null,
   finalWeekUntil: null,
   readyToCloseAt: null,
   closedAt: null,
   closedPrior: Prisma.DbNull,
-} as const;
+});
 
 /**
  * Called inside the grant's transaction, so a business is on the programme
@@ -54,7 +52,7 @@ export async function enrolWithGrant(
   if (basePlan.outcome === "kept_longer" && !existing.closedAt) return null;
   await tx.foundingTrialEnrolment.update({
     where: { organizationId },
-    data: { startedAt: now, ...flags },
+    data: { startedAt: now, ...clearedFlags() },
     select: { id: true },
   });
   return {

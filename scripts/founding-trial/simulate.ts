@@ -20,6 +20,7 @@
  */
 
 import { PrismaClient } from "@prisma/client";
+import { assertNoSignedFormCascade } from "@/lib/authority-forms/signed-record-guard";
 import { prisma } from "@/lib/prisma";
 import { fileFeedbackById, fileOutstanding, type FileIssue } from "@/lib/founding-trial/planning";
 import { recordTrialFeedback } from "@/lib/founding-trial/feedback";
@@ -231,7 +232,9 @@ class Real implements System {
 
   async setUp(all: Business[]) {
     await prisma.$executeRawUnsafe('TRUNCATE "OutboundEmailDelivery"');
-    await prisma.user.deleteMany({ where: { email: { endsWith: "@sim.test" } } });
+    const simulated = { email: { endsWith: "@sim.test" } };
+    await assertNoSignedFormCascade(prisma, { user: simulated });
+    await prisma.user.deleteMany({ where: simulated });
     const tag = (b: Business) => `sim-${b.i}`;
     await prisma.user.createMany({
       data: all.map((b) => ({

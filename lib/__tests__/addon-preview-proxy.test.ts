@@ -71,6 +71,8 @@ const LIB_WRITER_FILES: Record<string, readonly string[]> = {
   ],
   // Opens and closes the Checkout session for both invoice checkout routes.
   "lib/invoices/checkout-session.ts": [],
+  // Closing or reopening a Founding Trial switches its free add-ons off or on.
+  "lib/founding-trial/enrolment.ts": [],
   "lib/v1/reference-claim-exit-spine.ts": [],
 };
 
