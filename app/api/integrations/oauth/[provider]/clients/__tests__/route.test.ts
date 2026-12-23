@@ -151,7 +151,7 @@ describe("POST /api/integrations/oauth/[provider]/clients", () => {
         return { id: "client_legacy", email: legacyEmail, workspaceId: null };
       }
       if (emailFilter === legacyEmail) {
-        return { workspaceId: null };
+        return { workspaceId: null, userId: "user_1", createdAt: new Date() };
       }
       return null;
     });

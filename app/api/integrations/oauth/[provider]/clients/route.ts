@@ -10,7 +10,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { ownRecords, ownsRecord } from "@/lib/auth/own-records";
+import { isOwnRecord, ownRecords } from "@/lib/auth/own-records";
 import { selectOAuthIntegration } from "@/lib/services/integrations/select-oauth";
 import {
   PROVIDER_CONFIG,
@@ -263,7 +263,7 @@ export async function POST(
           where: { userId: session.user.id, email },
           select: { workspaceId: true, userId: true, createdAt: true },
         });
-        if (sameEmail && own.NOT && !(await ownsRecord(session.user.id, sameEmail))) {
+        if (sameEmail && !isOwnRecord(own, sameEmail)) {
           throw new Error("Client email belongs to another business");
         }
         if (sameEmail && sameEmail.workspaceId !== workspaceId) {

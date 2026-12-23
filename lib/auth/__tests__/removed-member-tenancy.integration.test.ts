@@ -13,7 +13,7 @@
  * belongs to the business. A record made before joining or after leaving is
  * the person's own.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 import { Pool } from "pg";
@@ -297,7 +297,15 @@ describe.skipIf(!HAS_DB)("removed team member tenancy (WP-04)", () => {
     });
     const single = new PrismaClient({ adapter: new PrismaPg(pool) });
     try {
-      const own = await single.$transaction((tx) => ownRecords(ids.tech, tx));
+      // Nothing may go to the shared connection either.
+      const shared = vi.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("shared"));
+      const sharedInvites = vi.spyOn(prisma.userInvite, "findFirst").mockRejectedValue(new Error("shared"));
+      const own = await single
+        .$transaction((tx) => ownRecords(ids.tech, tx))
+        .finally(() => {
+          shared.mockRestore();
+          sharedInvites.mockRestore();
+        });
       expect(own.NOT?.createdAt).toEqual({ gte: JOINED, lt: LEFT });
     } finally {
       await single.$disconnect();
@@ -350,12 +358,16 @@ describe.skipIf(!HAS_DB)("removed team member tenancy (WP-04)", () => {
     const kept = await job(day(15), "kept");
     const mine = await job(day(24), "mine");
     const current = await job(day(25), "current");
+    const keptToo = await job(day(16), "kept-too");
     try {
       const { candidates } = await detectDuplicateJob(current.id);
       expect(candidates.map((c) => c.inspectionId)).toEqual([mine.id]);
+      // A job the business kept is compared with the others it kept.
+      const forBusiness = await detectDuplicateJob(kept.id);
+      expect(forBusiness.candidates.map((c) => c.inspectionId)).toEqual([keptToo.id]);
     } finally {
       await prisma.inspection.deleteMany({
-        where: { id: { in: [kept.id, mine.id, current.id] } },
+        where: { id: { in: [kept.id, mine.id, current.id, keptToo.id] } },
       });
     }
   });

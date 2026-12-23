@@ -2,6 +2,11 @@ import { prisma } from "@/lib/prisma";
 import { ownLeftWindow } from "@/lib/auth/assert-tenancy";
 import { Prisma } from "@prisma/client";
 
+export interface OwnRecords {
+  userId: string;
+  NOT?: { createdAt: { gte: Date; lt: Date } };
+}
+
 /**
  * The caller's own records, for a query that must stay on the creator: spread
  * it where `userId` alone would stand, `where: { id, ...(await ownRecords(userId)) }`.
@@ -19,10 +24,7 @@ import { Prisma } from "@prisma/client";
 export async function ownRecords(
   userId: string,
   db: Prisma.TransactionClient = prisma,
-): Promise<{
-  userId: string;
-  NOT?: { createdAt: { gte: Date; lt: Date } };
-}> {
+): Promise<OwnRecords> {
   const user = await db.user.findUnique({
     where: { id: userId },
     select: { email: true, organizationLeftAt: true, organizationLeftId: true },
@@ -39,11 +41,19 @@ export async function ownsRecord(
   db: Prisma.TransactionClient = prisma,
 ): Promise<boolean> {
   if (record.userId !== userId) return false;
-  const { NOT } = await ownRecords(userId, db);
+  return isOwnRecord(await ownRecords(userId, db), record);
+}
+
+/** The same answer from an `ownRecords` result already in hand, for a loop. */
+export function isOwnRecord(
+  own: OwnRecords,
+  record: { userId: string; createdAt: Date },
+): boolean {
   return (
-    !NOT ||
-    record.createdAt < NOT.createdAt.gte ||
-    record.createdAt >= NOT.createdAt.lt
+    record.userId === own.userId &&
+    (!own.NOT ||
+      record.createdAt < own.NOT.createdAt.gte ||
+      record.createdAt >= own.NOT.createdAt.lt)
   );
 }
 

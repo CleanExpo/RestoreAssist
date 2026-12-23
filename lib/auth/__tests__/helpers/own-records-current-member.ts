@@ -12,3 +12,8 @@ export const ownsRecord = async (
   userId: string,
   record: { userId: string },
 ) => record.userId === userId;
+
+export const isOwnRecord = (
+  own: { userId: string },
+  record: { userId: string },
+) => record.userId === own.userId;
