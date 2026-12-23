@@ -99,7 +99,8 @@ describe("route-safety trial feedback capability", () => {
 
   it.each([
     ["signed token check", "readFeedbackToken(token)"],
-    ["refusal without an enrolment", "if (!enrolmentId) {"],
+    ["signed link before changing emails", 'if (trial && (emails === "stop" || emails === "start")) {'],
+    ["refusal without a trial", "if (!trial) {"],
     ["limit by address", 'prefix: "trial-feedback-ip"'],
     ["limit by token", 'prefix: "trial-feedback-token"'],
   ])("reports the route when its %s control is removed", (_name, marker) => {
