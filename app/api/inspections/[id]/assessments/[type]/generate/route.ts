@@ -42,6 +42,7 @@ import {
   finalizePilotGeneration,
   markPilotGenerationUnresolved,
   PilotContractError,
+  releasePilotGeneration,
   requirePilotWorkspace,
   withPilotWorkspaceProviderAuthority,
 } from "@/lib/pilot-tester/budget-contract";
@@ -189,6 +190,16 @@ export async function POST(
       pilotClaim = claimed;
     }
 
+    // Until a request may have reached the provider, a failure gives the claim
+    // back. After that the charge is unknown, so the claim keeps its hold.
+    let requestMayBeSent = false;
+    const endFailedClaim = async (errorMessage: string) => {
+      if (!pilotClaim) return;
+      const claim = { receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId! };
+      if (requestMayBeSent) await markPilotGenerationUnresolved({ ...claim, errorMessage });
+      else await releasePilotGeneration(claim);
+    };
+
     let result: Awaited<ReturnType<typeof generateAssessment>>;
     try {
       result = await generateAssessment({
@@ -201,22 +212,20 @@ export async function POST(
         pilotBudgetReservationId: pilotReservation?.id ?? null,
         pilotAccounting: pilotClaim ? true : false,
         withProviderAuthority: pilotClaim
-          ? (request) => withPilotWorkspaceProviderAuthority(userId, inspectionWorkspaceId!, request)
+          ? (send) =>
+              withPilotWorkspaceProviderAuthority(userId, inspectionWorkspaceId!, () => {
+                requestMayBeSent = enhanceWithAi;
+                return send();
+              })
           : undefined,
       });
     } catch (error) {
-      if (pilotClaim) await markPilotGenerationUnresolved({
-        receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId!,
-        errorMessage: "Pilot assessment generation provider outcome is unresolved",
-      });
+      await endFailedClaim("Pilot assessment generation provider outcome is unresolved");
       throw error;
     }
 
     if (!result.ok) {
-      if (pilotClaim) await markPilotGenerationUnresolved({
-        receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId!,
-        errorMessage: `Pilot assessment generation failed before terminal cost evidence: ${result.code}`,
-      });
+      await endFailedClaim(`Pilot assessment generation failed before terminal cost evidence: ${result.code}`);
       return NextResponse.json(
         {
           error:
@@ -247,6 +256,14 @@ export async function POST(
     }
     return NextResponse.json(await moneySafe(session, response));
   } catch (err) {
+    // Such as a repeat of a request that is still running.
+    if (err instanceof PilotContractError && err.status < 500) {
+      return apiError(request, {
+        code: err.status === 400 ? "VALIDATION" : err.status === 404 ? "NOT_FOUND" : "CONFLICT",
+        message: err.message,
+        status: err.status,
+      });
+    }
     return fromException(request, err, { stage: "assessments:generate" });
   }
 }

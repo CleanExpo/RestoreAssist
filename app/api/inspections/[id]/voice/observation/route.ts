@@ -134,11 +134,12 @@ export async function POST(
       }
       let observation = added.observation;
 
+      // The session ended while the note was being processed.
       if (!observation) {
         return apiError(req, {
-          code: "INTERNAL",
-          message: "Session error",
-          status: 500,
+          code: "NOT_FOUND",
+          message: "Session not found or expired",
+          status: 404,
         });
       }
 

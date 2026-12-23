@@ -439,6 +439,18 @@ export async function finalizePilotGeneration(input: {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
+/** Give a claim back when nothing was sent to a provider, so that nothing was
+ * charged. The receipt goes, because it would otherwise refuse the same
+ * assessment for the rest of the reservation. */
+export async function releasePilotGeneration(input: { receiptId: string; workspaceId: string }) {
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
+    await tx.pilotGenerationReceipt.deleteMany({
+      where: { id: input.receiptId, workspaceId: input.workspaceId, status: "PENDING" },
+    });
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+}
+
 export async function markPilotGenerationUnresolved(input: { receiptId: string; workspaceId: string; errorMessage: string }) {
   await prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);

@@ -22,6 +22,7 @@ const requirePilotWorkspace = vi.hoisted(() => vi.fn());
 const claimPilotGeneration = vi.hoisted(() => vi.fn());
 const finalizePilotGeneration = vi.hoisted(() => vi.fn());
 const markPilotGenerationUnresolved = vi.hoisted(() => vi.fn());
+const releasePilotGeneration = vi.hoisted(() => vi.fn());
 const withPilotWorkspaceProviderAuthority = vi.hoisted(() => vi.fn((_u: string, _w: string, operation: () => unknown) => operation()));
 
 vi.mock("next-auth", () => ({
@@ -56,6 +57,7 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   requirePilotWorkspace: (...a: unknown[]) => requirePilotWorkspace(...a),
   claimPilotGeneration: (...a: unknown[]) => claimPilotGeneration(...a),
   finalizePilotGeneration: (...a: unknown[]) => finalizePilotGeneration(...a),
+  releasePilotGeneration: (...a: unknown[]) => releasePilotGeneration(...a),
   markPilotGenerationUnresolved: (...a: unknown[]) => markPilotGenerationUnresolved(...a),
   withPilotWorkspaceProviderAuthority: (...a: [string, string, () => unknown]) => withPilotWorkspaceProviderAuthority(...a),
   PilotContractError: class PilotContractError extends Error {
@@ -191,5 +193,58 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
     expect(res.status).toBe(412);
     expect(currentPilotReservation).not.toHaveBeenCalled();
     expect(generateAssessment).not.toHaveBeenCalled();
+  });
+
+  describe("a pilot assessment that fails", () => {
+    const pilotReq = (enhanceWithAi: boolean) =>
+      new NextRequest("http://localhost/api/inspections/i1/assessments/MOULD/generate", {
+        method: "POST",
+        body: JSON.stringify({ enhanceWithAi }),
+        headers: { "content-type": "application/json", "x-pilot-tester-run-id": "run-abcdef", "idempotency-key": "generation-key-123" },
+      });
+    const claim = { receiptId: "generation-receipt-1", workspaceId: "ws1" };
+    const notSaved = { ok: false, status: 500, code: "PERSISTENCE_FAILED", message: "not saved" };
+
+    it("gives its claim back when the job is missing details", async () => {
+      generateAssessment.mockResolvedValue({ ok: false, status: 422, code: "INSUFFICIENT_DATA", message: "Class is missing" });
+      expect((await POST(pilotReq(true), { params })).status).toBe(422);
+      expect(releasePilotGeneration).toHaveBeenCalledWith(claim);
+      expect(markPilotGenerationUnresolved).not.toHaveBeenCalled();
+    });
+
+    it("gives its claim back when it stops before the request", async () => {
+      generateAssessment.mockRejectedValue(new Error("read failed"));
+      expect((await POST(pilotReq(true), { params })).status).toBe(500);
+      expect(releasePilotGeneration).toHaveBeenCalledWith(claim);
+    });
+
+    it.each([
+      ["fails", async () => { throw new Error("timed out"); }],
+      ["is not saved", async () => notSaved],
+    ])("keeps its hold when a request was sent and it %s", async (_name, after) => {
+      generateAssessment.mockImplementation(async ({ withProviderAuthority }) => {
+        await withProviderAuthority(async () => null);
+        return after();
+      });
+      expect((await POST(pilotReq(true), { params })).status).toBe(500);
+      expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining(claim));
+      expect(releasePilotGeneration).not.toHaveBeenCalled();
+    });
+
+    it("gives its claim back when it uses no AI and is not saved", async () => {
+      generateAssessment.mockImplementation(async ({ withProviderAuthority }) => {
+        await withProviderAuthority(async () => null);
+        return notSaved;
+      });
+      expect((await POST(pilotReq(false), { params })).status).toBe(500);
+      expect(releasePilotGeneration).toHaveBeenCalledWith(claim);
+    });
+
+    it("says so when the same request is still running", async () => {
+      const { PilotContractError } = await import("@/lib/pilot-tester/budget-contract");
+      claimPilotGeneration.mockRejectedValue(new PilotContractError(409, "PILOT_GENERATION_IN_PROGRESS", "Already in progress"));
+      expect((await POST(pilotReq(true), { params })).status).toBe(409);
+      expect(generateAssessment).not.toHaveBeenCalled();
+    });
   });
 });

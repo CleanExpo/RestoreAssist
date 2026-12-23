@@ -194,6 +194,8 @@ function callsOutsideTheirTransaction(sources: Source[]): string[] {
     ["ownsRecord", 2],
     ["ownRecordsSql", -1],
     ["getOrganizationOwner", 1],
+    ["getMembershipStart", 3],
+    ["ownLeftWindow", 2],
   ]);
   const runners = new Set<string>();
   let files: (Source & ReturnType<typeof callsIn>)[] = [];

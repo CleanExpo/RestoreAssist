@@ -82,6 +82,11 @@ describe("voice observation session and inspection boundary", () => {
     expect((await submit()).status).toBe(404);
     expectNoFieldAccess();
   });
+  it("says the session has ended when it ends while the note is processed", async () => {
+    mocks.addObservation.mockResolvedValue(null);
+    expect((await submit()).status).toBe(404);
+  });
+
   it("denies unauthenticated requests before even resolving the session", async () => {
     mocks.auth.mockResolvedValue(null);
     expect((await submit()).status).toBe(401);
