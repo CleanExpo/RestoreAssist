@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { sendEmail } from "@/lib/email-send";
 import { isEmailServiceConfigured } from "@/lib/email/resolve-platform-config";
 import {
@@ -155,7 +156,7 @@ export async function POST(req: NextRequest) {
           });
         }
         const invoice = await prisma.invoice.findFirst({
-          where: { id: invoiceId, userId },
+          where: { id: invoiceId, ...(await ownRecords(userId)) },
           select: {
             invoiceNumber: true,
             dueDate: true,
@@ -189,7 +190,7 @@ export async function POST(req: NextRequest) {
           });
         }
         const inspection = await prisma.inspection.findFirst({
-          where: { id: inspectionId, userId },
+          where: { id: inspectionId, ...(await ownRecords(userId)) },
           select: {
             inspectionNumber: true,
             propertyAddress: true,

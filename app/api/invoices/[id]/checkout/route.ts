@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { stripe } from "@/lib/stripe";
 import { getStatusConfig, isDraft, isFinal } from "@/lib/invoice-status";
 import { withIdempotency } from "@/lib/idempotency";
@@ -62,7 +63,7 @@ export async function POST(
       const invoice = await prisma.invoice.findUnique({
         where: {
           id,
-          userId,
+          ...(await ownRecords(userId)),
         },
         include: {
           // Only parent scalars are read below; lineItems are minimally

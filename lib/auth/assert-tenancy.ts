@@ -235,7 +235,8 @@ async function resolveTenantScope(
   };
 }
 
-async function ownLeftWindow(
+/** The window a removed member spent in the business they left, if any. */
+export async function ownLeftWindow(
   userId: string,
   user: {
     email: string;
@@ -455,6 +456,7 @@ export async function assertReportTenancy(
     select: {
       id: true,
       userId: true,
+      createdAt: true,
       user: { select: { organizationId: true } },
     },
   });
@@ -462,13 +464,20 @@ export async function assertReportTenancy(
     return { ok: false, status: 404, reason: "Report not found" };
   }
 
+  const madeDuring = (w: MembershipWindow) =>
+    report.createdAt >= w.from && report.createdAt < w.until;
   const reachable =
     scope.kind === "platform" ||
-    report.userId === userId ||
+    // WP-04: a report made for a business the caller has since left is not theirs.
+    (report.userId === userId &&
+      !(scope.leftWindow && madeDuring(scope.leftWindow))) ||
     (scope.kind === "org" &&
       // Compared against a non-null organisationId from the scope, so two
       // org-less accounts never match each other.
-      report.user?.organizationId === scope.organizationId);
+      (report.user?.organizationId === scope.organizationId ||
+        scope.removedMembers.some(
+          (m) => m.userId === report.userId && madeDuring(m),
+        )));
 
   if (!reachable) {
     return { ok: false, status: 404, reason: "Report not found" };

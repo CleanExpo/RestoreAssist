@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   resolveWorkspaceAiKey,
   NoWorkspaceKeyError,
@@ -119,7 +120,7 @@ export async function POST(
     }
 
     const interviewSession = await prisma.interviewSession.findFirst({
-      where: { id, userId: user.id },
+      where: { id, ...(await ownRecords(user.id)) },
       select: { id: true },
     });
     if (!interviewSession) {

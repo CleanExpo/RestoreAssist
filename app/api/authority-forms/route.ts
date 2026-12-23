@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 
 /**
@@ -25,7 +26,7 @@ export async function GET(request: NextRequest) {
     const whereClause: Record<string, unknown> = {
       report: {
         OR: [
-          { userId: session.user.id },
+          { ...(await ownRecords(session.user.id)) },
           { assignedManagerId: session.user.id },
           { assignedAdminId: session.user.id },
         ],
