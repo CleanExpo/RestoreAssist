@@ -8,6 +8,7 @@ import { AddonSku } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
 import { EmailDeliveryNotAttempted, EmailDeliveryRejected, EmailDeliveryWithdrawn } from "@/lib/email-delivery-errors";
+import { sendTrialReminders } from "@/lib/cron/trial-reminders";
 import { getTrialStatus } from "@/lib/trial-handling";
 import { cohort } from "../cohort";
 import { mailKind, type OutgoingMail } from "../delivery";
@@ -15,7 +16,7 @@ import { applyFounderDecision, enrolWithGrant } from "../enrolment";
 import { isLatestTrial, recordTrialFeedback, saveAppFeedback, setTrialEmails } from "../feedback";
 import { feedbackToken, readFeedbackToken } from "../feedback-link";
 import { emailFounder } from "../founder-digest";
-import { feedbackKey } from "../policy";
+import { endNoticeKey, feedbackKey } from "../policy";
 import { fileFeedbackById, fileOutstanding, noteTrial } from "../planning";
 import { runFoundingTrialProgramme, saveIfStillSilent } from "../programme";
 import { lockBusiness, lockUser, trialKey, trialRecords } from "../records";
@@ -908,6 +909,58 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await rowOf(b.org.id)).toMatchObject({ state: "decide" });
   });
 
+  it("keeps the emails off when they ask to stop twice, whatever an older staff page says", async () => {
+    const b = await business({ endsIn: 15 });
+    await setTrialEmails(prisma, await linkOf(b.enrolmentId), false, NOW);
+    const seen = await view(b.org.id);
+    await new Promise((done) => setTimeout(done, 5));
+    await setTrialEmails(prisma, await linkOf(b.enrolmentId), false, NOW);
+    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, seen)).toMatchObject({ ok: false });
+    expect((await run(b.owner.email)).sent).toEqual([]);
+    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id))).toMatchObject({ ok: true });
+  });
+
+  it("the hourly catch-up sends no other notice to a trial that was extended while it ran", async () => {
+    const b = await business({ endsIn: 1 });
+    const real = prisma.foundingTrialEnrolment.findMany.bind(prisma.foundingTrialEnrolment);
+    let listed = false;
+    const once = vi.spyOn(prisma.foundingTrialEnrolment, "findMany").mockImplementation((async (args: never) => {
+      const rows = await real(args);
+      if (!listed) {
+        listed = true;
+        await prisma.user.update({ where: { id: b.owner.id }, data: { trialEndsAt: new Date(NOW.getTime() + 9 * DAY) } });
+      }
+      return rows;
+    }) as never);
+    expect((await run(b.owner.email, NOW, undefined, NOW)).sent).toEqual([]);
+    once.mockRestore();
+    expect((await run(b.owner.email)).sent.map((m) => m.subject)).toEqual(["Your RestoreAssist trial ends in 9 days"]);
+  });
+
+  it("counts only this trial's emails", async () => {
+    const b = await business({ started: 3 });
+    await mailedEarlier(b.enrolmentId, "end:2026-12-01:15", ago(60));
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(3), "weekly"), ago(1));
+    expect(await rowOf(b.org.id)).toMatchObject({ emailsSent: 1, stateText: "No feedback yet" });
+  });
+
+  it("the ordinary trial reminder leaves this programme's businesses out, in one read", async () => {
+    const soon = new Date(Date.now() + 12 * 60 * 60 * 1000);
+    const [on, off] = [await business(), await business({ enrol: false })];
+    await prisma.user.updateMany({ where: { id: { in: [on.owner.id, off.owner.id] } }, data: { trialEndsAt: soon } });
+    const real = prisma.user.findMany.bind(prisma.user);
+    const chosen: string[] = [];
+    const spy = vi.spyOn(prisma.user, "findMany").mockImplementation((async (args: never) => {
+      const rows = await real(args);
+      chosen.push(...rows.map((u) => u.id));
+      return rows;
+    }) as never);
+    await sendTrialReminders({ dryRun: true });
+    spy.mockRestore();
+    expect(chosen).toContain(off.owner.id);
+    expect(chosen).not.toContain(on.owner.id);
+  });
+
   describe("the founder's own email", () => {
     // Other tests leave businesses waiting; here only this block's count.
     beforeEach(async () => {
@@ -983,6 +1036,37 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       expect(await emailFounder(prisma, { now: monday, send })).toBe("sent");
       expect(await emailFounder(prisma, { now: new Date(monday.getTime() + 60 * 60 * 1000), send })).toBe("already_sent");
       expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it("tries every email when one is refused, and leaves an open staff page usable", async () => {
+      const now = morning();
+      const b = await waiting(now);
+      const doubtful = await waiting(now);
+      const endsAt = new Date(now.getTime() + DAY);
+      await prisma.user.update({ where: { id: doubtful.owner.id }, data: { trialEndsAt: endsAt } });
+      await mailedEarlier(doubtful.enrolmentId, endNoticeKey(endsAt, 1, "Australia/Brisbane"), now);
+      await prisma.outboundEmailDelivery.updateMany({ where: { kind: mailKind(doubtful.enrolmentId) }, data: { status: "FAILED" } });
+      const before = (await enrolmentOf(b.enrolmentId)).updatedAt;
+      const send = vi.fn(async (mail: OutgoingMail) => {
+        if (mail.subject.startsWith("Ring")) throw new EmailDeliveryRejected("550");
+        return { data: { id: "m" } };
+      });
+      await expect(emailFounder(prisma, { now, send })).rejects.toThrow("550");
+      expect(send.mock.calls.map(([m]) => m.subject)).toEqual([
+        `Ring ${doubtful.org.name}: their trial is about to end`,
+        "2 trials need you",
+      ]);
+      expect(await enrolmentOf(b.enrolmentId)).toMatchObject({ founderToldAt: now, updatedAt: before });
+    });
+
+    it("is owed when a reminder of unknown fate leaves a silent trial about to end", async () => {
+      const b = await business({ started: 87, endsIn: 3 });
+      await inApp(b.owner.id, [b.org.id], "", ago(20), 4);
+      await mailedEarlier(b.enrolmentId, feedbackKey(ago(20), "reminder"), ago(3));
+      await prisma.outboundEmailDelivery.updateMany({ where: { kind: mailKind(b.enrolmentId) }, data: { status: "AMBIGUOUS" } });
+      const { sent } = await run(b.owner.email);
+      expect(sent.map((m) => m.subject)).toEqual(["Your RestoreAssist trial ends in 3 days"]);
+      expect(await rowOf(b.org.id)).toMatchObject({ state: "ending", founderOwed: true });
     });
 
     it("says once which business to ring when its last chance may not have arrived", async () => {

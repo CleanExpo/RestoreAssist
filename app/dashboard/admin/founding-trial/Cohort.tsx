@@ -74,6 +74,10 @@ type Act = (organizationId: string, action: string, extra?: Record<string, strin
 function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean }) {
   const [answer, setAnswer] = useState("");
   const [text, setText] = useState("");
+  /** The trial that was running when they began to type. The list can refresh under them. */
+  const [about, setAbout] = useState<string | null>(null);
+  const newTrial = about !== null && about !== row.startedAt;
+  const began = () => setAbout((was) => was ?? row.startedAt);
   const id = `said-${row.organizationId}`;
   return (
     <form
@@ -84,6 +88,7 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
         if (await act(row.organizationId, "add_feedback", { startedAt: row.startedAt, answer, text })) {
           setAnswer("");
           setText("");
+          setAbout(null);
         }
       }}
     >
@@ -95,7 +100,10 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
               type="radio"
               name={`answer-${row.organizationId}`}
               checked={answer === a.value}
-              onChange={() => setAnswer(a.value)}
+              onChange={() => {
+                began();
+                setAnswer(a.value);
+              }}
             />
             {a.label}
           </label>
@@ -107,12 +115,20 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
       <Textarea
         id={id}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          began();
+          setText(e.target.value);
+        }}
         placeholder="In their words: what to fix, change or add"
         rows={3}
       />
+      {newTrial && (
+        <p role="alert" className="text-sm text-amber-800 dark:text-amber-300">
+          A new trial started while you were typing. Save this only if it is about the new one.
+        </p>
+      )}
       <Button type="submit" size="sm" disabled={busy || (!answer && !text.trim())}>
-        Save feedback
+        {newTrial ? "Save for the new trial" : "Save feedback"}
       </Button>
     </form>
   );
@@ -301,7 +317,11 @@ export default function Cohort({ refreshKey }: { refreshKey: number }) {
         return false;
       }
       setNotice(
-        action === "close" ? CLOSED[body.data?.email as ClosedEmail] ?? CLOSED.failed : "Saved.",
+        action === "close"
+          ? CLOSED[body.data?.email as ClosedEmail] ?? CLOSED.failed
+          : action === "extra_week"
+            ? "Extra week started. They get one reminder, three days before it ends, so tell them about it yourself."
+            : "Saved.",
       );
       await load();
       return true;

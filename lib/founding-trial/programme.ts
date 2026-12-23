@@ -136,6 +136,8 @@ export async function runFoundingTrialProgramme(deps: {
     // have paid, given feedback or been closed since.
     let record = await openTrial(db, organizationId, clock());
     if (!record) return;
+    // Their end date may have moved since, so that this is no longer their last chance.
+    if (owedSince && !lastChanceDueBy(record, owedSince)) return;
     const now = clock();
     let due = whatIsDue(factsOf(record, now));
 

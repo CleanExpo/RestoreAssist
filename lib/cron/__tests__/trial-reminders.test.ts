@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const userFindMany = vi.fn();
 const userUpdate = vi.fn();
-const enrolmentFindMany = vi.fn().mockResolvedValue([]);
 const sendTrialExpiringEmail = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
@@ -10,9 +9,6 @@ vi.mock("@/lib/prisma", () => ({
     user: {
       findMany: (...args: unknown[]) => userFindMany(...args),
       update: (...args: unknown[]) => userUpdate(...args),
-    },
-    foundingTrialEnrolment: {
-      findMany: (...args: unknown[]) => enrolmentFindMany(...args),
     },
   },
 }));
@@ -53,34 +49,12 @@ describe("sendTrialReminders delivery receipts", () => {
       .mockResolvedValueOnce([]);
   });
 
-  it("leaves a Founding Trial business to its own notices", async () => {
-    enrolmentFindMany.mockResolvedValueOnce([{ organization: { ownerId: "trial_1" } }]);
-
-    const result = await sendTrialReminders();
-
-    expect(result.itemsProcessed).toBe(0);
-    expect(deliverEmailOnce).not.toHaveBeenCalled();
-  });
-
-  it("tries again when the programme cannot be read for a moment", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
-    enrolmentFindMany.mockRejectedValueOnce(new Error("blip")).mockRejectedValueOnce(new Error("blip"));
-    deliverEmailOnce.mockResolvedValueOnce({ messageId: "m1", replayed: false });
-    const run = sendTrialReminders();
-    await vi.runAllTimersAsync();
-    expect((await run).itemsProcessed).toBe(1);
-    vi.useRealTimers();
-  });
-
-  it("holds every reminder, and fails, when it cannot tell who may have turned them off", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout"] });
-    enrolmentFindMany.mockRejectedValue(new Error("down"));
-    const run = expect(sendTrialReminders()).rejects.toThrow("down");
-    await vi.runAllTimersAsync();
-    await run;
-    expect(deliverEmailOnce).not.toHaveBeenCalled();
-    enrolmentFindMany.mockReset().mockResolvedValue([]);
-    vi.useRealTimers();
+  // Its own second read could fail and hold everyone's reminders for the day.
+  it("leaves Founding Trial businesses out in the same query", async () => {
+    await sendTrialReminders();
+    for (const [{ where }] of userFindMany.mock.calls) {
+      expect(where.ownedOrganizations).toEqual({ none: { foundingTrial: { is: { closedAt: null } } } });
+    }
   });
 
   it("does not count or stamp a null email result", async () => {

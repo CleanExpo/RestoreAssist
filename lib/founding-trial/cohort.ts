@@ -109,7 +109,7 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
   if (endingInSilence(record, now)) {
     return [
       "ending",
-      `No feedback for ${silent} days, and the trial ends before their two weeks to answer our reminder are up. ${jobs}. ${doubt ? "Our last-chance email may not have reached them, so ring them today" : "Ring them, or let it end by itself"}`,
+      `No feedback for ${silent} days, and the trial ends before they have had two weeks to answer a reminder. ${jobs}. ${doubt ? "Our last-chance email may not have reached them, so ring them today" : "Ring them, or let it end by itself"}`,
     ];
   }
   if (awaitingDecision(record, now)) {
@@ -142,7 +142,7 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
     "on_track",
     record.lastFeedbackAt
       ? heard === 0 ? "Gave feedback today" : `Gave feedback ${heard} day${heard === 1 ? "" : "s"} ago`
-      : "No feedback asked for yet",
+      : "No feedback yet",
   ];
 }
 
@@ -255,7 +255,10 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
       founderOwed: founderIsOwed(record, now),
       lastChanceInDoubt: lastChanceInDoubt(record),
       jobs: record.jobs,
-      emailsSent: record.history.mailed.size - record.history.uncertain.size,
+      // In this trial: an earlier one of theirs has its emails on the same record.
+      emailsSent: [...record.history.mailed].filter(
+        ([key, at]) => at >= row.startedAt && !record.history.uncertain.has(key),
+      ).length,
       feedback: feedback
         .filter((f) => shownFor.get(row.id)?.has(f.id))
         .map((f) => ({

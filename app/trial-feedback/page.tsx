@@ -111,6 +111,7 @@ export default async function TrialFeedbackPage({
         select: {
           startedAt: true,
           closedAt: true,
+          emailsStoppedAt: true,
           organization: {
             select: { name: true, tradingName: true, owner: { select: { trialEndsAt: true } } },
           },
@@ -143,7 +144,8 @@ export default async function TrialFeedbackPage({
         token={token}
         business={business}
         choice={emails}
-        done={done === "1"}
+        // An old confirmation page, opened again after they changed their mind, asks.
+        done={done === "1" && !!enrolment.emailsStoppedAt === (emails === "stop")}
         running={!enrolment.closedAt && !!trialEndsAt && trialEndsAt > new Date()}
         mayStart={mayStart}
       />

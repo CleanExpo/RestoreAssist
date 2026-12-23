@@ -67,6 +67,8 @@ interface Body {
   /** The one main button. The feedback answers are buttons of their own. */
   button?: { label: string; url: string };
   askFeedback?: string;
+  /** The trial is over, so the footer says "was". */
+  over?: boolean;
 }
 
 function render(ctx: EmailContext, body: Body): TrialEmail {
@@ -80,7 +82,7 @@ function render(ctx: EmailContext, body: Body): TrialEmail {
     label: a.label,
     url: feedbackUrl(ctx.trial, a.value),
   }));
-  const signOff = `You are getting this because ${ctx.businessName} is on the RestoreAssist Founding Trial. Questions? Email ${BRAND.company.supportEmail}.`;
+  const signOff = `You are getting this because ${ctx.businessName} ${body.over ? "was" : "is"} on the RestoreAssist Founding Trial. Questions? Email ${BRAND.company.supportEmail}.`;
   const stopUrl = emailChoiceUrl(ctx.trial, "stop");
   const stopLabel = "Stop these emails";
 
@@ -209,6 +211,7 @@ export function trialEmail(
 export function trialClosedEmail(ctx: EmailContext, early: boolean): TrialEmail {
   return render(ctx, {
     subject: "Your RestoreAssist trial has been closed",
+    over: true,
     paragraphs: [
       `We have closed the free trial for ${ctx.businessName}${early ? "" : " because we had not heard from you"}.`,
       "Your jobs and reports are still saved, and no payment has been taken.",

@@ -1,15 +1,11 @@
 import { prisma } from "@/lib/prisma";
 import { sendTrialExpiringEmail } from "@/lib/email";
-import { ownersInProgramme } from "@/lib/founding-trial/records";
 import { deliverEmailOnce } from "@/lib/email-delivery-ledger";
 import {
   DAILY_RUN_MAX_LATENESS_MINUTES,
   dailyRunSlot,
 } from "./production-schedule";
 import type { CronJobResult } from "./runner";
-
-const PROGRAMME_READ_ATTEMPTS = 3;
-const PROGRAMME_READ_WAIT_MS = 1_000;
 
 export type SendTrialRemindersOptions = {
   /**
@@ -125,6 +121,10 @@ export async function sendTrialReminders(
         // window's end and the three-day window's start, or one run's end
         // and the next run's start) can then never both select a trial.
         trialEndsAt: { gte: from, lt: to },
+        // Founding Trial businesses get their own notices (lib/founding-trial),
+        // and may have turned those off. Asked in this same query, so there is
+        // no second read that could fail and hold everyone's reminders.
+        ownedOrganizations: { none: { foundingTrial: { is: { closedAt: null } } } },
       },
       select: {
         id: true,
@@ -138,25 +138,11 @@ export async function sendTrialReminders(
       take: 1000, // CLAUDE.md rule 4
     });
 
-    // Founding Trial businesses get their own notices (lib/founding-trial), and
-    // may have turned those off. Not knowing who they are holds this run's
-    // reminders and fails the job, after a few tries: guessing could email them.
-    const ids = candidates.map((c) => c.id);
-    let inProgramme: Set<string> | undefined;
-    for (let attempt = 1; !inProgramme; attempt++) {
-      try {
-        inProgramme = await ownersInProgramme(prisma, ids);
-      } catch (err) {
-        if (attempt === PROGRAMME_READ_ATTEMPTS) throw err;
-        await new Promise((resolve) => setTimeout(resolve, attempt * PROGRAMME_READ_WAIT_MS));
-      }
-    }
-
     let sentInWindow = 0;
     let skippedDuplicate = 0;
 
     for (const user of candidates) {
-      if (!user.email || !user.trialEndsAt || inProgramme.has(user.id)) continue;
+      if (!user.email || !user.trialEndsAt) continue;
 
       // RA-1363: short-circuit if we already sent this window's reminder recently.
       const stored =

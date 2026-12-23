@@ -54,6 +54,10 @@ describe("Founding Trial emails", () => {
     }
   });
 
+  it("says a closed trial was, not is", () => {
+    expect(trialClosedEmail(ctx, false).text).toContain("was on the RestoreAssist Founding Trial");
+  });
+
   it("gives every email a way to turn them off", () => {
     const mails = [
       notice(15),

@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { dailyRunSlot } from "@/lib/cron/production-schedule";
 import { escapeHtml } from "@/lib/email";
 import { readEnv } from "@/lib/env";
@@ -20,7 +20,7 @@ export type FounderEmail = "sent" | "already_sent" | "not_due" | "not_configured
  * email may not have arrived. What is owed is on record, so an email that was refused
  * is tried again each hour until it goes. Goes only to SIGNUP_ALERT_EMAIL, the address
  * already nominated for alerts; unset means no email, and the Founding Trial page
- * still shows everything. Throws when an email is refused.
+ * still shows everything. Tries every one, then throws if any was refused.
  */
 export async function emailFounder(
   db: PrismaClient,
@@ -47,37 +47,42 @@ export async function emailFounder(
   if (!to) return "not_configured";
 
   const outcomes: FounderEmail[] = [];
+  const refusals: unknown[] = [];
+  // One refused email never holds back the others.
+  const refused = (err: unknown) => void refusals.push(err);
   for (const t of inDoubt) {
-    outcomes.push(
-      await deliver(`ft-founder:last-chance:${t.organizationId}:${t.endsAt}`, {
-        subject: `Ring ${t.businessName}: their trial is about to end`,
-        sections: [["Their last-chance email may not have reached them", [line(t), ...(t.phone ? [`Phone: ${t.phone}`] : [])]]],
-      }),
-    );
+    await deliver(`ft-founder:last-chance:${t.organizationId}:${t.endsAt}`, {
+      subject: `Ring ${t.businessName}: their trial is about to end`,
+      sections: [["Their last-chance email may not have reached them", [line(t), ...(t.phone ? [`Phone: ${t.phone}`] : [])]]],
+    }).then((outcome) => outcomes.push(outcome), refused);
   }
   if (summaryDue) {
     const waiting = open.filter((t) => ["decide", "ending", "email_problem"].includes(t.state));
     // One a day for the same businesses. Another one waiting earns another.
     const who = createHash("sha256").update(waiting.map((t) => t.organizationId).sort().join()).digest("hex");
-    const outcome = await deliver(prefix + who.slice(0, 16), {
+    await deliver(prefix + who.slice(0, 16), {
       subject: waiting.length
-        ? `${waiting.length} trial${waiting.length === 1 ? " needs" : "s need"} your decision`
+        ? `${waiting.length} trial${waiting.length === 1 ? " needs" : "s need"} you`
         : `Founding Trial: ${open.length} business${open.length === 1 ? "" : "es"} on trial`,
       sections: [
         ["Waiting on you", waiting.map(line)],
         ["On trial", open.filter((t) => !waiting.includes(t)).map(line)],
       ],
-    });
-    // Unconfirmed stays owed, so tomorrow's email asks again.
-    if (outcome !== "unconfirmed") {
-      await db.foundingTrialEnrolment.updateMany({
-        where: { organizationId: { in: waiting.map((t) => t.organizationId) } },
-        data: { founderToldAt: opts.now },
-      });
-    }
-    outcomes.push(outcome);
+    }).then(async (outcome) => {
+      outcomes.push(outcome);
+      // Unconfirmed stays owed, so tomorrow's email asks again.
+      if (outcome !== "unconfirmed" && waiting.length) await told(waiting);
+    }, refused);
   }
+  if (refusals.length) throw refusals[0];
   return outcomes.find((o) => o === "unconfirmed") ?? outcomes.find((o) => o === "sent") ?? "already_sent";
+
+  /** Leaves updatedAt alone, or a staff page already open would be refused as out of date. */
+  async function told(rows: CohortRow[]): Promise<void> {
+    await db.$executeRaw(Prisma.sql`
+      UPDATE "FoundingTrialEnrolment" SET "founderToldAt" = ${opts.now.toISOString()}::timestamptz AT TIME ZONE 'UTC'
+      WHERE "organizationId" IN (${Prisma.join(rows.map((t) => t.organizationId))})`);
+  }
 
   async function deliver(
     key: string,

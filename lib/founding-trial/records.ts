@@ -120,7 +120,9 @@ export async function lockUser(tx: Prisma.TransactionClient, userId: string): Pr
 
 /**
  * An owner's choice about these emails, for all their businesses. Turning them on
- * again starts the silence count again: the quiet was asked for.
+ * again starts the silence count again: the quiet was asked for. Asking twice to
+ * stop is a new request: it changes the row, so a staff page opened between the two
+ * cannot turn them on again.
  */
 export async function saveEmailChoice(
   tx: Prisma.TransactionClient,
@@ -129,7 +131,7 @@ export async function saveEmailChoice(
   now: Date,
 ): Promise<void> {
   await tx.foundingTrialEnrolment.updateMany({
-    where: { organization: { ownerId }, emailsStoppedAt: on ? { not: null } : null },
+    where: { organization: { ownerId }, ...(on ? { emailsStoppedAt: { not: null } } : {}) },
     data: {
       emailsStoppedAt: on ? null : now,
       ...(on ? { silenceResetAt: now } : {}),
@@ -313,11 +315,7 @@ export function canReopen(row: Pick<EnrolmentRow, "closedAt" | "closedPrior" | "
   );
 }
 
-/**
- * Owners whose end-of-trial notices this programme sends, so the ordinary trial
- * reminder leaves them alone. Throws when it cannot be read: a caller about to
- * send email must then hold it, since one of them may have turned these off.
- */
+/** Owners on this programme, which has its own way of saying how long is left. */
 export async function ownersInProgramme(db: Db, ownerIds: string[]): Promise<Set<string>> {
   if (ownerIds.length === 0) return new Set();
   const rows = await db.foundingTrialEnrolment.findMany({

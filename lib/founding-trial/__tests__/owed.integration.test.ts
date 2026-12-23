@@ -58,6 +58,8 @@ describe.skipIf(!process.env.DATABASE_URL)("Founding Trial emails still owed", (
     vi.setSystemTime(SLOT - 60_000);
     vi.stubEnv("CRON_SECRET", "test-cron-secret");
     vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
+    // Nothing here may reach Linear.
+    vi.stubEnv("LINEAR_API_KEY", "");
     vi.stubEnv("SIGNUP_ALERT_EMAIL", `${S}@founder.test`);
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -111,6 +113,14 @@ describe.skipIf(!process.env.DATABASE_URL)("Founding Trial emails still owed", (
     expect(await pass(125)).toEqual([business]);
     expect(await pass(185)).toEqual([]);
     expect(answers).toEqual({ "founding-trial-owed": 200 });
+  });
+
+  it("answer only the scheduler", async () => {
+    for (const [path, job] of Object.entries(JOBS)) {
+      const call = (headers: HeadersInit) => job(new NextRequest(`https://app.test/api/cron/${path}`, { headers }));
+      expect((await call({})).status).toBe(401);
+      expect((await call({ authorization: "Bearer wrong" })).status).toBe(401);
+    }
   });
 
   it("holds back everything when email is not set up, and says so", async () => {

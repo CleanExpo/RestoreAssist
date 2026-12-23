@@ -90,7 +90,7 @@ describe("Founding Trial policy", () => {
     const endsAt = new Date("2027-04-04T07:00:00Z");
     const now = new Date("2027-04-02T22:11:00Z");
     expect(calendarDays(now, endsAt, TZ)).toBe(1);
-    expect(whatIsDue(facts({ now, endsAt }))).toMatchObject({ kind: "end_notice", notice: 1, daysLeft: 1 });
+    expect(whatIsDue(facts({ now, endsAt, readyToCloseAt: now }))).toMatchObject({ kind: "end_notice", notice: 1, daysLeft: 1 });
   });
 
   it("catches up a missed notice with the true days left, and only the tightest one", () => {
@@ -171,6 +171,19 @@ describe("Founding Trial policy", () => {
     expect(whatIsDue(facts({ ...state, now: day(29) }))).toEqual({ kind: "nothing" });
     expect(whatIsDue(facts({ ...state, now: day(36) }))).toEqual({ kind: "nothing" });
     expect(whatIsDue(facts({ ...state, now: day(70) })).kind).not.toBe("ready_to_close");
+  });
+
+  it("tells the founder three days before the end, whatever became of the reminder", () => {
+    const key = feedbackKey(day(60), "reminder");
+    const quiet = { lastFeedbackAt: day(60) };
+    for (const reminder of [{}, { mailed: new Map([[key, day(84)]]), uncertain: new Set([key]) }]) {
+      expect(whatIsDue(facts({ ...quiet, ...reminder, now: day(86) })).kind).not.toBe("ready_to_close");
+      expect(whatIsDue(facts({ ...quiet, ...reminder, now: day(87) })).kind).toBe("ready_to_close");
+      // Told is not due to be closed.
+      expect(hadTheirTime(facts({ ...quiet, ...reminder, now: day(87) }))).toBe(false);
+    }
+    // Not about one that answered within two weeks.
+    expect(whatIsDue(facts({ lastFeedbackAt: day(74), now: day(87) })).kind).toBe("end_notice");
   });
 
   it("does not repeat a notice when only the time of day it ends has changed", () => {

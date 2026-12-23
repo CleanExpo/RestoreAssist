@@ -132,6 +132,21 @@ describe("Businesses on trial", () => {
     });
   });
 
+  it("asks before old notes are saved for a trial that started while they were typed", async () => {
+    serve([row({})]);
+    const { rerender } = render(<Cohort refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add feedback" }));
+    fireEvent.change(screen.getByLabelText("What they said"), { target: { value: "About the old trial" } });
+    serve([row({ startedAt: "2027-02-01T00:00:00.000Z" })]);
+    rerender(<Cohort refreshKey={1} />);
+    expect(await screen.findByText(/A new trial started while you were typing/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save feedback" })).toBeNull();
+    expect(await sentBy(() => fireEvent.click(screen.getByRole("button", { name: "Save for the new trial" })))).toMatchObject({
+      startedAt: "2027-02-01T00:00:00.000Z",
+      text: "About the old trial",
+    });
+  });
+
   it("warns that a trial ending in silence is not due to be closed", async () => {
     serve([row({ state: "ending", daysLeft: 3 })]);
     render(<Cohort refreshKey={0} />);

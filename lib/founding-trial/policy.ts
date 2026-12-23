@@ -21,7 +21,8 @@
  *    The founder is told instead, at the latest three days before the end, so a
  *    silent trial never just runs out unseen. Told is not the same as due to be
  *    closed: that still takes two weeks from the reminder (hadTheirTime).
- *  - A reminder we cannot say arrived leads no further. The founder is told.
+ *  - A reminder we cannot say arrived leads no further. The founder sees it on the
+ *    page, and is told three days before the end.
  *  - Nothing here closes a trial. It marks it ready and the founder decides.
  */
 
@@ -162,15 +163,16 @@ export function hadTheirTime(
   return !!remindedAt && calendarDays(remindedAt, now, timezone) >= FINAL_WEEK_AFTER_REMINDER_DAYS;
 }
 
-/** The founder is to be told: silent, reminded, and out of steps or of time. */
+/** The founder is to be told: silent, and out of steps or of time. */
 function decisionDue(facts: TrialFacts, since: Date, daysLeft: number): boolean {
   if (facts.feedbackPaused || facts.readyToCloseAt) return false;
   if (facts.finalWeekUntil) return hadTheirTime(facts);
-  const key = feedbackKey(since, "reminder");
-  if (!facts.mailed.has(key) || facts.uncertain.has(key)) return false;
-  return (
-    daysLeft <= NO_FEEDBACK_EMAIL_DAYS_LEFT || (daysLeft <= NO_FINAL_WEEK_DAYS_LEFT && hadTheirTime(facts))
-  );
+  // No reminder goes this late. After two full weeks of silence the founder
+    // rings, even if theirs never arrived.
+  if (daysLeft <= NO_FEEDBACK_EMAIL_DAYS_LEFT) {
+    return calendarDays(since, facts.now, facts.timezone) > REMINDER_AFTER_DAYS;
+  }
+  return daysLeft <= NO_FINAL_WEEK_DAYS_LEFT && hadTheirTime(facts);
 }
 
 /**
