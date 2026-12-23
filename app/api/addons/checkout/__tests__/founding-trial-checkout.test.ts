@@ -176,7 +176,11 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     expect(JSON.stringify(await res.json())).not.toContain("checkout.stripe.com");
     expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_saved");
     // The closed link must not be what the next retry gets.
-    expect(forgetIdempotentResponse).toHaveBeenCalledWith(expect.anything(), "u1");
+    expect(forgetIdempotentResponse).toHaveBeenCalledWith(
+      expect.anything(),
+      "u1:ws_9",
+      expect.stringContaining("cs_saved"),
+    );
   });
 
   const heldFor = (workspaceId: string) =>
@@ -196,20 +200,35 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     vi.mocked(prisma.idempotencyRecord.findFirst).mockImplementation((async () => null) as never);
   });
 
-  it("withholds a saved link for a business being granted that the buyer has since left", async () => {
-    heldFor("ws_left");
-    vi.mocked(withIdempotency).mockResolvedValueOnce(
-      NextResponse.json({
-        sessionId: "cs_saved",
-        url: "https://checkout.stripe.com/saved",
-        workspaceId: "ws_left",
-      }),
-    );
-    stripeMock.checkout.sessions.expire.mockResolvedValue({});
+  it("keeps saved replies per business, so an old business's link is not replayed after a move", async () => {
+    vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(null);
+    await POST(makeRequest({ addonKey: "VOICE" }));
+    vi.mocked(getWorkspaceForUser).mockResolvedValue({ id: "ws_new", name: "New" });
+    await POST(makeRequest({ addonKey: "VOICE" }));
+    expect(vi.mocked(withIdempotency).mock.calls.map((c) => c[1])).toEqual(["u1:ws_9", "u1:ws_new"]);
+  });
+
+  it("closes the new session when the last grant check fails, and the buyer gets no link", async () => {
+    vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(null);
+    vi.mocked(prisma.idempotencyRecord.findFirst)
+      .mockResolvedValueOnce(null as never)
+      .mockRejectedValueOnce(new Error("db down"));
+    // Neither tidy-up may stop the other or change the answer.
+    stripeMock.checkout.sessions.expire.mockRejectedValueOnce(new Error("stripe down"));
+    vi.mocked(forgetIdempotentResponse).mockRejectedValueOnce(new Error("db down"));
     const res = await POST(makeRequest({ addonKey: "VOICE" }));
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(500);
     expect(JSON.stringify(await res.json())).not.toContain("checkout.stripe.com");
-    vi.mocked(prisma.idempotencyRecord.findFirst).mockImplementation((async () => null) as never);
+    expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_1");
+    expect(forgetIdempotentResponse).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the new session when the check right after creating it fails", async () => {
+    vi.mocked(prisma.featureEntitlement.findUnique)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("db down"));
+    expect((await POST(makeRequest({ addonKey: "VOICE" }))).status).toBe(500);
+    expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_1");
   });
 
   it("does not raise a paid seat subscription once a grant has started", async () => {

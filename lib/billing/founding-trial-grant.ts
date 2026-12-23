@@ -331,7 +331,7 @@ async function currentConflicts(
 
 type BillingCheck = {
   conflicts: BillingConflict[];
-  /** Subscriptions on this workspace's add-ons that Stripe can no longer charge. */
+  /** Subscriptions on this workspace's add-ons that Stripe says have ended. */
   endedSubscriptionIds: string[];
 };
 
@@ -346,7 +346,7 @@ async function stripeConflicts(
   });
   const rows = await db.featureEntitlement.findMany({
     where: { workspaceId },
-    select: { active: true, stripeSubscriptionId: true },
+    select: { stripeSubscriptionId: true },
   });
   const linked = new Set(
     rows
@@ -365,17 +365,14 @@ async function stripeConflicts(
     },
     unfinished,
   );
-  // An add-on still switched on may be one whose cancellation notice has not
-  // landed. Being missing from the list is not proof enough to stop treating it
-  // as paid, so Stripe is asked for that subscription by name.
-  const switchedOn = new Set(
-    rows.filter((r) => r.active).map((r) => r.stripeSubscriptionId),
-  );
+  // Being missing from the list is not proof that a subscription has ended, and
+  // neither is an add-on being switched off (that can mean unpaid). The grant
+  // drops the link to an ended one, so Stripe is asked for each by name.
   const endedSubscriptionIds: string[] = [];
   for (const id of linked) {
-    if (unfinished.has(id)) continue;
-    if (switchedOn.has(id) && !(await finishedInStripe(stripe, id))) continue;
-    endedSubscriptionIds.push(id);
+    if (!unfinished.has(id) && (await finishedInStripe(stripe, id))) {
+      endedSubscriptionIds.push(id);
+    }
   }
   return { conflicts, endedSubscriptionIds };
 }
@@ -1146,7 +1143,7 @@ export async function grantFoundingTrial(
     apply: boolean;
     expectWorkspaceId?: string;
     /**
-     * Subscriptions Stripe can no longer charge. An add-on the business once
+     * Subscriptions Stripe says have ended. An add-on the business once
      * paid for keeps its old subscription id, and stays switched on until the
      * cancellation notice lands; without this the grant would take it for a
      * paid one and leave it to close.

@@ -114,7 +114,7 @@ function currentStateText(current: CurrentState): string {
     (free > 0 ? `${addonCount(free)} free` : "no add-ons held free");
   const paid =
     current.paidAddons.length > 0
-      ? ` ${addonCount(current.paidAddons.length)} paid through Stripe.`
+      ? ` ${addonCount(current.paidAddons.length)} linked to a Stripe subscription.`
       : "";
   return `${lead}, ${currentBasePlanText(current.owner)}${override}.${paid}`;
 }

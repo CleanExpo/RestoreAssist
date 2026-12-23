@@ -86,7 +86,7 @@ const idempotencyDb = vi.hoisted(() => {
         return { count: 1 };
       },
       async deleteMany(args?: {
-        where?: { cacheKey?: string; id?: string; status?: string; expiresAt?: { lt: Date } };
+        where?: { cacheKey?: string; id?: string; status?: string; responseBody?: string; expiresAt?: { lt: Date } };
       }) {
         if (!args?.where) {
           const count = records.size;
@@ -99,6 +99,7 @@ const idempotencyDb = vi.hoisted(() => {
           if (!record ||
               (args.where.id && record.id !== args.where.id) ||
               (args.where.status && record.status !== args.where.status) ||
+              (args.where.responseBody !== undefined && record.responseBody !== args.where.responseBody) ||
               (args.where.expiresAt?.lt && record.expiresAt >= args.where.expiresAt.lt)) {
             return { count: 0 };
           }
@@ -780,7 +781,10 @@ describe("forgetIdempotentResponse", () => {
     expect(await press("forget-a")).toEqual({ run: 1 });
     expect(await press("forget-b")).toEqual({ run: 2 });
     expect(await press("forget-a")).toEqual({ run: 1 });
-    await forgetIdempotentResponse(request(), "forget-a");
+    // A newer answer under the same key is not the one being dropped.
+    await forgetIdempotentResponse(request(), "forget-a", '{"run":0}');
+    expect(await press("forget-a")).toEqual({ run: 1 });
+    await forgetIdempotentResponse(request(), "forget-a", '{"run":1}');
     expect(await press("forget-a")).toEqual({ run: 3 });
     expect(await press("forget-b")).toEqual({ run: 2 });
   });

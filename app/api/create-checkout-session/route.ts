@@ -15,7 +15,10 @@ import { withIdempotency } from "@/lib/idempotency";
 import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { apiError, fromException } from "@/lib/api-errors";
 import { PRICING_CONFIG } from "@/lib/pricing";
-import { checkoutOutsideGrant } from "@/lib/billing/founding-trial-checkout-guard";
+import {
+  checkoutOutsideGrant,
+  closeWithheldCheckout,
+} from "@/lib/billing/founding-trial-checkout-guard";
 import {
   foundingTrialGrantInProgress,
   ownerHasFoundingTrial,
@@ -143,6 +146,7 @@ export async function POST(request: NextRequest) {
   // RA-1266: subscription checkout — retried POST leaves stranded
   // Stripe sessions and double-bills when the user eventually completes.
   const checkout = () => withIdempotency(request, userId, async (rawBody) => {
+    let createdSessionId: string | null = null;
     try {
       // RA-1343: trust only NEXTAUTH_URL (or APP_URL fallback) for Stripe
       // success/cancel URLs. Previously fell back to Host/Origin headers,
@@ -363,6 +367,7 @@ export async function POST(request: NextRequest) {
         tax_id_collection: { enabled: true },
         customer_update: { name: "auto", address: "auto" },
       });
+      createdSessionId = checkoutSession.id;
 
       // The session's first charge date is fixed at creation. If a grant has
       // started or landed since the date was read, never hand the link out. A
@@ -379,16 +384,7 @@ export async function POST(request: NextRequest) {
         userNow?.trialEndsAt?.getTime() !== user?.trialEndsAt?.getTime() ||
         (await foundingTrialEndFor(userId, userNow)) !== foundingTrialEnd
       ) {
-        // Tidy-up only: the withheld link is what keeps it unpaid.
-        await stripe.checkout.sessions
-          .expire(checkoutSession.id)
-          .catch((err: unknown) =>
-            console.error(
-              "[create-checkout-session] could not expire withheld session",
-              checkoutSession.id,
-              err,
-            ),
-          );
+        await closeWithheldCheckout(checkoutSession.id);
         return trialChanging(request);
       }
 
@@ -398,6 +394,8 @@ export async function POST(request: NextRequest) {
         customerId: customerId,
       });
     } catch (error) {
+      // The buyer gets an error, not the link, so do not leave it open.
+      if (createdSessionId) await closeWithheldCheckout(createdSessionId);
       const priceConfig = stripePriceConfigError(request, error);
       if (priceConfig) return priceConfig;
       return fromException(request, error, {
@@ -410,7 +408,7 @@ export async function POST(request: NextRequest) {
   // checkout would bill from.
   return checkoutOutsideGrant(
     request,
-    userId,
+    { userId, scope: userId },
     "create-checkout-session",
     () => trialChanging(request),
     checkout,

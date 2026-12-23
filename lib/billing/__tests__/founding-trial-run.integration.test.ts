@@ -320,11 +320,11 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
       stripeSubscriptionId: id(sku),
     });
     await prisma.featureEntitlement.createMany({
-      data: [row("VOICE", false), row("PAYMENTS", false), row("BOOKKEEPING", true), row("SERVICE_CRM", true), row("TECHNICIAN_SEATS", true)],
+      data: [row("VOICE", false), row("PAYMENTS", false), row("BOOKKEEPING", true), row("SERVICE_CRM", true), row("TECHNICIAN_SEATS", true), row("AI_COPILOT", false)],
     });
     // Stripe lists every subscription that is not cancelled, so not VOICE's or
-    // SERVICE_CRM's; asked by name it says SERVICE_CRM's is cancelled and does
-    // not know TECHNICIAN_SEATS's.
+    // SERVICE_CRM's; asked by name it says those two are cancelled. It does not
+    // know the other two, and switched off is no proof that one has ended.
     const stripe = {
       ...noBilling,
       subscriptions: {
@@ -333,7 +333,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
           yield { id: id("BOOKKEEPING"), status: "active", customer: "cus_1", metadata: {} };
         },
         retrieve: async (asked: string) => {
-          if (asked === id("SERVICE_CRM")) return { status: "canceled" };
+          if ([id("VOICE"), id("SERVICE_CRM")].includes(asked)) return { status: "canceled" };
           throw Object.assign(new Error("No such subscription"), { code: "resource_missing" });
         },
       },
@@ -347,10 +347,10 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
         now: NOW,
         sleep: async () => {},
       });
-    const paid = { skippedPaid: expect.arrayContaining(["PAYMENTS", "BOOKKEEPING", "TECHNICIAN_SEATS"]) };
+    const paid = { skippedPaid: expect.arrayContaining(["PAYMENTS", "BOOKKEEPING", "TECHNICIAN_SEATS", "AI_COPILOT"]) };
     for (const out of [await run(false), await run(true)]) {
       expect(out).toMatchObject({ result: paid });
-      expect("result" in out && out.result.skippedPaid).toHaveLength(3);
+      expect("result" in out && out.result.skippedPaid).toHaveLength(4);
     }
     const rows = await prisma.featureEntitlement.findMany({ where: { workspaceId: b.workspaceId } });
     const by = (sku: string) => rows.find((r) => r.sku === sku);
@@ -361,6 +361,7 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
         stripePriceId: COMPLIMENTARY_PRICE_ID,
       });
     }
+    expect(by("AI_COPILOT")).toMatchObject({ active: false, stripeSubscriptionId: id("AI_COPILOT") });
     expect(by("PAYMENTS")).toMatchObject({ active: false, stripeSubscriptionId: id("PAYMENTS") });
     expect(by("BOOKKEEPING")).toMatchObject({ active: true, stripeSubscriptionId: id("BOOKKEEPING") });
   });

@@ -8,55 +8,79 @@ import { stripe } from "@/lib/stripe";
 import { foundingTrialGrantInProgress } from "./founding-trial-grant";
 
 /**
+ * Close a checkout whose link is not being handed out, or it would stop a
+ * grant until it expires. Tidy-up only, so it never throws: the withheld link
+ * is what keeps it unpaid.
+ */
+export async function closeWithheldCheckout(sessionId: string): Promise<void> {
+  try {
+    await stripe.checkout.sessions.expire(sessionId);
+  } catch (err) {
+    console.error("[checkout] could not expire withheld session", sessionId, err);
+  }
+}
+
+/**
  * Run a checkout only while no Founding Trial grant is being checked for this
- * owner, or for the business the purchase is for (`purchaseWorkspaceId`, when
- * the buyer may not own it). Wrap it around the idempotency cache, so both checks also cover a
- * retry that is answered with a saved link:
+ * owner, or for the business the purchase is for (`workspaceId`, when the buyer
+ * may not own it). Wrap it around the idempotency cache, so both checks also
+ * cover a retry that is answered with a saved link:
  * - before: nothing is started, and no Stripe customer is created;
- * - after: a payment link is handed out only if no grant has started since. The
- *   reply's own `workspaceId` is checked too, because a saved link stays for the
- *   business it was made for even if the buyer has since moved to another.
+ * - after: a payment link is handed out only if no grant has started since. A
+ *   link withheld here, or because that check failed, is closed and its saved
+ *   reply forgotten, so a retry starts a new checkout.
+ *
+ * `scope` is the idempotency scope `run` saves its reply under.
  */
 export async function checkoutOutsideGrant(
   request: NextRequest,
-  userId: string,
+  buyer: { userId: string; workspaceId?: string | null; scope: string },
   stage: string,
   refuse: () => NextResponse,
   run: () => Promise<NextResponse>,
-  purchaseWorkspaceId?: () => Promise<string | null>,
 ): Promise<NextResponse> {
-  const workspaceIds: string[] = [];
+  const grantInProgress = () =>
+    foundingTrialGrantInProgress(
+      prisma,
+      buyer.userId,
+      buyer.workspaceId ? [buyer.workspaceId] : [],
+    );
   try {
-    const purchaseFor = await purchaseWorkspaceId?.();
-    if (purchaseFor) workspaceIds.push(purchaseFor);
-    if (await foundingTrialGrantInProgress(prisma, userId, workspaceIds)) return refuse();
+    if (await grantInProgress()) return refuse();
   } catch (err) {
     return fromException(request, err, { stage });
   }
   const response = await run();
   if (!response.ok) return response;
+
+  const reply = await response.clone().text();
+  const link = paymentLink(reply);
+  if (!link) return response;
+
+  let withheld: NextResponse;
   try {
-    const body = (await response.clone().json()) as {
-      url?: unknown;
-      sessionId?: unknown;
-      workspaceId?: unknown;
-    } | null;
-    if (!body?.url) return response;
-    if (typeof body.workspaceId === "string") workspaceIds.push(body.workspaceId);
-    if (!(await foundingTrialGrantInProgress(prisma, userId, workspaceIds))) return response;
-    // Forget the saved reply before closing its session, so a later retry with
-    // the same key starts a new checkout instead of getting a dead link.
-    await forgetIdempotentResponse(request, userId);
-    // Close the withheld session, or it would stop the grant until it expires.
-    // Tidy-up only: the withheld link is what keeps it unpaid.
-    if (typeof body.sessionId === "string") {
-      const sessionId = body.sessionId;
-      await stripe.checkout.sessions.expire(sessionId).catch((err: unknown) =>
-        console.error("[checkout] could not expire withheld session", sessionId, err),
-      );
-    }
-    return refuse();
+    if (!(await grantInProgress())) return response;
+    withheld = refuse();
   } catch (err) {
-    return fromException(request, err, { stage });
+    withheld = fromException(request, err, { stage });
   }
+  if (link.sessionId) await closeWithheldCheckout(link.sessionId);
+  try {
+    await forgetIdempotentResponse(request, buyer.scope, reply);
+  } catch (err) {
+    console.error("[checkout] could not forget a withheld reply", err);
+  }
+  return withheld;
+}
+
+/** The payment link in a checkout reply, or null when it carries none. */
+function paymentLink(reply: string): { sessionId: string | null } | null {
+  let body: { url?: unknown; sessionId?: unknown } | null;
+  try {
+    body = JSON.parse(reply);
+  } catch {
+    return null;
+  }
+  if (!body?.url) return null;
+  return { sessionId: typeof body.sessionId === "string" ? body.sessionId : null };
 }

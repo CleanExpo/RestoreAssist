@@ -17,7 +17,10 @@ import {
   foundingTrialAddonBlock,
   foundingTrialGrantInProgress,
 } from "@/lib/billing/founding-trial-grant";
-import { checkoutOutsideGrant } from "@/lib/billing/founding-trial-checkout-guard";
+import {
+  checkoutOutsideGrant,
+  closeWithheldCheckout,
+} from "@/lib/billing/founding-trial-checkout-guard";
 import { CHECKOUT_CANCEL_PATH } from "@/lib/billing/checkout-presentation";
 import {
   parseAddonCheckoutReturn,
@@ -94,7 +97,7 @@ export async function POST(request: NextRequest) {
   // RA-1266: idempotency prevents duplicate addon purchases + stranded
   // Stripe sessions on client retry.
   const reportPack = await isReportPackRequest(request);
-  const checkout = () => withIdempotency(request, userId, async (rawBody) => {
+  const checkout = (scope: string) => withIdempotency(request, scope, async (rawBody) => {
     try {
       // RA-6967/6968: build success/cancel URLs from a trusted base, never
       // from the attacker-influencable Origin/Host request headers (which
@@ -468,6 +471,7 @@ export async function POST(request: NextRequest) {
           }
         }
 
+        let createdSessionId: string | null = null;
         try {
           if (recurringAddon.perSeat && user.organizationId) {
             quantity = await seatsNeededToBuy(
@@ -547,6 +551,7 @@ export async function POST(request: NextRequest) {
             tax_id_collection: { enabled: true },
             customer_update: { name: "auto", address: "auto" },
           });
+          createdSessionId = checkoutSession.id;
 
           // RA-7721 — a Founding Trial grant may have started or landed while
           // this request was between the check above and here. Check again now
@@ -559,16 +564,7 @@ export async function POST(request: NextRequest) {
             recurringAddon.sku,
           );
           if (blockNow) {
-            // Tidy-up only: the withheld link is what keeps it unpaid.
-            await stripe.checkout.sessions
-              .expire(checkoutSession.id)
-              .catch((err: unknown) =>
-                console.error(
-                  "[addons/checkout] could not expire withheld session",
-                  checkoutSession.id,
-                  err,
-                ),
-              );
+            await closeWithheldCheckout(checkoutSession.id);
             return foundingTrialBlocked(request, blockNow);
           }
 
@@ -616,11 +612,10 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({
             sessionId: checkoutSession.id,
             url: checkoutSession.url,
-            // Which business this link is for, so a saved copy of this reply
-            // can be checked against a grant to that business.
-            workspaceId: workspace.id,
           });
         } catch (stripeError) {
+          // The buyer gets an error, not the link, so do not leave it open.
+          if (createdSessionId) await closeWithheldCheckout(createdSessionId);
           return fromException(request, stripeError, {
             stage: "stripe-checkout-create",
             context: { userId, workspaceId: workspace.id },
@@ -714,14 +709,24 @@ export async function POST(request: NextRequest) {
 
   // While a Founding Trial grant is being checked, no add-on is sold. Report
   // packs are: a grant never gives those, so there is nothing to clash with.
-  if (reportPack) return checkout();
+  if (reportPack) return checkout(userId);
+
+  // An add-on is bought for one business, which a member may not own. Saved
+  // replies are kept per business: someone who has moved to another one must
+  // not be answered with the old one's payment link.
+  let workspaceId: string | null;
+  try {
+    workspaceId = (await getWorkspaceForUser(userId))?.id ?? null;
+  } catch (err) {
+    return fromException(request, err, { stage: "checkout" });
+  }
+  const scope = workspaceId ? `${userId}:${workspaceId}` : userId;
   return checkoutOutsideGrant(
     request,
-    userId,
+    { userId, workspaceId, scope },
     "checkout",
     () => foundingTrialBlocked(request, "grant_in_progress"),
-    checkout,
-    async () => (await getWorkspaceForUser(userId))?.id ?? null,
+    () => checkout(scope),
   );
 }
 
