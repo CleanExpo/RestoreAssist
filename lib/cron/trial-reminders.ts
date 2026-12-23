@@ -8,6 +8,9 @@ import {
 } from "./production-schedule";
 import type { CronJobResult } from "./runner";
 
+const PROGRAMME_READ_ATTEMPTS = 3;
+const PROGRAMME_READ_WAIT_MS = 1_000;
+
 export type SendTrialRemindersOptions = {
   /**
    * Count in-window TRIAL users without sending mail or writing
@@ -135,11 +138,19 @@ export async function sendTrialReminders(
       take: 1000, // CLAUDE.md rule 4
     });
 
-    // Founding Trial businesses get their own notices (lib/founding-trial).
-    const inProgramme = await ownersInProgramme(
-      prisma,
-      candidates.map((c) => c.id),
-    );
+    // Founding Trial businesses get their own notices (lib/founding-trial), and
+    // may have turned those off. Not knowing who they are holds this run's
+    // reminders and fails the job, after a few tries: guessing could email them.
+    const ids = candidates.map((c) => c.id);
+    let inProgramme: Set<string> | undefined;
+    for (let attempt = 1; !inProgramme; attempt++) {
+      try {
+        inProgramme = await ownersInProgramme(prisma, ids);
+      } catch (err) {
+        if (attempt === PROGRAMME_READ_ATTEMPTS) throw err;
+        await new Promise((resolve) => setTimeout(resolve, attempt * PROGRAMME_READ_WAIT_MS));
+      }
+    }
 
     let sentInWindow = 0;
     let skippedDuplicate = 0;

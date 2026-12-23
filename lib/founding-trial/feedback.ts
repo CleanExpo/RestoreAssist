@@ -3,7 +3,7 @@ import { FEEDBACK_TEXT_MAX, TRIAL_FEEDBACK_PAGE, UNUSED_TEXT, findAnswer } from 
 import { noteTrial } from "./planning";
 import { clearExtraWeek } from "./programme";
 import type { TrialRef } from "./feedback-link";
-import { lockBusiness, lockUser, saveEmailChoice } from "./records";
+import { lockBusiness, lockUser, saveEmailChoice, trialKey } from "./records";
 
 export type RecordedFeedback =
   | { ok: true; feedbackId: string; repeat: boolean }
@@ -61,20 +61,21 @@ async function store(
   tx: Prisma.TransactionClient,
   organizationIds: string[],
   data: Prisma.FeedbackUncheckedCreateInput,
+  answering = false,
 ): Promise<{ id: string }> {
   const made = await tx.feedback.create({
     data,
     select: { id: true, rating: true, whatDoing: true, whatHappened: true, createdAt: true },
   });
-  await noteTrial(tx, made, organizationIds);
+  await noteTrial(tx, made, organizationIds, answering);
   return made;
 }
 
 /**
  * One business's weekly feedback, from the emailed link or typed in by the
  * founder after a phone call. Stored as ordinary Feedback from the owner, so it
- * shows wherever feedback already does. `startedAt`: the trial an emailed link
- * was sent in, which must still be the one running.
+ * shows wherever feedback already does. `startedAt`: the trial the emailed link was
+ * sent in, or the founder's page was showing. It must still be the one running.
  */
 export async function recordTrialFeedback(
   db: PrismaClient,
@@ -114,13 +115,18 @@ export async function recordTrialFeedback(
     }
     const now = input.now ?? new Date();
     // A double tap on a slow connection is one answer, even at the same moment.
+    // The same words in a new trial are a new answer, or it would look silent.
     const same = await tx.feedback.findFirst({
-      where: { ...data, createdAt: { gte: new Date(now.getTime() - REPEAT_WINDOW_MS) } },
+      where: {
+        ...data,
+        createdAt: { gte: new Date(now.getTime() - REPEAT_WINDOW_MS) },
+        planningTicket: { is: { trials: { has: trialKey(enrolment.id, enrolment.startedAt) } } },
+      },
       select: { id: true },
     });
     if (same) return { ok: true, feedbackId: same.id, repeat: true };
 
-    const made = await store(tx, [enrolment.organizationId], { ...data, createdAt: now });
+    const made = await store(tx, [enrolment.organizationId], { ...data, createdAt: now }, true);
     await clearExtraWeek(tx, enrolment.id);
     return { ok: true, feedbackId: made.id, repeat: false };
   });

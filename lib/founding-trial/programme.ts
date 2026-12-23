@@ -1,10 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { EmailDeliveryPending } from "@/lib/email-delivery-ledger";
-import {
-  EmailDeliveryNotAttempted,
-  EmailDeliveryRejected,
-  EmailDeliveryWithdrawn,
-} from "@/lib/email-delivery-errors";
+import { EmailDeliveryNotAttempted, EmailDeliveryWithdrawn } from "@/lib/email-delivery-errors";
 import { reportError } from "@/lib/observability";
 import {
   deliverTrialMail,
@@ -12,7 +8,7 @@ import {
   type SendMail,
 } from "./delivery";
 import { trialEmail, type EmailContext } from "./emails";
-import { finalWeekEnd, whatIsDue, type Due } from "./policy";
+import { calendarDays, finalWeekEnd, whatIsDue, type Due } from "./policy";
 import {
   factsOf,
   finalWeekUntilOf,
@@ -28,13 +24,16 @@ import {
  * it works out the one thing due today (policy.ts) and does it. It never closes
  * a trial: a business silent past its extra week is marked ready, and the
  * founder decides on the Founding Trial page.
+ *
+ * With `owedSince` it does one thing only: the last-chance notices that were due
+ * when that morning's run was, and have not gone. Every other notice can wait for
+ * tomorrow's run. The last chance has no tomorrow, so it is tried every hour.
  */
 
 const PAGE = 200;
 /** No new business is started after this, inside the route's 300 seconds. */
 const RUN_FOR_MS = 220_000;
-/** A refused last chance waits this long at the end of the run, then goes again. */
-const REFUSED_RETRY_MS = 15_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface ProgrammeRunResult {
   checked: number;
@@ -44,9 +43,6 @@ export interface ProgrammeRunResult {
   outOfTime: boolean;
   /** Email is not set up at all, so nothing can be sent to anyone. */
   mailUnavailable: boolean;
-  /** Last chances the provider refused twice. They have no tomorrow, so the run
-   *  is recorded as failed, which has it tried again today, and the founder told. */
-  lastChancesRefused: number;
   /** Businesses that became ready to close on this run. */
   newlyReady: number;
   /** Messages by notice or step, for the job log. No names or addresses. */
@@ -74,9 +70,9 @@ export async function runFoundingTrialProgramme(deps: {
   now?: Date;
   dryRun?: boolean;
   send?: SendMail;
-  retryRefusedAfterMs?: number;
+  owedSince?: Date;
 }): Promise<ProgrammeRunResult> {
-  const { db, dryRun = false, send = sendThroughProvider } = deps;
+  const { db, dryRun = false, send = sendThroughProvider, owedSince } = deps;
   const clock = () => deps.now ?? new Date();
   const stopAt = Date.now() + RUN_FOR_MS;
   const result: ProgrammeRunResult = {
@@ -85,35 +81,29 @@ export async function runFoundingTrialProgramme(deps: {
     failed: 0,
     outOfTime: false,
     mailUnavailable: false,
-    lastChancesRefused: 0,
     newlyReady: 0,
     byMessage: {},
   };
 
-  let lastChancesRefused: TrialRecord[] = [];
   await everyBusiness();
-  if (lastChancesRefused.length > 0) {
-    const again = lastChancesRefused;
-    lastChancesRefused = [];
-    await new Promise((resolve) => setTimeout(resolve, deps.retryRefusedAfterMs ?? REFUSED_RETRY_MS));
-    for (const record of again) {
-      if (Date.now() >= stopAt) lastChancesRefused.push(record);
-      else await one(record);
-    }
-    result.lastChancesRefused = lastChancesRefused.length;
-  }
   return result;
 
   async function everyBusiness(): Promise<void> {
     let after: string | undefined;
     for (;;) {
-      const page = await trialRecords(db, { openOnly: true, after, take: PAGE });
+      const page = await trialRecords(db, {
+        openOnly: true,
+        after,
+        take: PAGE,
+        endsBefore: owedSince && new Date(owedSince.getTime() + 3 * DAY_MS),
+      });
       for (const record of page) {
         if (Date.now() >= stopAt) {
           result.outOfTime = true;
           return;
         }
         if (!onTrial(record.row.organization.owner, clock())) continue;
+        if (owedSince && !lastChanceDueBy(record, owedSince)) continue;
         result.checked++;
         await one(record);
       }
@@ -189,39 +179,30 @@ export async function runFoundingTrialProgramme(deps: {
   ): Promise<void> {
     const { row } = record;
     const { key } = due;
-    const attempt = (secondAttempt: boolean) =>
-      deliverTrialMail({
-        enrolmentId: row.id,
-        key,
-        secondAttempt,
-        mail: {
-          ...trialEmail(due, emailContext(record, now)),
-          to: row.organization.owner.email,
-          organizationId: row.organizationId,
-        },
-        // The last look before it leaves.
-        send: async (mail) => {
-          if (!(await stillDue(db, record, due.kind, clock()))) {
-            throw new EmailDeliveryWithdrawn("they paid, answered, turned these emails off or were closed");
-          }
-          return send(mail);
-        },
-      });
-    const isRetry = record.history.retry.has(key);
-    try {
-      await attempt(isRetry);
-    } catch (err) {
-      // Every other notice can use its second attempt tomorrow. The last
-      // chance has no tomorrow. Never while another run is still sending it.
-      const lastChance = due.kind === "end_notice" && due.notice === 1;
-      const unknown = err instanceof EmailDeliveryPending && err.state === "AMBIGUOUS";
-      if (isRetry || !lastChance || !unknown) {
-        if (lastChance && err instanceof EmailDeliveryRejected) lastChancesRefused.push(record);
-        throw err;
-      }
-      await attempt(true);
-    }
+    await deliverTrialMail({
+      enrolmentId: row.id,
+      key,
+      secondAttempt: record.history.retry.has(key),
+      mail: {
+        ...trialEmail(due, emailContext(record, now)),
+        to: row.organization.owner.email,
+        organizationId: row.organizationId,
+      },
+      // The last look before it leaves.
+      send: async (mail) => {
+        if (!(await stillDue(db, record, due.kind, clock()))) {
+          throw new EmailDeliveryWithdrawn("they paid, answered, turned these emails off or were closed");
+        }
+        return send(mail);
+      },
+    });
   }
+}
+
+/** On the business's own calendar, its last day but one had begun by then. */
+function lastChanceDueBy(record: TrialRecord, at: Date): boolean {
+  const { owner, timezone } = record.row.organization;
+  return calendarDays(at, owner.trialEndsAt ?? at, timezone) <= 1;
 }
 
 /** A business's trial as it stands, if it is open and still unpaid. */
@@ -245,13 +226,15 @@ async function stillDue(
     current.row.startedAt.getTime() === record.row.startedAt.getTime() &&
     endsAt(current) === endsAt(record) &&
     (kind === "end_notice" ||
-      (!current.row.feedbackPausedAt && silentSinceOf(current).getTime() === silentSinceOf(record).getTime()))
+      (!current.row.feedbackPausedAt &&
+        silentSinceOf(current).getTime() === silentSinceOf(record).getTime() &&
+        finalWeekUntilOf(current)?.getTime() === finalWeekUntilOf(record)?.getTime()))
   );
 }
 
 /**
  * Moves a business a step toward closing, unless it gave feedback, turned the
- * emails off, was given more time or was closed since `record` was read.
+ * emails off, had its feedback emails paused, was given more time or was closed since `record` was read.
  */
 export async function saveIfStillSilent(
   db: PrismaClient,
@@ -265,6 +248,7 @@ export async function saveIfStillSilent(
     if (
       !current ||
       current.row.emailsStoppedAt ||
+      current.row.feedbackPausedAt ||
       silentSinceOf(current).getTime() !== silentSinceOf(record).getTime() ||
       current.row.finalWeekUntil?.getTime() !== record.row.finalWeekUntil?.getTime()
     ) {

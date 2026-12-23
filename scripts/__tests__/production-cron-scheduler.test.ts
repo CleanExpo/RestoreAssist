@@ -62,7 +62,7 @@ const EVERY_TICK = ["storage-mirror", "storage-mirror-recovery", "sync-xero-paym
 describe("dueProductionCrons — each job at its own cadence", () => {
   it("a :00 tick fires the 15-minute, 30-minute and hourly jobs, never a daily one", () => {
     expect(duePaths(PRODUCTION_TICK_SCHEDULE, at("2026-09-22T22:00:00Z"))).toEqual(
-      [...EVERY_TICK, "retry-failed-webhooks", "sync-invoices"].sort(),
+      [...EVERY_TICK, "founding-trial-owed", "retry-failed-webhooks", "sync-invoices"].sort(),
     );
   });
 
@@ -135,6 +135,7 @@ describe("dueProductionCrons — each job at its own cadence", () => {
       "sync-xero-payments": 96,
       "trial-reminders": 1,
       "founding-trial": 1,
+      "founding-trial-owed": 24,
       winback: 1,
     });
   });
@@ -194,6 +195,7 @@ describe("triggerProductionCrons", () => {
     expect(urls).toEqual(
       [
         ...EVERY_TICK,
+        "founding-trial-owed",
         "retry-failed-webhooks",
         "sync-invoices",
         ...dailyCatchUpCrons(TICK_2200).map((c) => c.path),
@@ -232,8 +234,8 @@ describe("triggerProductionCrons", () => {
       write,
     });
     expect(code).toBe(1);
-    // Five tick jobs plus three daily catch-up checks.
-    expect(fetchImpl).toHaveBeenCalledTimes(8);
+    // Six tick jobs plus three daily catch-up checks.
+    expect(fetchImpl).toHaveBeenCalledTimes(9);
     expect(allOutput(write)).toMatch(/storage-mirror.*HTTP 500/);
   });
 

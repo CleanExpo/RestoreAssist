@@ -14,6 +14,7 @@ const row = (over: Partial<CohortRow>): CohortRow => ({
   phone: null,
   timezone: "Australia/Perth",
   updatedAt: "2027-01-01T00:00:00.000Z",
+  startedAt: "2026-12-29T00:00:00.000Z",
   state: "on_track",
   stateText: "Gave feedback today",
   daysLeft: 40,
@@ -23,6 +24,8 @@ const row = (over: Partial<CohortRow>): CohortRow => ({
   feedbackPaused: false,
   mayGiveExtraWeek: false,
   canReopen: false,
+  founderOwed: false,
+  lastChanceInDoubt: false,
   jobs: 2,
   emailsSent: 1,
   feedback: [],
@@ -80,10 +83,61 @@ describe("Businesses on trial", () => {
     expect(await screen.findByRole("button", { name: "Reopen trial" })).toBeInTheDocument();
   });
 
-  it("cannot turn emails back on for a business that turned them off", async () => {
+  /** What the page sent when a button was pressed. */
+  const sentBy = async (press: () => void) => {
+    fetchMock.mockClear();
+    press();
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init)).toBe(true));
+    return JSON.parse(fetchMock.mock.calls.find(([, init]) => init)![1].body);
+  };
+
+  it.each([
+    [{ state: "emails_off" }, "They asked for emails again", "emails_on"],
+    [{ mayGiveExtraWeek: true }, "Give an extra week", "extra_week"],
+    [{}, "Pause feedback emails", "pause_feedback"],
+    [{ feedbackPaused: true }, "Resume feedback emails", "resume_feedback"],
+    [{ state: "closed", canReopen: true }, "Reopen trial", "reopen"],
+  ] as Array<[Partial<CohortRow>, string, string]>)("sends what the page was showing with %j", async (over, name, action) => {
+    serve([row(over)]);
+    render(<Cohort refreshKey={0} />);
+    const button = await screen.findByRole("button", { name });
+    expect(await sentBy(() => fireEvent.click(button))).toEqual({
+      organizationId: "o1",
+      action,
+      seenUpdatedAt: "2027-01-01T00:00:00.000Z",
+    });
+  });
+
+  it("offers to turn emails on, and nothing about feedback emails, once a business has turned them off", async () => {
     serve([row({ state: "emails_off" })]);
     render(<Cohort refreshKey={0} />);
-    expect(await screen.findByText("Emails off")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "They asked for emails again" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /feedback emails/ })).toBeNull();
+    cleanup();
+    serve([row({})]);
+    render(<Cohort refreshKey={0} />);
+    expect(await screen.findByRole("button", { name: "Pause feedback emails" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "They asked for emails again" })).toBeNull();
+  });
+
+  it("says which trial typed feedback is about", async () => {
+    serve([row({})]);
+    render(<Cohort refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add feedback" }));
+    fireEvent.change(screen.getByLabelText("What they said"), { target: { value: "Needs a dark mode" } });
+    expect(await sentBy(() => fireEvent.click(screen.getByRole("button", { name: "Save feedback" })))).toMatchObject({
+      action: "add_feedback",
+      startedAt: "2026-12-29T00:00:00.000Z",
+      text: "Needs a dark mode",
+    });
+  });
+
+  it("warns that a trial ending in silence is not due to be closed", async () => {
+    serve([row({ state: "ending", daysLeft: 3 })]);
+    render(<Cohort refreshKey={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Close trial" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/not had their full two weeks/)).toBeInTheDocument();
+    expect(await sentBy(() => fireEvent.click(within(dialog).getByRole("button", { name: "Close trial and email them" })))).toMatchObject({ early: true });
   });
 });

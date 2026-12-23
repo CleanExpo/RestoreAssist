@@ -4,6 +4,7 @@ import {
   endNoticeKey,
   feedbackKey,
   finalWeekEnd,
+  hadTheirTime,
   whatIsDue,
   type TrialFacts,
 } from "../policy";
@@ -153,10 +154,22 @@ describe("Founding Trial policy", () => {
     expect(whatIsDue(facts({ ...state, readyToCloseAt: day(87) }))).toMatchObject({ notice: 3 });
   });
 
+  it("tells the founder near the end, but gives every business its two weeks from the reminder", () => {
+    for (let quietFrom = 45; quietFrom < 76; quietFrom++) {
+      const reminded = quietFrom + 14;
+      const mailed = new Map([[feedbackKey(day(quietFrom), "reminder"), day(reminded)]]);
+      for (let n = reminded; n < 90; n++) {
+        const state = facts({ now: day(n), lastFeedbackAt: day(quietFrom), mailed });
+        expect([quietFrom, n, hadTheirTime(state)]).toEqual([quietFrom, n, n - reminded >= 14]);
+      }
+    }
+  });
+
   it("goes no further on a reminder we cannot say arrived", () => {
     const key = feedbackKey(START, "reminder");
     const state = { mailed: new Map([[key, day(22)]]), uncertain: new Set([key]) };
-    expect(whatIsDue(facts({ ...state, now: day(36) }))).not.toMatchObject({ step: "final_week" });
+    expect(whatIsDue(facts({ ...state, now: day(29) }))).toEqual({ kind: "nothing" });
+    expect(whatIsDue(facts({ ...state, now: day(36) }))).toEqual({ kind: "nothing" });
     expect(whatIsDue(facts({ ...state, now: day(70) })).kind).not.toBe("ready_to_close");
   });
 

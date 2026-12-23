@@ -6,10 +6,11 @@ const applyFounderDecision = vi.fn();
 const cohort = vi.fn();
 const trialRecords = vi.fn();
 const deliverTrialMail = vi.fn();
+const recordTrialFeedback = vi.fn();
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn().mockResolvedValue({ user: { id: "u1" } }) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
-vi.mock("@/lib/prisma", () => ({ prisma: {} }));
+vi.mock("@/lib/prisma", () => ({ prisma: { foundingTrialEnrolment: { findUnique: async () => ({ id: "e1" }) } } }));
 vi.mock("@/lib/csrf", () => ({ validateCsrf: () => null }));
 vi.mock("@/lib/admin-auth", () => ({
   verifyAdminFromDb: vi.fn().mockResolvedValue({ user: { id: "u1", role: "ADMIN" } }),
@@ -28,6 +29,10 @@ vi.mock("@/lib/founding-trial/records", async (original) => ({
 vi.mock("@/lib/founding-trial/delivery", async (original) => ({
   ...(await original<typeof import("@/lib/founding-trial/delivery")>()),
   deliverTrialMail: (...a: unknown[]) => deliverTrialMail(...a),
+}));
+vi.mock("@/lib/founding-trial/feedback", async (original) => ({
+  ...(await original<typeof import("@/lib/founding-trial/feedback")>()),
+  recordTrialFeedback: (...a: unknown[]) => recordTrialFeedback(...a),
 }));
 
 import { GET, POST } from "../route";
@@ -54,7 +59,7 @@ describe("/api/admin/founding-trial/cohort", () => {
 
   it("carries out a known decision and refuses anything else", async () => {
     expect((await post({ organizationId: "o1", action: "extra_week" })).status).toBe(200);
-    expect(applyFounderDecision.mock.calls[0].slice(0, 3)).toEqual([{}, "o1", "extra_week"]);
+    expect(applyFounderDecision.mock.calls[0].slice(1, 3)).toEqual(["o1", "extra_week"]);
     expect((await post({ organizationId: "o1", action: "delete" })).status).toBe(400);
     expect((await post({ action: "close" })).status).toBe(400);
   });
@@ -119,6 +124,19 @@ describe("/api/admin/founding-trial/cohort", () => {
       const res = await post({ organizationId: "o1", action: "close" });
       expect((await res.json()).data.email).toBe(said);
     }
+  });
+
+  it("ties what a business said on the phone to the trial on the page", async () => {
+    recordTrialFeedback.mockResolvedValue({ ok: false, reason: "earlier_trial" });
+    const startedAt = "2026-12-01T00:00:00.000Z";
+    const res = await post({ organizationId: "o1", action: "add_feedback", startedAt, text: "Rang them" });
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).toContain("A new trial has started since you opened the page.");
+    await post({ organizationId: "o1", action: "add_feedback", text: "Rang them" });
+    const [seen, notSaid] = recordTrialFeedback.mock.calls.map((c) => c[1].startedAt as Date);
+    expect(seen).toEqual(new Date(startedAt));
+    // A page that does not say which trial matches none.
+    expect(notSaid.getTime()).toBeNaN();
   });
 
   it("says why when a decision cannot stand", async () => {

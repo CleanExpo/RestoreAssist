@@ -6,9 +6,12 @@ import {
   HEARD_IN_TRIAL,
   awaitingDecision,
   canReopen,
+  endingInSilence,
   finalWeekUntilOf,
+  founderIsOwed,
   grantIsFor,
   hasSubscribed,
+  lastChanceInDoubt,
   mayGiveExtraWeek,
   onTrial,
   silentSinceOf,
@@ -24,6 +27,8 @@ const SHOWN = 5;
 
 export type CohortState =
   | "decide"
+  /** Silent, and running out before it has had its full time to answer. */
+  | "ending"
   | "email_problem"
   | "emails_off"
   | "extra_week"
@@ -34,7 +39,7 @@ export type CohortState =
   | "closed";
 
 const ORDER: CohortState[] = [
-  "decide", "email_problem", "emails_off", "extra_week", "quiet", "on_track", "subscribed", "ended", "closed",
+  "decide", "ending", "email_problem", "emails_off", "extra_week", "quiet", "on_track", "subscribed", "ended", "closed",
 ];
 
 export interface CohortRow {
@@ -44,8 +49,10 @@ export interface CohortRow {
   ownerEmail: string;
   phone: string | null;
   timezone: string;
-  /** Sent back with Close, see CloseView. */
+  /** Sent back with every button, see StaffView. */
   updatedAt: string;
+  /** Which trial this is, sent back with feedback typed in for them. */
+  startedAt: string;
   state: CohortState;
   stateText: string;
   daysLeft: number;
@@ -54,6 +61,10 @@ export interface CohortRow {
   feedbackPaused: boolean;
   mayGiveExtraWeek: boolean;
   canReopen: boolean;
+  /** It waits on the founder, who has not been emailed about it yet. */
+  founderOwed: boolean;
+  /** Their last-chance email may not have reached them. */
+  lastChanceInDoubt: boolean;
   jobs: number;
   emailsSent: number;
   feedback: Array<{
@@ -91,15 +102,26 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
   }
   const since = silentSinceOf(record);
   const silent = calendarDays(since, now, timezone);
+  const doubt = lastChanceInDoubt(record);
+  const jobs = record.jobs
+    ? `They have set up ${record.jobs} job${record.jobs === 1 ? "" : "s"}`
+    : "They have not set up a job";
+  if (endingInSilence(record, now)) {
+    return [
+      "ending",
+      `No feedback for ${silent} days, and the trial ends before their two weeks to answer our reminder are up. ${jobs}. ${doubt ? "Our last-chance email may not have reached them, so ring them today" : "Ring them, or let it end by itself"}`,
+    ];
+  }
   if (awaitingDecision(record, now)) {
     // Silent is not the same as gone: a firm running jobs is a likely customer.
-    const advice = record.jobs
-      ? `They have set up ${record.jobs} job${record.jobs === 1 ? "" : "s"}, so ring before you close it`
-      : "They have not set up a job";
+    const advice = `${jobs}${record.jobs ? ", so ring before you close it" : ""}${doubt ? ". Our last-chance email may not have reached them" : ""}`;
     const why = finalWeekUntilOf(record)
       ? "the extra week is over"
       : "there is no time left for an extra week, so close it or let it end by itself";
     return ["decide", `No feedback for ${silent} days and ${why}. ${advice}`];
+  }
+  if (doubt) {
+    return ["email_problem", "Our last-chance email may not have reached them. Ring them before the trial ends"];
   }
   const finalWeekUntil = finalWeekUntilOf(record);
   if (finalWeekUntil && silent >= REMINDER_AFTER_DAYS) {
@@ -221,6 +243,7 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
       phone: organization.phone || organization.owner.phone,
       timezone: organization.timezone,
       updatedAt: row.updatedAt.toISOString(),
+      startedAt: row.startedAt.toISOString(),
       state,
       stateText,
       daysLeft: endsAt ? Math.max(0, calendarDays(now, endsAt, organization.timezone)) : 0,
@@ -229,6 +252,8 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
       feedbackPaused: !!row.feedbackPausedAt,
       mayGiveExtraWeek: mayGiveExtraWeek(record, now),
       canReopen: canReopen(row),
+      founderOwed: founderIsOwed(record, now),
+      lastChanceInDoubt: lastChanceInDoubt(record),
       jobs: record.jobs,
       emailsSent: record.history.mailed.size - record.history.uncertain.size,
       feedback: feedback

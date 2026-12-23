@@ -364,6 +364,9 @@ model FoundingTrialEnrolment {
   finalWeekUntil   DateTime?
   /// Silent past the final week: waiting for the founder to close or extend.
   readyToCloseAt   DateTime?
+  /// When the founder was last emailed about this business. Older than
+  /// readyToCloseAt means that email is still owed.
+  founderToldAt    DateTime?
   closedAt         DateTime?
   /// What the close changed, so reopening puts it back.
   closedPrior      Json?

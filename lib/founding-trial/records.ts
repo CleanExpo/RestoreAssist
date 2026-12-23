@@ -1,12 +1,12 @@
 import { Prisma, type PrismaClient, type SubscriptionStatus } from "@prisma/client";
-import { COMPLIMENTARY_PRICE_ID, FOUNDING_TRIAL_GRANTED_EVENT } from "@/lib/billing/complimentary";
-import { reportError } from "@/lib/observability";
 import { mailHistory, mailKind, type LedgerRow, type MailHistory } from "./delivery";
 import {
   REMINDER_AFTER_DAYS,
   calendarDays,
+  endNoticeKey,
   feedbackKey,
   finalWeekEnd,
+  hadTheirTime,
   silentSince,
   type TrialFacts,
 } from "./policy";
@@ -37,6 +37,7 @@ const enrolmentSelect = {
   emailsStoppedAt: true,
   finalWeekUntil: true,
   readyToCloseAt: true,
+  founderToldAt: true,
   closedAt: true,
   closedPrior: true,
   updatedAt: true,
@@ -144,12 +145,13 @@ export async function saveEmailChoice(
  */
 export async function trialRecords(
   db: Db,
-  opts: { openOnly: boolean; after?: string; take: number; organizationId?: string },
+  opts: { openOnly: boolean; after?: string; take: number; organizationId?: string; endsBefore?: Date },
 ): Promise<TrialRecord[]> {
   const rows = await db.foundingTrialEnrolment.findMany({
     where: {
       ...(opts.openOnly ? { closedAt: null } : {}),
       ...(opts.organizationId ? { organizationId: opts.organizationId } : {}),
+      ...(opts.endsBefore ? { organization: { owner: { trialEndsAt: { lt: opts.endsBefore } } } } : {}),
       ...(opts.after ? { id: { gt: opts.after } } : {}),
     },
     orderBy: { id: "asc" },
@@ -233,7 +235,34 @@ export function finalWeekUntilOf(record: TrialRecord): Date | null {
  * planned. That is the extra week, unless the trial was too near its end for one.
  */
 export function awaitingDecision(record: TrialRecord, now: Date): boolean {
-  return !!record.row.readyToCloseAt && stillSilent(record, now);
+  return !!record.row.readyToCloseAt && stillSilent(record, now) && hadTheirTime(factsOf(record, now));
+}
+
+/**
+ * Silent, and the trial runs out before the two weeks from their reminder do.
+ * The founder is told in time to ring, but closing it now would still be early.
+ */
+export function endingInSilence(record: TrialRecord, now: Date): boolean {
+  return !!record.row.readyToCloseAt && stillSilent(record, now) && !hadTheirTime(factsOf(record, now));
+}
+
+/** Their last-chance email was refused, or went twice with an unknown outcome. */
+export function lastChanceInDoubt(record: TrialRecord): boolean {
+  const { emailsStoppedAt, organization } = record.row;
+  const { trialEndsAt } = organization.owner;
+  if (emailsStoppedAt || !trialEndsAt) return false;
+  const key = endNoticeKey(trialEndsAt, 1, organization.timezone);
+  return record.history.refused.has(key) || record.history.uncertain.has(key);
+}
+
+/** The founder has not been emailed since this business began to wait on them. */
+export function founderIsOwed(record: TrialRecord, now: Date): boolean {
+  const { readyToCloseAt, founderToldAt } = record.row;
+  return (
+    !!readyToCloseAt &&
+    stillSilent(record, now) &&
+    (founderToldAt?.getTime() ?? 0) < readyToCloseAt.getTime()
+  );
 }
 
 /** Feedback sent inside the app clears what was marked only at the next daily run. */
@@ -286,39 +315,17 @@ export function canReopen(row: Pick<EnrolmentRow, "closedAt" | "closedPrior" | "
 
 /**
  * Owners whose end-of-trial notices this programme sends, so the ordinary trial
- * reminder leaves them alone. If the read fails, everyone with either sign of a
- * Founding Trial is left alone: one of them may have turned these emails off.
- * Two signs, because the oldest grants were not logged and a business paying for
- * every add-on holds no free one.
+ * reminder leaves them alone. Throws when it cannot be read: a caller about to
+ * send email must then hold it, since one of them may have turned these off.
  */
 export async function ownersInProgramme(db: Db, ownerIds: string[]): Promise<Set<string>> {
   if (ownerIds.length === 0) return new Set();
-  try {
-    const rows = await db.foundingTrialEnrolment.findMany({
-      where: { closedAt: null, organization: { ownerId: { in: ownerIds } } },
-      select: { organization: { select: { ownerId: true } } },
-      take: ownerIds.length,
-    });
-    return new Set(rows.map((r) => r.organization.ownerId));
-  } catch (err) {
-    reportError(err, { stage: "founding-trial.owners-in-programme" });
-    const [logged, holding] = await Promise.all([
-      db.subscriptionEvent.findMany({
-        where: { userId: { in: ownerIds }, eventType: FOUNDING_TRIAL_GRANTED_EVENT },
-        distinct: ["userId"],
-        select: { userId: true },
-      }),
-      db.workspace.findMany({
-        where: {
-          ownerId: { in: ownerIds },
-          featureEntitlements: { some: { stripePriceId: COMPLIMENTARY_PRICE_ID } },
-        },
-        distinct: ["ownerId"],
-        select: { ownerId: true },
-      }),
-    ]);
-    return new Set([...logged.map((g) => g.userId), ...holding.map((w) => w.ownerId)]);
-  }
+  const rows = await db.foundingTrialEnrolment.findMany({
+    where: { closedAt: null, organization: { ownerId: { in: ownerIds } } },
+    select: { organization: { select: { ownerId: true } } },
+    take: ownerIds.length,
+  });
+  return new Set(rows.map((r) => r.organization.ownerId));
 }
 
 /** Grants before the event named its business, or before the event, name none. */

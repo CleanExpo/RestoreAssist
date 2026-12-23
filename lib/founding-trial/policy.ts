@@ -18,8 +18,9 @@
  *    never moved toward closing by a message it was not sent.
  *  - Feedback emails wait for a weekday and leave two days after any other email.
  *  - Nobody is asked to earn an extra week when the trial is about to end anyway.
- *    The founder is asked to decide instead, at the latest three days before the
- *    end, so a silent trial never just runs out unseen.
+ *    The founder is told instead, at the latest three days before the end, so a
+ *    silent trial never just runs out unseen. Told is not the same as due to be
+ *    closed: that still takes two weeks from the reminder (hadTheirTime).
  *  - A reminder we cannot say arrived leads no further. The founder is told.
  *  - Nothing here closes a trial. It marks it ready and the founder decides.
  */
@@ -144,18 +145,31 @@ function endNoticeDue(facts: TrialFacts): Due | null {
   return facts.mailed.has(key) ? null : { kind: "end_notice", key, notice, daysLeft };
 }
 
-/** The founder's decision is due: silent, reminded, and out of steps or of time. */
+/**
+ * Whether a silent business has had all the time it was promised: its extra
+ * week, or two weeks from a reminder that arrived when no extra week fits.
+ */
+export function hadTheirTime(
+  facts: Pick<
+    TrialFacts,
+    "now" | "timezone" | "startedAt" | "lastFeedbackAt" | "silenceResetAt" | "finalWeekUntil" | "mailed" | "uncertain"
+  >,
+): boolean {
+  const { now, timezone, finalWeekUntil } = facts;
+  if (finalWeekUntil) return now.getTime() >= finalWeekUntil.getTime();
+  const key = feedbackKey(silentSince(facts), "reminder");
+  const remindedAt = facts.uncertain.has(key) ? undefined : facts.mailed.get(key);
+  return !!remindedAt && calendarDays(remindedAt, now, timezone) >= FINAL_WEEK_AFTER_REMINDER_DAYS;
+}
+
+/** The founder is to be told: silent, reminded, and out of steps or of time. */
 function decisionDue(facts: TrialFacts, since: Date, daysLeft: number): boolean {
-  const { now, timezone } = facts;
   if (facts.feedbackPaused || facts.readyToCloseAt) return false;
-  if (facts.finalWeekUntil) return now.getTime() >= facts.finalWeekUntil.getTime();
+  if (facts.finalWeekUntil) return hadTheirTime(facts);
   const key = feedbackKey(since, "reminder");
-  const remindedAt = facts.mailed.get(key);
-  if (!remindedAt || facts.uncertain.has(key)) return false;
+  if (!facts.mailed.has(key) || facts.uncertain.has(key)) return false;
   return (
-    daysLeft <= NO_FEEDBACK_EMAIL_DAYS_LEFT ||
-    (daysLeft <= NO_FINAL_WEEK_DAYS_LEFT &&
-      calendarDays(remindedAt, now, timezone) >= FINAL_WEEK_AFTER_REMINDER_DAYS)
+    daysLeft <= NO_FEEDBACK_EMAIL_DAYS_LEFT || (daysLeft <= NO_FINAL_WEEK_DAYS_LEFT && hadTheirTime(facts))
   );
 }
 
@@ -199,10 +213,6 @@ export function whatIsDue(facts: TrialFacts): Due {
 
   const reminderKey = feedbackKey(since, "reminder");
   const remindedAt = mailed.get(reminderKey);
-  const sinceReminder = remindedAt ? calendarDays(remindedAt, now, timezone) : 0;
-  const finalWeekDue =
-    sinceReminder >= FINAL_WEEK_AFTER_REMINDER_DAYS && !facts.uncertain.has(reminderKey);
-
   if (silentDays < WEEKLY_AFTER_DAYS || isWeekend(now, timezone)) return NOTHING;
   if (
     facts.lastMailAt &&
@@ -213,8 +223,9 @@ export function whatIsDue(facts: TrialFacts): Due {
 
   if (silentDays < REMINDER_AFTER_DAYS) return step("weekly");
   if (!remindedAt) return step("reminder");
-  if (finalWeekDue) return step("final_week");
-  return sinceReminder >= WEEKLY_AFTER_DAYS ? step("weekly_after_reminder") : NOTHING;
+  if (facts.uncertain.has(reminderKey)) return NOTHING;
+  if (hadTheirTime(facts)) return step("final_week");
+  return calendarDays(remindedAt, now, timezone) >= WEEKLY_AFTER_DAYS ? step("weekly_after_reminder") : NOTHING;
 }
 
 /** When an extra week that starts now runs out. */

@@ -31,6 +31,7 @@ CREATE TABLE "FoundingTrialEnrolment" (
     "emailsStoppedAt" TIMESTAMP(3),
     "finalWeekUntil" TIMESTAMP(3),
     "readyToCloseAt" TIMESTAMP(3),
+    "founderToldAt" TIMESTAMP(3),
     "closedAt" TIMESTAMP(3),
     "closedPrior" JSONB,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,

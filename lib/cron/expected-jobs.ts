@@ -54,6 +54,7 @@ export const MONITORED_CRONS: readonly CronExpectation[] = [
   // ── hourly ────────────────────────────────────────────────────────────
   { path: "sync-ascora-labour", jobName: "sync-ascora-labour", label: "Ascora labour importer", maxStalenessMinutes: 140 * MIN },
   { path: "sync-invoices", jobName: "sync-invoices", label: "Invoice sync backstop", maxStalenessMinutes: 140 * MIN },
+  { path: "founding-trial-owed", jobName: "founding-trial-owed", label: "Founding Trial emails still owed", maxStalenessMinutes: 140 * MIN },
   // ── daily ─────────────────────────────────────────────────────────────
   { path: "cleanup", jobName: "cleanup", label: "Daily cleanup", maxStalenessMinutes: 28 * HOUR },
   { path: "trial-reminders", jobName: "trial-reminders", label: "Trial reminders", maxStalenessMinutes: 28 * HOUR },

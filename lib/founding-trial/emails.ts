@@ -136,7 +136,7 @@ function endNotice(ctx: EmailContext, daysLeft: number): Body {
       ...(daysLeft >= 5
         ? ["If you choose now, you keep every free day. Your first payment is not taken until the trial ends."]
         : []),
-      "If you do nothing, no payment is taken. Your jobs and reports stay saved, and you can still sign in to see them.",
+      "If you do nothing, you will not be put on a paid plan. Your jobs and reports stay saved, and you can still sign in to see them.",
     ],
     button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },
     ...(lastChance

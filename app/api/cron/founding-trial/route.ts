@@ -23,13 +23,13 @@ async function job(): Promise<CronJobResult> {
     reportError(err, { stage: "founding-trial.file-outstanding" });
     return null;
   });
-  const founder = await emailFounder(prisma, { now, needsYou: run.newlyReady + run.lastChancesRefused }).catch((err) => {
+  const founder = await emailFounder(prisma, { now: new Date() }).catch((err) => {
     reportError(err, { stage: "founding-trial.founder-email" });
     return "failed" as const;
   });
-  // Recorded as failed, so it is seen and tried again. What went is not resent.
+  // Recorded as failed, so it is seen. The app does not run a failed daily job
+  // again, so what cannot wait for tomorrow is left to founding-trial-owed.
   if (run.mailUnavailable) throw new Error("Founding Trial emails could not be sent: email is not configured");
-  if (run.lastChancesRefused) throw new Error(`${run.lastChancesRefused} last-chance emails were refused`);
   if (run.outOfTime) throw new Error(`Founding Trial run out of time after ${run.checked} businesses`);
   return { itemsProcessed: run.sent, metadata: { ...run, planning, founder } };
 }

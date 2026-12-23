@@ -3,7 +3,7 @@
  * failed send may not cause, the founder's decisions, and the way to Linear.
  * Runs only when DATABASE_URL is set.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AddonSku } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
@@ -18,7 +18,7 @@ import { emailFounder } from "../founder-digest";
 import { feedbackKey } from "../policy";
 import { fileFeedbackById, fileOutstanding, noteTrial } from "../planning";
 import { runFoundingTrialProgramme, saveIfStillSilent } from "../programme";
-import { lockBusiness, lockUser, ownersInProgramme, trialRecords } from "../records";
+import { lockBusiness, lockUser, trialKey, trialRecords } from "../records";
 
 const HAS_DB = !!process.env.DATABASE_URL;
 const S = `ft-${Date.now().toString(36)}`;
@@ -74,12 +74,12 @@ async function mailedEarlier(enrolmentId: string, key: string, at: Date) {
 }
 
 /** Runs the day and returns what went to one business. */
-async function run(to: string, now = NOW, reply?: () => { data: { id: string } }) {
+async function run(to: string, now = NOW, reply?: () => { data: { id: string } }, owedSince?: Date) {
   const sent: OutgoingMail[] = [];
   const result = await runFoundingTrialProgramme({
     db: prisma,
     now,
-    retryRefusedAfterMs: 0,
+    owedSince,
     send: async (mail) => {
       if (mail.to === to) {
         sent.push(mail);
@@ -119,7 +119,9 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       where: { organization: { ownerId: { in: made } } },
       select: { id: true },
     });
-    await prisma.outboundEmailDelivery.deleteMany({ where: { kind: { in: enrolments.map((e) => mailKind(e.id)) } } });
+    await prisma.outboundEmailDelivery.deleteMany({
+      where: { OR: [{ kind: { in: enrolments.map((e) => mailKind(e.id)) } }, { recipient: "founder@test.local" }] },
+    });
     await prisma.workspace.deleteMany({ where: { ownerId: { in: made } } });
     await prisma.organization.deleteMany({ where: { ownerId: { in: made } } });
     await prisma.user.deleteMany({ where: { id: { in: made } } });
@@ -199,7 +201,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect((await run(b.owner.email)).sent).toEqual([]);
 
     const later = new Date(NOW.getTime() + 2 * DAY);
-    expect(await applyFounderDecision(prisma, b.org.id, "reopen", later)).toMatchObject({ ok: true });
+    expect(await applyFounderDecision(prisma, b.org.id, "reopen", later, await view(b.org.id))).toMatchObject({ ok: true });
     expect(await owner()).toMatchObject({
       subscriptionStatus: "TRIAL",
       creditsRemaining: 700,
@@ -239,7 +241,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
 
   it("closes a business that is past its extra week without a second warning", async () => {
     const b = await business({ started: 40 });
-    await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { readyToCloseAt: ago(1) } });
+    await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { finalWeekUntil: ago(1), readyToCloseAt: ago(1) } });
     expect(
       await applyFounderDecision(prisma, b.org.id, "close", NOW, await view(b.org.id, false)),
     ).toMatchObject({ ok: true });
@@ -249,7 +251,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const b = await business();
     await applyFounderDecision(prisma, b.org.id, "close", NOW, await view(b.org.id));
     await prisma.user.update({ where: { id: b.owner.id }, data: { lifetimeAccess: true } });
-    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW)).toMatchObject({ ok: false });
+    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW, await view(b.org.id))).toMatchObject({ ok: false });
     expect(await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).toMatchObject({
       subscriptionStatus: "EXPIRED",
       lifetimeAccess: true,
@@ -332,7 +334,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const buyer = await prisma.user.create({ data: { email: `${S}-buyer@test.local` } });
     made.push(buyer.id);
     await prisma.workspace.update({ where: { id: b.workspace.id }, data: { ownerId: buyer.id } });
-    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW)).toMatchObject({ ok: true });
+    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW, await view(b.org.id))).toMatchObject({ ok: true });
     expect((await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).creditsRemaining).toBe(701);
     expect((await prisma.featureEntitlement.findFirstOrThrow({ where: { workspaceId: b.workspace.id } })).active).toBe(false);
   });
@@ -433,12 +435,12 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
       state: "email_problem",
       mayGiveExtraWeek: true,
     });
-    expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW)).toMatchObject({ ok: true });
+    expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW, await view(b.org.id))).toMatchObject({ ok: true });
     const later = new Date(NOW.getTime() + 8 * DAY);
     await run(b.owner.email, later);
     expect((await enrolmentOf(b.enrolmentId)).readyToCloseAt).toEqual(later);
     const fresh = await business();
-    expect(await applyFounderDecision(prisma, fresh.org.id, "extra_week", NOW)).toMatchObject({ ok: false });
+    expect(await applyFounderDecision(prisma, fresh.org.id, "extra_week", NOW, await view(fresh.org.id))).toMatchObject({ ok: false });
   });
 
   it("files a request however old it is, behind however many others", async () => {
@@ -570,7 +572,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     // Nor from one left open while it was closed and opened again.
     const left = await view(b.org.id);
     expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, left)).toMatchObject({ ok: true });
-    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW)).toMatchObject({ ok: true });
+    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW, await view(b.org.id))).toMatchObject({ ok: true });
     expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, left)).toMatchObject({ ok: false });
     expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, await view(b.org.id))).toMatchObject({ ok: true });
   });
@@ -597,7 +599,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     // That one has run out.
     await prisma.user.update({ where: { id: b.owner.id }, data: { subscriptionStatus: "EXPIRED" } });
     expect((await rowOf(b.org.id)).canReopen).toBe(false);
-    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW)).toMatchObject({ ok: false });
+    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW, await view(b.org.id))).toMatchObject({ ok: false });
     // The one that moved was never closed by staff, so it has no button either.
     const moved = await business();
     await prisma.foundingTrialEnrolment.update({ where: { id: moved.enrolmentId }, data: { closedAt: NOW } });
@@ -657,7 +659,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const old = await linkOf(b.enrolmentId);
     expect(await setTrialEmails(prisma, old, true, NOW)).toBe(false);
     expect((await run(b.owner.email)).sent).toEqual([]);
-    expect(await applyFounderDecision(prisma, second.id, "emails_on", NOW)).toMatchObject({ ok: true });
+    expect(await applyFounderDecision(prisma, second.id, "emails_on", NOW, await view(second.id))).toMatchObject({ ok: true });
     expect((await run(b.owner.email)).sent).toHaveLength(1);
     expect(await setTrialEmails(prisma, old, false, NOW)).toBe(true);
     expect(await prisma.foundingTrialEnrolment.findUniqueOrThrow({ where: { organizationId: second.id } })).toMatchObject({
@@ -682,8 +684,8 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     await prisma.outboundEmailDelivery.updateMany({ where: { kind: mailKind(b.enrolmentId) }, data: { status: "AMBIGUOUS" } });
     expect((await run(b.owner.email)).sent.map((m) => m.subject)).not.toContain("Do you want to keep your RestoreAssist trial?");
     expect(await rowOf(b.org.id)).toMatchObject({ state: "email_problem", mayGiveExtraWeek: true });
-    expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW)).toMatchObject({ ok: true });
-    expect(await rowOf(b.org.id)).toMatchObject({ state: "extra_week", emailsSent: 1 });
+    expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW, await view(b.org.id))).toMatchObject({ ok: true });
+    expect(await rowOf(b.org.id)).toMatchObject({ state: "extra_week", emailsSent: 0 });
   });
 
   it("asks the founder to decide when silence comes too late for an extra week", async () => {
@@ -703,24 +705,6 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     await inApp(b.owner.id, [b.org.id], "Sorry, flat out", tomorrow);
     await run(b.owner.email, new Date(tomorrow.getTime() + DAY));
     expect((await enrolmentOf(b.enrolmentId)).readyToCloseAt).toBeNull();
-  });
-
-  it("leaves everyone granted a trial alone when it cannot tell who is on the programme", async () => {
-    const b = await business();
-    await prisma.featureEntitlement.deleteMany({ where: { workspaceId: b.workspace.id } });
-    await prisma.subscriptionEvent.create({ data: { userId: b.owner.id, eventType: "FOUNDING_TRIAL_GRANTED", payload: {} } });
-    // The oldest grants were not logged; their free add-ons give them away.
-    const unlogged = await business();
-    const other = await business({ enrol: false });
-    await prisma.featureEntitlement.deleteMany({ where: { workspaceId: other.workspace.id } });
-    const db = {
-      foundingTrialEnrolment: { findMany: async () => { throw new Error("down"); } },
-      subscriptionEvent: prisma.subscriptionEvent,
-      workspace: prisma.workspace,
-    } as unknown as typeof prisma;
-    expect(await ownersInProgramme(db, [b.owner.id, unlogged.owner.id, other.owner.id])).toEqual(
-      new Set([b.owner.id, unlogged.owner.id]),
-    );
   });
 
   it("does not let an earlier trial's email undo a later choice to stop", async () => {
@@ -801,23 +785,119 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(sent).toEqual([]);
   });
 
-  it("tries a refused last chance again the same day, and tells the founder when it still fails", async () => {
-    const b = await business({ endsIn: 1 });
-    let tries = 0;
-    const once = await run(b.owner.email, NOW, () => {
-      if (++tries === 1) throw new EmailDeliveryRejected("451");
-      return { data: { id: "m-second" } };
-    });
-    expect(once.sent).toHaveLength(2);
-    expect(once.result.lastChancesRefused).toBe(0);
-
-    const c = await business({ endsIn: 1 });
-    const never = await run(c.owner.email, NOW, () => {
+  it("tries a last chance that did not go again every hour, and nothing else", async () => {
+    const hourly = (to: string, hours: number, reply?: () => { data: { id: string } }) =>
+      run(to, new Date(NOW.getTime() + hours * 60 * 60 * 1000), reply, NOW);
+    const refuse = () => {
       throw new EmailDeliveryRejected("550");
-    });
-    expect(never.result.lastChancesRefused).toBe(1);
-    // The next run today, which a failed job gets, tries it once more.
-    expect((await run(c.owner.email)).sent).toHaveLength(1);
+    };
+    const b = await business({ endsIn: 1 });
+    expect((await run(b.owner.email, NOW, refuse)).sent).toHaveLength(1);
+    expect((await hourly(b.owner.email, 1, refuse)).sent).toHaveLength(1);
+    expect((await hourly(b.owner.email, 2)).sent.map((m) => m.subject)).toEqual([
+      "Last chance: your RestoreAssist trial ends tomorrow",
+    ]);
+    expect((await hourly(b.owner.email, 3)).sent).toEqual([]);
+
+    // The first try timed out and the second was refused: still owed, never given up on.
+    const c = await business({ endsIn: 1 });
+    const timeout = () => {
+      throw new Error("socket timeout");
+    };
+    expect((await run(c.owner.email, NOW, timeout)).sent).toHaveLength(1);
+    expect((await rowOf(c.org.id)).lastChanceInDoubt).toBe(false);
+    expect((await hourly(c.owner.email, 1, refuse)).sent).toHaveLength(1);
+    expect((await rowOf(c.org.id)).lastChanceInDoubt).toBe(true);
+    expect((await hourly(c.owner.email, 2)).sent).toHaveLength(1);
+    expect((await rowOf(c.org.id)).lastChanceInDoubt).toBe(false);
+
+    // A notice with a tomorrow waits for it, and one due tomorrow is not sent at midnight.
+    const d = await business({ endsIn: 15 });
+    const e = await business({ endsIn: 2 });
+    expect((await hourly(d.owner.email, 1)).sent).toEqual([]);
+    expect((await hourly(e.owner.email, 18)).sent).toEqual([]);
+  });
+
+  it("tells the founder a trial is ending in silence, but does not call it due to be closed", async () => {
+    // Last heard from on day 66 of 90, reminded on day 80.
+    const b = await business({ started: 87, endsIn: 3 });
+    await inApp(b.owner.id, [b.org.id], "", ago(21), 4);
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(21), "reminder"), ago(7));
+    await run(b.owner.email);
+    expect(await rowOf(b.org.id)).toMatchObject({ state: "ending", founderOwed: true });
+    const early = await applyFounderDecision(prisma, b.org.id, "close", NOW, await view(b.org.id, false));
+    expect(early).toMatchObject({ ok: false, reason: expect.stringContaining("not had every reminder") });
+    expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, await view(b.org.id, true))).toMatchObject({ ok: true });
+  });
+
+  it("does not let an old page undo what the business has asked for since", async () => {
+    const b = await business();
+    const link = await linkOf(b.enrolmentId);
+    await setTrialEmails(prisma, link, false, ago(3));
+    const old = await view(b.org.id);
+    await setTrialEmails(prisma, link, true, ago(2));
+    await setTrialEmails(prisma, link, false, ago(1));
+    for (const decision of ["emails_on", "pause_feedback", "resume_feedback", "extra_week", "close"] as const) {
+      expect(await applyFounderDecision(prisma, b.org.id, decision, NOW, old)).toMatchObject({ ok: false });
+      expect(await applyFounderDecision(prisma, b.org.id, decision, NOW)).toMatchObject({ ok: false });
+    }
+    expect((await enrolmentOf(b.enrolmentId)).emailsStoppedAt).toEqual(ago(1));
+    expect(await applyFounderDecision(prisma, b.org.id, "emails_on", NOW, await view(b.org.id))).toMatchObject({ ok: true });
+  });
+
+  it("hears the same short answer again in a new trial, but once for a double tap", async () => {
+    const b = await business({ started: 80 });
+    const say = async (now: Date, enrolment = b.enrolmentId) =>
+      recordTrialFeedback(prisma, { ...(await linkOf(enrolment)), answer: "ok", text: "", now });
+    const minutes = (n: number) => new Date(NOW.getTime() + n * 60_000);
+    expect(await say(minutes(0))).toMatchObject({ ok: true, repeat: false });
+    expect(await say(minutes(1))).toMatchObject({ ok: true, repeat: true });
+    // Dated a little before the answer above: its request began first.
+    await prisma.$transaction((tx) => enrolWithGrant(tx, b.org.id, { outcome: "extended" }, minutes(-1)));
+    expect((await rowOf(b.org.id)).lastFeedbackAt).toBeNull();
+    expect(await say(minutes(2))).toMatchObject({ ok: true, repeat: false });
+    expect((await rowOf(b.org.id)).lastFeedbackAt).toBe(minutes(2).toISOString());
+  });
+
+  it("writes a trial's key the same way in the database and in the code", async () => {
+    const b = await business();
+    const startedAt = new Date("2027-01-09T03:04:05.678Z");
+    await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { startedAt } });
+    const [row] = await prisma.$queryRaw<Array<{ key: string }>>`
+      SELECT e."id" || '@' || (extract(epoch FROM e."startedAt") * 1000)::bigint AS "key"
+      FROM "FoundingTrialEnrolment" e WHERE e."id" = ${b.enrolmentId}`;
+    expect(row.key).toBe(trialKey(b.enrolmentId, startedAt));
+  });
+
+  it("does not put app feedback down to a trial that ended long ago", async () => {
+    const b = await business({ started: 200, endsIn: -100 });
+    const { id } = await inApp(b.owner.id, [b.org.id], "Love it");
+    expect(await prisma.feedbackPlanningTicket.count({ where: { feedbackId: id } })).toBe(0);
+  });
+
+  it("does not mark a business whose feedback emails were just paused", async () => {
+    const b = await business({ started: 40 });
+    const [record] = await trialRecords(prisma, { openOnly: true, organizationId: b.org.id, take: 1 });
+    await applyFounderDecision(prisma, b.org.id, "pause_feedback", NOW, await view(b.org.id));
+    expect(await saveIfStillSilent(prisma, record, { readyToCloseAt: NOW })).toBe(false);
+  });
+
+  it("does not send an old nudge once staff have given another week", async () => {
+    const b = await business({ started: 40 });
+    await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { finalWeekUntil: new Date(NOW.getTime() + 2 * DAY) } });
+    const ledger = prisma.outboundEmailDelivery;
+    const create = ledger.create.bind(ledger);
+    const spy = vi.spyOn(ledger, "create").mockImplementation((async (args: Parameters<typeof create>[0]) => {
+      const row = await create(args);
+      if (args.data.kind === mailKind(b.enrolmentId)) {
+        await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { finalWeekUntil: new Date(NOW.getTime() + 7 * DAY) } });
+      }
+      return row;
+    }) as never);
+    const { sent } = await run(b.owner.email);
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+    expect(sent).toEqual([]);
   });
 
   it("asks for a decision on the day a notice goes, and before a silent trial runs out", async () => {
@@ -828,24 +908,95 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await rowOf(b.org.id)).toMatchObject({ state: "decide" });
   });
 
-  it("emails the founder again when another business needs them the same day", async () => {
-    vi.stubEnv("SIGNUP_ALERT_EMAIL", "founder@test.local");
-    const send = vi.fn(async (_mail: OutgoingMail) => ({ data: { id: "m" } }));
-    // A day no other run of this file uses, since the ledger keeps one per day.
-    const now = new Date(NOW.getTime() + (1 + Math.floor(Math.random() * 5000)) * 7 * DAY);
-    const tell = () => emailFounder(prisma, { now, needsYou: 1, send });
-    const waiting = async () => {
+  describe("the founder's own email", () => {
+    // Other tests leave businesses waiting; here only this block's count.
+    beforeEach(async () => {
+      vi.stubEnv("SIGNUP_ALERT_EMAIL", "founder@test.local");
+      await prisma.foundingTrialEnrolment.updateMany({
+        where: { organization: { ownerId: { in: made } } },
+        data: { closedAt: NOW },
+      });
+    });
+    // Mornings no other test uses, since the ledger keeps what each one sent. A Wednesday.
+    const morning = () => new Date(NOW.getTime() + (1 + Math.floor(Math.random() * 5000)) * 7 * DAY);
+    const waiting = async (now: Date) => {
       const b = await business({ started: 40 });
       await prisma.user.update({ where: { id: b.owner.id }, data: { trialEndsAt: new Date(now.getTime() + 30 * DAY) } });
-      await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { readyToCloseAt: ago(1) } });
+      await prisma.foundingTrialEnrolment.update({
+        where: { id: b.enrolmentId },
+        data: { readyToCloseAt: new Date(now.getTime() - 60_000) },
+      });
+      return b;
     };
-    await waiting();
-    await tell();
-    await tell();
-    expect(send).toHaveBeenCalledTimes(1);
-    await waiting();
-    await tell();
-    expect(send).toHaveBeenCalledTimes(2);
+    const ok = async (_mail: OutgoingMail) => ({ data: { id: "m" } });
+
+    it("goes once, and again when another business joins", async () => {
+      const send = vi.fn(ok);
+      const now = morning();
+      const later = new Date(now.getTime() + 60 * 60 * 1000);
+      const first = await waiting(now);
+      expect(await emailFounder(prisma, { now, send })).toBe("sent");
+      expect(await emailFounder(prisma, { now: later, send })).toBe("not_due");
+      await waiting(later);
+      expect(await emailFounder(prisma, { now: later, send })).toBe("sent");
+      // Deciding on one of them does not bring a second summary of the other.
+      await applyFounderDecision(prisma, first.org.id, "close", later, await view(first.org.id));
+      expect(await emailFounder(prisma, { now: later, send })).toBe("not_due");
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it("stays owed until it goes", async () => {
+      const now = morning();
+      const at = (hours: number) => new Date(now.getTime() + hours * 60 * 60 * 1000);
+      await waiting(now);
+      const refused = vi.fn(async () => {
+        throw new EmailDeliveryRejected("550");
+      });
+      await expect(emailFounder(prisma, { now, send: refused })).rejects.toThrow("550");
+      await expect(emailFounder(prisma, { now: at(1), send: refused })).rejects.toThrow("550");
+      const send = vi.fn(ok);
+      expect(await emailFounder(prisma, { now: at(2), send })).toBe("sent");
+      expect(await emailFounder(prisma, { now: at(3), send })).toBe("not_due");
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it("tries twice when it cannot tell, then asks again the next day", async () => {
+      const now = morning();
+      await waiting(now);
+      const silent = vi.fn(async () => {
+        throw new Error("socket timeout");
+      });
+      expect(await emailFounder(prisma, { now, send: silent })).toBe("unconfirmed");
+      expect(await emailFounder(prisma, { now, send: silent })).toBe("unconfirmed");
+      expect(silent).toHaveBeenCalledTimes(2);
+      const send = vi.fn(ok);
+      expect(await emailFounder(prisma, { now: new Date(now.getTime() + DAY), send })).toBe("sent");
+    });
+
+    it("sends one Monday round-up, not another each hour or at midnight", async () => {
+      // Sunday 22:11 UTC is Monday 8:11 am in Brisbane.
+      const monday = new Date(morning().getTime() - 2 * DAY);
+      const b = await business({ started: 3 });
+      await prisma.user.update({ where: { id: b.owner.id }, data: { trialEndsAt: new Date(monday.getTime() + 40 * DAY) } });
+      const send = vi.fn(ok);
+      expect(await emailFounder(prisma, { now: new Date(monday.getTime() - 6 * 60 * 60 * 1000), send })).toBe("not_due");
+      expect(await emailFounder(prisma, { now: monday, send })).toBe("sent");
+      expect(await emailFounder(prisma, { now: new Date(monday.getTime() + 60 * 60 * 1000), send })).toBe("already_sent");
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it("says once which business to ring when its last chance may not have arrived", async () => {
+      const b = await business({ endsIn: 1 });
+      await run(b.owner.email, NOW, () => {
+        throw new EmailDeliveryRejected("550");
+      });
+      const send = vi.fn(ok);
+      expect(await emailFounder(prisma, { now: NOW, send })).toBe("sent");
+      expect(await emailFounder(prisma, { now: NOW, send })).toBe("already_sent");
+      expect(send.mock.calls.map(([m]) => m.subject).filter((subject) => subject.includes(b.org.name))).toEqual([
+        `Ring ${b.org.name}: their trial is about to end`,
+      ]);
+    });
   });
 
   it("offers no extra week once they have answered", async () => {
@@ -886,7 +1037,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
   it("changes nothing for a business whose trial is over", async () => {
     const b = await business({ endsIn: -1 });
     for (const decision of ["pause_feedback", "resume_feedback", "extra_week"] as const) {
-      expect(await applyFounderDecision(prisma, b.org.id, decision, NOW)).toMatchObject({ ok: false });
+      expect(await applyFounderDecision(prisma, b.org.id, decision, NOW, await view(b.org.id))).toMatchObject({ ok: false });
     }
   });
 

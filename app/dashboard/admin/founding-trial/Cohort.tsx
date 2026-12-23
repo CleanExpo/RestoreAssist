@@ -29,6 +29,7 @@ const URL = "/api/admin/founding-trial/cohort";
 
 const BADGE: Record<CohortRow["state"], { label: string; className: string }> = {
   decide: { label: "Needs you", className: "bg-red-500/10 text-red-700 dark:text-red-300" },
+  ending: { label: "Ending soon", className: "bg-red-500/10 text-red-700 dark:text-red-300" },
   email_problem: { label: "Email problem", className: "bg-red-500/10 text-red-700 dark:text-red-300" },
   emails_off: { label: "Emails off", className: "bg-amber-500/10 text-amber-800 dark:text-amber-300" },
   extra_week: { label: "Extra week", className: "bg-amber-500/10 text-amber-800 dark:text-amber-300" },
@@ -80,7 +81,7 @@ function AddFeedback({ row, act, busy }: { row: CohortRow; act: Act; busy: boole
       className="space-y-3 rounded-lg border border-neutral-200 p-3 dark:border-neutral-800"
       onSubmit={async (e) => {
         e.preventDefault();
-        if (await act(row.organizationId, "add_feedback", { answer, text })) {
+        if (await act(row.organizationId, "add_feedback", { startedAt: row.startedAt, answer, text })) {
           setAnswer("");
           setText("");
         }
@@ -122,6 +123,9 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
   const [closing, setClosing] = useState(false);
   const open = !["subscribed", "ended", "closed"].includes(row.state);
   const badge = BADGE[row.state];
+  /** With what is on this page, so an old page cannot undo something newer. */
+  const decide = (action: string, extra?: Record<string, string | boolean | null>) =>
+    void act(row.organizationId, action, { seenUpdatedAt: row.updatedAt, ...extra });
   return (
     <li className="space-y-3 py-5 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -187,12 +191,12 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
               Add feedback
             </Button>
             {row.mayGiveExtraWeek && (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(row.organizationId, "extra_week")}>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("extra_week")}>
                 Give an extra week
               </Button>
             )}
             {row.state === "emails_off" ? (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(row.organizationId, "emails_on")}>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("emails_on")}>
                 They asked for emails again
               </Button>
             ) : (
@@ -200,7 +204,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
                 size="sm"
                 variant="outline"
                 disabled={busy}
-                onClick={() => void act(row.organizationId, row.feedbackPaused ? "resume_feedback" : "pause_feedback")}
+                onClick={() => decide(row.feedbackPaused ? "resume_feedback" : "pause_feedback")}
               >
                 {row.feedbackPaused ? "Resume feedback emails" : "Pause feedback emails"}
               </Button>
@@ -211,7 +215,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
           </>
         )}
         {row.canReopen && (
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(row.organizationId, "reopen")}>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("reopen")}>
             Reopen trial
           </Button>
         )}
@@ -225,7 +229,9 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
             <AlertDialogDescription>
               {row.state !== "decide" && (
                 <strong className="mb-2 block font-medium text-neutral-900 dark:text-white">
-                  {row.lastFeedbackAt
+                  {row.state === "ending"
+                    ? "They have not had their full two weeks to answer our reminder."
+                    : row.lastFeedbackAt
                     ? `They last gave feedback on ${shortDate(row.lastFeedbackAt, row.timezone)}, and are not due to be closed.`
                     : "They have not had every reminder and the extra week yet."}
                 </strong>
@@ -241,10 +247,9 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
             <AlertDialogCancel>Keep the trial</AlertDialogCancel>
             <AlertDialogAction
               onClick={() =>
-                void act(row.organizationId, "close", {
+                decide("close", {
                   early: row.state !== "decide",
                   seenFeedbackAt: row.lastFeedbackAt,
-                  seenUpdatedAt: row.updatedAt,
                 })
               }
             >

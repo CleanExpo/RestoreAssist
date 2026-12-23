@@ -102,14 +102,15 @@ interface ClosedPrior {
   addons: Array<{ workspaceId: string; sku: AddonSku }>;
 }
 
-/** What the founder was looking at when they pressed Close. */
-export interface CloseView {
-  /** They were told the business has not had every reminder, and chose to go on. */
+/** What the founder was looking at when they pressed a button. */
+export interface StaffView {
+  /** Close only: they were told the business has not had every reminder, and chose to go on. */
   early: boolean;
-  /** The latest feedback on their screen, null for none. */
+  /** Close only: the latest feedback on their screen, null for none. */
   seenFeedbackAt: string | null;
-  /** When the row on their screen last changed, so an old page cannot close
-   *  a trial that has since been reopened, granted again or moved along. */
+  /** When the row on their screen last changed, so an old page cannot act on
+   *  a trial that has since been reopened, granted again or moved along, or undo
+   *  what the business has since asked for. */
   seenUpdatedAt: string;
 }
 
@@ -120,7 +121,7 @@ export async function applyFounderDecision(
   organizationId: string,
   decision: FounderDecision,
   now: Date = new Date(),
-  closing?: CloseView,
+  seen?: StaffView,
 ): Promise<DecisionResult> {
   return db.$transaction(async (tx) => {
     // One decision at a time per business, so two clicks cannot interleave.
@@ -154,7 +155,7 @@ export async function applyFounderDecision(
 
     /**
      * The add-ons this trial holds free: the owner's, and those in the workspace
-     * the grant named even if it has changed hands, unless its new owner has a
+     * the grant named even if it has changed hands, unless its new owner is on a
      * Founding Trial of their own.
      */
     async function freeAddons(): Promise<Prisma.FeatureEntitlementWhereInput> {
@@ -173,7 +174,14 @@ export async function applyFounderDecision(
           { workspace: { ownerId: org!.ownerId } },
           {
             workspaceId: { in: named },
-            workspace: { owner: { subscriptionEvents: { none: { eventType: FOUNDING_TRIAL_GRANTED_EVENT } } } },
+            workspace: {
+              owner: {
+                NOT: {
+                  subscriptionStatus: "TRIAL",
+                  subscriptionEvents: { some: { eventType: FOUNDING_TRIAL_GRANTED_EVENT } },
+                },
+              },
+            },
           },
         ],
       };
@@ -210,6 +218,9 @@ export async function applyFounderDecision(
     }
 
     if (!enrolment) return refuse("This business is not on the programme.");
+    if (seen?.seenUpdatedAt !== enrolment.updatedAt.toISOString()) {
+      return refuse("This trial has changed since you opened the page. Check it, then try again.");
+    }
     const update = async (data: Prisma.FoundingTrialEnrolmentUpdateInput): Promise<DecisionResult> => {
       await tx.foundingTrialEnrolment.update({
         where: { id: enrolment.id },
@@ -246,13 +257,10 @@ export async function applyFounderDecision(
 
     async function close(): Promise<DecisionResult> {
       const heard = record?.lastFeedbackAt?.toISOString() ?? null;
-      if (heard !== (closing?.seenFeedbackAt ?? null)) {
+      if (heard !== (seen?.seenFeedbackAt ?? null)) {
         return refuse("This business has given feedback since you opened the page. Read it before you close the trial.");
       }
-      if (closing?.seenUpdatedAt !== enrolment!.updatedAt.toISOString()) {
-        return refuse("This trial has changed since you opened the page. Refresh and check it.");
-      }
-      if (!closing.early && !(record && awaitingDecision(record, now))) {
+      if (!seen?.early && !(record && awaitingDecision(record, now))) {
         return refuse("This business has not had every reminder and the extra week. Check it again before you close the trial.");
       }
       const addons = await tx.featureEntitlement.findMany({

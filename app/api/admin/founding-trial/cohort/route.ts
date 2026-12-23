@@ -41,8 +41,8 @@ export async function GET(request: NextRequest) {
 
 /**
  * POST { organizationId, action } where action is a founder decision, or
- * "add_feedback" with { answer, text } for what a business said on the phone.
- * "close" also takes { early, seenFeedbackAt, seenUpdatedAt }, see CloseView.
+ * "add_feedback" with { startedAt, answer, text } for what a business said on the
+ * phone. Decisions take what the page was showing, see StaffView.
  */
 export async function POST(request: NextRequest) {
   const csrfErr = validateCsrf(request);
@@ -65,10 +65,19 @@ export async function POST(request: NextRequest) {
       const recorded = enrolment
         ? await recordTrialFeedback(prisma, {
             enrolmentId: enrolment.id,
+            // The trial on the page they typed into. None matches no trial.
+            startedAt: new Date(typeof body.startedAt === "string" ? body.startedAt : NaN),
             answer: body.answer,
             text: body.text,
           })
         : ({ ok: false, reason: "not_enrolled" } as const);
+      if (!recorded.ok && recorded.reason === "earlier_trial") {
+        return apiError(request, {
+          code: "CONFLICT",
+          message: "A new trial has started since you opened the page. If this is about the new one, save it again.",
+          status: 409,
+        });
+      }
       if (!recorded.ok) {
         return apiError(request, {
           code: "VALIDATION",

@@ -130,12 +130,14 @@ const feedbackSelect = {
  * is filed, a new trial, or a move to another business.
  *
  * `organizationIds`: the businesses its author could mean. Closed trials count
- * too: why a business left is worth as much as anything else.
+ * too: why a business left is worth as much as anything else. But one that ended
+ * long ago is not what they mean, unless they are `answering` its own email.
  */
 export async function noteTrial(
   tx: Prisma.TransactionClient,
   feedback: Pick<PlanningFeedback, "id" | "rating" | "whatDoing" | "whatHappened" | "createdAt">,
   organizationIds: string[],
+  answering = false,
 ): Promise<void> {
   // An empty form says nothing, so no trial has heard from anyone.
   if (feedback.rating === null && !feedback.whatDoing && !feedback.whatHappened) return;
@@ -152,8 +154,7 @@ export async function noteTrial(
       organization: { select: { owner: { select: { trialEndsAt: true } } } },
     },
   });
-  if (trials.length === 0) return;
-  const about = trials.find(({ startedAt, closedAt, organization }) => {
+  const about = trials.filter(({ startedAt, closedAt, organization }) => {
     // The owner's date is no guide once their trial has moved to another business.
     const ends = Math.min(
       closedAt?.getTime() ?? Infinity,
@@ -161,12 +162,14 @@ export async function noteTrial(
     );
     return feedback.createdAt.getTime() <= ends + FILED_FOR_DAYS_AFTER * DAY_MS;
   });
+  const heardIn = about.length || !answering ? about : trials;
+  if (heardIn.length === 0) return;
   await tx.feedbackPlanningTicket.create({
     data: {
       feedbackId: feedback.id,
-      organizationId: (about ?? trials[0]).organizationId,
-      trials: trials.map((t) => trialKey(t.id, t.startedAt)),
-      toFile: !!about && belongsInFunnel(feedback),
+      organizationId: heardIn[0].organizationId,
+      trials: heardIn.map((t) => trialKey(t.id, t.startedAt)),
+      toFile: about.length > 0 && belongsInFunnel(feedback),
     },
     select: { id: true },
   });

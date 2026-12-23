@@ -255,22 +255,27 @@ class Real implements System {
   }
 
   async run(now: number, _all: Business[], post: Post) {
-    const wallClock = new Date();
     const at = new Date(now);
-    await runFoundingTrialProgramme({
-      db: prisma as PrismaClient,
-      now: at,
-      retryRefusedAfterMs: 0,
-      send: async (mail) => {
-        const b = this.byEmail.get(mail.to)!;
-        const outcome = post(b, now, typeOf(mail.subject), calendarDays(at, new Date(b.endsAt), b.zone));
-        if (outcome === "refused") throw new EmailDeliveryRejected("550 refused");
-        if (outcome !== "ok") throw new Error("socket timeout");
-        return { data: { id: `m-${now}-${b.i}` } };
-      },
-    });
-    // The ledger stamps the wall clock; put its rows on the simulated day.
-    await prisma.$executeRaw`UPDATE "OutboundEmailDelivery" SET "updatedAt" = ${at} WHERE "updatedAt" BETWEEN ${wallClock} AND ${new Date()}`;
+    const programme = async (at: Date, owedSince?: Date) => {
+      const wallClock = new Date();
+      await runFoundingTrialProgramme({
+        db: prisma as PrismaClient,
+        now: at,
+        owedSince,
+        send: async (mail) => {
+          const b = this.byEmail.get(mail.to)!;
+          const outcome = post(b, at.getTime(), typeOf(mail.subject), calendarDays(at, new Date(b.endsAt), b.zone));
+          if (outcome === "refused") throw new EmailDeliveryRejected("550 refused");
+          if (outcome !== "ok") throw new Error("socket timeout");
+          return { data: { id: `m-${at.getTime()}-${b.i}` } };
+        },
+      });
+      // The ledger stamps the wall clock; put its rows on the simulated day.
+      await prisma.$executeRaw`UPDATE "OutboundEmailDelivery" SET "updatedAt" = ${at} WHERE "updatedAt" BETWEEN ${wallClock} AND ${new Date()}`;
+    };
+    await programme(at);
+    // The hourly job, which tries a last chance that did not go. One hour stands for all.
+    await programme(new Date(now + HOUR), at);
     this.linearDown = Math.floor((now - FIRST_DAY) / DAY) % 30 < 2;
     await fileOutstanding(prisma as PrismaClient, this.file);
     const ready = await prisma.foundingTrialEnrolment.findMany({
@@ -403,6 +408,7 @@ function stickingPoints(all: Business[]) {
     "missed the 10, 5, 3 or 2-day notice altogether": 0,
     "chased for feedback in the last 3 days": 0,
     "extra week running into the end-of-trial countdown": 0,
+    "closed as due within two weeks of the reminder": 0,
   };
   const add = (k: keyof typeof count) => void count[k]++;
   for (const b of all) {
@@ -428,6 +434,10 @@ function stickingPoints(all: Business[]) {
         add("queued to close without ever getting the extra-week email");
       }
       if (b.readyAt - lastAnswer < 14 * DAY) add("queued to close though feedback came in the 14 days before");
+    }
+    const reminded = got.filter((m) => m.type === "reminder").at(-1);
+    if (b.closedAt && reminded && day(b.closedAt) - day(reminded.at) < 14) {
+      add("closed as due within two weeks of the reminder");
     }
     const stayed = !b.subscribedAt && !b.closedAt;
     // A bouncing address cannot be emailed by anyone; the founder page flags it.

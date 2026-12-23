@@ -3,8 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const userFindMany = vi.fn();
 const userUpdate = vi.fn();
 const enrolmentFindMany = vi.fn().mockResolvedValue([]);
-const grantFindMany = vi.fn().mockResolvedValue([]);
-const freeAddonFindMany = vi.fn().mockResolvedValue([]);
 const sendTrialExpiringEmail = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
@@ -16,8 +14,6 @@ vi.mock("@/lib/prisma", () => ({
     foundingTrialEnrolment: {
       findMany: (...args: unknown[]) => enrolmentFindMany(...args),
     },
-    subscriptionEvent: { findMany: (...args: unknown[]) => grantFindMany(...args) },
-    workspace: { findMany: (...args: unknown[]) => freeAddonFindMany(...args) },
   },
 }));
 vi.mock("@/lib/email", () => ({
@@ -42,6 +38,7 @@ import { sendTrialReminders } from "../trial-reminders";
 describe("sendTrialReminders delivery receipts", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    userFindMany.mockReset();
     const expiry = new Date(Date.now() + 12 * 60 * 60 * 1000);
     userFindMany
       .mockResolvedValueOnce([
@@ -65,27 +62,25 @@ describe("sendTrialReminders delivery receipts", () => {
     expect(deliverEmailOnce).not.toHaveBeenCalled();
   });
 
-  it("still sends the ordinary reminder when the programme cannot be read", async () => {
-    enrolmentFindMany.mockRejectedValueOnce(new Error("no such table"));
+  it("tries again when the programme cannot be read for a moment", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    enrolmentFindMany.mockRejectedValueOnce(new Error("blip")).mockRejectedValueOnce(new Error("blip"));
     deliverEmailOnce.mockResolvedValueOnce({ messageId: "m1", replayed: false });
-
-    expect((await sendTrialReminders()).itemsProcessed).toBe(1);
+    const run = sendTrialReminders();
+    await vi.runAllTimersAsync();
+    expect((await run).itemsProcessed).toBe(1);
+    vi.useRealTimers();
   });
 
-  it("but not to a Founding Trial business, which may have turned these emails off", async () => {
-    enrolmentFindMany.mockRejectedValueOnce(new Error("no such table"));
-    grantFindMany.mockResolvedValueOnce([{ userId: "trial_1" }]);
-
-    expect((await sendTrialReminders()).itemsProcessed).toBe(0);
+  it("holds every reminder, and fails, when it cannot tell who may have turned them off", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    enrolmentFindMany.mockRejectedValue(new Error("down"));
+    const run = expect(sendTrialReminders()).rejects.toThrow("down");
+    await vi.runAllTimersAsync();
+    await run;
     expect(deliverEmailOnce).not.toHaveBeenCalled();
-  });
-
-  it("nor to one whose grant was never logged, known by its free add-ons", async () => {
-    enrolmentFindMany.mockRejectedValueOnce(new Error("no such table"));
-    freeAddonFindMany.mockResolvedValueOnce([{ ownerId: "trial_1" }]);
-
-    expect((await sendTrialReminders()).itemsProcessed).toBe(0);
-    expect(deliverEmailOnce).not.toHaveBeenCalled();
+    enrolmentFindMany.mockReset().mockResolvedValue([]);
+    vi.useRealTimers();
   });
 
   it("does not count or stamp a null email result", async () => {

@@ -41,6 +41,8 @@ export interface MailHistory {
   uncertain: Set<string>;
   /** The latest message was refused outright, so it is still owed. */
   lastRefused: boolean;
+  /** Messages whose latest try was refused. */
+  refused: Set<string>;
   /** First attempt had an unknown outcome and the second is still owed. */
   retry: Set<string>;
   /** The latest message that arrived, or may have. */
@@ -53,6 +55,7 @@ export function mailHistory(enrolmentId: string, rows: LedgerRow[]): MailHistory
     mailed: new Map(),
     uncertain: new Set(),
     lastRefused: false,
+    refused: new Set(),
     lastMailAt: null,
     retry: new Set(),
   };
@@ -80,6 +83,7 @@ export function mailHistory(enrolmentId: string, rows: LedgerRow[]): MailHistory
     const latest = second ?? first!;
     if (latest.status === "SENT") history.mailed.set(key, latest.updatedAt);
     else if (latest.status === "FAILED") {
+      history.refused.add(key);
       if (second) history.retry.add(key);
     } else if (second) {
       history.mailed.set(key, latest.updatedAt);

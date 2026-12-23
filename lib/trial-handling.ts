@@ -86,7 +86,8 @@ export async function getTrialStatus(
     !hasTrialExpired &&
     daysRemaining > T_MINUS_BANNER_DAYS &&
     daysRemaining <= END_NOTICE_DAYS[0] + 1 &&
-    (await ownersInProgramme(prisma, [userId])).has(userId)
+    // Unreadable means the ordinary banner, a few days later, not a broken page.
+    (await ownersInProgramme(prisma, [userId]).catch(() => new Set<string>())).has(userId)
       ? END_NOTICE_DAYS[0] + 1
       : T_MINUS_BANNER_DAYS;
   const showCountdownBanner =
