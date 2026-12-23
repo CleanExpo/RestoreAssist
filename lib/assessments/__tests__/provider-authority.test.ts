@@ -1,12 +1,13 @@
 /**
- * The pilot authority lock keeps a database transaction open. Anything else
- * that uses the database while it is open waits for a second connection, so
- * only the provider request may run inside it.
+ * The pilot authority lock keeps a database transaction open. Anything that
+ * uses another connection while it is open waits for one, so inside it may run
+ * only the provider request, or a save through the lock's own connection.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   open: false,
+  hasKey: true,
   log: [] as string[],
   use(what: string) {
     if (h.open) throw new Error(`${what} used the database under the lock`);
@@ -17,9 +18,16 @@ const h = vi.hoisted(() => ({
 vi.mock("@/lib/prisma", () => ({
   prisma: {
     assessmentGeneration: {
-      create: vi.fn(async () => (h.use("save"), { id: "gen-1" })),
-      update: vi.fn(async () => h.use("save payload")),
+      create: async () => (h.use("save"), { id: "gen-1" }),
+      update: async () => h.use("save payload"),
     },
+  },
+}));
+vi.mock("@/lib/pilot-tester/budget-contract", () => ({ 
+  PilotContractError: class extends Error {
+    constructor(_status: number, _code: string, message: string) {
+      super(message);
+    }
   },
 }));
 vi.mock("../registry", () => ({
@@ -40,10 +48,14 @@ vi.mock("../registry", () => ({
   }),
 }));
 vi.mock("@/lib/ai/resolve-workspace-ai-key", () => ({
-  resolveWorkspaceAiKey: async () => (h.use("read key"), { workspaceId: "ws", apiKey: "test" }),
+  resolveWorkspaceAiKey: async () => {
+    h.use("read key");
+    if (!h.hasKey) throw new Error("no key");
+    return { workspaceId: "ws", apiKey: "test" };
+  },
 }));
 vi.mock("@/lib/ai/budget-guard", () => ({
-  reserveWorkspaceBudget: async () => h.use("hold budget"),
+  reserveWorkspaceBudget: async () => (h.use("hold budget"), { ok: true, reservationId: "hold" }),
 }));
 vi.mock("@/lib/usage/log-usage", () => ({ settleAiUsage: async () => h.use("settle") }));
 vi.mock("@anthropic-ai/sdk", () => ({
@@ -60,57 +72,88 @@ vi.mock("@anthropic-ai/sdk", () => ({
   },
 }));
 
-import { generateAssessment } from "../generate";
+import { PilotContractError } from "@/lib/pilot-tester/budget-contract";
+import { generateAssessment, type PilotGeneration } from "../generate";
 
-const args = {
-  inspectionId: "job",
-  domain: "WATER" as const,
-  workspaceId: "ws",
-  userId: "user",
-  pilotAccounting: true,
+const tx = {
+  assessmentGeneration: {
+    create: async () => (h.log.push("save in lock"), { id: "gen-1" }),
+    update: async () => h.log.push("save payload in lock"),
+  },
 };
+const lost = () => new PilotContractError(404, "PILOT_SANDBOX_NOT_FOUND", "no authority");
 
-async function withProviderAuthority<T>(request: () => Promise<T>): Promise<T> {
-  h.open = true;
-  h.log.push("lock");
-  try {
-    return await request();
-  } finally {
-    h.open = false;
-    h.log.push("unlock");
-  }
+/** `held` says, for each time the lock is asked for, whether the caller still has authority. */
+function pilot(...held: boolean[]): PilotGeneration {
+  return {
+    withAuthority: async (operation) => {
+      if (held.shift() === false) throw lost();
+      h.open = true;
+      h.log.push("lock");
+      try {
+        return await operation(tx as never);
+      } finally {
+        h.open = false;
+        h.log.push("unlock");
+      }
+    },
+    requestStarting: () => h.log.push("request starting"),
+    costKnown: (usd) => h.log.push(`cost ${usd > 0}`),
+    onSave: async (db, id) => {
+      expect(db).toBe(tx);
+      h.log.push(`link ${id}`);
+    },
+  };
 }
+const generate = (over: Partial<Parameters<typeof generateAssessment>[0]>) =>
+  generateAssessment({ inspectionId: "job", domain: "WATER", workspaceId: "ws", userId: "user", ...over });
+
+const SENT = ["lock", "request starting", "request under lock", "unlock", "cost true"];
+const SAVED = ["lock", "save in lock", "save payload in lock", "link gen-1", "unlock"];
 
 beforeEach(() => {
   h.open = false;
+  h.hasKey = true;
   h.log.length = 0;
 });
 
-describe("generateAssessment under provider authority", () => {
-  it("runs only the provider request under the lock", async () => {
-    const out = await generateAssessment({ ...args, enhanceWithAi: true, withProviderAuthority });
+describe("a pilot assessment under its authority lock", () => {
+  it("sends in one lock and saves in another", async () => {
+    const out = await generate({ enhanceWithAi: true, pilot: pilot() });
 
     expect(out.ok && out.result.report.sections[0].body).toBe("The floor is wet.");
+    expect(h.log).toEqual(["read job", "read key", ...SENT, ...SAVED]);
+  });
+
+  it("sends nothing without a key", async () => {
+    h.hasKey = false;
+    await generate({ enhanceWithAi: true, pilot: pilot() });
+    expect(h.log).toEqual(["read job", "read key", ...SAVED]);
+  });
+
+  it("sends nothing without AI", async () => {
+    await generate({ pilot: pilot() });
+    expect(h.log).toEqual(["read job", ...SAVED]);
+  });
+
+  it.each([
+    ["before the request", true, [false], ["read job", "read key"]],
+    ["during the request", true, [true, false], ["read job", "read key", ...SENT]],
+    ["before a save with no AI", false, [false], ["read job"]],
+  ])("saves nothing when authority goes %s", async (_when, enhanceWithAi, held, log) => {
+    await expect(generate({ enhanceWithAi, pilot: pilot(...held) })).rejects.toThrow("no authority");
+    expect(h.log).toEqual(log);
+  });
+
+  it("reports a save that fails for another reason", async () => {
+    const failing = { ...pilot(), onSave: async () => { throw new Error("connection lost"); } };
+    await expect(generate({ pilot: failing })).resolves.toMatchObject({ ok: false, code: "PERSISTENCE_FAILED" });
+  });
+
+  it("uses no lock for an ordinary assessment", async () => {
+    await generate({ enhanceWithAi: true });
     expect(h.log).toEqual([
-      "read job", "read key", "lock", "request under lock", "unlock", "save", "save payload",
+      "read job", "read key", "hold budget", "request without lock", "settle", "save", "save payload",
     ]);
-  });
-
-  it("checks authority before saving when there is nothing to send", async () => {
-    await generateAssessment({ ...args, withProviderAuthority });
-    expect(h.log).toEqual(["read job", "lock", "unlock", "save", "save payload"]);
-  });
-
-  it("saves nothing when authority has gone", async () => {
-    await expect(
-      generateAssessment({
-        ...args,
-        enhanceWithAi: true,
-        withProviderAuthority: async () => {
-          throw new Error("no authority");
-        },
-      }),
-    ).rejects.toThrow("no authority");
-    expect(h.log).toEqual(["read job", "read key"]);
   });
 });

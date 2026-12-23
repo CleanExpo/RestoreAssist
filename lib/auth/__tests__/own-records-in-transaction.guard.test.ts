@@ -107,6 +107,26 @@ function callsIn(
     ) {
       standsFor.set(node.name.getText(), node.initializer.left.getText());
     }
+    // `const mine = ownRecords`, `const mine = own.ownRecords` and `const { ownRecords: mine } = own`.
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      const from = node.initializer;
+      const isNamespace = (n: ts.Node) => ts.isIdentifier(n) && namespaces.has(n.text);
+      const rename = (to: string, name: string) => {
+        original.set(to, name);
+        known.add(name);
+      };
+      if (ts.isIdentifier(node.name)) {
+        if (ts.isIdentifier(from) && (original.has(from.text) || declared.has(from.text))) {
+          rename(node.name.text, original.get(from.text) ?? nameOf(from.text));
+        } else if (ts.isPropertyAccessExpression(from) && isNamespace(from.expression)) {
+          rename(node.name.text, from.name.text);
+        }
+      } else if (ts.isObjectBindingPattern(node.name) && isNamespace(from)) {
+        for (const item of node.name.elements) {
+          rename(item.name.getText(), (item.propertyName ?? item.name).getText());
+        }
+      }
+    }
     let fn: ts.FunctionLikeDeclaration | null = null;
     let fnName = "";
     if (ts.isFunctionDeclaration(node) && node.name) {
@@ -307,6 +327,23 @@ it("finds one behind an import made at run time", () => {
       await own.ownRecords(id);
     });`;
   expect(callsOutsideTheirTransaction([{ name: "x.ts", text }])).toEqual(["x.ts:6", "x.ts:7"]);
+});
+
+it("finds one given a second name", () => {
+  const text = `${IMPORT}
+    import * as own from "@/lib/auth/own-records";
+    const mine = ownRecords;
+    const again = mine;
+    const member = own.ownRecords;
+    const { ownRecords: picked } = own;
+    await prisma.$transaction(async (tx) => {
+      await mine(id, tx);
+      await mine(id);
+      await again(id);
+      await member(id);
+      await picked(id);
+    });`;
+  expect(callsOutsideTheirTransaction([{ name: "x.ts", text }])).toEqual(["x.ts:10", "x.ts:11", "x.ts:12", "x.ts:13"]);
 });
 
 it("finds one in a callback that another function runs in a transaction", () => {

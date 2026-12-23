@@ -22,6 +22,7 @@ const requirePilotWorkspace = vi.hoisted(() => vi.fn());
 const claimPilotGeneration = vi.hoisted(() => vi.fn());
 const finalizePilotGeneration = vi.hoisted(() => vi.fn());
 const markPilotGenerationUnresolved = vi.hoisted(() => vi.fn());
+const linkPilotGeneration = vi.hoisted(() => vi.fn());
 const releasePilotGeneration = vi.hoisted(() => vi.fn());
 const withPilotWorkspaceProviderAuthority = vi.hoisted(() => vi.fn((_u: string, _w: string, operation: () => unknown) => operation()));
 
@@ -57,6 +58,7 @@ vi.mock("@/lib/pilot-tester/budget-contract", () => ({
   requirePilotWorkspace: (...a: unknown[]) => requirePilotWorkspace(...a),
   claimPilotGeneration: (...a: unknown[]) => claimPilotGeneration(...a),
   finalizePilotGeneration: (...a: unknown[]) => finalizePilotGeneration(...a),
+  linkPilotGeneration: (...a: unknown[]) => linkPilotGeneration(...a),
   releasePilotGeneration: (...a: unknown[]) => releasePilotGeneration(...a),
   markPilotGenerationUnresolved: (...a: unknown[]) => markPilotGenerationUnresolved(...a),
   withPilotWorkspaceProviderAuthority: (...a: [string, string, () => unknown]) => withPilotWorkspaceProviderAuthority(...a),
@@ -166,11 +168,15 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
       pilotBudgetReservationId: "reservation-inspection",
     }));
 
-    // The lock is handed over for the provider request, not held throughout.
+    // The lock is handed over, not held throughout.
     expect(withPilotWorkspaceProviderAuthority).not.toHaveBeenCalled();
-    const { withProviderAuthority } = generateAssessment.mock.calls[0][0];
-    await expect(withProviderAuthority(async () => "sent")).resolves.toBe("sent");
+    const { pilot } = generateAssessment.mock.calls[0][0];
+    await expect(pilot.withAuthority(async () => "sent")).resolves.toBe("sent");
     expect(withPilotWorkspaceProviderAuthority).toHaveBeenCalledWith("user-1", "ws-inspection", expect.any(Function));
+    await pilot.onSave("tx", "gen1");
+    expect(linkPilotGeneration).toHaveBeenCalledWith("tx", {
+      receiptId: "generation-receipt-1", workspaceId: "ws-inspection", assessmentGenerationId: "gen1",
+    });
   });
 
   it("rejects pilot binding when the inspection workspace is not a pilot sandbox", async () => {
@@ -219,24 +225,25 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
     });
 
     it.each([
-      ["fails", async () => { throw new Error("timed out"); }],
-      ["is not saved", async () => notSaved],
-    ])("keeps its hold when a request was sent and it %s", async (_name, after) => {
-      generateAssessment.mockImplementation(async ({ withProviderAuthority }) => {
-        await withProviderAuthority(async () => null);
+      ["fails", undefined, async () => { throw new Error("timed out"); }],
+      ["is not saved", 0.09, async () => notSaved],
+    ])("keeps its hold when a request was sent and it %s", async (_name, costUsd, after) => {
+      generateAssessment.mockImplementation(async ({ pilot }) => {
+        pilot.requestStarting();
+        if (costUsd) pilot.costKnown(costUsd);
         return after();
       });
       expect((await POST(pilotReq(true), { params })).status).toBe(500);
-      expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining(claim));
+      expect(markPilotGenerationUnresolved).toHaveBeenCalledWith(expect.objectContaining({ ...claim, costUsd }));
       expect(releasePilotGeneration).not.toHaveBeenCalled();
     });
 
-    it("gives its claim back when it uses no AI and is not saved", async () => {
-      generateAssessment.mockImplementation(async ({ withProviderAuthority }) => {
-        await withProviderAuthority(async () => null);
+    it.each([true, false])("gives its claim back when it sends nothing and is not saved (AI: %s)", async (enhanceWithAi) => {
+      generateAssessment.mockImplementation(async ({ pilot }) => {
+        await pilot.withAuthority(async () => null);
         return notSaved;
       });
-      expect((await POST(pilotReq(false), { params })).status).toBe(500);
+      expect((await POST(pilotReq(enhanceWithAi), { params })).status).toBe(500);
       expect(releasePilotGeneration).toHaveBeenCalledWith(claim);
     });
 

@@ -56,6 +56,8 @@ export interface EnhanceProseArgs {
   userId: string;
   /** A server-owned pilot receipt already holds this operation's maximum. */
   pilotAccounting?: boolean;
+  /** Called just before each request to the provider. */
+  onRequest?: () => void;
   /** The key from `resolveProseKey`, or null for none. Left out: looked up here. */
   key?: ProseKey | null;
 }
@@ -223,6 +225,7 @@ export async function enhanceReportProse(
 
   for (const { section, userPrompt, holdUsd } of calls) {
     try {
+      args.onRequest?.();
       const message = await retryUnbilledRefusals(() => client.messages.create({
         model: PROSE_MODEL,
         max_tokens: PROSE_MAX_OUTPUT_TOKENS,

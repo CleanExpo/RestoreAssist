@@ -17,7 +17,9 @@
  * the workspace's daily total accumulates.
  */
 
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { PilotContractError } from "@/lib/pilot-tester/budget-contract";
 import type {
   AssessmentDomain,
   AssessmentGenerationResult,
@@ -25,6 +27,22 @@ import type {
 } from "./types";
 import { getDomainPlugin } from "./registry";
 import { enhanceReportProse, resolveProseKey } from "./ai-prose";
+
+/** What a pilot generation does besides an ordinary one. */
+export interface PilotGeneration {
+  /**
+   * Checks the caller's authority and holds it while `operation` runs. It keeps
+   * a database transaction open, so `operation` is either the provider request
+   * alone or database work that uses `tx`.
+   */
+  withAuthority: <T>(operation: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>;
+  /** A request is about to be sent, so from here on there may be a charge. */
+  requestStarting: () => void;
+  /** What the requests cost. */
+  costKnown: (costUsd: number) => void;
+  /** Runs in the transaction that saves the assessment. */
+  onSave: (tx: Prisma.TransactionClient, assessmentGenerationId: string) => Promise<void>;
+}
 
 export interface GenerateAssessmentArgs {
   inspectionId: string;
@@ -44,14 +62,8 @@ export interface GenerateAssessmentArgs {
   enhanceWithAi?: boolean;
   /** Present only for an authenticated pilot reservation. */
   pilotBudgetReservationId?: string | null;
-  /** Server receipt already holds the immutable maximum for every provider call. */
-  pilotAccounting?: boolean;
-  /**
-   * Holds the caller's authority for the provider request. It keeps a database
-   * transaction open, so only the request runs inside it: the reads happen
-   * before and the save after, and neither waits for a second connection.
-   */
-  withProviderAuthority?: <T>(request: () => Promise<T>) => Promise<T>;
+  /** Set when a pilot receipt already holds the maximum for every provider call. */
+  pilot?: PilotGeneration;
 }
 
 export type GenerateAssessmentResult =
@@ -106,23 +118,19 @@ export async function generateAssessment(
   let proseLatencyMs = generated.data.meta.latencyMs;
   let proseCostUsd = generated.data.meta.costEstimateUsd;
 
+  const { pilot } = args;
   const key = args.enhanceWithAi ? await resolveProseKey(args.userId) : null;
-  const request = async () =>
-    args.enhanceWithAi
-      ? enhanceReportProse({
-          domain: args.domain,
-          sections: reportSections,
-          workspaceId: args.workspaceId,
-          userId: args.userId,
-          pilotAccounting: args.pilotAccounting === true,
-          key,
-        })
-      : null;
-  // Checked even when there is nothing to send, so authority lost since the
-  // claim still stops the save.
-  const proseResult = args.withProviderAuthority
-    ? await args.withProviderAuthority(request)
-    : await request();
+  const request = () =>
+    enhanceReportProse({
+      domain: args.domain,
+      sections: reportSections,
+      workspaceId: args.workspaceId,
+      userId: args.userId,
+      pilotAccounting: !!pilot,
+      onRequest: pilot?.requestStarting,
+      key,
+    });
+  const proseResult = !key ? null : pilot ? await pilot.withAuthority(request) : await request();
 
   if (proseResult) {
     reportSections = proseResult.sections;
@@ -136,6 +144,7 @@ export async function generateAssessment(
     }
     if (proseResult.costUsd !== null) {
       proseCostUsd = (proseCostUsd ?? 0) + proseResult.costUsd;
+      pilot?.costKnown(proseCostUsd);
     }
   }
 
@@ -158,10 +167,8 @@ export async function generateAssessment(
     meta,
   };
 
-  // Persist for audit + cache. Failure to persist must NOT lose the
-  // generated content — surface a 500 with the result still attached.
-  try {
-    const row = await prisma.assessmentGeneration.create({
+  const save = async (db: Prisma.TransactionClient) => {
+    const row = await db.assessmentGeneration.create({
       data: {
         inspectionId: args.inspectionId,
         assessmentType: args.domain,
@@ -182,7 +189,7 @@ export async function generateAssessment(
     // Store the exact externally-visible JSON (including its generated ID).
     // The pilot judge/adjuster hash this payload; rebuilding it from partial
     // columns would be lossy (notably estimate totals).
-    await prisma.assessmentGeneration.update({
+    await db.assessmentGeneration.update({
       where: { id: row.id },
       data: {
         pilotArtefactPayload: JSON.parse(
@@ -190,8 +197,23 @@ export async function generateAssessment(
         ),
       },
     });
-    return { ok: true, result, persistedId: row.id };
+    return row.id;
+  };
+
+  // Persist for audit + cache. Failure to persist must NOT lose the
+  // generated content — surface a 500 with the result still attached.
+  try {
+    const persistedId = pilot
+      ? // Checked again: authority may have gone since the request.
+        await pilot.withAuthority(async (tx) => {
+          const id = await save(tx);
+          await pilot.onSave(tx, id);
+          return id;
+        })
+      : await save(prisma);
+    return { ok: true, result, persistedId };
   } catch (err) {
+    if (err instanceof PilotContractError) throw err;
     console.error("[assessments.generate] persistence failed", err);
     return {
       ok: false,

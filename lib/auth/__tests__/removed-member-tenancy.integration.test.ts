@@ -30,6 +30,31 @@ import { matchClientForReport } from "@/lib/clients/match-client-for-report";
 import { buildWorkContext } from "@/lib/assistant/grounding";
 import { detectDuplicateJob } from "@/lib/compliance/duplicate-detector";
 import { ownRecords } from "@/lib/auth/own-records";
+import { generateAssessment } from "@/lib/assessments/generate";
+import {
+  claimPilotGeneration,
+  linkPilotGeneration,
+  markPilotGenerationUnresolved,
+  reservePilotBudget,
+  withPilotWorkspaceProviderAuthority,
+} from "@/lib/pilot-tester/budget-contract";
+
+const sendRequest = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/assessments/registry", () => ({
+  getDomainPlugin: () => ({
+    generate: async () => ({
+      ok: true,
+      data: {
+        report: { sections: [] }, scope: { items: [] }, estimate: { lines: [] }, citations: [],
+        meta: { modelUsed: null, latencyMs: 1, costEstimateUsd: null, workspaceId: null },
+      },
+    }),
+  }),
+}));
+vi.mock("@/lib/assessments/ai-prose", () => ({
+  resolveProseKey: async () => ({ workspaceId: "ws", apiKey: "test" }),
+  enhanceReportProse: sendRequest,
+}));
 
 const HAS_DB = !!process.env.DATABASE_URL;
 const S = `wp04-${Date.now().toString(36)}`;
@@ -370,5 +395,123 @@ describe.skipIf(!HAS_DB)("removed team member tenancy (WP-04)", () => {
         where: { id: { in: [kept.id, mine.id, current.id, keptToo.id] } },
       });
     }
+  });
+});
+
+describe.skipIf(!HAS_DB)("a pilot assessment when its author is removed", () => {
+  const P = `${S}-pilot`;
+  let ownerId = "";
+  let userId = "";
+  let workspaceId = "";
+  let roleId = "";
+  let inspectionId = "";
+  let pilotBudgetReservationId = "";
+
+  beforeAll(async () => {
+    ownerId = (await prisma.user.create({ data: { email: `${P}-owner@test.local` } })).id;
+    userId = (await prisma.user.create({ data: { email: `${P}@test.local` } })).id;
+    workspaceId = (await prisma.workspace.create({
+      data: { name: P, slug: P, ownerId, status: "READY", pilotSandboxEnabled: true, aiDailyBudgetUsd: 5 },
+    })).id;
+    const permission = await prisma.permission.upsert({
+      where: { key: "workspace.settings" },
+      create: { key: "workspace.settings", category: "workspace" },
+      update: {},
+    });
+    roleId = (await prisma.workspaceRole.create({
+      data: { workspaceId, name: P, permissions: { create: { permissionId: permission.id } } },
+    })).id;
+    inspectionId = (await prisma.inspection.create({
+      data: { inspectionNumber: P, propertyAddress: "1 St", propertyPostcode: "4000", userId, workspaceId },
+    })).id;
+    pilotBudgetReservationId = (await reservePilotBudget({
+      actorUserId: ownerId, workspaceId, runId: P, companyKey: "company", jobKey: "job",
+      idempotencyKey: `${P}-key`, ceilingUsd: 1,
+    })).reservationId;
+  });
+
+  afterAll(async () => {
+    await prisma.inspection.deleteMany({ where: { id: inspectionId } });
+    await prisma.workspace.deleteMany({ where: { id: workspaceId } });
+    await prisma.user.deleteMany({ where: { id: { in: [userId, ownerId] } } });
+  });
+
+  it.each([
+    ["saves it with its receipt while they are a member", true, false],
+    ["saves nothing when they are removed during the request", true, true],
+    ["saves nothing when they are removed before a save with no AI", false, true],
+  ])("%s", async (name, enhanceWithAi, removed) => {
+    await prisma.workspaceMember.deleteMany({ where: { workspaceId } });
+    await prisma.workspaceMember.create({
+      data: { workspaceId, userId, status: "ACTIVE", roleBindings: { create: { roleId } } },
+    });
+    await prisma.assessmentGeneration.deleteMany({ where: { inspectionId } });
+    const claimed = await claimPilotGeneration({
+      actorUserId: userId, workspaceId, reservationId: pilotBudgetReservationId, inspectionId,
+      assessmentType: name, inputSha256: "a".repeat(64), idempotencyKey: `${P}-${name}`, authorisedMaxCostUsd: 0.02,
+    });
+    if (claimed.kind !== "claim") throw new Error("expected a new claim");
+    const { receiptId } = claimed;
+
+    // The removal waits for the request's lock, so it lands just after it.
+    const remove = async () => {
+      if (removed) await prisma.workspaceMember.deleteMany({ where: { workspaceId, userId } });
+    };
+    let removal: Promise<void> | undefined;
+    sendRequest.mockImplementation(async () => {
+      removal = remove();
+      return { sections: [], modelUsed: "test", latencyMs: 1, costUsd: 0.01 };
+    });
+    if (!enhanceWithAi) await remove();
+
+    const result = generateAssessment({
+      inspectionId, domain: "WATER", workspaceId, userId, enhanceWithAi, pilotBudgetReservationId,
+      pilot: {
+        withAuthority: async (operation) => {
+          await removal;
+          return withPilotWorkspaceProviderAuthority(userId, workspaceId, operation);
+        },
+        requestStarting: () => undefined,
+        costKnown: () => undefined,
+        onSave: (tx, assessmentGenerationId) =>
+          linkPilotGeneration(tx, { receiptId, workspaceId, assessmentGenerationId }),
+      },
+    });
+    if (removed) await expect(result).rejects.toMatchObject({ code: "PILOT_SANDBOX_NOT_FOUND" });
+    else await expect(result).resolves.toMatchObject({ ok: true });
+
+    const saved = await prisma.assessmentGeneration.findMany({
+      where: { inspectionId }, select: { id: true, pilotArtefactPayload: true },
+    });
+    expect(saved).toHaveLength(removed ? 0 : 1);
+    if (!removed) expect(saved[0].pilotArtefactPayload).toMatchObject({ assessmentGenerationId: saved[0].id });
+    await expect(prisma.pilotGenerationReceipt.findUniqueOrThrow({ where: { id: receiptId } }))
+      .resolves.toMatchObject({ status: "PENDING", assessmentGenerationId: saved[0]?.id ?? null });
+  });
+
+  it("keeps neither the assessment nor less than the known charge when the save fails", async () => {
+    await prisma.assessmentGeneration.deleteMany({ where: { inspectionId } });
+    const claimed = await claimPilotGeneration({
+      actorUserId: ownerId, workspaceId, reservationId: pilotBudgetReservationId, inspectionId,
+      assessmentType: "failed save", inputSha256: "a".repeat(64), idempotencyKey: `${P}-failed-save`, authorisedMaxCostUsd: 0.02,
+    });
+    if (claimed.kind !== "claim") throw new Error("expected a new claim");
+    const { receiptId } = claimed;
+    await expect(generateAssessment({
+      inspectionId, domain: "WATER", workspaceId, userId: ownerId, pilotBudgetReservationId,
+      pilot: {
+        withAuthority: (operation) => withPilotWorkspaceProviderAuthority(ownerId, workspaceId, operation),
+        requestStarting: () => undefined,
+        costKnown: () => undefined,
+        onSave: async () => { throw new Error("connection lost"); },
+      },
+    })).resolves.toMatchObject({ ok: false, code: "PERSISTENCE_FAILED" });
+    await expect(prisma.assessmentGeneration.count({ where: { inspectionId } })).resolves.toBe(0);
+
+    const receipt = () => prisma.pilotGenerationReceipt.findUniqueOrThrow({ where: { id: receiptId } });
+    await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "not saved", costUsd: 0.01 });
+    await expect(receipt()).resolves.toMatchObject({ status: "UNRESOLVED", costUsd: 0.02 });
+    await markPilotGenerationUnresolved({ receiptId, workspaceId, errorMessage: "not saved", costUsd: 0.09 });
+    await expect(receipt()).resolves.toMatchObject({ status: "UNRESOLVED", costUsd: 0.09 });
   });
 });

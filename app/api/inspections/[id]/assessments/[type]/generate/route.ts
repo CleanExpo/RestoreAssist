@@ -40,6 +40,7 @@ import {
   claimPilotGeneration,
   currentPilotReservation,
   finalizePilotGeneration,
+  linkPilotGeneration,
   markPilotGenerationUnresolved,
   PilotContractError,
   releasePilotGeneration,
@@ -190,13 +191,14 @@ export async function POST(
       pilotClaim = claimed;
     }
 
+    const claim = pilotClaim && { receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId! };
     // Until a request may have reached the provider, a failure gives the claim
     // back. After that the charge is unknown, so the claim keeps its hold.
     let requestMayBeSent = false;
+    let knownCostUsd: number | undefined;
     const endFailedClaim = async (errorMessage: string) => {
-      if (!pilotClaim) return;
-      const claim = { receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId! };
-      if (requestMayBeSent) await markPilotGenerationUnresolved({ ...claim, errorMessage });
+      if (!claim) return;
+      if (requestMayBeSent) await markPilotGenerationUnresolved({ ...claim, errorMessage, costUsd: knownCostUsd });
       else await releasePilotGeneration(claim);
     };
 
@@ -210,13 +212,19 @@ export async function POST(
         options,
         enhanceWithAi,
         pilotBudgetReservationId: pilotReservation?.id ?? null,
-        pilotAccounting: pilotClaim ? true : false,
-        withProviderAuthority: pilotClaim
-          ? (send) =>
-              withPilotWorkspaceProviderAuthority(userId, inspectionWorkspaceId!, () => {
-                requestMayBeSent = enhanceWithAi;
-                return send();
-              })
+        pilot: claim
+          ? {
+              withAuthority: (operation) =>
+                withPilotWorkspaceProviderAuthority(userId, inspectionWorkspaceId!, operation),
+              requestStarting: () => {
+                requestMayBeSent = true;
+              },
+              costKnown: (costUsd) => {
+                knownCostUsd = costUsd;
+              },
+              onSave: (tx, assessmentGenerationId) =>
+                linkPilotGeneration(tx, { ...claim, assessmentGenerationId }),
+            }
           : undefined,
       });
     } catch (error) {
@@ -250,6 +258,7 @@ export async function POST(
         await markPilotGenerationUnresolved({
           receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId!,
           errorMessage: "Pilot assessment generation terminal cost evidence is unresolved",
+          costUsd: knownCostUsd,
         });
         throw error;
       }

@@ -135,11 +135,11 @@ export async function requirePilotWorkspaceActorInTransaction(
  * therefore serialize after the provider request. Re-check after acquiring
  * the RBAC locks so a revocation racing the first read cannot slip through.
  * This holds a connection until the operation ends, so the operation must be
- * the provider request alone, with no database work of its own. */
+ * the provider request alone, or database work that uses its `tx`. */
 export async function withPilotWorkspaceProviderAuthority<T>(
   actorUserId: string,
   workspaceId: string,
-  operation: () => Promise<T>,
+  operation: (tx: Prisma.TransactionClient) => Promise<T>,
 ): Promise<T> {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`);
@@ -158,7 +158,7 @@ export async function withPilotWorkspaceProviderAuthority<T>(
       FOR UPDATE OF wm, mrb, wr, rp, p
     `);
     await requirePilotWorkspaceActorInTransaction(tx, actorUserId, workspaceId);
-    return operation();
+    return operation(tx);
   }, {
     isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
     maxWait: 5_000,
@@ -439,6 +439,20 @@ export async function finalizePilotGeneration(input: {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
+/** Link the receipt to its assessment in the transaction that saves it, so that
+ * the two are never counted as separate charges. The receipt may no longer be
+ * pending if the request outlived its lease. */
+export async function linkPilotGeneration(
+  tx: Prisma.TransactionClient,
+  input: { receiptId: string; workspaceId: string; assessmentGenerationId: string },
+) {
+  const linked = await tx.pilotGenerationReceipt.updateMany({
+    where: { id: input.receiptId, workspaceId: input.workspaceId },
+    data: { assessmentGenerationId: input.assessmentGenerationId },
+  });
+  if (linked.count !== 1) throw new PilotContractError(409, "PILOT_GENERATION_RACE", "Pilot generation receipt not found");
+}
+
 /** Give a claim back when nothing was sent to a provider, so that nothing was
  * charged. The receipt goes, because it would otherwise refuse the same
  * assessment for the rest of the reservation. */
@@ -451,12 +465,21 @@ export async function releasePilotGeneration(input: { receiptId: string; workspa
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
-export async function markPilotGenerationUnresolved(input: { receiptId: string; workspaceId: string; errorMessage: string }) {
+/** `costUsd` is the charge when it is known, so that the receipt holds all of it. */
+export async function markPilotGenerationUnresolved(input: {
+  receiptId: string; workspaceId: string; errorMessage: string; costUsd?: number;
+}) {
   await prisma.$transaction(async (tx) => {
     await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${input.workspaceId} FOR UPDATE`);
     await tx.pilotGenerationReceipt.updateMany({ where: { id: input.receiptId, workspaceId: input.workspaceId, status: "PENDING" }, data: {
       status: "UNRESOLVED", errorMessage: input.errorMessage,
     } });
+    if (input.costUsd !== undefined && Number.isFinite(input.costUsd)) {
+      await tx.pilotGenerationReceipt.updateMany({
+        where: { id: input.receiptId, workspaceId: input.workspaceId, status: "UNRESOLVED", costUsd: { lt: input.costUsd } },
+        data: { costUsd: input.costUsd },
+      });
+    }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
