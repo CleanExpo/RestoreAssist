@@ -180,28 +180,6 @@ export async function replaceCompletedIdempotentResponse({
   return updated.count === 1;
 }
 
-/**
- * Drop the saved answer for this request's key, for a route that has just made
- * that answer unusable (a payment link it closed). A retry then runs afresh.
- * `responseBody` is the answer being dropped: a newer one saved under the same
- * key in the meantime is left alone.
- */
-export async function forgetIdempotentResponse(
-  req: NextRequest,
-  scope: string,
-  responseBody: string,
-): Promise<void> {
-  const keyResult = getIdempotencyKey(req);
-  if (!keyResult.ok || !keyResult.key) return;
-  await prisma.idempotencyRecord.deleteMany({
-    where: {
-      cacheKey: buildCacheKey(scope, keyResult.key),
-      status: "COMPLETE",
-      responseBody,
-    },
-  });
-}
-
 function responseFromCache(cached: CachedResponse): NextResponse {
   return new NextResponse(cached.body, {
     status: cached.status,

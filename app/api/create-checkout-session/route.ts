@@ -15,10 +15,7 @@ import { withIdempotency } from "@/lib/idempotency";
 import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { apiError, fromException } from "@/lib/api-errors";
 import { PRICING_CONFIG } from "@/lib/pricing";
-import {
-  type CheckoutMade,
-  checkoutOutsideGrant,
-} from "@/lib/billing/founding-trial-checkout-guard";
+import { checkoutOutsideGrant } from "@/lib/billing/founding-trial-checkout-guard";
 import {
   foundingTrialGrantInProgress,
   ownerHasFoundingTrial,
@@ -145,7 +142,7 @@ export async function POST(request: NextRequest) {
 
   // RA-1266: subscription checkout — retried POST leaves stranded
   // Stripe sessions and double-bills when the user eventually completes.
-  const checkout = (made: (checkout: CheckoutMade) => void) => withIdempotency(request, userId, async (rawBody) => {
+  const checkout = (made: (sessionId: string) => void) => withIdempotency(request, userId, async (rawBody) => {
     try {
       // RA-1343: trust only NEXTAUTH_URL (or APP_URL fallback) for Stripe
       // success/cancel URLs. Previously fell back to Host/Origin headers,
@@ -366,7 +363,7 @@ export async function POST(request: NextRequest) {
         tax_id_collection: { enabled: true },
         customer_update: { name: "auto", address: "auto" },
       });
-      made({ id: checkoutSession.id });
+      made(checkoutSession.id);
 
       // The session's first charge date is fixed at creation. If a grant has
       // started or landed since the date was read, never hand the link out. A

@@ -14,7 +14,6 @@ vi.mock("@/lib/rate-limiter", () => ({
 }));
 vi.mock("@/lib/idempotency", () => ({
   getIdempotencyKey: vi.fn(() => ({ ok: true, key: "click-key-1" })),
-  forgetIdempotentResponse: vi.fn(async () => undefined),
   withIdempotency: vi.fn(
     async (
       req: NextRequest,
@@ -31,7 +30,6 @@ const stripeMock = vi.hoisted(() => ({
     sessions: {
       create: vi.fn(),
       expire: vi.fn(),
-      retrieve: vi.fn(),
       list: vi.fn(async () => ({ data: [] })),
     },
   },
@@ -66,7 +64,7 @@ import { prisma } from "@/lib/prisma";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { getRecurringAddon } from "@/lib/billing/addon-registry";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
-import { forgetIdempotentResponse, withIdempotency } from "@/lib/idempotency";
+import { withIdempotency } from "@/lib/idempotency";
 
 function makeRequest(body: unknown) {
   return new NextRequest("http://localhost/api/addons/checkout", {
@@ -164,31 +162,6 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     expect(JSON.stringify(await res.json())).not.toContain("db down");
   });
 
-  const savedInStripe = (status: string, workspaceId: string) => {
-    stripeMock.checkout.sessions.expire.mockResolvedValue({});
-    stripeMock.checkout.sessions.retrieve.mockResolvedValue({ status, metadata: { workspaceId } });
-  };
-
-  it("withholds a saved link when a grant starts while the retry is answered", async () => {
-    vi.mocked(prisma.idempotencyRecord.findFirst)
-      .mockResolvedValueOnce(null as never)
-      .mockResolvedValueOnce({ id: "hold" } as never);
-    vi.mocked(withIdempotency).mockResolvedValueOnce(
-      NextResponse.json({ sessionId: "cs_saved", url: "https://checkout.stripe.com/saved" }),
-    );
-    savedInStripe("open", "ws_9");
-    const res = await POST(makeRequest({ addonKey: "VOICE" }));
-    expect(res.status).toBe(409);
-    expect(JSON.stringify(await res.json())).not.toContain("checkout.stripe.com");
-    expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_saved");
-    // The closed link must not be what the next retry gets.
-    expect(forgetIdempotentResponse).toHaveBeenCalledWith(
-      expect.anything(),
-      "u1",
-      expect.stringContaining("cs_saved"),
-    );
-  });
-
   const heldFor = (workspaceId: string) =>
     vi.mocked(prisma.idempotencyRecord.findFirst).mockImplementation((async (args: {
       where: { cacheKey: { in: string[] } };
@@ -206,24 +179,14 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     vi.mocked(prisma.idempotencyRecord.findFirst).mockImplementation((async () => null) as never);
   });
 
-  // What a retry with a saved link gets, by what Stripe says about it now.
-  it.each([
-    ["open, for this business", "open", "ws_9", 200, false],
-    // Paid: starting again could sell the same thing twice.
-    ["already paid", "complete", "ws_9", 200, false],
-    ["paid, for a business the buyer left", "complete", "ws_left", 200, false],
-    ["closed", "expired", "ws_9", 409, false],
-    ["open, for a business the buyer left", "open", "ws_left", 409, true],
-  ])("a saved link that is %s", async (_name, status, workspaceId, answer, closes) => {
-    vi.mocked(withIdempotency).mockResolvedValueOnce(
-      NextResponse.json({ sessionId: "cs_saved", url: "https://checkout.stripe.com/saved" }),
-    );
-    savedInStripe(status, workspaceId);
-    const res = await POST(makeRequest({ addonKey: "VOICE" }));
-    expect(res.status).toBe(answer);
-    expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledTimes(closes ? 1 : 0);
-    // Forgotten when refused, so the next try starts a new checkout.
-    expect(forgetIdempotentResponse).toHaveBeenCalledTimes(answer === 409 ? 1 : 0);
+  // Replaced or closed, a retry could buy again something already paid for. A
+  // grant is safe without that: it refuses while the checkout is open in Stripe.
+  it("replays a saved link as it is, and touches nothing in Stripe", async () => {
+    const saved = { sessionId: "cs_saved", url: "https://checkout.stripe.com/saved" };
+    vi.mocked(withIdempotency).mockResolvedValueOnce(NextResponse.json(saved));
+    const res = await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1 }));
+    expect(await res.json()).toEqual(saved);
+    expect(stripeMock.checkout.sessions.expire).not.toHaveBeenCalled();
     expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
   });
 
@@ -245,20 +208,9 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_1");
   });
 
-  it("closes the new session when the last grant check fails, and the buyer gets no link", async () => {
-    vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue(null);
-    vi.mocked(prisma.idempotencyRecord.findFirst)
-      .mockResolvedValueOnce(null as never)
-      .mockRejectedValueOnce(new Error("db down"));
+  it("closes the new session when the check right after creating it fails", async () => {
     // A tidy-up that fails does not change the answer.
     stripeMock.checkout.sessions.expire.mockRejectedValueOnce(new Error("stripe down"));
-    const res = await POST(makeRequest({ addonKey: "VOICE" }));
-    expect(res.status).toBe(500);
-    expect(JSON.stringify(await res.json())).not.toContain("checkout.stripe.com");
-    expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_1");
-  });
-
-  it("closes the new session when the check right after creating it fails", async () => {
     vi.mocked(prisma.featureEntitlement.findUnique)
       .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error("db down"));

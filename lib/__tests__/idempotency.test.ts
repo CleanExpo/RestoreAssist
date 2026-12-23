@@ -86,7 +86,7 @@ const idempotencyDb = vi.hoisted(() => {
         return { count: 1 };
       },
       async deleteMany(args?: {
-        where?: { cacheKey?: string; id?: string; status?: string; responseBody?: string; expiresAt?: { lt: Date } };
+        where?: { cacheKey?: string; id?: string; status?: string; expiresAt?: { lt: Date } };
       }) {
         if (!args?.where) {
           const count = records.size;
@@ -99,7 +99,6 @@ const idempotencyDb = vi.hoisted(() => {
           if (!record ||
               (args.where.id && record.id !== args.where.id) ||
               (args.where.status && record.status !== args.where.status) ||
-              (args.where.responseBody !== undefined && record.responseBody !== args.where.responseBody) ||
               (args.where.expiresAt?.lt && record.expiresAt >= args.where.expiresAt.lt)) {
             return { count: 0 };
           }
@@ -763,29 +762,5 @@ describe("RA-8001 [AC6] workflow create over the real withIdempotency", () => {
     const retry = await create("ac6-key-503");
     expect(retry.status).toBe(201);
     expect(ac6.creates).toBe(1);
-  });
-});
-
-describe("forgetIdempotentResponse", () => {
-  it("makes a retry with the same key run again, and leaves another user's answer alone", async () => {
-    const { forgetIdempotentResponse, withIdempotency } = await import("@/lib/idempotency");
-    const request = () =>
-      new NextRequest("http://localhost/api/addons/checkout", {
-        method: "POST",
-        body: "{}",
-        headers: { "idempotency-key": "forget-key-1" },
-      });
-    let runs = 0;
-    const press = async (scope: string) =>
-      (await withIdempotency(request(), scope, async () => NextResponse.json({ run: ++runs }))).json();
-    expect(await press("forget-a")).toEqual({ run: 1 });
-    expect(await press("forget-b")).toEqual({ run: 2 });
-    expect(await press("forget-a")).toEqual({ run: 1 });
-    // A newer answer under the same key is not the one being dropped.
-    await forgetIdempotentResponse(request(), "forget-a", '{"run":0}');
-    expect(await press("forget-a")).toEqual({ run: 1 });
-    await forgetIdempotentResponse(request(), "forget-a", '{"run":1}');
-    expect(await press("forget-a")).toEqual({ run: 3 });
-    expect(await press("forget-b")).toEqual({ run: 2 });
   });
 });

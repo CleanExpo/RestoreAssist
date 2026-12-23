@@ -17,10 +17,7 @@ import {
   foundingTrialAddonBlock,
   foundingTrialGrantInProgress,
 } from "@/lib/billing/founding-trial-grant";
-import {
-  type CheckoutMade,
-  checkoutOutsideGrant,
-} from "@/lib/billing/founding-trial-checkout-guard";
+import { checkoutOutsideGrant } from "@/lib/billing/founding-trial-checkout-guard";
 import { CHECKOUT_CANCEL_PATH } from "@/lib/billing/checkout-presentation";
 import {
   parseAddonCheckoutReturn,
@@ -97,7 +94,7 @@ export async function POST(request: NextRequest) {
   // RA-1266: idempotency prevents duplicate addon purchases + stranded
   // Stripe sessions on client retry.
   const reportPack = await isReportPackRequest(request);
-  const checkout = (made: (checkout: CheckoutMade) => void) => withIdempotency(request, userId, async (rawBody) => {
+  const checkout = (made: (sessionId: string) => void) => withIdempotency(request, userId, async (rawBody) => {
     try {
       // RA-6967/6968: build success/cancel URLs from a trusted base, never
       // from the attacker-influencable Origin/Host request headers (which
@@ -550,7 +547,7 @@ export async function POST(request: NextRequest) {
             tax_id_collection: { enabled: true },
             customer_update: { name: "auto", address: "auto" },
           });
-          made({ id: checkoutSession.id, workspaceId: workspace.id });
+          made(checkoutSession.id);
 
           // RA-7721 — a Founding Trial grant may have started or landed while
           // this request was between the check above and here. Check again now

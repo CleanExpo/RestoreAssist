@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/csrf", () => ({ validateCsrf: vi.fn(() => null) }));
@@ -20,7 +20,6 @@ vi.mock("@/lib/ios-billing-guard", () => ({
   rejectIfIOSCapacitor: vi.fn(() => null),
 }));
 vi.mock("@/lib/idempotency", () => ({
-  forgetIdempotentResponse: vi.fn(async () => undefined),
   withIdempotency: vi.fn(
     async (
       req: NextRequest,
@@ -32,7 +31,7 @@ vi.mock("@/lib/idempotency", () => ({
 
 const stripeMock = vi.hoisted(() => ({
   customers: { create: vi.fn() },
-  checkout: { sessions: { create: vi.fn(), expire: vi.fn(), retrieve: vi.fn() } },
+  checkout: { sessions: { create: vi.fn(), expire: vi.fn() } },
   prices: { create: vi.fn(), retrieve: vi.fn() },
   products: { update: vi.fn() },
   subscriptions: { list: vi.fn() },
@@ -53,7 +52,7 @@ vi.mock("@/lib/prisma", () => ({
 import { POST } from "../route";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
-import { forgetIdempotentResponse, withIdempotency } from "@/lib/idempotency";
+import { withIdempotency } from "@/lib/idempotency";
 import { PRICING_CONFIG } from "@/lib/pricing";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/founding-trial-grant";
 
@@ -185,20 +184,6 @@ describe("POST /api/create-checkout-session — founding trial early upgrade", (
       .mockResolvedValueOnce(hold);
     await expectWithheld(await POST(makeRequest()));
     expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_test_123");
-  });
-
-  it("withholds a saved link when a grant starts while the retry is answered", async () => {
-    stripeMock.checkout.sessions.retrieve.mockResolvedValue({ status: "open", metadata: {} });
-    vi.mocked(prisma.idempotencyRecord.findFirst)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(hold);
-    vi.mocked(withIdempotency).mockResolvedValueOnce(
-      NextResponse.json({ sessionId: "cs_saved", url: "https://stripe.test/saved" }),
-    );
-    await expectWithheld(await POST(makeRequest()));
-    expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_saved");
-    // The closed link must not be what the next retry gets.
-    expect(forgetIdempotentResponse).toHaveBeenCalledTimes(1);
   });
 
   it("withholds the link when a plain trial's end date moves while the session is created", async () => {
