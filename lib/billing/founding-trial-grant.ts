@@ -238,13 +238,19 @@ const customerId = (c: string | { id: string } | null) =>
  * The monthly plan is matched on `owner` instead: /api/create-checkout-session
  * stamps its session and subscription with the buyer's user id and no `type`,
  * and only the owner may buy it. An older plan may name nobody, so a base
- * plan on the owner's Stripe customer counts too (isProvenHolder).
+ * plan on the owner's Stripe customer counts too (isProvenHolder). So does any
+ * open subscription checkout there that names nobody: the list does not say
+ * what it sells, so the grant waits until it is settled.
+ *
+ * `unfinished`, when given, is filled with the id of every subscription in the
+ * account that can still charge.
  */
 export async function addonBillingConflicts(
   stripe: BillingReader,
   workspaceId: string,
   linkedSubscriptionIds: ReadonlySet<string>,
   owner?: HolderAccount,
+  unfinished?: Set<string>,
 ): Promise<BillingConflict[]> {
   const conflicts: BillingConflict[] = [];
   const isOwnersPlan = (m: Metadata) => !!owner && !m?.type && m?.userId === owner.id;
@@ -254,7 +260,12 @@ export async function addonBillingConflicts(
   })) {
     const m = s.metadata;
     const addon = m?.type === "addon_subscription" && m.workspaceId === workspaceId;
-    const plan = s.mode === "subscription" && isOwnersPlan(m);
+    const untagged =
+      !!owner?.stripeCustomerId &&
+      !m?.type &&
+      !m?.userId &&
+      customerId(s.customer) === owner.stripeCustomerId;
+    const plan = s.mode === "subscription" && (isOwnersPlan(m) || untagged);
     if (!addon && !plan) continue;
     conflicts.push({
       kind: "open_checkout",
@@ -265,6 +276,8 @@ export async function addonBillingConflicts(
   }
   // Without a status filter Stripe lists every subscription not cancelled.
   for await (const sub of stripe.subscriptions.list({ limit: 100 })) {
+    if (FINISHED_SUBSCRIPTION.has(sub.status)) continue;
+    unfinished?.add(sub.id);
     const m = sub.metadata;
     const addon =
       m?.workspaceId === workspaceId &&
@@ -273,7 +286,6 @@ export async function addonBillingConflicts(
       isOwnersPlan(m) ||
       (!!owner && isProvenHolder({ ...owner, subscriptionId: null }, sub));
     if (!addon && !plan) continue;
-    if (FINISHED_SUBSCRIPTION.has(sub.status)) continue;
     if (linkedSubscriptionIds.has(sub.id)) continue;
     if (sub.id === owner?.subscriptionId) continue;
     conflicts.push({
@@ -302,25 +314,31 @@ async function currentConflicts(
   stripe: BillingReader,
   scope: BillingScope,
   now: Date | undefined,
-): Promise<{ conflicts: BillingConflict[]; checkedBy: BillingCheckedBy }> {
+): Promise<BillingCheck & { checkedBy: BillingCheckedBy }> {
   try {
     return {
-      conflicts: await stripeConflicts(db, stripe, scope),
+      ...(await stripeConflicts(db, stripe, scope)),
       checkedBy: "stripe",
     };
   } catch (err) {
     if (!isStripeKeyRefused(err)) throw err;
     const history = await stripeHistoryOnRecord(db, scope, now ?? new Date());
     if (history.length) throw new FoundingTrialBillingUncheckedError(err, history);
-    return { conflicts: [], checkedBy: "database" };
+    return { conflicts: [], endedSubscriptionIds: [], checkedBy: "database" };
   }
 }
+
+type BillingCheck = {
+  conflicts: BillingConflict[];
+  /** Subscriptions on this workspace's add-ons that Stripe can no longer charge. */
+  endedSubscriptionIds: string[];
+};
 
 async function stripeConflicts(
   db: GrantDb,
   stripe: BillingReader,
   { workspaceId, ownerId }: BillingScope,
-): Promise<BillingConflict[]> {
+): Promise<BillingCheck> {
   const owner = await db.user.findUnique({
     where: { id: ownerId },
     select: { subscriptionId: true, stripeCustomerId: true },
@@ -334,11 +352,22 @@ async function stripeConflicts(
       .map((r) => r.stripeSubscriptionId)
       .filter((id): id is string => !!id),
   );
-  return addonBillingConflicts(stripe, workspaceId, linked, {
-    id: ownerId,
-    subscriptionId: owner?.subscriptionId ?? null,
-    stripeCustomerId: owner?.stripeCustomerId ?? null,
-  });
+  const unfinished = new Set<string>();
+  const conflicts = await addonBillingConflicts(
+    stripe,
+    workspaceId,
+    linked,
+    {
+      id: ownerId,
+      subscriptionId: owner?.subscriptionId ?? null,
+      stripeCustomerId: owner?.stripeCustomerId ?? null,
+    },
+    unfinished,
+  );
+  return {
+    conflicts,
+    endedSubscriptionIds: [...linked].filter((id) => !unfinished.has(id)),
+  };
 }
 
 /**
@@ -885,6 +914,7 @@ export async function runFoundingTrialGrant(deps: {
     const result = await grantFoundingTrial(db, organizationId, {
       apply: false,
       expectWorkspaceId: workspaceId,
+      endedSubscriptionIds: before.endedSubscriptionIds,
     });
     const basePlan = await grantFoundingTrialBasePlan(db, ownerId, {
       apply: false,
@@ -912,7 +942,7 @@ export async function runFoundingTrialGrant(deps: {
     if (after.conflicts.length) {
       return { status: "refused", workspaceId, conflicts: after.conflicts };
     }
-    const written = await writeGrant();
+    const written = await writeGrant(after.endedSubscriptionIds);
     if (!written.ok) {
       return written.status === "unverified_abn"
         ? {
@@ -937,7 +967,7 @@ export async function runFoundingTrialGrant(deps: {
     await dropGrantHold(db, workspaceId, token);
   }
 
-  function writeGrant() {
+  function writeGrant(endedSubscriptionIds: string[]) {
     return db.$transaction(async (tx) => {
       if (!(await spendGrantHold(tx, workspaceId, token))) {
         return { ok: false as const, status: "in_progress" as const, reason: GRANT_HOLD_LOST };
@@ -988,6 +1018,7 @@ export async function runFoundingTrialGrant(deps: {
       const result = await grantFoundingTrial(tx, organizationId, {
         apply: true,
         expectWorkspaceId: workspaceId,
+        endedSubscriptionIds,
       });
       const basePlan = await grantFoundingTrialBasePlan(tx, ownerId, {
         apply: true,
@@ -1086,7 +1117,16 @@ async function grantWorkspaceId(
 export async function grantFoundingTrial(
   db: GrantDb,
   organizationId: string,
-  opts: { apply: boolean; expectWorkspaceId?: string },
+  opts: {
+    apply: boolean;
+    expectWorkspaceId?: string;
+    /**
+     * Subscriptions Stripe can no longer charge. An add-on the business once
+     * paid for keeps its old subscription id, switched off; without this the
+     * grant would take it for a paid one and leave it closed.
+     */
+    endedSubscriptionIds?: readonly string[];
+  },
 ): Promise<FoundingTrialGrantResult> {
   const workspaceId = await grantWorkspaceId(db, organizationId);
   if (opts.expectWorkspaceId && workspaceId !== opts.expectWorkspaceId) {
@@ -1104,13 +1144,26 @@ export async function grantFoundingTrial(
     where: { workspaceId },
     select: {
       sku: true,
+      active: true,
       stripeSubscriptionId: true,
     },
   });
+  // Switched off here and finished in Stripe: both, or the row is left alone.
+  const ended = new Map(
+    existing.flatMap((e) =>
+      !e.active &&
+      e.stripeSubscriptionId &&
+      opts.endedSubscriptionIds?.includes(e.stripeSubscriptionId)
+        ? [[e.sku, e.stripeSubscriptionId] as const]
+        : [],
+    ),
+  );
 
   if (!opts.apply) {
     const paid = new Set(
-      existing.filter((e) => e.stripeSubscriptionId).map((e) => e.sku),
+      existing
+        .filter((e) => e.stripeSubscriptionId && !ended.has(e.sku))
+        .map((e) => e.sku),
     );
     for (const sku of Object.values(AddonSku)) {
       (paid.has(sku) ? skippedPaid : granted).push(sku);
@@ -1124,6 +1177,15 @@ export async function grantFoundingTrial(
       seats: sku === AddonSku.TECHNICIAN_SEATS ? FOUNDING_TRIAL_SEATS : null,
       stripePriceId: COMPLIMENTARY_PRICE_ID,
     };
+
+    // Let go of a finished subscription first, unless the row changed since.
+    const endedId = ended.get(sku);
+    if (endedId) {
+      await db.featureEntitlement.updateMany({
+        where: { workspaceId, sku, active: false, stripeSubscriptionId: endedId },
+        data: { stripeSubscriptionId: null },
+      });
+    }
 
     // Only a row with no Stripe subscription may be written.
     const updated = await db.featureEntitlement.updateMany({

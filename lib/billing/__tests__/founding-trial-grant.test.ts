@@ -696,6 +696,9 @@ describe("addonBillingConflicts — what counts as billing in flight", () => {
         { ...open, id: "cs_plan", metadata: mine },
         { ...open, id: "cs_other", metadata: { userId: "u_other" } },
         { ...open, id: "cs_once", mode: "payment", metadata: mine },
+        { ...open, id: "cs_untagged", metadata: {} },
+        { ...open, id: "cs_untagged_once", mode: "payment", metadata: {} },
+        { ...open, id: "cs_stranger", customer: "cus_x", metadata: {} },
       ] as never,
       [
         { ...live, id: "sub_plan", metadata: mine },
@@ -712,7 +715,12 @@ describe("addonBillingConflicts — what counts as billing in flight", () => {
       subscriptionId: "sub_known",
       stripeCustomerId: "cus_owner",
     });
-    expect(found.map((c) => c.id)).toEqual(["cs_plan", "sub_plan", "sub_untagged"]);
+    expect(found.map((c) => c.id)).toEqual([
+      "cs_plan",
+      "cs_untagged",
+      "sub_plan",
+      "sub_untagged",
+    ]);
   });
 });
 

@@ -167,11 +167,13 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
       .mockResolvedValueOnce(null as never)
       .mockResolvedValueOnce({ id: "hold" } as never);
     vi.mocked(withIdempotency).mockResolvedValueOnce(
-      NextResponse.json({ url: "https://checkout.stripe.com/saved" }),
+      NextResponse.json({ sessionId: "cs_saved", url: "https://checkout.stripe.com/saved" }),
     );
+    stripeMock.checkout.sessions.expire.mockResolvedValue({});
     const res = await POST(makeRequest({ addonKey: "VOICE" }));
     expect(res.status).toBe(409);
     expect(JSON.stringify(await res.json())).not.toContain("checkout.stripe.com");
+    expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_saved");
   });
 
   it("does not raise a paid seat subscription once a grant has started", async () => {

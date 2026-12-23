@@ -3,6 +3,7 @@ import "server-only";
 import type { NextRequest, NextResponse } from "next/server";
 import { fromException } from "@/lib/api-errors";
 import { prisma } from "@/lib/prisma";
+import { stripe } from "@/lib/stripe";
 import { foundingTrialGrantInProgress } from "./founding-trial-grant";
 
 /**
@@ -27,9 +28,21 @@ export async function checkoutOutsideGrant(
   const response = await run();
   if (!response.ok) return response;
   try {
-    const body = (await response.clone().json()) as { url?: unknown } | null;
+    const body = (await response.clone().json()) as {
+      url?: unknown;
+      sessionId?: unknown;
+    } | null;
     if (!body?.url) return response;
-    return (await foundingTrialGrantInProgress(prisma, userId)) ? refuse() : response;
+    if (!(await foundingTrialGrantInProgress(prisma, userId))) return response;
+    // Close the withheld session, or it would stop the grant until it expires.
+    // Tidy-up only: the withheld link is what keeps it unpaid.
+    if (typeof body.sessionId === "string") {
+      const sessionId = body.sessionId;
+      await stripe.checkout.sessions.expire(sessionId).catch((err: unknown) =>
+        console.error("[checkout] could not expire withheld session", sessionId, err),
+      );
+    }
+    return refuse();
   } catch (err) {
     return fromException(request, err, { stage });
   }

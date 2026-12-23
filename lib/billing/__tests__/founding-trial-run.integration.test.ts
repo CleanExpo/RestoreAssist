@@ -307,6 +307,53 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect(await prisma.featureEntitlement.count({ where: { workspaceId: b.workspaceId } })).toBe(0);
   }, 30_000);
 
+  it("an add-on the business cancelled earlier is given free; an unpaid or active one is left alone", async () => {
+    const b = await business();
+    const id = (sku: string) => `sub_${b.workspaceId}_${sku}`;
+    const row = (sku: AddonSku, active: boolean) => ({
+      workspaceId: b.workspaceId,
+      sku,
+      active,
+      stripeSubscriptionId: id(sku),
+    });
+    await prisma.featureEntitlement.createMany({
+      data: [row("VOICE", false), row("PAYMENTS", false), row("BOOKKEEPING", true)],
+    });
+    // Stripe lists every subscription that is not cancelled, so not VOICE's.
+    const stripe = {
+      ...noBilling,
+      subscriptions: {
+        list: async function* () {
+          yield { id: id("PAYMENTS"), status: "past_due", customer: "cus_1", metadata: {} };
+          yield { id: id("BOOKKEEPING"), status: "active", customer: "cus_1", metadata: {} };
+        },
+      },
+    } as unknown as BillingReader;
+    const run = (apply: boolean) =>
+      runFoundingTrialGrant({
+        db: prisma as unknown as PrismaClient,
+        stripe,
+        organizationId: b.organizationId,
+        apply,
+        now: NOW,
+        sleep: async () => {},
+      });
+    const paid = { skippedPaid: expect.arrayContaining(["PAYMENTS", "BOOKKEEPING"]) };
+    for (const out of [await run(false), await run(true)]) {
+      expect(out).toMatchObject({ result: paid });
+      expect("result" in out && out.result.skippedPaid).toHaveLength(2);
+    }
+    const rows = await prisma.featureEntitlement.findMany({ where: { workspaceId: b.workspaceId } });
+    const by = (sku: string) => rows.find((r) => r.sku === sku);
+    expect(by("VOICE")).toMatchObject({
+      active: true,
+      stripeSubscriptionId: null,
+      stripePriceId: COMPLIMENTARY_PRICE_ID,
+    });
+    expect(by("PAYMENTS")).toMatchObject({ active: false, stripeSubscriptionId: id("PAYMENTS") });
+    expect(by("BOOKKEEPING")).toMatchObject({ active: true, stripeSubscriptionId: id("BOOKKEEPING") });
+  });
+
   it("a business paying for every add-on is still known as a Founding Trial", async () => {
     const b = await business();
     await prisma.featureEntitlement.createMany({

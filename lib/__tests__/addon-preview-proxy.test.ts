@@ -64,6 +64,8 @@ const LIB_WRITER_FILES: Record<string, readonly string[]> = {
     "foundingTrialGrantInProgress",
     "ownerHasFoundingTrial",
   ],
+  // Closes a Checkout session it withholds, for both checkout routes.
+  "lib/billing/founding-trial-checkout-guard.ts": [],
   "lib/billing/fulfill-recurring-addon.ts": [],
   "lib/billing/technician-seats.ts": [
     "seatWorkspaceFor",

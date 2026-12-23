@@ -191,9 +191,10 @@ describe("POST /api/create-checkout-session — founding trial early upgrade", (
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(hold);
     vi.mocked(withIdempotency).mockResolvedValueOnce(
-      NextResponse.json({ url: "https://stripe.test/saved" }),
+      NextResponse.json({ sessionId: "cs_saved", url: "https://stripe.test/saved" }),
     );
     await expectWithheld(await POST(makeRequest()));
+    expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith("cs_saved");
   });
 
   it("withholds the link when a plain trial's end date moves while the session is created", async () => {
