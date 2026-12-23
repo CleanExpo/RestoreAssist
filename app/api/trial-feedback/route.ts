@@ -2,7 +2,7 @@ import { createHash } from "crypto";
 import { after, NextRequest, NextResponse } from "next/server";
 import { apiError, fromException } from "@/lib/api-errors";
 import { recordTrialFeedback, setTrialEmails } from "@/lib/founding-trial/feedback";
-import { readFeedbackToken } from "@/lib/founding-trial/feedback-link";
+import { readFeedbackToken, type TrialRef } from "@/lib/founding-trial/feedback-link";
 import { fileFeedbackById } from "@/lib/founding-trial/planning";
 import { reportError } from "@/lib/observability";
 import { prisma } from "@/lib/prisma";
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 
-function enrolmentFrom(token: string | null): string | null {
+function trialFrom(token: string | null): TrialRef | null {
   try {
     return readFeedbackToken(token);
   } catch (error) {
@@ -36,6 +36,23 @@ const to = (query: Record<string, string>) =>
  */
 export async function POST(request: NextRequest) {
   const token = request.nextUrl.searchParams.get("token");
+  const trial = trialFrom(token);
+
+  // Before the limits below, and whatever the form holds: asking us to stop
+  // always works. The signature is the guard.
+  const emails = request.nextUrl.searchParams.get("emails");
+  if (trial && (emails === "stop" || emails === "start")) {
+    try {
+      await setTrialEmails(prisma, trial.enrolmentId, emails === "start");
+      const form = await request.formData().catch(() => null);
+      // A mail app's own Unsubscribe button expects a plain yes, not a page.
+      return form?.has("List-Unsubscribe")
+        ? NextResponse.json({ data: { ok: true } })
+        : to({ token: token!, emails, done: "1" });
+    } catch (error) {
+      return fromException(request, error, { stage: "trial-feedback.emails" });
+    }
+  }
 
   const byAddress = await applyRateLimit(request, {
     maxRequests: 30,
@@ -51,8 +68,7 @@ export async function POST(request: NextRequest) {
   });
   if (byToken) return byToken;
 
-  const enrolmentId = enrolmentFrom(token);
-  if (!enrolmentId) {
+  if (!trial) {
     return apiError(request, {
       code: "VALIDATION",
       message: "This feedback link is invalid or incomplete.",
@@ -69,23 +85,15 @@ export async function POST(request: NextRequest) {
         status: 400,
       });
     }
-    const emails = request.nextUrl.searchParams.get("emails");
-    if (emails === "stop" || emails === "start") {
-      await setTrialEmails(prisma, enrolmentId, emails === "start");
-      // A mail app's own Unsubscribe button expects a plain yes, not a page.
-      return form.has("List-Unsubscribe")
-        ? NextResponse.json({ data: { ok: true } })
-        : to({ token: token!, emails, done: "1" });
-    }
     const recorded = await recordTrialFeedback(prisma, {
-      enrolmentId,
+      ...trial,
       answer: form.get("answer"),
       text: form.get("text"),
     });
     if (!recorded.ok) {
-      return recorded.reason === "empty"
-        ? to({ token: token!, missing: "1" })
-        : to({ gone: "1" });
+      if (recorded.reason === "empty") return to({ token: token!, missing: "1" });
+      // The page says which: an earlier trial's link, or a business now gone.
+      return to(recorded.reason === "earlier_trial" ? { token: token! } : { gone: "1" });
     }
     // The person is not kept waiting on Linear; the daily run retries a miss.
     if (!recorded.repeat) {

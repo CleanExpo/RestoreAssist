@@ -2,7 +2,7 @@ import { BRAND } from "@/lib/brand";
 import { escapeHtml } from "@/lib/email";
 import { sanitiseEmailField } from "@/lib/email/sanitise-header";
 import { FEEDBACK_ANSWERS } from "./answers";
-import { appUrl, emailChoiceUrl, feedbackUrl, unsubscribePostUrl } from "./feedback-link";
+import { appUrl, emailChoiceUrl, feedbackUrl, unsubscribePostUrl, type TrialRef } from "./feedback-link";
 import { DEFAULT_TIMEZONE, type Due } from "./policy";
 
 /**
@@ -11,7 +11,8 @@ import { DEFAULT_TIMEZONE, type Due } from "./policy";
  */
 
 export interface EmailContext {
-  enrolmentId: string;
+  /** The trial its links speak for. */
+  trial: TrialRef;
   firstName: string;
   businessName: string;
   timezone: string;
@@ -19,8 +20,6 @@ export interface EmailContext {
   /** Jobs the business has created since its trial started. */
   jobs: number;
   finalWeekUntil: Date;
-  /** They turned these emails off, so a notice about the account sells and asks nothing. */
-  emailsStopped: boolean;
 }
 
 export interface TrialEmail {
@@ -79,10 +78,10 @@ function render(ctx: EmailContext, body: Body): TrialEmail {
     }">${escapeHtml(label)}</a>`;
   const answers = FEEDBACK_ANSWERS.map((a) => ({
     label: a.label,
-    url: feedbackUrl(ctx.enrolmentId, a.value),
+    url: feedbackUrl(ctx.trial, a.value),
   }));
   const signOff = `You are getting this because ${ctx.businessName} is on the RestoreAssist Founding Trial. Questions? Email ${BRAND.company.supportEmail}.`;
-  const stopUrl = emailChoiceUrl(ctx.enrolmentId, "stop");
+  const stopUrl = emailChoiceUrl(ctx.trial, "stop");
   const stopLabel = "Stop these emails";
 
   const html = `<!DOCTYPE html>
@@ -113,7 +112,7 @@ ${body.askFeedback ? `${p(body.askFeedback)}<div style="margin:0 0 8px;">${answe
     html,
     text,
     headers: {
-      "List-Unsubscribe": `<${unsubscribePostUrl(ctx.enrolmentId)}>`,
+      "List-Unsubscribe": `<${unsubscribePostUrl(ctx.trial)}>`,
       "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     },
   };
@@ -141,7 +140,7 @@ function endNotice(ctx: EmailContext, daysLeft: number): Body {
     ],
     button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },
     ...(lastChance
-      ? { askFeedback: "Not going ahead? Tell us how it went, so we can fix it." }
+      ? { askFeedback: "Not going ahead? Tell us how it went, so we can fix it. Pick an answer and press Send on the page that opens." }
       : {}),
   };
 }
@@ -171,6 +170,7 @@ function feedbackEmail(ctx: EmailContext, due: Extract<Due, { kind: "feedback" }
         subject: "Is something stopping you from using RestoreAssist?",
         paragraphs: [
           "If something is in your way, tell us what it is and we will look at it. If you would rather talk, leave your number in the box and we will call you.",
+          "Pick an answer below and press Send on the page that opens.",
         ],
         askFeedback: "How is it going?",
       };
@@ -203,7 +203,8 @@ export function trialEmail(
 
 /**
  * Sent when the founder closes a trial, never by the daily run. `early`: closed
- * before the reminders ran out, so silence is not the reason.
+ * before the reminders ran out, so silence is not the reason. Not sent to a
+ * business that turned these emails off.
  */
 export function trialClosedEmail(ctx: EmailContext, early: boolean): TrialEmail {
   return render(ctx, {
@@ -211,15 +212,9 @@ export function trialClosedEmail(ctx: EmailContext, early: boolean): TrialEmail 
     paragraphs: [
       `We have closed the free trial for ${ctx.businessName}${early ? "" : " because we had not heard from you"}.`,
       "Your jobs and reports are still saved, and no payment has been taken.",
-      ...(ctx.emailsStopped
-        ? []
-        : [`If you want to keep going, choose a plan, or email ${BRAND.company.supportEmail} and we will look at reopening the trial.`]),
+      `If you want to keep going, choose a plan, or email ${BRAND.company.supportEmail} and we will look at reopening the trial.`,
     ],
-    ...(ctx.emailsStopped
-      ? {}
-      : {
-          button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },
-          askFeedback: "What got in the way?",
-        }),
+    button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },
+    askFeedback: "What got in the way? Pick an answer and press Send on the page that opens.",
   });
 }

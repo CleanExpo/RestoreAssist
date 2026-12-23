@@ -9,6 +9,14 @@ export class EmailDeliveryNotAttempted extends Error {
   }
 }
 
+/** Not wanted any more by the time it was to be handed over, so it was not. */
+export class EmailDeliveryWithdrawn extends EmailDeliveryNotAttempted {
+  constructor(message: string) {
+    super(message);
+    this.name = "EmailDeliveryWithdrawn";
+  }
+}
+
 /**
  * The provider returned a definitive rejection response. No message was
  * accepted, so retrying after the input/configuration is repaired is safe.

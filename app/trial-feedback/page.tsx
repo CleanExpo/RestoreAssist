@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Button } from "@/components/ui/button";
 import { BRAND } from "@/lib/brand";
 import { FEEDBACK_ANSWERS, FEEDBACK_TEXT_MAX, findAnswer } from "@/lib/founding-trial/answers";
-import { readFeedbackToken } from "@/lib/founding-trial/feedback-link";
+import { readFeedbackToken, type TrialRef } from "@/lib/founding-trial/feedback-link";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -38,7 +38,7 @@ function Message({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-function enrolmentIdFrom(token: string | undefined): string | null {
+function trialFrom(token: string | undefined): TrialRef | null {
   try {
     return readFeedbackToken(token);
   } catch {
@@ -57,8 +57,8 @@ function EmailChoice(props: { token: string; business: string; choice: "stop" | 
     <Shell>
       <h1 className="mt-6 text-2xl font-semibold">{title}</h1>
       <p className="mt-3 text-base text-slate-700">
-        {done && !stopped
-          ? `We will email you about the RestoreAssist trial for ${business} again.`
+        {!stopped
+          ? `We ${done ? "will" : "would"} email you again for feedback and before the trial for ${business} ends.`
           : `We ${done ? "will" : "would"} no longer email you about feedback or when the trial for ${business} ends. The trial itself carries on. You can still see the days left inside RestoreAssist.`}
       </p>
       {(!done || stopped) && (
@@ -94,14 +94,14 @@ export default async function TrialFeedbackPage({
     );
   }
 
-  const enrolmentId = enrolmentIdFrom(token);
-  const enrolment = enrolmentId
+  const trial = trialFrom(token);
+  const enrolment = trial
     ? await prisma.foundingTrialEnrolment.findUnique({
-        where: { id: enrolmentId },
-        select: { organization: { select: { name: true, tradingName: true } } },
+        where: { id: trial.enrolmentId },
+        select: { startedAt: true, organization: { select: { name: true, tradingName: true } } },
       })
     : null;
-  if (!enrolment || !token) {
+  if (!enrolment || !trial || !token) {
     return (
       <Message title="This link does not work">
         It may have been cut short. Open the link from the email again, or email{" "}
@@ -113,6 +113,13 @@ export default async function TrialFeedbackPage({
   const business = enrolment.organization.tradingName || enrolment.organization.name;
   if (emails === "stop" || emails === "start") {
     return <EmailChoice token={token} business={business} choice={emails} done={done === "1"} />;
+  }
+  if (trial.startedAt.getTime() !== enrolment.startedAt.getTime()) {
+    return (
+      <Message title="This link is from an earlier trial">
+        Use the link in our latest email, or give your feedback inside RestoreAssist.
+      </Message>
+    );
   }
   const chosen = findAnswer(answer);
 

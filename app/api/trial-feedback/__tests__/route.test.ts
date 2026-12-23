@@ -1,4 +1,4 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const recordTrialFeedback = vi.fn();
@@ -17,7 +17,11 @@ vi.mock("@/lib/founding-trial/feedback", () => ({
 }));
 
 import { feedbackToken } from "@/lib/founding-trial/feedback-link";
+import { applyRateLimit } from "@/lib/rate-limiter";
 import { POST } from "../route";
+
+const TRIAL = { enrolmentId: "enr1", startedAt: new Date("2027-01-04T00:00:00Z") };
+const limit = vi.mocked(applyRateLimit);
 
 function post(token: string, fields: Record<string, string>, query = "") {
   return POST(
@@ -37,10 +41,10 @@ beforeEach(() => {
 
 describe("POST /api/trial-feedback", () => {
   it("records for the business the token names, whatever the form says", async () => {
-    const res = await post(feedbackToken("enr1"), { answer: "ok", text: "hi", enrolmentId: "enr2" });
+    const res = await post(feedbackToken(TRIAL), { answer: "ok", text: "hi", enrolmentId: "enr2" });
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe("/trial-feedback?done=1");
-    expect(recordTrialFeedback).toHaveBeenCalledWith({}, { enrolmentId: "enr1", answer: "ok", text: "hi" });
+    expect(recordTrialFeedback).toHaveBeenCalledWith({}, { ...TRIAL, answer: "ok", text: "hi" });
     expect(after).toHaveBeenCalledOnce();
   });
 
@@ -50,7 +54,7 @@ describe("POST /api/trial-feedback", () => {
   });
 
   it("turns the emails off and on for the business the token names, and records no feedback", async () => {
-    const token = feedbackToken("enr1");
+    const token = feedbackToken(TRIAL);
     const res = await post(token, {}, "&emails=stop");
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toContain("emails=stop&done=1");
@@ -62,14 +66,31 @@ describe("POST /api/trial-feedback", () => {
   });
 
   it("answers a mail app's own Unsubscribe button without a redirect", async () => {
-    const res = await post(feedbackToken("enr1"), { "List-Unsubscribe": "One-Click" }, "&emails=stop");
+    const res = await post(feedbackToken(TRIAL), { "List-Unsubscribe": "One-Click" }, "&emails=stop");
     expect(res.status).toBe(200);
     expect(setTrialEmails).toHaveBeenCalledWith({}, "enr1", false);
   });
 
+  it("always lets a business stop the emails, whatever the limits or the form", async () => {
+    limit.mockResolvedValue(NextResponse.json({}, { status: 429 }));
+    const url = `http://localhost/api/trial-feedback?token=${encodeURIComponent(feedbackToken(TRIAL))}&emails=stop`;
+    expect((await POST(new NextRequest(url, { method: "POST" }))).status).toBe(303);
+    expect(setTrialEmails).toHaveBeenCalledWith({}, "enr1", false);
+    expect((await post(feedbackToken(TRIAL), { answer: "ok" })).status).toBe(429);
+    limit.mockResolvedValue(null);
+  });
+
+  it("sends someone with an earlier trial's link to a page that says so", async () => {
+    recordTrialFeedback.mockResolvedValue({ ok: false, reason: "earlier_trial" });
+    const res = await post(feedbackToken(TRIAL), { answer: "ok" });
+    expect(res.headers.get("location")).toMatch(/^\/trial-feedback\?token=[^&]+$/);
+    recordTrialFeedback.mockResolvedValue({ ok: false, reason: "not_enrolled" });
+    expect((await post(feedbackToken(TRIAL), { answer: "ok" })).headers.get("location")).toBe("/trial-feedback?gone=1");
+  });
+
   it("says so when the form did not arrive whole", async () => {
     const res = await POST(
-      new NextRequest(`http://localhost/api/trial-feedback?token=${encodeURIComponent(feedbackToken("enr1"))}`, {
+      new NextRequest(`http://localhost/api/trial-feedback?token=${encodeURIComponent(feedbackToken(TRIAL))}`, {
         method: "POST",
         body: "{}",
         headers: { "content-type": "application/json" },
@@ -81,7 +102,7 @@ describe("POST /api/trial-feedback", () => {
 
   it("sends an empty form back with the link intact", async () => {
     recordTrialFeedback.mockResolvedValue({ ok: false, reason: "empty" });
-    const token = feedbackToken("enr1");
+    const token = feedbackToken(TRIAL);
     const res = await post(token, {});
     const back = new URL(res.headers.get("location")!, "http://localhost");
     expect(back.searchParams.get("token")).toBe(token);

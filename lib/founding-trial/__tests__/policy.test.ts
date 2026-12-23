@@ -26,6 +26,7 @@ const facts = (over: Partial<TrialFacts>): TrialFacts => ({
   finalWeekUntil: null,
   readyToCloseAt: null,
   mailed: new Map(),
+  uncertain: new Set(),
   lastMailAt: null,
   ...over,
 });
@@ -89,7 +90,7 @@ describe("Founding Trial policy", () => {
 
   it("catches up a missed notice with the true days left, and only the tightest one", () => {
     expect(whatIsDue(facts({ now: day(86) }))).toMatchObject({ notice: 5, daysLeft: 4 });
-    const sent = new Map([[endNoticeKey(END, 5), day(85)]]);
+    const sent = new Map([[endNoticeKey(END, 5, TZ), day(85)]]);
     expect(whatIsDue(facts({ now: day(86), mailed: sent, feedbackPaused: true }))).toEqual({
       kind: "nothing",
     });
@@ -124,7 +125,25 @@ describe("Founding Trial policy", () => {
   it("does not start an extra week that would run into the 15-day notice", () => {
     const mailed = new Map([[feedbackKey(START, "reminder"), day(50)]]);
     expect(whatIsDue(facts({ now: day(67), mailed }))).toMatchObject({ step: "final_week" });
-    expect(whatIsDue(facts({ now: day(70), mailed }))).toEqual({ kind: "nothing" });
+    // The founder is asked to decide instead, once, and it stands until they hear from them.
+    expect(whatIsDue(facts({ now: day(70), mailed }))).toEqual({ kind: "ready_to_close" });
+    expect(whatIsDue(facts({ now: day(71), mailed, readyToCloseAt: day(70) }))).toEqual({ kind: "nothing" });
+    expect(whatIsDue(facts({ now: day(72), mailed, readyToCloseAt: day(70), lastFeedbackAt: day(71) }))).toEqual({
+      kind: "back_in_touch",
+    });
+  });
+
+  it("goes no further on a reminder we cannot say arrived", () => {
+    const key = feedbackKey(START, "reminder");
+    const state = { mailed: new Map([[key, day(22)]]), uncertain: new Set([key]) };
+    expect(whatIsDue(facts({ ...state, now: day(36) }))).not.toMatchObject({ step: "final_week" });
+    expect(whatIsDue(facts({ ...state, now: day(70) })).kind).not.toBe("ready_to_close");
+  });
+
+  it("does not repeat a notice when only the time of day it ends has changed", () => {
+    const mailed = new Map([[endNoticeKey(END, 15, TZ), day(75)]]);
+    const endsAt = new Date(END.getTime() + 60 * 60 * 1000);
+    expect(whatIsDue(facts({ now: day(75), mailed, endsAt, feedbackPaused: true }))).toEqual({ kind: "nothing" });
   });
 
   it("says nothing once the trial has ended", () => {

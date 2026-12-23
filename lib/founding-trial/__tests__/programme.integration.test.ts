@@ -12,12 +12,12 @@ import { getTrialStatus } from "@/lib/trial-handling";
 import { cohort } from "../cohort";
 import { mailKind, type OutgoingMail } from "../delivery";
 import { applyFounderDecision, enrolWithGrant } from "../enrolment";
-import { UNUSED_TEXT } from "../answers";
-import { recordTrialFeedback, setTrialEmails } from "../feedback";
+import { recordTrialFeedback, saveAppFeedback, setTrialEmails } from "../feedback";
+import { feedbackToken, readFeedbackToken } from "../feedback-link";
 import { feedbackKey } from "../policy";
 import { fileFeedbackById, fileOutstanding } from "../planning";
 import { runFoundingTrialProgramme, saveIfStillSilent } from "../programme";
-import { lockBusiness, trialRecords } from "../records";
+import { lockBusiness, ownersInProgramme, trialRecords } from "../records";
 
 const HAS_DB = !!process.env.DATABASE_URL;
 const S = `ft-${Date.now().toString(36)}`;
@@ -92,8 +92,15 @@ async function run(to: string, now = NOW, reply?: () => { data: { id: string } }
 /** What the founder would see now, closing before every reminder has gone. */
 async function view(organizationId: string, early = true) {
   const row = (await cohort(prisma, NOW)).trials.find((t) => t.organizationId === organizationId)!;
-  return { early, seenFeedbackAt: row.lastFeedbackAt, seenStartedAt: row.startedAt };
+  return { early, seenFeedbackAt: row.lastFeedbackAt, seenUpdatedAt: row.updatedAt };
 }
+
+/** Feedback given on the app's own Feedback page. */
+const inApp = (userId: string, organizationIds: string[], whatHappened: string, now = NOW, rating: number | null = null) =>
+  saveAppFeedback(prisma, { userId, organizationIds, rating, whatDoing: null, whatHappened, page: null, now });
+
+const rowOf = async (organizationId: string, now = NOW) =>
+  (await cohort(prisma, now)).trials.find((t) => t.organizationId === organizationId)!;
 
 const enrolmentOf = (id: string) => prisma.foundingTrialEnrolment.findUniqueOrThrow({ where: { id } });
 
@@ -207,9 +214,8 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const b = await business({ started: 40 });
     const status = async () =>
       (await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).subscriptionStatus;
-    const seenStartedAt = ago(40).toISOString();
-    const close = (seen: { early: boolean; seenFeedbackAt: string | null }) =>
-      applyFounderDecision(prisma, b.org.id, "close", NOW, { ...seen, seenStartedAt });
+    const close = async (seen: { early: boolean; seenFeedbackAt: string | null }) =>
+      applyFounderDecision(prisma, b.org.id, "close", NOW, { ...(await view(b.org.id)), ...seen });
     expect(await applyFounderDecision(prisma, b.org.id, "close", NOW)).toMatchObject({ ok: false });
     expect(await close({ early: false, seenFeedbackAt: null })).toMatchObject({ ok: false });
 
@@ -249,7 +255,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const b = await business();
     const at = (hours: number) => new Date(NOW.getTime() - hours * 60 * 60 * 1000);
     for (const [text, hours] of [["Refused by Linear", 3], ["Second request", 2], ["Third request", 1]] as const) {
-      await prisma.feedback.create({ data: { userId: b.owner.id, organizationId: b.org.id, whatHappened: text, createdAt: at(hours) } });
+      await inApp(b.owner.id, [b.org.id], text, at(hours));
     }
     await fileOutstanding(prisma, async ({ id, title }) => {
       if (title.includes("Refused by Linear")) throw new Error("Linear API 400");
@@ -269,9 +275,7 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const [was, now] = [await business({ started: 9 }), await business({ started: 9 })];
     const tech = await prisma.user.create({ data: { email: `${S}-mover@test.local`, organizationId: was.org.id } });
     made.push(tech.id);
-    await prisma.feedback.create({
-      data: { userId: tech.id, organizationId: was.org.id, whatHappened: "Before the move", createdAt: ago(1) },
-    });
+    await inApp(tech.id, [was.org.id], "Before the move", ago(1));
     await prisma.user.update({ where: { id: tech.id }, data: { organizationId: now.org.id } });
     expect((await run(now.owner.email)).sent).toHaveLength(1);
     expect(await prisma.outboundEmailDelivery.count({ where: { kind: mailKind(was.enrolmentId) } })).toBe(0);
@@ -432,38 +436,72 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect(await applyFounderDecision(prisma, fresh.org.id, "extra_week", NOW)).toMatchObject({ ok: false });
   });
 
-  it("files a request however many 'haven't used it' answers came first", async () => {
+  it("files a request however old it is, behind however many others", async () => {
     const b = await business({ started: 60 });
-    await prisma.feedback.createMany({
-      data: Array.from({ length: 210 }, () => ({
-        userId: b.owner.id, organizationId: b.org.id, whatDoing: UNUSED_TEXT, whatHappened: " ", createdAt: ago(50),
-      })),
+    for (let i = 0; i < 3; i++) await inApp(b.owner.id, [b.org.id], "", ago(50), 4);
+    const asked = await inApp(b.owner.id, [b.org.id], "Add a map", ago(45));
+    expect(await prisma.feedbackPlanningTicket.count({ where: { organizationId: b.org.id } })).toBe(1);
+    await prisma.feedbackPlanningTicket.update({ where: { feedbackId: asked.id }, data: { attempts: 50 } });
+    await fileOutstanding(prisma, async ({ id }) => ({ id, identifier: "RA-5", url: "https://linear.example/RA-5" }));
+    expect(await prisma.feedbackPlanningTicket.findUniqueOrThrow({ where: { feedbackId: asked.id } })).toMatchObject({
+      linearIdentifier: "RA-5",
     });
-    const asked = await prisma.feedback.create({
-      // Older than a month, and still owed.
-      data: { userId: b.owner.id, organizationId: b.org.id, whatHappened: "Add a map", createdAt: ago(45) },
-    });
-    const titles: string[] = [];
-    await fileOutstanding(prisma, async ({ id, title }) => {
-      titles.push(title);
-      return { id, identifier: "RA-5", url: "https://linear.example/RA-5" };
-    });
-    expect(titles.filter((t) => t.includes("Add a map"))).toHaveLength(1);
-    expect(await prisma.feedbackPlanningTicket.findUniqueOrThrow({ where: { feedbackId: asked.id } })).toMatchObject({ linearIdentifier: "RA-5" });
+  });
+
+  it("owes planning only what was said about the trial, not before it or long after", async () => {
+    const b = await business({ started: 80 });
+    await prisma.user.update({ where: { id: b.owner.id }, data: { subscriptionStatus: "ACTIVE", trialEndsAt: ago(40) } });
+    await inApp(b.owner.id, [b.org.id], "Before", ago(81));
+    const during = await inApp(b.owner.id, [b.org.id], "During", ago(50));
+    await inApp(b.owner.id, [b.org.id], "Long after", ago(5));
+    const owed = await prisma.feedbackPlanningTicket.findMany({ where: { organizationId: b.org.id }, select: { feedbackId: true } });
+    expect(owed.map((t) => t.feedbackId)).toEqual([during.id]);
+  });
+
+  it("stops owing planning a month after a trial moved to another business", async () => {
+    const b = await business({ started: 80 });
+    await prisma.foundingTrialEnrolment.update({ where: { id: b.enrolmentId }, data: { closedAt: ago(50) } });
+    await inApp(b.owner.id, [b.org.id], "Why we moved", ago(40));
+    await inApp(b.owner.id, [b.org.id], "Fifty days on", NOW);
     expect(await prisma.feedbackPlanningTicket.count({ where: { organizationId: b.org.id } })).toBe(1);
   });
 
-  it("files only what was said about the trial, not before it or long after", async () => {
+  it("still files a request when a new trial starts before it was filed", async () => {
     const b = await business({ started: 80 });
-    await prisma.user.update({ where: { id: b.owner.id }, data: { subscriptionStatus: "ACTIVE", trialEndsAt: ago(40) } });
-    const say = (whatHappened: string, createdAt: Date) =>
-      prisma.feedback.create({ data: { userId: b.owner.id, organizationId: b.org.id, whatHappened, createdAt } });
-    const [before, during, after] = [await say("Before", ago(81)), await say("During", ago(50)), await say("Long after", ago(5))];
-    const file = async ({ id }: { id: string }) => ({ id, identifier: "RA-6", url: "https://linear.example/RA-6" });
-    for (const f of [before, during, after]) await fileFeedbackById(prisma, f.id, file);
-    await fileOutstanding(prisma, file);
-    const filed = await prisma.feedbackPlanningTicket.findMany({ where: { organizationId: b.org.id }, select: { feedbackId: true } });
-    expect(filed.map((t) => t.feedbackId)).toEqual([during.id]);
+    const asked = await inApp(b.owner.id, [b.org.id], "From the first trial", ago(10));
+    await prisma.$transaction((tx) => enrolWithGrant(tx, b.org.id, { outcome: "extended" }, ago(1)));
+    expect(
+      await fileFeedbackById(prisma, asked.id, async ({ id }) => ({ id, identifier: "RA-7", url: "https://linear.example/RA-7" })),
+    ).toBe(true);
+  });
+
+  it("does not take a row of spaces for an answer", async () => {
+    const b = await business({ started: 9 });
+    const { id } = await inApp(b.owner.id, [b.org.id], " \u00a0\u3000\ufeff ", ago(1));
+    expect(await prisma.feedback.findUniqueOrThrow({ where: { id } })).toMatchObject({ whatHappened: null });
+    // However it got there.
+    await prisma.feedback.create({ data: { userId: b.owner.id, organizationId: b.org.id, whatHappened: "  ", createdAt: ago(1) } });
+    expect((await rowOf(b.org.id)).lastFeedbackAt).toBeNull();
+    expect((await run(b.owner.email)).sent).toHaveLength(1);
+  });
+
+  it("hears someone with two businesses, without telling either business", async () => {
+    const b = await business({ started: 40 });
+    const second = await prisma.organization.create({ data: { name: `${S}-two`, ownerId: b.owner.id } });
+    const { id } = await inApp(b.owner.id, [b.org.id, second.id], "Photos are slow", ago(1));
+    expect(await prisma.feedback.findUniqueOrThrow({ where: { id } })).toMatchObject({ organizationId: null });
+    expect((await run(b.owner.email)).sent).toEqual([]);
+    expect(await rowOf(b.org.id)).toMatchObject({
+      state: "on_track",
+      lastFeedbackAt: ago(1).toISOString(),
+      feedback: [{ id, unnamed: true }],
+    });
+    let filed = "";
+    await fileFeedbackById(prisma, id, async (issue) => {
+      filed = issue.description;
+      return { id: issue.id, identifier: "RA-8", url: "https://linear.example/RA-8" };
+    });
+    expect(filed).toContain("another of their businesses");
   });
 
   it("does not send again what another run is still sending", async () => {
@@ -523,6 +561,11 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     const old = await view(b.org.id);
     await prisma.$transaction((tx) => enrolWithGrant(tx, b.org.id, { outcome: "extended" }, ago(1)));
     expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, old)).toMatchObject({ ok: false });
+    // Nor from one left open while it was closed and opened again.
+    const left = await view(b.org.id);
+    expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, left)).toMatchObject({ ok: true });
+    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW)).toMatchObject({ ok: true });
+    expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, left)).toMatchObject({ ok: false });
     expect(await applyFounderDecision(prisma, b.org.id, "close", NOW, await view(b.org.id))).toMatchObject({ ok: true });
   });
 
@@ -536,6 +579,131 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect((await enrolmentOf(b.enrolmentId)).closedAt).toEqual(NOW);
     expect((await run(b.owner.email)).sent).toHaveLength(1);
     expect((await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).subscriptionStatus).toBe("TRIAL");
+  });
+
+  it("does not reopen a trial once the owner has had another, and offers no button for it", async () => {
+    const b = await business({ started: 10 });
+    await applyFounderDecision(prisma, b.org.id, "close", ago(5), await view(b.org.id));
+    expect((await rowOf(b.org.id)).canReopen).toBe(true);
+    const second = await prisma.organization.create({ data: { name: `${S}-later`, ownerId: b.owner.id } });
+    await prisma.user.update({ where: { id: b.owner.id }, data: { subscriptionStatus: "TRIAL", trialEndsAt: ago(1) } });
+    await prisma.$transaction((tx) => enrolWithGrant(tx, second.id, { outcome: "extended" }, ago(4)));
+    // That one has run out.
+    await prisma.user.update({ where: { id: b.owner.id }, data: { subscriptionStatus: "EXPIRED" } });
+    expect((await rowOf(b.org.id)).canReopen).toBe(false);
+    expect(await applyFounderDecision(prisma, b.org.id, "reopen", NOW)).toMatchObject({ ok: false });
+    // The one that moved was never closed by staff, so it has no button either.
+    const moved = await business();
+    await prisma.foundingTrialEnrolment.update({ where: { id: moved.enrolmentId }, data: { closedAt: NOW } });
+    expect((await rowOf(moved.org.id)).canReopen).toBe(false);
+  });
+
+  it("never ends a trial that is moving to another business at that moment", async () => {
+    const b = await business();
+    const second = await prisma.organization.create({ data: { name: `${S}-moving`, ownerId: b.owner.id } });
+    const seen = await view(b.org.id);
+    let closing: ReturnType<typeof applyFounderDecision> | undefined;
+    await prisma.$transaction(async (tx) => {
+      // As the grant does: the owner is locked first.
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${b.owner.id} FOR UPDATE`;
+      closing = applyFounderDecision(prisma, b.org.id, "close", NOW, seen);
+      await new Promise((done) => setTimeout(done, 300));
+      await enrolWithGrant(tx, second.id, { outcome: "kept_longer" }, NOW);
+    });
+    expect(await closing).toMatchObject({ ok: false });
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: b.owner.id } })).subscriptionStatus).toBe("TRIAL");
+  });
+
+  it("does not send to a business that turned the emails off after the run looked", async () => {
+    const pair = [await business({ endsIn: 15 }), await business({ endsIn: 15 })];
+    // The last write before the email is handed over.
+    const ledger = prisma.outboundEmailDelivery;
+    const create = ledger.create.bind(ledger);
+    const spy = vi.spyOn(ledger, "create").mockImplementation((async (args: Parameters<typeof create>[0]) => {
+      const row = await create(args);
+      if (args.data.kind === mailKind(pair[1].enrolmentId)) await setTrialEmails(prisma, pair[1].enrolmentId, false, NOW);
+      return row;
+    }) as never);
+    const sentTo: string[] = [];
+    const result = await runFoundingTrialProgramme({
+      db: prisma,
+      now: NOW,
+      send: async (mail) => {
+        sentTo.push(mail.to);
+        return { data: { id: "m" } };
+      },
+    });
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+    expect(sentTo).toContain(pair[0].owner.email);
+    expect(sentTo).not.toContain(pair[1].owner.email);
+    expect(result.mailUnavailable).toBe(false);
+  });
+
+  it("keeps the emails off when the trial moves to another of their businesses", async () => {
+    const b = await business({ endsIn: 15 });
+    await setTrialEmails(prisma, b.enrolmentId, false, NOW);
+    const second = await prisma.organization.create({ data: { name: `${S}-quiet`, ownerId: b.owner.id } });
+    await prisma.$transaction((tx) => enrolWithGrant(tx, second.id, { outcome: "kept_longer" }, NOW));
+    expect((await run(b.owner.email)).sent).toEqual([]);
+    // The link in an old email from the first business still speaks for them.
+    await setTrialEmails(prisma, b.enrolmentId, true, NOW);
+    expect((await run(b.owner.email)).sent).toHaveLength(1);
+    await setTrialEmails(prisma, b.enrolmentId, false, NOW);
+    expect(await prisma.foundingTrialEnrolment.findUniqueOrThrow({ where: { organizationId: second.id } })).toMatchObject({
+      emailsStoppedAt: NOW,
+    });
+  });
+
+  it("takes no feedback for a new trial from an old trial's email", async () => {
+    const b = await business({ started: 80 });
+    const old = readFeedbackToken(feedbackToken({ enrolmentId: b.enrolmentId, startedAt: ago(80) }))!;
+    await prisma.$transaction((tx) => enrolWithGrant(tx, b.org.id, { outcome: "extended" }, ago(1)));
+    expect(await recordTrialFeedback(prisma, { ...old, answer: "ok", text: "", now: NOW })).toEqual({
+      ok: false,
+      reason: "earlier_trial",
+    });
+  });
+
+  it("goes no further on a reminder we cannot say arrived", async () => {
+    const b = await business({ started: 40 });
+    const key = feedbackKey(ago(40), "reminder");
+    for (const k of [key, `${key}#2`]) await mailedEarlier(b.enrolmentId, k, ago(20));
+    await prisma.outboundEmailDelivery.updateMany({ where: { kind: mailKind(b.enrolmentId) }, data: { status: "AMBIGUOUS" } });
+    expect((await run(b.owner.email)).sent.map((m) => m.subject)).not.toContain("Do you want to keep your RestoreAssist trial?");
+    expect(await rowOf(b.org.id)).toMatchObject({ state: "email_problem", mayGiveExtraWeek: true });
+    expect(await applyFounderDecision(prisma, b.org.id, "extra_week", NOW)).toMatchObject({ ok: true });
+    expect(await rowOf(b.org.id)).toMatchObject({ state: "extra_week", emailsSent: 1 });
+  });
+
+  it("asks the founder to decide when silence comes too late for an extra week", async () => {
+    const b = await business({ started: 73, endsIn: 17 });
+    await prisma.feedback.create({ data: { userId: b.owner.id, organizationId: b.org.id, rating: 4, createdAt: ago(28) } });
+    await mailedEarlier(b.enrolmentId, feedbackKey(ago(28), "reminder"), ago(14));
+    const { sent } = await run(b.owner.email);
+    expect(sent).toEqual([]);
+    expect((await enrolmentOf(b.enrolmentId)).readyToCloseAt).toEqual(NOW);
+    const row = await rowOf(b.org.id);
+    expect(row.state).toBe("decide");
+    expect(row.stateText).toContain("no time left for an extra week");
+    // It stays marked, and only their own answer clears it.
+    const tomorrow = new Date(NOW.getTime() + DAY);
+    await run(b.owner.email, tomorrow);
+    expect((await enrolmentOf(b.enrolmentId)).readyToCloseAt).toEqual(NOW);
+    await inApp(b.owner.id, [b.org.id], "Sorry, flat out", tomorrow);
+    await run(b.owner.email, new Date(tomorrow.getTime() + DAY));
+    expect((await enrolmentOf(b.enrolmentId)).readyToCloseAt).toBeNull();
+  });
+
+  it("leaves everyone granted a trial alone when it cannot tell who is on the programme", async () => {
+    const b = await business();
+    const other = await business({ enrol: false });
+    await prisma.subscriptionEvent.create({ data: { userId: b.owner.id, eventType: "FOUNDING_TRIAL_GRANTED", payload: {} } });
+    const db = {
+      foundingTrialEnrolment: { findMany: async () => { throw new Error("down"); } },
+      subscriptionEvent: prisma.subscriptionEvent,
+    } as unknown as typeof prisma;
+    expect(await ownersInProgramme(db, [b.owner.id, other.owner.id])).toEqual(new Set([b.owner.id]));
   });
 
   it("starts emails only for the business the grant named", async () => {

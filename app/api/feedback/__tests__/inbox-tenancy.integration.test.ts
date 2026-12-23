@@ -135,6 +135,10 @@ describe.skipIf(!HAS_DB)("feedback inbox tenancy (WP-01)", () => {
     expect(await send(ids.adminA)).toBe(ids.orgA);
     await prisma.user.update({ where: { id: ids.adminA }, data: { organizationId: ids.orgB } });
     expect(await send(ids.adminA)).toBeNull();
+    // Nor may the business they work in now read it: it may be about the other.
+    const unnamed = await prisma.feedback.create({ data: { userId: ids.adminA, whatHappened: `${S} about one of two` } });
+    expect((await inbox(ids.adminB)).texts).not.toContain(`${S} about one of two`);
+    await prisma.feedback.delete({ where: { id: unnamed.id } });
     await prisma.user.update({ where: { id: ids.adminA }, data: { organizationId: ids.orgA } });
     expect(await send(ids.soloAdmin)).toBeNull();
   });

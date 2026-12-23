@@ -61,20 +61,41 @@ describe("/api/admin/founding-trial/cohort", () => {
 
   it("passes on what the founder saw when closing", async () => {
     const seenFeedbackAt = "2027-01-01T00:00:00.000Z";
-    const seenStartedAt = "2026-12-01T00:00:00.000Z";
-    await post({ organizationId: "o1", action: "close", early: true, seenFeedbackAt, seenStartedAt });
+    const seenUpdatedAt = "2026-12-01T00:00:00.000Z";
+    await post({ organizationId: "o1", action: "close", early: true, seenFeedbackAt, seenUpdatedAt });
     await post({ organizationId: "o1", action: "close" });
     expect(applyFounderDecision.mock.calls.map((c) => c[4])).toEqual([
-      { early: true, seenFeedbackAt, seenStartedAt },
-      // No start date matches no trial, so nothing is closed.
-      { early: false, seenFeedbackAt: null, seenStartedAt: "" },
+      { early: true, seenFeedbackAt, seenUpdatedAt },
+      // No time of change matches no trial, so nothing is closed.
+      { early: false, seenFeedbackAt: null, seenUpdatedAt: "" },
     ]);
   });
 
   it("does not say a trial is closed when it was reopened first", async () => {
     trialRecords.mockResolvedValue([{ row: { id: "e1", closedAt: null } }]);
     const res = await post({ organizationId: "o1", action: "close" });
-    expect((await res.json()).data).toEqual({ ok: true, emailed: false });
+    expect((await res.json()).data).toEqual({ ok: true, email: "reopened" });
+    expect(deliverTrialMail).not.toHaveBeenCalled();
+  });
+
+  it("says what became of the email that tells them", async () => {
+    const closed = (over: object) => ({
+      businessName: "Biz",
+      jobs: 0,
+      row: { id: "e1", startedAt: new Date(0), closedAt: new Date(1), emailsStoppedAt: null, organization: { timezone: "Australia/Brisbane", owner: { name: "Sam", email: "s@example.test", trialEndsAt: new Date(1) } }, ...over },
+      lastFeedbackAt: null,
+      history: { uncertain: new Set(), mailed: new Map() },
+    });
+    vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
+    const close = async () => (await (await post({ organizationId: "o1", action: "close" })).json()).data.email;
+    trialRecords.mockResolvedValue([closed({})]);
+    expect(await close()).toBe("sent");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    deliverTrialMail.mockRejectedValueOnce(new Error("550"));
+    expect(await close()).toBe("failed");
+    deliverTrialMail.mockClear();
+    trialRecords.mockResolvedValue([closed({ emailsStoppedAt: new Date(0) })]);
+    expect(await close()).toBe("emails_off");
     expect(deliverTrialMail).not.toHaveBeenCalled();
   });
 

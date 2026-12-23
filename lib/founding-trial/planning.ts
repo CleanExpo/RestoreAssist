@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { Prisma, type PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { readEnv } from "@/lib/env";
 import {
   DEFAULT_RA_TEAM_ID,
@@ -57,7 +57,11 @@ export function issueIdFor(feedbackId: string): string {
 
 const RATING_TEXT: Record<number, string> = { 1: "Not good", 2: "Not good", 3: "OK", 4: "Good", 5: "Good" };
 
-export function planningIssue(businessName: string, f: PlanningFeedback): { title: string; description: string } {
+export function planningIssue(
+  businessName: string,
+  f: PlanningFeedback,
+  unnamed = false,
+): { title: string; description: string } {
   // Typed by the customer, like the rest, so it is boxed like the rest.
   const name = businessName.replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
   const doing = f.whatDoing?.trim() ?? "";
@@ -75,6 +79,7 @@ export function planningIssue(businessName: string, f: PlanningFeedback): { titl
       `**Business**\n${quote(name)}`,
       `**How the week went:** ${f.rating === null ? "Not answered" : (RATING_TEXT[f.rating] ?? f.rating)}`,
       `**Received:** ${f.createdAt.toISOString().slice(0, 10)}`,
+      ...(unnamed ? ["This may be about another of their businesses. They did not say which."] : []),
       ...(doing ? [`**What they were doing**\n${quote(doing)}`] : []),
       ...(said ? [`**What they told us**\n${quote(said)}`] : []),
       ...(!said && !doing ? ["They gave no reason. The next step is a phone call."] : []),
@@ -108,28 +113,88 @@ export const fileInLinear: FileIssue = async ({ id, title, description }) => {
   throw new Error(reason);
 };
 
-/** Files one business's feedback. Returns true once it is on the board. */
-export async function fileFeedback(
+const feedbackSelect = {
+  id: true,
+  rating: true,
+  whatDoing: true,
+  whatHappened: true,
+  page: true,
+  createdAt: true,
+} as const;
+
+/**
+ * Notes a request as owed to planning. Called where feedback is saved, in the
+ * same transaction, so nothing that happens later can lose it: not a crash
+ * before it is filed, a new trial, or a move to another business.
+ *
+ * `organizationIds`: the businesses its author could mean. Closed trials count
+ * too: why a business left is worth as much as anything else.
+ */
+export async function oweToPlanning(
+  tx: Prisma.TransactionClient,
+  feedback: Pick<PlanningFeedback, "id" | "rating" | "whatDoing" | "whatHappened" | "createdAt">,
+  organizationIds: string[],
+): Promise<void> {
+  if (organizationIds.length === 0 || !belongsInFunnel(feedback)) return;
+  const trials = await tx.foundingTrialEnrolment.findMany({
+    where: { organizationId: { in: organizationIds } },
+    orderBy: { startedAt: "desc" },
+    take: organizationIds.length,
+    select: {
+      organizationId: true,
+      startedAt: true,
+      closedAt: true,
+      organization: { select: { owner: { select: { trialEndsAt: true } } } },
+    },
+  });
+  const at = feedback.createdAt.getTime();
+  const about = trials.find(({ startedAt, closedAt, organization }) => {
+    // The owner's date is no guide once their trial has moved to another business.
+    const ends = Math.min(
+      closedAt?.getTime() ?? Infinity,
+      organization.owner.trialEndsAt?.getTime() ?? startedAt.getTime() + TRIAL_DAYS * DAY_MS,
+    );
+    return at >= startedAt.getTime() && at <= ends + FILED_FOR_DAYS_AFTER * DAY_MS;
+  });
+  if (!about) return;
+  await tx.feedbackPlanningTicket.create({
+    data: { feedbackId: feedback.id, organizationId: about.organizationId },
+    select: { id: true },
+  });
+}
+
+/** Files one piece of feedback owed to planning. Returns true once it is on the board. */
+export async function fileFeedbackById(
   db: PrismaClient,
-  input: { organizationId: string; businessName: string; feedback: PlanningFeedback },
+  feedbackId: string,
   file: FileIssue = fileInLinear,
 ): Promise<boolean> {
-  const { feedback, organizationId } = input;
-  if (!belongsInFunnel(feedback)) return false;
-  const ticket = await db.feedbackPlanningTicket.upsert({
-    where: { feedbackId: feedback.id },
-    create: { feedbackId: feedback.id, organizationId },
-    update: {},
-    select: { filedAt: true },
+  const ticket = await db.feedbackPlanningTicket.findUnique({
+    where: { feedbackId },
+    select: {
+      filedAt: true,
+      organizationId: true,
+      feedback: { select: { ...feedbackSelect, organizationId: true } },
+    },
   });
+  if (!ticket) return false;
   if (ticket.filedAt) return true;
+  const business = await db.organization.findUnique({
+    where: { id: ticket.organizationId },
+    select: { name: true, tradingName: true },
+  });
+  const { feedback } = ticket;
   try {
     const issue = await file({
-      id: issueIdFor(feedback.id),
-      ...planningIssue(input.businessName, feedback),
+      id: issueIdFor(feedbackId),
+      ...planningIssue(
+        business?.tradingName || business?.name || "A business since removed",
+        feedback,
+        !feedback.organizationId,
+      ),
     });
     await db.feedbackPlanningTicket.update({
-      where: { feedbackId: feedback.id },
+      where: { feedbackId },
       data: {
         linearIdentifier: issue.identifier,
         linearUrl: issue.url,
@@ -141,9 +206,9 @@ export async function fileFeedback(
     });
     return true;
   } catch (err) {
-    reportError(err, { stage: "founding-trial.file-feedback", feedbackId: feedback.id });
+    reportError(err, { stage: "founding-trial.file-feedback", feedbackId });
     await db.feedbackPlanningTicket.update({
-      where: { feedbackId: feedback.id },
+      where: { feedbackId },
       data: {
         attempts: { increment: 1 },
         lastError: (err instanceof Error ? err.message : String(err)).slice(0, 500),
@@ -154,107 +219,30 @@ export async function fileFeedback(
   }
 }
 
-const feedbackSelect = {
-  id: true,
-  rating: true,
-  whatDoing: true,
-  whatHappened: true,
-  page: true,
-  createdAt: true,
-} as const;
-
 /**
- * The feedback a signed-in person just sent, if their business is on the
- * programme. The ordinary Feedback page counts the same as the emailed link.
- */
-export async function fileFeedbackById(
-  db: PrismaClient,
-  feedbackId: string,
-  file?: FileIssue,
-): Promise<void> {
-  const row = await db.feedback.findUnique({
-    where: { id: feedbackId },
-    select: { ...feedbackSelect, organizationId: true, planningTicket: { select: { id: true } } },
-  });
-  if (!row?.organizationId) return;
-  // Closed trials too: why a business left is worth as much as anything else.
-  const enrolment = await db.foundingTrialEnrolment.findUnique({
-    where: { organizationId: row.organizationId },
-    select: {
-      id: true,
-      organizationId: true,
-      startedAt: true,
-      organization: {
-        select: { name: true, tradingName: true, owner: { select: { trialEndsAt: true } } },
-      },
-    },
-  });
-  if (!enrolment) return;
-  const { trialEndsAt } = enrolment.organization.owner;
-  const lastDay = trialEndsAt?.getTime() ?? enrolment.startedAt.getTime() + TRIAL_DAYS * DAY_MS;
-  const aboutTheTrial =
-    row.createdAt >= enrolment.startedAt &&
-    row.createdAt.getTime() <= lastDay + FILED_FOR_DAYS_AFTER * DAY_MS;
-  // One already accepted for filing is still owed, whatever has changed since.
-  if (!aboutTheTrial && !row.planningTicket) return;
-  await fileFeedback(
-    db,
-    {
-      organizationId: enrolment.organizationId,
-      businessName: enrolment.organization.tradingName || enrolment.organization.name,
-      feedback: row,
-    },
-    file,
-  );
-}
-
-/**
- * Daily sweep: feedback Linear refused, or that was never tried. The database
- * picks out the requests, by the rules of belongsInFunnel and fileFeedbackById,
- * so "all good" answers never use up the sweep. Nothing is given up on: what
- * Linear keeps refusing goes last, so it cannot hold up the rest.
+ * Daily sweep of everything still owed: refused by Linear, or never tried.
+ * Nothing is given up on. What Linear keeps refusing goes last, so it cannot
+ * hold up the rest.
  */
 export async function fileOutstanding(
   db: PrismaClient,
   file?: FileIssue,
   stopAt = Infinity,
 ): Promise<{ filed: number; stillWaiting: number }> {
-  const waiting = await db.$queryRaw<Array<{ id: string; total: number }>>(Prisma.sql`
-    SELECT f."id", (count(*) OVER ())::int AS "total"
-    FROM "Feedback" f
-    JOIN "FoundingTrialEnrolment" e ON e."organizationId" = f."organizationId"
-    JOIN "Organization" o ON o."id" = e."organizationId"
-    JOIN "User" u ON u."id" = o."ownerId"
-    LEFT JOIN "FeedbackPlanningTicket" t ON t."feedbackId" = f."id"
-    WHERE t."filedAt" IS NULL
-      AND (
-        f."rating" <= 2
-        OR f."whatHappened" ~ '[^[:space:]]'
-        OR (f."whatDoing" ~ '[^[:space:]]' AND f."whatDoing" <> ${UNUSED_TEXT})
-      )
-      AND (
-        t."id" IS NOT NULL
-        OR (
-          f."createdAt" >= e."startedAt"
-          AND f."createdAt" <= COALESCE(u."trialEndsAt", e."startedAt" + make_interval(days => ${TRIAL_DAYS}::int))
-            + make_interval(days => ${FILED_FOR_DAYS_AFTER}::int)
-        )
-      )
-    ORDER BY COALESCE(t."attempts", 0), f."createdAt"
-    LIMIT ${SWEEP}`);
+  const waiting = await db.feedbackPlanningTicket.findMany({
+    where: { filedAt: null },
+    orderBy: [{ attempts: "asc" }, { createdAt: "asc" }],
+    take: SWEEP,
+    select: { feedbackId: true },
+  });
   let filed = 0;
   let refusedInARow = 0;
-  for (const { id } of waiting) {
+  for (const { feedbackId } of waiting) {
     if (Date.now() >= stopAt) break;
-    await fileFeedbackById(db, id, file);
-    const ticket = await db.feedbackPlanningTicket.findUnique({
-      where: { feedbackId: id },
-      select: { filedAt: true },
-    });
-    if (ticket?.filedAt) {
+    if (await fileFeedbackById(db, feedbackId, file)) {
       filed++;
       refusedInARow = 0;
     } else if (++refusedInARow >= GIVE_UP_AFTER) break;
   }
-  return { filed, stillWaiting: (waiting[0]?.total ?? 0) - filed };
+  return { filed, stillWaiting: await db.feedbackPlanningTicket.count({ where: { filedAt: null } }) };
 }

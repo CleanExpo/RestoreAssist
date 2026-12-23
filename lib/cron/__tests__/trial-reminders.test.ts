@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const userFindMany = vi.fn();
 const userUpdate = vi.fn();
 const enrolmentFindMany = vi.fn().mockResolvedValue([]);
+const grantFindMany = vi.fn().mockResolvedValue([]);
 const sendTrialExpiringEmail = vi.fn();
 
 vi.mock("@/lib/prisma", () => ({
@@ -14,6 +15,7 @@ vi.mock("@/lib/prisma", () => ({
     foundingTrialEnrolment: {
       findMany: (...args: unknown[]) => enrolmentFindMany(...args),
     },
+    subscriptionEvent: { findMany: (...args: unknown[]) => grantFindMany(...args) },
   },
 }));
 vi.mock("@/lib/email", () => ({
@@ -66,6 +68,14 @@ describe("sendTrialReminders delivery receipts", () => {
     deliverEmailOnce.mockResolvedValueOnce({ messageId: "m1", replayed: false });
 
     expect((await sendTrialReminders()).itemsProcessed).toBe(1);
+  });
+
+  it("but not to a Founding Trial business, which may have turned these emails off", async () => {
+    enrolmentFindMany.mockRejectedValueOnce(new Error("no such table"));
+    grantFindMany.mockResolvedValueOnce([{ userId: "trial_1" }]);
+
+    expect((await sendTrialReminders()).itemsProcessed).toBe(0);
+    expect(deliverEmailOnce).not.toHaveBeenCalled();
   });
 
   it("does not count or stamp a null email result", async () => {

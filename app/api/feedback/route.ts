@@ -11,8 +11,8 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { applyRateLimit } from "@/lib/rate-limiter";
+import { saveAppFeedback } from "@/lib/founding-trial/feedback";
 import { fileFeedbackById } from "@/lib/founding-trial/planning";
-import { lockBusiness } from "@/lib/founding-trial/records";
 import { reportError } from "@/lib/observability";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -53,36 +53,17 @@ export async function POST(request: NextRequest) {
 
       const author = await prisma.user.findUnique({
         where: { id: userId },
-        select: { organizationId: true, ownedOrganizations: { select: { id: true }, take: 2 } },
+        select: { organizationId: true, ownedOrganizations: { select: { id: true }, take: 50 } },
       });
-      // Someone linked to two businesses has not said which this is about, so it
-      // is not put down to either.
-      const linked = new Set(
-        [author?.organizationId, ...(author?.ownedOrganizations ?? []).map((o) => o.id)].filter(
+      const feedback = await saveAppFeedback(prisma, {
+        userId,
+        organizationIds: [author?.organizationId, ...(author?.ownedOrganizations ?? []).map((o) => o.id)].filter(
           (id): id is string => !!id,
         ),
-      );
-      const organizationId = linked.size === 1 ? [...linked][0] : null;
-      const feedback = await prisma.$transaction(async (tx) => {
-        // A trial being closed at this moment sees this, or happens after it.
-        if (organizationId) await lockBusiness(tx, organizationId);
-        return tx.feedback.create({
-          data: {
-            userId,
-            organizationId,
-            rating:
-              typeof rating === "number" && rating >= 1 && rating <= 5
-                ? rating
-                : null,
-            whatDoing:
-              typeof whatDoing === "string" ? whatDoing.slice(0, 2000) : null,
-            whatHappened:
-              typeof whatHappened === "string"
-                ? whatHappened.slice(0, 5000)
-                : null,
-            page: typeof page === "string" ? page.slice(0, 500) : null,
-          },
-        });
+        rating,
+        whatDoing,
+        whatHappened,
+        page,
       });
 
       // Trial businesses' feedback also goes to the planning board. The person
@@ -144,7 +125,13 @@ export async function GET(request: NextRequest) {
           inboxWhere = {
             OR: [
               { organizationId: orgId },
-              { organizationId: null, user: { organizationId: orgId } },
+              // No business named: only from someone who has no other business it
+              // could be about.
+              {
+                organizationId: null,
+                planningTicket: { is: null },
+                user: { organizationId: orgId, ownedOrganizations: { none: { id: { not: orgId } } } },
+              },
             ],
           };
         }

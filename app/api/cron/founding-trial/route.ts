@@ -16,7 +16,7 @@ const FILING_UNTIL_MS = 260_000;
 
 async function job(): Promise<CronJobResult> {
   const now = new Date();
-  const run = await runFoundingTrialProgramme({ db: prisma, now });
+  const run = await runFoundingTrialProgramme({ db: prisma });
   // The businesses' notices are out. A fault below must not mark the run failed
   // and lose that record, so each is reported and stepped over.
   const planning = await fileOutstanding(prisma, undefined, now.getTime() + FILING_UNTIL_MS).catch((err) => {

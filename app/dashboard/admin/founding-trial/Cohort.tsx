@@ -23,7 +23,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Textarea } from "@/components/ui/textarea";
 import { apiErrorMessage } from "@/lib/api-error-message";
 import { FEEDBACK_ANSWERS } from "@/lib/founding-trial/answers";
-import type { Cohort as CohortData, CohortRow } from "@/lib/founding-trial/cohort";
+import type { ClosedEmail, Cohort as CohortData, CohortRow } from "@/lib/founding-trial/cohort";
 
 const URL = "/api/admin/founding-trial/cohort";
 
@@ -59,6 +59,13 @@ const ratingText = (f: CohortRow["feedback"][number]) =>
         : f.rating === 3
           ? "OK"
           : "Good";
+
+const CLOSED: Record<ClosedEmail, string> = {
+  sent: "Trial closed and the business was emailed.",
+  failed: "Trial closed, but the email to the business did not go. Contact them yourself.",
+  emails_off: "Trial closed. They turned our emails off, so tell them yourself.",
+  reopened: "Someone reopened this trial straight after you closed it. No email was sent.",
+};
 
 type Act = (organizationId: string, action: string, extra?: Record<string, string | boolean | null>) => Promise<boolean>;
 
@@ -161,6 +168,11 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
                   </span>
                 )}
               </p>
+              {f.unnamed && (
+                <p className="mt-1 text-neutral-600 dark:text-neutral-400">
+                  This may be about another of their businesses. They did not say which.
+                </p>
+              )}
               {f.text && <p className="mt-1 whitespace-pre-wrap text-neutral-900 dark:text-white">{f.text}</p>}
             </li>
           ))}
@@ -193,7 +205,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
             </Button>
           </>
         )}
-        {row.state === "closed" && (
+        {row.canReopen && (
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(row.organizationId, "reopen")}>
             Reopen trial
           </Button>
@@ -213,8 +225,11 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
                     : "They have not had every reminder and the extra week yet."}
                 </strong>
               )}
-              Their free access ends now and we email {row.ownerEmail} to say so. Their jobs and
-              reports stay saved, and you can reopen the trial later.
+              Their free access ends now.{" "}
+              {row.state === "emails_off"
+                ? "They turned our emails off, so tell them yourself."
+                : `We email ${row.ownerEmail} to say so.`}{" "}
+              Their jobs and reports stay saved, and you can reopen the trial later.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -224,11 +239,11 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
                 void act(row.organizationId, "close", {
                   early: row.state !== "decide",
                   seenFeedbackAt: row.lastFeedbackAt,
-                  seenStartedAt: row.startedAt,
+                  seenUpdatedAt: row.updatedAt,
                 })
               }
             >
-              Close trial and email them
+              {row.state === "emails_off" ? "Close trial" : "Close trial and email them"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -276,11 +291,7 @@ export default function Cohort({ refreshKey }: { refreshKey: number }) {
         return false;
       }
       setNotice(
-        action === "close"
-          ? body.data?.emailed
-            ? "Trial closed and the business was emailed."
-            : "Trial closed, but the email to the business did not go. Contact them yourself."
-          : "Saved.",
+        action === "close" ? CLOSED[body.data?.email as ClosedEmail] ?? CLOSED.failed : "Saved.",
       );
       await load();
       return true;

@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient, type SubscriptionStatus } from "@prisma/client";
+import { FOUNDING_TRIAL_GRANTED_EVENT } from "@/lib/billing/complimentary";
 import { reportError } from "@/lib/observability";
 import { mailHistory, mailKind, type LedgerRow, type MailHistory } from "./delivery";
 import {
@@ -12,14 +13,24 @@ import {
 
 export type Db = PrismaClient | Prisma.TransactionClient;
 
-/** Feedback that says something: an empty form does not keep a trial alive. */
-export const SAYS_SOMETHING = {
-  OR: [
-    { rating: { not: null } },
-    { whatDoing: { not: null, notIn: [""] } },
-    { whatHappened: { not: null, notIn: [""] } },
-  ],
-} satisfies Prisma.FeedbackWhereInput;
+/**
+ * Feedback "f" heard from the business of enrolment "e", organisation "o", since
+ * its trial started. An empty form says nothing, so it does not count.
+ *
+ * Someone linked to two businesses has not said which they mean, so their
+ * feedback names neither and neither's inbox shows it. The programme still hears
+ * it: the founder sees it, and the trial business is not chased for silence.
+ */
+export const HEARD_FROM_BUSINESS = Prisma.sql`
+  f."createdAt" >= e."startedAt"
+  AND (f."rating" IS NOT NULL OR f."whatDoing" ~ '[^[:space:]]' OR f."whatHappened" ~ '[^[:space:]]')
+  AND (
+    f."organizationId" = o."id"
+    OR (
+      f."organizationId" IS NULL
+      AND f."userId" IN (SELECT m."id" FROM "User" m WHERE m."id" = o."ownerId" OR m."organizationId" = o."id")
+    )
+  )`;
 
 const enrolmentSelect = {
   id: true,
@@ -32,6 +43,7 @@ const enrolmentSelect = {
   readyToCloseAt: true,
   closedAt: true,
   closedPrior: true,
+  updatedAt: true,
   organization: {
     select: {
       name: true,
@@ -124,14 +136,15 @@ export async function trialRecords(
   });
   if (rows.length === 0) return [];
 
-  const orgIds = rows.map((r) => r.organizationId);
-  const earliest = new Date(Math.min(...rows.map((r) => r.startedAt.getTime())));
+  const ids = Prisma.join(rows.map((r) => r.id));
   const [feedback, jobs, ledger] = await Promise.all([
-    db.feedback.groupBy({
-      by: ["organizationId"],
-      where: { createdAt: { gte: earliest }, organizationId: { in: orgIds }, ...SAYS_SOMETHING },
-      _max: { createdAt: true },
-    }),
+    db.$queryRaw<Array<{ id: string; latest: Date }>>(Prisma.sql`
+      SELECT e."id", max(f."createdAt") AS "latest"
+      FROM "FoundingTrialEnrolment" e
+      JOIN "Organization" o ON o."id" = e."organizationId"
+      JOIN "Feedback" f ON ${HEARD_FROM_BUSINESS}
+      WHERE e."id" IN (${ids})
+      GROUP BY e."id"`),
     // Jobs since each business's own start, by its owner or its staff.
     db.$queryRaw<Array<{ id: string; jobs: number }>>(Prisma.sql`
       SELECT e."id", count(DISTINCT i."id")::int AS "jobs"
@@ -139,7 +152,7 @@ export async function trialRecords(
       JOIN "Organization" o ON o."id" = e."organizationId"
       JOIN "User" u ON u."id" = o."ownerId" OR u."organizationId" = o."id"
       JOIN "Inspection" i ON i."userId" = u."id" AND i."createdAt" >= e."startedAt"
-      WHERE e."id" IN (${Prisma.join(rows.map((r) => r.id))})
+      WHERE e."id" IN (${ids})
       GROUP BY e."id"`),
     db.outboundEmailDelivery.findMany({
       where: { kind: { in: rows.map((r) => mailKind(r.id)) } },
@@ -151,19 +164,16 @@ export async function trialRecords(
 
   const mailByKind = new Map<string, LedgerRow[]>();
   for (const m of ledger) mailByKind.set(m.kind, [...(mailByKind.get(m.kind) ?? []), m]);
-  const lastFeedback = new Map(feedback.map((g) => [g.organizationId, g._max.createdAt]));
+  const lastFeedback = new Map(feedback.map((f) => [f.id, f.latest]));
   const jobsOf = new Map(jobs.map((j) => [j.id, j.jobs]));
 
-  return rows.map((row) => {
-    const latest = lastFeedback.get(row.organizationId) ?? null;
-    return {
-      row,
-      businessName: row.organization.tradingName || row.organization.name,
-      lastFeedbackAt: latest && latest >= row.startedAt ? latest : null,
-      jobs: jobsOf.get(row.id) ?? 0,
-      history: mailHistory(row.id, mailByKind.get(mailKind(row.id)) ?? []),
-    };
-  });
+  return rows.map((row) => ({
+    row,
+    businessName: row.organization.tradingName || row.organization.name,
+    lastFeedbackAt: lastFeedback.get(row.id) ?? null,
+    jobs: jobsOf.get(row.id) ?? 0,
+    history: mailHistory(row.id, mailByKind.get(mailKind(row.id)) ?? []),
+  }));
 }
 
 export function factsOf(record: TrialRecord, now: Date): TrialFacts {
@@ -180,6 +190,7 @@ export function factsOf(record: TrialRecord, now: Date): TrialFacts {
     finalWeekUntil: finalWeekUntilOf(record),
     readyToCloseAt: row.readyToCloseAt,
     mailed: record.history.mailed,
+    uncertain: record.history.uncertain,
     lastMailAt: record.history.lastMailAt,
   };
 }
@@ -196,7 +207,10 @@ export function finalWeekUntilOf(record: TrialRecord): Date | null {
   return sentAt ? finalWeekEnd(sentAt) : null;
 }
 
-/** Past the extra week with nothing heard: the founder may close it as planned. */
+/**
+ * Silent through every step there was time for: the founder may close it as
+ * planned. That is the extra week, unless the trial was too near its end for one.
+ */
 export function awaitingDecision(record: TrialRecord, now: Date): boolean {
   // Feedback sent inside the app clears the mark only at the next daily run.
   return (
@@ -205,18 +219,23 @@ export function awaitingDecision(record: TrialRecord, now: Date): boolean {
   );
 }
 
+/** A step toward closing went out, but both tries had an unknown outcome. */
+export function stuckOnUnconfirmedMail(record: TrialRecord): boolean {
+  const since = silentSinceOf(record);
+  return (["reminder", "final_week"] as const).some((step) =>
+    record.history.uncertain.has(feedbackKey(since, step)),
+  );
+}
+
 /**
- * Whether staff may give the extra week themselves. Also when both tries at its
- * email had an unknown outcome: the daily run will not start it on that, so
- * without this the business would have no next step.
+ * Whether staff may give the extra week themselves. Also when we cannot say the
+ * reminders arrived: the daily run goes no further on that, so without this the
+ * business would have no next step. Never past the end of the trial.
  */
 export function mayGiveExtraWeek(record: TrialRecord, now: Date): boolean {
-  if (record.row.emailsStoppedAt) return false;
-  return (
-    awaitingDecision(record, now) ||
-    !!record.row.finalWeekUntil ||
-    record.history.uncertain.has(feedbackKey(silentSinceOf(record), "final_week"))
-  );
+  const { trialEndsAt } = record.row.organization.owner;
+  if (record.row.emailsStoppedAt || !trialEndsAt || finalWeekEnd(now) >= trialEndsAt) return false;
+  return awaitingDecision(record, now) || !!record.row.finalWeekUntil || stuckOnUnconfirmedMail(record);
 }
 
 export const silentSinceOf = (record: TrialRecord) =>
@@ -227,9 +246,26 @@ export const silentSinceOf = (record: TrialRecord) =>
   });
 
 /**
+ * Whether a closed trial can be put back: closed by the founder, not moved to
+ * another business, and the owner's account still exactly as the close left it.
+ * Any later trial moved its end date, and what came before is not owed again.
+ */
+export function canReopen(row: Pick<EnrolmentRow, "closedAt" | "closedPrior" | "organization">): boolean {
+  const { owner } = row.organization;
+  return (
+    !!row.closedAt &&
+    !!row.closedPrior &&
+    owner.subscriptionStatus === "EXPIRED" &&
+    !owner.subscriptionId &&
+    !owner.lifetimeAccess &&
+    owner.trialEndsAt?.getTime() === row.closedAt.getTime()
+  );
+}
+
+/**
  * Owners whose end-of-trial notices this programme sends, so the ordinary trial
- * reminder leaves them alone. If the read fails they get the ordinary reminder:
- * one email too many beats a trial that ends without a word.
+ * reminder leaves them alone. If the read fails, everyone ever granted a
+ * Founding Trial is left alone: one of them may have turned these emails off.
  */
 export async function ownersInProgramme(db: Db, ownerIds: string[]): Promise<Set<string>> {
   if (ownerIds.length === 0) return new Set();
@@ -242,7 +278,12 @@ export async function ownersInProgramme(db: Db, ownerIds: string[]): Promise<Set
     return new Set(rows.map((r) => r.organization.ownerId));
   } catch (err) {
     reportError(err, { stage: "founding-trial.owners-in-programme" });
-    return new Set();
+    const granted = await db.subscriptionEvent.findMany({
+      where: { userId: { in: ownerIds }, eventType: FOUNDING_TRIAL_GRANTED_EVENT },
+      distinct: ["userId"],
+      select: { userId: true },
+    });
+    return new Set(granted.map((g) => g.userId));
   }
 }
 

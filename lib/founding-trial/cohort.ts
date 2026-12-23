@@ -1,21 +1,26 @@
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { COMPLIMENTARY_PRICE_ID, FOUNDING_TRIAL_GRANTED_EVENT } from "@/lib/billing/complimentary";
 import { UNUSED_TEXT } from "./answers";
-import { REMINDER_AFTER_DAYS, calendarDays, feedbackKey } from "./policy";
+import { REMINDER_AFTER_DAYS, calendarDays } from "./policy";
 import {
-  SAYS_SOMETHING,
+  HEARD_FROM_BUSINESS,
   awaitingDecision,
+  canReopen,
   finalWeekUntilOf,
   grantIsFor,
   hasSubscribed,
   mayGiveExtraWeek,
   onTrial,
   silentSinceOf,
+  stuckOnUnconfirmedMail,
   trialRecords,
   type TrialRecord,
 } from "./records";
 
 /** What the founder sees: every trial business, worst first. */
+
+/** Pieces of feedback shown for each business. */
+const SHOWN = 5;
 
 export type CohortState =
   | "decide"
@@ -39,7 +44,8 @@ export interface CohortRow {
   ownerEmail: string;
   phone: string | null;
   timezone: string;
-  startedAt: string;
+  /** Sent back with Close, see CloseView. */
+  updatedAt: string;
   state: CohortState;
   stateText: string;
   daysLeft: number;
@@ -47,6 +53,7 @@ export interface CohortRow {
   lastFeedbackAt: string | null;
   feedbackPaused: boolean;
   mayGiveExtraWeek: boolean;
+  canReopen: boolean;
   jobs: number;
   emailsSent: number;
   feedback: Array<{
@@ -54,11 +61,16 @@ export interface CohortRow {
     at: string;
     rating: number | null;
     unused: boolean;
+    /** From someone with another business too, who did not say which it is about. */
+    unnamed: boolean;
     text: string | null;
     /** null: nothing to file. */
     ticket: { url: string | null; identifier: string | null; error: string | null } | null;
   }>;
 }
+
+/** What became of the email that tells a business its trial is closed. */
+export type ClosedEmail = "sent" | "failed" | "emails_off" | "reopened";
 
 export interface Cohort {
   trials: CohortRow[];
@@ -84,18 +96,21 @@ function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
     const advice = record.jobs
       ? `They have set up ${record.jobs} job${record.jobs === 1 ? "" : "s"}, so ring before you close it`
       : "They have not set up a job";
-    return ["decide", `No feedback for ${silent} days and the extra week is over. ${advice}`];
-  }
-  if (history.uncertain.has(feedbackKey(since, "final_week"))) {
-    return ["email_problem", `No feedback for ${silent} days, and we cannot confirm our emails arrive. Try calling`];
-  }
-  if (history.lastRefused) {
-    return ["email_problem", "Our last email to them was refused. Check the address or call"];
+    const why = finalWeekUntilOf(record)
+      ? "the extra week is over"
+      : "there is no time left for an extra week, so close it or let it end by itself";
+    return ["decide", `No feedback for ${silent} days and ${why}. ${advice}`];
   }
   const finalWeekUntil = finalWeekUntilOf(record);
   if (finalWeekUntil && silent >= REMINDER_AFTER_DAYS) {
     const left = Math.max(0, calendarDays(now, finalWeekUntil, timezone));
     return ["extra_week", `In the extra week, ${left} day${left === 1 ? "" : "s"} to go`];
+  }
+  if (stuckOnUnconfirmedMail(record)) {
+    return ["email_problem", `No feedback for ${silent} days, and we cannot confirm our emails arrive. Try calling`];
+  }
+  if (history.lastRefused) {
+    return ["email_problem", "Our last email to them was refused. Check the address or call"];
   }
   if (row.feedbackPausedAt) return ["on_track", "Feedback emails paused by you"];
   if (silent >= REMINDER_AFTER_DAYS) return ["quiet", `No feedback for ${silent} days`];
@@ -117,28 +132,16 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
     after = page[page.length - 1].row.id;
   }
 
-  const [feedback, free] = await Promise.all([
+  const [shown, free] = await Promise.all([
+    // Each business's own latest five, so a busy one cannot crowd out the rest.
     records.length
-      ? db.feedback.findMany({
-          where: {
-            ...SAYS_SOMETHING,
-            createdAt: { gte: new Date(Math.min(...records.map((r) => r.row.startedAt.getTime()))) },
-            organizationId: { in: records.map((r) => r.row.organizationId) },
-          },
-          orderBy: { createdAt: "desc" },
-          take: Math.max(500, records.length * 40),
-          select: {
-            id: true,
-            createdAt: true,
-            rating: true,
-            whatDoing: true,
-            whatHappened: true,
-            organizationId: true,
-            planningTicket: {
-              select: { linearUrl: true, linearIdentifier: true, filedAt: true, lastError: true },
-            },
-          },
-        })
+      ? db.$queryRaw<Array<{ enrolmentId: string; id: string }>>(Prisma.sql`
+          SELECT e."id" AS "enrolmentId", latest."id"
+          FROM "FoundingTrialEnrolment" e
+          JOIN "Organization" o ON o."id" = e."organizationId"
+          CROSS JOIN LATERAL (
+            SELECT f."id" FROM "Feedback" f WHERE ${HEARD_FROM_BUSINESS} ORDER BY f."createdAt" DESC LIMIT ${SHOWN}
+          ) latest`)
       : [],
     db.organization.findMany({
       where: {
@@ -180,9 +183,29 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
         },
       },
       orderBy: { createdAt: "asc" },
-      take: 100,
+      take: 1000,
     }),
   ]);
+  const feedback = shown.length
+    ? await db.feedback.findMany({
+        where: { id: { in: shown.map((s) => s.id) } },
+        orderBy: { createdAt: "desc" },
+        take: shown.length,
+        select: {
+          id: true,
+          createdAt: true,
+          rating: true,
+          whatDoing: true,
+          whatHappened: true,
+          organizationId: true,
+          planningTicket: {
+            select: { linearUrl: true, linearIdentifier: true, filedAt: true, lastError: true },
+          },
+        },
+      })
+    : [];
+  const shownFor = new Map<string, Set<string>>();
+  for (const s of shown) shownFor.set(s.enrolmentId, (shownFor.get(s.enrolmentId) ?? new Set()).add(s.id));
 
   const trials = records.map((record): CohortRow => {
     const { row } = record;
@@ -196,7 +219,7 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
       ownerEmail: organization.owner.email,
       phone: organization.phone || organization.owner.phone,
       timezone: organization.timezone,
-      startedAt: row.startedAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
       state,
       stateText,
       daysLeft: endsAt ? Math.max(0, calendarDays(now, endsAt, organization.timezone)) : 0,
@@ -204,16 +227,17 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
       lastFeedbackAt: record.lastFeedbackAt?.toISOString() ?? null,
       feedbackPaused: !!row.feedbackPausedAt,
       mayGiveExtraWeek: mayGiveExtraWeek(record, now),
+      canReopen: canReopen(row),
       jobs: record.jobs,
-      emailsSent: record.history.mailed.size,
+      emailsSent: record.history.mailed.size - record.history.uncertain.size,
       feedback: feedback
-        .filter((f) => f.createdAt >= row.startedAt && f.organizationId === row.organizationId)
-        .slice(0, 5)
+        .filter((f) => shownFor.get(row.id)?.has(f.id))
         .map((f) => ({
           id: f.id,
           at: f.createdAt.toISOString(),
           rating: f.rating,
           unused: f.whatDoing === UNUSED_TEXT,
+          unnamed: !f.organizationId,
           text: [f.whatDoing === UNUSED_TEXT ? null : f.whatDoing, f.whatHappened].filter(Boolean).join("\n") || null,
           ticket: f.planningTicket
             ? {

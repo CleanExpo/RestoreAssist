@@ -3,7 +3,9 @@
  * (lib/founding-trial) on a local database, day by day for the whole trial, and
  * counts where people would get stuck.
  *
- *   DATABASE_URL=postgresql://…@localhost:5432/ft_sim npx tsx scripts/founding-trial/simulate.ts
+ *   createdb ft_sim
+ *   DATABASE_URL=postgresql://…@localhost:5432/ft_sim npx prisma migrate deploy
+ *   DATABASE_URL=postgresql://…@localhost:5432/ft_sim npx tsx scripts/founding-trial/simulate.ts [businesses] [seed]
  *
  * The people are scripted: some answer every week, some are flat out, some go
  * on leave, some reply to the email instead of pressing the button, some never
@@ -16,32 +18,26 @@
  * It is simulated in memory with the same people and the same faults.
  *
  * No email is sent and Linear is never called: both are replaced by recorders.
- * Refuses any database that is not on this machine.
+ * It takes an empty database of its own (simulation-database.ts) and deletes nothing.
  */
 
 import { PrismaClient } from "@prisma/client";
-import { assertNoSignedFormCascade } from "@/lib/authority-forms/signed-record-guard";
 import { prisma } from "@/lib/prisma";
 import { fileFeedbackById, fileOutstanding, type FileIssue } from "@/lib/founding-trial/planning";
-import { mailKind } from "@/lib/founding-trial/delivery";
-import { recordTrialFeedback } from "@/lib/founding-trial/feedback";
+import { recordTrialFeedback, saveAppFeedback } from "@/lib/founding-trial/feedback";
 import { feedbackToken, readFeedbackToken } from "@/lib/founding-trial/feedback-link";
 import { applyFounderDecision } from "@/lib/founding-trial/enrolment";
 import { runFoundingTrialProgramme } from "@/lib/founding-trial/programme";
-import { calendarDays, localDay } from "@/lib/founding-trial/policy";
+import { NO_FINAL_WEEK_DAYS_LEFT, calendarDays, localDay } from "@/lib/founding-trial/policy";
 import { EmailDeliveryRejected } from "@/lib/email-delivery-errors";
+import { assertEmpty, assertSimulationUrl, wholeNumber } from "./simulation-database";
 
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
-const COUNT = Number(process.argv[2] ?? 1000);
-const SEED = Number(process.argv[3] ?? 1);
+const COUNT = wholeNumber(process.argv[2], 1000, 1);
+const SEED = wholeNumber(process.argv[3], 1, 0);
 const FIRST_DAY = Date.UTC(2027, 0, 4);
 const TRIAL_DAYS = 90;
-/** Every simulated business's enrolment id starts "sim-". */
-const MAIL = mailKind("sim-");
-
-const host = new URL(process.env.DATABASE_URL ?? "postgresql://none/none").hostname;
-if (!["localhost", "127.0.0.1"].includes(host)) throw new Error("Simulation runs on a local database only");
 
 /** Same seed, same people and same faults, whichever rules are being run. */
 function rng(seed: number): () => number {
@@ -234,11 +230,6 @@ class Real implements System {
   };
 
   async setUp(all: Business[]) {
-    // Its own rows only: this may be a database someone else is using.
-    await prisma.outboundEmailDelivery.deleteMany({ where: { kind: { startsWith: MAIL } } });
-    const simulated = { email: { endsWith: "@sim.test" } };
-    await assertNoSignedFormCascade(prisma, { user: simulated });
-    await prisma.user.deleteMany({ where: simulated });
     const tag = (b: Business) => `sim-${b.i}`;
     await prisma.user.createMany({
       data: all.map((b) => ({
@@ -278,24 +269,25 @@ class Real implements System {
       },
     });
     // The ledger stamps the wall clock; put its rows on the simulated day.
-    await prisma.$executeRaw`UPDATE "OutboundEmailDelivery" SET "updatedAt" = ${at} WHERE starts_with("kind", ${MAIL}) AND "updatedAt" BETWEEN ${wallClock} AND ${new Date()}`;
+    await prisma.$executeRaw`UPDATE "OutboundEmailDelivery" SET "updatedAt" = ${at} WHERE "updatedAt" BETWEEN ${wallClock} AND ${new Date()}`;
     this.linearDown = Math.floor((now - FIRST_DAY) / DAY) % 30 < 2;
     await fileOutstanding(prisma as PrismaClient, this.file);
     const ready = await prisma.foundingTrialEnrolment.findMany({
       where: { readyToCloseAt: { not: null }, closedAt: null },
-      select: { id: true },
+      select: { id: true, updatedAt: true },
     });
-    const waiting = new Set(ready.map((r) => r.id));
+    const waiting = new Map(ready.map((r) => [r.id, r.updatedAt]));
     for (const [i, { enrolment, org }] of this.ids) {
       const b = _all[i];
-      if (!waiting.has(enrolment) || b.subscribedAt) continue;
+      const seen = waiting.get(enrolment);
+      if (!seen || b.subscribedAt) continue;
       b.readyAt ??= now;
       // The founder looks two days later and closes, having rung first.
       if (now - b.readyAt >= 2 * DAY) {
         const closed = await applyFounderDecision(prisma as PrismaClient, org, "close", at, {
           early: false,
           seenFeedbackAt: b.answersAt.length ? new Date(b.answersAt.at(-1)!).toISOString() : null,
-          seenStartedAt: new Date(b.startedAt).toISOString(),
+          seenUpdatedAt: seen.toISOString(),
         });
         if (closed.ok) b.closedAt = now;
       }
@@ -307,14 +299,19 @@ class Real implements System {
     const text = b.random() < 0.5 ? `Made-up request ${b.i}-${at}` : "";
     let id: string;
     if (how === "app") {
-      const made = await prisma.feedback.create({
-        data: { userId: owner, organizationId: org, rating: 4, whatHappened: text || null, createdAt: new Date(at) },
-        select: { id: true },
+      const made = await saveAppFeedback(prisma as PrismaClient, {
+        userId: owner,
+        organizationIds: [org],
+        rating: 4,
+        whatDoing: null,
+        whatHappened: text,
+        page: null,
+        now: new Date(at),
       });
       id = made.id;
     } else {
       const recorded = await recordTrialFeedback(prisma as PrismaClient, {
-        enrolmentId: readFeedbackToken(feedbackToken(enrolment))!,
+        ...readFeedbackToken(feedbackToken({ enrolmentId: enrolment, startedAt: new Date(b.startedAt) }))!,
         answer: b.random() < 0.2 ? "bad" : "ok",
         text,
         now: new Date(at),
@@ -337,7 +334,7 @@ class Real implements System {
 
   async filed() {
     const given = await prisma.feedback.count({
-      where: { user: { email: { endsWith: "@sim.test" } }, OR: [{ whatHappened: { not: null } }, { rating: { lte: 2 } }] },
+      where: { OR: [{ whatHappened: { not: null } }, { rating: { lte: 2 } }] },
     });
     return { given, filed: this.filedIds.size };
   }
@@ -424,7 +421,9 @@ function stickingPoints(all: Business[]) {
     }
     if (b.readyAt) {
       const lastAnswer = b.answersAt.filter((a) => a < b.readyAt!).at(-1) ?? 0;
-      if (!got.some((m) => m.type === "final_week" && m.at > lastAnswer && m.at < b.readyAt!)) {
+      // Too near the end for an extra week, the founder is asked to decide instead.
+      const roomForExtraWeek = calendarDays(new Date(b.readyAt), new Date(b.endsAt), b.zone) > NO_FINAL_WEEK_DAYS_LEFT;
+      if (roomForExtraWeek && !got.some((m) => m.type === "final_week" && m.at > lastAnswer && m.at < b.readyAt!)) {
         add("queued to close without ever getting the extra-week email");
       }
       if (b.readyAt - lastAnswer < 14 * DAY) add("queued to close though feedback came in the 14 days before");
@@ -462,6 +461,8 @@ function summary(all: Business[]) {
 }
 
 async function main() {
+  assertSimulationUrl(process.env.DATABASE_URL);
+  await assertEmpty(prisma as PrismaClient);
   const literal = await simulate(new Literal());
   const real = new Real();
   const started = Date.now();

@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { EmailDeliveryPending } from "@/lib/email-delivery-ledger";
-import { EmailDeliveryNotAttempted } from "@/lib/email-delivery-errors";
+import { EmailDeliveryNotAttempted, EmailDeliveryWithdrawn } from "@/lib/email-delivery-errors";
 import { reportError } from "@/lib/observability";
 import {
   deliverTrialMail,
@@ -47,14 +47,13 @@ export interface ProgrammeRunResult {
 export function emailContext(record: TrialRecord, now: Date): EmailContext {
   const { owner, timezone } = record.row.organization;
   return {
-    enrolmentId: record.row.id,
+    trial: { enrolmentId: record.row.id, startedAt: record.row.startedAt },
     firstName: owner.name?.trim().split(/\s+/)[0] || "there",
     businessName: record.businessName,
     timezone,
     endsAt: owner.trialEndsAt ?? now,
     jobs: record.jobs,
     finalWeekUntil: finalWeekUntilOf(record) ?? finalWeekEnd(now),
-    emailsStopped: !!record.row.emailsStoppedAt,
   };
 }
 
@@ -84,11 +83,11 @@ export async function runFoundingTrialProgramme(deps: {
   for (;;) {
     const page = await trialRecords(db, { openOnly: true, after, take: PAGE });
     for (const record of page) {
-      if (!onTrial(record.row.organization.owner, clock())) continue;
       if (Date.now() >= stopAt) {
         result.outOfTime = true;
         return result;
       }
+      if (!onTrial(record.row.organization.owner, clock())) continue;
       result.checked++;
       try {
         await handle(record);
@@ -148,12 +147,20 @@ export async function runFoundingTrialProgramme(deps: {
             to: row.organization.owner.email,
             organizationId: row.organizationId,
           },
-          send,
+          // The last look before it leaves: they may have just turned these off.
+          send: async (mail) => {
+            const wanted = await db.foundingTrialEnrolment.count({
+              where: { id: row.id, emailsStoppedAt: null, closedAt: null },
+            });
+            if (!wanted) throw new EmailDeliveryWithdrawn("The business turned these emails off, or its trial closed");
+            return send(mail);
+          },
         });
       const isRetry = record.history.retry.has(key);
       try {
         await attempt(isRetry);
       } catch (err) {
+        if (err instanceof EmailDeliveryWithdrawn) return;
         // Every other notice can use its second attempt tomorrow. The last
         // chance has no tomorrow. Never while another run is still sending it.
         const lastChance = due.kind === "end_notice" && due.notice === 1;

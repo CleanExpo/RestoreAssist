@@ -4,7 +4,7 @@ import { verifyAdminFromDb, verifyPlatformSupportOperator } from "@/lib/admin-au
 import { apiError, fromException } from "@/lib/api-errors";
 import { authOptions } from "@/lib/auth";
 import { validateCsrf } from "@/lib/csrf";
-import { cohort } from "@/lib/founding-trial/cohort";
+import { cohort, type ClosedEmail } from "@/lib/founding-trial/cohort";
 import { deliverTrialMail, sendThroughProvider } from "@/lib/founding-trial/delivery";
 import { trialClosedEmail } from "@/lib/founding-trial/emails";
 import {
@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
 /**
  * POST { organizationId, action } where action is a founder decision, or
  * "add_feedback" with { answer, text } for what a business said on the phone.
- * "close" also takes { early, seenFeedbackAt, seenStartedAt }, see CloseView.
+ * "close" also takes { early, seenFeedbackAt, seenUpdatedAt }, see CloseView.
  */
 export async function POST(request: NextRequest) {
   const csrfErr = validateCsrf(request);
@@ -95,24 +95,25 @@ export async function POST(request: NextRequest) {
     const result = await applyFounderDecision(prisma, organizationId, action, new Date(), {
       early,
       seenFeedbackAt: text(body?.seenFeedbackAt),
-      seenStartedAt: text(body?.seenStartedAt) ?? "",
+      seenUpdatedAt: text(body?.seenUpdatedAt) ?? "",
     });
     if (!result.ok) {
       return apiError(request, { code: "CONFLICT", message: result.reason, status: 409 });
     }
-    const emailed = action === "close" ? await emailClosed(organizationId, early) : undefined;
-    return NextResponse.json({ data: { ok: true, emailed } });
+    const email = action === "close" ? await emailClosed(organizationId, early) : undefined;
+    return NextResponse.json({ data: { ok: true, email } });
   } catch (err) {
     return fromException(request, err, { stage: "admin.founding-trial.decision" });
   }
 }
 
 /** The trial is already closed; a failed email is reported, not undone. */
-async function emailClosed(organizationId: string, early: boolean): Promise<boolean> {
+async function emailClosed(organizationId: string, early: boolean): Promise<ClosedEmail> {
   try {
     const [record] = await trialRecords(prisma, { openOnly: false, organizationId, take: 1 });
     // Reopened already, by someone else: telling them it is closed would be wrong.
-    if (!record?.row.closedAt) return false;
+    if (!record?.row.closedAt) return "reopened";
+    if (record.row.emailsStoppedAt) return "emails_off";
     await deliverTrialMail({
       enrolmentId: record.row.id,
       key: `closed:${record.row.closedAt.toISOString()}`,
@@ -124,9 +125,9 @@ async function emailClosed(organizationId: string, early: boolean): Promise<bool
       },
       send: sendThroughProvider,
     });
-    return true;
+    return "sent";
   } catch (err) {
     reportError(err, { stage: "admin.founding-trial.closed-email", organizationId });
-    return false;
+    return "failed";
   }
 }

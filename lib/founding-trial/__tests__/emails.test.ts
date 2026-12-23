@@ -10,14 +10,13 @@ beforeAll(() => {
 });
 
 const ctx: EmailContext = {
-  enrolmentId: "enr1",
+  trial: { enrolmentId: "enr1", startedAt: new Date("2027-01-04T00:00:00Z") },
   firstName: "Sam",
   businessName: "Dry & <Sons>",
   timezone: "Australia/Brisbane",
   endsAt: new Date("2027-04-04T07:00:00Z"),
   jobs: 3,
   finalWeekUntil: new Date("2027-02-08T00:00:00Z"),
-  emailsStopped: false,
 };
 const notice = (daysLeft: number) =>
   trialEmail({ kind: "end_notice", key: "k", notice: 15, daysLeft }, ctx);
@@ -43,12 +42,16 @@ describe("Founding Trial emails", () => {
   });
 
   it("never says a tap alone is enough, because only Send records an answer", () => {
-    for (const step of ["weekly", "reminder", "final_week", "final_nudge"] as const) {
-      const { text } = trialEmail({ kind: "feedback", key: "k", step, silentDays: 30 }, ctx);
+    const steps = ["weekly", "reminder", "weekly_after_reminder", "final_week", "final_nudge"] as const;
+    const asking = [
+      ...steps.map((step) => trialEmail({ kind: "feedback", key: "k", step, silentDays: 30 }, ctx)),
+      notice(1),
+      trialClosedEmail(ctx, false),
+    ];
+    for (const { text } of asking) {
       expect(text).toMatch(/press Send/);
       expect(text).not.toMatch(/one tap/i);
     }
-    expect(notice(1).text).not.toMatch(/one tap/i);
   });
 
   it("gives every email a way to turn them off", () => {
@@ -65,12 +68,6 @@ describe("Founding Trial emails", () => {
     }
   });
 
-  it("sells and asks nothing when it closes the trial of a business that turned them off", () => {
-    const { text } = trialClosedEmail({ ...ctx, emailsStopped: true }, true);
-    expect(text).toContain("We have closed the free trial");
-    expect(text).not.toMatch(/plan|got in the way/);
-  });
-
   it("escapes the business name in HTML", () => {
     for (const mail of [notice(10), trialClosedEmail(ctx, false)]) {
       expect(mail.html).toContain("Dry &amp; &lt;Sons&gt;");
@@ -80,9 +77,11 @@ describe("Founding Trial emails", () => {
 });
 
 describe("feedback link", () => {
-  it("accepts only a token we signed for that enrolment", () => {
-    const token = feedbackToken("enr1");
-    expect(readFeedbackToken(token)).toBe("enr1");
+  it("accepts only a token we signed for that trial of that business", () => {
+    const token = feedbackToken(ctx.trial);
+    expect(readFeedbackToken(token)).toEqual(ctx.trial);
+    const later = String(ctx.trial.startedAt.getTime() + 1);
+    expect(readFeedbackToken(token.replace(String(ctx.trial.startedAt.getTime()), later))).toBeNull();
     expect(readFeedbackToken(token.replace("enr1", "enr2"))).toBeNull();
     expect(readFeedbackToken(`${token}x`)).toBeNull();
     expect(readFeedbackToken(null)).toBeNull();

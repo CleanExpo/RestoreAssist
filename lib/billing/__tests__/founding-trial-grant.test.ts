@@ -417,6 +417,7 @@ function makeRunDb(members: Array<string | null | Member> = []) {
     // proven on Postgres in lib/founding-trial.
     foundingTrialEnrolment: {
       findUnique: vi.fn(async () => null),
+      findFirst: vi.fn(async () => null),
       upsert: vi.fn(async (_args: unknown) => ({ id: "enr_1" })),
       updateMany: vi.fn(async (_args: unknown) => ({ count: 0 })),
     },
