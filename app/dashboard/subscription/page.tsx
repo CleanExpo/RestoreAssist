@@ -316,6 +316,11 @@ function SubscriptionPageContent() {
 
       if (!response.ok) {
         const errorData = await response.json();
+        // Already on a plan: billing is where to change it or settle a payment.
+        if (response.status === 409 && errorData.portalRequired && errorData.url) {
+          window.location.href = errorData.url;
+          return;
+        }
         throw new Error(
           apiErrorMessage(errorData) ?? "Failed to create checkout session",
         );
