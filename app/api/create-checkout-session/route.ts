@@ -240,7 +240,8 @@ export async function POST(request: NextRequest) {
           organization: { select: { country: true } },
         },
       });
-      const foundingTrialEnd = await foundingTrialEndFor(userId, user);
+      const askedAt = Date.now();
+      const foundingTrialEnd = await foundingTrialEndFor(userId, user, askedAt);
       const billingCountry = billingCountryFromOrg(
         user?.organization?.country,
       );
@@ -391,7 +392,7 @@ export async function POST(request: NextRequest) {
         grantStarted ||
         userNow?.subscriptionStatus !== user?.subscriptionStatus ||
         userNow?.trialEndsAt?.getTime() !== user?.trialEndsAt?.getTime() ||
-        (await foundingTrialEndFor(userId, userNow)) !== foundingTrialEnd
+        (await foundingTrialEndFor(userId, userNow, askedAt)) !== foundingTrialEnd
       ) {
         return trialChanging(request);
       }
@@ -433,24 +434,28 @@ function trialChanging(request: NextRequest): NextResponse {
   return response;
 }
 
-// Stripe refuses a trial_end less than 48 hours away.
-const STRIPE_MIN_TRIAL_MS = 48 * 60 * 60 * 1000;
+// Stripe refuses a trial_end less than 48 hours away. The extra ten minutes
+// cover the time between reading the clock and Stripe reading its own.
+const STRIPE_MIN_TRIAL_MS = (48 * 60 + 10) * 60 * 1000;
 
 /**
  * Founding Trial customers were promised the base plan free for 90 days, then
  * $99/month (founder decision 02/10/2026). If one subscribes early, the first
- * charge lands when the free days end, not on the upgrade day. Returns the Unix
- * trial_end for Checkout, or null to charge now (not a founding customer, or a
- * trial ending inside Stripe's 48-hour minimum).
+ * charge lands when the free days end, not on the upgrade day. In the last 48
+ * hours Stripe cannot hold a charge for so short a time, so it lands 48 hours
+ * after checkout instead: up to two more free days, never a charge inside the
+ * free ones. Returns the Unix trial_end for Checkout, or null to charge now (not
+ * a founding customer, or the free days are over).
  */
 async function foundingTrialEndFor(
   userId: string,
   user: { subscriptionStatus: string | null; trialEndsAt: Date | null } | null,
+  now: number,
 ): Promise<number | null> {
   if (user?.subscriptionStatus !== "TRIAL" || !user.trialEndsAt) return null;
   const end = new Date(user.trialEndsAt).getTime();
-  if (end - Date.now() < STRIPE_MIN_TRIAL_MS) return null;
+  if (end <= now) return null;
   return (await ownerHasFoundingTrial(prisma, userId))
-    ? Math.floor(end / 1000)
+    ? Math.floor(Math.max(end, now + STRIPE_MIN_TRIAL_MS) / 1000)
     : null;
 }

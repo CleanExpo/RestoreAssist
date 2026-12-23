@@ -52,6 +52,17 @@ describe("ownRecords", () => {
   });
 });
 
+describe("inside a transaction", () => {
+  it("asks only the transaction's own connection", async () => {
+    const tx = { user: { findUnique: vi.fn(db.user) } };
+    db.user.mockClear();
+    await ownRecords("u1", tx as never);
+    await ownsRecord("u1", on("2026-09-15T00:00:00Z"), tx as never);
+    expect(tx.user.findUnique).toHaveBeenCalledTimes(2);
+    expect(db.start.mock.calls.every((c) => c[3] === tx)).toBe(true);
+  });
+});
+
 describe("ownsRecord", () => {
   it("refuses the business's work and keeps the member's own", async () => {
     expect(await ownsRecord("u1", on("2026-09-15T00:00:00Z"))).toBe(false);

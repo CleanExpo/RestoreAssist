@@ -219,13 +219,14 @@ export async function POST(
     const imported: string[] = [];
     const errors: Array<{ id: string; error: string }> = [];
 
+    const own = await ownRecords(session.user.id);
     for (const externalClient of externalClients) {
       try {
         // Idempotent re-import: if this external record is already linked to
         // a Client that still exists, don't create another one.
         if (externalClient.contactId) {
           const existingLink = await prisma.client.findFirst({
-            where: { id: externalClient.contactId, ...(await ownRecords(session.user.id)), workspaceId },
+            where: { id: externalClient.contactId, ...own, workspaceId },
             select: { id: true },
           });
           if (existingLink) {
@@ -246,7 +247,7 @@ export async function POST(
         if (!email) {
           const existingPlaceholder = await prisma.client.findFirst({
             where: {
-              ...(await ownRecords(session.user.id)),
+              ...own,
               workspaceId,
               email: { in: [invalidPlaceholder, localPlaceholder] },
             },
@@ -259,7 +260,7 @@ export async function POST(
         // same-email row owned by another workspace before any update; the
         // scoped upsert below also protects a collision created after this read.
         const sameEmail = await prisma.client.findFirst({
-          where: { ...(await ownRecords(session.user.id)), email },
+          where: { userId: session.user.id, email },
           select: { workspaceId: true },
         });
         if (sameEmail && sameEmail.workspaceId !== workspaceId) {

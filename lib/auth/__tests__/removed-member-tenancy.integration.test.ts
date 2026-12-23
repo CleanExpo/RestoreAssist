@@ -14,11 +14,16 @@
  * the person's own.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@prisma/client";
+import { Pool } from "pg";
 import { prisma } from "@/lib/prisma";
 import {
   assertInspectionReadable,
   assertInspectionTenancy,
+  assertReportLinkable,
   assertReportTenancy,
+  reportLinkableInTx,
   resolveInspectionReach,
 } from "@/lib/auth/assert-tenancy";
 import { ownRecords } from "@/lib/auth/own-records";
@@ -240,6 +245,9 @@ describe.skipIf(!HAS_DB)("removed team member tenancy (WP-04)", () => {
     try {
       expect((await assertReportTenancy(session(ids.tech), report.id)).ok).toBe(false);
       expect((await assertReportTenancy(session(ids.owner), report.id)).ok).toBe(true);
+      // Nor start a job from it.
+      expect((await assertReportLinkable(session(ids.tech), report.id)).ok).toBe(false);
+      expect(await prisma.$transaction((tx) => reportLinkableInTx(tx, ids.tech, report.id))).toBe(false);
     } finally {
       await prisma.report.delete({ where: { id: report.id } });
     }
@@ -276,5 +284,21 @@ describe.skipIf(!HAS_DB)("removed team member tenancy (WP-04)", () => {
       ids.inspGhostBefore,
     );
     expect(owner.ok).toBe(false);
+  });
+
+  it("answers inside a transaction on the one connection it holds", async () => {
+    const pool = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: 1,
+      connectionTimeoutMillis: 2000,
+    });
+    const single = new PrismaClient({ adapter: new PrismaPg(pool) });
+    try {
+      const own = await single.$transaction((tx) => ownRecords(ids.tech, tx));
+      expect(own.NOT?.createdAt).toEqual({ gte: JOINED, lt: LEFT });
+    } finally {
+      await single.$disconnect();
+      await pool.end();
+    }
   });
 });

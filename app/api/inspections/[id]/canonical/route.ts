@@ -122,7 +122,7 @@ export async function PATCH(
       }
       if (Object.keys(data).length > 0) {
         await tx.inspection.updateMany({
-          where: { id, ...(await ownRecords(userId)) },
+          where: { id, ...(await ownRecords(userId, tx)) },
           data,
         });
       }
