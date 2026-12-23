@@ -43,6 +43,7 @@ import {
   pilotJudgeRubricFailures,
   resolveUnresolvedPilotJudge,
 } from "@/lib/pilot-tester/judge";
+import { PILOT_COMMITTED_ROWS } from "@/lib/pilot-tester/committed-cost";
 
 const judgePilotAssessment = (
   input: Omit<Parameters<typeof judgePilotAssessmentImpl>[0], "actorUserId"> & { actorUserId?: string },
@@ -134,7 +135,7 @@ describe("judgePilotAssessment", () => {
     budgetFindFirst.mockResolvedValue({
       id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
       failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [],
-      judgeReceipts: [], adjusterReceipts: [{ authorisedMaxCostUsd: 0.02 }],
+      judgeReceipts: [], adjusterReceipts: [{ authorisedMaxCostUsd: 0.02, costUsd: 0.02 }],
     });
     await expect(judgePilotAssessment({
       workspaceId: "ws-pilot", inspectionId: "inspection-1",
@@ -145,9 +146,11 @@ describe("judgePilotAssessment", () => {
   });
 
   it.each([
-    ["a confirmed charge with no saved assessment", "FAILED", [], false],
-    ["a saved assessment once", "SUCCEEDED", [{ costEstimateUsd: 0.01 }], true],
-  ])("counts %s", async (_name, status, assessmentGenerations, allowed) => {
+    ["a confirmed charge with no saved assessment, leaving enough", "FAILED", 0.02, null, 0.04, true],
+    ["a confirmed charge with no saved assessment, leaving too little", "FAILED", 0.02, null, 0.03, false],
+    ["a saved assessment", "SUCCEEDED", 0.01, "gen-1", 0.02, false],
+    ["a saved assessment once only", "SUCCEEDED", 0.01, "gen-1", 0.03, true],
+  ])("counts %s", async (_name, status, costUsd, assessmentGenerationId, reservedUsd, allowed) => {
     const payload = { assessmentGenerationId: "gen-1", report: { sections: [] } };
     assessmentGenerationFindFirst.mockResolvedValue({ pilotArtefactPayload: payload, pilotBudgetReservationId: "reservation-1" });
     requireAiTaskPolicy.mockReturnValue({
@@ -156,9 +159,9 @@ describe("judgePilotAssessment", () => {
       maxInputTokens: 120_000, maxOutputTokens: 400, maxEstimatedCostUsd: 0.02,
     });
     budgetFindFirst.mockResolvedValue({
-      id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
-      failedAttemptCostUsd: 0, assessmentGenerations,
-      generationReceipts: [{ status, costUsd: allowed ? 0.01 : 0.02, authorisedMaxCostUsd: 0.05 }],
+      id: "reservation-1", reservedUsd, judgeCostUsd: 0, adjusterCostUsd: 0,
+      failedAttemptCostUsd: 0, assessmentGenerations: assessmentGenerationId ? [{ id: assessmentGenerationId, costEstimateUsd: costUsd }] : [],
+      generationReceipts: [{ status, costUsd, assessmentGenerationId, authorisedMaxCostUsd: 0.05 }],
       judgeReceipts: [], adjusterReceipts: [],
     });
     createMessage.mockRejectedValue(new Error("reached the provider"));
@@ -167,6 +170,7 @@ describe("judgePilotAssessment", () => {
       assessmentSha256: sha256Json(payload), idempotencyKey: "judge-committed-123",
     })).rejects.toThrow(allowed ? /provider request failed/ : /cannot guarantee/);
     expect(createMessage).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(budgetFindFirst).toHaveBeenCalledWith(expect.objectContaining({ include: PILOT_COMMITTED_ROWS }));
   });
 
   it("counts an in-flight generation maximum before allowing a judge claim", async () => {
@@ -180,7 +184,7 @@ describe("judgePilotAssessment", () => {
     budgetFindFirst.mockResolvedValue({
       id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
       failedAttemptCostUsd: 0, assessmentGenerations: [],
-      generationReceipts: [{ authorisedMaxCostUsd: 0.02 }], judgeReceipts: [], adjusterReceipts: [],
+      generationReceipts: [{ authorisedMaxCostUsd: 0.02, costUsd: 0.02 }], judgeReceipts: [], adjusterReceipts: [],
     });
     createMessage.mockResolvedValue({
       content: [{ type: "text", text: JSON.stringify({

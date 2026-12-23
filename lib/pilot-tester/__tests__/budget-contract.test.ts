@@ -69,6 +69,8 @@ import {
   requirePilotWorkspace,
 } from "@/lib/pilot-tester/budget-contract";
 
+import { PILOT_COMMITTED_ROWS } from "@/lib/pilot-tester/committed-cost";
+
 const reconcilePilotBudget = (reservationId: string, workspaceId: string) =>
   reconcilePilotBudgetImpl(reservationId, workspaceId, "owner-1");
 const reservePilotBudget = (input: Omit<Parameters<typeof reservePilotBudgetImpl>[0], "actorUserId">) =>
@@ -115,24 +117,25 @@ describe("pilot generation maximum hold", () => {
   });
 
   it.each([
-    ["a confirmed charge with no saved assessment", { status: "FAILED", costUsd: 0.04 }, [], false],
-    ["a confirmed charge over the maximum", { status: "OVERAGE", costUsd: 0.09 }, [], false],
-    ["an unresolved request at its maximum", { status: "UNRESOLVED", costUsd: 0 }, [], false],
-    ["a request confirmed as not charged as nothing", { status: "NOT_CHARGED", costUsd: 0 }, [], true],
-    ["a saved assessment once", { status: "SUCCEEDED", costUsd: 0.02 }, [{ costEstimateUsd: 0.02 }], true],
-  ])("counts %s", async (_name, receipt, assessmentGenerations, allowed) => {
+    ["a confirmed charge with no saved assessment, leaving enough", "FAILED", 0.04, null, 0.09, true],
+    ["a confirmed charge with no saved assessment, leaving too little", "FAILED", 0.04, null, 0.08, false],
+    ["a charge over the maximum", "OVERAGE", 0.09, null, 0.1, false],
+    ["an unresolved request at its maximum", "UNRESOLVED", 0, null, 0.09, false],
+    ["a request that was not charged", "NOT_CHARGED", 0, null, 0.05, true],
+    ["a saved assessment", "SUCCEEDED", 0.02, "a", 0.06, false],
+    ["a saved assessment once only", "SUCCEEDED", 0.02, "a", 0.07, true],
+    ["a stored cost that is not a number", "FAILED", Number.NaN, null, 5, false],
+  ])("counts %s", async (_name, status, costUsd, assessmentGenerationId, reservedUsd, allowed) => {
     txFindFirst.mockResolvedValue({
-      reservedUsd: 0.08, judgeCostUsd: 0, adjusterCostUsd: 0, failedAttemptCostUsd: 0,
-      assessmentGenerations, generationReceipts: [{ ...receipt, authorisedMaxCostUsd: 0.05 }],
+      reservedUsd, judgeCostUsd: 0, adjusterCostUsd: 0, failedAttemptCostUsd: 0,
+      assessmentGenerations: assessmentGenerationId ? [{ id: assessmentGenerationId, costEstimateUsd: costUsd }] : [],
+      generationReceipts: [{ status, costUsd, assessmentGenerationId, authorisedMaxCostUsd: 0.05 }],
       judgeReceipts: [], adjusterReceipts: [],
     });
     const next = claim("generation-key-next");
     if (allowed) await expect(next).resolves.toMatchObject({ kind: "claim" });
     else await expect(next).rejects.toMatchObject({ code: "PILOT_RESERVATION_EXCEEDED" });
-
-    // Every receipt is read, not only the unfinished ones.
-    const { include } = txFindFirst.mock.calls.at(-1)![0];
-    expect(include.generationReceipts).not.toHaveProperty("where");
+    expect(txFindFirst).toHaveBeenLastCalledWith(expect.objectContaining({ include: PILOT_COMMITTED_ROWS }));
   });
 
   it("refuses the same canonical operation under a different key at a realistic maximum", async () => {
@@ -577,5 +580,25 @@ describe("pilot budget cost recording", () => {
     expect(txReservationUpdate).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ generationCostUsd: 0.07, totalActualCostUsd: 0.07 }),
     }));
+  });
+
+  it.each([
+    ["generation", txPilotGenerationCount],
+    ["judge", txPilotJudgeCount],
+    ["adjuster", txPilotAdjusterCount],
+  ])("does not close over a %s request that starts between its two steps", async (_kind, count) => {
+    txFindFirst.mockResolvedValue({
+      id: "reservation-1", workspaceId: "ws-pilot", ceilingUsd: 1, reservedUsd: 1,
+      reconciledAt: null, judgeCostUsd: 0, adjusterCostUsd: 0, failedAttemptCostUsd: 0,
+      generationReceipts: [],
+    });
+    count.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+
+    await expect(reconcilePilotBudget("reservation-1", "ws-pilot")).rejects.toMatchObject({
+      code: "PILOT_PROVIDER_OUTCOME_UNRESOLVED", status: 409,
+    });
+    // After the second step has taken the workspace lock.
+    expect(count.mock.invocationCallOrder[1]).toBeGreaterThan(txQueryRaw.mock.invocationCallOrder[1]);
+    expect(txReservationUpdate).not.toHaveBeenCalled();
   });
 });

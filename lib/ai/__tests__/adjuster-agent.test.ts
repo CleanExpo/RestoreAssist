@@ -55,6 +55,7 @@ vi.mock("@/lib/ai/task-policy", () => ({ requireAiTaskPolicy }));
 import { prisma } from "@/lib/prisma";
 import { restoreAssistAiDispatch } from "@/lib/ai/restoreassist-ai-client";
 import { resolveUnresolvedPilotAdjuster, runAdjusterAgent } from "@/lib/ai/adjuster-agent";
+import { PILOT_COMMITTED_ROWS } from "@/lib/pilot-tester/committed-cost";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -264,32 +265,34 @@ it("counts unresolved provider maxima as held capacity", async () => {
   budgetFindFirst.mockResolvedValue({
     id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
     failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [],
-    judgeReceipts: [{ authorisedMaxCostUsd: 0.02 }], adjusterReceipts: [],
+    judgeReceipts: [{ authorisedMaxCostUsd: 0.02, costUsd: 0.02 }], adjusterReceipts: [],
   });
   await expect(runAdjusterAgent("insp-001", {
     assessmentGenerationId: "gen-1", assessmentSha256, workspaceId: "ws-pilot", actorUserId: "pilot-owner",
   })).rejects.toThrow(/cannot guarantee/);
   expect(budgetFindFirst).toHaveBeenCalledWith(expect.objectContaining({
     include: expect.objectContaining({
-      judgeReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
+      judgeReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true, costUsd: true } },
     }),
   }));
   expect(mockDispatch).not.toHaveBeenCalled();
 });
 
 it.each([
-  ["a confirmed charge with no saved assessment", "FAILED", [], false],
-  ["a saved assessment once", "SUCCEEDED", [{ costEstimateUsd: 0.01 }], true],
-])("counts %s", async (_name, status, assessmentGenerations, allowed) => {
+  ["a confirmed charge with no saved assessment, leaving enough", "FAILED", 0.02, null, 0.04, true],
+  ["a confirmed charge with no saved assessment, leaving too little", "FAILED", 0.02, null, 0.03, false],
+  ["a saved assessment", "SUCCEEDED", 0.01, "gen-1", 0.02, false],
+  ["a saved assessment once only", "SUCCEEDED", 0.01, "gen-1", 0.03, true],
+])("counts %s", async (_name, status, costUsd, assessmentGenerationId, reservedUsd, allowed) => {
   const payload = { assessmentGenerationId: "gen-1" };
   mockFindGeneration.mockResolvedValue({
     id: "gen-1", workspaceId: "ws-pilot", pilotArtefactPayload: payload, pilotBudgetReservationId: "reservation-1",
   });
   requireAiTaskPolicy.mockReturnValue({ maxEstimatedCostUsd: 0.02 });
   budgetFindFirst.mockResolvedValue({
-    id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
-    failedAttemptCostUsd: 0, assessmentGenerations,
-    generationReceipts: [{ status, costUsd: allowed ? 0.01 : 0.02, authorisedMaxCostUsd: 0.05 }],
+    id: "reservation-1", reservedUsd, judgeCostUsd: 0, adjusterCostUsd: 0,
+    failedAttemptCostUsd: 0, assessmentGenerations: assessmentGenerationId ? [{ id: assessmentGenerationId, costEstimateUsd: costUsd }] : [],
+    generationReceipts: [{ status, costUsd, assessmentGenerationId, authorisedMaxCostUsd: 0.05 }],
     judgeReceipts: [], adjusterReceipts: [],
   });
   const refusal = await runAdjusterAgent("insp-001", {
@@ -300,6 +303,7 @@ it.each([
   if (allowed) expect(refusal).not.toMatch(/cannot guarantee/);
   else expect(refusal).toMatch(/cannot guarantee/);
   expect(receiptCreate).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  expect(budgetFindFirst).toHaveBeenCalledWith(expect.objectContaining({ include: PILOT_COMMITTED_ROWS }));
 });
 
 it("increments accounting for two successful assessment generations", async () => {
@@ -403,6 +407,28 @@ describe("runAdjusterAgent", () => {
     expect(budgetUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { adjusterCostUsd: { increment: 0.003 } } }));
     expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({
       userPrompt: expect.stringContaining(JSON.stringify(payload)),
+    }));
+  });
+
+  it("keeps the real cost on hold when it is over the maximum", async () => {
+    const payload = { assessmentGenerationId: "gen-1" };
+    requireAiTaskPolicy.mockReturnValue({ maxEstimatedCostUsd: 0.02 });
+    mockFindGeneration.mockResolvedValueOnce({
+      id: "gen-1", workspaceId: "ws-pilot", pilotArtefactPayload: payload, pilotBudgetReservationId: "reservation-1",
+    });
+    mockFindUnique.mockResolvedValueOnce(makeInspection());
+    mockDispatch.mockResolvedValueOnce({
+      text: aiJson("approve"), model: "gemma-4-31b-it", tier: "restoreassist", fellBackToBYOK: false,
+      durationMs: 500, estimatedCostUsd: 0.5, usage: { inputTokens: 100, outputTokens: 50 },
+    });
+
+    await expect(runAdjusterAgent("insp-001", {
+      assessmentGenerationId: "gen-1",
+      assessmentSha256: createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+      workspaceId: "ws-pilot", actorUserId: "pilot-owner",
+    })).rejects.toThrow(/exceeded the reserved maximum/);
+    expect(prisma.pilotAdjusterReceipt.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "UNRESOLVED", costUsd: 0.5 }),
     }));
   });
 

@@ -392,7 +392,7 @@ export async function runAdjusterAgent(
     throw new Error("Adjuster AI returned missing or invalid usage evidence");
   }
   if (requestedBinding && (pilotAuthorisedMaxCostUsd === null || pilotCostUsd > pilotAuthorisedMaxCostUsd)) {
-    await markPilotAdjusterUnresolved(pilotReceiptId!, "Adjuster provider cost exceeded the reserved maximum");
+    await markPilotAdjusterUnresolved(pilotReceiptId!, "Adjuster provider cost exceeded the reserved maximum", pilotCostUsd);
     throw new Error("Adjuster provider cost exceeded the reserved maximum");
   }
 
@@ -518,9 +518,11 @@ async function finalizePilotAdjuster(
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
-async function markPilotAdjusterUnresolved(receiptId: string, errorMessage: string) {
+/** `costUsd` is the charge when it is known, so that the budget holds all of it. */
+async function markPilotAdjusterUnresolved(receiptId: string, errorMessage: string, costUsd?: number) {
   await prisma.pilotAdjusterReceipt.updateMany({ where: { id: receiptId, status: "PENDING" }, data: {
     status: "UNRESOLVED", leaseExpiresAt: null, errorMessage,
+    ...(costUsd !== undefined ? { costUsd } : {}),
   } });
 }
 
