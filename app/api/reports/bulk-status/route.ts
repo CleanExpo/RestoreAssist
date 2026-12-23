@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { ReportStatus } from "@prisma/client";
 import {
   rateLimit,
@@ -129,7 +130,7 @@ export async function PATCH(request: NextRequest) {
       const updateResult = await prisma.report.updateMany({
         where: {
           id: { in: ownedIds },
-          userId: session.user.id, // Double-check user ownership
+          ...(await ownRecords(session.user.id)), // Double-check user ownership
         },
         data: {
           status: status.toUpperCase() as ReportStatus,

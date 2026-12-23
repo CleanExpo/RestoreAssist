@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { apiError, fromException } from "@/lib/api-errors";
 import { canAcknowledgeAiOwnership } from "@/lib/reports/ai-ownership";
 
@@ -25,7 +26,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
   try {
     const report = await prisma.report.findFirst({
-      where: { id, userId: session.user.id },
+      where: { id, ...(await ownRecords(session.user.id)) },
       select: {
         id: true,
         detailedReport: true,

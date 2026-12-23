@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownsRecord } from "@/lib/auth/own-records";
 import { generateDisputePack } from "@/lib/dispute-pack";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -50,6 +51,7 @@ export async function POST(
           inspectionNumber: true,
           status: true,
           userId: true,
+          createdAt: true,
         },
       });
 
@@ -61,7 +63,7 @@ export async function POST(
         });
       }
 
-      if (inspection.userId !== userId) {
+      if (!(await ownsRecord(userId, inspection))) {
         return apiError(request, {
           code: "FORBIDDEN",
           message: "Forbidden",

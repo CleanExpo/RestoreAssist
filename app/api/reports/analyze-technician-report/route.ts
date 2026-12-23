@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { withIdempotency } from "@/lib/idempotency";
 import {
@@ -83,7 +84,7 @@ export async function POST(request: NextRequest) {
 
       // Get the report
       const report = await prisma.report.findUnique({
-        where: { id: reportId, userId: user.id },
+        where: { id: reportId, ...(await ownRecords(user.id)) },
         include: { inspection: { select: { claimType: true } } },
       });
 

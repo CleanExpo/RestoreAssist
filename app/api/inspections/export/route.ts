@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ownRecords } from "@/lib/auth/own-records";
 import { fromException } from "@/lib/api-errors";
 import { toCsv } from "@/lib/csv/csv-cell";
 import { INACTIVE_INSPECTION_STATUSES } from "@/lib/inspections/active-status";
@@ -17,7 +18,9 @@ export async function GET(request: NextRequest) {
     const to = searchParams.get("to");
     const status = searchParams.get("status");
 
-    const where: Record<string, unknown> = { userId: session.user.id };
+    const where: Record<string, unknown> = {
+      ...(await ownRecords(session.user.id)),
+    };
     if (from || to) {
       const createdAt: Record<string, Date> = {};
       if (from) createdAt.gte = new Date(from);
