@@ -144,6 +144,31 @@ describe("judgePilotAssessment", () => {
     expect(createMessage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a confirmed charge with no saved assessment", "FAILED", [], false],
+    ["a saved assessment once", "SUCCEEDED", [{ costEstimateUsd: 0.01 }], true],
+  ])("counts %s", async (_name, status, assessmentGenerations, allowed) => {
+    const payload = { assessmentGenerationId: "gen-1", report: { sections: [] } };
+    assessmentGenerationFindFirst.mockResolvedValue({ pilotArtefactPayload: payload, pilotBudgetReservationId: "reservation-1" });
+    requireAiTaskPolicy.mockReturnValue({
+      allowedProviderFamilies: ["anthropic-premium"], requiresTenantContext: true,
+      requiresUsageLogging: true, requiresBudgetCheck: true, allowsFallback: false,
+      maxInputTokens: 120_000, maxOutputTokens: 400, maxEstimatedCostUsd: 0.02,
+    });
+    budgetFindFirst.mockResolvedValue({
+      id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
+      failedAttemptCostUsd: 0, assessmentGenerations,
+      generationReceipts: [{ status, costUsd: allowed ? 0.01 : 0.02, authorisedMaxCostUsd: 0.05 }],
+      judgeReceipts: [], adjusterReceipts: [],
+    });
+    createMessage.mockRejectedValue(new Error("reached the provider"));
+    await expect(judgePilotAssessment({
+      workspaceId: "ws-pilot", inspectionId: "inspection-1", assessmentGenerationId: "gen-1",
+      assessmentSha256: sha256Json(payload), idempotencyKey: "judge-committed-123",
+    })).rejects.toThrow(allowed ? /provider request failed/ : /cannot guarantee/);
+    expect(createMessage).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  });
+
   it("counts an in-flight generation maximum before allowing a judge claim", async () => {
     const payload = { assessmentGenerationId: "gen-1", report: { sections: [] } };
     assessmentGenerationFindFirst.mockResolvedValue({ pilotArtefactPayload: payload, pilotBudgetReservationId: "reservation-1" });

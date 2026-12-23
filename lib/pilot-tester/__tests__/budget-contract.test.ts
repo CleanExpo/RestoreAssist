@@ -114,6 +114,27 @@ describe("pilot generation maximum hold", () => {
     inputSha256: "a".repeat(64), idempotencyKey, authorisedMaxCostUsd: 0.05,
   });
 
+  it.each([
+    ["a confirmed charge with no saved assessment", { status: "FAILED", costUsd: 0.04 }, [], false],
+    ["a confirmed charge over the maximum", { status: "OVERAGE", costUsd: 0.09 }, [], false],
+    ["an unresolved request at its maximum", { status: "UNRESOLVED", costUsd: 0 }, [], false],
+    ["a request confirmed as not charged as nothing", { status: "NOT_CHARGED", costUsd: 0 }, [], true],
+    ["a saved assessment once", { status: "SUCCEEDED", costUsd: 0.02 }, [{ costEstimateUsd: 0.02 }], true],
+  ])("counts %s", async (_name, receipt, assessmentGenerations, allowed) => {
+    txFindFirst.mockResolvedValue({
+      reservedUsd: 0.08, judgeCostUsd: 0, adjusterCostUsd: 0, failedAttemptCostUsd: 0,
+      assessmentGenerations, generationReceipts: [{ ...receipt, authorisedMaxCostUsd: 0.05 }],
+      judgeReceipts: [], adjusterReceipts: [],
+    });
+    const next = claim("generation-key-next");
+    if (allowed) await expect(next).resolves.toMatchObject({ kind: "claim" });
+    else await expect(next).rejects.toMatchObject({ code: "PILOT_RESERVATION_EXCEEDED" });
+
+    // Every receipt is read, not only the unfinished ones.
+    const { include } = txFindFirst.mock.calls.at(-1)![0];
+    expect(include.generationReceipts).not.toHaveProperty("where");
+  });
+
   it("refuses the same canonical operation under a different key at a realistic maximum", async () => {
     txFindFirst.mockResolvedValue({
       reservedUsd: 5, judgeCostUsd: 0, adjusterCostUsd: 0, failedAttemptCostUsd: 0,

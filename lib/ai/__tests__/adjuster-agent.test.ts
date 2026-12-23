@@ -170,7 +170,7 @@ beforeEach(() => {
   budgetUpdateMany.mockResolvedValue({ count: 1 });
   budgetFindFirst.mockResolvedValue({
     id: "reservation-1", reservedUsd: 5, judgeCostUsd: 0, adjusterCostUsd: 0,
-    failedAttemptCostUsd: 0, assessmentGenerations: [], judgeReceipts: [], adjusterReceipts: [],
+    failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [], judgeReceipts: [], adjusterReceipts: [],
   });
   transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn({
     $queryRaw: vi.fn(),
@@ -263,7 +263,7 @@ it("counts unresolved provider maxima as held capacity", async () => {
   requireAiTaskPolicy.mockReturnValue({ maxEstimatedCostUsd: 0.02 });
   budgetFindFirst.mockResolvedValue({
     id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
-    failedAttemptCostUsd: 0, assessmentGenerations: [],
+    failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [],
     judgeReceipts: [{ authorisedMaxCostUsd: 0.02 }], adjusterReceipts: [],
   });
   await expect(runAdjusterAgent("insp-001", {
@@ -275,6 +275,31 @@ it("counts unresolved provider maxima as held capacity", async () => {
     }),
   }));
   expect(mockDispatch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["a confirmed charge with no saved assessment", "FAILED", [], false],
+  ["a saved assessment once", "SUCCEEDED", [{ costEstimateUsd: 0.01 }], true],
+])("counts %s", async (_name, status, assessmentGenerations, allowed) => {
+  const payload = { assessmentGenerationId: "gen-1" };
+  mockFindGeneration.mockResolvedValue({
+    id: "gen-1", workspaceId: "ws-pilot", pilotArtefactPayload: payload, pilotBudgetReservationId: "reservation-1",
+  });
+  requireAiTaskPolicy.mockReturnValue({ maxEstimatedCostUsd: 0.02 });
+  budgetFindFirst.mockResolvedValue({
+    id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
+    failedAttemptCostUsd: 0, assessmentGenerations,
+    generationReceipts: [{ status, costUsd: allowed ? 0.01 : 0.02, authorisedMaxCostUsd: 0.05 }],
+    judgeReceipts: [], adjusterReceipts: [],
+  });
+  const refusal = await runAdjusterAgent("insp-001", {
+    assessmentGenerationId: "gen-1",
+    assessmentSha256: createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+    workspaceId: "ws-pilot", actorUserId: "pilot-owner",
+  }).then(() => "", (error: Error) => error.message);
+  if (allowed) expect(refusal).not.toMatch(/cannot guarantee/);
+  else expect(refusal).toMatch(/cannot guarantee/);
+  expect(receiptCreate).toHaveBeenCalledTimes(allowed ? 1 : 0);
 });
 
 it("increments accounting for two successful assessment generations", async () => {
@@ -339,7 +364,7 @@ describe("runAdjusterAgent", () => {
     requireAiTaskPolicy.mockReturnValue({ maxEstimatedCostUsd: 0.02 });
     budgetFindFirst.mockResolvedValue({
       id: "reservation-1", reservedUsd: 0.01, judgeCostUsd: 0, adjusterCostUsd: 0,
-      failedAttemptCostUsd: 0, assessmentGenerations: [], judgeReceipts: [], adjusterReceipts: [],
+      failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [], judgeReceipts: [], adjusterReceipts: [],
     });
     await expect(runAdjusterAgent("insp-001", {
       assessmentGenerationId: "gen-1", assessmentSha256, workspaceId: "ws-pilot", actorUserId: "pilot-owner",

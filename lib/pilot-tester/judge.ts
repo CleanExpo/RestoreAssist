@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { Prisma } from "@prisma/client";
+import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
 import { prisma } from "@/lib/prisma";
 import { requireAiTaskPolicy } from "@/lib/ai/task-policy";
 import {
@@ -300,19 +301,10 @@ async function claimJudgeReceipt(input: {
     }
     const reservation = await tx.pilotBudgetReservation.findFirst({
       where: { id: generation.pilotBudgetReservationId, workspaceId: input.workspaceId, reconciledAt: null },
-      include: {
-        assessmentGenerations: { select: { costEstimateUsd: true } },
-        generationReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-        judgeReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-        adjusterReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-      },
+      include: PILOT_COMMITTED_ROWS,
     });
     if (!reservation) throw new PilotJudgeError(404, "Active pilot reservation not found");
-    const committed = reservation.assessmentGenerations.reduce((sum, row) => sum + Number(row.costEstimateUsd ?? 0), 0) +
-      Number(reservation.judgeCostUsd ?? 0) + Number(reservation.adjusterCostUsd ?? 0) + Number(reservation.failedAttemptCostUsd ?? 0) +
-      (reservation.generationReceipts ?? []).reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0) +
-      reservation.judgeReceipts.reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0) +
-      reservation.adjusterReceipts.reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0);
+    const committed = pilotCommittedUsd(reservation);
     const remaining = Number(reservation.reservedUsd) - committed;
     if (!Number.isFinite(remaining) || remaining + 1e-9 < authorisedMaxCostUsd) {
       throw new PilotJudgeError(409, "Pilot reservation cannot guarantee the judge maximum cost");

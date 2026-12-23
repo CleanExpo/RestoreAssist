@@ -14,6 +14,7 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
+import { PILOT_COMMITTED_ROWS, pilotCommittedUsd } from "@/lib/pilot-tester/committed-cost";
 import { prisma } from "@/lib/prisma";
 import { loadMakeSafeCompletion } from "@/lib/compliance/make-safe-list";
 import { restoreAssistAiDispatch } from "@/lib/ai/restoreassist-ai-client";
@@ -476,19 +477,10 @@ async function claimPilotAdjuster(input: {
         id: input.reservationId, workspaceId: input.workspaceId,
         reconciledAt: null, expiresAt: { gt: new Date() },
       },
-      include: {
-        assessmentGenerations: { select: { costEstimateUsd: true } },
-        generationReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-        judgeReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-        adjusterReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true } },
-      },
+      include: PILOT_COMMITTED_ROWS,
     });
     if (!activeReservation) throw new Error("Active pilot budget reservation not found for adjuster request");
-    const committed = activeReservation.assessmentGenerations.reduce((sum, row) => sum + Number(row.costEstimateUsd ?? 0), 0) +
-      Number(activeReservation.judgeCostUsd ?? 0) + Number(activeReservation.adjusterCostUsd ?? 0) + Number(activeReservation.failedAttemptCostUsd ?? 0) +
-      (activeReservation.generationReceipts ?? []).reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0) +
-      activeReservation.judgeReceipts.reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0) +
-      activeReservation.adjusterReceipts.reduce((sum, row) => sum + Number(row.authorisedMaxCostUsd), 0);
+    const committed = pilotCommittedUsd(activeReservation);
     const remaining = Number(activeReservation.reservedUsd) - committed;
     if (!Number.isFinite(remaining) || remaining + 1e-9 < input.authorisedMaxCostUsd) {
       throw new Error("Pilot reservation cannot guarantee the adjuster maximum cost");
