@@ -265,16 +265,12 @@ it("counts unresolved provider maxima as held capacity", async () => {
   budgetFindFirst.mockResolvedValue({
     id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
     failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [],
-    judgeReceipts: [{ authorisedMaxCostUsd: 0.02, costUsd: 0.02 }], adjusterReceipts: [],
+    judgeReceipts: [{ status: "PENDING", authorisedMaxCostUsd: 0.02, costUsd: 0.02 }], adjusterReceipts: [],
   });
   await expect(runAdjusterAgent("insp-001", {
     assessmentGenerationId: "gen-1", assessmentSha256, workspaceId: "ws-pilot", actorUserId: "pilot-owner",
   })).rejects.toThrow(/cannot guarantee/);
-  expect(budgetFindFirst).toHaveBeenCalledWith(expect.objectContaining({
-    include: expect.objectContaining({
-      judgeReceipts: { where: { status: { in: ["PENDING", "UNRESOLVED"] } }, select: { authorisedMaxCostUsd: true, costUsd: true } },
-    }),
-  }));
+  expect(budgetFindFirst).toHaveBeenCalledWith(expect.objectContaining({ include: PILOT_COMMITTED_ROWS }));
   expect(mockDispatch).not.toHaveBeenCalled();
 });
 
@@ -325,8 +321,8 @@ it("increments accounting for two successful assessment generations", async () =
     assessmentGenerationId: "gen-2", assessmentSha256: createHash("sha256").update('{"assessmentGenerationId":"gen-2"}').digest("hex"),
     workspaceId: "ws-pilot", actorUserId: "pilot-owner",
   });
-  expect(budgetUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { adjusterCostUsd: { increment: 0.003 } } }));
-  expect(budgetUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { adjusterCostUsd: { increment: 0.004 } } }));
+  expect(receiptUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "SUCCEEDED", costUsd: 0.003 }) }));
+  expect(receiptUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "SUCCEEDED", costUsd: 0.004 }) }));
 });
 
   it("records an adjuster recovery charge above the immutable held maximum as overage", async () => {
@@ -404,7 +400,7 @@ describe("runAdjusterAgent", () => {
 
     const result = await runAdjusterAgent("insp-001", { assessmentGenerationId: "gen-1", assessmentSha256, workspaceId: "ws-pilot", actorUserId: "pilot-owner" });
     expect(result).toMatchObject({ assessmentGenerationId: "gen-1", assessmentSha256, costUsd: 0.003, failedAttemptCostUsd: 0 });
-    expect(budgetUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { adjusterCostUsd: { increment: 0.003 } } }));
+    expect(budgetUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { reconciledAt: null } }));
     expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({
       userPrompt: expect.stringContaining(JSON.stringify(payload)),
     }));
@@ -428,7 +424,8 @@ describe("runAdjusterAgent", () => {
       workspaceId: "ws-pilot", actorUserId: "pilot-owner",
     })).rejects.toThrow(/exceeded the reserved maximum/);
     expect(prisma.pilotAdjusterReceipt.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ status: "UNRESOLVED", costUsd: 0.5 }),
+      where: { id: "adjuster-receipt-1", status: "UNRESOLVED", costUsd: { lt: 0.5 } },
+      data: { costUsd: 0.5 },
     }));
   });
 

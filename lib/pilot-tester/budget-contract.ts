@@ -490,60 +490,6 @@ export async function resolveUnresolvedPilotGeneration(input: {
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
-async function recordPilotCost(
-  reservationId: string,
-  data: Prisma.PilotBudgetReservationUpdateManyMutationInput,
-) {
-  await prisma.$transaction(async (tx) => {
-    const reservation = await tx.pilotBudgetReservation.findUnique({
-      where: { id: reservationId },
-      select: { workspaceId: true },
-    });
-    if (!reservation) {
-      throw new PilotContractError(404, "NOT_FOUND", "Pilot budget reservation not found");
-    }
-    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Workspace" WHERE "id" = ${reservation.workspaceId} FOR UPDATE`);
-    const updated = await tx.pilotBudgetReservation.updateMany({
-      where: { id: reservationId, reconciledAt: null },
-      data,
-    });
-    if (updated.count !== 1) {
-      throw new PilotContractError(
-        409,
-        "PILOT_RESERVATION_RECONCILED",
-        "Pilot budget reservation has already been reconciled",
-      );
-    }
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-}
-
-export async function recordPilotJudgeCost(
-  reservationId: string,
-  costUsd: number,
-  options: { failedAttempt?: boolean } = {},
-) {
-  if (!Number.isFinite(costUsd) || costUsd < 0) throw new Error("Invalid judge cost");
-  await recordPilotCost(
-    reservationId,
-    options.failedAttempt
-      ? { failedAttemptCostUsd: { increment: costUsd } }
-      : { judgeCostUsd: costUsd },
-  );
-}
-
-export async function recordPilotAdjusterCost(
-  reservationId: string,
-  costs: { costUsd: number; failedAttemptCostUsd?: number },
-) {
-  if (!Number.isFinite(costs.costUsd) || costs.costUsd < 0) throw new Error("Invalid adjuster cost");
-  const failed = costs.failedAttemptCostUsd ?? 0;
-  if (!Number.isFinite(failed) || failed < 0) throw new Error("Invalid failed attempt cost");
-  await recordPilotCost(reservationId, {
-    adjusterCostUsd: costs.costUsd,
-    ...(failed > 0 ? { failedAttemptCostUsd: { increment: failed } } : {}),
-  });
-}
-
 async function hasUnfinishedPilotRequest(tx: Prisma.TransactionClient, reservationId: string) {
   const where = { reservationId, status: { in: ["PENDING", "UNRESOLVED"] } };
   const counts = await Promise.all([
@@ -608,7 +554,12 @@ export async function reconcilePilotBudget(reservationId: string, workspaceId: s
     await requirePilotWorkspaceActorInTransaction(tx, actorUserId, workspaceId);
     const row = await tx.pilotBudgetReservation.findFirst({
       where: { id: reservationId, workspaceId },
-      include: { generationReceipts: { where: { status: { in: ["SUCCEEDED", "FAILED", "OVERAGE"] } }, select: { costUsd: true } } },
+      include: {
+        generationReceipts: { where: { status: { in: ["SUCCEEDED", "FAILED", "OVERAGE"] } }, select: { costUsd: true } },
+        // Failed judge and adjuster requests are in failedAttemptCostUsd.
+        judgeReceipts: { where: { status: "SUCCEEDED" }, select: { costUsd: true } },
+        adjusterReceipts: { where: { status: "SUCCEEDED" }, select: { costUsd: true } },
+      },
     });
     if (!row) throw new PilotContractError(404, "NOT_FOUND", "Pilot budget reservation not found");
     if (row.reconciledAt) {
@@ -640,11 +591,11 @@ export async function reconcilePilotBudget(reservationId: string, workspaceId: s
     // can, and once this one commits the reservation takes no more.
     if (await hasUnfinishedPilotRequest(tx, reservationId)) throw unfinishedPilotRequest();
 
-    const generationCostUsd = row.generationReceipts.reduce(
-      (sum, generation) => sum + Number(generation.costUsd), 0,
-    );
-    const judgeCostUsd = Number(row.judgeCostUsd ?? 0);
-    const adjusterCostUsd = Number(row.adjusterCostUsd ?? 0);
+    const total = (receipts: { costUsd: number }[]) =>
+      receipts.reduce((sum, receipt) => sum + Number(receipt.costUsd), 0);
+    const generationCostUsd = total(row.generationReceipts);
+    const judgeCostUsd = total(row.judgeReceipts);
+    const adjusterCostUsd = total(row.adjusterReceipts);
     const failedAttemptCostUsd = Number(row.failedAttemptCostUsd ?? 0);
     const totalActualCostUsd = generationCostUsd + judgeCostUsd + adjusterCostUsd + failedAttemptCostUsd;
     if (!Number.isFinite(totalActualCostUsd)) throw new PilotContractError(500, "PILOT_RECONCILIATION_CORRUPT", "Pilot costs are not finite");

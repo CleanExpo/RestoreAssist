@@ -135,7 +135,7 @@ describe("judgePilotAssessment", () => {
     budgetFindFirst.mockResolvedValue({
       id: "reservation-1", reservedUsd: 0.03, judgeCostUsd: 0, adjusterCostUsd: 0,
       failedAttemptCostUsd: 0, assessmentGenerations: [], generationReceipts: [],
-      judgeReceipts: [], adjusterReceipts: [{ authorisedMaxCostUsd: 0.02, costUsd: 0.02 }],
+      judgeReceipts: [], adjusterReceipts: [{ status: "PENDING", authorisedMaxCostUsd: 0.02, costUsd: 0.02 }],
     });
     await expect(judgePilotAssessment({
       workspaceId: "ws-pilot", inspectionId: "inspection-1",
@@ -223,8 +223,8 @@ describe("judgePilotAssessment", () => {
       assessmentSha256: sha256Json(secondPayload), idempotencyKey: "judge-gen-two-123",
     });
     expect(budgetUpdateMany).toHaveBeenCalledTimes(2);
-    expect(budgetUpdateMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ data: { judgeCostUsd: { increment: 0.002 } } }));
-    expect(budgetUpdateMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ data: { judgeCostUsd: { increment: 0.002 } } }));
+    expect(budgetUpdateMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ data: { reconciledAt: null } }));
+    expect(budgetUpdateMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ data: { reconciledAt: null } }));
   });
   it("rejects an actor revoked between route validation and the locked receipt claim", async () => {
     const payload = { assessmentGenerationId: "gen-1", report: { sections: [] } };
@@ -392,7 +392,7 @@ describe("judgePilotAssessment", () => {
     expect(budgetUpdateMany).toHaveBeenCalledTimes(1);
     expect(budgetUpdateMany).toHaveBeenCalledWith({
       where: { id: "reservation-1", workspaceId: "ws-pilot", reconciledAt: null },
-      data: { judgeCostUsd: { increment: 0.002 } },
+      data: { reconciledAt: null },
     });
     expect(receiptCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({

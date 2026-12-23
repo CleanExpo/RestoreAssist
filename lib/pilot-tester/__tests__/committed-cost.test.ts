@@ -5,8 +5,6 @@ type Reservation = Parameters<typeof pilotCommittedUsd>[0];
 
 const committed = (rows: Partial<Reservation>) =>
   pilotCommittedUsd({
-    judgeCostUsd: null,
-    adjusterCostUsd: null,
     failedAttemptCostUsd: 0,
     assessmentGenerations: [],
     generationReceipts: [],
@@ -36,13 +34,28 @@ describe("pilotCommittedUsd", () => {
     expect(committed({ generationReceipts: [receipt(status, costUsd)] })).toBeCloseTo(total, 10);
   });
 
-  it("counts a saved assessment once when its receipt is finished", () => {
+  it.each(["SUCCEEDED", "FAILED", "OVERAGE"])("counts a saved assessment once when its receipt is %s", (status) => {
     expect(
       committed({
-        assessmentGenerations: [{ id: "a", costEstimateUsd: 0.02 }],
-        generationReceipts: [receipt("SUCCEEDED", 0.02, "a")],
+        assessmentGenerations: [{ id: "a", costEstimateUsd: 0.09 }],
+        generationReceipts: [receipt(status, 0.09, "a")],
       }),
-    ).toBeCloseTo(0.02, 10);
+    ).toBeCloseTo(0.09, 10);
+  });
+
+  it.each([
+    ["SUCCEEDED", 0.02, 0.02],
+    // `failedAttemptCostUsd` has these.
+    ["FAILED", 0.04, 0],
+    ["OVERAGE", 0.09, 0],
+    ["NOT_CHARGED", 0, 0],
+    ["PENDING", 0.05, 0.05],
+    ["UNRESOLVED", 0.01, 0.05],
+    ["UNRESOLVED", 0.09, 0.09],
+    ["a status added later", 0.01, 0.05],
+  ])("counts a %s judge or adjuster receipt costing %d as %d", (status, costUsd, total) => {
+    expect(committed({ judgeReceipts: [receipt(status, costUsd)] })).toBeCloseTo(total, 10);
+    expect(committed({ adjusterReceipts: [receipt(status, costUsd)] })).toBeCloseTo(total, 10);
   });
 
   it("counts a saved assessment as well as the hold until then", () => {
@@ -57,13 +70,11 @@ describe("pilotCommittedUsd", () => {
   it("adds every part", () => {
     expect(
       committed({
-        judgeCostUsd: 1,
-        adjusterCostUsd: 2,
         failedAttemptCostUsd: 4,
         assessmentGenerations: [{ id: "b", costEstimateUsd: 8 }],
         generationReceipts: [receipt("FAILED", 16)],
-        judgeReceipts: [{ authorisedMaxCostUsd: 32, costUsd: 32 }],
-        adjusterReceipts: [{ authorisedMaxCostUsd: 1, costUsd: 64 }],
+        judgeReceipts: [receipt("SUCCEEDED", 1), receipt("PENDING", 32)],
+        adjusterReceipts: [receipt("SUCCEEDED", 2), receipt("UNRESOLVED", 64)],
       }),
     ).toBe(127);
   });
@@ -72,10 +83,9 @@ describe("pilotCommittedUsd", () => {
     expect(committed({ generationReceipts: [receipt("FAILED", Number.NaN)] })).toBeNaN();
   });
 
-  it("reads every generation receipt, and only unfinished judge and adjuster ones", () => {
-    const unfinished = { status: { in: ["PENDING", "UNRESOLVED"] } };
+  it("reads every receipt", () => {
     expect(PILOT_COMMITTED_ROWS.generationReceipts).not.toHaveProperty("where");
-    expect(PILOT_COMMITTED_ROWS.judgeReceipts.where).toEqual(unfinished);
-    expect(PILOT_COMMITTED_ROWS.adjusterReceipts.where).toEqual(unfinished);
+    expect(PILOT_COMMITTED_ROWS.judgeReceipts).not.toHaveProperty("where");
+    expect(PILOT_COMMITTED_ROWS.adjusterReceipts).not.toHaveProperty("where");
   });
 });

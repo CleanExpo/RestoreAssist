@@ -388,7 +388,7 @@ export async function runAdjusterAgent(
     !Number.isInteger(aiResponse.usage.outputTokens) || aiResponse.usage.outputTokens < 0 ||
     !Number.isFinite(pilotCostUsd) || pilotCostUsd <= 0
   )) {
-    await markPilotAdjusterUnresolved(pilotReceiptId!, "Adjuster provider usage or cost evidence is unresolved");
+    await markPilotAdjusterUnresolved(pilotReceiptId!, "Adjuster provider usage or cost evidence is unresolved", pilotCostUsd);
     throw new Error("Adjuster AI returned missing or invalid usage evidence");
   }
   if (requestedBinding && (pilotAuthorisedMaxCostUsd === null || pilotCostUsd > pilotAuthorisedMaxCostUsd)) {
@@ -506,7 +506,8 @@ async function finalizePilotAdjuster(
     if (costUsd > receipt.costUsd + 1e-9) throw new Error("Pilot adjuster cost exceeds its reserved maximum");
     const budget = await tx.pilotBudgetReservation.updateMany({
       where: { id: reservationId, workspaceId: receipt.workspaceId, reconciledAt: null },
-      data: status === "SUCCEEDED" ? { adjusterCostUsd: { increment: costUsd } } : { failedAttemptCostUsd: { increment: costUsd } },
+      // A successful cost is read from its receipt, so this only checks the budget is open.
+      data: status === "SUCCEEDED" ? { reconciledAt: null } : { failedAttemptCostUsd: { increment: costUsd } },
     });
     if (budget.count !== 1) throw new Error("Pilot budget reservation has already been reconciled");
     const updated = await tx.pilotAdjusterReceipt.updateMany({ where: { id: receiptId, status: "PENDING" }, data: {
@@ -518,12 +519,18 @@ async function finalizePilotAdjuster(
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }
 
-/** `costUsd` is the charge when it is known, so that the budget holds all of it. */
+/** `costUsd` is the charge when it is known, so that the budget holds all of it.
+ * It is recorded even if the request outlived its lease and was already marked. */
 async function markPilotAdjusterUnresolved(receiptId: string, errorMessage: string, costUsd?: number) {
   await prisma.pilotAdjusterReceipt.updateMany({ where: { id: receiptId, status: "PENDING" }, data: {
     status: "UNRESOLVED", leaseExpiresAt: null, errorMessage,
-    ...(costUsd !== undefined ? { costUsd } : {}),
   } });
+  if (costUsd !== undefined && Number.isFinite(costUsd) && costUsd > 0) {
+    await prisma.pilotAdjusterReceipt.updateMany({
+      where: { id: receiptId, status: "UNRESOLVED", costUsd: { lt: costUsd } },
+      data: { costUsd },
+    });
+  }
 }
 
 export async function resolveUnresolvedPilotAdjuster(input: {

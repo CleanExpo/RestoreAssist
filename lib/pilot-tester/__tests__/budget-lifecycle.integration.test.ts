@@ -1,0 +1,173 @@
+/**
+ * A pilot budget from reservation to close, on a real database. Only the two AI
+ * providers, their policy and the role lookup are replaced.
+ *
+ * Runs only when DATABASE_URL is set, as in CI.
+ */
+import { createHash } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const createMessage = vi.hoisted(() => vi.fn());
+const dispatch = vi.hoisted(() => vi.fn());
+
+vi.mock("@anthropic-ai/sdk", () => ({
+  default: class Anthropic {
+    messages = { create: createMessage };
+  },
+}));
+vi.mock("@/lib/ai/restoreassist-ai-client", () => ({ restoreAssistAiDispatch: dispatch }));
+vi.mock("@/lib/workspace/permissions", () => ({ hasPermission: async () => true }));
+vi.mock("@/lib/ai/task-policy", () => ({
+  requireAiTaskPolicy: () => ({
+    allowedProviderFamilies: ["anthropic-premium"],
+    requiresTenantContext: true,
+    requiresUsageLogging: true,
+    requiresBudgetCheck: true,
+    allowsFallback: false,
+    maxInputTokens: 120_000,
+    maxOutputTokens: 400,
+    maxEstimatedCostUsd: 0.02,
+  }),
+}));
+
+import { runAdjusterAgent } from "@/lib/ai/adjuster-agent";
+import { reconcilePilotBudget, reservePilotBudget } from "@/lib/pilot-tester/budget-contract";
+import { judgePilotAssessment } from "@/lib/pilot-tester/judge";
+import { prisma } from "@/lib/prisma";
+
+const HAS_DB = !!process.env.DATABASE_URL;
+const S = `pilot-life-${Date.now().toString(36)}`;
+const PAYLOAD = { ok: true };
+const assessmentSha256 = createHash("sha256").update(JSON.stringify(PAYLOAD)).digest("hex");
+
+const adjusterReply = (estimatedCostUsd: number, usage?: object) => ({
+  text: JSON.stringify({
+    recommendation: "approve", findings: [], clauseCompliance: [], anomalies: [],
+    costReasonableness: "within-range", suggestedQuestions: [],
+  }),
+  estimatedCostUsd,
+  usage,
+});
+const USAGE = { inputTokens: 10, outputTokens: 10 };
+
+describe.skipIf(!HAS_DB)("pilot budget lifecycle", () => {
+  let ownerId = "";
+  let workspaceId = "";
+  let inspectionId = "";
+  let run = 0;
+
+  beforeAll(async () => {
+    vi.stubEnv("PILOT_TESTER_JUDGE_API_KEY", "test-key");
+    ownerId = (await prisma.user.create({ data: { email: `${S}@test.local`, name: S } })).id;
+    workspaceId = (await prisma.workspace.create({
+      data: { name: S, slug: S, ownerId, status: "READY", pilotSandboxEnabled: true, aiDailyBudgetUsd: 5 },
+    })).id;
+    inspectionId = (await prisma.inspection.create({
+      data: { inspectionNumber: S, propertyAddress: "1 St", propertyPostcode: "4000", userId: ownerId, workspaceId },
+    })).id;
+  });
+
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await prisma.inspection.deleteMany({ where: { id: inspectionId } });
+    await prisma.workspace.deleteMany({ where: { id: workspaceId } });
+    await prisma.user.deleteMany({ where: { id: ownerId } });
+  });
+
+  beforeEach(async () => {
+    // The day's spend counts against the next reservation.
+    await prisma.pilotBudgetReservation.deleteMany({ where: { workspaceId } });
+    createMessage.mockReset().mockResolvedValue({
+      content: [{ type: "text", text: JSON.stringify({
+        professionalism: 8, specificity: 8, consistency: 8, actionability: 8, rationale: "Clear",
+      }) }],
+      // 0.01 at the judge's prices.
+      usage: { input_tokens: 9_000, output_tokens: 200 },
+    });
+    dispatch.mockReset().mockResolvedValue(adjusterReply(0.015, USAGE));
+  });
+
+  async function reserve(reservedUsd: number) {
+    run += 1;
+    const { reservationId } = await reservePilotBudget({
+      actorUserId: ownerId, workspaceId, runId: `${S}-${run}`, companyKey: "company", jobKey: "job",
+      idempotencyKey: `${S}-key-${run}`, ceilingUsd: reservedUsd,
+    });
+    return reservationId;
+  }
+  const assessment = async (reservationId: string) => (await prisma.assessmentGeneration.create({
+    data: {
+      inspectionId, workspaceId, assessmentType: "MOULD", latencyMs: 1, costEstimateUsd: 0,
+      reportSections: [], scopeItems: [], estimateLines: [], citations: [],
+      pilotArtefactPayload: PAYLOAD, pilotBudgetReservationId: reservationId,
+    },
+  })).id;
+  const judge = (assessmentGenerationId: string) => judgePilotAssessment({
+    actorUserId: ownerId, workspaceId, inspectionId, assessmentGenerationId, assessmentSha256,
+    idempotencyKey: `judge-${assessmentGenerationId}`,
+  });
+  const adjust = (assessmentGenerationId: string) => runAdjusterAgent(inspectionId, {
+    actorUserId: ownerId, workspaceId, assessmentGenerationId, assessmentSha256,
+  });
+
+  it("counts successful judge and adjuster costs in the next check and at the close", async () => {
+    const reservationId = await reserve(0.04);
+    const first = await assessment(reservationId);
+    const second = await assessment(reservationId);
+
+    await judge(first);
+    await adjust(first);
+    // 0.025 is spent, so the 0.015 left cannot cover another 0.02.
+    await expect(judge(second)).rejects.toThrow(/cannot guarantee/);
+    await expect(adjust(second)).rejects.toThrow(/cannot guarantee/);
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+
+    const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+    expect(closed.judgeCostUsd).toBeCloseTo(0.01, 10);
+    expect(closed.adjusterCostUsd).toBeCloseTo(0.015, 10);
+    expect(closed.failedAttemptCostUsd).toBe(0);
+    expect(closed.totalActualCostUsd).toBeCloseTo(0.025, 10);
+  });
+
+  it("counts a failed judge and adjuster cost once", async () => {
+    const reservationId = await reserve(0.05);
+    const id = await assessment(reservationId);
+    createMessage.mockResolvedValue({
+      content: [{ type: "text", text: "not JSON" }], usage: { input_tokens: 9_000, output_tokens: 200 },
+    });
+    dispatch.mockResolvedValue({ ...adjusterReply(0.015, USAGE), text: "not JSON" });
+    await expect(judge(id)).rejects.toThrow(/invalid JSON/);
+    await expect(adjust(id)).rejects.toThrow(/non-JSON/);
+
+    // 0.025 is spent, so 0.02 still fits.
+    dispatch.mockResolvedValue(adjusterReply(0.015, USAGE));
+    await adjust(await assessment(reservationId));
+
+    const closed = await reconcilePilotBudget(reservationId, workspaceId, ownerId);
+    expect(closed.judgeCostUsd).toBe(0);
+    expect(closed.adjusterCostUsd).toBeCloseTo(0.015, 10);
+    expect(closed.failedAttemptCostUsd).toBeCloseTo(0.025, 10);
+    expect(closed.totalActualCostUsd).toBeCloseTo(0.04, 10);
+  });
+
+  it.each([
+    ["with no usage figures", undefined, false, 0.5, 0.5],
+    ["after its lease was cleaned up", USAGE, true, 0.5, 0.5],
+    ["with no usage figures and a cost under the maximum", undefined, false, 0.001, 0.02],
+  ])("holds an adjuster charge that arrives %s", async (_when, usage, expired, cost, heldUsd) => {
+    const id = await assessment(await reserve(0.05));
+    dispatch.mockImplementation(async () => {
+      if (expired) {
+        // The provider call holds the workspace lock, not the receipt.
+        await prisma.pilotAdjusterReceipt.update({
+          where: { assessmentGenerationId: id }, data: { status: "UNRESOLVED", leaseExpiresAt: null },
+        });
+      }
+      return adjusterReply(cost, usage);
+    });
+    await expect(adjust(id)).rejects.toThrow(/usage evidence|exceeded the reserved maximum/);
+    await expect(prisma.pilotAdjusterReceipt.findUnique({ where: { assessmentGenerationId: id } }))
+      .resolves.toMatchObject({ status: "UNRESOLVED", costUsd: heldUsd });
+  });
+});

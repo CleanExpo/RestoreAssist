@@ -407,9 +407,10 @@ async function finalizeJudgeReceiptTerminal(data: {
     if (data.costMode !== "none") {
       const budget = await tx.pilotBudgetReservation.updateMany({
         where: { id: data.reservationId, workspaceId: data.workspaceId, reconciledAt: null },
+        // A successful cost is read from its receipt, so this only checks the budget is open.
         data: data.costMode === "failedAttempt"
           ? { failedAttemptCostUsd: { increment: data.costUsd ?? 0 } }
-          : { judgeCostUsd: { increment: data.costUsd ?? 0 } },
+          : { reconciledAt: null },
       });
       if (budget.count !== 1) {
         throw new PilotJudgeError(409, "Pilot budget reservation has already been reconciled");
