@@ -133,7 +133,9 @@ export async function requirePilotWorkspaceActorInTransaction(
 /** Keep the mutable workspace/RBAC rows locked for the complete provider
  * operation. Revocation writers must update/delete one of these rows and will
  * therefore serialize after the provider request. Re-check after acquiring
- * the RBAC locks so a revocation racing the first read cannot slip through. */
+ * the RBAC locks so a revocation racing the first read cannot slip through.
+ * This holds a connection until the operation ends, so the operation must be
+ * the provider request alone, with no database work of its own. */
 export async function withPilotWorkspaceProviderAuthority<T>(
   actorUserId: string,
   workspaceId: string,

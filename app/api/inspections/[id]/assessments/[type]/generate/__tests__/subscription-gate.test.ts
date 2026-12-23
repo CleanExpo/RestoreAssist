@@ -163,6 +163,12 @@ describe("RA rule 5 — subscription gate on assessment generation", () => {
       workspaceId: "ws-inspection",
       pilotBudgetReservationId: "reservation-inspection",
     }));
+
+    // The lock is handed over for the provider request, not held throughout.
+    expect(withPilotWorkspaceProviderAuthority).not.toHaveBeenCalled();
+    const { withProviderAuthority } = generateAssessment.mock.calls[0][0];
+    await expect(withProviderAuthority(async () => "sent")).resolves.toBe("sent");
+    expect(withPilotWorkspaceProviderAuthority).toHaveBeenCalledWith("user-1", "ws-inspection", expect.any(Function));
   });
 
   it("rejects pilot binding when the inspection workspace is not a pilot sandbox", async () => {

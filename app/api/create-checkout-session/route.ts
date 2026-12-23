@@ -443,7 +443,7 @@ const STRIPE_MIN_TRIAL_MS = (48 * 60 + 10) * 60 * 1000;
  * $99/month (founder decision 02/10/2026). If one subscribes early, the first
  * charge lands when the free days end, not on the upgrade day. In the last 48
  * hours Stripe cannot hold a charge for so short a time, so it lands 48 hours
- * after checkout instead: up to two more free days, never a charge inside the
+ * after the checkout link is made instead: up to two more free days, never a charge inside the
  * free ones. Returns the Unix trial_end for Checkout, or null to charge now (not
  * a founding customer, or the free days are over).
  */

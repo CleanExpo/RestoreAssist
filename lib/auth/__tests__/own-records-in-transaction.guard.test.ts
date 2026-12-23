@@ -1,9 +1,10 @@
 /**
- * A transaction holds one database connection. `ownRecords` without the
- * transaction's client asks the pool for another, so a few saves at once can
- * use up the pool and wait on each other. Inside `$transaction(async (tx) ...`
- * the call must pass the client, and so must a call to any function that leads
- * to `ownRecords`.
+ * A transaction holds one database connection. A lookup such as `ownRecords`
+ * or `getOrganizationOwner` without the transaction's client asks the pool for
+ * another, so a few saves at once can use up the pool and wait on each other.
+ * Inside `$transaction(async (tx) ...`, or a callback handed to a function that
+ * runs it in one, the call must pass the client. So must a call to any function
+ * that leads to those lookups.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,18 +32,74 @@ function sourceFiles(dir: string): Source[] {
   });
 }
 
-/** Every plain call in a file, with imports under their original names. */
-function callsIn({ name, text }: Source): { calls: Call[]; known: Set<string> } {
+const isInline = (n?: ts.Node): n is ts.ArrowFunction | ts.FunctionExpression =>
+  !!n && (ts.isArrowFunction(n) || ts.isFunctionExpression(n));
+
+/**
+ * Every call in a file, with imports under their original names. `runners` are
+ * the functions that run a callback inside a transaction; new ones are added.
+ */
+function callsIn(
+  { name, text }: Source,
+  runners: Set<string>,
+): { calls: Call[]; known: Set<string> } {
+  // A function that is not exported is only itself in its own file, so another
+  // file's function of the same name is not mistaken for it.
   const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
+  const exported = new Set<string>();
+  const declared = new Set<string>();
+  const list = (node: ts.Node) => {
+    if (ts.isExportSpecifier(node)) exported.add((node.propertyName ?? node.name).text);
+    const isFunction =
+      ts.isFunctionDeclaration(node) ||
+      (ts.isVariableDeclaration(node) && isInline(node.initializer));
+    if (isFunction && node.name && ts.isIdentifier(node.name)) {
+      declared.add(node.name.text);
+      if (ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export) exported.add(node.name.text);
+    }
+    ts.forEachChild(node, list);
+  };
+  list(file);
+  const nameOf = (fn: string) => (declared.has(fn) && !exported.has(fn) ? `${name}#${fn}` : fn);
   const original = new Map<string, string>();
+  const namespaces = new Set<string>();
   const known = new Set<string>();
   const calls: Call[] = [];
+  /** `const db = client ?? prisma` stands for `client`. */
+  const standsFor = new Map<string, string>();
 
   const visit = (node: ts.Node, client: string | null, within: Call["within"]) => {
     if (ts.isImportSpecifier(node)) {
       const from = (node.propertyName ?? node.name).text;
       original.set(node.name.text, from);
       known.add(from);
+    }
+    if (ts.isNamespaceImport(node)) namespaces.add(node.name.text);
+    // `const { ownRecords } = await import(...)` and `const own = await import(...)`.
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.initializer &&
+      ts.isAwaitExpression(node.initializer) &&
+      ts.isCallExpression(node.initializer.expression) &&
+      node.initializer.expression.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
+      if (ts.isIdentifier(node.name)) namespaces.add(node.name.text);
+      else {
+        for (const item of node.name.elements) {
+          if (!ts.isBindingElement(item)) continue;
+          const from = (item.propertyName ?? item.name).getText();
+          original.set(item.name.getText(), from);
+          known.add(from);
+        }
+      }
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.initializer &&
+      ts.isBinaryExpression(node.initializer) &&
+      node.initializer.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+    ) {
+      standsFor.set(node.name.getText(), node.initializer.left.getText());
     }
     let fn: ts.FunctionLikeDeclaration | null = null;
     let fnName = "";
@@ -52,62 +109,86 @@ function callsIn({ name, text }: Source): { calls: Call[]; known: Set<string> } 
     } else if (
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
-      node.initializer &&
-      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+      isInline(node.initializer)
     ) {
       fn = node.initializer;
       fnName = node.name.text;
     }
     if (fn) {
-      known.add(fnName);
-      within = { name: fnName, params: fn.parameters.map((p) => p.name.getText()) };
+      known.add(nameOf(fnName));
+      within = { name: nameOf(fnName), params: fn.parameters.map((p) => p.name.getText()) };
     }
-    let inside = client;
     if (ts.isCallExpression(node)) {
-      if (ts.isIdentifier(node.expression)) {
+      const target = node.expression;
+      let callee = "";
+      if (ts.isIdentifier(target)) {
+        callee = original.get(target.text) ?? nameOf(target.text);
+        if (client && within?.params.includes(target.text)) runners.add(within.name);
+      } else if (
+        ts.isPropertyAccessExpression(target) &&
+        ts.isIdentifier(target.expression) &&
+        namespaces.has(target.expression.text)
+      ) {
+        callee = target.name.text;
+        known.add(callee);
+      }
+      if (callee) {
         calls.push({
-          callee: original.get(node.expression.text) ?? node.expression.text,
+          callee,
           args: node.arguments.map((a) => a.getText()),
           line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1,
           client,
           within,
         });
       }
-      const [callback] = node.arguments;
-      if (
-        ts.isPropertyAccessExpression(node.expression) &&
-        node.expression.name.text === "$transaction" &&
-        callback &&
-        (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))
-      ) {
-        inside = callback.parameters[0]?.name.getText() ?? "(no client)";
+      const runs =
+        (ts.isPropertyAccessExpression(target) && target.name.text === "$transaction") ||
+        (runners.has(callee) && known.has(callee));
+      visit(target, client, within);
+      for (const arg of node.arguments) {
+        const own = runs && isInline(arg);
+        visit(arg, own ? (arg.parameters[0]?.name.getText() ?? "(no client)") : client, within);
       }
+      return;
     }
-    ts.forEachChild(node, (child) => visit(child, inside, within));
+    ts.forEachChild(node, (child) => visit(child, client, within));
   };
   visit(file, null, null);
+  for (const call of calls) {
+    if (!call.client) call.args = call.args.map((arg) => standsFor.get(arg) ?? arg);
+  }
   return { calls, known };
 }
 
-/** Lines that reach `ownRecords` inside a transaction without its client. */
+/** Lines that reach one of the lookups inside a transaction without its client. */
 function callsOutsideTheirTransaction(sources: Source[]): string[] {
   const clientArg: ClientArg = new Map([
     ["ownRecords", 1],
     ["ownsRecord", 2],
     ["ownRecordsSql", -1],
+    ["getOrganizationOwner", 1],
   ]);
-  const files = sources.map((source) => ({ ...source, ...callsIn(source) }));
+  const runners = new Set<string>();
+  let files: (Source & ReturnType<typeof callsIn>)[] = [];
+  for (let before = -1; before !== runners.size; ) {
+    before = runners.size;
+    files = sources.map((source) => ({ ...source, ...callsIn(source, runners) }));
+  }
 
-  // Follow the functions that call these, until no more turn up.
-  for (let before = -1; before !== clientArg.size; ) {
-    before = clientArg.size;
+  // Follow the functions that call these, until nothing changes. One call
+  // without the client is enough to make its function one that takes none.
+  for (let changed = true; changed; ) {
+    changed = false;
     for (const { calls, known } of files) {
       for (const { callee, args, client, within } of calls) {
         const position = clientArg.get(callee);
         if (position === undefined || client || !within || !known.has(callee)) continue;
-        if (clientArg.has(within.name)) continue;
         const passed = position >= 0 ? args[position] : undefined;
-        clientArg.set(within.name, passed ? within.params.indexOf(passed) : -1);
+        const next = passed ? within.params.indexOf(passed) : -1;
+        const now = clientArg.get(within.name);
+        if (now === -1 || now === next) continue;
+        clientArg.set(within.name, now === undefined ? next : -1);
+        changed = true;
       }
     }
   }
@@ -155,6 +236,89 @@ it("finds one behind another name or another function", () => {
       { name: "x.ts", text },
     ]),
   ).toEqual(["x.ts:5", "x.ts:6", "x.ts:7"]);
+});
+
+it("finds a function that passes the client only some of the time", () => {
+  const wrapper = `${IMPORT}
+    export async function both(id: string, db = prisma) {
+      await ownRecords(id, db);
+      await ownRecords(id);
+    }`;
+  const text = `
+    import { both } from "./wrapper";
+    await prisma.$transaction(async (tx) => {
+      await both(id, tx);
+    });`;
+  expect(
+    callsOutsideTheirTransaction([
+      { name: "wrapper.ts", text: wrapper },
+      { name: "x.ts", text },
+    ]),
+  ).toEqual(["x.ts:4"]);
+});
+
+it("finds one through a namespace import", () => {
+  const text = `
+    import * as own from "@/lib/auth/own-records";
+    await prisma.$transaction(async (tx) => {
+      await own.ownRecords(id, tx);
+      await own.ownRecords(id);
+    });`;
+  expect(callsOutsideTheirTransaction([{ name: "x.ts", text }])).toEqual(["x.ts:5"]);
+});
+
+it("finds one behind an import made at run time", () => {
+  const text = `
+    const { ownRecords: mine } = await import("@/lib/auth/own-records");
+    const own = await import("@/lib/auth/own-records");
+    await prisma.$transaction(async (tx) => {
+      await mine(id, tx);
+      await mine(id);
+      await own.ownRecords(id);
+    });`;
+  expect(callsOutsideTheirTransaction([{ name: "x.ts", text }])).toEqual(["x.ts:6", "x.ts:7"]);
+});
+
+it("finds one in a callback that another function runs in a transaction", () => {
+  const runner = `
+    export async function locked(id: string, work: (tx: Tx) => Promise<void>) {
+      return prisma.$transaction(async (tx) => { await work(tx); });
+    }`;
+  const text = `
+    import { getOrganizationOwner } from "@/lib/organization-credits";
+    import { locked } from "./runner";
+    await locked(id, async (tx) => {
+      await getOrganizationOwner(id, tx);
+      await getOrganizationOwner(id);
+    });
+    await locked(id, () => getOrganizationOwner(id));`;
+  expect(
+    callsOutsideTheirTransaction([
+      { name: "x.ts", text },
+      { name: "runner.ts", text: runner },
+    ]),
+  ).toEqual(["x.ts:6", "x.ts:8"]);
+});
+
+it("follows a client that falls back to the shared one", () => {
+  const wrapper = `
+    import { getOrganizationOwner } from "@/lib/organization-credits";
+    export async function charge(id: string, client?: Tx) {
+      const db = client ?? prisma;
+      return getOrganizationOwner(id, db);
+    }`;
+  const text = `
+    import { charge } from "./wrapper";
+    await prisma.$transaction(async (tx) => {
+      await charge(id, tx);
+      await charge(id);
+    });`;
+  expect(
+    callsOutsideTheirTransaction([
+      { name: "wrapper.ts", text: wrapper },
+      { name: "x.ts", text },
+    ]),
+  ).toEqual(["x.ts:5"]);
 });
 
 it("no route or library does", () => {

@@ -191,7 +191,7 @@ export async function POST(
 
     let result: Awaited<ReturnType<typeof generateAssessment>>;
     try {
-      const operation = () => generateAssessment({
+      result = await generateAssessment({
         inspectionId,
         domain: type as AssessmentDomain,
         workspaceId: workspace?.id ?? null,
@@ -200,10 +200,10 @@ export async function POST(
         enhanceWithAi,
         pilotBudgetReservationId: pilotReservation?.id ?? null,
         pilotAccounting: pilotClaim ? true : false,
+        withProviderAuthority: pilotClaim
+          ? (request) => withPilotWorkspaceProviderAuthority(userId, inspectionWorkspaceId!, request)
+          : undefined,
       });
-      result = pilotClaim
-        ? await withPilotWorkspaceProviderAuthority(userId, inspectionWorkspaceId!, operation)
-        : await operation();
     } catch (error) {
       if (pilotClaim) await markPilotGenerationUnresolved({
         receiptId: pilotClaim.receiptId, workspaceId: inspectionWorkspaceId!,

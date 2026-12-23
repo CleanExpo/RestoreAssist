@@ -24,7 +24,7 @@ import type {
   GenerationMeta,
 } from "./types";
 import { getDomainPlugin } from "./registry";
-import { enhanceReportProse } from "./ai-prose";
+import { enhanceReportProse, resolveProseKey } from "./ai-prose";
 
 export interface GenerateAssessmentArgs {
   inspectionId: string;
@@ -46,6 +46,12 @@ export interface GenerateAssessmentArgs {
   pilotBudgetReservationId?: string | null;
   /** Server receipt already holds the immutable maximum for every provider call. */
   pilotAccounting?: boolean;
+  /**
+   * Holds the caller's authority for the provider request. It keeps a database
+   * transaction open, so only the request runs inside it: the reads happen
+   * before and the save after, and neither waits for a second connection.
+   */
+  withProviderAuthority?: <T>(request: () => Promise<T>) => Promise<T>;
 }
 
 export type GenerateAssessmentResult =
@@ -100,14 +106,25 @@ export async function generateAssessment(
   let proseLatencyMs = generated.data.meta.latencyMs;
   let proseCostUsd = generated.data.meta.costEstimateUsd;
 
-  if (args.enhanceWithAi) {
-    const proseResult = await enhanceReportProse({
-      domain: args.domain,
-      sections: reportSections,
-      workspaceId: args.workspaceId,
-      userId: args.userId,
-      pilotAccounting: args.pilotAccounting === true,
-    });
+  const key = args.enhanceWithAi ? await resolveProseKey(args.userId) : null;
+  const request = async () =>
+    args.enhanceWithAi
+      ? enhanceReportProse({
+          domain: args.domain,
+          sections: reportSections,
+          workspaceId: args.workspaceId,
+          userId: args.userId,
+          pilotAccounting: args.pilotAccounting === true,
+          key,
+        })
+      : null;
+  // Checked even when there is nothing to send, so authority lost since the
+  // claim still stops the save.
+  const proseResult = args.withProviderAuthority
+    ? await args.withProviderAuthority(request)
+    : await request();
+
+  if (proseResult) {
     reportSections = proseResult.sections;
     if (proseResult.modelUsed) {
       proseModel = proseModel

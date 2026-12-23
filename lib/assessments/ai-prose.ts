@@ -56,6 +56,19 @@ export interface EnhanceProseArgs {
   userId: string;
   /** A server-owned pilot receipt already holds this operation's maximum. */
   pilotAccounting?: boolean;
+  /** The key from `resolveProseKey`, or null for none. Left out: looked up here. */
+  key?: ProseKey | null;
+}
+
+export type ProseKey = Awaited<ReturnType<typeof resolveWorkspaceAiKey>>;
+
+/** The workspace's own Anthropic key, or null when it has none to use. */
+export async function resolveProseKey(userId: string): Promise<ProseKey | null> {
+  try {
+    return await resolveWorkspaceAiKey(userId, "ANTHROPIC");
+  } catch {
+    return null;
+  }
 }
 
 export interface EnhanceProseResult {
@@ -146,13 +159,8 @@ export async function enhanceReportProse(
   // 1. Resolve the workspace's own BYOK Anthropic key (RA-6963, P1). Never the
   // platform ANTHROPIC_API_KEY. No key (NoWorkspaceKeyError) degrades to the
   // original sections, exactly as before — no HTTP change.
-  let apiKey: string;
-  let keyWorkspaceId: string;
-  try {
-    const resolved = await resolveWorkspaceAiKey(args.userId, "ANTHROPIC");
-    apiKey = resolved.apiKey;
-    keyWorkspaceId = resolved.workspaceId;
-  } catch {
+  const key = args.key === undefined ? await resolveProseKey(args.userId) : args.key;
+  if (!key) {
     return {
       sections: original,
       enhanced: false,
@@ -162,6 +170,8 @@ export async function enhanceReportProse(
       modelUsed: null,
     };
   }
+
+  const { apiKey, workspaceId: keyWorkspaceId } = key;
 
   // 2. Reserve the most these rewrites can cost against the workspace that
   // owns the key (it pays), so the daily budget can't be overrun. Skipped for

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { prisma as scopePrisma } from "@/lib/prisma";
 import { NextRequest } from "next/server";
 
 const gate = vi.hoisted(() => ({ refuse: false }));
+const tx = vi.hoisted(() => ({ name: "the job's transaction" }));
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(), getSession: vi.fn(), addObservation: vi.fn(),
   updateSessionState: vi.fn(), updateMissingItems: vi.fn(),
@@ -24,7 +24,7 @@ vi.mock("@/lib/auth/assert-tenancy", () => ({
     _scope: unknown,
     _data: unknown,
     work: (tx: unknown) => unknown,
-  ) => work(scopePrisma),
+  ) => work(tx),
   assertInspectionAssignedWrite: async () =>
     gate.refuse
       ? { ok: false, status: 404, reason: "Inspection not found" }
@@ -98,6 +98,8 @@ describe("voice observation session and inspection boundary", () => {
     expect(response.status).toBe(200);
     expect((await response.json()).confirmationPrompt).toBe("Please confirm");
     expect(mocks.addObservation).toHaveBeenCalledOnce();
+    // On the transaction that holds the job, not a second one.
+    expect(mocks.addObservation.mock.calls[0].at(-1)).toBe(tx);
     expect(mocks.checkCompletion).toHaveBeenCalledWith("inspection-owned");
     expect(mocks.updateMissingItems).toHaveBeenCalledWith("voice-owned", expect.any(Array));
   });

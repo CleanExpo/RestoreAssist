@@ -113,7 +113,7 @@ export async function POST(
       const added = await writeWithinInspectionScope(
         tenancy.data.inspectionManyWhere,
         { updatedAt: new Date() },
-        async () => ({
+        async (tx) => ({
           observation: await addObservation(
             sessionId,
             type,
@@ -121,6 +121,7 @@ export async function POST(
             parsed,
             confidence,
             needsConfirmation,
+            tx,
           ),
         }),
       );
