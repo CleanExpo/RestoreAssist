@@ -18,7 +18,6 @@ import {
   FOUNDING_TRIAL_BASE_PLAN_DAYS,
   FOUNDING_TRIAL_REPORT_CREDITS,
   grantFoundingTrialBasePlan,
-  revertFoundingTrialBasePlan,
 } from "../founding-trial-grant";
 
 type UserRow = {
@@ -119,7 +118,7 @@ describe("grantFoundingTrialBasePlan (founder ruling 23/12: base plan free 90 da
     expect(user.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
   });
 
-  it("does not shorten a trial that already runs past 90 days", async () => {
+  it("keeps the end date of a trial that already runs past 90 days, and still gives it the reports", async () => {
     const longer = new Date(NOW.getTime() + 120 * DAY);
     const { db, user } = makeUserDb({
       subscriptionStatus: "TRIAL",
@@ -132,7 +131,25 @@ describe("grantFoundingTrialBasePlan (founder ruling 23/12: base plan free 90 da
     });
     expect(res.outcome).toBe("kept_longer");
     expect(user.trialEndsAt?.toISOString()).toBe(longer.toISOString());
-    expect(user.creditsRemaining).toBe(3);
+    expect(user.creditsRemaining).toBe(FLOOR);
+  });
+
+  it("a trial ending exactly 90 days out with no credits left gets the reports", async () => {
+    const { db, user } = makeUserDb({ subscriptionStatus: "TRIAL", trialEndsAt: TRIAL_END });
+    const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
+    expect(res.outcome).toBe("kept_longer");
+    expect(user.creditsRemaining).toBe(FLOOR);
+  });
+
+  it("writes nothing to a longer trial that already has the reports", async () => {
+    const { db } = makeUserDb({
+      subscriptionStatus: "TRIAL",
+      trialEndsAt: new Date(NOW.getTime() + 120 * DAY),
+      creditsRemaining: FLOOR,
+    });
+    const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
+    expect(res).toMatchObject({ outcome: "kept_longer" });
+    expect(db.user.updateMany).not.toHaveBeenCalled();
   });
 
   it("does not shorten a trial lengthened between the grant's read and its write", async () => {
@@ -223,19 +240,6 @@ describe("grantFoundingTrialBasePlan (founder ruling 23/12: base plan free 90 da
     expect(user.creditsRemaining).toBe(FLOOR + 50);
   });
 
-  it("revert does not hand back credits spent after the grant", async () => {
-    const { db, user } = makeUserDb({
-      subscriptionStatus: "TRIAL",
-      trialEndsAt: new Date(NOW.getTime() + 5 * DAY),
-      creditsRemaining: FLOOR + 50,
-    });
-    const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
-    user.creditsRemaining = FLOOR + 49; // one report created meanwhile
-    await revertFoundingTrialBasePlan(db as never, res);
-    expect(user.trialEndsAt?.getTime()).toBe(NOW.getTime() + 5 * DAY);
-    expect(user.creditsRemaining).toBe(FLOOR + 49);
-  });
-
   it("leaves lifetime access alone", async () => {
     const { db } = makeUserDb({ lifetimeAccess: true, subscriptionStatus: "ACTIVE" });
     const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
@@ -254,22 +258,5 @@ describe("grantFoundingTrialBasePlan (founder ruling 23/12: base plan free 90 da
     expect(res.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
     expect(db.user.updateMany).not.toHaveBeenCalled();
     expect(user).toEqual(before);
-  });
-
-  it("revert puts the owner back exactly as before", async () => {
-    const { db, user } = makeUserDb({});
-    const before = { ...user };
-    const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
-    await revertFoundingTrialBasePlan(db as never, res);
-    expect(user).toEqual(before);
-  });
-
-  it("revert leaves alone an owner who started paying after the grant", async () => {
-    const { db, user } = makeUserDb({});
-    const res = await grantFoundingTrialBasePlan(db as never, "owner_1", { apply: true, now: NOW });
-    Object.assign(user, { subscriptionStatus: "ACTIVE", subscriptionId: "sub_new" });
-    await revertFoundingTrialBasePlan(db as never, res);
-    expect(user).toMatchObject({ subscriptionStatus: "ACTIVE", subscriptionId: "sub_new" });
-    expect(user.trialEndsAt?.toISOString()).toBe(TRIAL_END.toISOString());
   });
 });

@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
-import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/complimentary";
+import { COMPLIMENTARY_PRICE_ID, FOUNDING_TRIAL_GRANTED_EVENT } from "@/lib/billing/complimentary";
 import { UNUSED_TEXT } from "./answers";
 import { REMINDER_AFTER_DAYS, calendarDays, feedbackKey } from "./policy";
 import {
@@ -136,11 +136,18 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
           subscriptionStatus: "TRIAL",
           subscriptionId: null,
           trialEndsAt: { gt: now },
-          ownedWorkspaces: {
-            some: {
-              featureEntitlements: { some: { stripePriceId: COMPLIMENTARY_PRICE_ID, active: true } },
+          // The same two signs as ownerHasFoundingTrial: a business paying for
+          // every add-on has no free row, only the grant's event.
+          OR: [
+            {
+              ownedWorkspaces: {
+                some: {
+                  featureEntitlements: { some: { stripePriceId: COMPLIMENTARY_PRICE_ID, active: true } },
+                },
+              },
             },
-          },
+            { subscriptionEvents: { some: { eventType: FOUNDING_TRIAL_GRANTED_EVENT } } },
+          ],
         },
       },
       select: {

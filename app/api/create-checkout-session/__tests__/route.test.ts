@@ -43,12 +43,16 @@ const stripeMock = vi.hoisted(() => ({
 vi.mock("@/lib/stripe", () => ({ stripe: stripeMock }));
 
 vi.mock("@/lib/prisma", () => ({
-  prisma: { user: { findUnique: vi.fn(), update: vi.fn() } },
+  prisma: {
+    user: { findUnique: vi.fn(), update: vi.fn() },
+    workspace: { findMany: vi.fn(async () => []) },
+  },
 }));
 
 import { POST } from "../route";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
+import { getRecurringAddonBySubscriptionType } from "@/lib/billing/addon-registry";
 
 const MONTHLY = PRICING_CONFIG.prices.monthly;
 
@@ -230,6 +234,90 @@ describe("POST /api/create-checkout-session", () => {
         address: { country: "AU" },
       }),
     );
+  });
+
+  it.each(["technician_seats_addon", "bookkeeping_addon", "voice_addon"])(
+    "a paid add-on (%s) is not a plan, so the monthly plan can still be bought",
+    async (type) => {
+      expect(getRecurringAddonBySubscriptionType(type)).toBeDefined();
+      stripeMock.subscriptions.list.mockResolvedValue({
+        data: [{ status: "active", metadata: { type } }],
+      });
+      expect((await POST(makeRequest({ plan: "monthly" }))).status).toBe(200);
+      expect(stripeMock.checkout.sessions.create).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { plan: "" },
+    { plan: null },
+    { plan: 0 },
+    { priceId: "" },
+    { plan: "monthly", priceId: "price_hacker" },
+  ])(
+    "refuses a blank or invalid plan choice: %j",
+    async (body) => {
+      expect((await POST(makeRequest(body as never))).status).toBe(400);
+      expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it("finds a live plan on a later page of the customer's subscriptions", async () => {
+    stripeMock.subscriptions.list.mockImplementation(async (args: { starting_after?: string }) =>
+      args.starting_after === "sub_addon"
+        ? { data: [{ id: "sub_plan", status: "active", metadata: {} }], has_more: false }
+        : {
+            data: [{ id: "sub_addon", status: "active", metadata: { type: "voice_addon" } }],
+            has_more: true,
+          },
+    );
+    expect((await POST(makeRequest({ plan: "monthly" }))).status).toBe(409);
+    expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  const voice = { id: "sub_addon", status: "active", metadata: { type: "voice_addon" } };
+  it.each(
+    ["past_due", "unpaid", "paused", "incomplete"].flatMap((status) => [
+      [status, "alone", [[{ id: "sub_plan", status, metadata: {} }]]],
+      [status, "with an add-on", [[voice, { id: "sub_plan", status, metadata: {} }]]],
+      [status, "on a later page", [[voice], [{ id: "sub_plan", status, metadata: {} }]]],
+    ]) as [string, string, unknown[][]][],
+  )("sends a customer whose plan is %s (%s) to billing, not to a second plan", async (_s, _w, pages) => {
+    stripeMock.subscriptions.list.mockImplementation(async (args: { starting_after?: string }) => {
+      const page = args.starting_after ? 1 : 0;
+      return { data: pages[page], has_more: page + 1 < pages.length };
+    });
+    const res = await POST(makeRequest({ plan: "monthly" }));
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body).toMatchObject({ portalRequired: true, url: "https://stripe.test/portal_123" });
+    expect(body.error).toContain("isn't active right now");
+    expect(body.error).not.toContain("payment");
+    expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("gives a next step when billing cannot be opened for a paused plan", async () => {
+    stripeMock.subscriptions.list.mockResolvedValue({
+      data: [{ id: "sub_plan", status: "paused", metadata: {} }],
+    });
+    stripeMock.billingPortal.sessions.create.mockRejectedValueOnce(new Error("portal down"));
+    const res = await POST(makeRequest({ plan: "monthly" }));
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.url).toBeNull();
+    expect(body.error).toContain("try again shortly, or contact support");
+  });
+
+  it.each(["canceled", "incomplete_expired"])("sells a plan again after one that is %s", async (status) => {
+    stripeMock.subscriptions.list.mockResolvedValue({ data: [{ id: "sub_old", status, metadata: {} }] });
+    expect((await POST(makeRequest({ plan: "monthly" }))).status).toBe(200);
+  });
+
+  it("answers in plain words when the grant check itself fails", async () => {
+    vi.mocked(prisma.workspace.findMany).mockRejectedValueOnce(new Error("db down"));
+    const res = await POST(makeRequest({ plan: "monthly" }));
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(await res.json())).not.toContain("db down");
   });
 
   it("E1: blocks a second subscription (409) and returns the portal URL when a live Stripe sub exists", async () => {

@@ -1,6 +1,9 @@
 import { AddonSku, Prisma, type PrismaClient } from "@prisma/client";
 import { COMPLIMENTARY_PRICE_ID } from "@/lib/billing/complimentary";
-import type { FoundingTrialBasePlanResult } from "@/lib/billing/founding-trial-grant";
+import {
+  ownerHasFoundingTrial,
+  type FoundingTrialBasePlanResult,
+} from "@/lib/billing/founding-trial-grant";
 import { finalWeekEnd } from "./policy";
 import { awaitingDecision, onTrial, trialRecords } from "./records";
 
@@ -16,64 +19,26 @@ const clearedFlags = () => ({
 });
 
 /**
- * Called inside the grant's transaction, so a business is on the programme
- * exactly when it holds the trial. Returns how to undo it if the grant is put
- * back, or null when nothing was written.
+ * Called inside the grant's own transaction, so a business is on the programme
+ * exactly when it holds the trial.
  */
 export async function enrolWithGrant(
   tx: Prisma.TransactionClient,
   organizationId: string,
   basePlan: Pick<FoundingTrialBasePlanResult, "outcome">,
   now: Date,
-): Promise<Prisma.FoundingTrialEnrolmentUncheckedCreateInput | "created" | null> {
-  if (basePlan.outcome !== "extended" && basePlan.outcome !== "kept_longer") return null;
+): Promise<void> {
+  if (basePlan.outcome !== "extended" && basePlan.outcome !== "kept_longer") return;
   const existing = await tx.foundingTrialEnrolment.findUnique({
     where: { organizationId },
-    select: {
-      id: true,
-      organizationId: true,
-      startedAt: true,
-      silenceResetAt: true,
-      feedbackPausedAt: true,
-      finalWeekUntil: true,
-      readyToCloseAt: true,
-      closedAt: true,
-      closedPrior: true,
-    },
+    select: { closedAt: true },
   });
-  if (!existing) {
-    await tx.foundingTrialEnrolment.create({
-      data: { organizationId, startedAt: now },
-      select: { id: true },
-    });
-    return "created";
-  }
   // The same trial granted again: leave its history running.
-  if (basePlan.outcome === "kept_longer" && !existing.closedAt) return null;
-  await tx.foundingTrialEnrolment.update({
+  if (existing && !existing.closedAt && basePlan.outcome === "kept_longer") return;
+  await tx.foundingTrialEnrolment.upsert({
     where: { organizationId },
-    data: { startedAt: now, ...clearedFlags() },
-    select: { id: true },
-  });
-  return {
-    ...existing,
-    closedPrior: (existing.closedPrior as Prisma.InputJsonValue | null) ?? Prisma.DbNull,
-  };
-}
-
-export async function undoEnrolment(
-  tx: Prisma.TransactionClient,
-  organizationId: string,
-  prior: Awaited<ReturnType<typeof enrolWithGrant>>,
-): Promise<void> {
-  if (prior === null) return;
-  if (prior === "created") {
-    await tx.foundingTrialEnrolment.deleteMany({ where: { organizationId } });
-    return;
-  }
-  await tx.foundingTrialEnrolment.update({
-    where: { organizationId },
-    data: prior,
+    create: { organizationId, startedAt: now },
+    update: { startedAt: now, ...clearedFlags() },
     select: { id: true },
   });
 }
@@ -154,8 +119,7 @@ export async function applyFounderDecision(
 
     if (decision === "start") {
       if (enrolment) return refuse("Emails and feedback have already started for this business.");
-      const held = await tx.featureEntitlement.count({ where: { ...complimentary, active: true } });
-      if (!held || !onTrial(owner, now)) {
+      if (!onTrial(owner, now) || !(await ownerHasFoundingTrial(tx, org.ownerId))) {
         return refuse("This business is not on a current Founding Trial.");
       }
       const made = await tx.foundingTrialEnrolment.create({

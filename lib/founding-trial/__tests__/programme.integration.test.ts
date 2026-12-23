@@ -11,7 +11,7 @@ import { EmailDeliveryNotAttempted, EmailDeliveryRejected } from "@/lib/email-de
 import { getTrialStatus } from "@/lib/trial-handling";
 import { cohort } from "../cohort";
 import { mailKind, type OutgoingMail } from "../delivery";
-import { applyFounderDecision, enrolWithGrant, undoEnrolment } from "../enrolment";
+import { applyFounderDecision, enrolWithGrant } from "../enrolment";
 import { recordTrialFeedback } from "../feedback";
 import { feedbackKey } from "../policy";
 import { fileFeedbackById, fileOutstanding } from "../planning";
@@ -335,15 +335,36 @@ describe.skipIf(!HAS_DB)("Founding Trial programme", () => {
     expect((await run(b.owner.email)).sent).toHaveLength(1);
   });
 
-  it("enrols with a grant and forgets it when the grant is put back", async () => {
+  it("counts a business that pays for every add-on, known only by its grant", async () => {
+    const b = await business({ endsIn: 15, enrol: false });
+    await prisma.featureEntitlement.deleteMany({ where: { workspaceId: b.workspace.id } });
+    const listed = async () => (await cohort(prisma, NOW)).notStarted.map((n) => n.organizationId);
+    expect(await listed()).not.toContain(b.org.id);
+    expect(await applyFounderDecision(prisma, b.org.id, "start", NOW)).toMatchObject({ ok: false });
+    await prisma.subscriptionEvent.create({
+      data: { userId: b.owner.id, eventType: "FOUNDING_TRIAL_GRANTED" },
+    });
+    expect(await listed()).toContain(b.org.id);
+    expect(await applyFounderDecision(prisma, b.org.id, "start", NOW)).toMatchObject({ ok: true });
+  });
+
+  it("enrols with a grant, keeps its history on a repeat, and starts afresh after a close", async () => {
     const b = await business({ enrol: false });
-    const undo = await prisma.$transaction((tx) => enrolWithGrant(tx, b.org.id, { outcome: "extended" }, NOW));
     const where = { organizationId: b.org.id };
-    expect(await prisma.foundingTrialEnrolment.count({ where })).toBe(1);
-    await prisma.$transaction((tx) => undoEnrolment(tx, b.org.id, undo));
+    const grant = (outcome: "extended" | "kept_longer" | "skipped_paying", at: Date) =>
+      prisma.$transaction((tx) => enrolWithGrant(tx, b.org.id, { outcome }, at));
+    await grant("skipped_paying", ago(20));
     expect(await prisma.foundingTrialEnrolment.count({ where })).toBe(0);
-    expect(await prisma.$transaction((tx) => enrolWithGrant(tx, b.org.id, { outcome: "skipped_paying" }, NOW))).toBeNull();
-    expect(await prisma.foundingTrialEnrolment.count({ where })).toBe(0);
+    await grant("extended", ago(20));
+    await grant("kept_longer", NOW);
+    expect(await prisma.foundingTrialEnrolment.findUniqueOrThrow({ where })).toMatchObject({ startedAt: ago(20) });
+    await prisma.foundingTrialEnrolment.update({ where, data: { closedAt: ago(1), feedbackPausedAt: ago(2) } });
+    await grant("kept_longer", NOW);
+    expect(await prisma.foundingTrialEnrolment.findUniqueOrThrow({ where })).toMatchObject({
+      startedAt: NOW,
+      closedAt: null,
+      feedbackPausedAt: null,
+    });
   });
 
   it("files a request once, and catches up one Linear refused", async () => {
