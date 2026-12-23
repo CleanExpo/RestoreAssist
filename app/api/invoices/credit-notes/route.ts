@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertFinancialWriter } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import {
   getGstTreatmentForCurrency,
   resolveLineGstRatePercent,
@@ -35,7 +36,7 @@ export async function GET(request: NextRequest) {
     }
 
     const creditNotes = await prisma.creditNote.findMany({
-      where: { userId: session.user.id },
+      where: await ownRecords(session.user.id),
       include: {
         invoice: {
           select: { invoiceNumber: true, customerName: true },
@@ -130,7 +131,7 @@ export async function POST(request: NextRequest) {
 
       // Verify the invoice belongs to this user
       const invoice = await prisma.invoice.findFirst({
-        where: { id: invoiceId, userId },
+        where: { id: invoiceId, ...(await ownRecords(userId)) },
         select: { id: true, currency: true },
       });
 

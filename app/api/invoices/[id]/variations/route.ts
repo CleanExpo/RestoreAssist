@@ -16,6 +16,7 @@ import { validateAdjustments } from "@/lib/invoices/validate-adjustments";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
 import { assertFinancialWriter } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 import {
   invoiceSequenceScope,
@@ -52,7 +53,7 @@ export async function GET(
     const invoice = await prisma.invoice.findUnique({
       where: {
         id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
     });
 
@@ -114,7 +115,7 @@ export async function GET(
     const variations = await prisma.invoice.findMany({
       where: {
         originalInvoiceId: id,
-        userId: session.user.id,
+        ...(await ownRecords(session.user.id)),
       },
       include: variationsInclude,
       orderBy: {
@@ -139,7 +140,7 @@ export async function GET(
       allVariations = await prisma.invoice.findMany({
         where: {
           originalInvoiceId: invoice.originalInvoiceId,
-          userId: session.user.id,
+          ...(await ownRecords(session.user.id)),
         },
         include: variationsInclude,
         orderBy: {
@@ -275,7 +276,7 @@ export async function POST(
       const originalInvoice = await prisma.invoice.findUnique({
         where: {
           id,
-          userId: userId,
+          ...(await ownRecords(userId)),
         },
         include: {
           lineItems: {

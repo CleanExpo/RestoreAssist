@@ -8,6 +8,7 @@ import { resolveUserGstTreatment } from "@/lib/gst/resolve-user-gst";
 import { resolveLineGstRatePercent } from "@/lib/gst-rules";
 import { lineAmountsCents } from "@/lib/invoices/calc";
 import { assertFinancialWriter, canLinkRecord } from "@/lib/auth/assert-tenancy";
+import { ownRecords } from "@/lib/auth/own-records";
 import { assertMoneyViewer } from "@/lib/auth/redact-money";
 
 function nextDateFromFrequency(start: Date, frequency: string): Date {
@@ -58,7 +59,7 @@ export async function GET(request: NextRequest) {
     }
 
     const recurringInvoices = await prisma.recurringInvoice.findMany({
-      where: { userId: session.user.id },
+      where: await ownRecords(session.user.id),
       include: {
         client: { select: { id: true, name: true } },
         _count: { select: { invoices: true } },
