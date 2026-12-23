@@ -247,7 +247,6 @@ const GUARDED_CASCADE_DELETERS = [
   "app/api/reports/[id]/route.ts",
   "app/api/reports/bulk-delete/route.ts",
   "app/api/account/delete/route.ts",
-  "scripts/founding-trial/simulate.ts",
 ];
 
 describe("cascade deleters of a signed form (RA-8526)", () => {
