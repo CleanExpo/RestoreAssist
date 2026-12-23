@@ -20,6 +20,7 @@ const getApiSession = vi.fn();
 const userFindUnique = vi.fn();
 const userUpdate = vi.fn();
 const addonFindMany = vi.fn();
+const grantFindFirst = vi.fn();
 
 vi.mock("@/lib/auth/get-api-session", () => ({
   getApiSession: (...a: unknown[]) => getApiSession(...a),
@@ -34,6 +35,9 @@ vi.mock("@/lib/prisma", () => ({
     user: {
       findUnique: (...a: unknown[]) => userFindUnique(...a),
       update: (...a: unknown[]) => userUpdate(...a),
+    },
+    featureEntitlement: {
+      findFirst: (...a: unknown[]) => grantFindFirst(...a),
     },
     addonPurchase: {
       findMany: (...a: unknown[]) => addonFindMany(...a),
@@ -99,6 +103,7 @@ beforeEach(() => {
   userFindUnique.mockReset();
   userUpdate.mockReset();
   addonFindMany.mockReset();
+  grantFindFirst.mockReset().mockResolvedValue(null);
   addonFindMany.mockResolvedValue([]);
   userUpdate.mockResolvedValue({});
 });
@@ -158,6 +163,13 @@ describe("GET /api/user/profile — planReportAllowance per buyer type", () => {
       }),
     });
     expect((await profileFor("u_1")).planReportAllowance).toBeNull();
+  });
+
+  it("basePlanIncluded is true for a Founding Trial and false for an ordinary trial", async () => {
+    store({ u_1: row({ subscriptionStatus: "TRIAL", trialEndsAt: FUTURE }) });
+    expect((await profileFor("u_1")).basePlanIncluded).toBe(false);
+    grantFindFirst.mockResolvedValue({ id: "grant" });
+    expect((await profileFor("u_1")).basePlanIncluded).toBe(true);
   });
 
   it("a cancelled non-lifetime user gets no plan allowance", async () => {

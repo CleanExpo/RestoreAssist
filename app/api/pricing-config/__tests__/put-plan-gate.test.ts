@@ -16,6 +16,7 @@ import { NextRequest } from "next/server";
 
 const db = vi.hoisted(() => ({
   users: {} as Record<string, Record<string, unknown>>,
+  foundingGrant: null as { id: string } | null,
 }));
 const session = vi.hoisted(() => vi.fn());
 const writes = vi.hoisted(() => ({
@@ -39,6 +40,7 @@ vi.mock("@/lib/prisma", () => ({
       findUnique: async ({ where }: { where: { id: string } }) =>
         where.id === "org-a" ? { ownerId: "owner-a" } : null,
     },
+    featureEntitlement: { findFirst: async () => db.foundingGrant },
     companyPricingConfig: { upsert: writes.company },
     organizationPricingConfig: { upsert: writes.organization },
   },
@@ -88,6 +90,7 @@ const put = () =>
 
 beforeEach(() => {
   session.mockReset().mockResolvedValue({ user: { id: "tech-a", role: "USER" } });
+  db.foundingGrant = null;
   writes.company.mockReset();
   writes.organization.mockReset();
 });
@@ -110,6 +113,22 @@ const expectPlanLocked = async () => {
 describe("PUT /api/pricing-config — paid-plan lock for an ADMIN owner", () => {
   it("locks an owner on a TRIAL", async () => {
     seed("TRIAL");
+    asOwner();
+    await expectPlanLocked();
+  });
+
+  it("lets a Founding Trial owner set their own rates while the trial runs", async () => {
+    seed("TRIAL");
+    db.users["owner-a"].trialEndsAt = new Date(Date.now() + 60_000);
+    db.foundingGrant = { id: "grant" };
+    asOwner();
+    expect((await put()).status).toBe(400); // past the lock, empty body
+  });
+
+  it("locks a Founding Trial owner once the trial has ended", async () => {
+    seed("TRIAL");
+    db.users["owner-a"].trialEndsAt = new Date(Date.now() - 60_000);
+    db.foundingGrant = { id: "grant" };
     asOwner();
     await expectPlanLocked();
   });

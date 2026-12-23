@@ -1,5 +1,6 @@
 "use client";
 
+import { planStatusForLocks } from "@/lib/billing/paid-base-plan-copy";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { isCapacitorIOS } from "@/lib/capacitor";
@@ -222,9 +223,9 @@ export default function NewReportPage() {
       const response = await fetch("/api/user/profile");
       if (response.ok) {
         const data = await response.json();
-        // The API returns subscriptionStatus in data.profile.subscriptionStatus
+        // Used only to lock paid features, which a Founding Trial has open.
         const status =
-          data?.profile?.subscriptionStatus || data?.subscriptionStatus;
+          planStatusForLocks(data?.profile) || data?.subscriptionStatus;
         if (status) {
           setSubscriptionStatus(status);
         } else {
