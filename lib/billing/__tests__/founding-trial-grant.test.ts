@@ -689,6 +689,8 @@ describe("addonBillingConflicts — what counts as billing in flight", () => {
     const mine = { userId: "u_owner" };
     const open = { customer: "cus_owner", status: "open", mode: "subscription" };
     const live = { customer: "cus_owner", status: "active" };
+    const { PRICING_CONFIG } = await import("@/lib/pricing");
+    const basePlan = { data: [{ price: { id: PRICING_CONFIG.prices.monthly } }] };
     const { stripe } = makeStripe(
       [
         { ...open, id: "cs_plan", metadata: mine },
@@ -701,13 +703,16 @@ describe("addonBillingConflicts — what counts as billing in flight", () => {
         { ...live, id: "sub_ended", status: "canceled", metadata: mine },
         { ...live, id: "sub_other", metadata: { userId: "u_other" } },
         { ...live, id: "sub_bare", metadata: {} },
+        { ...live, id: "sub_untagged", metadata: {}, items: basePlan },
+        { ...live, id: "sub_stranger", customer: "cus_x", metadata: {}, items: basePlan },
       ] as never,
     );
     const found = await addonBillingConflicts(stripe as never, "ws_1", new Set(), {
       id: "u_owner",
       subscriptionId: "sub_known",
+      stripeCustomerId: "cus_owner",
     });
-    expect(found.map((c) => c.id)).toEqual(["cs_plan", "sub_plan"]);
+    expect(found.map((c) => c.id)).toEqual(["cs_plan", "sub_plan", "sub_untagged"]);
   });
 });
 

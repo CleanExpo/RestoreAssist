@@ -17,6 +17,7 @@ import {
   foundingTrialAddonBlock,
   foundingTrialGrantInProgress,
 } from "@/lib/billing/founding-trial-grant";
+import { checkoutOutsideGrant } from "@/lib/billing/founding-trial-checkout-guard";
 import { CHECKOUT_CANCEL_PATH } from "@/lib/billing/checkout-presentation";
 import {
   parseAddonCheckoutReturn,
@@ -90,22 +91,10 @@ export async function POST(request: NextRequest) {
   });
   if (rateLimited) return rateLimited;
 
-  // While a Founding Trial grant is being checked, nothing is sold, report
-  // packs included: the trial covers reports too. Asked before the idempotency
-  // cache, so a retry is not handed the link saved from an earlier request. If
-  // a grant starts after this check, that link is for a session created before
-  // it, which the grant's own second Stripe check finds and refuses on.
-  try {
-    if (await foundingTrialGrantInProgress(prisma, userId)) {
-      return foundingTrialBlocked(request, "grant_in_progress");
-    }
-  } catch (err) {
-    return fromException(request, err, { stage: "checkout" });
-  }
-
   // RA-1266: idempotency prevents duplicate addon purchases + stranded
   // Stripe sessions on client retry.
-  return withIdempotency(request, userId, async (rawBody) => {
+  const reportPack = await isReportPackRequest(request);
+  const checkout = () => withIdempotency(request, userId, async (rawBody) => {
     try {
       // RA-6967/6968: build success/cancel URLs from a trusted base, never
       // from the attacker-influencable Origin/Host request headers (which
@@ -417,6 +406,11 @@ export async function POST(request: NextRequest) {
                     status: 409,
                   });
                 }
+                // This charges the card straight away, so there is no link to
+                // withhold afterwards. Ask again just before it.
+                if (await foundingTrialGrantInProgress(prisma, userId)) {
+                  return foundingTrialBlocked(request, "grant_in_progress");
+                }
                 const seats = current + quantity;
                 const requestKey = getIdempotencyKey(request);
                 await stripe.subscriptions.update(
@@ -714,4 +708,29 @@ export async function POST(request: NextRequest) {
       return fromException(request, err, { stage: "checkout" });
     }
   });
+
+  // While a Founding Trial grant is being checked, no add-on is sold. Report
+  // packs are: a grant never gives those, so there is nothing to clash with.
+  if (reportPack) return checkout();
+  return checkoutOutsideGrant(
+    request,
+    userId,
+    "checkout",
+    () => foundingTrialBlocked(request, "grant_in_progress"),
+    checkout,
+  );
+}
+
+/** Reads a copy of the body: the checkout itself still reads the original. */
+async function isReportPackRequest(request: NextRequest): Promise<boolean> {
+  const body: unknown = await request
+    .clone()
+    .json()
+    .catch(() => null);
+  const addonKey = (body as { addonKey?: unknown } | null)?.addonKey;
+  return (
+    typeof addonKey === "string" &&
+    !getRecurringAddon(addonKey) &&
+    Object.hasOwn(PRICING_CONFIG.addons, addonKey)
+  );
 }

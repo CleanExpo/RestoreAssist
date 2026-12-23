@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn() }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
@@ -61,6 +61,8 @@ vi.mock("@/lib/workspace/provider-connections", () => ({
 import { POST } from "../route";
 import { getServerSession } from "next-auth";
 import { prisma } from "@/lib/prisma";
+import { PRICING_CONFIG } from "@/lib/pricing";
+import { getRecurringAddon } from "@/lib/billing/addon-registry";
 import { getWorkspaceForUser } from "@/lib/workspace/provider-connections";
 import { withIdempotency } from "@/lib/idempotency";
 
@@ -158,6 +160,45 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
     const res = await POST(makeRequest({ addonKey: "VOICE" }));
     expect(res.status).toBe(500);
     expect(JSON.stringify(await res.json())).not.toContain("db down");
+  });
+
+  it("withholds a saved link when a grant starts while the retry is answered", async () => {
+    vi.mocked(prisma.idempotencyRecord.findFirst)
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce({ id: "hold" } as never);
+    vi.mocked(withIdempotency).mockResolvedValueOnce(
+      NextResponse.json({ url: "https://checkout.stripe.com/saved" }),
+    );
+    const res = await POST(makeRequest({ addonKey: "VOICE" }));
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(await res.json())).not.toContain("checkout.stripe.com");
+  });
+
+  it("does not raise a paid seat subscription once a grant has started", async () => {
+    vi.mocked(prisma.idempotencyRecord.findFirst)
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce({ id: "hold" } as never);
+    vi.mocked(prisma.featureEntitlement.findUnique).mockResolvedValue({
+      active: true,
+      stripeSubscriptionId: "sub_seats",
+      stripePriceId: "price_seats",
+    } as never);
+    stripeMock.subscriptions.retrieve.mockResolvedValue({
+      id: "sub_seats",
+      status: "active",
+      items: { data: [{ id: "si_1", quantity: 1 }] },
+    });
+    expect((await POST(makeRequest({ addonKey: "TECHNICIAN_SEATS", quantity: 1 }))).status).toBe(409);
+    expect(stripeMock.subscriptions.update).not.toHaveBeenCalled();
+  });
+
+  it("still sells a report pack while a grant is being checked, because a grant never gives those", async () => {
+    vi.mocked(prisma.idempotencyRecord.findFirst).mockResolvedValue({ id: "hold" } as never);
+    const pack = Object.keys(PRICING_CONFIG.addons).find((k) => !getRecurringAddon(k))!;
+    const res = await POST(makeRequest({ addonKey: pack }));
+    vi.mocked(prisma.idempotencyRecord.findFirst).mockResolvedValue(null as never);
+    expect(res.status).toBe(200);
+    expect(stripeMock.checkout.sessions.create.mock.calls[0][0].mode).toBe("payment");
   });
 
   it("still sells an add-on the business does not hold free", async () => {

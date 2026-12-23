@@ -248,13 +248,32 @@ describe("POST /api/create-checkout-session", () => {
     },
   );
 
-  it.each([{ plan: "" }, { plan: null }, { plan: 0 }, { priceId: "" }])(
+  it.each([
+    { plan: "" },
+    { plan: null },
+    { plan: 0 },
+    { priceId: "" },
+    { plan: "monthly", priceId: "price_hacker" },
+  ])(
     "refuses a blank or invalid plan choice: %j",
     async (body) => {
       expect((await POST(makeRequest(body as never))).status).toBe(400);
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
     },
   );
+
+  it("finds a live plan on a later page of the customer's subscriptions", async () => {
+    stripeMock.subscriptions.list.mockImplementation(async (args: { starting_after?: string }) =>
+      args.starting_after === "sub_addon"
+        ? { data: [{ id: "sub_plan", status: "active", metadata: {} }], has_more: false }
+        : {
+            data: [{ id: "sub_addon", status: "active", metadata: { type: "voice_addon" } }],
+            has_more: true,
+          },
+    );
+    expect((await POST(makeRequest({ plan: "monthly" }))).status).toBe(409);
+    expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
+  });
 
   it("answers in plain words when the grant check itself fails", async () => {
     vi.mocked(prisma.workspace.findMany).mockRejectedValueOnce(new Error("db down"));

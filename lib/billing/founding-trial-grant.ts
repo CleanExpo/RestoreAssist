@@ -48,6 +48,10 @@ import {
   type SubscriptionStatus,
 } from "@prisma/client";
 import { getRecurringAddonBySubscriptionType } from "./addon-registry";
+import {
+  isProvenHolder,
+  type HolderAccount,
+} from "./live-base-subscription";
 
 type GrantDb = PrismaClient | Prisma.TransactionClient;
 
@@ -209,6 +213,7 @@ export type BillingReader = {
       status: string;
       customer: string | { id: string };
       metadata?: Metadata;
+      items?: { data?: Array<{ price?: { id?: string } | null }> };
     }>;
   };
 };
@@ -232,13 +237,14 @@ const customerId = (c: string | { id: string } | null) =>
  *
  * The monthly plan is matched on `owner` instead: /api/create-checkout-session
  * stamps its session and subscription with the buyer's user id and no `type`,
- * and only the owner may buy it.
+ * and only the owner may buy it. An older plan may name nobody, so a base
+ * plan on the owner's Stripe customer counts too (isProvenHolder).
  */
 export async function addonBillingConflicts(
   stripe: BillingReader,
   workspaceId: string,
   linkedSubscriptionIds: ReadonlySet<string>,
-  owner?: { id: string; subscriptionId: string | null },
+  owner?: HolderAccount,
 ): Promise<BillingConflict[]> {
   const conflicts: BillingConflict[] = [];
   const isOwnersPlan = (m: Metadata) => !!owner && !m?.type && m?.userId === owner.id;
@@ -263,7 +269,10 @@ export async function addonBillingConflicts(
     const addon =
       m?.workspaceId === workspaceId &&
       !!getRecurringAddonBySubscriptionType(m.type ?? "");
-    if (!addon && !isOwnersPlan(m)) continue;
+    const plan =
+      isOwnersPlan(m) ||
+      (!!owner && isProvenHolder({ ...owner, subscriptionId: null }, sub));
+    if (!addon && !plan) continue;
     if (FINISHED_SUBSCRIPTION.has(sub.status)) continue;
     if (linkedSubscriptionIds.has(sub.id)) continue;
     if (sub.id === owner?.subscriptionId) continue;
@@ -314,7 +323,7 @@ async function stripeConflicts(
 ): Promise<BillingConflict[]> {
   const owner = await db.user.findUnique({
     where: { id: ownerId },
-    select: { subscriptionId: true },
+    select: { subscriptionId: true, stripeCustomerId: true },
   });
   const rows = await db.featureEntitlement.findMany({
     where: { workspaceId },
@@ -328,6 +337,7 @@ async function stripeConflicts(
   return addonBillingConflicts(stripe, workspaceId, linked, {
     id: ownerId,
     subscriptionId: owner?.subscriptionId ?? null,
+    stripeCustomerId: owner?.stripeCustomerId ?? null,
   });
 }
 
@@ -1157,8 +1167,9 @@ export interface FoundingTrialCurrentState {
   /** Of those, the ones a Founding Trial grant holds free (no Stripe subscription). */
   foundingTrialAddons: AddonSku[];
   /**
-   * This business was granted a Founding Trial and the owner's trial is still
-   * running. True with nothing held free when it pays for every add-on.
+   * The owner was granted a Founding Trial and it has not ended. True with
+   * nothing held free when the business pays for every add-on. The owner's
+   * businesses share one workspace and base plan, so a grant to any counts.
    */
   onFoundingTrial: boolean;
   /** Of those, the ones a Stripe subscription pays for. */
@@ -1208,7 +1219,7 @@ export async function foundingTrialCurrentState(
   if (!org) {
     throw new FoundingTrialGrantError(`No organisation with id ${organizationId}`);
   }
-  const [workspace, owner, events] = await Promise.all([
+  const [workspace, owner, events, granted] = await Promise.all([
     ownerGrantWorkspace(db, org.ownerId),
     db.user.findUnique({
       where: { id: org.ownerId },
@@ -1220,17 +1231,15 @@ export async function foundingTrialCurrentState(
     db.subscriptionEvent.findMany({
       where: {
         userId: org.ownerId,
-        eventType: {
-          in: [
-            ABN_OVERRIDE_EVENT,
-            ABN_OVERRIDE_REVERTED_EVENT,
-            FOUNDING_TRIAL_GRANTED_EVENT,
-          ],
-        },
+        eventType: { in: [ABN_OVERRIDE_EVENT, ABN_OVERRIDE_REVERTED_EVENT] },
         payload: { path: ["organizationId"], equals: organizationId },
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: { eventType: true, createdAt: true },
+    }),
+    db.subscriptionEvent.findFirst({
+      where: { userId: org.ownerId, eventType: FOUNDING_TRIAL_GRANTED_EVENT },
+      select: { id: true },
     }),
   ]);
 
@@ -1252,12 +1261,12 @@ export async function foundingTrialCurrentState(
     workspaceId: workspace?.id ?? null,
     activeAddons,
     foundingTrialAddons,
+    // A paying or lifetime owner keeps free add-ons with no trial to end.
     onFoundingTrial:
-      foundingTrialAddons.length > 0 ||
-      (owner?.subscriptionStatus === "TRIAL" &&
-        !!owner.trialEndsAt &&
-        owner.trialEndsAt.getTime() > Date.now() &&
-        events.some((e) => e.eventType === FOUNDING_TRIAL_GRANTED_EVENT)),
+      (foundingTrialAddons.length > 0 || granted !== null) &&
+      (owner?.subscriptionStatus === "TRIAL"
+        ? !!owner.trialEndsAt && owner.trialEndsAt.getTime() > Date.now()
+        : owner?.subscriptionStatus === "ACTIVE" && foundingTrialAddons.length > 0),
     paidAddons,
     owner: owner
       ? {

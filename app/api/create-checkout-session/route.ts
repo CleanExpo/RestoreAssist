@@ -15,6 +15,7 @@ import { withIdempotency } from "@/lib/idempotency";
 import { rejectIfIOSCapacitor } from "@/lib/ios-billing-guard";
 import { apiError, fromException } from "@/lib/api-errors";
 import { PRICING_CONFIG } from "@/lib/pricing";
+import { checkoutOutsideGrant } from "@/lib/billing/founding-trial-checkout-guard";
 import {
   foundingTrialGrantInProgress,
   ownerHasFoundingTrial,
@@ -61,19 +62,13 @@ function resolveCheckoutPriceId(body: {
     };
   }
 
-  if (body.plan !== undefined) {
-    if (body.plan === "monthly") return { priceId: monthly };
-    return { error: "Unknown or unsupported plan" };
-  }
-
-  if (body.priceId !== undefined) {
-    if (body.priceId === monthly) return { priceId: monthly };
+  const planOk = body.plan === undefined || body.plan === "monthly";
+  const priceOk =
+    body.priceId === undefined ||
+    body.priceId === monthly ||
     // Historical client bug: browser sent pricing.ts fallback string.
-    if (body.priceId === CLIENT_PRICE_PLACEHOLDER) {
-      return { priceId: monthly };
-    }
-    return { error: "Unknown or unsupported plan" };
-  }
+    body.priceId === CLIENT_PRICE_PLACEHOLDER;
+  if (!planOk || !priceOk) return { error: "Unknown or unsupported plan" };
 
   // Single-catalog default — server picks the only sellable SKU.
   return { priceId: monthly };
@@ -145,23 +140,9 @@ export async function POST(request: NextRequest) {
   });
   if (rateLimited) return rateLimited;
 
-  // A grant being checked right now is about to move the trial end this
-  // checkout would bill from. Read before the user row, as the grant ends its
-  // hold and moves the trial together, and before the idempotency cache, so a
-  // retry is not handed the link saved from an earlier request. If a grant
-  // starts after this check, that link is for a session created before it,
-  // which the grant's own second Stripe check finds and refuses on.
-  try {
-    if (await foundingTrialGrantInProgress(prisma, userId)) {
-      return trialChanging(request);
-    }
-  } catch (err) {
-    return fromException(request, err, { stage: "create-checkout-session" });
-  }
-
   // RA-1266: subscription checkout — retried POST leaves stranded
   // Stripe sessions and double-bills when the user eventually completes.
-  return withIdempotency(request, userId, async (rawBody) => {
+  const checkout = () => withIdempotency(request, userId, async (rawBody) => {
     try {
       // RA-1343: trust only NEXTAUTH_URL (or APP_URL fallback) for Stripe
       // success/cancel URLs. Previously fell back to Host/Origin headers,
@@ -304,17 +285,25 @@ export async function POST(request: NextRequest) {
       // active/trialing subscription, do NOT create a second one — route them
       // to the billing portal to change plans instead. This covers users
       // whose local status is TRIAL/PAST_DUE but who hold a live Stripe sub.
-      const existingSubs = await stripe.subscriptions.list({
-        customer: customerId,
-        status: "all",
-      });
       // A paid add-on (a technician seat, or one bought before a Founding Trial)
       // is its own subscription, and its owner must still be able to buy the plan.
-      const hasLiveSub = existingSubs.data.some(
-        (sub) =>
-          (sub.status === "active" || sub.status === "trialing") &&
-          !getRecurringAddonBySubscriptionType(sub.metadata?.type ?? ""),
-      );
+      // Read every page, or enough add-ons could push the plan out of sight.
+      let hasLiveSub = false;
+      let after: string | undefined;
+      do {
+        const page = await stripe.subscriptions.list({
+          customer: customerId,
+          status: "all",
+          limit: 100,
+          ...(after ? { starting_after: after } : {}),
+        });
+        hasLiveSub = page.data.some(
+          (sub) =>
+            (sub.status === "active" || sub.status === "trialing") &&
+            !getRecurringAddonBySubscriptionType(sub.metadata?.type ?? ""),
+        );
+        after = page.has_more ? page.data.at(-1)?.id : undefined;
+      } while (!hasLiveSub && after);
       if (hasLiveSub) {
         let portalUrl: string | null = null;
         try {
@@ -386,6 +375,8 @@ export async function POST(request: NextRequest) {
       });
       if (
         grantStarted ||
+        userNow?.subscriptionStatus !== user?.subscriptionStatus ||
+        userNow?.trialEndsAt?.getTime() !== user?.trialEndsAt?.getTime() ||
         (await foundingTrialEndFor(userId, userNow)) !== foundingTrialEnd
       ) {
         // Tidy-up only: the withheld link is what keeps it unpaid.
@@ -414,6 +405,16 @@ export async function POST(request: NextRequest) {
       });
     }
   });
+
+  // A grant being checked right now is about to move the trial end this
+  // checkout would bill from.
+  return checkoutOutsideGrant(
+    request,
+    userId,
+    "create-checkout-session",
+    () => trialChanging(request),
+    checkout,
+  );
 }
 
 /** Not saved for retries: the same request succeeds once the trial is settled. */

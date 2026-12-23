@@ -110,11 +110,8 @@ function currentStateText(current: CurrentState): string {
   const free = current.foundingTrialAddons.length;
   const override = current.founderOverride ? " (founder override recorded)" : "";
   const lead =
-    free > 0
-      ? `Already on the Founding Trial: ${addonCount(free)} free`
-      : current.onFoundingTrial
-        ? "Already on the Founding Trial: no add-ons held free, because every one is paid for"
-        : "Not on the Founding Trial now: no add-ons held free";
+    `${current.onFoundingTrial ? "Already on the Founding Trial" : "Not on the Founding Trial now"}: ` +
+    (free > 0 ? `${addonCount(free)} free` : "no add-ons held free");
   const paid =
     current.paidAddons.length > 0
       ? ` ${addonCount(current.paidAddons.length)} paid through Stripe.`

@@ -178,7 +178,8 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     })();
     releaseWriter();
     await writer;
-    const out = await running;
+    // A refused grant throws; hand the error back with what was seen.
+    const out = await running.catch((err: unknown) => err as never);
     return { b, before, out, waitedOnLock };
   }
 
@@ -298,14 +299,12 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
         const { ownerId } = await tx.organization.findUniqueOrThrow({ where: { id: orgId } });
         await tx.workspace.updateMany({ where: { ownerId }, data: { ownerId: other.ownerId } });
       }) as never,
-    ).catch((err: unknown) => ({ b: null, before: null, out: err, waitedOnLock: true }));
+    );
     // The grant finds no workspace of this owner's any more and stops.
     expect(waitedOnLock).toBe(true);
     expect(out).toBeInstanceOf(FoundingTrialGrantError);
-    expect(b ?? before).toBeNull();
-    const moved = created.at(-1)!;
-    expect(await ownerRow(moved.ownerId)).toMatchObject({ subscriptionStatus: "EXPIRED", creditsRemaining: 0 });
-    expect(await prisma.featureEntitlement.count({ where: { workspaceId: moved.workspaceId } })).toBe(0);
+    expect(await ownerRow(b.ownerId)).toEqual(before);
+    expect(await prisma.featureEntitlement.count({ where: { workspaceId: b.workspaceId } })).toBe(0);
   }, 30_000);
 
   it("a business paying for every add-on is still known as a Founding Trial", async () => {
@@ -326,6 +325,10 @@ describe.skipIf(!HAS_DB)("runFoundingTrialGrant on a real database (RA-7721 r2)"
     expect(
       await foundingTrialCurrentState(prisma as unknown as PrismaClient, b.organizationId),
     ).toMatchObject({ foundingTrialAddons: [], onFoundingTrial: true });
+    await prisma.user.update({ where: { id: b.ownerId }, data: { trialEndsAt: new Date(Date.now() - DAY) } });
+    expect(
+      await foundingTrialCurrentState(prisma as unknown as PrismaClient, b.organizationId),
+    ).toMatchObject({ onFoundingTrial: false });
   });
 
   it("P1-PREVIEW-IDENTITY-NOT-BOUND: re-verified as another business between Preview and Apply — Apply writes nothing", async () => {
