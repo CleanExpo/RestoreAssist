@@ -9,7 +9,7 @@
  * a failed module rather than a silent zero.
  */
 
-import { ownsRecord } from "@/lib/auth/own-records";
+import { isOwnRecord, ownRecords, type OwnRecords } from "@/lib/auth/own-records";
 import {
   BaseIntegrationClient,
   type ExternalClientData,
@@ -205,9 +205,10 @@ export class ZohoClient extends BaseIntegrationClient {
     await assertOAuthIntegration(this.integrationId, this.provider);
     const binding = await this.binding();
     const clients = await this.fetchClients();
+    const own = await ownRecords(binding.userId);
     let processed = 0;
     for (const client of clients) {
-      const contactId = await this.mirrorCustomer(binding.userId, client);
+      const contactId = await this.mirrorCustomer(binding.userId, own, client);
       await prisma.externalClient.upsert({
         where: {
           integrationId_externalId: {
@@ -250,6 +251,7 @@ export class ZohoClient extends BaseIntegrationClient {
     await assertOAuthIntegration(this.integrationId, this.provider);
     const binding = await this.binding();
     const jobs = await this.fetchJobs();
+    const own = await ownRecords(binding.userId);
     let processed = 0;
     for (const job of jobs) {
       await prisma.externalJob.upsert({
@@ -282,7 +284,7 @@ export class ZohoClient extends BaseIntegrationClient {
       await this.mirrorHistorical(binding.userId, job);
       const leadEmail = typeof job.rawData?.Email === "string" ? job.rawData.Email : undefined;
       if (job.externalId.startsWith("lead:") && leadEmail) {
-        await this.mirrorCustomer(binding.userId, {
+        await this.mirrorCustomer(binding.userId, own, {
           externalId: job.externalId,
           name: job.title,
           email: leadEmail,
@@ -314,6 +316,7 @@ export class ZohoClient extends BaseIntegrationClient {
 
   private async mirrorCustomer(
     userId: string,
+    own: OwnRecords,
     client: ExternalClientData,
   ): Promise<string | null> {
     const email = client.email?.trim().toLowerCase();
@@ -328,7 +331,7 @@ export class ZohoClient extends BaseIntegrationClient {
       select: { id: true, userId: true, createdAt: true },
     });
     // A record that stays with a former business is neither read nor changed.
-    if (existing && !(await ownsRecord(userId, existing))) return null;
+    if (existing && !isOwnRecord(own, existing)) return null;
     if (existing) {
       await prisma.client.update({
         where: { id: existing.id },
