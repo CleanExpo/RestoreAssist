@@ -1,9 +1,9 @@
-import {readFileSync,readdirSync} from "node:fs";
-import {join,relative,resolve} from "node:path";
+import {resolve} from "node:path";
 import {beforeEach,expect,it,vi} from "vitest";
 import {NextRequest} from "next/server";
 import {GET,POST} from "@/app/api/meet-technician/photos/route";
 import {loadMeetTechnicianPage} from "../resolve";
+import {filesNaming} from "./source-scan";
 
 /** The real review route and the real public page over one small in-memory store, so a move or a replacement is played out, not assumed. */
 type Row=Record<string,unknown>;
@@ -134,10 +134,7 @@ it("a list entry can always be acted on, even for an admin who works in another 
  expect(await review("approve","one")).toBe(200);
 });
 it("the approved photo column is only named by the rule itself and the routes that write it",()=>{
- const root=resolve(__dirname,"../../..");
- const files=["app","lib","components"].flatMap(dir=>readdirSync(join(root,dir),{recursive:true,encoding:"utf8"}).map(file=>join(root,dir,file)));
- const naming=files.filter(file=>/\.tsx?$/.test(file) && !/__tests__|\.test\./.test(file) && readFileSync(file,"utf8").includes("photoApprovedUrl"));
- expect(naming.map(file=>relative(root,file).replaceAll("\\","/")).sort()).toEqual([
+ expect(filesNaming(resolve(__dirname,"../../.."),["app","lib","components"],"photoApprovedUrl")).toEqual([
  "app/api/account/delete/route.ts",
  "app/api/meet-technician/photos/route.ts",
  "app/api/meet-technician/profile/photo/route.ts",
