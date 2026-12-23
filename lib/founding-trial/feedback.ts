@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { FEEDBACK_TEXT_MAX, TRIAL_FEEDBACK_PAGE, UNUSED_TEXT, findAnswer } from "./answers";
 import { clearExtraWeek } from "./programme";
+import { lockBusiness } from "./records";
 
 export type RecordedFeedback =
   | { ok: true; feedbackId: string; repeat: boolean }
@@ -37,17 +38,41 @@ export async function recordTrialFeedback(
     whatHappened: text || null,
     page: TRIAL_FEEDBACK_PAGE,
   };
-  // A double tap on a slow connection is one answer.
-  const same = await db.feedback.findFirst({
-    where: { ...data, createdAt: { gte: new Date(now.getTime() - REPEAT_WINDOW_MS) } },
-    select: { id: true },
-  });
-  if (same) return { ok: true, feedbackId: same.id, repeat: true };
+  return db.$transaction(async (tx) => {
+    await lockBusiness(tx, enrolment.organizationId);
+    // A double tap on a slow connection is one answer, even at the same moment.
+    const same = await tx.feedback.findFirst({
+      where: { ...data, createdAt: { gte: new Date(now.getTime() - REPEAT_WINDOW_MS) } },
+      select: { id: true },
+    });
+    if (same) return { ok: true, feedbackId: same.id, repeat: true };
 
-  const made = await db.feedback.create({
-    data: { ...data, createdAt: now },
-    select: { id: true },
+    const made = await tx.feedback.create({
+      data: { ...data, createdAt: now },
+      select: { id: true },
+    });
+    await clearExtraWeek(tx, enrolment.id);
+    return { ok: true, feedbackId: made.id, repeat: false };
   });
-  await clearExtraWeek(db, enrolment.id);
-  return { ok: true, feedbackId: made.id, repeat: false };
+}
+
+/**
+ * The link at the foot of every programme email. Turning them back on starts the
+ * silence count again: the quiet was asked for.
+ */
+export async function setTrialEmails(
+  db: PrismaClient,
+  enrolmentId: string,
+  on: boolean,
+  now: Date = new Date(),
+): Promise<void> {
+  await db.foundingTrialEnrolment.updateMany({
+    where: { id: enrolmentId, emailsStoppedAt: on ? { not: null } : null },
+    data: {
+      emailsStoppedAt: on ? null : now,
+      ...(on ? { silenceResetAt: now } : {}),
+      finalWeekUntil: null,
+      readyToCloseAt: null,
+    },
+  });
 }

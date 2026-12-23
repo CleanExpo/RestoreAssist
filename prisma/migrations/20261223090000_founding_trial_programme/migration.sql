@@ -28,6 +28,7 @@ CREATE TABLE "FoundingTrialEnrolment" (
     "startedAt" TIMESTAMP(3) NOT NULL,
     "silenceResetAt" TIMESTAMP(3),
     "feedbackPausedAt" TIMESTAMP(3),
+    "emailsStoppedAt" TIMESTAMP(3),
     "finalWeekUntil" TIMESTAMP(3),
     "readyToCloseAt" TIMESTAMP(3),
     "closedAt" TIMESTAMP(3),

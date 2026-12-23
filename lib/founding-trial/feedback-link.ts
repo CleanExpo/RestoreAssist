@@ -40,6 +40,16 @@ export function appUrl(path: string): string {
   return `${base}${path}`;
 }
 
+/** Opens the page that turns the emails off or on; nothing changes until they press the button. */
+export function emailChoiceUrl(enrolmentId: string, emails: "stop" | "start"): string {
+  return appUrl(`/trial-feedback?${new URLSearchParams({ token: feedbackToken(enrolmentId), emails })}`);
+}
+
+/** Where a mail app's own Unsubscribe button posts (RFC 8058). */
+export function unsubscribePostUrl(enrolmentId: string): string {
+  return appUrl(`/api/trial-feedback?${new URLSearchParams({ token: feedbackToken(enrolmentId), emails: "stop" })}`);
+}
+
 /** `answer` preselects a choice; nothing is recorded until the person sends it. */
 export function feedbackUrl(enrolmentId: string, answer?: string): string {
   const params = new URLSearchParams({ token: feedbackToken(enrolmentId) });

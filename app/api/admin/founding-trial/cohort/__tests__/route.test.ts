@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const verifyPlatformSupportOperator = vi.fn();
 const applyFounderDecision = vi.fn();
 const cohort = vi.fn();
+const trialRecords = vi.fn();
+const deliverTrialMail = vi.fn();
 
 vi.mock("next-auth", () => ({ getServerSession: vi.fn().mockResolvedValue({ user: { id: "u1" } }) }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
@@ -19,6 +21,15 @@ vi.mock("@/lib/founding-trial/enrolment", async (original) => ({
   applyFounderDecision: (...a: unknown[]) => applyFounderDecision(...a),
 }));
 
+vi.mock("@/lib/founding-trial/records", async (original) => ({
+  ...(await original<typeof import("@/lib/founding-trial/records")>()),
+  trialRecords: (...a: unknown[]) => trialRecords(...a),
+}));
+vi.mock("@/lib/founding-trial/delivery", async (original) => ({
+  ...(await original<typeof import("@/lib/founding-trial/delivery")>()),
+  deliverTrialMail: (...a: unknown[]) => deliverTrialMail(...a),
+}));
+
 import { GET, POST } from "../route";
 
 const post = (body: unknown) =>
@@ -28,6 +39,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   verifyPlatformSupportOperator.mockResolvedValue({ user: { id: "u1", role: "ADMIN" } });
   applyFounderDecision.mockResolvedValue({ ok: true, enrolmentId: "e1" });
+  trialRecords.mockResolvedValue([]);
 });
 
 describe("/api/admin/founding-trial/cohort", () => {
@@ -49,12 +61,21 @@ describe("/api/admin/founding-trial/cohort", () => {
 
   it("passes on what the founder saw when closing", async () => {
     const seenFeedbackAt = "2027-01-01T00:00:00.000Z";
-    await post({ organizationId: "o1", action: "close", early: true, seenFeedbackAt });
+    const seenStartedAt = "2026-12-01T00:00:00.000Z";
+    await post({ organizationId: "o1", action: "close", early: true, seenFeedbackAt, seenStartedAt });
     await post({ organizationId: "o1", action: "close" });
     expect(applyFounderDecision.mock.calls.map((c) => c[4])).toEqual([
-      { early: true, seenFeedbackAt },
-      { early: false, seenFeedbackAt: null },
+      { early: true, seenFeedbackAt, seenStartedAt },
+      // No start date matches no trial, so nothing is closed.
+      { early: false, seenFeedbackAt: null, seenStartedAt: "" },
     ]);
+  });
+
+  it("does not say a trial is closed when it was reopened first", async () => {
+    trialRecords.mockResolvedValue([{ row: { id: "e1", closedAt: null } }]);
+    const res = await post({ organizationId: "o1", action: "close" });
+    expect((await res.json()).data).toEqual({ ok: true, emailed: false });
+    expect(deliverTrialMail).not.toHaveBeenCalled();
   });
 
   it("says why when a decision cannot stand", async () => {

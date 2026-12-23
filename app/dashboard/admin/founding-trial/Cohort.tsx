@@ -30,6 +30,7 @@ const URL = "/api/admin/founding-trial/cohort";
 const BADGE: Record<CohortRow["state"], { label: string; className: string }> = {
   decide: { label: "Needs you", className: "bg-red-500/10 text-red-700 dark:text-red-300" },
   email_problem: { label: "Email problem", className: "bg-red-500/10 text-red-700 dark:text-red-300" },
+  emails_off: { label: "Emails off", className: "bg-amber-500/10 text-amber-800 dark:text-amber-300" },
   extra_week: { label: "Extra week", className: "bg-amber-500/10 text-amber-800 dark:text-amber-300" },
   quiet: { label: "Quiet", className: "bg-amber-500/10 text-amber-800 dark:text-amber-300" },
   on_track: { label: "On trial", className: "bg-green-500/10 text-green-800 dark:text-green-300" },
@@ -38,8 +39,15 @@ const BADGE: Record<CohortRow["state"], { label: string; className: string }> = 
   closed: { label: "Closed", className: "bg-neutral-500/10 text-neutral-700 dark:text-neutral-300" },
 };
 
-const shortDate = (iso: string) =>
-  new Date(iso).toLocaleDateString("en-AU", { day: "numeric", month: "long" });
+/** On the business's own calendar, as its emails say it. */
+function shortDate(iso: string, timeZone: string): string {
+  const options = { day: "numeric", month: "long" } as const;
+  try {
+    return new Date(iso).toLocaleDateString("en-AU", { ...options, timeZone });
+  } catch {
+    return new Date(iso).toLocaleDateString("en-AU", options);
+  }
+}
 
 const ratingText = (f: CohortRow["feedback"][number]) =>
   f.unused
@@ -127,7 +135,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
       <p className="text-sm text-neutral-900 dark:text-white">{row.stateText}.</p>
       <p className="text-sm text-neutral-600 dark:text-neutral-400">
         {open && row.endsAt &&
-          `Trial ends ${shortDate(row.endsAt)}, ${row.daysLeft} day${row.daysLeft === 1 ? "" : "s"} left. `}
+          `Trial ends ${shortDate(row.endsAt, row.timezone)}, ${row.daysLeft} day${row.daysLeft === 1 ? "" : "s"} left. `}
         {`${row.jobs} job${row.jobs === 1 ? "" : "s"} set up. ${row.emailsSent} email${row.emailsSent === 1 ? "" : "s"} sent.`}
       </p>
 
@@ -136,7 +144,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
           {row.feedback.map((f) => (
             <li key={f.id} className="rounded-lg bg-neutral-50 px-3 py-2 dark:bg-neutral-950">
               <p className="text-neutral-600 dark:text-neutral-400">
-                {shortDate(f.at)}: {ratingText(f)}
+                {shortDate(f.at, row.timezone)}: {ratingText(f)}
                 {f.ticket?.url && (
                   <a
                     href={f.ticket.url}
@@ -165,19 +173,21 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
             <Button size="sm" variant="outline" aria-expanded={adding} onClick={() => setAdding(!adding)}>
               Add feedback
             </Button>
-            {row.state === "decide" && (
+            {row.mayGiveExtraWeek && (
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(row.organizationId, "extra_week")}>
-                Give another week
+                Give an extra week
               </Button>
             )}
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void act(row.organizationId, row.feedbackPaused ? "resume_feedback" : "pause_feedback")}
-            >
-              {row.feedbackPaused ? "Resume feedback emails" : "Pause feedback emails"}
-            </Button>
+            {row.state !== "emails_off" && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void act(row.organizationId, row.feedbackPaused ? "resume_feedback" : "pause_feedback")}
+              >
+                {row.feedbackPaused ? "Resume feedback emails" : "Pause feedback emails"}
+              </Button>
+            )}
             <Button size="sm" variant="destructive" disabled={busy} onClick={() => setClosing(true)}>
               Close trial
             </Button>
@@ -199,7 +209,7 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
               {row.state !== "decide" && (
                 <strong className="mb-2 block font-medium text-neutral-900 dark:text-white">
                   {row.lastFeedbackAt
-                    ? `They last gave feedback on ${shortDate(row.lastFeedbackAt)}, and are not due to be closed.`
+                    ? `They last gave feedback on ${shortDate(row.lastFeedbackAt, row.timezone)}, and are not due to be closed.`
                     : "They have not had every reminder and the extra week yet."}
                 </strong>
               )}
@@ -209,12 +219,15 @@ function Business({ row, act, busy }: { row: CohortRow; act: Act; busy: boolean 
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep the trial</AlertDialogCancel>
-            <AlertDialogAction onClick={() => 
+            <AlertDialogAction
+              onClick={() =>
                 void act(row.organizationId, "close", {
                   early: row.state !== "decide",
                   seenFeedbackAt: row.lastFeedbackAt,
+                  seenStartedAt: row.startedAt,
                 })
-              }>
+              }
+            >
               Close trial and email them
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -309,7 +322,7 @@ export default function Cohort({ refreshKey }: { refreshKey: number }) {
               {data.notStarted.map((b) => (
                 <li key={b.organizationId} className="flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    {b.businessName}, trial ends {shortDate(b.endsAt)}
+                    {b.businessName}, trial ends {shortDate(b.endsAt, b.timezone)}
                   </span>
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(b.organizationId, "start")}>
                     Start emails

@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { after, NextRequest, NextResponse } from "next/server";
 import { apiError, fromException } from "@/lib/api-errors";
-import { recordTrialFeedback } from "@/lib/founding-trial/feedback";
+import { recordTrialFeedback, setTrialEmails } from "@/lib/founding-trial/feedback";
 import { readFeedbackToken } from "@/lib/founding-trial/feedback-link";
 import { fileFeedbackById } from "@/lib/founding-trial/planning";
 import { reportError } from "@/lib/observability";
@@ -32,6 +32,7 @@ const to = (query: Record<string, string>) =>
  * The weekly feedback form in Founding Trial emails. Public by design: the
  * signed token is the authority, and it can only add feedback for one business.
  * A plain form post, so it works on any phone with or without JavaScript.
+ * With ?emails=stop or start it turns the programme's emails off or on instead.
  */
 export async function POST(request: NextRequest) {
   const token = request.nextUrl.searchParams.get("token");
@@ -60,7 +61,22 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const form = await request.formData();
+    const form = await request.formData().catch(() => null);
+    if (!form) {
+      return apiError(request, {
+        code: "VALIDATION",
+        message: "The form did not arrive complete. Go back and press the button again.",
+        status: 400,
+      });
+    }
+    const emails = request.nextUrl.searchParams.get("emails");
+    if (emails === "stop" || emails === "start") {
+      await setTrialEmails(prisma, enrolmentId, emails === "start");
+      // A mail app's own Unsubscribe button expects a plain yes, not a page.
+      return form.has("List-Unsubscribe")
+        ? NextResponse.json({ data: { ok: true } })
+        : to({ token: token!, emails, done: "1" });
+    }
     const recorded = await recordTrialFeedback(prisma, {
       enrolmentId,
       answer: form.get("answer"),

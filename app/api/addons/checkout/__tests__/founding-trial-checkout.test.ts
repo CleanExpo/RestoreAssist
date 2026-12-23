@@ -400,6 +400,7 @@ describe("POST /api/addons/checkout — Founding Trial add-ons are not sold (RA-
             foundingTrialEnrolment: {
               findUnique: async () => null,
               upsert: async () => ({ id: "enr_1" }),
+              updateMany: async () => ({ count: 0 }),
             },
             featureEntitlement: {
               findMany: async () => [...rows.values()],

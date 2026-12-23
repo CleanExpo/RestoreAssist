@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Button } from "@/components/ui/button";
+import { BRAND } from "@/lib/brand";
 import { FEEDBACK_ANSWERS, FEEDBACK_TEXT_MAX, findAnswer } from "@/lib/founding-trial/answers";
 import { readFeedbackToken } from "@/lib/founding-trial/feedback-link";
 import { prisma } from "@/lib/prisma";
@@ -45,6 +46,36 @@ function enrolmentIdFrom(token: string | undefined): string | null {
   }
 }
 
+function EmailChoice(props: { token: string; business: string; choice: "stop" | "start"; done: boolean }) {
+  const { business, done } = props;
+  const stopped = props.choice === "stop";
+  const next = done && stopped ? "start" : props.choice;
+  const title = done
+    ? stopped ? "These emails are off" : "These emails are back on"
+    : stopped ? "Stop the trial emails?" : "Turn the trial emails back on?";
+  return (
+    <Shell>
+      <h1 className="mt-6 text-2xl font-semibold">{title}</h1>
+      <p className="mt-3 text-base text-slate-700">
+        {done && !stopped
+          ? `We will email you about the RestoreAssist trial for ${business} again.`
+          : `We ${done ? "will" : "would"} no longer email you about feedback or when the trial for ${business} ends. The trial itself carries on. You can still see the days left inside RestoreAssist.`}
+      </p>
+      {(!done || stopped) && (
+        <form
+          method="post"
+          action={`/api/trial-feedback?${new URLSearchParams({ token: props.token, emails: next })}`}
+          className="mt-6"
+        >
+          <Button type="submit" size="touch" className="w-full bg-slate-900 text-base text-white hover:bg-slate-800">
+            {next === "stop" ? "Stop these emails" : "Turn them back on"}
+          </Button>
+        </form>
+      )}
+    </Shell>
+  );
+}
+
 // Nothing is written on load: mail scanners open every link in an email, and
 // that must not count as feedback from the business.
 export default async function TrialFeedbackPage({
@@ -52,9 +83,9 @@ export default async function TrialFeedbackPage({
 }: {
   searchParams: Promise<Record<string, string | undefined>>;
 }) {
-  const { token, answer, done, missing } = await searchParams;
+  const { token, answer, done, missing, emails } = await searchParams;
 
-  if (done === "1") {
+  if (done === "1" && !emails) {
     return (
       <Message title="Thanks, we have it">
         Your feedback goes straight to the person who decides what we build next. You can close this
@@ -73,14 +104,17 @@ export default async function TrialFeedbackPage({
   if (!enrolment || !token) {
     return (
       <Message title="This link does not work">
-        It may have been cut short. Open the link from the email again, or reply to that email with
-        your feedback.
+        It may have been cut short. Open the link from the email again, or email{" "}
+        {BRAND.company.supportEmail}.
       </Message>
     );
   }
 
-  const chosen = findAnswer(answer);
   const business = enrolment.organization.tradingName || enrolment.organization.name;
+  if (emails === "stop" || emails === "start") {
+    return <EmailChoice token={token} business={business} choice={emails} done={done === "1"} />;
+  }
+  const chosen = findAnswer(answer);
 
   return (
     <Shell>

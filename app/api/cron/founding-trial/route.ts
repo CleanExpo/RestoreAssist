@@ -19,7 +19,7 @@ async function job(): Promise<CronJobResult> {
   const run = await runFoundingTrialProgramme({ db: prisma, now });
   // The businesses' notices are out. A fault below must not mark the run failed
   // and lose that record, so each is reported and stepped over.
-  const planning = await fileOutstanding(prisma, now, undefined, now.getTime() + FILING_UNTIL_MS).catch((err) => {
+  const planning = await fileOutstanding(prisma, undefined, now.getTime() + FILING_UNTIL_MS).catch((err) => {
     reportError(err, { stage: "founding-trial.file-outstanding" });
     return null;
   });

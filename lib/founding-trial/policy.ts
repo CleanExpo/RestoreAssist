@@ -83,6 +83,8 @@ export interface TrialFacts {
   lastFeedbackAt: Date | null;
   silenceResetAt: Date | null;
   feedbackPaused: boolean;
+  /** The business turned these emails off: it gets none, and is never moved toward closing. */
+  emailsStopped: boolean;
   finalWeekUntil: Date | null;
   readyToCloseAt: Date | null;
   /** Message key to when it went, for messages sent or possibly sent. */
@@ -144,6 +146,8 @@ export function whatIsDue(facts: TrialFacts): Due {
   if ((facts.finalWeekUntil || facts.readyToCloseAt) && !mailed.has(finalKey)) {
     return { kind: "back_in_touch" };
   }
+
+  if (facts.emailsStopped) return NOTHING;
 
   const endNotice = endNoticeDue(facts);
   if (endNotice) return endNotice;

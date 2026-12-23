@@ -9,7 +9,7 @@ export interface TrialStatus {
   trialEndsAt: Date | null;
   hasTrialExpired: boolean;
   creditsRemaining: number;
-  /** True when on TRIAL and the end is close: T_MINUS_BANNER_DAYS, or 15 for a Founding Trial. Drives <TrialCountdownBanner>. */
+  /** True when on TRIAL and the end is close: T_MINUS_BANNER_DAYS, or from the 15-day email for a Founding Trial. Drives <TrialCountdownBanner>. */
   showCountdownBanner: boolean;
   /** Kept for callers; always false after RA-7439 (dashboard stays open). */
   showHardWall: boolean;
@@ -80,13 +80,14 @@ export async function getTrialStatus(
       );
 
   // A Founding Trial business sees the countdown from its first notice, so the
-  // app and the email never disagree. Read only in the days it could matter.
+  // app is never behind the email. One day more, because the email counts calendar
+  // days and this counts part days up. Read only in the days it could matter.
   const bannerDays =
     !hasTrialExpired &&
     daysRemaining > T_MINUS_BANNER_DAYS &&
-    daysRemaining <= END_NOTICE_DAYS[0] &&
+    daysRemaining <= END_NOTICE_DAYS[0] + 1 &&
     (await ownersInProgramme(prisma, [userId])).has(userId)
-      ? END_NOTICE_DAYS[0]
+      ? END_NOTICE_DAYS[0] + 1
       : T_MINUS_BANNER_DAYS;
   const showCountdownBanner =
     !hasTrialExpired && daysRemaining > 0 && daysRemaining <= bannerDays;

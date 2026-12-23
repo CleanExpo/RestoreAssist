@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { EmailDeliveryPending } from "@/lib/email-delivery-ledger";
 import { EmailDeliveryNotAttempted } from "@/lib/email-delivery-errors";
 import { reportError } from "@/lib/observability";
@@ -9,7 +9,15 @@ import {
 } from "./delivery";
 import { trialEmail, type EmailContext } from "./emails";
 import { finalWeekEnd, whatIsDue, type Due } from "./policy";
-import { factsOf, finalWeekUntilOf, onTrial, trialRecords, type TrialRecord } from "./records";
+import {
+  factsOf,
+  finalWeekUntilOf,
+  lockBusiness,
+  onTrial,
+  silentSinceOf,
+  trialRecords,
+  type TrialRecord,
+} from "./records";
 
 /**
  * The daily run of the Founding Trial programme. For each business on its trial
@@ -46,6 +54,7 @@ export function emailContext(record: TrialRecord, now: Date): EmailContext {
     endsAt: owner.trialEndsAt ?? now,
     jobs: record.jobs,
     finalWeekUntil: finalWeekUntilOf(record) ?? finalWeekEnd(now),
+    emailsStopped: !!record.row.emailsStoppedAt,
   };
 }
 
@@ -120,13 +129,7 @@ export async function runFoundingTrialProgramme(deps: {
       due = whatIsDue(factsOf(record, now));
     }
     if (due.kind === "ready_to_close") {
-      result.newlyReady++;
-      if (!dryRun) {
-        await db.foundingTrialEnrolment.updateMany({
-          where: { id: row.id, closedAt: null, finalWeekUntil: row.finalWeekUntil },
-          data: { readyToCloseAt: now },
-        });
-      }
+      if (dryRun || (await saveIfStillSilent(db, record, { readyToCloseAt: now }))) result.newlyReady++;
       return;
     }
     if (due.kind !== "end_notice" && due.kind !== "feedback") return;
@@ -152,20 +155,16 @@ export async function runFoundingTrialProgramme(deps: {
         await attempt(isRetry);
       } catch (err) {
         // Every other notice can use its second attempt tomorrow. The last
-        // chance has no tomorrow.
+        // chance has no tomorrow. Never while another run is still sending it.
         const lastChance = due.kind === "end_notice" && due.notice === 1;
-        if (isRetry || !lastChance || !(err instanceof EmailDeliveryPending))
-          throw err;
+        const unknown = err instanceof EmailDeliveryPending && err.state === "AMBIGUOUS";
+        if (isRetry || !lastChance || !unknown) throw err;
         await attempt(true);
       }
       // Only after the provider accepted it: the extra week never starts, and so
       // never runs out, on an email the business was not sent.
       if (due.kind === "feedback" && due.step === "final_week") {
-        await db.foundingTrialEnrolment.update({
-          where: { id: row.id },
-          data: { finalWeekUntil: finalWeekEnd(now) },
-          select: { id: true },
-        });
+        await saveIfStillSilent(db, record, { finalWeekUntil: finalWeekEnd(now) });
       }
     }
     result.sent++;
@@ -173,9 +172,35 @@ export async function runFoundingTrialProgramme(deps: {
   }
 }
 
+/**
+ * Moves a business a step toward closing, unless it gave feedback, turned the
+ * emails off, was given more time or was closed since `record` was read.
+ */
+export async function saveIfStillSilent(
+  db: PrismaClient,
+  record: TrialRecord,
+  data: Prisma.FoundingTrialEnrolmentUpdateInput,
+): Promise<boolean> {
+  const { organizationId } = record.row;
+  return db.$transaction(async (tx) => {
+    await lockBusiness(tx, organizationId);
+    const [current] = await trialRecords(tx, { openOnly: true, organizationId, take: 1 });
+    if (
+      !current ||
+      current.row.emailsStoppedAt ||
+      silentSinceOf(current).getTime() !== silentSinceOf(record).getTime() ||
+      current.row.finalWeekUntil?.getTime() !== record.row.finalWeekUntil?.getTime()
+    ) {
+      return false;
+    }
+    await tx.foundingTrialEnrolment.update({ where: { id: record.row.id }, data, select: { id: true } });
+    return true;
+  });
+}
+
 /** Feedback arrived, or the founder heard from them: the extra week is over. */
 export async function clearExtraWeek(
-  db: Pick<PrismaClient, "foundingTrialEnrolment">,
+  db: Pick<Prisma.TransactionClient, "foundingTrialEnrolment">,
   enrolmentId: string,
 ): Promise<void> {
   await db.foundingTrialEnrolment.updateMany({

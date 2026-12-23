@@ -418,6 +418,7 @@ function makeRunDb(members: Array<string | null | Member> = []) {
     foundingTrialEnrolment: {
       findUnique: vi.fn(async () => null),
       upsert: vi.fn(async (_args: unknown) => ({ id: "enr_1" })),
+      updateMany: vi.fn(async (_args: unknown) => ({ count: 0 })),
     },
     // Row locks taken inside the write transaction (SELECT ... FOR UPDATE).
     $queryRaw: vi.fn(async (_sql: unknown) => [{}]),

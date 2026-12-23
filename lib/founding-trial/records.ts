@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient, SubscriptionStatus } from "@prisma/client";
+import { Prisma, type PrismaClient, type SubscriptionStatus } from "@prisma/client";
 import { reportError } from "@/lib/observability";
 import { mailHistory, mailKind, type LedgerRow, type MailHistory } from "./delivery";
 import {
@@ -27,9 +27,11 @@ const enrolmentSelect = {
   startedAt: true,
   silenceResetAt: true,
   feedbackPausedAt: true,
+  emailsStoppedAt: true,
   finalWeekUntil: true,
   readyToCloseAt: true,
   closedAt: true,
+  closedPrior: true,
   organization: {
     select: {
       name: true,
@@ -93,6 +95,16 @@ export function hasSubscribed(owner: {
 }
 
 /**
+ * Held while feedback is saved and while a trial is started, moved along or
+ * closed, so feedback is never missed by a decision made at the same moment.
+ */
+export async function lockBusiness(tx: Prisma.TransactionClient, organizationId: string): Promise<void> {
+  await tx.$queryRaw(
+    Prisma.sql`SELECT "id" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`,
+  );
+}
+
+/**
  * Enrolments with everything the policy needs, a page at a time. Four reads per
  * page whatever its size, so the daily run does not slow down as trials grow.
  */
@@ -113,46 +125,34 @@ export async function trialRecords(
   if (rows.length === 0) return [];
 
   const orgIds = rows.map((r) => r.organizationId);
-  const ownerIds = rows.map((r) => r.organization.ownerId);
   const earliest = new Date(Math.min(...rows.map((r) => r.startedAt.getTime())));
-  const fromTheBusiness: Prisma.UserWhereInput = {
-    OR: [{ id: { in: ownerIds } }, { organizationId: { in: orgIds } }],
-  };
   const [feedback, jobs, ledger] = await Promise.all([
     db.feedback.groupBy({
       by: ["organizationId"],
       where: { createdAt: { gte: earliest }, organizationId: { in: orgIds }, ...SAYS_SOMETHING },
       _max: { createdAt: true },
     }),
-    db.inspection.groupBy({
-      by: ["userId"],
-      where: { createdAt: { gte: earliest }, user: fromTheBusiness },
-      _count: { _all: true },
-    }),
+    // Jobs since each business's own start, by its owner or its staff.
+    db.$queryRaw<Array<{ id: string; jobs: number }>>(Prisma.sql`
+      SELECT e."id", count(DISTINCT i."id")::int AS "jobs"
+      FROM "FoundingTrialEnrolment" e
+      JOIN "Organization" o ON o."id" = e."organizationId"
+      JOIN "User" u ON u."id" = o."ownerId" OR u."organizationId" = o."id"
+      JOIN "Inspection" i ON i."userId" = u."id" AND i."createdAt" >= e."startedAt"
+      WHERE e."id" IN (${Prisma.join(rows.map((r) => r.id))})
+      GROUP BY e."id"`),
     db.outboundEmailDelivery.findMany({
       where: { kind: { in: rows.map((r) => mailKind(r.id)) } },
-      select: { idempotencyKey: true, kind: true, status: true, updatedAt: true },
+      select: { idempotencyKey: true, kind: true, status: true, updatedAt: true, leaseExpiresAt: true },
       // About 60 messages is the most one business can receive in a trial.
       take: rows.length * 200,
     }),
   ]);
 
-  const seen = [...new Set(jobs.map((g) => g.userId))];
-  const people = seen.length
-    ? await db.user.findMany({
-        where: { id: { in: seen } },
-        select: { id: true, organizationId: true },
-        take: seen.length,
-      })
-    : [];
-  const orgOf = new Map(people.map((u) => [u.id, u.organizationId]));
-  const belongs = (userId: string, row: EnrolmentRow) =>
-    orgOf.get(userId) === row.organizationId || userId === row.organization.ownerId;
-
   const mailByKind = new Map<string, LedgerRow[]>();
   for (const m of ledger) mailByKind.set(m.kind, [...(mailByKind.get(m.kind) ?? []), m]);
   const lastFeedback = new Map(feedback.map((g) => [g.organizationId, g._max.createdAt]));
-  const jobsByOrg = groupByBusiness(rows, jobs, belongs);
+  const jobsOf = new Map(jobs.map((j) => [j.id, j.jobs]));
 
   return rows.map((row) => {
     const latest = lastFeedback.get(row.organizationId) ?? null;
@@ -160,22 +160,10 @@ export async function trialRecords(
       row,
       businessName: row.organization.tradingName || row.organization.name,
       lastFeedbackAt: latest && latest >= row.startedAt ? latest : null,
-      jobs: (jobsByOrg.get(row.id) ?? []).reduce((n, g) => n + g._count._all, 0),
+      jobs: jobsOf.get(row.id) ?? 0,
       history: mailHistory(row.id, mailByKind.get(mailKind(row.id)) ?? []),
     };
   });
-}
-
-function groupByBusiness<T extends { userId: string }>(
-  rows: EnrolmentRow[],
-  groups: T[],
-  belongs: (userId: string, row: EnrolmentRow) => boolean,
-): Map<string, T[]> {
-  const out = new Map<string, T[]>();
-  for (const row of rows) {
-    out.set(row.id, groups.filter((g) => belongs(g.userId, row)));
-  }
-  return out;
 }
 
 export function factsOf(record: TrialRecord, now: Date): TrialFacts {
@@ -188,6 +176,7 @@ export function factsOf(record: TrialRecord, now: Date): TrialFacts {
     lastFeedbackAt: record.lastFeedbackAt,
     silenceResetAt: row.silenceResetAt,
     feedbackPaused: !!row.feedbackPausedAt,
+    emailsStopped: !!row.emailsStoppedAt,
     finalWeekUntil: finalWeekUntilOf(record),
     readyToCloseAt: row.readyToCloseAt,
     mailed: record.history.mailed,
@@ -216,6 +205,20 @@ export function awaitingDecision(record: TrialRecord, now: Date): boolean {
   );
 }
 
+/**
+ * Whether staff may give the extra week themselves. Also when both tries at its
+ * email had an unknown outcome: the daily run will not start it on that, so
+ * without this the business would have no next step.
+ */
+export function mayGiveExtraWeek(record: TrialRecord, now: Date): boolean {
+  if (record.row.emailsStoppedAt) return false;
+  return (
+    awaitingDecision(record, now) ||
+    !!record.row.finalWeekUntil ||
+    record.history.uncertain.has(feedbackKey(silentSinceOf(record), "final_week"))
+  );
+}
+
 export const silentSinceOf = (record: TrialRecord) =>
   silentSince({
     startedAt: record.row.startedAt,
@@ -241,4 +244,11 @@ export async function ownersInProgramme(db: Db, ownerIds: string[]): Promise<Set
     reportError(err, { stage: "founding-trial.owners-in-programme" });
     return new Set();
   }
+}
+
+/** Grants before the event named its business, or before the event, name none. */
+export function grantIsFor(payload: Prisma.JsonValue | undefined, organizationId: string): boolean {
+  const named =
+    payload && typeof payload === "object" && !Array.isArray(payload) ? payload.organizationId : undefined;
+  return typeof named !== "string" || named === organizationId;
 }

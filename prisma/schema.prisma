@@ -358,6 +358,8 @@ model FoundingTrialEnrolment {
   silenceResetAt   DateTime?
   /// Founder paused the feedback emails. End-of-trial notices still go out.
   feedbackPausedAt DateTime?
+  /// The business turned these emails off. Only the business can turn them on.
+  emailsStoppedAt  DateTime?
   /// Set when the final-week email was delivered, never before.
   finalWeekUntil   DateTime?
   /// Silent past the final week: waiting for the founder to close or extend.

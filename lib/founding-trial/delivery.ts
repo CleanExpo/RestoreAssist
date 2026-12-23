@@ -25,7 +25,12 @@ export interface LedgerRow {
   kind: string;
   status: string;
   updatedAt: Date;
+  leaseExpiresAt: Date | null;
 }
+
+/** Being sent right now by another run. Not an unknown outcome, so not ours to repeat. */
+const inFlight = (row: LedgerRow) =>
+  row.status === "PENDING" && !!row.leaseExpiresAt && row.leaseExpiresAt.getTime() > Date.now();
 
 export interface MailHistory {
   /** Sent, or tried twice with an unknown outcome. */
@@ -75,13 +80,14 @@ export function mailHistory(enrolmentId: string, rows: LedgerRow[]): MailHistory
     } else if (second) {
       history.mailed.set(key, latest.updatedAt);
       history.uncertain.add(key);
-    } else history.retry.add(key);
+    } else if (!inFlight(latest)) history.retry.add(key);
   }
   return history;
 }
 
-export interface OutgoingMail extends TrialEmail {
+export interface OutgoingMail extends Omit<TrialEmail, "headers"> {
   to: string;
+  headers?: Record<string, string>;
   organizationId?: string;
 }
 

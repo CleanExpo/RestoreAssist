@@ -6,7 +6,9 @@ import {
   SAYS_SOMETHING,
   awaitingDecision,
   finalWeekUntilOf,
+  grantIsFor,
   hasSubscribed,
+  mayGiveExtraWeek,
   onTrial,
   silentSinceOf,
   trialRecords,
@@ -18,6 +20,7 @@ import {
 export type CohortState =
   | "decide"
   | "email_problem"
+  | "emails_off"
   | "extra_week"
   | "quiet"
   | "on_track"
@@ -26,7 +29,7 @@ export type CohortState =
   | "closed";
 
 const ORDER: CohortState[] = [
-  "decide", "email_problem", "extra_week", "quiet", "on_track", "subscribed", "ended", "closed",
+  "decide", "email_problem", "emails_off", "extra_week", "quiet", "on_track", "subscribed", "ended", "closed",
 ];
 
 export interface CohortRow {
@@ -35,12 +38,15 @@ export interface CohortRow {
   ownerName: string | null;
   ownerEmail: string;
   phone: string | null;
+  timezone: string;
+  startedAt: string;
   state: CohortState;
   stateText: string;
   daysLeft: number;
   endsAt: string | null;
   lastFeedbackAt: string | null;
   feedbackPaused: boolean;
+  mayGiveExtraWeek: boolean;
   jobs: number;
   emailsSent: number;
   feedback: Array<{
@@ -57,15 +63,20 @@ export interface CohortRow {
 export interface Cohort {
   trials: CohortRow[];
   /** Holding the trial from before this programme; emails have not started. */
-  notStarted: Array<{ organizationId: string; businessName: string; endsAt: string }>;
+  notStarted: Array<{ organizationId: string; businessName: string; endsAt: string; timezone: string }>;
 }
 
 function stateOf(record: TrialRecord, now: Date): [CohortState, string] {
   const { row, history } = record;
   const { owner, timezone } = row.organization;
-  if (row.closedAt) return ["closed", "Closed by you"];
+  if (row.closedAt) {
+    return ["closed", row.closedPrior ? "Closed by you" : "The trial moved to another of their businesses"];
+  }
   if (hasSubscribed(owner)) return ["subscribed", "Subscribed"];
   if (!onTrial(owner, now)) return ["ended", "Trial ended without subscribing"];
+  if (row.emailsStoppedAt) {
+    return ["emails_off", "They turned these emails off. Ring them for feedback, and before the trial ends"];
+  }
   const since = silentSinceOf(record);
   const silent = calendarDays(since, now, timezone);
   if (awaitingDecision(record, now)) {
@@ -115,7 +126,7 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
             organizationId: { in: records.map((r) => r.row.organizationId) },
           },
           orderBy: { createdAt: "desc" },
-          take: 500,
+          take: Math.max(500, records.length * 40),
           select: {
             id: true,
             createdAt: true,
@@ -136,6 +147,7 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
           subscriptionStatus: "TRIAL",
           subscriptionId: null,
           trialEndsAt: { gt: now },
+          ownedOrganizations: { none: { foundingTrial: { is: { closedAt: null } } } },
           // The same two signs as ownerHasFoundingTrial: a business paying for
           // every add-on has no free row, only the grant's event.
           OR: [
@@ -154,7 +166,18 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
         id: true,
         name: true,
         tradingName: true,
-        owner: { select: { trialEndsAt: true } },
+        timezone: true,
+        owner: {
+          select: {
+            trialEndsAt: true,
+            subscriptionEvents: {
+              where: { eventType: FOUNDING_TRIAL_GRANTED_EVENT },
+              orderBy: { createdAt: "desc" },
+              take: 1,
+              select: { payload: true },
+            },
+          },
+        },
       },
       orderBy: { createdAt: "asc" },
       take: 100,
@@ -172,12 +195,15 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
       ownerName: organization.owner.name,
       ownerEmail: organization.owner.email,
       phone: organization.phone || organization.owner.phone,
+      timezone: organization.timezone,
+      startedAt: row.startedAt.toISOString(),
       state,
       stateText,
       daysLeft: endsAt ? Math.max(0, calendarDays(now, endsAt, organization.timezone)) : 0,
       endsAt: endsAt?.toISOString() ?? null,
       lastFeedbackAt: record.lastFeedbackAt?.toISOString() ?? null,
       feedbackPaused: !!row.feedbackPausedAt,
+      mayGiveExtraWeek: mayGiveExtraWeek(record, now),
       jobs: record.jobs,
       emailsSent: record.history.mailed.size,
       feedback: feedback
@@ -203,10 +229,11 @@ export async function cohort(db: PrismaClient, now: Date): Promise<Cohort> {
 
   return {
     trials,
-    notStarted: free.map((o) => ({
+    notStarted: free.filter((o) => grantIsFor(o.owner.subscriptionEvents[0]?.payload, o.id)).map((o) => ({
       organizationId: o.id,
       businessName: o.tradingName || o.name,
       endsAt: o.owner.trialEndsAt!.toISOString(),
+      timezone: o.timezone,
     })),
   };
 }

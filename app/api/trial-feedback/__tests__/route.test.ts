@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const recordTrialFeedback = vi.fn();
+const setTrialEmails = vi.fn();
 const after = vi.fn();
 
 vi.mock("next/server", async (original) => ({
@@ -12,14 +13,15 @@ vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: vi.fn().mockResolvedValue(null) }));
 vi.mock("@/lib/founding-trial/feedback", () => ({
   recordTrialFeedback: (...a: unknown[]) => recordTrialFeedback(...a),
+  setTrialEmails: (...a: unknown[]) => setTrialEmails(...a),
 }));
 
 import { feedbackToken } from "@/lib/founding-trial/feedback-link";
 import { POST } from "../route";
 
-function post(token: string, fields: Record<string, string>) {
+function post(token: string, fields: Record<string, string>, query = "") {
   return POST(
-    new NextRequest(`http://localhost/api/trial-feedback?token=${encodeURIComponent(token)}`, {
+    new NextRequest(`http://localhost/api/trial-feedback?token=${encodeURIComponent(token)}${query}`, {
       method: "POST",
       body: new URLSearchParams(fields),
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -44,6 +46,36 @@ describe("POST /api/trial-feedback", () => {
 
   it("refuses a forged token and writes nothing", async () => {
     expect((await post("enr1.forged", { answer: "ok" })).status).toBe(400);
+    expect(recordTrialFeedback).not.toHaveBeenCalled();
+  });
+
+  it("turns the emails off and on for the business the token names, and records no feedback", async () => {
+    const token = feedbackToken("enr1");
+    const res = await post(token, {}, "&emails=stop");
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toContain("emails=stop&done=1");
+    await post(token, {}, "&emails=start");
+    expect(setTrialEmails.mock.calls).toEqual([[{}, "enr1", false], [{}, "enr1", true]]);
+    expect((await post("enr1.forged", {}, "&emails=stop")).status).toBe(400);
+    expect(setTrialEmails).toHaveBeenCalledTimes(2);
+    expect(recordTrialFeedback).not.toHaveBeenCalled();
+  });
+
+  it("answers a mail app's own Unsubscribe button without a redirect", async () => {
+    const res = await post(feedbackToken("enr1"), { "List-Unsubscribe": "One-Click" }, "&emails=stop");
+    expect(res.status).toBe(200);
+    expect(setTrialEmails).toHaveBeenCalledWith({}, "enr1", false);
+  });
+
+  it("says so when the form did not arrive whole", async () => {
+    const res = await POST(
+      new NextRequest(`http://localhost/api/trial-feedback?token=${encodeURIComponent(feedbackToken("enr1"))}`, {
+        method: "POST",
+        body: "{}",
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    expect(res.status).toBe(400);
     expect(recordTrialFeedback).not.toHaveBeenCalled();
   });
 

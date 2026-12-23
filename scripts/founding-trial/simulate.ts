@@ -23,6 +23,7 @@ import { PrismaClient } from "@prisma/client";
 import { assertNoSignedFormCascade } from "@/lib/authority-forms/signed-record-guard";
 import { prisma } from "@/lib/prisma";
 import { fileFeedbackById, fileOutstanding, type FileIssue } from "@/lib/founding-trial/planning";
+import { mailKind } from "@/lib/founding-trial/delivery";
 import { recordTrialFeedback } from "@/lib/founding-trial/feedback";
 import { feedbackToken, readFeedbackToken } from "@/lib/founding-trial/feedback-link";
 import { applyFounderDecision } from "@/lib/founding-trial/enrolment";
@@ -36,6 +37,8 @@ const COUNT = Number(process.argv[2] ?? 1000);
 const SEED = Number(process.argv[3] ?? 1);
 const FIRST_DAY = Date.UTC(2027, 0, 4);
 const TRIAL_DAYS = 90;
+/** Every simulated business's enrolment id starts "sim-". */
+const MAIL = mailKind("sim-");
 
 const host = new URL(process.env.DATABASE_URL ?? "postgresql://none/none").hostname;
 if (!["localhost", "127.0.0.1"].includes(host)) throw new Error("Simulation runs on a local database only");
@@ -231,7 +234,8 @@ class Real implements System {
   };
 
   async setUp(all: Business[]) {
-    await prisma.$executeRawUnsafe('TRUNCATE "OutboundEmailDelivery"');
+    // Its own rows only: this may be a database someone else is using.
+    await prisma.outboundEmailDelivery.deleteMany({ where: { kind: { startsWith: MAIL } } });
     const simulated = { email: { endsWith: "@sim.test" } };
     await assertNoSignedFormCascade(prisma, { user: simulated });
     await prisma.user.deleteMany({ where: simulated });
@@ -274,9 +278,9 @@ class Real implements System {
       },
     });
     // The ledger stamps the wall clock; put its rows on the simulated day.
-    await prisma.$executeRaw`UPDATE "OutboundEmailDelivery" SET "updatedAt" = ${at} WHERE "updatedAt" BETWEEN ${wallClock} AND ${new Date()}`;
+    await prisma.$executeRaw`UPDATE "OutboundEmailDelivery" SET "updatedAt" = ${at} WHERE starts_with("kind", ${MAIL}) AND "updatedAt" BETWEEN ${wallClock} AND ${new Date()}`;
     this.linearDown = Math.floor((now - FIRST_DAY) / DAY) % 30 < 2;
-    await fileOutstanding(prisma as PrismaClient, at, this.file);
+    await fileOutstanding(prisma as PrismaClient, this.file);
     const ready = await prisma.foundingTrialEnrolment.findMany({
       where: { readyToCloseAt: { not: null }, closedAt: null },
       select: { id: true },
@@ -288,7 +292,11 @@ class Real implements System {
       b.readyAt ??= now;
       // The founder looks two days later and closes, having rung first.
       if (now - b.readyAt >= 2 * DAY) {
-        const closed = await applyFounderDecision(prisma as PrismaClient, org, "close", at);
+        const closed = await applyFounderDecision(prisma as PrismaClient, org, "close", at, {
+          early: false,
+          seenFeedbackAt: b.answersAt.length ? new Date(b.answersAt.at(-1)!).toISOString() : null,
+          seenStartedAt: new Date(b.startedAt).toISOString(),
+        });
         if (closed.ok) b.closedAt = now;
       }
     }

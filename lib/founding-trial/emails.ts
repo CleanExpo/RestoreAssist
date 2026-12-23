@@ -2,7 +2,7 @@ import { BRAND } from "@/lib/brand";
 import { escapeHtml } from "@/lib/email";
 import { sanitiseEmailField } from "@/lib/email/sanitise-header";
 import { FEEDBACK_ANSWERS } from "./answers";
-import { appUrl, feedbackUrl } from "./feedback-link";
+import { appUrl, emailChoiceUrl, feedbackUrl, unsubscribePostUrl } from "./feedback-link";
 import { DEFAULT_TIMEZONE, type Due } from "./policy";
 
 /**
@@ -19,12 +19,15 @@ export interface EmailContext {
   /** Jobs the business has created since its trial started. */
   jobs: number;
   finalWeekUntil: Date;
+  /** They turned these emails off, so a notice about the account sells and asks nothing. */
+  emailsStopped: boolean;
 }
 
 export interface TrialEmail {
   subject: string;
   html: string;
   text: string;
+  headers: Record<string, string>;
 }
 
 const UPGRADE_PATH = "/billing/upgrade?reason=voluntary";
@@ -79,6 +82,8 @@ function render(ctx: EmailContext, body: Body): TrialEmail {
     url: feedbackUrl(ctx.enrolmentId, a.value),
   }));
   const signOff = `You are getting this because ${ctx.businessName} is on the RestoreAssist Founding Trial. Questions? Email ${BRAND.company.supportEmail}.`;
+  const stopUrl = emailChoiceUrl(ctx.enrolmentId, "stop");
+  const stopLabel = "Stop these emails";
 
   const html = `<!DOCTYPE html>
 <html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
@@ -89,7 +94,7 @@ ${p(`Hi ${ctx.firstName},`)}
 ${body.paragraphs.map(p).join("\n")}
 ${body.button ? `<div style="margin:8px 0 14px;">${link(body.button.label, body.button.url, true)}</div>` : ""}
 ${body.askFeedback ? `${p(body.askFeedback)}<div style="margin:0 0 8px;">${answers.map((a) => link(a.label, a.url, false)).join("")}</div>` : ""}
-<p style="margin:20px 0 0;font-size:13px;line-height:1.5;color:#51617a;">${escapeHtml(signOff)}</p>
+<p style="margin:20px 0 0;font-size:13px;line-height:1.5;color:#51617a;">${escapeHtml(signOff)} <a href="${escapeHtml(stopUrl)}" style="color:#51617a;">${stopLabel}</a></p>
 </div></body></html>`;
 
   const text = [
@@ -100,9 +105,18 @@ ${body.askFeedback ? `${p(body.askFeedback)}<div style="margin:0 0 8px;">${answe
       ? [body.askFeedback, answers.map((a) => `${a.label}: ${a.url}`).join("\n")]
       : []),
     signOff,
+    `${stopLabel}: ${stopUrl}`,
   ].join("\n\n");
 
-  return { subject: sanitiseEmailField(body.subject), html, text };
+  return {
+    subject: sanitiseEmailField(body.subject),
+    html,
+    text,
+    headers: {
+      "List-Unsubscribe": `<${unsubscribePostUrl(ctx.enrolmentId)}>`,
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+    },
+  };
 }
 
 function endNotice(ctx: EmailContext, daysLeft: number): Body {
@@ -127,7 +141,7 @@ function endNotice(ctx: EmailContext, daysLeft: number): Body {
     ],
     button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },
     ...(lastChance
-      ? { askFeedback: "Not going ahead? One tap to tell us how it went helps us fix it." }
+      ? { askFeedback: "Not going ahead? Tell us how it went, so we can fix it." }
       : {}),
   };
 }
@@ -139,7 +153,7 @@ function feedbackEmail(ctx: EmailContext, due: Extract<Due, { kind: "feedback" }
       return {
         subject: "How did RestoreAssist go this week?",
         paragraphs: [
-          "One quick question. Pick an answer and add a line if something should be fixed, changed or added. It takes under a minute and you do not need to sign in.",
+          "One quick question. Pick an answer, add a line if something should be fixed, changed or added, and press Send. It takes under a minute and you do not need to sign in.",
         ],
         askFeedback: "How did it go this week?",
       };
@@ -148,7 +162,7 @@ function feedbackEmail(ctx: EmailContext, due: Extract<Due, { kind: "feedback" }
         subject: "We have not heard from you in two weeks",
         paragraphs: [
           "Your free trial includes weekly feedback. It is how we decide what to fix, change and add next.",
-          "One tap is enough. If you have been flat out and have not used it, that is useful to know too.",
+          "Pick an answer below and press Send on the page that opens. If you have been flat out and have not used it, that is useful to know too.",
         ],
         askFeedback: "How is RestoreAssist going for you?",
       };
@@ -165,7 +179,7 @@ function feedbackEmail(ctx: EmailContext, due: Extract<Due, { kind: "feedback" }
         subject: "Do you want to keep your RestoreAssist trial?",
         paragraphs: [
           `We have not had feedback from ${ctx.businessName} for four weeks. The free trial includes feedback, so we are giving you one extra week to send some, until ${until}.`,
-          "One tap keeps your trial going. Without it, we may close the trial early. Your jobs and reports stay saved either way.",
+          "To keep your trial going, pick an answer below and press Send on the page that opens. Without it, we may close the trial early. Your jobs and reports stay saved either way.",
         ],
         askFeedback: "How has it been?",
       };
@@ -173,7 +187,7 @@ function feedbackEmail(ctx: EmailContext, due: Extract<Due, { kind: "feedback" }
       return {
         subject: `Your extra week ends on ${until}`,
         paragraphs: [
-          `This is the last reminder before your extra week ends on ${until}. One tap keeps your trial going.`,
+          `This is the last reminder before your extra week ends on ${until}. To keep your trial going, pick an answer below and press Send on the page that opens.`,
         ],
         askFeedback: "How has it been?",
       };
@@ -187,16 +201,25 @@ export function trialEmail(
   return render(ctx, due.kind === "end_notice" ? endNotice(ctx, due.daysLeft) : feedbackEmail(ctx, due));
 }
 
-/** Sent when the founder closes a trial, never by the daily run. */
-/** `early`: closed before the reminders ran out, so silence is not the reason. */
+/**
+ * Sent when the founder closes a trial, never by the daily run. `early`: closed
+ * before the reminders ran out, so silence is not the reason.
+ */
 export function trialClosedEmail(ctx: EmailContext, early: boolean): TrialEmail {
   return render(ctx, {
     subject: "Your RestoreAssist trial has been closed",
     paragraphs: [
       `We have closed the free trial for ${ctx.businessName}${early ? "" : " because we had not heard from you"}.`,
-      "Your jobs and reports are still saved, and no payment has been taken. If you want to keep going, choose a plan, or reply below and we will look at reopening the trial.",
+      "Your jobs and reports are still saved, and no payment has been taken.",
+      ...(ctx.emailsStopped
+        ? []
+        : [`If you want to keep going, choose a plan, or email ${BRAND.company.supportEmail} and we will look at reopening the trial.`]),
     ],
-    button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },
-    askFeedback: "What got in the way?",
+    ...(ctx.emailsStopped
+      ? {}
+      : {
+          button: { label: "Choose your plan", url: appUrl(UPGRADE_PATH) },
+          askFeedback: "What got in the way?",
+        }),
   });
 }

@@ -22,6 +22,7 @@ const facts = (over: Partial<TrialFacts>): TrialFacts => ({
   lastFeedbackAt: null,
   silenceResetAt: null,
   feedbackPaused: false,
+  emailsStopped: false,
   finalWeekUntil: null,
   readyToCloseAt: null,
   mailed: new Map(),
@@ -53,6 +54,10 @@ function everyDay(over: Partial<TrialFacts> = {}) {
 }
 
 describe("Founding Trial policy", () => {
+  it("sends nothing to a business that turned the emails off, and never moves it toward closing", () => {
+    expect(everyDay({ emailsStopped: true })).toEqual([]);
+  });
+
   it("tells a business that answers nothing exactly this, and never closes it", () => {
     expect(everyDay()).toEqual([
       "7:weekly",

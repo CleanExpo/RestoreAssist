@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
 /**
  * POST { organizationId, action } where action is a founder decision, or
  * "add_feedback" with { answer, text } for what a business said on the phone.
- * "close" also takes { early, seenFeedbackAt }, see CloseView.
+ * "close" also takes { early, seenFeedbackAt, seenStartedAt }, see CloseView.
  */
 export async function POST(request: NextRequest) {
   const csrfErr = validateCsrf(request);
@@ -91,9 +91,11 @@ export async function POST(request: NextRequest) {
     }
     const action = body!.action as FounderDecision;
     const early = body?.early === true;
+    const text = (value: unknown) => (typeof value === "string" ? value : null);
     const result = await applyFounderDecision(prisma, organizationId, action, new Date(), {
       early,
-      seenFeedbackAt: typeof body?.seenFeedbackAt === "string" ? body.seenFeedbackAt : null,
+      seenFeedbackAt: text(body?.seenFeedbackAt),
+      seenStartedAt: text(body?.seenStartedAt) ?? "",
     });
     if (!result.ok) {
       return apiError(request, { code: "CONFLICT", message: result.reason, status: 409 });
@@ -109,9 +111,11 @@ export async function POST(request: NextRequest) {
 async function emailClosed(organizationId: string, early: boolean): Promise<boolean> {
   try {
     const [record] = await trialRecords(prisma, { openOnly: false, organizationId, take: 1 });
+    // Reopened already, by someone else: telling them it is closed would be wrong.
+    if (!record?.row.closedAt) return false;
     await deliverTrialMail({
       enrolmentId: record.row.id,
-      key: `closed:${record.row.closedAt?.toISOString()}`,
+      key: `closed:${record.row.closedAt.toISOString()}`,
       secondAttempt: false,
       mail: {
         ...trialClosedEmail(emailContext(record, new Date()), early),

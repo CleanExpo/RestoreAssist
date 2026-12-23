@@ -13,10 +13,15 @@ vi.mock("next-auth", () => ({
   getServerSession: (...a: unknown[]) => getServerSession(...a),
 }));
 vi.mock("@/lib/auth", () => ({ authOptions: {} }));
+vi.mock("next/server", async (original) => ({
+  ...(await original<typeof import("next/server")>()),
+  after: vi.fn(),
+}));
+vi.mock("@/lib/rate-limiter", () => ({ applyRateLimit: vi.fn().mockResolvedValue(null) }));
 
 import { NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { GET } from "../route";
+import { GET, POST } from "../route";
 
 const HAS_DB = !!process.env.DATABASE_URL;
 const S = `wp01-${Date.now().toString(36)}`;
@@ -101,6 +106,37 @@ describe.skipIf(!HAS_DB)("feedback inbox tenancy (WP-01)", () => {
     expect(r.texts).toEqual([`${S} B-owner`]);
     const emails = r.items.map((i) => i.user?.email ?? "");
     expect(emails.some((e) => e.includes("adminA") || e.includes("memberA"))).toBe(false);
+  });
+
+  it("feedback given for A stays with A when its author works at B", async () => {
+    const made = await prisma.feedback.create({
+      data: { userId: ids.adminB, organizationId: ids.orgA, whatHappened: `${S} about A` },
+    });
+    expect((await inbox(ids.adminB)).texts).toEqual([`${S} B-owner`]);
+    expect((await inbox(ids.adminA)).texts).toContain(`${S} about A`);
+    await prisma.feedback.delete({ where: { id: made.id } });
+  });
+
+  it("puts feedback down to the author's one business, and to none when they have two", async () => {
+    const send = async (userId: string) => {
+      getServerSession.mockResolvedValue({ user: { id: userId, role: "ADMIN" } });
+      const res = await POST(
+        new NextRequest("http://localhost/api/feedback", {
+          method: "POST",
+          body: JSON.stringify({ rating: 4, whatHappened: `sent ${S}` }),
+        }),
+      );
+      const { id } = await res.json();
+      const row = await prisma.feedback.findUniqueOrThrow({ where: { id } });
+      await prisma.feedback.delete({ where: { id } });
+      return row.organizationId;
+    };
+    expect(await send(ids.memberA)).toBe(ids.orgA);
+    expect(await send(ids.adminA)).toBe(ids.orgA);
+    await prisma.user.update({ where: { id: ids.adminA }, data: { organizationId: ids.orgB } });
+    expect(await send(ids.adminA)).toBeNull();
+    await prisma.user.update({ where: { id: ids.adminA }, data: { organizationId: ids.orgA } });
+    expect(await send(ids.soloAdmin)).toBeNull();
   });
 
   it("an owner with no organisation sees only their own", async () => {

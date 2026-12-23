@@ -12,6 +12,7 @@ import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { applyRateLimit } from "@/lib/rate-limiter";
 import { fileFeedbackById } from "@/lib/founding-trial/planning";
+import { lockBusiness } from "@/lib/founding-trial/records";
 import { reportError } from "@/lib/observability";
 import { withIdempotency } from "@/lib/idempotency";
 import { apiError, fromException } from "@/lib/api-errors";
@@ -52,24 +53,36 @@ export async function POST(request: NextRequest) {
 
       const author = await prisma.user.findUnique({
         where: { id: userId },
-        select: { organizationId: true, ownedOrganizations: { select: { id: true }, take: 1 } },
+        select: { organizationId: true, ownedOrganizations: { select: { id: true }, take: 2 } },
       });
-      const feedback = await prisma.feedback.create({
-        data: {
-          userId,
-          organizationId: author?.organizationId ?? author?.ownedOrganizations[0]?.id ?? null,
-          rating:
-            typeof rating === "number" && rating >= 1 && rating <= 5
-              ? rating
-              : null,
-          whatDoing:
-            typeof whatDoing === "string" ? whatDoing.slice(0, 2000) : null,
-          whatHappened:
-            typeof whatHappened === "string"
-              ? whatHappened.slice(0, 5000)
-              : null,
-          page: typeof page === "string" ? page.slice(0, 500) : null,
-        },
+      // Someone linked to two businesses has not said which this is about, so it
+      // is not put down to either.
+      const linked = new Set(
+        [author?.organizationId, ...(author?.ownedOrganizations ?? []).map((o) => o.id)].filter(
+          (id): id is string => !!id,
+        ),
+      );
+      const organizationId = linked.size === 1 ? [...linked][0] : null;
+      const feedback = await prisma.$transaction(async (tx) => {
+        // A trial being closed at this moment sees this, or happens after it.
+        if (organizationId) await lockBusiness(tx, organizationId);
+        return tx.feedback.create({
+          data: {
+            userId,
+            organizationId,
+            rating:
+              typeof rating === "number" && rating >= 1 && rating <= 5
+                ? rating
+                : null,
+            whatDoing:
+              typeof whatDoing === "string" ? whatDoing.slice(0, 2000) : null,
+            whatHappened:
+              typeof whatHappened === "string"
+                ? whatHappened.slice(0, 5000)
+                : null,
+            page: typeof page === "string" ? page.slice(0, 500) : null,
+          },
+        });
       });
 
       // Trial businesses' feedback also goes to the planning board. The person
@@ -127,7 +140,13 @@ export async function GET(request: NextRequest) {
         } else if (typeof orgId === "string" && orgId.length > 0) {
           // A non-empty string only: an undefined that reached Prisma would be
           // dropped from the filter and match every business.
-          inboxWhere = { user: { organizationId: orgId } };
+          // The business it was given for decides, not where its author works now.
+          inboxWhere = {
+            OR: [
+              { organizationId: orgId },
+              { organizationId: null, user: { organizationId: orgId } },
+            ],
+          };
         }
       }
     }
